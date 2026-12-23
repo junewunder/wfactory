@@ -56,6 +56,16 @@ CHANGES_ITS_OBJECT = set(
     "__delitem__ __iadd__ __iand__ __imul__ __init__ __ior__ __isub__ __ixor__ __next__ "
     "__setattr__ __setitem__ __setstate__".split()
 )
+SETS_AN_ATTRIBUTE = {
+    f"builtins.{path}"
+    for path in "delattr setattr object.__delattr__ object.__setattr__ type.__delattr__ "
+    "type.__setattr__".split()
+}
+A_METHOD_SETS_AN_ATTRIBUTE = {"__delattr__", "__setattr__"}
+ONLY_LOOKS_AT_A_MODULE_OR_CLASS = {
+    "builtins.dir", "builtins.getattr", "builtins.hasattr", "builtins.isinstance",
+    "builtins.issubclass", "contextlib.suppress", "inspect.getmembers", "typing.cast",
+}
 CHANGES_ITS_FIRST_ARGUMENT = {"builtins.next"} | {
     path
     for path in METHODS_THE_SAME_EVERY_TIME
@@ -176,6 +186,11 @@ def pattern_names(node):
     if isinstance(node, ast.MatchMapping):
         return [node.rest] if node.rest else []
     return []
+
+
+def text_in(node):
+    is_text = isinstance(node, ast.Constant) and isinstance(node.value, str)
+    return node.value if is_text else None
 
 
 def imports(node, module):
@@ -311,11 +326,13 @@ class Collector:
 
     def read_all(self):
         module = self.module
-        for binding in module.bindings.get("__all__", []):
+        bindings = module.bindings.get("__all__", [])
+        is_always_bound = any(not binding.only_if for binding in bindings)
+        for binding in bindings:
             names = listed_names(binding.node)
-            if names is None:
+            if names is None or not is_always_bound:
                 module.not_listable.append((binding.node, binding.line))
-            else:
+            if names is not None:
                 module.named.extend(name for name in names if name not in module.named)
                 module.listed_at = binding.line
         if "__all__" in module.bindings and not module.not_listable:
@@ -433,6 +450,8 @@ class Library:
             self.following.discard(here)
 
     def follow(self, module, name, here):
+        if (module.name, name) in self.changed:
+            return here
         bindings = module.bindings.get(name)
         if not bindings:
             star = self.star_giving(module, name)
@@ -460,6 +479,13 @@ class Library:
             if origin in self.modules and name in self.exported(origin):
                 return star
         return None
+
+    def names_in(self, module):
+        names = list(self.modules[module].bindings)
+        for star in self.modules[module].stars:
+            if star.source[1] in self.modules:
+                names.extend(self.exported(star.source[1]))
+        return list(dict.fromkeys(names))
 
     def is_from_library(self, found):
         if isinstance(found, InModule):
@@ -504,8 +530,9 @@ def fail_to_read(error):
 
 
 class Scope:
-    def __init__(self, module, body, arguments=None, is_class=False):
+    def __init__(self, module, body, arguments=None, is_class=False, is_comprehension=False):
         self.is_class = is_class
+        self.is_comprehension = is_comprehension
         self.names = {}
         self.of_module = set()
         self.first = None
@@ -604,6 +631,58 @@ class Reader(ast.NodeVisitor):
         self.need(found, False)
         self.changes.setdefault((found.module, found.name), line)
 
+    def rebind(self, name, node):
+        for scope in self.scopes[::-1]:
+            if scope.is_comprehension and name not in scope.names:
+                continue
+            if name in scope.of_module:
+                if name == "__all__":
+                    self.can_export(self.module.name, node)
+                self.change(InLibrary(self.module.name, name), node.lineno)
+            return
+
+    def bind_unread(self, module, node):
+        self.binds_names.setdefault((module, node.lineno, written(node)))
+
+    def set_in_module(self, module, name, node):
+        if name is None:
+            self.bind_unread(module, node)
+            self.change_every_name(module, node)
+        elif self.library.lookup(module, name) is not None:
+            self.change(InLibrary(module, name), node.lineno)
+        else:
+            self.bind_unread(module, node)
+            if f"{module}.{name}" in self.library.modules:
+                self.change_every_name(f"{module}.{name}", node)
+
+    def change_every_name(self, module, node):
+        for name in self.library.names_in(module):
+            self.changes.setdefault((module, name), node.lineno)
+
+    def set_attribute(self, owner, name, node):
+        module = self.module_at(owner)
+        if module:
+            self.set_in_module(module, name, node)
+        else:
+            self.changed_through(owner, True)
+
+    def module_at(self, node):
+        if dotted(node):
+            found = self.at(dotted(node))
+            return found.module if isinstance(found, InModule) else None
+        if not isinstance(node, ast.Subscript) or self.outside_path(node.value) != "sys.modules":
+            return None
+        if dotted(node.slice) == ("__name__", []):
+            return self.module.name
+        return text_in(node.slice) if text_in(node.slice) in self.library.modules else None
+
+    def module_whose_names_are(self, node):
+        if isinstance(node, ast.Call) and self.outside_path(node.func) == "builtins.globals":
+            return self.module.name
+        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+            return self.module_at(node.value)
+        return None
+
     def change_held(self, found, line):
         if isinstance(found, Local):
             found = found.default
@@ -662,14 +741,19 @@ class Reader(ast.NodeVisitor):
 
     def leave(self, path, node, call):
         if path in BINDS_NAMES_ANYWHERE or (not self.depth and path in BINDS_NAMES_IN_A_MODULE):
-            self.binds_names.setdefault((node.lineno, written(call or node)))
+            self.bind_unread(self.module.name, call or node)
         self.leave_unless_listed(path, node)
 
     def leave_unless_listed(self, path, node):
         if path not in THE_SAME_EVERY_TIME:
             self.not_understood.setdefault((node.lineno, path.removeprefix("builtins.")))
 
+    def rebind_imported(self, node):
+        for name, _ in imports(node, self.module):
+            self.rebind(name, node)
+
     def visit_Import(self, node):
+        self.rebind_imported(node)
         for alias in node.names:
             found = self.library.at_path(alias.name)
             if isinstance(found, Outside):
@@ -678,6 +762,7 @@ class Reader(ast.NodeVisitor):
                 self.unclear(node)
 
     def visit_ImportFrom(self, node):
+        self.rebind_imported(node)
         for _, binding in imports(node, self.module):
             found = self.library.imported(binding)
             if isinstance(found, Unknown):
@@ -838,6 +923,10 @@ class Reader(ast.NodeVisitor):
         self.change_arguments(node, handed_on)
 
     def calls(self, called, node):
+        if isinstance(called, ast.Attribute) and called.attr in CHANGES_ITS_OBJECT:
+            module = self.module_whose_names_are(called.value)
+            if module:
+                self.set_in_module(module, None, node)
         if dotted(called):
             self.refer(called, node)
         elif isinstance(called, ast.Attribute):
@@ -916,7 +1005,13 @@ class Reader(ast.NodeVisitor):
 
     def change_arguments(self, call, handed_on):
         given = [*call.args, *(named.value for named in call.keywords)]
-        if self.outside_path(call.func) in CHANGES_ITS_FIRST_ARGUMENT:
+        path = self.outside_path(call.func)
+        if path in SETS_AN_ATTRIBUTE and len(call.args) > 1:
+            owner, name, *given = given
+            self.set_attribute(owner, text_in(name), call)
+        elif isinstance(call.func, ast.Attribute) and call.func.attr in A_METHOD_SETS_AN_ATTRIBUTE:
+            self.set_attribute(call.func.value, text_in(call.args[0]) if call.args else None, call)
+        if path in CHANGES_ITS_FIRST_ARGUMENT:
             for first in call.args[:1]:
                 self.changed_through(first, True)
         elif (call.lineno, written(call)) in self.not_understood or any(
@@ -926,6 +1021,24 @@ class Reader(ast.NodeVisitor):
             for node in (node for value in kept for node in ast.walk(value)):
                 if dotted(node) and self.holds_a_value(self.at(dotted(node))):
                     self.changed_through(node, True)
+            if path not in ONLY_LOOKS_AT_A_MODULE_OR_CLASS:
+                for value in kept:
+                    self.change_modules_and_classes(value, call)
+
+    def change_modules_and_classes(self, given, call):
+        if dotted(given):
+            match self.at(dotted(given)):
+                case InModule(module):
+                    self.set_in_module(module, None, call)
+                case InLibrary(module, name, rest=()) as found if self.is_class(module, name):
+                    self.change_held(found, call.lineno)
+        elif isinstance(given, ast.Call):
+            if self.outside_path(given.func) not in ONLY_LOOKS_AT_A_MODULE_OR_CLASS:
+                for value in (*given.args, *(named.value for named in given.keywords)):
+                    self.change_modules_and_classes(value, call)
+        else:
+            for part in ast.iter_child_nodes(given):
+                self.change_modules_and_classes(part, call)
 
     def names_a_change(self, given):
         path = self.outside_path(given)
@@ -955,19 +1068,21 @@ class Reader(ast.NodeVisitor):
     def visit_Name(self, node):
         if isinstance(node.ctx, ast.Load):
             self.refer(node)
-        elif self.scopes and node.id in self.scopes[-1].of_module:
-            if node.id == "__all__":
-                self.can_export(self.module.name, node)
-            self.change(InLibrary(self.module.name, node.id), node.lineno)
+        else:
+            self.rebind(node.id, node)
+
+    def visit_pattern(self, node):
+        for name in pattern_names(node):
+            self.rebind(name, node)
+        self.generic_visit(node)
+
+    visit_MatchAs = visit_MatchStar = visit_MatchMapping = visit_pattern
 
     def visit_Attribute(self, node):
         stores = not isinstance(node.ctx, ast.Load)
         path = dotted(node)
-        if stores and path:
-            owner = self.at((path[0], path[1][:-1]))
-            if isinstance(owner, InModule):
-                if node.attr in self.library.modules[owner.module].bindings:
-                    self.change(InLibrary(owner.module, node.attr), node.lineno)
+        if stores and self.module_at(node.value):
+            self.set_in_module(self.module_at(node.value), node.attr, node)
         if node.attr == "__all__" and (stores or not path) and node not in self.only_read:
             owner = self.at(dotted(node.value)) if path else None
             self.can_export(owner.module if isinstance(owner, InModule) else None, node)
@@ -1005,7 +1120,11 @@ class Reader(ast.NodeVisitor):
                 self.visit(other)
 
     def visit_Subscript(self, node):
-        self.changed_through(node.value, not isinstance(node.ctx, ast.Load))
+        stores = not isinstance(node.ctx, ast.Load)
+        module = self.module_whose_names_are(node.value) if stores else None
+        if module:
+            self.set_in_module(module, text_in(node.slice), node)
+        self.changed_through(node.value, stores)
         self.visit(node.value)
         self.visit(node.slice)
 
@@ -1031,6 +1150,7 @@ class Reader(ast.NodeVisitor):
                 self.visit(applied)
 
     def visit_FunctionDef(self, node):
+        self.rebind(node.name, node)
         self.apply(node)
         self.enter(node.args, node.body)
 
@@ -1078,6 +1198,7 @@ class Reader(ast.NodeVisitor):
         self.scopes.pop()
 
     def visit_ClassDef(self, node):
+        self.rebind(node.name, node)
         self.apply(node)
         for given in node.keywords:
             if self.depth and given.arg == "metaclass":
@@ -1090,7 +1211,8 @@ class Reader(ast.NodeVisitor):
         first, *others = node.generators
         self.only_read.update(made.iter for made in node.generators)
         self.visit(first.iter)
-        scope = Scope(self.module, [made.target for made in node.generators])
+        targets = [made.target for made in node.generators]
+        scope = Scope(self.module, targets, is_comprehension=True)
         results = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
         later = [part for made in others for part in (made.iter, made.target, *made.ifs)]
         self.inside(scope, [first.target, *first.ifs, *later, *(part for part in results if part)])
@@ -1105,9 +1227,11 @@ class Reader(ast.NodeVisitor):
             self.generic_visit(node.target)
 
     def visit_TypeAlias(self, node):
-        pass
+        self.rebind(node.name.id, node)
 
     def visit_ExceptHandler(self, node):
+        if node.name:
+            self.rebind(node.name, node)
         caught = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
         for kind in caught:
             if kind and not self.is_plain_class(kind):
@@ -1189,15 +1313,26 @@ class Lister:
         readers = self.read_every_module()
         while self.stop_trusting_lists_that_change(readers):
             readers = self.read_every_module()
+        self.public = [
+            (module, name, self.is_listed_where_it_is(module, name))
+            for module in library.modules.values()
+            if module.is_public
+            for name in self.public_names(module)
+        ]
         self.changed = library.changed
         self.not_listable = {}
+        bound_by = [
+            (bound, library.modules[name].file, line, text)
+            for name, reader in readers.items()
+            for bound, line, text in reader.binds_names
+        ]
         for name, reader in readers.items():
             module = library.modules[name]
             for key, line in reader.changes.items():
                 self.changed.setdefault(key, {"by": module.file, "line": line})
             self.not_listable[name] = [
                 *self.exported_by[name],
-                *((module.file, line, text) for line, text in reader.binds_names),
+                *((by, line, text) for bound, by, line, text in bound_by if bound == name),
                 *((module.file, line, written(node)) for node, line in module.not_listable),
                 *(star_of(module, star) for star in library.unread_stars(module)),
                 *(
@@ -1246,13 +1381,13 @@ class Lister:
 
     def list(self):
         imported = []
+        for module, name, is_listed_where_it_is in self.public:
+            if is_listed_where_it_is:
+                self.add(module.name, name, True)
+            elif self.is_imported_from_library(module, name):
+                imported.append((module.name, name))
         for module in self.library.modules.values():
             if module.is_public:
-                for name in self.public_names(module):
-                    if self.is_listed_where_it_is(module, name):
-                        self.add(module.name, name, True)
-                    elif self.is_imported_from_library(module, name):
-                        imported.append((module.name, name))
                 self.add_unlisted_rest(module)
         listed = set(self.entries)
         for key in imported:
@@ -1320,11 +1455,14 @@ class Lister:
         )
 
     def add_unlisted_rest(self, module):
-        lines = sorted(set(self.not_listable[module.name]))
+        longest = {}
+        for by, line, text in sorted(self.not_listable[module.name], key=lambda each: len(each[2])):
+            longest[by, line] = text
+        lines = sorted((by, line, text) for (by, line), text in longest.items())
         if lines:
             self.entries[module.name, "*"] = self.entry(
                 f"{module.name}.*",
-                module.file,
+                module.file or lines[0][0],
                 min((line for by, line, _ in lines if by == module.file), default=1),
                 "*",
                 [
@@ -1372,7 +1510,7 @@ class Lister:
             reasons = [{"why": "other_name_for", "name": self.path(target)}]
             if isinstance(target, InLibrary):
                 reader.need(target, False)
-        elif star:
+        elif star and (star.only_if or (module_name, name) not in self.changed):
             reasons.append({"why": "bound_only_sometimes", "line": star.only_if or star.line})
         changed = self.changed.get((module_name, name))
         if changed:

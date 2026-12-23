@@ -484,6 +484,37 @@ fn a_change_to_all_that_is_not_read_is_listed_and_so_are_the_names_the_module_bi
 }
 
 #[test]
+fn an_all_that_is_bound_only_under_a_condition_does_not_hide_the_other_names() {
+    let names = "def a(x): return x\ndef b(x): return x\n";
+    for bound in [
+        "import sys\nif sys.version_info >= (3, 14):\n    __all__ = ['a']\n",
+        "try:\n    import numpy\nexcept ImportError:\n    pass\nelse:\n    __all__ = ['a']\n",
+        "if len('a'):\n    __all__ = ['a']\n    __all__ += ['a']\n",
+    ] {
+        let listed = Source::of(&[
+            ("named.py", &format!("{bound}{names}")),
+            ("starred.py", "from named import *\n"),
+        ])
+        .listed();
+        let whys = listed.whys("named.*");
+        assert!(
+            whys.iter().all(|why| *why == "binds_unread_names"),
+            "{bound}"
+        );
+        assert_eq!(listed.whys("starred.*"), ["binds_unread_names"], "{bound}");
+        for name in ["named.a", "named.b", "starred.b"] {
+            assert_eq!(listed.get(name)["public"], true, "{name}: {bound}");
+        }
+    }
+    let listed = Source::of(&[(
+        "named.py",
+        &format!("__all__ = ['a']\nif len('a'):\n    __all__ += ['gone']\n{names}"),
+    )])
+    .listed();
+    assert_eq!(listed.in_order(), ["named.gone", "named.a"]);
+}
+
+#[test]
 fn an_exception_is_plain_only_when_every_constructor_it_can_run_is_listed() {
     let source = |classes: &str| {
         format!(
@@ -504,6 +535,10 @@ fn an_exception_is_plain_only_when_every_constructor_it_can_run_is_listed() {
         "class Late(Exception):\n    for __init__ in [other]: pass",
         "class Late(Exception): locals()['__init__'] = other",
         "class Late(Exception): pass\nLate.__init__ = other",
+        "class Late(Exception): pass\nsetattr(Late, '__init__', other)",
+        "class Late(Exception): pass\ndef patch(): setattr(Late, '__init__', other)",
+        "class Late(Exception):\n    __slots__ = ()\ndelattr(Late, '__slots__')",
+        "class Late(Exception): pass\ndef patch(call): call(Late)",
         "class Meta(type): pass\nclass Late(Exception, metaclass=Meta): pass",
     ] {
         let listed = Source::of(&[("late.py", &source(classes))]).listed();
@@ -522,6 +557,8 @@ fn an_exception_is_plain_only_when_every_constructor_it_can_run_is_listed() {
     for classes in [
         "class Late(Exception): pass",
         "class Middle(ValueError):\n    'Why.'\n    code = 3\nclass Late(Middle): ...",
+        "class Late(Exception): pass\ndef is_late(kind): return issubclass(kind, Late)",
+        "class Late(Exception): pass\ndef tell(call, x): call(isinstance(x, Late))",
     ] {
         let listed = Source::of(&[("late.py", &source(classes))]).listed();
         assert!(listed.whys("late.f").is_empty(), "{classes}");
@@ -888,6 +925,151 @@ fn a_library_value_that_the_module_changes_after_binding_it_is_not_settled() {
     assert_eq!(listed.whys("state.items"), ["reads_unsettled"]);
     assert_eq!(listed.whys("state.times"), ["reads_unsettled"]);
     assert!(listed.whys("state.names").is_empty());
+}
+
+#[test]
+fn a_global_name_that_a_function_binds_in_any_way_is_not_settled() {
+    let changes = [
+        "return [NAME := NAME + 1 for _ in xs]",
+        "return [[NAME := 1 for _ in xs] for _ in xs]",
+        "return list(NAME := x for x in xs)",
+        "import json as NAME",
+        "import NAME.below",
+        "from math import floor as NAME",
+        "def NAME(x): return x",
+        "async def NAME(x): return x",
+        "class NAME: pass",
+        "type NAME = int",
+        "try: pass\n    except ValueError as NAME: pass",
+        "match xs:\n        case NAME: pass",
+        "match xs:\n        case [1, *NAME]: pass",
+        "match xs:\n        case {'a': 1, **NAME}: pass",
+        "for NAME in xs: pass",
+        "with xs as NAME: pass",
+        "del NAME",
+        "def inner(x=(NAME := 1)): return x",
+    ];
+    let bounds = [
+        "NAME = 0",
+        "def NAME(x): return x",
+        "from math import floor as NAME",
+        "def other(x): return x\nNAME = other",
+    ];
+    let mut sources = Vec::new();
+    for bound in bounds {
+        for change in changes {
+            let text = format!(
+                "{bound}\ndef change(xs):\n    global NAME\n    {change}\ndef read(): return NAME\n"
+            );
+            sources.push((format!("state{}.py", sources.len()), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(file, text)| (file.as_str(), text.as_str()))
+        .collect();
+    let listed = Source::of(&files).listed();
+    for (file, text) in files {
+        let module = file.trim_end_matches(".py");
+        let whys = |name: &str| listed.whys(&format!("{module}.{name}"));
+        assert!(whys("NAME").contains(&"changed_while_running"), "{text}");
+        for name in ["read", "change"] {
+            assert!(
+                whys(name)
+                    .iter()
+                    .any(|why| ["reads_unsettled", "calls_unportable"].contains(why)),
+                "{name}: {text}"
+            );
+        }
+    }
+    let own = Source::of(&[(
+        "state.py",
+        "NAME = 0\ndef change(xs):\n    global NAME\n    return [NAME for NAME in xs]\n",
+    )])
+    .listed();
+    assert_eq!(own.whys("state.NAME"), ["value"]);
+    assert!(own.whys("state.change").is_empty());
+}
+
+#[test]
+fn a_name_set_on_a_library_module_from_elsewhere_is_listed_or_not_settled() {
+    let listed_with = |change: &str| {
+        Source::of(&[
+            (
+                "shop.py",
+                "from _tax import rate\nfrom _deep import *\ndef price(x): return x\n\
+                 def other(x): return x\ndef total(x): return price(x)\n\
+                 def taxed(x): return rate(x)\ndef deep(x): return depth(x)\n",
+            ),
+            ("_tax.py", "def rate(x): return x\n"),
+            ("_deep.py", "def depth(x): return x\n"),
+            (
+                "register.py",
+                &format!("import shop, sys\ndef g(x): return x\n{change}\n"),
+            ),
+        ])
+        .listed()
+    };
+    let unread = |listed: &Names, change: &str| {
+        let reasons = &listed.get("shop.*")["reasons"];
+        assert_eq!(listed.whys("shop.*"), ["binds_unread_names"], "{change}");
+        assert_eq!(reasons[0]["by"], "register.py", "{change}");
+        assert_eq!(reasons[0]["line"], 3, "{change}");
+    };
+    for change in [
+        "shop.cost = g",
+        "for shop.cost in [g]: pass",
+        "setattr(shop, 'cost', g)",
+        "def fill(): shop.cost = g",
+        "def fill(): setattr(shop, 'cost', g)",
+        "sys.modules['shop'].cost = g",
+        "shop.__dict__['cost'] = g",
+    ] {
+        let listed = listed_with(change);
+        unread(&listed, change);
+        assert!(listed.whys("shop.price").is_empty(), "{change}");
+    }
+    for change in [
+        "def export(f): setattr(shop, f.__name__, f); return f",
+        "def drop(name): delattr(shop, name)",
+        "def fill(call): call(shop)",
+        "def fill(**names): shop.__dict__.update(names)",
+    ] {
+        let listed = listed_with(change);
+        unread(&listed, change);
+        for name in ["price", "other", "total", "taxed", "deep"] {
+            let whys = listed.whys(&format!("shop.{name}"));
+            assert_eq!(whys[0], "changed_while_running", "{name}: {change}");
+        }
+    }
+    for (name, reader) in [("price", "total"), ("rate", "taxed"), ("depth", "deep")] {
+        for change in [
+            format!("shop.{name} = g"),
+            format!("del shop.{name}"),
+            format!("setattr(shop, '{name}', g)"),
+            format!("delattr(shop, '{name}')"),
+            format!("def fill(): setattr(shop, '{name}', g)"),
+            format!("object.__setattr__(shop, '{name}', g)"),
+            format!("shop.__setattr__('{name}', g)"),
+            format!("setattr(sys.modules['shop'], '{name}', g)"),
+            format!("shop.__dict__['{name}'] = g"),
+        ] {
+            let listed = listed_with(&change);
+            let whys = listed.whys(&format!("shop.{name}"));
+            assert_eq!(whys, ["changed_while_running"], "{change}");
+            assert!(
+                !listed.whys(&format!("shop.{reader}")).is_empty(),
+                "{change}"
+            );
+            assert!(listed.whys("shop.other").is_empty(), "{change}");
+            assert!(!listed.by_name.contains_key("shop.*"), "{change}");
+        }
+    }
+    let listed = listed_with("setattr(shop.price, 'cached', 1)");
+    assert_eq!(listed.whys("shop.price"), ["changed_while_running"]);
+    let listed = listed_with("def pick(name): return getattr(shop, name)");
+    assert!(listed.whys("shop.price").is_empty());
+    assert!(!listed.by_name.contains_key("shop.*"));
 }
 
 #[test]
