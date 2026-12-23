@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use goals::{Scope, Told};
 use tracker::{Tracker, UnitId};
 use wf::{Outcome, json};
 
@@ -8,6 +9,14 @@ use super::{Factory, GATE, passes, wrote};
 use crate::intake::marked;
 use crate::tell_owner::tests::call;
 use crate::tell_owner::{HEADING, NOTHING_RECORDED};
+
+fn told_by_the_attempt_that_landed(factory: &Factory) -> Option<Told> {
+    let sql = factory.harness.sql();
+    let landing = tracker::last_landing(&sql, UnitId(1)).unwrap().unwrap();
+    lane::last_observed(&sql, UnitId(1), landing.attempt, goals::TOLD_OWNER)
+        .unwrap()
+        .expect("each attempt that lands observes what its session told")
+}
 
 #[test]
 fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it() {
@@ -42,6 +51,14 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
         ), UnitId(1))),
         "{body}"
     );
+    assert_eq!(
+        told_by_the_attempt_that_landed(&factory),
+        Some(Told {
+            to_try: String::from("greet --loud"),
+            shows: String::from("It greets."),
+            scope: Scope::AsAsked,
+        })
+    );
 }
 
 #[test]
@@ -58,4 +75,5 @@ fn a_session_that_told_nothing_costs_no_round_and_the_body_says_so() {
         )),
         "{body}"
     );
+    assert_eq!(told_by_the_attempt_that_landed(&factory), None);
 }

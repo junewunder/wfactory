@@ -1,5 +1,5 @@
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracker::{Blocker, Question, QuestionOption, StuckUnit, WaitGraph};
 use wf::UnitId;
 
@@ -8,15 +8,14 @@ use crate::grouped::{Goal, GoalIssue, Goals};
 use crate::names::{Name, Names, issue_id};
 
 const NOTHING: &str = "Nothing needs the owner: no question is open and no unit is stuck";
-const CHOSEN_HERE: &str = "Chosen from goals report";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedsTheOwner {
     pub questions: Vec<OpenQuestion>,
     pub stuck: Vec<ToRequeue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenQuestion {
     pub question: Name,
     pub belongs_to: Option<BelongsTo>,
@@ -26,13 +25,13 @@ pub struct OpenQuestion {
     pub command: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BelongsTo {
     pub goal: Name,
     pub issue: Name,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub key: String,
     pub label: FreeText,
@@ -41,7 +40,7 @@ pub struct Choice {
     pub command: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToRequeue {
     pub unit: Name,
     pub why: FreeText,
@@ -61,7 +60,7 @@ pub(crate) fn with_those_that_filed_it(
     Ok(nearest_first)
 }
 
-fn worked_by(goals: &Goals, unit: UnitId) -> Option<(&Goal, &GoalIssue)> {
+pub(crate) fn worked_by(goals: &Goals, unit: UnitId) -> Option<(&Goal, &GoalIssue)> {
     goals
         .goals
         .iter()
@@ -82,6 +81,7 @@ pub(crate) fn served_by<'g>(
 pub(crate) struct Asking<'a> {
     pub conn: &'a Connection,
     pub factory: &'a str,
+    pub chosen_from: &'static str,
     pub goals: &'a Goals,
     pub names: &'a Names<'a>,
 }
@@ -144,7 +144,10 @@ impl Asking<'_> {
             label: self.names.prose(&option.label),
             changes: self.names.prose(&option.changes),
             default: default == Some(option.key.as_str()),
-            command: format!("{answer} {} --note \"{CHOSEN_HERE}\"", option.key),
+            command: format!(
+                "{answer} {} --note \"Chosen from {}\"",
+                option.key, self.chosen_from
+            ),
         }
     }
 

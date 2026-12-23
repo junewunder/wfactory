@@ -104,8 +104,8 @@ pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
     DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, RunSpan, Runs,
     StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by, lane_claims_since,
-    lane_holder, lane_of_holder, median_finished_attempt, not_counted, queued_kinds,
-    sessions_since_requeue,
+    lane_holder, lane_of_holder, last_ended_run, median_finished_attempt, not_counted,
+    queued_kinds, sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
@@ -124,8 +124,9 @@ pub use crate::types::{
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
 pub use crate::waits::{
-    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, WaitingSince,
-    Woke, landed_commit, refuse_wait_cycle, resolve_wait, wait_of, waiting_since,
+    LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
+    WaitingSince, Woke, landed_commit, last_landing, refuse_wait_cycle, resolve_wait, wait_of,
+    waiting_since,
 };
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
