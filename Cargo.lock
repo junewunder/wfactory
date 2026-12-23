@@ -672,6 +672,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "store",
+ "strum",
  "tempfile",
  "thiserror",
  "tracing",
