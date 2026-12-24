@@ -18,6 +18,7 @@ const TIMES_THE_LONGEST: i32 = 2;
 const LOW_DISK: &str = "low_disk";
 const IDLE_WITH_WORK: &str = "idle_with_work";
 const QUEUE_SHORT: &str = "queue_short";
+const LANDING_STOPPED: &str = "landing_stopped";
 const STRANDED: &str = "stranded:";
 const SIGN_IN_REFUSED: &str = "sign_in:";
 
@@ -47,6 +48,8 @@ pub(super) struct Evidence {
     stranded_since: Option<Timestamp>,
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
     unlanded: Vec<lane::Unlanded>,
+    late_and_not_over: Vec<lane::NotOver>,
+    last_landing: Option<Timestamp>,
     left_the_queue: Vec<Timestamp>,
     outlasting: Vec<Fault>,
     stack_check: Option<lane::CannotRun>,
@@ -86,6 +89,13 @@ impl Evidence {
             left_the_queue = left_the_queue_since(store, run)?;
             lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
+        let mut late_and_not_over = lane::not_over(store)?;
+        late_and_not_over
+            .retain(|passed| now.duration_since(passed.passed_at) >= lane::LANDING_LIMIT);
+        let last_landing = match late_and_not_over.as_slice() {
+            [] => None,
+            _ => lane::last_landing_of_any(store)?,
+        };
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
         let disk_unread = matches!(disk, jobs::DiskSpace::Unknown { .. });
         let previous = if owner.low_disk || disk_unread || stranded.is_some() {
@@ -125,6 +135,8 @@ impl Evidence {
             stranded_since,
             left_down,
             unlanded,
+            late_and_not_over,
+            last_landing,
             left_the_queue,
             outlasting: outlasting(store, os, now)?,
             stack_check: lane::stack_check(store.state_dir()).cannot_run().cloned(),
@@ -259,6 +271,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(stranded(status));
     faults.extend(evidence.stack_check.as_ref().map(stack_check));
     faults.extend(finished_not_landing(status));
+    faults.extend(landing_stopped(status));
     faults.extend(queue_short(status));
     faults.extend(evidence.outlasting.iter().cloned());
     faults
@@ -279,6 +292,21 @@ pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
         keys.push(QUEUE_SHORT);
     }
     keys
+}
+
+pub(super) fn not_over(status: &Status) -> Vec<String> {
+    let evidence = &status.evidence;
+    let landing_may_still_be_stopped = !evidence.late_and_not_over.is_empty()
+        && evidence
+            .last_landing
+            .is_none_or(|at| evidence.now.duration_since(at) >= lane::LANDING_LIMIT);
+    evidence
+        .late_and_not_over
+        .iter()
+        .map(|passed| not_landing_key(passed.pull_request))
+        .chain(landing_may_still_be_stopped.then(|| LANDING_STOPPED.to_owned()))
+        .filter(|key| status.faults.iter().all(|fault| fault.key != *key))
+        .collect()
 }
 
 fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
@@ -340,34 +368,80 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     })
 }
 
-fn finished_not_landing(status: &Status) -> Option<Fault> {
-    let late: Vec<&lane::Unlanded> = status
-        .evidence
+fn not_landing_key(pull_request: u32) -> String {
+    format!("finished_not_landing:{pull_request}")
+}
+
+fn late(evidence: &Evidence) -> impl Iterator<Item = &lane::Unlanded> {
+    evidence
         .unlanded
         .iter()
         .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= lane::LANDING_LIMIT)
-        .collect();
-    let oldest = late.first()?;
-    let how_many = match late.len() {
-        1 => String::from("1 finished pull request has"),
-        n => format!("{n} finished pull requests have"),
-    };
-    let lands = if status.run.as_ref().is_some_and(|run| run.stack_lander) {
+}
+
+fn landed_since_it_passed(evidence: &Evidence, unit: &lane::Unlanded) -> bool {
+    evidence
+        .last_landing
+        .is_some_and(|landed| landed > unit.passed_at)
+}
+
+fn check_the_lander(status: &Status) -> &'static str {
+    if status.run.as_ref().is_some_and(|run| run.stack_lander) {
         "This run keeps the stack lander that lands them: check that it is up and not stuck."
     } else if status.no_stack_lander {
         "This run keeps no stack lander: check that one runs on another machine or was started by hand, and is not stuck."
     } else {
         "Check that what lands them, the stack lander or else the lanes, runs and is not stuck."
-    };
+    }
+}
+
+fn finished_not_landing(status: &Status) -> Vec<Fault> {
+    late(&status.evidence)
+        .map(|unit| {
+            let others = if landed_since_it_passed(&status.evidence, unit) {
+                String::from("Other work has landed since.")
+            } else {
+                format!("Nothing else has landed since. {}", check_the_lander(status))
+            };
+            Fault {
+                key: not_landing_key(unit.pull_request),
+                since: unit.passed_at,
+                reason: format!(
+                    "#{} {:?} (unit {}) has not landed {} minutes after first passing the gate. {} {others}",
+                    unit.pull_request,
+                    unit.title,
+                    unit.unit,
+                    lane::LANDING_LIMIT.as_mins(),
+                    unit.sent_back,
+                ),
+            }
+        })
+        .collect()
+}
+
+fn landing_stopped(status: &Status) -> Option<Fault> {
+    let evidence = &status.evidence;
+    let run = status.run.as_ref()?;
+    let landed = evidence.last_landing?;
+    if status.landing_stalled.is_some()
+        || late(evidence).any(|unit| !landed_since_it_passed(evidence, unit))
+    {
+        return None;
+    }
+    let (since, unit) = late(evidence)
+        .map(|unit| (landed.max(unit.waits_since).max(run.started_at), unit))
+        .filter(|(since, unit)| unit.seen_unlanded_at.duration_since(*since) >= lane::LANDING_LIMIT)
+        .min_by_key(|(since, _)| *since)?;
     Some(Fault {
-        key: "finished_not_landing".into(),
-        since: oldest.passed_at,
+        key: LANDING_STOPPED.into(),
+        since,
         reason: format!(
-            "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). {lands}",
+            "Work landed after #{} {:?} (unit {}) first passed the gate, but for {} minutes now nothing has landed while it waits. {}",
+            unit.pull_request,
+            unit.title,
+            unit.unit,
             lane::LANDING_LIMIT.as_mins(),
-            oldest.pull_request,
-            oldest.title,
-            oldest.unit
+            check_the_lander(status)
         ),
     })
 }

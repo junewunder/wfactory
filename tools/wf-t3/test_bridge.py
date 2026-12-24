@@ -672,6 +672,29 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('quiet', 'quiet')
         assert 'queue_short' not in out and 'low_disk' not in out and out.endswith('woke: time\n'), 'a fault that stood through a partial status wakes nobody again: ' + out
 
+        def late(number):
+            return dict(key=f'finished_not_landing:{number}', since='2026-12-19T01:30:00Z', reason=f'#{number} has not landed.')
+
+        def not_over(*keys):
+            (root/'other'/'partial').write_text(json.dumps(dict(faults_not_over=keys))[1:-1])
+
+        faults(low, short, late(7))
+        out, _ = wait('quiet', 'quiet')
+        assert 'fault finished_not_landing:7' in out and out.endswith('woke: news\n'), out
+        faults(low, short)
+        not_over('finished_not_landing:7')
+        out, _ = wait('quiet', 'quiet')
+        assert 'finished_not_landing' not in out and out.endswith('woke: time\n'), 'a late pull request a lane took back has not cleared: ' + out
+        assert call('status')['machines']['other']['faults_not_over'] == ['finished_not_landing:7']
+        not_over()
+        faults(low, short, late(7))
+        out, _ = wait('quiet', 'quiet')
+        assert 'finished_not_landing' not in out and out.endswith('woke: time\n'), 'it wakes nobody when it waits again: ' + out
+        faults(low, short, late(7), late(8))
+        out, _ = wait('quiet', 'quiet')
+        assert 'fault finished_not_landing:8' in out and 'landing:7' not in out and out.endswith('woke: news\n'), 'a second late one wakes: ' + out
+        (root/'other'/'partial').unlink()
+
         faults()
         out, _ = wait('quiet', 'quiet')
         assert out.splitlines()[-1] == 'woke: time' and '  summary:\n  - fault low_disk · cleared' in out, out

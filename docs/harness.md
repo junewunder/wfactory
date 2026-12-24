@@ -493,6 +493,7 @@ A unit it takes is worked in that unit's own work tree under the state directory
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
 A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
 A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
+Nor does one named in `faults_not_over`, such as a late pull request a lane has taken back: it wakes nobody when it waits again.
 Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.

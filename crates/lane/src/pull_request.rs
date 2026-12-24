@@ -212,6 +212,7 @@ impl PullRequest {
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
+pub const PULL_REQUEST_FINDINGS_STEP: &str = "pull_request_findings";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
@@ -1148,7 +1149,7 @@ impl Cx<'_> {
                 Fix::Said(PrSaid::Conflicts) => conflict_findings(&synced),
                 Fix::Said(said) => {
                     let found: String = self.step(
-                        "pull_request_findings",
+                        PULL_REQUEST_FINDINGS_STEP,
                         &FindingsInput {
                             number: opened.number,
                             head: &head,

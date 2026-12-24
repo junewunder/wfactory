@@ -1,4 +1,6 @@
 use jiff::Timestamp;
+use machines::Machine;
+use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
 use tracker::{LandingWatch, PULL_REQUEST_LANDED_STEP, Run, StalledLanding, WAIT_STEP};
@@ -75,6 +77,22 @@ fn last_landing(conn: &Connection) -> Result<Option<Timestamp>, Error> {
         .map(|at| time("effect", "ended_at", at))
         .transpose()?;
     Ok(merged.max(landed_unasked))
+}
+
+pub fn last_landing_of_any(store: &Store) -> Result<Option<Timestamp>, Error> {
+    let conn = store.sql()?;
+    let with_no_pull_request: Option<i64> = conn.query_row(
+        "SELECT max(at) FROM (
+           SELECT max(at) AS at FROM transition WHERE machine = ?1 AND event = ?2
+           UNION ALL SELECT max(ended_at) FROM effect
+             WHERE kind = 'push' AND json_extract(result, '$.push') = 'landed')",
+        params![State::NAME, Event::Land.to_string()],
+        |row| row.get(0),
+    )?;
+    let with_no_pull_request = with_no_pull_request
+        .map(|at| time("transition", "at", at))
+        .transpose()?;
+    Ok(last_landing(conn)?.max(with_no_pull_request))
 }
 
 fn time(table: &'static str, column: &'static str, millis: i64) -> Result<Timestamp, Error> {
