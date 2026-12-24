@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> runs
+    runs --> cannot_run: could_not_run
+    cannot_run --> cannot_run: could_not_run
+    cannot_run --> runs: judged
+    cannot_run --> runs: lander_ended
