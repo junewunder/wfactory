@@ -279,7 +279,7 @@ impl Shown {
             worker: ShownWorker {
                 name: chosen.name.unwrap_or_else(|| "default".to_owned()),
                 model: chosen.model.unwrap_or(default_worker.model),
-                effort: default_worker.effort,
+                effort: chosen.effort.or(default_worker.effort),
                 hidden_tool: arm.hidden_tool(),
             },
             time_limit: ask.time_limit,

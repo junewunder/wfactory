@@ -169,8 +169,8 @@ impl Worker for Codex {
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
     }
-    fn asked_effort(&self) -> Option<Effort> {
-        self.effort
+    fn asked_effort(&self, choice: &WorkerChoice) -> Option<Effort> {
+        choice.effort.or(self.effort)
     }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
@@ -242,7 +242,7 @@ impl Worker for Codex {
         args.push(env.workspace.to_string_lossy().into_owned());
         args.push("-c".into());
         args.push(server(env.tools_command.as_deref().unwrap_or_default()));
-        if let Some(effort) = self.effort {
+        if let Some(effort) = self.asked_effort(&env.choice) {
             args.push("-c".into());
             args.push(format!(r#"model_reasoning_effort="{}""#, effort.name()));
         }

@@ -673,6 +673,7 @@ field WhenRedAtBase::NoNewFailures::0: FailureNames
 field Woke::gave_up: bool
 field Woke::things: Vec<Standing>
 field WordsFrom::SignedInAccountAnd::0: &'static [&'static str]
+field WorkerChoice::effort: Option<Effort>
 field WorkerChoice::model: Option<String>
 field WorkerChoice::name: Option<String>
 field WorkerChoice::permission_mode: Option<PermissionMode>
@@ -2245,7 +2246,7 @@ fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::of(&self, &On) -> Option<&Stands>, in impl Woke
 fn Worker::accepts_legacy_step(&self, Option<&[String]>, bool) -> bool
-fn Worker::asked_effort(&self) -> Option<Effort>
+fn Worker::asked_effort(&self, &WorkerChoice) -> Option<Effort>
 fn Worker::asked_model<'a>(&'a self, &'a WorkerChoice) -> Option<&'a str>
 fn Worker::asked_permission_mode(&self, &WorkerChoice) -> Option<PermissionMode>
 fn Worker::assigns_native_id(&self) -> bool
@@ -2263,6 +2264,7 @@ fn Worker::sets_without_showing(&self) -> Vec<&'static str>
 fn Worker::sign_in(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<lane::sign_in::WorkerSignIn>
 fn Worker::speaks_mcp(&self) -> bool
 fn Worker::validate(&self, &SessionEnv) -> Result<(), String>
+fn WorkerChoice::effort(self, Effort) -> WorkerChoice, in impl WorkerChoice
 fn WorkerChoice::model(&str) -> WorkerChoice, in impl WorkerChoice
 fn WorkerChoice::named(&str) -> Self, in impl WorkerChoice
 fn WorkerChoice::read_only(self) -> WorkerChoice, in impl WorkerChoice

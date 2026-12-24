@@ -1,0 +1,2 @@
+What changed: WorkerChoice has a new field, effort, set with WorkerChoice::effort. A session or review that names one runs at it, and one that names none runs at its worker's, as before. Worker::asked_effort is now given the WorkerChoice, as Worker::asked_model is.
+What to do: Where you write every field of a WorkerChoice, add effort: None or end with ..WorkerChoice::default(). A Worker of your own that has asked_effort takes the choice as its second argument and answers choice.effort before its own, and its command does the same.
