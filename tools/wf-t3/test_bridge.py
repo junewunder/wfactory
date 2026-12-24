@@ -651,6 +651,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert far['new_faults'][0]['key'] == 'unreachable:far' and told()['far'] == ['unreachable:far']
         out, _ = wait('summary', 'summary')
         assert 'unreachable' not in out and 'No route to host' not in out and out.endswith('woke: time\n'), out
+        assert out.endswith('far (downhost):\n  nothing new\n  trend not read: its factory did not answer\nwoke: time\n'), 'a machine that stays down never reads as a quiet one: ' + out
 
         taken = call('take_over')
         assert set(taken['not_attended']) == {'far'} and 'No route to host' in taken['not_attended']['far'], taken

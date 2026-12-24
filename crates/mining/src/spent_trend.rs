@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use anyhow::Context;
-use jobs::Ending;
+use jobs::{Ended, Ending, JobId, stopped_past_limit};
 use lane::{CHECK_STEP, STACK_GATE_TAG, shell_join};
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -14,7 +14,7 @@ use crate::lanes_spent::lanes_spent;
 use crate::spent::in_words;
 use crate::spent_jobs::{Work, work_told_by};
 
-pub const MIN_PASSING_RUNS: usize = 3;
+pub const MIN_WHOLE_RUNS: usize = 3;
 const NOT_KNOWN: &str = "not known";
 const NONE_LANDED: &str = "none landed";
 const MS_IN_AN_HOUR: f64 = 3_600_000.0;
@@ -44,7 +44,7 @@ pub struct Both<T> {
 }
 
 impl<T> Both<T> {
-    fn map<U>(&self, of: impl Fn(&T) -> U) -> Both<U> {
+    fn map<'a, U>(&'a self, of: impl Fn(&'a T) -> U) -> Both<U> {
         Both {
             since: of(&self.since),
             before: of(&self.before),
@@ -113,7 +113,9 @@ impl CheckOfAChange {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct CheckRuns {
     pub runs: usize,
-    pub passed: usize,
+    pub whole: usize,
+    pub stopped_at_limit: usize,
+    pub whole_with_known_cpu: usize,
     pub median_cpu_ms: Option<i64>,
     pub median_clock_ms: Option<i64>,
 }
@@ -128,7 +130,7 @@ pub struct CheckTrend {
 
 impl CheckTrend {
     fn compares(&self) -> bool {
-        self.runs.since.passed >= MIN_PASSING_RUNS && self.runs.before.passed >= MIN_PASSING_RUNS
+        self.runs.since.whole >= MIN_WHOLE_RUNS && self.runs.before.whole >= MIN_WHOLE_RUNS
     }
 }
 
@@ -147,26 +149,77 @@ pub struct Trend {
     pub runs_per_landed_change: Vec<RunsPerChange>,
 }
 
-#[derive(Debug, Default)]
-struct Ran {
-    runs: usize,
-    passed_clock_ms: Vec<i64>,
-    passed_cpu_ms: Vec<i64>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunEnd {
+    Passed,
+    StoppedAtLimit,
+    ExitedFailing,
+    CutShort,
 }
 
-impl Ran {
-    fn figures(&self) -> CheckRuns {
-        let compared = |figures: &[i64]| {
-            (figures.len() >= MIN_PASSING_RUNS)
-                .then(|| median(figures.to_vec()))
-                .flatten()
-        };
-        CheckRuns {
-            runs: self.runs,
-            passed: self.passed_clock_ms.len(),
-            median_cpu_ms: compared(&self.passed_cpu_ms),
-            median_clock_ms: compared(&self.passed_clock_ms),
+impl RunEnd {
+    fn of(conn: &Connection, job: JobId, ending: Option<&Ending>) -> anyhow::Result<RunEnd> {
+        if ending.is_some_and(Ending::succeeded) {
+            return Ok(RunEnd::Passed);
         }
+        if stopped_past_limit(conn, job)?.is_some() {
+            return Ok(RunEnd::StoppedAtLimit);
+        }
+        Ok(match ending.map(|ending| &ending.ended) {
+            Some(Ended::Exited { .. }) => RunEnd::ExitedFailing,
+            _ => RunEnd::CutShort,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct RunTook {
+    end: RunEnd,
+    clock_ms: i64,
+    cpu_ms: Option<i64>,
+}
+
+impl RunTook {
+    fn is_whole(&self, cheapest_pass_cpu_ms: Option<i64>) -> bool {
+        match self.end {
+            RunEnd::Passed | RunEnd::StoppedAtLimit => true,
+            RunEnd::ExitedFailing => self
+                .cpu_ms
+                .zip(cheapest_pass_cpu_ms)
+                .is_some_and(|(used, cheapest)| used >= cheapest),
+            RunEnd::CutShort => false,
+        }
+    }
+}
+
+fn cheapest_pass_cpu_ms<'a>(runs: impl IntoIterator<Item = &'a RunTook>) -> Option<i64> {
+    runs.into_iter()
+        .filter(|run| run.end == RunEnd::Passed)
+        .filter_map(|run| run.cpu_ms)
+        .min()
+}
+
+fn figures(runs: &[RunTook], cheapest_pass_cpu_ms: Option<i64>) -> CheckRuns {
+    let whole: Vec<&RunTook> = runs
+        .iter()
+        .filter(|run| run.is_whole(cheapest_pass_cpu_ms))
+        .collect();
+    let compared = |figures: Vec<i64>| {
+        (figures.len() >= MIN_WHOLE_RUNS)
+            .then(|| median(figures))
+            .flatten()
+    };
+    let cpu_ms: Vec<i64> = whole.iter().filter_map(|run| run.cpu_ms).collect();
+    CheckRuns {
+        runs: runs.len(),
+        whole: whole.len(),
+        stopped_at_limit: whole
+            .iter()
+            .filter(|run| run.end == RunEnd::StoppedAtLimit)
+            .count(),
+        whole_with_known_cpu: cpu_ms.len(),
+        median_cpu_ms: compared(cpu_ms),
+        median_clock_ms: compared(whole.iter().map(|run| run.clock_ms).collect()),
     }
 }
 
@@ -214,13 +267,13 @@ fn checks_ended(
     conn: &Connection,
     gate_checks: &BTreeSet<String>,
     period: &Range<Timestamp>,
-) -> anyhow::Result<BTreeMap<FullCheck, Ran>> {
+) -> anyhow::Result<BTreeMap<FullCheck, Vec<RunTook>>> {
     let mut query = conn.prepare(ENDED)?;
     let mut rows = query.query(params![
         period.start.as_millisecond(),
         period.end.as_millisecond()
     ])?;
-    let mut found: BTreeMap<FullCheck, Ran> = BTreeMap::new();
+    let mut found: BTreeMap<FullCheck, Vec<RunTook>> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let job: i64 = row.get(0)?;
         let tag: String = row.get(1)?;
@@ -234,14 +287,14 @@ fn checks_ended(
             .map(|ending| serde_json::from_str(&ending))
             .transpose()
             .with_context(|| format!("job {job} has an ending wf cannot read"))?;
-        let ran = found.entry(check).or_default();
-        ran.runs += 1;
-        if let Some(ending) = ending.filter(Ending::succeeded) {
-            ran.passed_clock_ms.push(ended_at - launched_at);
-            if let Some(cpu_ns) = ending.cpu_ns {
-                ran.passed_cpu_ms.push(i64::try_from(cpu_ns / NS_IN_A_MS)?);
-            }
-        }
+        found.entry(check).or_default().push(RunTook {
+            end: RunEnd::of(conn, JobId(job), ending.as_ref())?,
+            clock_ms: ended_at - launched_at,
+            cpu_ms: ending
+                .and_then(|ending| ending.cpu_ns)
+                .map(|cpu_ns| i64::try_from(cpu_ns / NS_IN_A_MS))
+                .transpose()?,
+        });
     }
     Ok(found)
 }
@@ -361,9 +414,13 @@ pub fn trend(
     let known: BTreeSet<&FullCheck> = ran.since.keys().chain(ran.before.keys()).collect();
     let mut checks: Vec<CheckTrend> = known
         .into_iter()
-        .map(|check| CheckTrend {
-            check: check.clone(),
-            runs: ran.map(|ran| ran.get(check).map(Ran::figures).unwrap_or_default()),
+        .map(|check| {
+            let runs = ran.map(|ran| ran.get(check).map_or(&[][..], Vec::as_slice));
+            let cheapest = cheapest_pass_cpu_ms(runs.since.iter().chain(runs.before));
+            CheckTrend {
+                check: check.clone(),
+                runs: runs.map(|runs| figures(runs, cheapest)),
+            }
         })
         .collect();
     checks.sort_by_key(|trend| {
@@ -453,6 +510,42 @@ fn time_cell(ms: Option<i64>) -> String {
     }
 }
 
+impl CheckRuns {
+    fn cpu_cell(&self) -> String {
+        self.cell(self.median_cpu_ms, self.whole_with_known_cpu)
+    }
+
+    fn clock_cell(&self) -> String {
+        self.cell(self.median_clock_ms, self.whole)
+    }
+
+    fn cell(&self, median: Option<i64>, known: usize) -> String {
+        let time = time_cell(median);
+        if median.is_none() {
+            return time;
+        }
+        let mut notes = Vec::new();
+        if self.stopped_at_limit > 0 {
+            notes.push(format!(
+                "{} of {} stopped at the time limit",
+                self.stopped_at_limit, self.whole
+            ));
+        }
+        if known < self.whole {
+            notes.push(format!("known for {known} of {}", self.whole));
+        }
+        let at_least = if self.stopped_at_limit > 0 {
+            "at least "
+        } else {
+            ""
+        };
+        if notes.is_empty() {
+            return time;
+        }
+        format!("{at_least}{time} ({})", notes.join(", "))
+    }
+}
+
 impl Trend {
     pub fn human(&self) -> String {
         let mut rows = vec![
@@ -474,20 +567,14 @@ impl Trend {
             self.checks.iter().partition(|trend| trend.compares());
         for trend in compared {
             let check = trend.check.in_words();
-            rows.push(
-                trend
-                    .runs
-                    .row(format!("{check}, processor time, median"), |runs| {
-                        time_cell(runs.median_cpu_ms)
-                    }),
-            );
-            rows.push(
-                trend
-                    .runs
-                    .row(format!("{check}, time on the clock, median"), |runs| {
-                        time_cell(runs.median_clock_ms)
-                    }),
-            );
+            rows.push(trend.runs.row(
+                format!("{check}, processor time, median"),
+                CheckRuns::cpu_cell,
+            ));
+            rows.push(trend.runs.row(
+                format!("{check}, time on the clock, median"),
+                CheckRuns::clock_cell,
+            ));
         }
         for repeated in &self.runs_per_landed_change {
             rows.push(repeated.per_landed_change.row(
@@ -505,7 +592,7 @@ impl Trend {
         }
         let too_few: Vec<String> = too_few.iter().map(|trend| trend.check.in_words()).collect();
         format!(
-            "{table}\nNo median, with fewer than {MIN_PASSING_RUNS} passing runs in one of the periods: {}",
+            "{table}\nNo median, with fewer than {MIN_WHOLE_RUNS} whole runs in one of the periods: {}",
             too_few.join(", ")
         )
     }

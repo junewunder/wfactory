@@ -996,8 +996,10 @@ def watch(record, minutes, overseer, before_names):
             if chosen:
                 lines.append(f'  {tier}:')
                 lines.extend(describe(i) for i in chosen)
-        if name in trend and not seen.get(name, {}).get('unreachable'):
-            lines.extend(trend_lines(trend[name]))
+        read_there = trend.get(name, {})
+        if 'trend' not in read_there and (not read_there or seen.get(name, {}).get('unreachable')):
+            read_there = dict(trend_error='its factory did not answer')
+        lines.extend(trend_lines(read_there))
     if by := superseded_now(overseer):
         end(record, 'superseded', superseded_line(by))
         return {}, {}

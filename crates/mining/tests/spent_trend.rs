@@ -25,12 +25,19 @@ enum By {
 }
 
 #[derive(Clone, Copy)]
+enum Ends {
+    Exits(i32),
+    AtItsLimit,
+    StoppedByHand,
+}
+
+#[derive(Clone, Copy)]
 struct Run {
     by: By,
     ended: i64,
     clock_minutes: i64,
     cpu_ms: Option<i64>,
-    code: i32,
+    ends: Ends,
 }
 
 fn passed(by: By, ended: i64, cpu_seconds: i64) -> Run {
@@ -39,7 +46,7 @@ fn passed(by: By, ended: i64, cpu_seconds: i64) -> Run {
         ended,
         clock_minutes: 10,
         cpu_ms: Some(cpu_seconds * 1000),
-        code: 0,
+        ends: Ends::Exits(0),
     }
 }
 
@@ -112,18 +119,20 @@ impl Machine {
             ),
         };
         self.rows += 1;
-        let mut ending = json!({"how": "exited", "code": run.code});
+        let (state, mut ending) = match run.ends {
+            Ends::Exits(code) => ("exited", json!({"how": "exited", "code": code})),
+            Ends::AtItsLimit | Ends::StoppedByHand => ("gone", json!({"how": "stopped"})),
+        };
         if let Some(cpu_ms) = run.cpu_ms {
             ending["cpu_ns"] = json!(cpu_ms * 1_000_000);
         }
-        self.store
-            .sql()
-            .unwrap()
-            .execute(
-                "INSERT INTO job (name, tag, state, spec, launched_at, ended_at, ending) VALUES (?1, ?2, 'exited', ?3, ?4, ?5, ?6)",
+        let sql = self.store.sql().unwrap();
+        sql.execute(
+                "INSERT INTO job (name, tag, state, spec, launched_at, ended_at, ending) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     format!("job-{}", self.rows),
                     tag,
+                    state,
                     json!({"command": command}).to_string(),
                     at(run.ended - run.clock_minutes).as_millisecond(),
                     at(run.ended).as_millisecond(),
@@ -131,6 +140,18 @@ impl Machine {
                 ],
             )
             .unwrap();
+        let job = sql.last_insert_rowid();
+        if let Ends::AtItsLimit = run.ends {
+            sql.execute(
+                "INSERT INTO transition (machine, subject, from_state, to_state, event, actor, note, detail, at) VALUES ('job', ?1, 'running', 'stopping', 'stop', 'fixture', '', ?2, ?3)",
+                params![
+                    job,
+                    json!({jobs::PAST_ITS_LIMIT: "PT30M"}).to_string(),
+                    at(run.ended).as_millisecond()
+                ],
+            )
+            .unwrap();
+        }
     }
 
     fn runs(&mut self, runs: impl IntoIterator<Item = Run>) {
@@ -297,7 +318,7 @@ fn a_check_that_takes_twice_the_processor_time_in_the_same_time_on_the_clock_sho
 }
 
 #[test]
-fn a_failed_run_never_makes_a_check_read_as_cheaper_but_counts_as_work_done() {
+fn a_run_that_failed_early_never_makes_a_check_read_as_cheaper_but_counts_as_work_done() {
     let mut machine = Machine::since(0);
     machine.lands_through_the_lander(HOUR, 2 * HOUR);
     machine.lands_through_the_lander(SPLIT + 1, SPLIT + HOUR);
@@ -305,7 +326,7 @@ fn a_failed_run_never_makes_a_check_read_as_cheaper_but_counts_as_work_done() {
     machine.runs([passed(By::StackLander, SPLIT + HOUR, 3000); 3]);
     machine.runs(
         [Run {
-            code: 1,
+            ends: Ends::Exits(1),
             ..passed(By::StackLander, SPLIT + HOUR, 5)
         }; 7],
     );
@@ -319,6 +340,78 @@ fn a_failed_run_never_makes_a_check_read_as_cheaper_but_counts_as_work_done() {
         row(&trend, &format!("{check}, runs per landed change")),
         ["10.00", "3.00"]
     );
+}
+
+#[test]
+fn a_check_that_slows_past_its_time_limit_still_shows_the_rise() {
+    let mut machine = Machine::since(0);
+    machine.runs([passed(By::Gate, HOUR, 1900); 10]);
+    machine.runs([passed(By::Gate, SPLIT + HOUR, 3000); 2]);
+    machine.runs(
+        [Run {
+            clock_minutes: 30,
+            ends: Ends::AtItsLimit,
+            ..passed(By::Gate, SPLIT + HOUR, 4200)
+        }; 4],
+    );
+    let trend = machine.trend();
+    assert_eq!(
+        row(&trend, "xtask_check (gate check), processor time, median"),
+        [
+            "at least 1h 10m (4 of 6 stopped at the time limit)",
+            "31m 40s"
+        ]
+    );
+    assert_eq!(
+        row(
+            &trend,
+            "xtask_check (gate check), time on the clock, median"
+        ),
+        ["at least 30m (4 of 6 stopped at the time limit)", "10m"]
+    );
+}
+
+#[test]
+fn processor_time_lost_with_a_run_stopped_at_its_limit_is_counted_openly() {
+    let mut machine = Machine::since(0);
+    machine.runs([passed(By::Gate, HOUR, 1800); 3]);
+    machine.runs([passed(By::Gate, SPLIT + HOUR, 1800); 3]);
+    machine.ran(Run {
+        clock_minutes: 30,
+        cpu_ms: None,
+        ends: Ends::AtItsLimit,
+        ..passed(By::Gate, SPLIT + HOUR, 0)
+    });
+    assert_eq!(
+        row(
+            &machine.trend(),
+            "xtask_check (gate check), processor time, median"
+        ),
+        [
+            "at least 30m (1 of 4 stopped at the time limit, known for 3 of 4)",
+            "30m"
+        ]
+    );
+}
+
+#[test]
+fn while_every_run_fails_after_all_its_tests_the_check_keeps_its_medians() {
+    let mut machine = Machine::since(0);
+    machine.runs([1800, 1900, 2000].map(|cpu| passed(By::Gate, HOUR, cpu)));
+    let failed = |cpu, ends| Run {
+        ends,
+        ..passed(By::Gate, SPLIT + HOUR, cpu)
+    };
+    machine.runs([3700, 3800, 3900].map(|cpu| failed(cpu, Ends::Exits(1))));
+    machine.runs([failed(40, Ends::Exits(1)); 5]);
+    machine.runs([failed(9000, Ends::StoppedByHand); 5]);
+    let trend = machine.trend();
+    assert_eq!(
+        row(&trend, "xtask_check (gate check), processor time, median"),
+        ["1h 3m 20s", "31m 40s"]
+    );
+    let since = trend.checks[0].runs.since;
+    assert_eq!((since.runs, since.whole), (13, 3));
 }
 
 #[test]
@@ -354,7 +447,7 @@ fn each_who_ran_a_check_has_a_row_and_gate_and_sessions_repeat_the_same_work() {
 }
 
 #[test]
-fn a_check_with_two_passing_runs_in_a_period_is_named_without_a_median() {
+fn a_check_with_two_whole_runs_in_a_period_is_named_without_a_median() {
     let mut machine = Machine::since(0);
     machine.runs([passed(By::Gate, HOUR, 60); 3]);
     machine.runs([passed(By::Gate, SPLIT + HOUR, 60); 2]);
@@ -364,7 +457,7 @@ fn a_check_with_two_passing_runs_in_a_period_is_named_without_a_median() {
     let said = trend.human();
     assert!(!said.contains("processor time"), "{said}");
     assert!(
-        said.ends_with("No median, with fewer than 3 passing runs in one of the periods: xtask_check (gate check)"),
+        said.ends_with("No median, with fewer than 3 whole runs in one of the periods: xtask_check (gate check)"),
         "{said}"
     );
 }
