@@ -27,6 +27,16 @@ pub struct StatusArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct UpdateArgs {
+    #[arg(
+        long,
+        required = true,
+        help = "Only look: ask wf's repository and print the answer"
+    )]
+    pub check: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct NewsArgs {
     #[arg(long, value_parser = parse_cursor, help = "The cursor the last news printed; news since the open run's start, or since the beginning with no run open, unless given")]
     pub after: Option<tracker::Cursor>,

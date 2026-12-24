@@ -19,6 +19,7 @@ mod sign_in;
 mod stack_landing;
 mod status;
 mod up;
+mod update;
 mod usage;
 mod verified;
 mod work_lane;
