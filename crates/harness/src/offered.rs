@@ -243,9 +243,9 @@ fn instead(
     let job = offered.may_start.iter().find(takes_a_target)?;
     let base = lane::shell_join(&job.command);
     let target = typed.strip_prefix(words(&base).as_slice())?.join(" ");
-    (takes.args)(root?, &target).ok()?;
+    let target = (takes.args)(root?, &target).ok()?;
     Some(Instead {
-        target: Some(target),
+        target: Some(target.join(" ")),
         ..whole(lane::START_JOB_TOOL, job)
     })
 }
@@ -277,6 +277,10 @@ mod tests {
             (
                 "cargo test  -p lane --test   pull_request_lands",
                 "with name test and target -p lane --test pull_request_lands,",
+            ),
+            (
+                "cargo test -p harness --test offered",
+                "with name test and target -p wfactory --test offered,",
             ),
             (
                 "cargo test",
