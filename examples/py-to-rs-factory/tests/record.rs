@@ -736,6 +736,12 @@ fn an_edit_to_a_called_function_changes_the_header_when_the_call_is_not_plainly_
                 "import builtins\nfrom .numbers import double\n\ndef asked(given: int):\n    return getattr(builtins, 'eval')('double')(given)\n",
             ),
         ),
+        (
+            "",
+            String::from(
+                "numbers = __lazy_import__('kit.numbers', fromlist=('double',))\n\ndef asked(given: int):\n    return numbers.double(given)\n",
+            ),
+        ),
     ];
     for (package, asked) in &layouts {
         let with = |numbers: &str| {
@@ -876,6 +882,68 @@ fn the_order_in_which_a_module_imports_changes_the_header() {
             ])
         };
         assert_ne!(with(before), with(after), "{before}");
+    }
+}
+
+#[test]
+fn naming_an_import_as_lazy_changes_the_header() {
+    let with = |lazy: &str| {
+        header(&[
+            (
+                "patch.py",
+                "from . import texts\n\ntexts.show = texts.hide\n",
+            ),
+            (
+                "asked.py",
+                &format!(
+                    "__lazy_modules__ = [{lazy}]\nimport kit.texts\nimport kit.patch\n\ndef asked(given: int):\n    return kit.texts.show(given)\n"
+                ),
+            ),
+        ])
+    };
+    assert_ne!(with(""), with("'kit.patch'"));
+}
+
+#[test]
+fn an_edit_to_what_a_function_reads_of_its_whole_module_changes_the_header() {
+    let edits = [
+        ("Usage: one", "Usage: two"),
+        ("RATE: int", "RATE: str"),
+        ("return 1", "return 2"),
+    ];
+    let reads = [
+        ("", "__doc__", &edits[..1]),
+        ("__doc__ = __doc__.strip()\n", "__doc__", &edits[..1]),
+        ("USAGE = __doc__\n", "USAGE", &edits[..1]),
+        ("", "__annotations__", &edits[1..2]),
+        ("", "__annotate__(1)", &edits[1..2]),
+        ("", "__loader__.get_source(__name__)", &edits[..]),
+        ("", "__spec__.loader.get_source(__name__)", &edits[..]),
+    ];
+    let asks_texts =
+        "from . import texts\n\ndef asked(given: int):\n    return texts.show(given)\n";
+    for (sets, read, edits) in reads {
+        let file = |function: &str| {
+            format!(
+                "\"\"\"Usage: one\"\"\"\n{sets}RATE: int = 3\n\ndef unused():\n    return 1\n\ndef {function}:\n    return {read}\n"
+            )
+        };
+        let called = |texts: &str| header(&[("texts.py", texts), ("asked.py", asks_texts)]);
+        let recorded = |asked: &str| header(&[("asked.py", asked)]);
+        let texts = file("show(given)");
+        let asked = file("asked(given: int)");
+        for (from, to) in edits {
+            assert_ne!(
+                called(&texts),
+                called(&texts.replace(from, to)),
+                "{sets}{read} in the file of a called function: {from} became {to}"
+            );
+            assert_ne!(
+                recorded(&asked),
+                recorded(&asked.replace(from, to)),
+                "{sets}{read} in the file of the recorded function: {from} became {to}"
+            );
+        }
     }
 }
 

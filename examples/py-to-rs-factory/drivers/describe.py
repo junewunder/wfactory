@@ -19,6 +19,8 @@ FINDS_BY_TEXT = {
     "__builtins__",
     "__globals__",
     "__import__",
+    "__lazy_import__",
+    "__lazy_modules__",
     "builtins",
     "eval",
     "exec",
@@ -34,6 +36,13 @@ FINDS_BY_TEXT = {
     "vars",
 }
 MADE_BY_THE_COMPILER = {"__conditional_annotations__"}
+MADE_FROM_THE_WHOLE_FILE = {
+    "__annotate__",
+    "__annotations__",
+    "__doc__",
+    "__loader__",
+    "__spec__",
+}
 
 Imported = namedtuple("Imported", ["module", "path"])
 Names = namedtuple("Names", ["inside", "outside", "chains", "sets_globals"])
@@ -282,6 +291,7 @@ class Part:
                 self.follow_import(imported, attributes)
             if name in names.outside and (
                 name in home.bound
+                or name in MADE_FROM_THE_WHOLE_FILE
                 or f"{module}.{name}" in self.library
                 or not hasattr(builtins, name)
             ):
@@ -294,6 +304,8 @@ class Part:
         self.followed.add((module, name, *attributes))
         meanings = home.bound.get(name, [])
         submodule = f"{module}.{name}"
+        if name in MADE_FROM_THE_WHOLE_FILE:
+            self.call_whole(module)
         if submodule in self.library and set(meanings) <= {Imported(module, (name,))}:
             self.descend(submodule, attributes)
         elif submodule in self.library or len(meanings) != 1:
