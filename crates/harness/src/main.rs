@@ -112,7 +112,8 @@ fn main() -> ExitCode {
 }
 
 fn factory_asked_for() -> Result<Factory, String> {
-    let (share, red_base) = settings()?;
+    let share = CodexShare::from_env()?;
+    let red_base = red_base::Mode::from_env()?;
     let efforts = Efforts::from_env()?;
     let chosen_tests = ChosenTests::from_env()?;
     let second_arm = SecondArm::from_env()?;
@@ -185,7 +186,9 @@ fn usual_factory() -> Result<Factory, String> {
 }
 
 fn parts(mut factory: Factory) -> Factory {
-    factory = offered_to_sessions(factory);
+    let jobs = cargo_jobs();
+    let job_names: Vec<String> = jobs.iter().map(|job| job.name.clone()).collect();
+    factory = offered_to_sessions(factory, jobs);
     factory = active::register(factory);
     factory = arm::show::register(factory);
     factory = cases::register(factory);
@@ -194,7 +197,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = goal_commands::register(factory);
     factory = request::register(factory);
     factory = guide::used::register(factory);
-    factory = mining::register(factory, &owner_job_names());
+    factory = mining::register(factory, &job_names);
     factory = experiment::register(factory);
     factory = migration::register(factory);
     factory = trial_run::register(factory);
@@ -220,16 +223,12 @@ fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Re
     proof::run(matches).map(ExitCode::from)
 }
 
-fn offered_to_sessions(mut factory: Factory) -> Factory {
-    factory = cargo_jobs().into_iter().fold(factory, Factory::owner_job);
+fn offered_to_sessions(mut factory: Factory, jobs: Vec<Run>) -> Factory {
+    factory = jobs.into_iter().fold(factory, Factory::owner_job);
     factory = factory.job_target(test_target::job_target());
     factory = factory.tool(tell_owner::tool());
     factory = factory.tool(experiment::tried());
     factory
-}
-
-fn owner_job_names() -> Vec<String> {
-    cargo_jobs().into_iter().map(|job| job.name).collect()
 }
 
 fn cargo_jobs() -> Vec<Run> {
