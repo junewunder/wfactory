@@ -39,6 +39,7 @@ enum At {
         #[serde(default)]
         stop_hook_active: bool,
     },
+    SessionEnd,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +132,7 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
         At::Stop { stop_hook_active } => Moment::Stops {
             held_before: stop_hook_active,
         },
+        At::SessionEnd => Moment::SessionEnds,
     };
     Some(Event {
         app: App::ClaudeCode,
@@ -156,6 +158,7 @@ fn event_name(moment: &Moment) -> &'static str {
             ..
         } => "PostToolUseFailure",
         Moment::Stops { .. } => "Stop",
+        Moment::SessionEnds => "SessionEnd",
     }
 }
 
@@ -317,6 +320,13 @@ mod tests {
             "one\n\nno\n\ntwo",
             "a session's start cannot be refused, so the agent is told why instead"
         );
+    }
+
+    #[test]
+    fn a_session_that_ends_hears_nothing_whatever_the_handlers_say() {
+        let ends = read(json!({"hook_event_name": "SessionEnd", "reason": "clear"})).unwrap();
+        assert_eq!(ends.moment, Moment::SessionEnds);
+        assert_eq!(ends.reply(&answers()), None);
     }
 
     #[test]

@@ -57,6 +57,12 @@ pub struct BackLine {
     pub only_opened_by: Option<PathBuf>,
 }
 
+fn is_of_a_stack_lander(tag: &str) -> bool {
+    [lane::STACK_GATE_TAG, lane::CONFLICT_TAG]
+        .iter()
+        .any(|of| tag.starts_with(of))
+}
+
 impl Render for BackLine {
     fn human(&self) -> String {
         let from = self.from.as_ref().map_or_else(
@@ -336,7 +342,7 @@ impl Going<'_> {
         self.stop(vec![self.keeper.clone()])?;
         let mut members = Vec::new();
         for (name, tag) in tracker::live_job_tags(carry.sql())? {
-            if lane::MemberTag::parse(&tag).is_some() || tag.starts_with(lane::STACK_GATE_TAG) {
+            if lane::MemberTag::parse(&tag).is_some() || is_of_a_stack_lander(&tag) {
                 members.push(JobName::new(name)?);
             }
         }

@@ -27,6 +27,8 @@ The person the factory works for is its **owner**.
   A unit can land through a GitHub pull request instead.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
+  The command named with `Factory::stack_lander_settles_conflicts_with` settles the rest beside the check, for the next stack: it runs in a work tree of its own with the merge under way, onto the stack being checked, and leaves both sides kept and staged.
+  A command that fails, or leaves markers or unstaged files, leaves that conflict to the pull request's lane.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
   A directory whose files are numbered, such as change notes or migrations, is named with `Resolver::numbers`: a merge keeps the numbers of the files on the base branch and gives the files the pull request adds the numbers after them, whether or not two names clash.
   A conflict that goes to a session is handed over with those files numbered.
@@ -111,6 +113,12 @@ Everything it promises nothing about is the factory's own Rust.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
   While the stack lander checks a stack, a unit on any machine whose pull request is in it at its present head does not resume for a conflict GitHub reports.
   It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
+  With `Factory::stack_lander_settles_conflicts_with` no unit resumes for a conflict while the stack lander says it settles them, until it leaves that head to its lane: when the command fails, when the head conflicts again after 3 tries, or when it would not land it anyway, as with a draft.
+  When the machine has no room for the command for 10 minutes, every conflict goes to its lane until one is settled again.
+  A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
+  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge meanwhile wins.
+  It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
+  The full check judges a stack with settled merges as it does any other.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
   A pull request that no unit made is handed over with `<factory> hand-over NUMBER`, or by an owner's session with the tool `hand_over`, instead of being merged by hand.
@@ -327,7 +335,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
-   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, or a stop.
+   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
      Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
@@ -339,11 +347,17 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
      After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
      Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
+     While another process holds the database locked, each handler waits for it at most 0.3 seconds in all; after that one that needs the store fails.
+     A guard's `looks_again` waits as long as `hook_limits` lets it.
+     These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
+     The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
+     A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
-     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
@@ -500,6 +514,7 @@ Today it does not, in these ways:
   If the calls cannot be read, the log gets a `session.calls_not_copied` or `owner_session.calls_not_copied` warning.
   Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.
   `report tools --checkout` reads the transcript file of a Claude Code session instead.
+  A factory that registers `facts::register` has `facts show`, which reads that file too and says what one session did, whoever started it.
 - **Its waits are picked up by hand.**
   A lane's session that submits `waits` on a job is continued when it ends.
   An owner's can submit `waits` on a job it started for the unit it took, if its server holds the session's lock: the job keeps running, the unit waits, and the session holds none.

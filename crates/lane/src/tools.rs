@@ -447,7 +447,8 @@ impl CheckRun {
         match self {
             CheckRun::AlreadyPassed { .. } => "already_passed",
             CheckRun::Ended(finished) => finished.judged.name(),
-            CheckRun::Running { .. } | CheckRun::Building { .. } => "running",
+            CheckRun::Running { .. } => "running",
+            CheckRun::Building { .. } => "building",
             CheckRun::WaitingForRoom { .. } => "waiting_for_room",
             CheckRun::WaitingForKept { .. } => "waiting_for_kept",
             CheckRun::WaitingForBuild { .. } => "waiting_for_build",

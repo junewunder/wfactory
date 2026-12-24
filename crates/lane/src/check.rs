@@ -1095,14 +1095,11 @@ mod tests {
     fn only_a_passing_check_or_the_lander_reading_one_back_makes_a_checked() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut makers = std::collections::BTreeSet::new();
-        let mut unread = vec![src.clone()];
-        while let Some(path) = unread.pop() {
+        let mut left = vec![src.clone()];
+        while let Some(path) = left.pop() {
             if path.is_dir() {
-                unread.extend(
-                    std::fs::read_dir(&path)
-                        .unwrap()
-                        .map(|entry| entry.unwrap().path()),
-                );
+                let inside = std::fs::read_dir(&path).unwrap();
+                left.extend(inside.map(|entry| entry.unwrap().path()));
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
