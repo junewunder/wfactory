@@ -617,6 +617,7 @@ dependencies = [
  "strum",
  "synthetic",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",

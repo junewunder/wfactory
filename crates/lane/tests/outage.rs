@@ -136,6 +136,31 @@ fn an_overloaded_provider_costs_no_attempt_and_each_outage_in_a_row_doubles_the_
 }
 
 #[test]
+fn sessions_the_service_manager_never_starts_cost_no_attempt_however_long_it_stalls() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    let stalled = usize::try_from(tracker::DEFAULT_MAX_ATTEMPTS).unwrap() + 2;
+    for _ in 0..stalled {
+        harness.plan(SessionPlan::ends(vec![Observed::NotStarted]));
+    }
+    harness.plan(SessionPlan::done("hello, world"));
+    work_until_done(&harness, unit);
+    let claims = claimed_at(&harness, unit).len();
+    assert_eq!(claims, stalled + 1);
+    assert_eq!(counted(&harness, unit, u32::try_from(claims).unwrap()), 1);
+    let (_, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    let not_started = moves
+        .iter()
+        .filter(|moved| {
+            moved.event == machines::unit::Event::Release
+                && moved.cause == Cause::Harness
+                && moved.note.contains("the service manager did not start")
+        })
+        .count();
+    assert_eq!(not_started, stalled, "{moves:?}");
+}
+
+#[test]
 fn sessions_served_and_then_dropped_each_wait_a_minute_and_cost_no_attempt() {
     let harness = Harness::new();
     let unit = add(&harness, "greet");

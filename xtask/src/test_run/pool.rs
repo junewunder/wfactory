@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use wait4::{ResUse, Wait4};
 
 use super::build::Executable;
 use super::times::Times;
+use super::unfinished::{Unfinished, end_with_its_children, not_finished};
 
 pub const TOOK: &str = "     Took ";
 const NAMED_AS_COSTLIEST: usize = 10;
@@ -25,10 +26,13 @@ fn now() -> Instant {
     Instant::now()
 }
 
+pub const LONGER_THAN_ANY_TEST_PROGRAM: Duration = Duration::from_secs(600);
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shape {
     pub at_once: usize,
     pub threads: usize,
+    pub limit: Duration,
 }
 
 impl Shape {
@@ -37,6 +41,15 @@ impl Shape {
         Shape {
             at_once,
             threads: (cores / at_once).max(1),
+            limit: LONGER_THAN_ANY_TEST_PROGRAM,
+        }
+    }
+
+    pub fn alone(&self) -> Shape {
+        Shape {
+            at_once: 1,
+            threads: 1,
+            limit: self.limit,
         }
     }
 }
@@ -46,6 +59,7 @@ pub enum Ended {
     Passed,
     Failed(Vec<String>),
     Crashed(String),
+    PastItsLimit(Unfinished),
 }
 
 pub struct Ran<'a> {
@@ -62,11 +76,18 @@ pub struct Docs {
 }
 
 impl Docs {
-    pub fn of(command: &mut Command, beside: &Path) -> Docs {
-        match output_of(command, beside) {
-            Ok((ended, output)) => Docs {
-                passed: ended.status.success(),
-                output,
+    pub fn of(command: &mut Command, beside: &Path, limit: Duration) -> Docs {
+        match output_of(command, beside, limit) {
+            Ok(done) => Docs {
+                passed: done.used.status.success(),
+                output: if done.past_its_limit {
+                    format!(
+                        "{}the doc tests had not ended after {limit:?}, so the check ended them\n",
+                        done.output
+                    )
+                } else {
+                    done.output
+                },
             },
             Err(error) => Docs {
                 passed: false,
@@ -125,7 +146,7 @@ pub fn run_all<'a>(
                 while let Some(entry) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
                     let _ = sender.send(match entry {
                         Entry::Docs => End::Docs(docs()),
-                        Entry::Tests(executable) => End::Tests(run(executable, shape.threads, &[])),
+                        Entry::Tests(executable) => End::Tests(run(executable, shape, &[])),
                     });
                 }
             });
@@ -218,18 +239,37 @@ fn told(ran: &Ran<'_>) -> String {
             names.len()
         ),
         Ended::Crashed(_) => format!("     Crashed {title}, shown at the end\n"),
+        Ended::PastItsLimit(unfinished) => {
+            format!("     Ended {title}, shown at the end: {unfinished}\n")
+        }
     };
     format!("{how}{TOOK}{:.1}s: {title}\n", ran.took.as_secs_f64())
 }
 
-pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran<'a> {
+pub fn run<'a>(executable: &'a Executable, shape: &Shape, args: &[&str]) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
+    let command = |args: &[&str]| {
+        let mut command = executable.command(shape.threads);
+        command.args(args);
+        command
+    };
     let began = now();
-    let (ended, output, used) = match output_of(executable.command(threads).args(args), beside) {
-        Ok((ended, output)) => (
-            how_it_ended(ended.status, &output),
-            output,
-            ended.rusage.utime + ended.rusage.stime,
+    let (ended, output, used) = match output_of(&mut command(args), beside, shape.limit) {
+        Ok(done) => (
+            if done.past_its_limit {
+                let mut list = command(&[args, &["--list", "--format", "terse"]].concat());
+                let listed = output_of(&mut list, beside, shape.limit)
+                    .map(|listed| listed.output)
+                    .unwrap_or_default();
+                Ended::PastItsLimit(Unfinished {
+                    after: shape.limit,
+                    tests: not_finished(&listed, &done.output),
+                })
+            } else {
+                how_it_ended(done.used.status, &done.output)
+            },
+            done.output,
+            done.used.rusage.utime + done.used.rusage.stime,
         ),
         Err(error) => (
             Ended::Crashed(format!("could not be run: {error}")),
@@ -246,15 +286,43 @@ pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran
     }
 }
 
-fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ResUse, String)> {
+struct Done {
+    used: ResUse,
+    past_its_limit: bool,
+    output: String,
+}
+
+fn output_of(command: &mut Command, beside: &Path, limit: Duration) -> std::io::Result<Done> {
     let file = tempfile::tempfile_in(beside)?;
-    let ended = command
+    let child = command
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .stderr(file.try_clone()?)
-        .spawn()?
-        .wait4()?;
-    Ok((ended, written_to(&file)?))
+        .spawn()?;
+    let (used, reached) = ended_within(child, limit)?;
+    Ok(Done {
+        past_its_limit: reached && !used.status.success(),
+        used,
+        output: written_to(&file)?,
+    })
+}
+
+fn ended_within(child: Child, limit: Duration) -> std::io::Result<(ResUse, bool)> {
+    let pid = child.id();
+    let (ended, waits) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(move || {
+            let reached = waits.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            if reached {
+                end_with_its_children(pid);
+            }
+            reached
+        });
+        let used = child.wait4();
+        drop(ended);
+        let reached = watch.join().unwrap_or_default();
+        Ok((used?, reached))
+    })
 }
 
 fn written_to(file: &File) -> std::io::Result<String> {
@@ -309,7 +377,9 @@ mod tests {
     #[test]
     fn the_pool_has_no_more_threads_than_cores() {
         let shape = |cores| {
-            let Shape { at_once, threads } = Shape::of(cores);
+            let Shape {
+                at_once, threads, ..
+            } = Shape::of(cores);
             (at_once, threads)
         };
         assert_eq!(

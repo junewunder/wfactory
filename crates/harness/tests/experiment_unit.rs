@@ -27,12 +27,16 @@ const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
   *.current-*) echo 'hello, moon' >> greeting.txt ;;
   *.minimal-*) echo 'hello, world' >> greeting.txt ;;
 esac"#;
-const GIVES_UP_AT_ONCE: &str = r#"echo started >> "$saw"
+const GIVES_UP_AT_ONCE: &str = concat!(
+    r#"echo started >> "$saw"
 if [ -f "$saw.waits" ] && [ "$(wc -l < "$saw")" -eq 2 ]; then
-  while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done
+  "#,
+    test_services::wait_in_sh!(until r#"[ -f "$saw.go" ] || [ ! -d "$(dirname "$saw")" ]"#, "the test to let the worker go on"),
+    r#"
 fi
 eval "$WF_SUBMIT --outcome cant --report 'nobody to greet'"
-exit 0"#;
+exit 0"#
+);
 
 #[expect(
     clippy::disallowed_methods,

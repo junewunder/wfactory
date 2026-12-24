@@ -6,6 +6,7 @@ mod citation_lint;
 mod code_words;
 mod comment_lint;
 mod docs_lint;
+mod endless_wait_lint;
 mod files;
 mod ledger;
 mod machine_diagrams;
@@ -58,6 +59,7 @@ const STEPS: &[Step] = &[
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", check_programs),
     Step::reads("test world lint", check_worlds),
+    Step::reads("endless wait lint", check_waits),
     Step::reads("query name lint", check_queries),
     Step::reads("checked-out commit lint", check_revisions),
     Step::reads("store migration lint", check_migrations),
@@ -253,7 +255,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -427,6 +429,19 @@ fn check_worlds(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", started.path.display(), started.line);
     }
     bail!(world_lint::MESSAGE)
+}
+
+fn check_waits(root: &Path) -> anyhow::Result<()> {
+    let sources = files::with_extension(root, "rs")?;
+    let scripts = files::with_extension(root, "sh")?;
+    let found = endless_wait_lint::scan(root, &sources, &scripts)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for waits in &found {
+        eprintln!("{}:{}", waits.path.display(), waits.line);
+    }
+    bail!(endless_wait_lint::MESSAGE)
 }
 
 fn check_queries(root: &Path) -> anyhow::Result<()> {

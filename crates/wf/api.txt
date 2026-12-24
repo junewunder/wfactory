@@ -2030,6 +2030,7 @@ fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::types::Ended::how(&self) -> &'static str, in impl jobs::types::Ended
+fn jobs::types::Ended::never_started_in_time(&self) -> bool, in impl jobs::types::Ended
 fn jobs::types::Ending::succeeded(&self) -> bool, in impl jobs::types::Ending
 fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
 fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room

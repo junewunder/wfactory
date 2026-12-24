@@ -6,6 +6,7 @@ mod passes;
 pub mod pool;
 mod rerun;
 mod times;
+mod unfinished;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,7 @@ pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
     let shape = Shape {
         at_once: 1,
         threads: std::thread::available_parallelism()?.get(),
+        limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
     };
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
@@ -94,7 +96,7 @@ pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
             "the earlier passes of what failed could not be removed: {error}\n"
         ));
     }
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, &shape, say);
     say(&pool::told_of_the_processor_time(root, &ran));
     judge(root, &ran, &docs, Vec::new(), say)
 }
@@ -140,7 +142,7 @@ fn run_in(
     let docs = || {
         let mut command = crate::cargo(root, &DOC_TESTS);
         command.env("RUST_TEST_THREADS", shape.threads.to_string());
-        Docs::of(&mut command, root)
+        Docs::of(&mut command, root, shape.limit)
     };
     let files = keys::files_of_the_checkout(root).unwrap_or_default();
     let kept = Kept {
@@ -177,11 +179,11 @@ fn run_them(
             "what passed could not be kept, so the next run starts every test: {error}\n"
         ));
     }
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, say);
     let over_their_budget = kept.budgets.refused(
         root,
         &ran,
-        |executable| pool::run(executable, shape.threads, &[]),
+        |executable| pool::run(executable, shape, &[]),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
@@ -330,6 +332,9 @@ fn judge(
                 tests.extend(names.iter().map(|name| format!("{test}: {name}")));
             }
             Ended::Crashed(how) => without_a_test.push(format!("{test}: {how}")),
+            Ended::PastItsLimit(unfinished) => {
+                without_a_test.push(format!("{test}: {unfinished}"));
+            }
         }
         say(&in_full(ran));
     }
@@ -364,6 +369,7 @@ fn in_full(ran: &Ran<'_>) -> String {
             "  process didn't exit successfully: `{}` ({how})\n",
             ran.executable.path.display()
         ),
+        Ended::PastItsLimit(unfinished) => format!("  {unfinished}\n"),
         Ended::Passed | Ended::Failed(_) => String::new(),
     };
     format!(
@@ -383,6 +389,7 @@ mod tests {
     const TWO_AT_ONCE: Shape = Shape {
         at_once: 2,
         threads: 1,
+        limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
     };
 
     fn failing(names: &[&str], alone: &str) -> String {
@@ -566,12 +573,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_endless_program_is_ended_with_its_children_named_by_its_unfinished_tests_and_the_rest_go_on()
+     {
+        let programs = Programs::new()
+            .with(
+                "endless",
+                "case \"$*\" in *--list*) printf 'quick: test\\nstands_still: test\\n'; exit 0;; esac\necho 'test quick ... ok'\nsh -c 'echo $$ > child; while :; do sleep 0.05; done'\n",
+            )
+            .with("passes", "echo 'test fine ... ok'\n")
+            .with("fails", &failing(&["a"], FAILS_ALONE));
+        let one_at_a_time_and_soon_ended = Shape {
+            at_once: 1,
+            limit: Duration::from_secs(2),
+            ..TWO_AT_ONCE
+        };
+        let (judged, said) = programs.judged(&one_at_a_time_and_soon_ended);
+        let why = judged.unwrap_err().to_string();
+        assert!(why.starts_with("2 failed:\n"), "{why}");
+        assert!(
+            why.contains(
+                "endless/tests/endless.rs: still running after 2s, so it was ended with these tests not finished: stands_still"
+            ),
+            "{why}"
+        );
+        assert!(
+            why.contains("fails/tests/fails.rs: a") && !why.contains(LISTED_WHOLE),
+            "{why}"
+        );
+        assert!(said.contains("test fine ... ok"), "{said}");
+        let child = std::fs::read_to_string(programs.root.path().join("endless/child")).unwrap();
+        let left = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", child.trim()])
+            .output()
+            .unwrap();
+        let left = String::from_utf8(left.stdout).unwrap();
+        assert!(left.is_empty() || left.starts_with('Z'), "{left}");
+    }
+
     const SAMPLES: &str = "src/test_run";
 
     fn printed_by_a_gate(programs: &Programs, docs_passed: bool) -> String {
         let one_at_a_time = Shape {
             at_once: 1,
-            threads: 1,
+            ..TWO_AT_ONCE
         };
         let (judged, said) = programs.judged_beside_docs(&one_at_a_time, docs_passed);
         let tests = crate::Step::builds("tests", run_what_changed);
@@ -657,7 +702,7 @@ mod tests {
         let programs = Programs::new().with("passes", "echo 'test fine ... ok'\n");
         let one_at_a_time = Shape {
             at_once: 1,
-            threads: 1,
+            ..TWO_AT_ONCE
         };
         let (judged, said) = programs.judged_with_docs(&one_at_a_time, &|| Docs {
             passed: false,
@@ -701,7 +746,7 @@ mod tests {
         let started_in_order = || {
             let one_at_a_time = Shape {
                 at_once: 1,
-                threads: 1,
+                ..TWO_AT_ONCE
             };
             let (_, said) = programs.judged_with_times(&one_at_a_time, &|| Docs {
                 passed: true,

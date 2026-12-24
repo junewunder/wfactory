@@ -67,12 +67,14 @@ impl Kept {
 set -eu
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 touch "{root}/started-$name"
-while [ -e "{root}/hold" ] && [ ! -e "{root}/release-$name" ]; do sleep 0.2; done
+root="{root}"
+{waits}
 cp "{impls}/$name.py" "src/toy/$name.py"
 eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
 "#,
                 root = root.display(),
                 impls = impls.display(),
+                waits = test_services::wait_in_sh!(until r#"[ ! -e "$root/hold" ] || [ -e "$root/release-$name" ]"#, "the test to release the worker"),
             ),
         )
         .unwrap();

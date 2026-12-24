@@ -184,8 +184,9 @@ fn a_wait_for_several_jobs_exits_as_the_one_that_ended_first_did_and_shows_every
     let mut factory = Factory::new();
     let go = factory.state_dir().join("go");
     let once_told = format!(
-        "until [ -e '{}' ]; do sleep 0.1; done; echo fine",
-        go.display()
+        "go='{}'; {}; echo fine",
+        go.display(),
+        test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the job end")
     );
     let (later, _) = factory.start(&["sh", "-c", &once_told]);
     let (earlier, _) = factory.start(&["sh", "-c", "echo broken; exit 3"]);
@@ -527,7 +528,11 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
     };
     let run = |args: &[&str]| command(args).output().unwrap();
     let lets_go = config.path().join("let-go");
-    let until_let_go = format!("until [ -e '{}' ]; do sleep 0.1; done", lets_go.display());
+    let until_let_go = format!(
+        "go='{}'; {}",
+        lets_go.display(),
+        test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let go of the slot")
+    );
     let first = run(&[
         "--json",
         "job",

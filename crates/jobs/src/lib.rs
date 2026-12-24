@@ -944,9 +944,7 @@ fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome>
         (Event::Vanished, _) => Ended::Lost {
             why: String::from("vanished"),
         },
-        (Event::LaunchTimedOut, _) => Ended::Lost {
-            why: String::from("launch_timed_out"),
-        },
+        (Event::LaunchTimedOut, _) => Ended::launch_timed_out(),
         _ => return None,
     };
     Some(Outcome {

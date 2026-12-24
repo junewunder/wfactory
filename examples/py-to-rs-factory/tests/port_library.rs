@@ -17,22 +17,30 @@ const PARENT: usize = 1;
 const A_LANE_HAS_LOOKED: Duration = Duration::from_secs(2);
 const FILLED: &str = "items + per_page - 1";
 
-const WORKER: &str = r#"#!/bin/bash
+const WORKER: &str = concat!(
+    r#"#!/bin/bash
 set -eu
 named=$(sed -n 's/^Port the Python function `\([^`]*\)`.*/\1/p' "$WF_PROMPT_FILE")
 cp "$WF_PROMPT_FILE" "@ROOT@/prompt $named"
 echo "$named" >> '@ROOT@/asked'
-until [ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
+"#,
+    test_services::wait_in_sh!(until r#"[ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]"#, "the test to let the worker go on"),
+    r#"
 mkdir -p ports
 cp "@ROOT@/answers/${named/:/.}.rs" ports/
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
-"#;
+"#
+);
 
-const HELD_PYTHON: &str = r#"#!/bin/bash
+const HELD_PYTHON: &str = concat!(
+    r#"#!/bin/bash
 if [ -e '@ROOT@/hold python' ]; then touch '@ROOT@/python held'; fi
-until [ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
+"#,
+    test_services::wait_in_sh!(until "[ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]", "the test to let python go on"),
+    r#"
 PATH='@PATH@' exec python3 "$@"
-"#;
+"#
+);
 
 struct World {
     _dir: tempfile::TempDir,

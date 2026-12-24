@@ -4,16 +4,15 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use synthetic::CHECK;
 use synthetic_factory::{Asked, Rehearsal, Workload};
-use test_services::command_in_world;
+use test_services::{command_in_world, until};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_synthetic-factory");
 const PATIENCE: Duration = Duration::from_secs(120);
 const LONGER_THAN_ANY_TEST: Duration = Duration::from_secs(3600);
-const LOOK: Duration = Duration::from_millis(50);
 
 fn asked(session_time: Duration, time_limit: Duration) -> Asked {
     Asked {
@@ -72,18 +71,6 @@ fn a_session_works_in(dir: &Path) -> bool {
     processes_naming(dir)
         .iter()
         .any(|process| process.contains("apply-change"))
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test waiting on real services measures its deadline on the clock"
-)]
-fn until(what: &str, done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < PATIENCE, "still waiting: {what}");
-        std::thread::sleep(LOOK);
-    }
 }
 
 fn path_without_gh(links: &Path) -> OsString {
@@ -265,7 +252,8 @@ fn a_rehearsal_killed_while_its_lanes_are_being_started_is_cleaned_up_once_they_
         r#"#!/bin/sh
 case "$*" in *" enable "*)
     touch '{starting}'
-    until [ -e '{killed}' ]; do sleep 0.05; done
+    killed='{killed}'
+    {waits}
     sleep {long_enough_for_a_cleanup_that_does_not_wait}
 esac
 echo "$*" >>'{calls}'
@@ -273,6 +261,8 @@ exec '{systemctl}' "$@"
 "#,
         starting = starting.display(),
         killed = killed.display(),
+        waits =
+            test_services::wait_in_sh!(until r#"[ -e "$killed" ]"#, "the rehearsal to be killed"),
         calls = calls.display(),
         systemctl = on_path("systemctl").display(),
     );
@@ -315,10 +305,11 @@ case "$*" in "clone -q "*/landed) ;; *) exec '{git}' "$@" ;; esac
 '{git}' "$@" || exit
 merged() {{ '{git}' -C "$1" rev-list --count --merges --first-parent main; }}
 merged "$4" >'{held}'
-until [ "$(merged "$3")" -ge 2 ]; do sleep 0.05; done
+{waits}
 "#,
         git = on_path("git").display(),
         held = held.display(),
+        waits = test_services::wait_in_sh!(until r#"[ "$(merged "$3")" -ge 2 ]"#, "the second change to be merged"),
     );
     let ran = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--lanes", "1", "--changes", "2"])

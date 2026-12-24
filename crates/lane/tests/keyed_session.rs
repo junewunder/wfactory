@@ -1356,9 +1356,7 @@ fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of
     let db = harness.db.clone();
     let tree = made.dir.clone();
     let taker = std::thread::spawn(move || {
-        while !tree_held_by_another(&tree) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        test_services::until("the session holds the tree", || tree_held_by_another(&tree));
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute(

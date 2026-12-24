@@ -88,7 +88,19 @@ pub enum Ended {
     Lost { why: String },
 }
 
+const LAUNCH_TIMED_OUT: &str = "launch_timed_out";
+
 impl Ended {
+    pub(crate) fn launch_timed_out() -> Ended {
+        Ended::Lost {
+            why: LAUNCH_TIMED_OUT.to_owned(),
+        }
+    }
+
+    pub fn never_started_in_time(&self) -> bool {
+        matches!(self, Ended::Lost { why } if why == LAUNCH_TIMED_OUT)
+    }
+
     pub fn how(&self) -> &'static str {
         match self {
             Ended::Exited { .. } => "exited",

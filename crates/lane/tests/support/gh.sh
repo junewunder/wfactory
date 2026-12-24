@@ -287,7 +287,14 @@ case "$command" in
     printf '%s\n' "$(json_string "$(flag --body "$@")")" >> "$S/issue_comments-$n"
     exec 9>&-
     if [ -f "$S/comment_waits" ]; then
-        while [ -d "$S" ] && [ ! -f "$S/comment_goes" ]; do sleep 0.05; done
+        gives_up=$(($(date +%s) + 300))
+        while [ -d "$S" ] && [ ! -f "$S/comment_goes" ]; do
+            if [ "$(date +%s)" -ge "$gives_up" ]; then
+                echo "waited 5 minutes in vain: the test to let the comment go on" >&2
+                exit 1
+            fi
+            sleep 0.05
+        done
     fi
     ;;
 "issue view")

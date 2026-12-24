@@ -204,12 +204,13 @@ fi"#,
 
 #[test]
 fn a_lane_killed_at_the_second_reader_asks_nobody_twice_and_loses_no_reading() {
-    let rehearsal = Rehearsal::whose_readers(
+    let rehearsal = Rehearsal::whose_readers(concat!(
         r#"if [ "$reader" = 2 ]; then
   touch "$(dirname "$WF_STATE_DIR")/second"
-  while [ ! -f "$(dirname "$WF_STATE_DIR")/go" ]; do sleep 0.05; done
-fi"#,
-    );
+  "#,
+        test_services::wait_in_sh!(until r#"[ -f "$(dirname "$WF_STATE_DIR")/go" ]"#, "the test to let the second reader go on"),
+        "\nfi"
+    ));
     let world = &rehearsal.github.world;
     rehearsal.queues_it();
     let mut lane = Runner::starts(rehearsal.github.runs(&LANE));

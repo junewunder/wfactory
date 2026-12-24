@@ -204,7 +204,8 @@ case "$*" in *" repos/{REPO}/issues"*)
   case "$*" in *POST*/blocked_by*)
     if [ -f '{pieces}/holds' ]; then
       touch '{pieces}/filed'
-      while [ -f '{pieces}/holds' ]; do sleep 0.1; done
+      holds='{pieces}/holds'
+      {let_go}
     fi ;;
   esac
   exit 0 ;;
@@ -214,6 +215,7 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
                 state.display(),
                 world.at("origin.git").display(),
                 pieces = pieces.display(),
+                let_go = test_services::wait_in_sh!(until r#"[ ! -f "$holds" ]"#, "the test to let the filing go on"),
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
