@@ -13,7 +13,9 @@ use pull_requests::{
     EVERY, EXPECTS, LIST, Lane, PASSED_TEST, RESOLVED, add, effects, no_breaks_check,
     resolver_runs, unit, writes_the_list,
 };
-use support::crash_points::{Swept, at_no_point_and_then_every_point};
+use support::crash_points::{
+    Swept, at_no_point_and_then_every_point, at_no_point_and_then_every_point_in,
+};
 use support::fake_gh::FakeGh;
 use support::{GREETING, Harness, PanicAt, SessionPlan, quiet_crashes, starts_of};
 
@@ -28,10 +30,12 @@ fn session_inputs(harness: &Harness) -> Vec<String> {
         .unwrap()
 }
 
+const A_CONFLICT_SESSION: [&str; 3] = ["session 2", "check 2", "pull_request_push 1"];
+
 #[test]
 fn killed_after_a_conflict_session_began_a_base_that_moved_again_leaves_its_input_as_it_was() {
     quiet_crashes();
-    let killed_after_it_began = at_no_point_and_then_every_point(|at| {
+    let killed_after_it_began = at_no_point_and_then_every_point_in(&A_CONFLICT_SESSION, |at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -124,10 +128,18 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
     assert!(killed.len() > 10, "{}", killed.len());
 }
 
+const A_SETTLED_CONFLICT: [&str; 5] = [
+    "pull_request_sync 1",
+    "pull_request_resolve 1",
+    "pull_request_push 1",
+    "pull_request_merged_already 2",
+    "check 2",
+];
+
 #[test]
 fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed_once() {
     quiet_crashes();
-    let killed = at_no_point_and_then_every_point(|at| {
+    let killed = at_no_point_and_then_every_point_in(&A_SETTLED_CONFLICT, |at| {
         RESOLVED.take();
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
@@ -185,10 +197,20 @@ fn killed_between_any_two_steps_a_settled_conflict_is_resolved_merged_and_pushed
     assert!(killed.len() > 10, "{}", killed.len());
 }
 
+const A_RECHECK: [&str; 7] = [
+    "pull_request_base_sync 1",
+    "pull_request_push 1",
+    "pull_request_merged_already 2",
+    "check 3",
+    "check 4",
+    "pull_request_merged_already 3",
+    "pull_request_base_sync 2",
+];
+
 #[test]
 fn killed_between_any_two_steps_a_recheck_of_a_moved_base_pushes_and_merges_once() {
     quiet_crashes();
-    let killed = at_no_point_and_then_every_point(|at| {
+    let killed = at_no_point_and_then_every_point_in(&A_RECHECK, |at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);

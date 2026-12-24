@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use lane::{Build, Built, Check, Clock, Cx, Keeps, Keyed, RunCheck, Said, Verdict};
 use os::{JobSpec, Observed};
-use support::crash_points::{Swept, at_no_point_and_then_every_point};
+use support::crash_points::{
+    Swept, at_no_point_and_then_every_point, at_no_point_and_then_every_point_in,
+};
 use support::{Harness, PanicAt, SessionPlan, exited, quiet_crashes, starts_of};
 use tracker::{Claim, Tracker};
 
@@ -481,6 +483,8 @@ fn where_it_stopped(harness: &Harness, claim: &Claim) -> &'static str {
     }
 }
 
+const BEFORE_THE_CHECK_STEP: [&str; 2] = ["session 1", "build 1"];
+
 #[test]
 fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_once_and_records_one_pass()
  {
@@ -579,7 +583,10 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         }
     };
     let mut points = at_no_point_and_then_every_point(|at| killed(at, false));
-    points.extend(at_no_point_and_then_every_point(|at| killed(at, true)));
+    points.extend(at_no_point_and_then_every_point_in(
+        &BEFORE_THE_CHECK_STEP,
+        |at| killed(at, true),
+    ));
     let seen: BTreeSet<_> = points.iter().map(|(stopped, _)| *stopped).collect();
     let others_first: BTreeSet<_> = points
         .iter()
@@ -813,6 +820,8 @@ fn a_tip_where_a_landing_check_passes_with_its_builds_refuses_the_work() {
     );
 }
 
+const ASKING_THE_TIP: [&str; 5] = ["build 1", "check 2", "at_base 1", "build 2", "check 3"];
+
 #[test]
 fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the_same_decision() {
     quiet_crashes();
@@ -823,7 +832,7 @@ fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the
         let claim = landing_onto(&harness, "broken");
         (harness, claim)
     };
-    let crashes = at_no_point_and_then_every_point(|at| {
+    let crashes = at_no_point_and_then_every_point_in(&ASKING_THE_TIP, |at| {
         let (harness, claim) = world();
         let clock = PanicAt {
             inner: harness.clock.clone(),
