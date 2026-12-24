@@ -14,7 +14,6 @@ use crate::claim_hold::{ClaimsHeld, HELD_RELOOK, claims_held};
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
-use crate::lander::delete_ref;
 use crate::missing_program::{NamedWorker, pause_of_worker};
 use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
@@ -25,10 +24,10 @@ use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK};
-use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
+use crate::workspace::{hold_trees, is_work_tree_root, remove_work_tree};
 use crate::{
-    BASE_DIR, CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome,
-    Program, START_REFS, Setup, Stop, WORK_DIR,
+    BASE_DIR, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop,
+    WORK_DIR,
 };
 
 pub const LANES_DIR: &str = "lanes";
@@ -223,18 +222,13 @@ pub fn ended_by_its_silence_limit(store: &Store, tag: &str) -> Result<bool, Erro
 }
 
 pub fn unit_of_ref(name: &str) -> Option<UnitId> {
-    let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
+    let digits = if let Some(rest) = name.strip_prefix(crate::CANDIDATE_REFS) {
         rest.strip_prefix('t')?.split_once(".a")?.0
-    } else if let Some(rest) = name.strip_prefix(START_REFS) {
+    } else if let Some(rest) = name.strip_prefix(crate::START_REFS) {
         rest.strip_prefix('t')?
     } else {
         name.strip_prefix(crate::PR_REFS)?.strip_prefix('t')?
     };
-    Some(UnitId(digits.parse().ok()?))
-}
-
-fn undone_of_ref(name: &str) -> Option<UnitId> {
-    let digits = name.strip_prefix(crate::UNDO_REFS)?.strip_prefix('t')?;
     Some(UnitId(digits.parse().ok()?))
 }
 
@@ -405,6 +399,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         tidied.removed.push(path);
     }
     let git = Git::limited_to(setup.settings.git_limit);
+    let last_look = setup.watched.refs.take();
     let trees = hold_trees(&setup.state_dir)?;
     let mut stale = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
@@ -477,48 +472,9 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
     }
-    let root = &setup.repo.root;
-    let branches = format!("refs/heads/{}", tracker::BRANCH_PREFIX);
-    let listed = git.run(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            CANDIDATE_REFS,
-            START_REFS,
-            crate::UNDO_REFS,
-            crate::PR_REFS,
-            &branches,
-        ],
-    )?;
-    let owners = tracker::branch_owners(setup.store.sql()?)?;
-    let undos = tracker::newest_undo_of_each(setup.store.sql()?)?;
-    let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
-    drop(trees);
-    for name in listed.lines() {
-        let owner = match name.strip_prefix("refs/heads/") {
-            Some(branch) => owners.get(branch).copied(),
-            None => match undone_of_ref(name) {
-                Some(undone) => undos.get(&undone).copied(),
-                None => unit_of_ref(name),
-            },
-        };
-        let Some(unit) = owner else {
-            continue;
-        };
-        let finished = units
-            .iter()
-            .any(|found| found.id == unit && matches!(found.state, State::Done | State::Dropped));
-        if !finished || !holders(&porcelain, name).is_empty() {
-            continue;
-        }
-        if keeps_finished_work(setup, &git, &units, unit, name)? {
-            continue;
-        }
-        delete_ref(&git, root, name)?;
-        tracing::info!(name: "tidy.deleted_ref", unit = unit.0, git_ref = name, "tidy.deleted_ref");
-        tidied.deleted_refs.push(name.to_owned());
-    }
+    let last_look = last_look.filter(|_| tidied.removed.is_empty());
+    tidied.deleted_refs =
+        crate::unit_refs::delete_of_finished(setup, &git, trees, &units, last_look)?;
     tidied.builds = crate::entries::prune(
         setup.store,
         &setup.state_dir,
@@ -531,42 +487,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         setup.settings.git_limit,
     )?;
     Ok(tidied)
-}
-
-fn keeps_finished_work(
-    setup: &Setup<'_>,
-    git: &Git,
-    units: &[Unit],
-    unit: UnitId,
-    name: &str,
-) -> Result<bool, Error> {
-    let done = units
-        .iter()
-        .any(|found| found.id == unit && found.state == State::Done);
-    if !done || !name.starts_with("refs/heads/") || landed(setup.store, unit)? {
-        return Ok(false);
-    }
-    let tracking = format!("refs/remotes/{}/{}", setup.repo.remote, setup.repo.branch);
-    let on_the_remote = git
-        .ran(
-            &setup.repo.root,
-            &["merge-base", "--is-ancestor", name, &tracking],
-        )?
-        .code
-        == Some(0);
-    if !on_the_remote {
-        tracing::debug!(
-            name: "tidy.kept_finished_branch",
-            unit = unit.0,
-            git_ref = name,
-            "tidy.kept_finished_branch"
-        );
-    }
-    Ok(!on_the_remote)
-}
-
-fn landed(store: &Store, unit: UnitId) -> Result<bool, Error> {
-    Ok(tracker::landed_commit(store.sql()?, unit)?.is_some())
 }
 
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
@@ -684,7 +604,9 @@ fn ask_every_due(setup: &mut Setup<'_>) {
 
 pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
-    run(setup, program, claim)
+    let settled = run(setup, program, claim);
+    setup.watched.refs = None;
+    settled
 }
 
 #[derive(Debug, Default)]
@@ -694,6 +616,8 @@ pub struct Watched {
     pub(crate) outage: crate::GithubCalls,
     quiet: Option<Quiet>,
     grace: crate::keeper::GraceWatch,
+    pub(crate) no_old_spelling_at_start: bool,
+    pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
 }
 
 #[derive(Debug)]
