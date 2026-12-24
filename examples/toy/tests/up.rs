@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -62,6 +63,36 @@ fn planned_files(tail: &str, id: i64) -> [PathBuf; 3] {
     ]
 }
 
+fn toy_without_symbols() -> &'static Path {
+    static STRIPPED: OnceLock<PathBuf> = OnceLock::new();
+    STRIPPED.get_or_init(|| {
+        let built = Path::new(env!("CARGO_BIN_EXE_toy"));
+        let shared = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let bin = shared.join("toy-without-symbols");
+        let made = bin.join("toy");
+        let modified = |file: &Path| std::fs::metadata(file).and_then(|found| found.modified());
+        if modified(&made).is_ok_and(|at| at == modified(built).unwrap()) {
+            return made;
+        }
+        std::fs::create_dir_all(&bin).unwrap();
+        let partial = tempfile::tempdir_in(shared).unwrap();
+        let [stripped, landing_tests] =
+            ["toy", "toy-landing-tests"].map(|name| partial.path().join(name));
+        let strip = Command::new("strip")
+            .args(["--preserve-dates", "-o"])
+            .arg(&stripped)
+            .arg(built)
+            .output()
+            .unwrap();
+        assert!(strip.status.success(), "{strip:?}");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_toy-landing-tests"), &landing_tests)
+            .unwrap();
+        std::fs::rename(&landing_tests, bin.join("toy-landing-tests")).unwrap();
+        std::fs::rename(&stripped, &made).unwrap();
+        made
+    })
+}
+
 impl Kept {
     fn new(functions: &[&str]) -> Kept {
         let dir = tempfile::tempdir().unwrap();
@@ -97,7 +128,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
-            exe: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
+            exe: toy_without_symbols().to_path_buf(),
             scoped: false,
         };
         kept.json(&["schedule", "run", toy::FILE_UNWRITTEN]);
@@ -181,7 +212,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             _dir: dir,
             root,
             repo: seeded.repo,
-            exe: PathBuf::from(env!("CARGO_BIN_EXE_toy")),
+            exe: toy_without_symbols().to_path_buf(),
             scoped: true,
         };
         let payload = format!(r#"{{"function":"{strays}"}}"#);
@@ -216,7 +247,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 
     fn install(&self, marked: &[u8]) {
-        let mut image = std::fs::read(env!("CARGO_BIN_EXE_toy")).unwrap();
+        let mut image = std::fs::read(toy_without_symbols()).unwrap();
         image.extend_from_slice(marked);
         let partial = self.exe.with_file_name(".toy.partial");
         os::write_program(&partial, image).unwrap();
@@ -238,7 +269,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
-            .env(toy::POLL_MS_ENV, "100")
+            .env(toy::POLL_MS_ENV, "250")
             .env(toy::IDLE_MS_ENV, "250")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .env_remove(toy::REQUIRES_ENV)
@@ -817,7 +848,7 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
     };
-    let first = read(up("100", &path, &["--lanes", "1"]));
+    let first = read(up("250", &path, &["--lanes", "1"]));
     works_its_first_session(&kept, &first);
     let session = kept.session_job();
     let started_again_with = |before: &str, passed: &str| {
@@ -831,12 +862,12 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
 
     let before = kept.running_member(1);
     std::fs::write(&kills, "").unwrap();
-    let killed = up("150", &path, &["--change-setting", toy::POLL_MS_ENV]);
+    let killed = up("300", &path, &["--change-setting", toy::POLL_MS_ENV]);
     assert!(!killed.status.success() && !kills.exists(), "{killed:?}");
     assert_eq!(kept.member(1).as_ref(), Some(&before));
-    let new_poll = format!("{}=150", toy::POLL_MS_ENV);
+    let new_poll = format!("{}=300", toy::POLL_MS_ENV);
     assert!(!environment_of(&before).contains(&new_poll));
-    let finished = read(up("150", &path, &[]));
+    let finished = read(up("300", &path, &[]));
     assert_eq!(
         (
             &finished["installed"],
@@ -850,7 +881,7 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
 
     let before = kept.running_member(1);
     let new_path = format!("{}:{path}", kept.root.join("another-bin").display());
-    let changed = read(up("150", &new_path, &[]));
+    let changed = read(up("300", &new_path, &[]));
     assert_eq!(
         (
             &changed["installed"],
@@ -863,7 +894,7 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
     started_again_with(&before, &format!("PATH={new_path}"));
 
     let last = kept.running_member(1);
-    let same = read(up("150", &new_path, &["--lanes", "2"]));
+    let same = read(up("300", &new_path, &["--lanes", "2"]));
     assert_eq!(
         (&same["restarts"], &same["installed"]),
         (&false.into(), &"unchanged".into()),

@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -38,6 +39,9 @@ impl Build {
             why: error.to_string(),
         };
         let mut file = std::fs::File::open(path).map_err(unread)?;
+        if is_the_running_image(&file) {
+            return Build::running();
+        }
         Build::read_whole(&mut file).map_err(unread)
     }
 
@@ -108,6 +112,14 @@ impl std::fmt::Display for Build {
     }
 }
 
+fn is_the_running_image(file: &std::fs::File) -> bool {
+    let which = |found: std::fs::Metadata| (found.dev(), found.ino());
+    match (file.metadata(), std::fs::metadata(RUNNING_IMAGE)) {
+        (Ok(file), Ok(running)) => which(file) == which(running),
+        _ => false,
+    }
+}
+
 fn read_running() -> Result<Build, BuildUnread> {
     let kept = KeptDigests::of_this_user();
     let image = Path::new(RUNNING_IMAGE);
@@ -142,6 +154,21 @@ mod tests {
         assert_eq!(Build::parse(&"a".repeat(BUILD_HEX_DIGITS - 1)), None);
         assert_eq!(Build::parse(&"g".repeat(BUILD_HEX_DIGITS)), None);
         assert!(Build::parse(&"0".repeat(BUILD_HEX_DIGITS)).is_some());
+    }
+
+    #[test]
+    fn only_the_very_file_that_runs_is_taken_for_the_running_image() {
+        let running = crate::executable().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy");
+        std::fs::copy(&running, &copy).unwrap();
+        let is_it = |path| super::is_the_running_image(&std::fs::File::open(path).unwrap());
+        assert!(is_it(&running));
+        assert!(!is_it(&copy));
+        assert_eq!(
+            Build::of_file(&running).unwrap(),
+            Build::of_file(&copy).unwrap()
+        );
     }
 
     #[test]
