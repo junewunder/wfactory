@@ -378,6 +378,111 @@ fn a_file_committed_in_part_is_theirs_until_an_edit_and_then_not_known() {
 }
 
 #[test]
+fn a_new_file_committed_in_part_is_theirs_until_an_edit_and_then_not_known() {
+    let world = World::new();
+    let repo = world.repo();
+    let names = ["new", "notes/new"];
+    for name in names {
+        write(&repo, name, "rest\n");
+    }
+    world.starts("startup");
+    git(&repo, &["add", "-N", "new", "notes/new"]);
+    let patch = "\
+--- a/new
++++ b/new
+@@ -0,0 +1 @@
++part
+";
+    write(&world.folder(""), "patch", patch);
+    write(
+        &world.folder(""),
+        "notes patch",
+        &patch.replace("/new", "/notes/new"),
+    );
+    git(&repo, &["apply", "--cached", "../patch", "../notes patch"]);
+    git(&repo, &["commit", "-q", "-m", "part"]);
+    assert_eq!(
+        git(&repo, &["show", "HEAD:new", "HEAD:notes/new"]),
+        "part\npart\n"
+    );
+    assert_eq!(world.told(&repo, names), [UNTOUCHED; 2]);
+    write(&repo, "new", "rest\nmine\n");
+    assert_eq!(world.told(&repo, ["new"]), [NOT_KNOWN]);
+}
+
+#[test]
+fn an_untracked_file_stays_theirs_when_later_commits_add_and_remove_its_path() {
+    let world = World::new();
+    let repo = world.repo();
+    git(&repo, &["switch", "-q", "-c", "pulled"]);
+    for name in ["new", "link", "notes/new", "named/new"] {
+        write(&repo, name, "another's\n");
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "by accident"]);
+    git(&repo, &["rm", "-q", "-r", "new", "link", "notes", "named"]);
+    write(&repo, "named/kept", "another's\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "removed"]);
+    git(&repo, &["switch", "-q", "main"]);
+    for name in ["new", "notes/new", "named/new"] {
+        write(&repo, name, "theirs\n");
+    }
+    std::os::unix::fs::symlink("theirs", repo.join("link")).unwrap();
+    world.starts("startup");
+    git(&repo, &["merge", "-q", "--ff-only", "pulled"]);
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        "?? link\n?? named/new\n?? new\n?? notes/\n"
+    );
+    world.before_running(&repo, "make");
+    let names = ["new", "link", "notes/new", "named/new", "notes"];
+    assert_eq!(world.told(&repo, names), [UNTOUCHED; 5]);
+    for name in ["new", "notes/new", "named/new"] {
+        write(&repo, name, "theirs\nmine\n");
+    }
+    std::fs::remove_file(repo.join("link")).unwrap();
+    std::os::unix::fs::symlink("mine", repo.join("link")).unwrap();
+    assert_eq!(
+        world.told(&repo, ["new", "link", "notes/new", "named/new"]),
+        [NOT_KNOWN, NOT_KNOWN, SINCE, SINCE]
+    );
+}
+
+#[test]
+fn a_file_the_person_commits_on_another_branch_is_no_longer_theirs_after_they_switch_back() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "one", "theirs\n");
+    write(&repo, "new", "theirs\n");
+    world.starts("startup");
+    git(&repo, &["switch", "-q", "-c", "draft"]);
+    git(&repo, &["add", "new"]);
+    git(&repo, &["commit", "-q", "-a", "-m", "draft"]);
+    git(&repo, &["switch", "-q", "main"]);
+    write(&repo, "two", "theirs too\n");
+    git(&repo, &["commit", "-q", "-a", "-m", "main moves on"]);
+    world.before_editing(&repo, &repo.join("one"));
+    write(&repo, "one", "mine\n");
+    write(&repo, "new", "mine\n");
+    assert_eq!(world.told(&repo, ["one", "new"]), [NO; 2]);
+}
+
+#[test]
+fn a_change_whose_commit_was_undone_is_theirs_again() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "one", "theirs\n");
+    world.starts("startup");
+    git(&repo, &["commit", "-q", "-a", "-m", "too early"]);
+    git(&repo, &["reset", "-q", "HEAD~"]);
+    world.before_editing(&repo, &repo.join("one"));
+    assert_eq!(world.told(&repo, ["one"]), [UNTOUCHED]);
+    write(&repo, "one", "theirs\nmine\n");
+    assert_eq!(world.told(&repo, ["one"]), [SINCE]);
+}
+
+#[test]
 fn a_file_that_is_clean_because_its_change_is_stashed_is_still_theirs() {
     let world = World::new();
     let repo = world.repo();

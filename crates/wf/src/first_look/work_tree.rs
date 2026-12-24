@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
@@ -26,8 +26,15 @@ pub struct WorkTree {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committed {
+    pub id: String,
     pub path: Vec<u8>,
     pub blob: Option<String>,
+}
+
+impl Committed {
+    pub fn holds(&self, blob: &str) -> bool {
+        self.blob.as_deref() == Some(blob)
+    }
 }
 
 pub fn has_linked_trees(repository: &str) -> bool {
@@ -69,6 +76,14 @@ fn tree_that_lists(real: &Path) -> Option<WorkTree> {
 
 pub fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
+}
+
+fn paths_in(answer: &[u8]) -> HashSet<Vec<u8>> {
+    answer
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 fn repository_of(top: &Path) -> Option<PathBuf> {
@@ -176,30 +191,65 @@ impl WorkTree {
         head_then: Option<&str>,
         place: &Path,
     ) -> anyhow::Result<Vec<Committed>> {
-        let head_now = self.head()?;
-        if head_now.is_none() || head_now.as_deref() == head_then {
-            return Ok(Vec::new());
+        let now = self.head()?.into_iter().collect();
+        self.commits_of(&now, head_then, place)
+    }
+
+    pub fn heads_since(&self, since: Timestamp) -> anyhow::Result<BTreeSet<String>> {
+        if self.head()?.is_none() {
+            return Ok(BTreeSet::new());
         }
-        let range = head_then.map_or_else(|| String::from("HEAD"), |then| format!("{then}..HEAD"));
-        let answer = self.git(
-            &[
-                "log",
-                "--format=",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "--no-renames",
-                "--full-history",
-                "-m",
-                &range,
-            ],
-            Some(place),
+        let moves = self.git(
+            &["log", "-g", "--date=unix", "--format=%H %gd", "HEAD", "--"],
+            None,
             None,
         )?;
+        let mut heads = BTreeSet::new();
+        for line in String::from_utf8_lossy(&moves).lines() {
+            let (head, second) = line
+                .split_once(" HEAD@{")
+                .and_then(|(head, at)| Some((head, at.strip_suffix('}')?.parse::<i64>().ok()?)))
+                .with_context(|| format!("cannot read when HEAD moved: {line:?}"))?;
+            if second >= since.as_second() {
+                heads.insert(head.to_owned());
+            }
+        }
+        Ok(heads)
+    }
+
+    pub fn commits_of(
+        &self,
+        heads: &BTreeSet<String>,
+        head_then: Option<&str>,
+        place: &Path,
+    ) -> anyhow::Result<Vec<Committed>> {
+        if heads.iter().all(|head| Some(head.as_str()) == head_then) {
+            return Ok(Vec::new());
+        }
+        let known_then = head_then.map(|then| format!("^{then}"));
+        let mut asked = vec![
+            "log",
+            "--format=%H",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--full-history",
+            "-m",
+        ];
+        asked.extend(heads.iter().map(String::as_str));
+        asked.extend(known_then.as_deref());
+        let answer = self.git(&asked, Some(place), None)?;
         let mut parts = answer.split(|byte| *byte == 0);
         let mut commits = Vec::new();
-        while let Some(change) = parts.next() {
+        let mut id = String::new();
+        while let Some(part) = parts.next() {
+            let change = part.trim_ascii_start();
+            if change.is_empty() {
+                continue;
+            }
             if !change.starts_with(b":") {
+                id = String::from_utf8_lossy(change).into_owned();
                 continue;
             }
             let read = change
@@ -212,11 +262,42 @@ impl WorkTree {
             })?;
             let is_deleted = blob.iter().all(|digit| *digit == b'0');
             commits.push(Committed {
+                id: id.clone(),
                 path: path.to_vec(),
                 blob: (!is_deleted).then(|| String::from_utf8_lossy(blob).into_owned()),
             });
         }
         Ok(commits)
+    }
+
+    pub fn is_on_a_branch(&self, commit: &str) -> anyhow::Result<bool> {
+        let holds_it = self.git(
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                "--contains",
+                commit,
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ],
+            None,
+            None,
+        )?;
+        Ok(!holds_it.is_empty())
+    }
+
+    pub fn in_head(&self, place: &Path) -> anyhow::Result<HashSet<Vec<u8>>> {
+        if self.head()?.is_none() {
+            return Ok(HashSet::new());
+        }
+        let answer = self.git(
+            &["ls-tree", "-r", "-z", "--name-only", "HEAD"],
+            Some(place),
+            None,
+        )?;
+        Ok(paths_in(&answer))
     }
 
     pub fn committed_differently(
@@ -240,11 +321,7 @@ impl WorkTree {
             )?,
             None => self.git(&["ls-tree", "-r", "-z", "--name-only", now], None, None)?,
         };
-        Ok(answer
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect())
+        Ok(paths_in(&answer))
     }
 
     pub fn may_hold_work_aside(&self, since: Timestamp) -> anyhow::Result<bool> {

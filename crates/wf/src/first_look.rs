@@ -179,9 +179,8 @@ fn since(
     if !tree.is_uncommitted(place)? {
         return Ok(ChangedBefore::No);
     }
-    let commits = tree.commits_since(look.head.as_deref(), place)?;
-    let history_tells = committed::of(found, &commits);
-    if history_tells == Tells::AllOfIt {
+    let history_tells = committed::of(tree, place, look, found)?;
+    if history_tells == Tells::TheContentKept {
         return Ok(ChangedBefore::No);
     }
     let file = tree.folder().join(place);
@@ -192,9 +191,13 @@ fn since(
         Content::Blob(blob) => content::blob_of(tree, place)?.as_ref() != Some(blob),
         Content::NotHashed => content::is_changed_after(&file, look.looked_at)?,
     };
-    Ok(if !changed {
-        ChangedBefore::AndUntouchedSince
-    } else if seen_committed {
+    if !changed {
+        return Ok(ChangedBefore::AndUntouchedSince);
+    }
+    let is_committed = seen_committed
+        || history_tells == Tells::TheChange
+        || committed::is_kept_on_a_branch(tree, place, look, found)?;
+    Ok(if is_committed {
         ChangedBefore::No
     } else if history_tells == Tells::PerhapsAPart {
         ChangedBefore::NotKnown
@@ -213,18 +216,23 @@ fn since_in_a_folder(
     if uncommitted.is_empty() {
         return Ok(ChangedBefore::No);
     }
+    let file = tree.folder().join(place);
+    let now_there = file.symlink_metadata().is_ok();
+    if now_there && !content::is_changed_after(&file, look.looked_at)? {
+        return Ok(ChangedBefore::AndUntouchedSince);
+    }
     let mut commits = tree.commits_since(look.head.as_deref(), place)?;
     commits.retain(|commit| commit.blob.is_some());
+    let in_head = tree.in_head(place)?;
     let mut all_committed = true;
     for entry in &uncommitted {
         let path = content::path_in(entry)?;
-        all_committed &= commits.iter().any(|commit| commit.path == path);
+        all_committed &= in_head.contains(path) && commits.iter().any(|commit| commit.path == path);
     }
     if all_committed {
         return Ok(ChangedBefore::No);
     }
-    let file = tree.folder().join(place);
-    if file.symlink_metadata().is_err() {
+    if !now_there {
         return Ok(ChangedBefore::NotKnown);
     }
     let was_there = if is_the_folder {
@@ -232,9 +240,7 @@ fn since_in_a_folder(
     } else {
         content::was_there_at(&file, look.looked_at)
     };
-    Ok(if !content::is_changed_after(&file, look.looked_at)? {
-        ChangedBefore::AndUntouchedSince
-    } else if was_there {
+    Ok(if was_there {
         ChangedBefore::AndSince
     } else {
         ChangedBefore::NotKnown

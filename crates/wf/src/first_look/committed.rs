@@ -1,37 +1,69 @@
 use std::collections::HashSet;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use jiff::Timestamp;
 use store::Store;
 use tracker::{Content, FirstLook, FirstLooks, FoundChanged};
 
 use super::content::path_in;
-use super::work_tree::{Committed, WorkTree};
+use super::work_tree::WorkTree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tells {
-    AllOfIt,
+    TheContentKept,
+    TheChange,
     PerhapsAPart,
     None,
 }
 
-pub fn of(found: &FoundChanged, commits: &[Committed]) -> Tells {
+pub fn of(
+    tree: &WorkTree,
+    place: &Path,
+    look: &FirstLook,
+    found: &FoundChanged,
+) -> anyhow::Result<Tells> {
+    let commits = tree.commits_since(look.head.as_deref(), place)?;
     let took_in_content = commits.iter().any(|commit| commit.blob.is_some());
     let was_only_in_the_folder = found.untracked && !found.staged;
-    let took_in_all = match &found.content {
+    let took_in_the_change = match &found.content {
+        Content::Blob(kept) if commits.iter().any(|commit| commit.holds(kept)) => {
+            return Ok(Tells::TheContentKept);
+        }
+        Content::Blob(_) => false,
         Content::Deleted => commits.iter().any(|commit| commit.blob.is_none()),
-        _ if was_only_in_the_folder => took_in_content,
-        Content::Blob(kept) => commits
-            .iter()
-            .any(|commit| commit.blob.as_ref() == Some(kept)),
-        Content::NotHashed => false,
+        Content::NotHashed => {
+            took_in_content
+                && was_only_in_the_folder
+                && tree.in_head(place)?.contains(place.as_os_str().as_bytes())
+        }
     };
-    if took_in_all {
-        Tells::AllOfIt
+    Ok(if took_in_the_change {
+        Tells::TheChange
     } else if took_in_content {
         Tells::PerhapsAPart
     } else {
         Tells::None
+    })
+}
+
+pub fn is_kept_on_a_branch(
+    tree: &WorkTree,
+    place: &Path,
+    look: &FirstLook,
+    found: &FoundChanged,
+) -> anyhow::Result<bool> {
+    let Content::Blob(kept) = &found.content else {
+        return Ok(false);
+    };
+    let heads = tree.heads_since(look.looked_at)?;
+    let commits = tree.commits_of(&heads, look.head.as_deref(), place)?;
+    for commit in commits.iter().filter(|commit| commit.holds(kept)) {
+        if tree.is_on_a_branch(&commit.id)? {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
