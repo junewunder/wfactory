@@ -1671,6 +1671,7 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
+fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
 fn Cx::session_until_settled(&mut self, &Workspace, &Ask, u32) -> Result<Said, Stop>, in impl Cx<'_>
@@ -1713,6 +1714,7 @@ fn Factory::max_refusals(self, u32) -> Factory, in impl Factory
 fn Factory::max_sessions(self, u32) -> Factory, in impl Factory
 fn Factory::memory_reserve(self, u64) -> Factory, in impl Factory
 fn Factory::named_worker(self, &str, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
+fn Factory::names_factories_within(self, fn(&std::path::Path) -> std::collections::BTreeMap<String, String>) -> Factory, in impl Factory
 fn Factory::needs_github_sign_in(self) -> Factory, in impl Factory
 fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
@@ -2168,6 +2170,7 @@ fn os::Os::manager_answers(&self) -> Result<(), os::Unreachable>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
+fn os::Os::names_other_factories(&self) -> bool
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>

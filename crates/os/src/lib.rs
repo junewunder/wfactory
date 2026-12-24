@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::admits::{ADMISSION_DIR_ENV, Admits};
+pub use crate::admits::{ADMISSION_DIR_ENV, Admits, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED};
 pub use crate::another_looks_first::AnotherLooksFirst;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
 pub use crate::build::{
@@ -219,6 +219,9 @@ pub trait Os {
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>;
     fn admission(&self) -> Result<Admission, NotAdmitted>;
+    fn names_other_factories(&self) -> bool {
+        true
+    }
     fn manager_answers(&self) -> Result<(), Unreachable> {
         Err(Unreachable {
             why: String::from(SERVICES_UNSUPPORTED),

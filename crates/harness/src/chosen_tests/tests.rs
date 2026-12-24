@@ -75,6 +75,7 @@ fn a_pass_of_chosen_tests_is_never_taken_for_a_pass_of_the_whole_check() {
     let gate = Gate::of(
         &chosen(&["-p lane --lib"], "it covers it").unwrap(),
         &RedBase::Strict,
+        &RunAs::default(),
     );
     let [Check::Run(but_tests), Check::Run(tests)] = &gate.checks[..] else {
         panic!("not the lints and the tests: {:?}", gate.checks);
@@ -92,7 +93,11 @@ fn a_pass_of_chosen_tests_is_never_taken_for_a_pass_of_the_whole_check() {
         gate.command(),
         "cargo xtask quick && cargo xtask test -p lane --lib"
     );
-    let no_test = Gate::of(&chosen(&[], "prose").unwrap(), &RedBase::Strict);
+    let no_test = Gate::of(
+        &chosen(&[], "prose").unwrap(),
+        &RedBase::Strict,
+        &RunAs::default(),
+    );
     assert_eq!(no_test.command(), "cargo xtask quick");
 }
 
@@ -100,7 +105,9 @@ fn a_pass_of_chosen_tests_is_never_taken_for_a_pass_of_the_whole_check() {
 fn the_status_says_what_passed_and_only_the_tests_are_compared_with_a_red_base() {
     let compare = RedBase::read(Some("compare")).unwrap();
     let chosen = chosen(&["-p lane --lib"], "it covers it").unwrap();
-    let says = |red_base: &RedBase| Gate::of(&chosen, red_base).result_on_a_later_head();
+    let says = |red_base: &RedBase| {
+        Gate::of(&chosen, red_base, &RunAs::default()).result_on_a_later_head()
+    };
     assert_eq!(says(&RedBase::Strict), CHOSEN_PASSED);
     assert_eq!(says(&compare), CHOSEN_NO_NEW_FAILURES);
     for description in [CHOSEN_PASSED, CHOSEN_NO_NEW_FAILURES] {
@@ -110,7 +117,7 @@ fn the_status_says_what_passed_and_only_the_tests_are_compared_with_a_red_base()
         );
     }
     let compared: Vec<bool> = chosen
-        .checks(&compare)
+        .checks(&compare, &RunAs::default())
         .iter()
         .map(|check| matches!(check, Check::Run(run) if run.red_at_base.is_some()))
         .collect();
@@ -121,7 +128,7 @@ fn the_status_says_what_passed_and_only_the_tests_are_compared_with_a_red_base()
 fn each_target_is_a_check_of_its_own_so_one_the_base_lacks_hides_no_failure_of_another() {
     let chosen = chosen(&["-p lane --lib", "-p wfactory --bin wfactory"], "both").unwrap();
     let commands: Vec<String> = chosen
-        .checks(&RedBase::read(Some("compare")).unwrap())
+        .checks(&RedBase::read(Some("compare")).unwrap(), &RunAs::default())
         .iter()
         .filter_map(|check| match check {
             Check::Run(run) => Some(run.command.join(" ")),

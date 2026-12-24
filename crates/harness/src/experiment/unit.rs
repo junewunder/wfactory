@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use experiments::{Answer, Id, PlannedTrial, Record, Records, SessionCount, State, Trials};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use wf::{
 use super::admission;
 use crate::arm;
 use crate::intake::marked;
+use crate::trial_run::{self, room};
 
 pub const KIND: &str = "experiment";
 pub const LANE: &str = "experiments";
@@ -138,6 +139,15 @@ impl Planned {
     }
 }
 
+impl Planned {
+    fn its_state_dir(&self, state_dir: &Path, trial: &PlannedTrial) -> Result<PathBuf> {
+        let PlannedTrial {
+            case, repeat, arm, ..
+        } = trial;
+        trial_run::its_state_dir(state_dir, self.record.id(), case, arm, *repeat)
+    }
+}
+
 impl SoFar {
     fn then(&self, limit: Option<u32>) -> Then {
         let flipped = self.flipped_to_fail;
@@ -248,7 +258,16 @@ pub fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 ),
             });
         }
-        let ran = cx.run(&workspace, run)?;
+        let its_state_dir = planned.its_state_dir(cx.state_dir(), &planned.trials[next]);
+        let ran = cx.run_leaving_out(&workspace, run, &|launched, now| {
+            let waited = its_state_dir
+                .as_deref()
+                .map(|at| room::read(at, launched, now));
+            match waited {
+                Ok(Ok(waited)) => waited,
+                Ok(Err(_)) | Err(_) => SignedDuration::ZERO,
+            }
+        })?;
         if !ran.succeeded() {
             return Ok(Outcome::HandedBack {
                 why: unrecorded(&ran),

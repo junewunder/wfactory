@@ -575,6 +575,16 @@ pub struct Room {
 }
 
 impl Room {
+    pub(crate) fn unname_all_but(&mut self, own_prefix: &str) {
+        let promised = self.promised.iter_mut().map(|promise| &mut promise.name);
+        let holders = self.slots.iter_mut().flat_map(|slot| &mut slot.held_by);
+        for name in promised.chain(holders) {
+            if !name.as_str().starts_with(own_prefix) {
+                *name = JobName::of_another_factory();
+            }
+        }
+    }
+
     pub fn holding_only_the_largest_returns(mut self) -> Room {
         let mut returning: Vec<&mut Promise> = self
             .promised

@@ -23,8 +23,8 @@ use crate::show::{
 };
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
-    Unreachable, systemd_unit_env, systemd_unit_text,
+    Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised, Reserved, Service,
+    StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -61,6 +61,7 @@ pub struct Systemd {
     loadavg: PathBuf,
     cores_online: PathBuf,
     admits: Admits,
+    names_other_factories: bool,
     limit: Duration,
     read_limits: ReadLimits,
     pub(crate) launch_limits: LaunchLimits,
@@ -85,6 +86,7 @@ impl Default for Systemd {
             loadavg: PathBuf::from(LOADAVG),
             cores_online: PathBuf::from(ONLINE),
             admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
+            names_other_factories: std::env::var_os(OTHER_FACTORIES_ENV).is_none(),
             limit: DEFAULT_LIMIT,
             read_limits: READ_LIMITS,
             launch_limits: LAUNCH_LIMITS,
@@ -436,6 +438,10 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 }
 
 impl Os for Systemd {
+    fn names_other_factories(&self) -> bool {
+        self.names_other_factories
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
