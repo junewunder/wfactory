@@ -18,6 +18,7 @@ pub const FAST_DEATHS_TO_LEAVE_DOWN: usize = 2;
 pub use tracker::{KEEPER_ACTOR, LANDER_SEAT};
 pub const NO_LONGER_WANTED: &str = "the run no longer wants it";
 pub const STACK_GATE_TAG: &str = "stack-lander:";
+const NAMED_TESTS: &str = "named-tests";
 pub const LEFT_BY_A_FAILED_ROUND: &str = "the round that started it failed before it ended";
 pub const LEFT_BY_AN_EARLIER_LANDER: &str = "the stack lander that started it is gone";
 pub const STOPPED_AT_STOP_TIME: &str = "the run reached its stop time and its grace period ran out, so the keeper stopped this attempt's work";
@@ -124,9 +125,15 @@ pub fn stack_gate_job_tag(run: Option<RunId>, commit: &str, began: Timestamp) ->
     format!("{lander}{commit}:{}", began.as_millisecond())
 }
 
+pub fn stack_named_tests_job_tag(run: Option<RunId>, commit: &str, began: Timestamp) -> String {
+    stack_gate_job_tag(run, &format!("{NAMED_TESTS}:{commit}"), began)
+}
+
 pub(crate) fn commit_a_stack_gate_ran_at(tag: &str) -> Option<&str> {
     let (lander_and_commit, _began) = tag.strip_prefix(STACK_GATE_TAG)?.rsplit_once(':')?;
-    lander_and_commit.rsplit(':').next()
+    let mut from_the_end = lander_and_commit.rsplit(':');
+    let commit = from_the_end.next()?;
+    (from_the_end.next() != Some(NAMED_TESTS)).then_some(commit)
 }
 
 pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec<String>, Error> {
@@ -856,7 +863,23 @@ impl<'a> Keeper<'a> {
 mod tests {
     use tracker::{RunId, SCOPE_SEATS_FROM, STACK_LANDER_SEAT};
 
-    use super::MemberTag;
+    use super::{
+        MemberTag, STACK_GATE_TAG, commit_a_stack_gate_ran_at, stack_gate_job_tag, stack_gate_tag,
+        stack_named_tests_job_tag,
+    };
+
+    #[test]
+    fn a_run_of_named_tests_is_the_stack_landers_and_never_read_as_its_gate() {
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        for run in [None, Some(RunId(7))] {
+            let gate = stack_gate_job_tag(run, "a3f1c5", at);
+            assert_eq!(commit_a_stack_gate_ran_at(&gate), Some("a3f1c5"));
+            let tests = stack_named_tests_job_tag(run, "a3f1c5", at);
+            assert_eq!(commit_a_stack_gate_ran_at(&tests), None);
+            let of_the_lander = run.map_or(String::from(STACK_GATE_TAG), stack_gate_tag);
+            assert!(tests.starts_with(&of_the_lander), "{tests}");
+        }
+    }
 
     #[test]
     fn a_member_tag_reads_back_and_is_never_taken_for_a_step() {

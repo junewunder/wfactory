@@ -2,6 +2,7 @@ pub mod budgets;
 pub mod build;
 pub mod keys;
 mod managers;
+pub mod named;
 mod outside;
 pub mod passes;
 pub mod pool;
@@ -195,6 +196,15 @@ fn forget_what_failed(
     if failed.peek().is_none() {
         return Ok(());
     }
+    forget_passes_of(root, folder, failed, now)
+}
+
+fn forget_passes_of<'r>(
+    root: &Path,
+    folder: &Path,
+    failed: impl IntoIterator<Item = &'r Ran<'r>>,
+    now: Timestamp,
+) -> std::io::Result<()> {
     let mut passes = Passes::kept_in(folder);
     for ran in failed {
         passes.remove_all_of(&in_the_workspace(root, ran.executable));
@@ -1623,6 +1633,35 @@ mod tests {
             (judged, ran, said)
         }
 
+        fn named_tests(&self, tests: &[&str]) -> (Result<(), String>, String) {
+            let tests: Vec<String> = tests.iter().copied().map(String::from).collect();
+            let mut said = String::new();
+            let judged = named::run_them(self.0.path(), &tests, &TWO_AT_ONCE, NOON, &mut |text| {
+                said.push_str(text);
+            });
+            (judged.map_err(|error| format!("{error:#}")), said)
+        }
+
+        fn only_the_named_tests_run(&self) {
+            let reads = "apart/tests/reads.rs: reads";
+            let starts = "high/tests/starts.rs: starts";
+            let not_here = ["gone/tests/gone.rs: a", "apart/tests/reads.rs: gone"];
+            let (judged, said) = self.named_tests(&[reads, starts, not_here[0], not_here[1]]);
+            assert_eq!(
+                judged.unwrap_err(),
+                format!("tests: 2 failed:\nfailed test: {reads}\nfailed test: {starts}"),
+                "{said}"
+            );
+            assert!(!said.contains("by_a_build_script"), "{said}");
+            let (judged, said) = self.named_tests(&not_here);
+            judged.unwrap();
+            assert!(said.contains("gone/tests/gone.rs"), "{said}");
+            let (unreadable, _) = self.named_tests(&["reads"]);
+            assert!(unreadable.unwrap_err().contains("FILE: NAME"));
+            self.write("README.md", "whole\n");
+            self.named_tests(&[reads]).0.unwrap();
+        }
+
         fn test_programs(&self, sources: &[&str]) -> Vec<Vec<u8>> {
             let built = build::built(self.0.path(), &[String::from("--workspace")]).unwrap();
             let program = |source: &&str| {
@@ -1692,5 +1731,6 @@ mod tests {
             ],
             "{said}"
         );
+        checkout.only_the_named_tests_run();
     }
 }

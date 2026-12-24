@@ -472,6 +472,7 @@ fn lands_stacks_while(harness: &Harness, gh: &FakeGh, lanes_work: impl Fn() -> b
                     Gated::Failed {
                         why: format!("{GATE}: {}", ran.status),
                         output: String::from_utf8(ran.stdout).unwrap(),
+                        failed_tests: Vec::new(),
                     }
                 })
             })

@@ -140,6 +140,12 @@ Everything it promises nothing about is the factory's own Rust.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
   Before that full check starts, the quick check judges each one left out alone: one that fails twice there goes back to its unit at once.
   One that passes alone fails only together with another change: it waits until the others landed or went back, is tried again on what landed, and goes back only for failing twice alone there.
+  `Factory::stack_lander_sorts_by_tests` names the pattern that reads the failed tests from the full check's output, and a check whose command runs only the tests put after it.
+  When the full check then fails on a stack of several and names tests, wf runs those tests again on the whole stack, and after it on the branch.
+  If the stack fails them again and the branch passes, the quick check and those tests find the changes that break them, as the quick check does alone: no other full check runs before the one on all the others together.
+  If the stack passes them, they fail only sometimes: `stack_lander.tests_fail_only_sometimes` names them, nothing is left out, and the full check runs once more on the whole stack.
+  The stack is halved, with a full check for each part, when the full check names no test, when it hits its time limit, when the branch fails the tests too, when their run gives no verdict, or when a stack checked once more fails again on tests that then pass.
+  The command has to pass a test the tree does not have, since the change that adds it may be in the other part.
   Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
   A pull request that gets new commits during the check still lands as it was checked, with the stack.
   When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
@@ -148,7 +154,7 @@ Everything it promises nothing about is the factory's own Rust.
   The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
   With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
-  This repo's quick check is `cargo xtask quick`.
+  This repo's quick check is `cargo xtask quick`, and `cargo xtask named-tests` runs its failed tests again.
   When the check fails with the disk below the floor for starting jobs, it runs again on the same commit once there is room, up to 3 more times, and only then gives no verdict.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.

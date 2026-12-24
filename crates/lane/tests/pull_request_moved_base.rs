@@ -87,6 +87,7 @@ impl<'h> Landing<'h> {
                 Gated::Failed {
                     why: String::from("exit code 1"),
                     output: failure.clone(),
+                    failed_tests: Vec::new(),
                 }
             })
         })
