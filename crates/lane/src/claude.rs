@@ -510,6 +510,7 @@ pub fn mcp_config(tools_command: &[String]) -> Value {
                 "type": "stdio",
                 "command": command,
                 "args": args,
+                "alwaysLoad": true,
             }
         }
     })
@@ -1106,7 +1107,7 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
         assert_eq!(
             config,
-            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"]}}})
+            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"], "alwaysLoad": true}}})
         );
         let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
         assert!(config_at < allowed_at);
@@ -1207,6 +1208,32 @@ mod tests {
         let at = argv.iter().position(|arg| arg == "--resume").unwrap();
         assert_eq!(argv[at + 1], "earlier");
         assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    }
+
+    #[test]
+    fn every_session_has_the_harnesss_tools_in_its_prompt_from_the_first_turn() {
+        for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
+            for session in [
+                SessionStart::Fresh { id: "s1".into() },
+                SessionStart::Continues { id: "s1".into() },
+            ] {
+                let env = SessionEnv {
+                    submit_command: vec![String::from("wf"), String::from("submit")],
+                    may_run: Vec::new(),
+                    workspace: PathBuf::from("/work"),
+                    tools_command: Some(vec![String::from("wf"), String::from("mcp")]),
+                    choice: choice.clone(),
+                    session,
+                };
+                let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+                let config_at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+                let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
+                assert_eq!(
+                    config["mcpServers"]["wf"]["alwaysLoad"], true,
+                    "Mark the harness's server alwaysLoad in mcp_config, or the session looks its tools up before it can read its issue: {argv:?}"
+                );
+            }
+        }
     }
 
     #[test]
