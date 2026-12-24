@@ -153,10 +153,7 @@ fn a_session_learns_which_new_test_needs_its_uncommitted_fix_while_its_full_chec
     assert!(checked.contains("xtask_check passed"), "{checked}");
     let read = |name: &str| std::fs::read_to_string(github.world.at(name)).unwrap();
     assert_eq!(read("before"), read("after"));
-    assert_eq!(
-        read("tested"),
-        "test --no-fail-fast -p greeter --test greets\n".repeat(2)
-    );
+    assert_eq!(read("tested"), "test -p greeter --test greets\n".repeat(2));
     assert_no_copy_is_left(&github);
 }
 

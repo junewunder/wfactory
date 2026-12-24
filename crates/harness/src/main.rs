@@ -271,7 +271,7 @@ fn cargo_jobs() -> Vec<Run> {
 fn runs_new_tests() -> Run {
     Run {
         name: test_target::TEST_JOB.into(),
-        command: ["cargo", "test", "--no-fail-fast"].map(String::from).into(),
+        command: ["cargo", "test"].map(String::from).into(),
         slots: Vec::new(),
         ..Run::from(&check())
     }
