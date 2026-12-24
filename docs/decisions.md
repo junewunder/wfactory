@@ -1218,11 +1218,12 @@ Given up: a stall under a second, and the count of a follower that dies, or read
 ### The harness's tests run their jobs from a stand-in for systemd
 
 A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
-The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
-One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+The tests of `crates/harness` ask what a program does, so a python program runs their jobs.
+Each call starts Python anew, so it imports one compiled module all tests share, without the slow `json`.
+One table of jobs runs on it and on real systemd, or it could drift.
 A job waits there until its starter has ended, or a lane killed in between never logs its session.
 A memory cap is taken and not enforced, because every stack gate has one.
-A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+A fence or a user service is refused, naming the real systemd.
 
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
