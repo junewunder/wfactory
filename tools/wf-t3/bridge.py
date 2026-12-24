@@ -200,7 +200,8 @@ def machine_view(name, command, local=None):
     return dict(machine=host(name, command), run=s.get('run'), active=active(s), attended=s.get('attended'), counts=s.get('counts'), lanes=lanes, goal_lanes=goal_lanes,
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
                 broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'),
-                not_read=s.get('not_read') or [], faults_not_judged=s.get('faults_not_judged') or [])
+                not_read=s.get('not_read') or [], faults_not_judged=s.get('faults_not_judged') or [],
+                faults_not_over=s.get('faults_not_over') or [])
 
 
 def views(local=None, every=None):
@@ -547,6 +548,7 @@ def failure_key(name, kind, reason):
 
 def machine_fault_news(name, told, outcome, view, slow_looks=0):
     """Only a status that read what shows a factory fault can clear it, and only a news reply can resolve a news error.
+    A fault the factory calls not over keeps its key told while it does not stand, so it wakes nobody when it stands again.
     slow_looks counts the looks in a row whose status took too long: a busy machine is slow once, so the first is no fault."""
     kind, value = outcome
     if view.get('unreachable') and kind in (None, 'stopped'):
@@ -565,7 +567,7 @@ def machine_fault_news(name, told, outcome, view, slow_looks=0):
             return kind in ('news', 'news_error', 'superseded')
         if key == f'status_slow:{name}' and stays_slow:
             return True
-        return view.get('faults') is not None and key not in view.get('faults_not_judged', [])
+        return view.get('faults') is not None and key not in view.get('faults_not_judged', []) and key not in view.get('faults_not_over', [])
 
     return fault_news([key for key in told if observed(key)], faults)
 

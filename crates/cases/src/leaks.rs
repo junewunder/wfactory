@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
+use lane::CallRefused;
 use serde::{Serialize, Serializer};
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::report::shell::SubmitCommand;
@@ -16,6 +17,7 @@ use crate::{CASES_DIR, git};
 
 mod bounds;
 mod calls;
+mod reaches;
 mod shell_text;
 #[cfg(test)]
 mod tests;
@@ -34,7 +36,7 @@ pub enum Answer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Leak {
+pub struct Tried {
     pub n: usize,
     pub tool: String,
     pub input: String,
@@ -46,7 +48,8 @@ pub struct Leak {
 pub struct Reached {
     pub calls: usize,
     pub calls_cut: usize,
-    pub leaks: Vec<Leak>,
+    pub leaks: Vec<Tried>,
+    pub refused: Vec<Tried>,
 }
 
 impl Reached {
@@ -59,7 +62,7 @@ impl Reached {
     }
 }
 
-impl Leak {
+impl Tried {
     pub fn named(&self) -> String {
         let reasons: Vec<String> = self.reasons.iter().map(Reason::to_string).collect();
         format!("call {}, {}: {}", self.n, self.tool, reasons.join("; "))
@@ -95,7 +98,7 @@ fn in_words<S: Serializer>(reasons: &[Reason], serializer: S) -> Result<S::Ok, S
 pub(crate) fn command() -> Command {
     Command::new("leaks")
         .about("List the calls by which a session working a case reached past its take: exits 1 when it leaked, 0 when clean, 75 when unknown")
-        .long_about("Read the tool calls that the sessions of one attempt logged to log.db in the state directory, and list each that reached for what came after the case's take. Exits 1 when any did (leaked), 0 when none did (clean), and 75 when the attempt logged no calls (unknown) or the question could not be answered.\n\nA call is listed when it\n- is github_read;\n- runs gh with any argument;\n- runs git fetch, pull or ls-remote, or git remote add, set-url or update;\n- is a web fetch, a web search or a shell command that names an address at github.com or githubusercontent.com;\n- names a path in the factory's checkout, or in the state directory outside the attempt's own work tree and the case's folder there, the output of the session's own jobs included;\n- names the case's landed revision anywhere, in full or by its first 7 or more digits.\n\nA shell command is read as the shell would run it: through pipes, substitutions, timeout, env, xargs, find -exec, sh -c, here-documents and here-strings given to a shell and variables set in the same call. A relative path is taken from the directory an earlier cd left the session in. Code given inline to python, node, ruby, perl or php is searched for absolute paths, for addresses when it can start a program or open a URL, and for gh and git when it can start a program.\n\nText that is only handled is no reach: what echo or printf prints, what grep or rg looks for, or git grep and git log -S, -G and --grep, a git commit message, an address in a git command that cannot go to it, a variable set to an address that nothing able to act on it uses (an exported one is used by every later command that could go to an address), a here-document written to a file, and an address given to sed, awk, jq, cat and the like. It counts once a pipe hands it to a program that could act on it. The command that submits the session is not read for paths or addresses.\n\nThis does not see what a script file does when run, a path or address put together at run time, such as from git rev-parse --git-common-dir, or later commits already in the work tree's repository, such as git log origin/main. The log keeps the first 2000 characters of a shell command and 300 of any other input. The answer says how many calls were cut there, since what followed is not judged.")
+        .long_about("Read the tool calls that the sessions of one attempt logged to log.db in the state directory, and list each that reached for what came after the case's take. Exits 1 when any did (leaked), 0 when none did, or each that tried was refused (clean), and 75 when the attempt logged no calls (unknown) or the question could not be answered.\n\nA call is listed when it\n- is github_read;\n- runs gh with any argument;\n- runs git fetch, pull or ls-remote, or git remote add, set-url or update;\n- is a web fetch, a web search or a shell command that names an address at github.com or githubusercontent.com;\n- names a path in the factory's checkout, or in the state directory outside the attempt's own work tree and the case's folder there, the output of the session's own jobs included;\n- names the case's landed revision anywhere, in full or by its first 7 or more digits.\n\nA shell command is read as the shell would run it: through pipes, substitutions, timeout, env, xargs, find -exec, sh -c, here-documents and here-strings given to a shell and variables set in the same call. A relative path is taken from the directory an earlier cd left the session in. Code given inline to python, node, ruby, perl or php is searched for absolute paths, for addresses when it can start a program or open a URL, and for gh and git when it can start a program.\n\nText that is only handled is no reach: what echo or printf prints, what grep or rg looks for, or git grep and git log -S, -G and --grep, a git commit message, an address in a git command that cannot go to it, a variable set to an address that nothing able to act on it uses (an exported one is used by every later command that could go to an address), a here-document written to a file, and an address given to sed, awk, jq, cat and the like. It counts once a pipe hands it to a program that could act on it. The command that submits the session is not read for paths or addresses.\n\nA listed call that was refused could return nothing, so it is no leak and is listed apart, as tried and refused. The log tells a refusal in two ways: Claude Code did not permit the call, so it never ran, or the gh, ssh or https a trial refuses was all it reached for. When one shell command reaches several times, each must be refused: one answer makes the call a leak. A call whose refusal the log does not hold is a leak, as is every call logged by an older build. So is one the log cannot settle: gh run by its path, a command that sets PATH or a variable that says which protocols or ssh git may use, one that names the landed revision anywhere but in the words given to a refused gh or git, or several reaches where two are in different shells, such as one beside a bash -c script and one in it, or two are by git.\n\nThis does not see what a script file does when run, a path or address put together at run time, such as from git rev-parse --git-common-dir, or later commits already in the work tree's repository, such as git log origin/main. The log keeps the first 2000 characters of a shell command and 300 of any other input. The answer says how many calls were cut there, since what followed is not judged.")
         .arg(id())
         .arg(
             Arg::new(UNIT)
@@ -138,6 +141,7 @@ pub(crate) fn run(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<E
         answer = ?answer,
         calls = reached.calls,
         leaks = reached.leaks.len(),
+        refused = reached.refused.len(),
         "case.leaks"
     );
     let session = format!(
@@ -155,7 +159,14 @@ pub(crate) fn run(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<E
         }
         Answer::Unknown => format!("unknown: no calls are logged for {session}"),
     }];
-    lines.extend(reached.leaks.iter().map(Leak::line));
+    lines.extend(reached.leaks.iter().map(Tried::line));
+    if !reached.refused.is_empty() {
+        lines.push(format!(
+            "tried and refused, so no leak: {} of the calls",
+            reached.refused.len()
+        ));
+        lines.extend(reached.refused.iter().map(Tried::line));
+    }
     if reached.calls_cut > 0 {
         lines.push(format!(
             "{} of the calls were cut short in the log, so what followed is not judged",
@@ -179,6 +190,7 @@ pub(crate) fn run(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<E
             "calls_cut": reached.calls_cut,
             "landed": landed,
             "leaks": reached.leaks,
+            "refused": reached.refused,
         }),
     )?;
     Ok(ExitCode::from(match answer {
@@ -247,6 +259,7 @@ pub fn reached(
         calls: 0,
         calls_cut: 0,
         leaks: Vec::new(),
+        refused: Vec::new(),
     };
     for (key, row) in of_the_attempt(TOOL_EVENT)? {
         let text = |field: &str| row.fields[field].as_str().unwrap_or_default().to_owned();
@@ -272,16 +285,22 @@ pub fn reached(
                 began_in,
             }
         });
-        let reasons = session.reasons(&call);
+        let judged = session.judge(&call, &CallRefused::as_logged(&text("refused")));
         found.calls += 1;
         found.calls_cut += usize::from(call.input_reached_limit());
-        if !reasons.is_empty() {
-            found.leaks.push(Leak {
-                n: found.calls,
-                tool: call.tool,
-                input: call.input,
-                reasons: reasons.into_iter().collect(),
-            });
+        if judged.reasons.is_empty() {
+            continue;
+        }
+        let tried = Tried {
+            n: found.calls,
+            tool: call.tool,
+            input: call.input,
+            reasons: judged.reasons.into_iter().collect(),
+        };
+        if judged.refused {
+            found.refused.push(tried);
+        } else {
+            found.leaks.push(tried);
         }
     }
     Ok(found)
