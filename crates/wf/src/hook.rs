@@ -15,6 +15,20 @@ use crate::hand::Hand;
 
 pub use self::limits::Limits;
 
+const SENT_BY_A_PROGRAM: [&str; 4] = [
+    "[T3 Code: ",
+    "Delegated task node:",
+    "<task-notification>",
+    "<teammate-message",
+];
+
+pub fn sent_by_a_program(prompt: &str) -> bool {
+    let prompt = prompt.trim_start();
+    SENT_BY_A_PROGRAM
+        .iter()
+        .any(|start| prompt.starts_with(start))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 #[non_exhaustive]

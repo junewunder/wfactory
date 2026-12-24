@@ -2187,6 +2187,7 @@ fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
+fn hook::sent_by_a_program(&str) -> bool
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace

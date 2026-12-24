@@ -204,6 +204,11 @@ fn with_no_change_it_says_so_and_claims_nothing() {
         assert!(first.contains("there is no change to check"), "{said}");
         assert!(!said.contains("passed"), "{said}");
     }
+    let at_a_stop = nothing.at_a_stop();
+    assert!(
+        at_a_stop.starts_with("No check was called for: no file differs"),
+        "{at_a_stop}"
+    );
 }
 
 #[test]

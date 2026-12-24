@@ -10,6 +10,10 @@ use test_services::command_in_world;
 const ONLY_TYPES_PASSED: &str =
     "Checked on these files: types. Not checked: browser tests (never run).";
 
+const NOTHING_EVER_RAN: &str =
+    "Checked on these files: nothing. Not checked: types (never run), browser tests (never run).";
+const NO_CHECK_CALLED_FOR: &str = "No check was called for: no file differs from where this branch left the default branch. This does not say that any check passed.";
+
 struct World {
     dir: tempfile::TempDir,
 }
@@ -100,8 +104,16 @@ impl World {
     }
 
     fn prompt(&self) {
+        self.prompt_reading("go");
+    }
+
+    fn a_background_task_ends(&self) {
+        self.prompt_reading("<task-notification>\n<task-id>1</task-id>\n</task-notification>");
+    }
+
+    fn prompt_reading(&self, text: &str) {
         assert_eq!(
-            self.hook("UserPromptSubmit", &json!({"prompt": "go"})),
+            self.hook("UserPromptSubmit", &json!({"prompt": text})),
             None
         );
     }
@@ -205,6 +217,45 @@ fn a_stop_after_an_edit_tells_the_person_alone_what_passed_and_what_never_ran_an
         "a check that ran since makes the line shown before wrong, so the person gets the new one"
     );
     assert_eq!(world.stop(), None);
+}
+
+#[test]
+fn a_notice_that_a_background_task_ended_is_not_the_persons_message() {
+    let world = World::new();
+    world.prompt();
+    world.edits("one", "second\n");
+    assert_eq!(world.stop(), only_the_person_sees(NOTHING_EVER_RAN));
+    world.passes("types");
+    world.a_background_task_ends();
+    assert_eq!(world.stop(), only_the_person_sees(ONLY_TYPES_PASSED));
+    world.a_background_task_ends();
+    assert_eq!(world.stop(), None);
+}
+
+#[test]
+fn an_edit_made_in_the_background_after_a_stop_is_told_once_its_notice_came() {
+    let world = World::new();
+    world.prompt();
+    world.ran("Agent");
+    assert_eq!(world.stop(), None);
+    world.edits("one", "second\n");
+    world.a_background_task_ends();
+    assert_eq!(world.stop(), only_the_person_sees(NOTHING_EVER_RAN));
+    assert_eq!(world.stop(), None);
+}
+
+#[test]
+fn a_change_committed_on_the_default_branch_is_told_as_one_no_check_was_called_for() {
+    let world = World::new();
+    world.prompt();
+    world.edits("one", "second\n");
+    git(&world.repo(), &["commit", "-q", "-a", "-m", "second"]);
+    world.ran("Bash");
+    assert_eq!(world.stop(), only_the_person_sees(NO_CHECK_CALLED_FOR));
+    assert_eq!(world.stop(), None);
+    world.prompt();
+    world.ran("Bash");
+    assert_eq!(world.stop(), None, "nothing changed since this message");
 }
 
 #[test]

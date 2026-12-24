@@ -4,7 +4,7 @@ use lane::{OwnerChecks, OwnerScope, VERIFIED_PARTS};
 use serde::{Deserialize, Serialize};
 
 use super::kept::KeptForSession;
-use super::{Answer, App, Event, Handler, Moment};
+use super::{Answer, App, Event, Handler, Moment, sent_by_a_program};
 use crate::commands::open_store;
 use crate::hand::Hand;
 
@@ -49,7 +49,9 @@ fn tell_the_person(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer>
     }
     let kept = KeptForSession::in_folder(hand.state_dir(), DIR, &event.session);
     match &event.moment {
-        Moment::PromptSent { .. } => note_the_files(&kept, hand)?,
+        Moment::PromptSent { prompt } if !sent_by_a_program(prompt) => {
+            note_the_files(&kept, hand)?;
+        }
         Moment::AfterTool { call, .. } if !event.app.only_reads(call) => {
             if !kept.read::<SinceThePrompt>()?.ran_what_may_write {
                 note(&kept, hand, |since| since.ran_what_may_write = true)?;
@@ -112,9 +114,6 @@ fn line_at_a_stop(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
         &OwnerChecks::new(),
         &VERIFIED_PARTS,
     )?;
-    if verified.changed == 0 {
-        return Ok(Answer::Nothing);
-    }
     let shown = Shown {
         line: verified.at_a_stop(),
         tree: verified.tree,

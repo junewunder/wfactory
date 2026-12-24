@@ -3,6 +3,7 @@ use super::{NotCheckedLine, NotCheckedSince, Verified};
 
 const NAMED_ONE_BY_ONE: usize = 4;
 pub(super) const NEVER_RUN: &str = "never run";
+const NO_CHECK_CALLED_FOR: &str = "No check was called for: no file differs from where this branch left the default branch. This does not say that any check passed.";
 
 impl NotCheckedSince {
     fn in_a_few_words(&self) -> &'static str {
@@ -28,6 +29,9 @@ fn names<'a>(lines: impl Iterator<Item = &'a String>) -> Vec<String> {
 
 impl Verified {
     pub fn at_a_stop(&self) -> String {
+        if self.changed == 0 {
+            return String::from(NO_CHECK_CALLED_FOR);
+        }
         let mut without_a_check = 0;
         let mut not_checked: Vec<&NotCheckedLine> = Vec::new();
         for line in &self.not_checked {
