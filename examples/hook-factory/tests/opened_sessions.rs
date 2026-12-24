@@ -1,0 +1,369 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use test_services::command_in_world;
+
+const SESSION: &str = "0193b3c4-opened";
+const THREAD: &str = "thread-1";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Record {
+    id: i64,
+    session: String,
+    thread: Option<String>,
+    checkout: String,
+    state: String,
+    reached_by: String,
+}
+
+struct World {
+    dir: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> World {
+        let world = World {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let init = Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .arg(world.checkout())
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        world
+    }
+
+    fn checkout(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap().join("repo")
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.checkout().join(".wf")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        command
+            .args(args)
+            .current_dir(self.checkout())
+            .env("WF_STATE_DIR", self.state_dir())
+            .env("T3CODE_THREAD_ID", THREAD)
+            .env("CLAUDE_PID", std::process::id().to_string())
+            .env("CLAUDE_CODE_SESSION_ID", SESSION)
+            .env_remove("HOOK_HANDLERS")
+            .env_remove("WF_UNIT")
+            .env_remove("WF_ATTEMPT")
+            .env_remove("WF_EFFECT")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn hook(&self, session: &str, event: &str, fields: Value) {
+        assert_quiet(&heard(
+            self.command(&["hook", "claude-code"]),
+            session,
+            event,
+            fields,
+        ));
+    }
+
+    fn starts(&self, session: &str, source: &str) {
+        self.hook(session, "SessionStart", json!({"source": source}));
+    }
+
+    fn uses_a_tool(&self, session: &str) {
+        self.hook(
+            session,
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_input": {}}),
+        );
+    }
+
+    fn server(&self) -> Server {
+        let mut command = self.command(&["mcp"]);
+        command.env_remove("CLAUDE_PID").stderr(Stdio::null());
+        Server::of(command)
+    }
+
+    fn records(&self) -> Vec<Record> {
+        let sql = rusqlite::Connection::open(self.state_dir().join("state.db")).unwrap();
+        sql.prepare(
+            "SELECT id, session, thread, checkout, state, reached_by FROM opened_session ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok(Record {
+                id: row.get(0)?,
+                session: row.get(1)?,
+                thread: row.get(2)?,
+                checkout: row.get(3)?,
+                state: row.get(4)?,
+                reached_by: row.get(5)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    fn only_record(&self) -> Record {
+        let mut records = self.records();
+        assert_eq!(records.len(), 1, "{records:#?}");
+        records.remove(0)
+    }
+
+    fn a_minute_passes(&self) {
+        for mark in std::fs::read_dir(self.state_dir().join("opened-sessions")).unwrap() {
+            let path = mark.unwrap().path();
+            let mut mark: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            mark["written_at"] = json!("2026-01-01T00:00:00Z");
+            std::fs::write(&path, mark.to_string()).unwrap();
+        }
+    }
+}
+
+fn heard(mut command: Command, session: &str, event: &str, fields: Value) -> Output {
+    let mut input = json!({"session_id": session, "cwd": "/elsewhere", "hook_event_name": event});
+    input
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let mut child = command.spawn().unwrap();
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn assert_quiet(output: &Output) {
+    assert!(
+        output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+}
+
+struct Server {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Server {
+    fn of(mut command: Command) -> Server {
+        let mut child = command.spawn().unwrap();
+        let mut server = Server {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        };
+        server.asks("ping", &json!({}));
+        server
+    }
+
+    fn asks(&mut self, method: &str, params: &Value) -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(self.stdin.as_mut().unwrap(), "{request}").unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn calls_a_tool(&mut self) {
+        let call = json!({"name": "past_answers", "arguments": {"words": "anything"}});
+        let answer = self.asks("tools/call", &call);
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    }
+
+    fn ends(mut self) {
+        drop(self.stdin.take());
+        self.child.wait().unwrap();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_hook_and_a_server_leave_one_record_in_either_order() {
+    let hook_first = World::new();
+    hook_first.starts(SESSION, "startup");
+    let before = hook_first.only_record();
+    assert_eq!(before.reached_by, "hooks");
+    let _server = hook_first.server();
+    let server_first = World::new();
+    let _other = server_first.server();
+    assert_eq!(server_first.only_record().reached_by, "tools");
+    server_first.starts(SESSION, "startup");
+    for world in [&hook_first, &server_first] {
+        assert_eq!(
+            world.only_record(),
+            Record {
+                id: before.id,
+                session: SESSION.into(),
+                thread: Some(THREAD.into()),
+                checkout: world.checkout().display().to_string(),
+                state: "open".into(),
+                reached_by: "both".into(),
+            }
+        );
+    }
+}
+
+#[test]
+fn a_hook_and_a_server_that_start_at_once_leave_one_record_also_in_a_new_state_directory() {
+    for _ in 0..5 {
+        let world = World::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| world.starts(SESSION, "startup"));
+            scope.spawn(|| world.server().calls_a_tool());
+            scope.spawn(|| world.uses_a_tool(SESSION));
+        });
+        assert_eq!(world.only_record().session, SESSION);
+    }
+}
+
+#[test]
+fn a_server_that_replaces_another_keeps_the_record_also_when_the_first_ended_cleanly() {
+    let world = World::new();
+    drop(world.server());
+    let first = world.only_record();
+    world.server().ends();
+    assert_eq!(world.only_record().state, "ended");
+    let _third = world.server();
+    assert_eq!(world.only_record(), first);
+}
+
+#[test]
+fn a_compacted_or_resumed_conversation_is_the_same_session_and_a_cleared_one_another_in_its_thread()
+{
+    let world = World::new();
+    let mut server = world.server();
+    world.starts(SESSION, "startup");
+    let first = world.only_record();
+    world.starts(SESSION, "compact");
+    assert_eq!(world.only_record(), first);
+    world.hook(SESSION, "SessionEnd", json!({"reason": "clear"}));
+    world.starts("after-the-clear", "clear");
+    server.calls_a_tool();
+    let records = world.records();
+    let shown: Vec<(&str, &str, &str)> = records
+        .iter()
+        .map(|record| {
+            assert_eq!(record.thread.as_deref(), Some(THREAD));
+            (
+                record.session.as_str(),
+                record.state.as_str(),
+                record.reached_by.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (SESSION, "ended", "both"),
+            ("after-the-clear", "open", "both")
+        ],
+        "the server outlives the cleared session, so its calls are the next one's"
+    );
+    world.starts(SESSION, "resume");
+    let records = world.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0], first);
+}
+
+#[test]
+fn with_the_database_locked_the_hook_gives_up_within_a_second_and_the_next_event_makes_the_record()
+{
+    let world = World::new();
+    world.starts("earlier", "startup");
+    let mut locked = rusqlite::Connection::open(world.state_dir().join("state.db")).unwrap();
+    let writer = locked
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let mut quickest = Duration::MAX;
+    for _ in 0..5 {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test measures how long the hook holds up its session"
+        )]
+        let began = Instant::now();
+        world.starts(SESSION, "startup");
+        quickest = quickest.min(began.elapsed());
+    }
+    assert!(quickest < Duration::from_secs(1), "{quickest:?} at best");
+    drop(writer);
+    assert_eq!(world.only_record().session, "earlier");
+    world.uses_a_tool(SESSION);
+    assert_eq!(world.records()[1].session, SESSION);
+}
+
+#[test]
+fn a_session_a_lane_started_gets_no_record() {
+    let world = World::new();
+    world.starts("a person's", "startup");
+    for handlers in [false, true] {
+        let mut hook = world.command(&["hook", "claude-code"]);
+        hook.env("WF_UNIT", "7")
+            .env("WF_ATTEMPT", "1")
+            .env("WF_EFFECT", "9");
+        if handlers {
+            hook.env("HOOK_HANDLERS", "1");
+        }
+        let output = heard(hook, SESSION, "SessionStart", json!({"source": "startup"}));
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(world.only_record().session, "a person's");
+}
+
+#[test]
+fn an_event_within_a_minute_of_the_last_write_opens_no_store() {
+    let world = World::new();
+    world.starts(SESSION, "startup");
+    let database = world.state_dir().join("state.db");
+    std::fs::rename(&database, world.dir.path().join("aside.db")).unwrap();
+    world.uses_a_tool(SESSION);
+    world.hook(SESSION, "Stop", json!({"stop_hook_active": false}));
+    assert!(!database.exists(), "the hook opened the store to look");
+    world.a_minute_passes();
+    world.uses_a_tool(SESSION);
+    assert!(database.exists(), "a minute later it is written again");
+}
+
+#[test]
+fn neither_a_prompt_nor_what_a_tool_was_given_is_kept() {
+    let world = World::new();
+    world.hook(SESSION, "UserPromptSubmit", json!({"prompt": "marzipan"}));
+    world.a_minute_passes();
+    let call = json!({"tool_name": "Bash", "tool_input": {"command": "marzipan"}});
+    world.hook(SESSION, "PreToolUse", call);
+    let mut unread = vec![world.state_dir()];
+    while let Some(dir) = unread.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                unread.push(path);
+            } else {
+                let kept = std::fs::read(&path).unwrap();
+                assert!(
+                    !kept.windows(8).any(|window| window == b"marzipan"),
+                    "{} holds it",
+                    path.display()
+                );
+            }
+        }
+    }
+}

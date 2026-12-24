@@ -1219,6 +1219,9 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptOpenedSession::column: &'static str
+field tracker::error::Error::CorruptOpenedSession::id: i64
+field tracker::error::Error::CorruptOpenedSession::value: String
 field tracker::error::Error::CorruptProbe::column: &'static str
 field tracker::error::Error::CorruptProbe::probe: String
 field tracker::error::Error::CorruptProbe::value: String
@@ -4178,6 +4181,7 @@ variant hook::Handler::WithoutStore(), open
 variant hook::Moment::AfterTool {}, open
 variant hook::Moment::BeforeTool(), open
 variant hook::Moment::PromptSent {}, open
+variant hook::Moment::SessionEnds, open
 variant hook::Moment::SessionStarts(), open
 variant hook::Moment::Stops {}, open
 variant hook::StartedBy::Compacted, open
@@ -4382,6 +4386,7 @@ variant tracker::error::Error::Corrupt {}
 variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptProbe {}
 variant tracker::error::Error::CorruptQuestion {}
 variant tracker::error::Error::CorruptRun {}

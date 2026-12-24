@@ -1087,6 +1087,7 @@ fn installing_hooks_keeps_everyone_elses_and_a_second_time_changes_nothing() {
                 "UserPromptSubmit": [ours],
                 "PostToolUse": [ours],
                 "PostToolUseFailure": [ours],
+                "SessionEnd": [ours],
             }
         })
     );

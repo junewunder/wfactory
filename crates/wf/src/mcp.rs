@@ -15,8 +15,9 @@ use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
+use tracker::{Question, QuestionOption, Resolution, ServerWas, Tracker, Unit, UnitId};
 
+use crate::opened::Opened;
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
 use crate::tool_answer::Answer;
@@ -74,6 +75,7 @@ pub struct OwnerSession {
     pub checks: OwnerChecks,
     pub copies: OwnerCopies,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
+    pub opened: Option<Opened>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,6 +398,28 @@ impl Server<'_> {
                 error = %error,
                 "mcp.left_jobs_not_stopped"
             );
+        }
+    }
+
+    pub fn opened_session_was(&mut self, was: ServerWas) -> Option<tracker::OpenedSessionId> {
+        let now = self.clock.now();
+        let Served::Owner(owner) = &mut self.session else {
+            return None;
+        };
+        let opened = owner.opened.as_mut()?;
+        if was == ServerWas::Called
+            && let Some(mark) = opened.fresh_mark(&self.state_dir, now)
+        {
+            return Some(mark.id);
+        }
+        opened.server_was(was, &mut self.store, &self.state_dir, now)
+    }
+
+    pub fn leave_the_opened_session(&mut self) {
+        if let Served::Owner(owner) = &self.session
+            && let Some(opened) = &owner.opened
+        {
+            opened.server_left(&mut self.store, &self.state_dir, self.clock.now());
         }
     }
 
@@ -863,6 +887,7 @@ impl Server<'_> {
             }
         };
         let _entered = span.enter();
+        self.opened_session_was(ServerWas::Called);
         let owners = matches!(self.session, Served::Owner(_));
         let answer = match name.as_str() {
             GITHUB_READ_TOOL => self.github_read(arguments),
@@ -1985,6 +2010,7 @@ mod tests {
             checks: lane::OwnerChecks::new(),
             copies: lane::OwnerCopies::new(),
             session_lock: None,
+            opened: None,
         }))
     }
 

@@ -39,6 +39,7 @@ pub enum Moment {
     BeforeTool(Call),
     AfterTool { call: Call, ended: Ended },
     Stops { held_before: bool },
+    SessionEnds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +126,7 @@ impl Heard {
         let mut heard = Heard::default();
         for answer in answers {
             match (answer, moment) {
-                (Answer::Nothing, _) => {}
+                (Answer::Nothing, _) | (_, Moment::SessionEnds) => {}
                 (Answer::ForAgent(blank) | Answer::ForPerson(blank), _)
                     if blank.trim().is_empty() => {}
                 (Answer::ForPerson(line), _) => heard.for_person.push(line.clone()),
