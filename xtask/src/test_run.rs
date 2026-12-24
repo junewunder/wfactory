@@ -13,10 +13,52 @@ use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
+const PACKAGE: &str = "-p";
+const HOW_TO_NAME_TARGETS: &str =
+    "name each as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
 
 pub fn run(root: &Path) -> anyhow::Result<()> {
     let shape = Shape::of(std::thread::available_parallelism()?.get());
     run_in(root, &shape, &mut |text| print!("{text}"))
+}
+
+pub fn targets_in(words: &[String]) -> anyhow::Result<Vec<Vec<String>>> {
+    let mut targets: Vec<Vec<String>> = Vec::new();
+    for word in words {
+        match targets.last_mut() {
+            _ if word == PACKAGE => targets.push(vec![word.clone()]),
+            Some(target) => target.push(word.clone()),
+            None => bail!("{word:?} comes before any {PACKAGE}: {HOW_TO_NAME_TARGETS}"),
+        }
+    }
+    if let Some(short) = targets.iter().find(|target| target.len() < 3) {
+        bail!("{:?} is no target: {HOW_TO_NAME_TARGETS}", short.join(" "));
+    }
+    if targets.is_empty() {
+        bail!("no target is named: {HOW_TO_NAME_TARGETS}");
+    }
+    Ok(targets)
+}
+
+pub fn run_targets(root: &Path, targets: &[Vec<String>]) -> anyhow::Result<()> {
+    let shape = Shape::of(std::thread::available_parallelism()?.get());
+    let mut executables: Vec<Executable> = Vec::new();
+    for target in targets {
+        for executable in build::executables(root, target)? {
+            if !executables.iter().any(|one| one.path == executable.path) {
+                executables.push(executable);
+            }
+        }
+    }
+    let say = &mut |text: &str| print!("{}", set_apart_from_the_list(text));
+    let times = Times::of_the_last_run(root, &build::target_folder(root)?);
+    let no_docs = || Docs {
+        passed: true,
+        output: String::new(),
+    };
+    let (mut ran, docs) = pool::run_all(&executables, &no_docs, &shape, &times, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
+    judge(root, &ran, &docs, say)
 }
 
 fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Result<()> {
@@ -229,6 +271,33 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count()
+        }
+    }
+
+    #[test]
+    fn each_package_flag_begins_a_target_and_words_that_name_none_run_nothing() {
+        let read = |line: &str| {
+            let words: Vec<String> = line.split_whitespace().map(String::from).collect();
+            targets_in(&words).map(|targets| {
+                targets
+                    .iter()
+                    .map(|target| target.join(" "))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            read("-p lane --test check_runs -p wfactory --lib").unwrap(),
+            ["-p lane --test check_runs", "-p wfactory --lib"]
+        );
+        for line in [
+            "",
+            "--workspace",
+            "lane --lib",
+            "-p lane",
+            "-p lane -p os --lib",
+        ] {
+            let why = read(line).unwrap_err().to_string();
+            assert!(why.contains(HOW_TO_NAME_TARGETS), "{line:?}: {why}");
         }
     }
 

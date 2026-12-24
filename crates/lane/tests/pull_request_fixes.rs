@@ -6,7 +6,7 @@ mod support;
 
 use std::time::Duration;
 
-use lane::{Clock, FIX_HEADING, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop, WordsFrom};
+use lane::{Clock, Cx, FIX_HEADING, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop, WordsFrom};
 use machines::unit::State;
 use pull_requests::{
     BREAKS, EVERY, FAILED_TEST, Lane, NO_BREAKS, PASSED_TEST, RATE_LIMITED, add, gated,
@@ -18,7 +18,7 @@ use support::{
     GREETING, Harness, LIMIT_TEXT_ONLY, SessionPlan, claimed_at, ended_by_the_limit, prompt_of,
     starts_of, usage_path,
 };
-use tracker::{Cause, Tracker, UnitId};
+use tracker::{Cause, Tracker, Unit, UnitId};
 
 fn last_note(harness: &Harness, id: UnitId) -> String {
     Tracker::new(&mut harness.store())
@@ -760,4 +760,67 @@ fn an_unknown_signed_in_account_wakes_no_session_and_says_why() {
         );
         assert_eq!(starts_of(&harness, "claude").len(), 1);
     }
+}
+
+const CHOSEN: &str = "chosen.txt";
+const NAMES_NO_CHECK: &str = "chosen.txt names no check";
+
+fn gates_a_fix_with_what_its_session_chose(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    cx.gate_fixes_with(|cx, workspace| {
+        let chosen = cx.observe(workspace, "chosen", |tree| {
+            Ok::<_, String>(std::fs::read_to_string(tree.path.join(CHOSEN)).unwrap_or_default())
+        })?;
+        Ok(match chosen.as_str() {
+            "" => Err(String::from(NAMES_NO_CHECK)),
+            name => Ok(vec![support::check(name, name)]),
+        })
+    });
+    pull_requests::owner_merges(cx, unit)
+}
+
+#[test]
+fn a_fix_is_gated_with_what_its_session_chose_and_one_that_chose_nothing_is_asked_again() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: gates_a_fix_with_what_its_session_chose,
+        ..Lane::new(&harness, &gh)
+    };
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let opened = gh.head_of(1);
+    gh.checks_on_head(1, FAILED_TEST);
+    let chooses = |breaks: &str| SessionPlan {
+        writes: vec![
+            (String::from(CHOSEN), String::from(NO_BREAKS)),
+            (String::from(BREAKS), String::from(breaks)),
+        ],
+        ..SessionPlan::writes(CHOSEN, NO_BREAKS)
+    };
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(chooses("broken"));
+    harness.plan(chooses("mended"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::UntilEmpty);
+    let starts = starts_of(&harness, "claude");
+    let told: Vec<String> = starts.iter().skip(1).map(prompt_of).collect();
+    let [_, asked_again, told_of_the_failure] = &told[..] else {
+        panic!("each fix is asked for once: {told:?}");
+    };
+    assert!(asked_again.contains(NAMES_NO_CHECK), "{asked_again}");
+    assert!(
+        told_of_the_failure.contains("breaks.txt is broken"),
+        "{told_of_the_failure}"
+    );
+    let fixed = gh.head_of(1);
+    assert_ne!(fixed, opened);
+    let checked = gated(&harness, NO_BREAKS);
+    assert_eq!(checked.len(), 2, "one for each fix that chose: {checked:?}");
+    assert_eq!(checked[1], fixed);
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, OWNER_PR_PROBE, 1, &fixed)
+    );
 }

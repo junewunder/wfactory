@@ -31,6 +31,9 @@ use anyhow::{Context, bail};
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
+const CHECK_BUT_TESTS: &str = "check-but-tests";
+const TEST: &str = "test";
+const TESTS: &str = "tests";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -38,6 +41,8 @@ const VERBS: &[Verb] = &[
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
     Verb::new("lint", lint),
+    Verb::new(CHECK_BUT_TESTS, check_but_tests),
+    Verb::new(TEST, test),
     Verb::new("api", api_notes::write),
     Verb::new("api-listing", api_notes::write_listing),
     Verb::new("worth", worth::run),
@@ -68,7 +73,7 @@ const STEPS: &[Step] = &[
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds("tests", test_run::run),
+    Step::builds(TESTS, test_run::run),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +250,22 @@ fn check(root: &Path) -> anyhow::Result<()> {
 
 fn lint(root: &Path) -> anyhow::Result<()> {
     run_steps(root, LINT, only_reading(STEPS))
+}
+
+fn check_but_tests(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, CHECK_BUT_TESTS, all_but_the_tests(STEPS))
+}
+
+fn all_but_the_tests(steps: &[Step]) -> impl Iterator<Item = &Step> {
+    steps.iter().filter(|step| step.name != TESTS)
+}
+
+fn test(root: &Path) -> anyhow::Result<()> {
+    let words: Vec<String> = std::env::args().skip(2).collect();
+    println!("xtask {TEST}: {}", words.join(" "));
+    test_run::run_targets(root, &test_run::targets_in(&words)?)?;
+    println!("xtask {TEST}: all passed");
+    Ok(())
 }
 
 fn only_reading(steps: &[Step]) -> impl Iterator<Item = &Step> {

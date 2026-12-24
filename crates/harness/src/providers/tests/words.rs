@@ -5,6 +5,7 @@ use wf::{Gh, IssueRef, Stop, Value, WordsFrom, json};
 
 use super::support::{self, SessionPlan};
 use super::{Factory, GIVEN, parent_answer, passes, raw_answer, wrote};
+use crate::chosen_tests::CheckedBy;
 use crate::intake::Assignment;
 use crate::red_base::RedBase;
 
@@ -345,7 +346,14 @@ fn a_parent_another_account_wrote_is_recorded_as_unread_without_its_words() {
                 number: 42,
             };
             let root = &factory.harness.root;
-            let gathered = crate::assignment(&factory.gh, root, &at, &RedBase::Strict).unwrap();
+            let gathered = crate::assignment(
+                &factory.gh,
+                root,
+                &at,
+                &RedBase::Strict,
+                CheckedBy::WholeCheck,
+            )
+            .unwrap();
             let trusted = text.contains(&parent_by);
             assert_eq!(
                 !heard_in(&gathered, "parent issue").is_empty(),

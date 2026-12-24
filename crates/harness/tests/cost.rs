@@ -36,6 +36,7 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
             .env_remove("WFACTORY_CLAUDE_EFFORT")
             .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
+            .env_remove("WFACTORY_CHOSEN_TESTS")
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");

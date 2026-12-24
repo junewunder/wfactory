@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::SignedDuration;
@@ -186,6 +187,13 @@ pub struct PullRequest {
     pub conflict_rounds: u32,
     pub resolvers: Vec<Resolver>,
 }
+
+pub type GateOrWhyNone = Result<Vec<Check>, String>;
+
+#[derive(Clone)]
+pub(crate) struct FixGate(Arc<ChoosesGate>);
+
+type ChoosesGate = dyn Fn(&mut Cx<'_>, &Workspace) -> Result<GateOrWhyNone, Stop> + Send + Sync;
 
 impl PullRequest {
     fn has_checks(&self) -> bool {
@@ -811,6 +819,24 @@ pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits w
 pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the harness has not pushed it. The work tree holds that fix and every change made to it since: correct it there. The review's findings:";
 
 impl Cx<'_> {
+    pub fn gate_fixes_with(
+        &mut self,
+        choose: impl Fn(&mut Cx<'_>, &Workspace) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static,
+    ) {
+        self.fix_gate = Some(FixGate(Arc::new(choose)));
+    }
+
+    fn gate_of_the_fix(
+        &mut self,
+        workspace: &Workspace,
+        before: Vec<Check>,
+    ) -> Result<GateOrWhyNone, Stop> {
+        match self.fix_gate.clone() {
+            Some(FixGate(choose)) => choose(self, workspace),
+            None => Ok(Ok(before)),
+        }
+    }
+
     pub fn land_by_pull_request(
         &mut self,
         workspace: &Workspace,
@@ -859,6 +885,7 @@ impl Cx<'_> {
         let mut failed_gate: Option<String> = None;
         let mut more_than_the_gate_stands_against: Option<String> = None;
         let method = pull_request.method;
+        let mut gate = pull_request.gate.clone();
         let mut findings: Option<Fix> = opened.redo.as_deref().map(Fix::made_again);
         let mut ungated =
             (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
@@ -869,7 +896,7 @@ impl Cx<'_> {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
                     return self.landed(&opened, &commit, gated.as_deref());
                 }
-                match self.gate_pushed(workspace, &pushed, pull_request)? {
+                match self.gate_pushed(workspace, &pushed, pull_request, &gate)? {
                     Ok(red_at_base) => {
                         if pull_request.has_checks() {
                             gated = Some(pushed.clone());
@@ -1143,7 +1170,16 @@ impl Cx<'_> {
             unpushed_fix = Some(candidate.commit().to_owned());
             let merged_the_base_in = (fails_on_the_base && synced.head != head)
                 || failed_fix_in_the_tree.is_some_and(|failed| failed.merged_the_base_in);
-            let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
+            let chosen = self.gate_of_the_fix(workspace, gate.clone())?;
+            let nothing_was_chosen = chosen.is_err();
+            let gated_fix = match chosen {
+                Ok(checks) => {
+                    gate = checks;
+                    self.gate_fix(workspace, &candidate, &gate)?
+                }
+                Err(why) => Err(Gated::Fails(why)),
+            };
+            let checked = match gated_fix {
                 Ok(checked) => checked,
                 Err(Gated::Fails(mut found)) => {
                     match &refused {
@@ -1156,7 +1192,11 @@ impl Cx<'_> {
                         }
                     }
                     findings = Some(Fix::Findings(found));
-                    failed_gate = Some(candidate.commit().to_owned());
+                    failed_gate = if nothing_was_chosen {
+                        gate_failed_on
+                    } else {
+                        Some(candidate.commit().to_owned())
+                    };
                     continue;
                 }
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
@@ -1417,10 +1457,9 @@ impl Cx<'_> {
         workspace: &Workspace,
         pushed: &str,
         pull_request: &PullRequest,
+        gate: &[Check],
     ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
-        let PullRequest {
-            gate, after_review, ..
-        } = pull_request;
+        let after_review = &pull_request.after_review;
         if !pull_request.has_checks() {
             return Ok(Ok(Vec::new()));
         }
