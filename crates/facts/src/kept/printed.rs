@@ -32,7 +32,7 @@ fn outputs(state_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Held)>> {
         };
         let held = Held {
             sessions: job.session.into_iter().collect(),
-            attempt: job.attempt,
+            unit: job.attempt.map(|(unit, _)| unit),
             first: Some(job.first),
             last: Some(job.last),
             bytes,

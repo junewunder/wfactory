@@ -23,10 +23,24 @@ const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
 const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
 const NAMES_A_SESSION: [&str; 4] = ["session", "thread", "owner_session", "subagent"];
-const HOLDS_WORDS_OF_A_CALL: [&str; 7] = [
-    "call", "command", "input", "instead", "prompt", "text", "typed",
+const HOLDS_WORDS: [&str; 14] = [
+    "answer",
+    "args",
+    "argv",
+    "call",
+    "command",
+    "input",
+    "instead",
+    "latest_note",
+    "note",
+    "prompt",
+    "question",
+    "report",
+    "text",
+    "typed",
 ];
-const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
+const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
+    "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",
     "check.kept_for_every_session",
@@ -44,11 +58,11 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
     "mcp.took_over",
     "opened_session.not_recorded",
     "opened_session.opened",
-    "os.run",
     "owner_session.calls_not_copied",
     "owner_session.calls_not_understood",
     "owner_session.ended",
     "review.ended",
+    "session.asked",
     "session.calls_not_copied",
     "session.calls_not_understood",
     "session.ended",
@@ -56,7 +70,130 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
     "session.fresh_instead",
     "tool.called",
     "tools.offered",
+    "trial.leaks",
     "worker.selected",
+];
+
+const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: [&str; 2] =
+    ["trial.asked", "trial.ended"];
+
+const IS_AN_ID_IN: [(&str, &str); 3] = [
+    ("owner.acted", "question"),
+    ("question.added", "question"),
+    ("question.resolved", "question"),
+];
+
+const SAYS_WHAT_A_SESSION_SAID: [&str; 7] = [
+    "Said",
+    "SaidRecord",
+    "Submission",
+    "answer",
+    "prompt",
+    "report",
+    "transcript",
+];
+const WRITES_A_FILE: [&str; 4] = ["File", "OpenOptions", "fs", "write_github"];
+
+enum Words {
+    KeptIn(&'static str),
+    NotKept(&'static str),
+}
+
+const WRITERS: &[(&str, Words)] = &[
+    (
+        "crates/cases/src/check.rs",
+        Words::NotKept("a sealed check's verdict on a case"),
+    ),
+    (
+        "crates/cases/src/given.rs",
+        Words::NotKept("the inputs written into a case someone asks for, under cases/"),
+    ),
+    (
+        "crates/cases/src/manifest.rs",
+        Words::NotKept("a case someone asks for, under cases/"),
+    ),
+    (
+        "crates/cases/src/trial.rs",
+        Words::NotKept("the assignment a trial begins with, in the trial's own world"),
+    ),
+    ("crates/follow-ups/src/kept.rs", Words::KeptIn("follow-ups")),
+    (
+        "crates/goals/src/listing.rs",
+        Words::NotKept("GitHub's list of goals"),
+    ),
+    (
+        "crates/harness/src/chosen_tests.rs",
+        Words::NotKept("the git directory of the work tree, which goes with the tree"),
+    ),
+    (
+        "crates/harness/src/defect_reports.rs",
+        Words::NotKept("an empty lock file"),
+    ),
+    (
+        "crates/harness/src/propose.rs",
+        Words::NotKept("an empty lock file"),
+    ),
+    (
+        "crates/harness/src/readings/kept.rs",
+        Words::KeptIn("readings"),
+    ),
+    (
+        "crates/harness/src/splitting.rs",
+        Words::NotKept("the git directory of the work tree, which goes with the tree"),
+    ),
+    (
+        "crates/harness/src/tell_owner.rs",
+        Words::NotKept("the git directory of the work tree, which goes with the tree"),
+    ),
+    (
+        "crates/lane/src/files_copy.rs",
+        Words::NotKept("a tool's answer beside a copy of the files, removed with the copy"),
+    ),
+    (
+        "crates/lane/src/issue_titles.rs",
+        Words::NotKept("titles of GitHub's issues"),
+    ),
+    (
+        "crates/lane/src/issues.rs",
+        Words::NotKept("GitHub's lists of issues"),
+    ),
+    (
+        "crates/lane/src/kept_texts.rs",
+        Words::NotKept("texts of GitHub's issues, for a trial"),
+    ),
+    (
+        "crates/lane/src/pictures.rs",
+        Words::NotKept("pictures of GitHub's issues"),
+    ),
+    (
+        "crates/lane/src/review.rs",
+        Words::NotKept("the paths a review changed"),
+    ),
+    ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
+    (
+        "crates/lane/src/tools.rs",
+        Words::NotKept("a copy of git's index"),
+    ),
+    (
+        "crates/os/src/systemd.rs",
+        Words::NotKept("the unit file of a service"),
+    ),
+    (
+        "crates/proof/src/base_tests.rs",
+        Words::NotKept("tests put into a tree of the base commit"),
+    ),
+    (
+        "crates/soak/src/rig.rs",
+        Words::NotKept("the soak test's own files"),
+    ),
+    (
+        "crates/wf/src/factory/words_tests.rs",
+        Words::NotKept("a test's own files"),
+    ),
+    (
+        "crates/wf/src/hook/standing.rs",
+        Words::NotKept("which hooks failed, by name"),
+    ),
 ];
 
 const READS_TRANSCRIPTS: [&str; 7] = [
@@ -699,21 +836,36 @@ fn sources() -> Vec<(String, Vec<TokenTree>)> {
     found
 }
 
+fn cuts_the_words_of(event: &Written, name: &str) -> bool {
+    let cut = facts::WORDS_IN_EVENTS
+        .iter()
+        .find(|(cut, _)| *cut == name)
+        .map(|(_, fields)| *fields);
+    cut.is_some_and(|cut| {
+        HOLDS_WORDS
+            .iter()
+            .filter(|field| event.fields.contains(**field))
+            .all(|field| cut.contains(field) || IS_AN_ID_IN.contains(&(name, *field)))
+    })
+}
+
 fn not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
     let has =
         |event: &Written, fields: &[&str]| fields.iter().any(|field| event.fields.contains(*field));
     written(source)
         .into_iter()
-        .filter(|event| has(event, &NAMES_A_SESSION) || has(event, &HOLDS_WORDS_OF_A_CALL))
+        .filter(|event| has(event, &NAMES_A_SESSION) || has(event, &HOLDS_WORDS))
         .filter(|event| {
             !event.name.as_deref().is_some_and(|name| {
                 facts::COPIED_EVENTS.contains(&name)
+                    || cuts_the_words_of(event, name)
+                    || SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN.contains(&name)
                     || HOLD_NO_WORDS_OF_A_SESSION.contains(&name)
             })
         })
         .map(|event| {
             format!(
-                "{path} logs {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the event to COPIED_EVENTS in crates/facts/src/kept/copied.rs, or, if it can hold no command, path or text of a session, to HOLD_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs",
+                "{path} logs {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the event to COPIED_EVENTS in crates/facts/src/kept/copied.rs, or, if the rest of the row has to stay, the event with each such field to WORDS_IN_EVENTS in crates/facts/src/kept/logged_words.rs, or, if it can hold no command, path or text of a session, to HOLD_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs",
                 event.name.unwrap_or_default(),
                 event.fields
             )
@@ -778,16 +930,84 @@ fn readers_not_listed(sources: &[(String, Vec<TokenTree>)]) -> Vec<String> {
         .collect()
 }
 
+fn writes_a_file(source: &[TokenTree]) -> bool {
+    source.iter().enumerate().any(|(at, token)| match token {
+        TokenTree::Ident(ident) if WRITES_A_FILE.iter().any(|name| ident == name) => {
+            let next: Vec<String> = source[at + 1..]
+                .iter()
+                .take(3)
+                .map(ToString::to_string)
+                .collect();
+            ident == "OpenOptions"
+                || ident == "write_github"
+                || matches!(next.as_slice(), [one, two, called]
+                    if one == ":" && two == ":"
+                        && ["write", "create", "create_new", "options", "copy", "OpenOptions"]
+                            .contains(&called.as_str()))
+        }
+        TokenTree::Group(group) => writes_a_file(&group.stream().into_iter().collect::<Vec<_>>()),
+        _ => false,
+    })
+}
+
+fn writes_what_was_said(source: &[TokenTree]) -> bool {
+    let names = names_in(source);
+    SAYS_WHAT_A_SESSION_SAID
+        .iter()
+        .any(|name| names.contains(*name))
+        && writes_a_file(source)
+}
+
+fn writers_not_listed(sources: &[(String, Vec<TokenTree>)]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(_, source)| {
+            let names = names_in(source);
+            SAYS_WHAT_A_SESSION_SAID.iter().any(|name| names.contains(*name)) && writes_a_file(source)
+        })
+        .filter(|(path, _)| !WRITERS.iter().any(|(writer, _)| writer == path))
+        .map(|(path, _)| {
+            format!(
+                "{path} handles what a session was asked or said and writes files, and nobody says whether it keeps those words: list it in WRITERS in crates/mining/tests/events.rs, as KeptIn the facts::Place that counts and removes them, or as NotKept with what it writes instead"
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn every_place_that_keeps_something_of_a_session_is_in_the_list_facts_forget_clears() {
     let sources = sources();
     let mut found = readers_not_listed(&sources);
+    found.extend(writers_not_listed(&sources));
     found.extend(
         sources
             .iter()
             .flat_map(|(path, source)| not_listed_as_kept(path, source)),
     );
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn every_writer_listed_still_writes_what_a_session_said_and_its_place_is_registered() {
+    let sources = sources();
+    let factory = read(&root().join("crates/harness/src/main.rs"));
+    let own = [facts::LOGGED_WORDS, facts::PRINTED, facts::PROMPTS];
+    for (path, words) in WRITERS {
+        let source = sources.iter().find(|(source, _)| source == path);
+        let (_, source) = source.unwrap_or_else(|| panic!("{path} is gone: take it off WRITERS"));
+        assert!(
+            writes_what_was_said(source),
+            "{path} writes nothing a session said any more: take it off WRITERS"
+        );
+        match words {
+            Words::NotKept(what) => assert!(!what.is_empty(), "{path}: say what it writes"),
+            Words::KeptIn(place) => assert!(
+                own.iter().any(|own| own.name == *place)
+                    || factory.contains(&place.replace('-', "_").to_uppercase()),
+                "{path} keeps words in {place}, and no factory registers that facts::Place"
+            ),
+        }
+    }
 }
 
 #[test]
@@ -804,9 +1024,28 @@ fn a_new_place_that_keeps_something_of_a_session_is_found() {
             assert!(found[0].contains(said), "{found:#?}");
         }
     }
+    for (path, source) in [
+        (
+            "crates/recaps/src/kept.rs",
+            "fn keep(said: &Said, to: &Path) { std::fs::write(to, said.report()) }",
+        ),
+        (
+            "crates/lane/src/sent.rs",
+            "fn write(prompt: &str) { File::create(PATH)?.write_all(prompt) }",
+        ),
+    ] {
+        let found = writers_not_listed(&[(path.to_owned(), tokens(source))]);
+        assert_eq!(found.len(), 1, "{path}");
+        for said in [path, "facts::Place"] {
+            assert!(found[0].contains(said), "{found:#?}");
+        }
+    }
     for event in [
         r#"tracing::info!(name: "recap.written", session, "recap.written")"#,
         r#"tracing::debug!(unit, input = call.input, "call.seen")"#,
+        r#"tracing::info!(id, argv = format!("{:?}", request.command), "job.begun")"#,
+        r#"tracing::debug!(args = args.join(" "), "git.asked")"#,
+        r#"tracing::debug!(name: "git.run", args, input, "git.run")"#,
     ] {
         let found = not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(event));
         assert_eq!(found.len(), 1, "{event}");

@@ -20,7 +20,7 @@ pub const fn view<K: Keeping>() -> View {
 fn command() -> Command {
     Command::new("kept")
         .about("List each place that holds something of a person's or a lane's sessions, and how much")
-        .after_help("Nothing is read into a prompt or sent anywhere. Counts and ids stay after facts forget: when a session ran, for which unit, how many calls it made and what it cost. So do a unit's own records: its text, what a lane asked of its session and the report handed in.")
+        .after_help("Nothing is read into a prompt or sent anywhere. Counts and ids stay after facts forget: when a session ran, for which unit, how many calls it made and what it cost. So does the state database, which holds a unit's own records: its text, what a lane asked of its sessions, the reports they handed in and what they asked the owner. The next attempt of the unit is told from those. So do its commits.")
 }
 
 #[derive(Serialize)]

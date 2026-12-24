@@ -87,7 +87,7 @@ fn by_session(path: &Path) -> anyhow::Result<BTreeMap<Option<String>, Held>> {
             .entry(record.session.clone())
             .or_insert_with(|| Held {
                 sessions: record.session.into_iter().collect(),
-                attempt: None,
+                unit: None,
                 first: None,
                 last: None,
                 bytes: 0,

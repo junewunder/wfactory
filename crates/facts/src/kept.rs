@@ -1,9 +1,12 @@
 mod copied;
 mod forget;
 mod holders;
+mod logged_words;
 mod printed;
+mod prompts;
 mod whose;
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
@@ -12,15 +15,38 @@ use logdb::Reader;
 
 pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
 pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
+pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS};
 pub use self::printed::PRINTED;
+pub use self::prompts::PROMPTS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub sessions: Vec<String>,
-    pub attempt: Option<(i64, i64)>,
+    pub unit: Option<i64>,
     pub first: Option<Timestamp>,
     pub last: Option<Timestamp>,
     pub bytes: u64,
+}
+
+impl Held {
+    pub fn of_file(
+        path: &Path,
+        sessions: Vec<String>,
+        unit: Option<i64>,
+    ) -> anyhow::Result<Option<Held>> {
+        let about = match std::fs::metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            about => about.with_context(|| format!("cannot look at {}", path.display()))?,
+        };
+        let written = Timestamp::try_from(about.modified()?)?;
+        Ok(Some(Held {
+            sessions,
+            unit,
+            first: Some(written),
+            last: Some(written),
+            bytes: about.len(),
+        }))
+    }
 }
 
 pub type Goes<'a> = dyn Fn(&Held) -> bool + 'a;
@@ -35,7 +61,7 @@ pub struct Place {
     pub remove: fn(&Path, &Goes<'_>) -> anyhow::Result<()>,
 }
 
-const OWN: &[Place] = &[COPIED_CALLS, PRINTED];
+const OWN: &[Place] = &[COPIED_CALLS, LOGGED_WORDS, PRINTED, PROMPTS];
 
 pub trait Keeping {
     const ADDED: &'static [Place] = &[];

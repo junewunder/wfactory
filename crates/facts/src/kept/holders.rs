@@ -3,17 +3,17 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::whose::{Attempt, Whose};
+use super::whose::Whose;
 use super::{Held, open};
 
 const UNITS_IN_HAND: &str = "
-SELECT id, attempt, title, state, holder FROM state.unit WHERE state IN ('claimed', 'waiting')";
+SELECT id, title, state, holder FROM state.unit WHERE state IN ('claimed', 'waiting')";
 const JOBS_THAT_RUN: &str = "SELECT id FROM state.job WHERE ended_at IS NULL";
 const CLAIMED: &str = "claimed";
 
 #[derive(Default)]
 pub(super) struct Holders {
-    attempts: HashMap<Attempt, String>,
+    units: HashMap<i64, String>,
     sessions: HashMap<String, String>,
 }
 
@@ -40,15 +40,14 @@ impl Holders {
         for row in opened.reader.query(UNITS_IN_HAND)?.rows {
             let [
                 Value::Number(unit),
-                Value::Number(attempt),
                 Value::String(title),
                 Value::String(state),
                 holder,
             ] = row.as_slice()
             else {
-                anyhow::bail!("expected the id, attempt, title, state and holder of a unit");
+                anyhow::bail!("expected the id, title, state and holder of a unit");
             };
-            let Some(attempt) = unit.as_i64().zip(attempt.as_i64()) else {
+            let Some(id) = unit.as_i64() else {
                 continue;
             };
             let why = if state == CLAIMED {
@@ -58,13 +57,13 @@ impl Holders {
             };
             let by_holder = holder.as_str().map(|holder| whose.of_holder(holder));
             for session in whose
-                .of_attempt(attempt)
+                .of_unit(id)
                 .into_iter()
                 .chain(by_holder.into_iter().flatten())
             {
                 holders.sessions.insert(session, why.clone());
             }
-            holders.attempts.insert(attempt, why);
+            holders.units.insert(id, why);
         }
         Ok(holders)
     }
@@ -74,8 +73,8 @@ impl Holders {
     }
 
     pub fn why(&self, held: &Held) -> Option<&str> {
-        let by_attempt = held.attempt.and_then(|attempt| self.attempts.get(&attempt));
-        by_attempt.map(String::as_str).or_else(|| {
+        let by_unit = held.unit.and_then(|unit| self.units.get(&unit));
+        by_unit.map(String::as_str).or_else(|| {
             held.sessions
                 .iter()
                 .find_map(|session| self.why_session(session))

@@ -31,7 +31,7 @@ pub(super) struct JobOfASession {
 #[derive(Default)]
 pub(super) struct Whose {
     pub jobs: BTreeMap<i64, JobOfASession>,
-    attempts: HashMap<Attempt, BTreeSet<String>>,
+    attempts: BTreeMap<Attempt, BTreeSet<String>>,
     threads: HashMap<String, BTreeSet<String>>,
 }
 
@@ -86,6 +86,15 @@ impl Whose {
 
     pub fn of_attempt(&self, attempt: Attempt) -> Vec<String> {
         all(self.attempts.get(&attempt))
+    }
+
+    pub fn of_unit(&self, unit: i64) -> Vec<String> {
+        let of_it: BTreeSet<&String> = self
+            .attempts
+            .range((unit, i64::MIN)..=(unit, i64::MAX))
+            .flat_map(|(_, sessions)| sessions)
+            .collect();
+        of_it.into_iter().cloned().collect()
     }
 
     pub fn of_thread(&self, thread: &str) -> Vec<String> {

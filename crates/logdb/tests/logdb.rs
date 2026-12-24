@@ -489,3 +489,28 @@ fn a_reader_that_keeps_the_write_ahead_file_makes_a_removal_say_so_and_the_next_
     let held = std::fs::read(&log.path).unwrap();
     assert!(!held.windows(9).any(|part| part == b"xylophone"));
 }
+
+#[test]
+fn a_cut_field_leaves_nothing_in_the_files_and_the_rest_of_its_event_stays() {
+    let log = Log::new();
+    let word = "xylophone";
+    record(&log.path, "open", || {
+        log.record("words", || {
+            tracing::info!(id = 3, argv = word.repeat(3_000), "job.launched");
+            tracing::info!(id = 4, argv = "make", "job.launched");
+        });
+        logdb::cut(&log.path, &[(1, &["argv", "never_there"])]).unwrap();
+        for file in [&log.path, &log.path.with_extension("db-wal")] {
+            let held = std::fs::read(file).unwrap();
+            assert!(
+                !held.windows(word.len()).any(|part| part == word.as_bytes()),
+                "{}",
+                file.display()
+            );
+        }
+    });
+    assert_eq!(
+        log.strings("SELECT fields FROM event ORDER BY id"),
+        [r#"{"id":3}"#, r#"{"id":4,"argv":"make"}"#]
+    );
+}

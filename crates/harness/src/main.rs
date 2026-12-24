@@ -189,7 +189,7 @@ fn usual_factory() -> Result<Factory, String> {
 struct Keeping;
 
 impl facts::Keeping for Keeping {
-    const ADDED: &'static [facts::Place] = &[follow_ups::FOLLOW_UPS];
+    const ADDED: &'static [facts::Place] = &[follow_ups::FOLLOW_UPS, readings::READINGS];
 }
 
 fn parts(mut factory: Factory) -> Factory {

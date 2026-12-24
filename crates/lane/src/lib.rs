@@ -275,7 +275,7 @@ pub use crate::session::{
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
     WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
     fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
-    sent_prompt_path, shell_join,
+    sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_jobs::{

@@ -8,6 +8,8 @@ use wait_timeout::ChildExt;
 
 use crate::stale_lock::TreesOf;
 
+const GIT_PROGRAM: &str = "git";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
     #[error("cannot run {program} {args} in {}: {source}", dir.display())]
@@ -137,7 +139,7 @@ impl Git<'_> {
                 }
                 return Ok(ran);
             }
-            tracing::debug!(name: "git.locked", args = args.join(" "), tries, "git.locked");
+            tracing::debug!(name: "git.locked", args = shown(args), tries, "git.locked");
             std::thread::sleep(LOCK_PAUSE * tries);
             tries += 1;
         }
@@ -155,8 +157,8 @@ impl Git<'_> {
     ) -> Result<Ran, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
-        let ran = ran_with_limit(Path::new("git"), dir, args, self.limit, &env)?;
-        tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
+        let ran = ran_with_limit(Path::new(GIT_PROGRAM), dir, args, self.limit, &env)?;
+        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         Ok(ran)
     }
 
@@ -187,8 +189,8 @@ impl Git<'_> {
     ) -> Result<Vec<u8>, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
-        let ran = ran_bytes(Path::new("git"), dir, args, self.limit, &env, input)?;
-        tracing::debug!(name: "git.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "git.run");
+        let ran = ran_bytes(Path::new(GIT_PROGRAM), dir, args, self.limit, &env, input)?;
+        tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         if ran.code == Some(0) {
             Ok(ran.stdout)
         } else {
@@ -339,14 +341,34 @@ fn pruned_while_being_added(stderr: &str) -> bool {
     stderr.contains("/locked' for writing: No such file or directory")
 }
 
+const MESSAGE: &str = "-m";
+
+pub(crate) fn shown(args: &[&str]) -> String {
+    let mut words = Vec::new();
+    let mut message_is_next = false;
+    for arg in args {
+        words.push(if message_is_next {
+            format!("(left out, {} bytes)", arg.len())
+        } else {
+            (*arg).to_owned()
+        });
+        message_is_next = !message_is_next && *arg == MESSAGE;
+    }
+    words.join(" ")
+}
+
 pub fn failed(dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
-    failed_running("git", dir, args, ran)
+    failed_running(GIT_PROGRAM, dir, args, ran)
 }
 
 pub fn failed_running(program: &str, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
     crate::gather::tool_failure(|| ToolError::Failed {
         program: program.to_owned(),
-        args: args.join(" "),
+        args: if program == GIT_PROGRAM {
+            shown(args)
+        } else {
+            args.join(" ")
+        },
         dir: dir.to_path_buf(),
         code: ran.code.map_or_else(
             || String::from("a signal"),
@@ -385,8 +407,12 @@ pub(crate) fn ran_bytes(
     env: &[(&str, &str)],
     input: Option<&[u8]>,
 ) -> Result<RanBytes, ToolError> {
-    let shown = args.join(" ");
     let name = program.display().to_string();
+    let shown = if name == GIT_PROGRAM {
+        shown(args)
+    } else {
+        args.join(" ")
+    };
     let mut child = Command::new(program)
         .args(args)
         .current_dir(dir)
@@ -460,12 +486,22 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use super::{AUTHOR, Git, ToolError, held_by_another_git};
+    use super::{AUTHOR, Git, ToolError, held_by_another_git, shown};
 
     const GIT: Git = Git::limited_to(Duration::from_secs(60));
 
     fn git(dir: &Path, args: &[&str]) -> String {
         GIT.run(dir, &[&AUTHOR[..], args].concat()).unwrap()
+    }
+
+    #[test]
+    fn a_commit_message_is_left_out_of_the_log_and_of_an_error() {
+        let commit = ["commit", "-q", "-m", "a report, -m and all"];
+        assert_eq!(shown(&commit), "commit -q -m (left out, 20 bytes)");
+        assert_eq!(shown(&["push", "-q", "origin"]), "push -q origin");
+        let empty = tempfile::tempdir().unwrap();
+        let refused = GIT.run(empty.path(), &commit).unwrap_err().to_string();
+        assert!(!refused.contains("a report"), "{refused}");
     }
 
     fn a_file_changed_from_first_to_second() -> tempfile::TempDir {

@@ -52,7 +52,7 @@ fn groups(state_dir: &Path) -> anyhow::Result<Vec<Group>> {
         return Ok(Vec::new());
     };
     let whose = Whose::read(&opened)?;
-    let mut groups: BTreeMap<(Vec<String>, Option<Attempt>), Group> = BTreeMap::new();
+    let mut groups: BTreeMap<(Vec<String>, Option<i64>), Group> = BTreeMap::new();
     for row in opened.reader.query(&rows_wanted())?.rows {
         let [id, at, bytes, unit, attempt, job, session, thread, holder] = row.as_slice() else {
             continue;
@@ -60,14 +60,15 @@ fn groups(state_dir: &Path) -> anyhow::Result<Vec<Group>> {
         let Some(id) = id.as_i64() else { continue };
         let at = from_micros(at.as_i64().unwrap_or_default())?;
         let attempt = unit.as_i64().zip(attempt.as_i64());
+        let unit = unit.as_i64();
         let mut sessions = sessions_of(&whose, attempt, job, [session, thread, holder]);
         sessions.sort_unstable();
         let group = groups
-            .entry((sessions.clone(), attempt))
+            .entry((sessions.clone(), unit))
             .or_insert_with(|| Group {
                 held: Held {
                     sessions,
-                    attempt,
+                    unit,
                     first: Some(at),
                     last: None,
                     bytes: 0,
