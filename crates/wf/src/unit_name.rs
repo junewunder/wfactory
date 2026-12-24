@@ -94,7 +94,7 @@ impl FromStr for Needed {
 }
 
 impl Repositories<'_> {
-    fn listed(self) -> anyhow::Result<Vec<String>> {
+    fn every(self) -> anyhow::Result<Vec<String>> {
         if self.issue_queues.is_empty() {
             return Ok(Vec::new());
         }
@@ -113,10 +113,19 @@ impl Repositories<'_> {
         Ok(repos)
     }
 
+    fn readable(self) -> Vec<String> {
+        self.root.map_or_else(Vec::new, |root| {
+            self.issue_queues
+                .iter()
+                .filter_map(|queue| (queue.repository)(root).ok())
+                .collect()
+        })
+    }
+
     fn only(self, number: u64) -> anyhow::Result<IssueRef> {
         let name = format!("{HERE_PREFIX}{number}");
         let repos = self
-            .listed()
+            .every()
             .with_context(|| format!("{name} names no issue here: write OWNER/REPO#{number}"))?;
         match &repos[..] {
             [repo] => Ok(IssueRef {
@@ -139,8 +148,7 @@ impl Repositories<'_> {
     }
 
     fn as_listed(self, asked: &IssueRef) -> Option<IssueRef> {
-        self.listed()
-            .ok()?
+        self.readable()
             .into_iter()
             .find(|repo| repo.eq_ignore_ascii_case(&asked.repo))
             .map(|repo| IssueRef {
@@ -151,7 +159,7 @@ impl Repositories<'_> {
 }
 
 impl UnitName {
-    pub(crate) fn id(&self) -> Option<UnitId> {
+    pub fn id(&self) -> Option<UnitId> {
         match self.0 {
             Spelled::Id(id) => Some(id),
             Spelled::Key(_) | Spelled::Issue(_) | Spelled::IssueHere(_) => None,
@@ -202,7 +210,7 @@ impl UnitName {
         match &self.0 {
             Spelled::Issue(asked) => match repositories.as_listed(asked) {
                 Some(listed) => Ok(listed.key()),
-                None => match &repositories.listed().unwrap_or_default()[..] {
+                None => match &repositories.readable()[..] {
                     [] => Ok(asked.key()),
                     repos => anyhow::bail!(
                         "no lane of this factory takes issues of {}: they come from {}",

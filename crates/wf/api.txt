@@ -2130,6 +2130,7 @@ fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
 fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
+fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
 fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
 fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke

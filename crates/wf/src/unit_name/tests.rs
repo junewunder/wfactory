@@ -24,6 +24,10 @@ const OTHER_QUEUE: IssueQueue = IssueQueue {
     repository: |_| Ok(String::from("o/tools")),
     ..QUEUE
 };
+const UNREADABLE_QUEUE: IssueQueue = IssueQueue {
+    repository: |_| Err(String::from("no remote")),
+    ..QUEUE
+};
 const KEY: &str = "github:o/r#2";
 const THE_ISSUES_UNIT: UnitId = UnitId(1);
 const UNIT_TWO: UnitId = UnitId(2);
@@ -355,6 +359,32 @@ fn a_name_that_finds_no_unit_says_why() {
         &[QUEUE],
     )
     .unwrap();
+}
+
+#[test]
+fn an_exempted_issue_is_matched_against_the_queues_that_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    factory_with(dir.path(), Queued);
+    for queues in [[QUEUE, UNREADABLE_QUEUE], [UNREADABLE_QUEUE, QUEUE]] {
+        let run = |words: &[&str]| runs(dir.path(), words, &queues);
+        let exempt = || {
+            let store = open_store(dir.path(), now()).unwrap();
+            let exempt = tracker::exemptions(store.sql().unwrap()).unwrap();
+            exempt.into_iter().map(|one| one.key).collect::<Vec<_>>()
+        };
+        run(&["tracker", "exempt", "O/R#7", "--why", "w"]).unwrap();
+        assert_eq!(exempt(), ["github:o/r#7"]);
+        let elsewhere = run(&["tracker", "exempt", "x/y#7", "--why", "w"]).unwrap_err();
+        assert!(
+            elsewhere.contains("no lane of this factory takes issues of x/y"),
+            "{elsewhere}"
+        );
+        assert_eq!(exempt(), ["github:o/r#7"]);
+        run(&["tracker", "unexempt", "O/R#7"]).unwrap();
+        assert!(exempt().is_empty());
+        let here = run(&["tracker", "show", "issue:2"]).unwrap_err();
+        assert!(here.contains("no remote"), "{here}");
+    }
 }
 
 #[test]

@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use lane::Gh;
 use serde::Deserialize;
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
-use wf::{Hand, UnitName, json};
+use wf::{Hand, UnitId, UnitName, json};
 
 use crate::journal::{self, Choice, Worked};
 use crate::manifest::{AsWritten, Manifest};
@@ -23,6 +23,7 @@ const SPLIT: &str = "split";
 #[derive(Debug, Clone, Copy)]
 pub struct Cut<'a> {
     pub unit: &'a str,
+    pub only: Option<UnitId>,
     pub id: &'a str,
     pub attempt: u32,
     pub base: Option<&'a str>,
@@ -87,7 +88,7 @@ pub(crate) fn command() -> Command {
             Arg::new(BASE)
                 .long(BASE)
                 .value_name("COMMIT")
-                .help("The full id of the commit the attempt started from; needed only to tell apart units that used one key"),
+                .help("The full id of the commit the attempt started from; needed only to tell apart units that used one key, when the unit is not named by its id"),
         )
         .arg(
             Arg::new(GOAL)
@@ -106,11 +107,10 @@ pub(crate) fn command() -> Command {
 pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let text = |name| matches.get_one::<String>(name).map(String::as_str);
     let id = text(ID).context("cut needs --id")?;
-    let named = hand.unit_named(
-        matches
-            .get_one::<UnitName>(UNIT)
-            .context("cut needs a unit")?,
-    )?;
+    let name = matches
+        .get_one::<UnitName>(UNIT)
+        .context("cut needs a unit")?;
+    let named = hand.unit_named(name)?;
     let (unit, _) = hand.tracker().show(named)?;
     let key = unit.key.with_context(|| {
         format!(
@@ -120,6 +120,7 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
     })?;
     let asked = Cut {
         unit: &key,
+        only: name.id(),
         id,
         attempt: *matches
             .get_one::<u32>(ATTEMPT)
@@ -202,7 +203,7 @@ fn write(root: &Path, state_dir: &Path, gh: &Gh, asked: &Cut<'_>) -> anyhow::Res
         own_branch,
         own_pull_requests,
         choices,
-    } = journal::worked(state_dir, asked.unit, asked.attempt, asked.base)?;
+    } = journal::worked(state_dir, asked)?;
     let issue: Option<GatheredIssue> = files
         .get(ASSIGNMENT)
         .map(|text| serde_json::from_str(text))
