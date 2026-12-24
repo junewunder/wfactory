@@ -4,6 +4,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use os::Observed;
 use support::{Harness, SessionPlan, ask, check, exited, outcome_of, outcome_of_land, starts_of};
-use tracker::{Tracker, Unit};
+use tracker::{HandOff, LanderTakes, Tracker, Unit};
 
 fn write_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
@@ -912,6 +913,141 @@ fn tidy_keeps_a_landing_tree_while_a_job_of_its_attempt_runs() {
     harness.os.set(&job.name, exited(0));
     let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
     assert_eq!(tidied.removed, vec![tree.clone()]);
+}
+
+fn workspace_of(harness: &Harness, claim: &tracker::Claim) -> PathBuf {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    Cx::new(&mut setup, claim).workspace().unwrap().path
+}
+
+fn a_leftover_with_a_job_to_stop(harness: &Harness) -> PathBuf {
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let over = harness.claim("over");
+    let tree = workspace_of(harness, &over);
+    let mut store = harness.store();
+    sleeper(
+        harness,
+        &mut store,
+        &format!("t{}.a{}.s1", over.unit.id.0, over.attempt),
+        &tree,
+    );
+    Tracker::new(&mut store)
+        .escalate(over.unit.id, over.attempt, "over", harness.clock.now())
+        .unwrap();
+    tree
+}
+
+#[test]
+fn tidy_keeps_the_tree_of_a_landing_the_lander_took_after_tidy_read_the_units_until_it_is_over() {
+    let harness = Harness::new();
+    let leftover = a_leftover_with_a_job_to_stop(&harness);
+    let claim = harness.claim("lands");
+    let commit = support::git(&harness.root, &["rev-parse", "HEAD"]);
+    let tree = lane::landing_tree(&harness.state_dir, claim.unit.id, claim.attempt);
+    let taken = std::cell::OnceCell::new();
+    let tidied = support::tidy_with_a_job_to_stop_while(&harness, || {
+        let mut store = harness.store();
+        let mut tracker = Tracker::new(&mut store);
+        let now = harness.clock.now();
+        let hand_off = HandOff {
+            commit: commit.clone(),
+            base: commit.clone(),
+            checked: serde_json::json!({}),
+            checks: serde_json::json!([]),
+            scope: None,
+        };
+        tracker
+            .hand_off(claim.unit.id, claim.attempt, &hand_off, now)
+            .unwrap();
+        let landing = tracker.take(now, None, &LanderTakes::Every).unwrap();
+        taken.set(landing.unwrap().candidate.id).unwrap();
+        let shown = tree.to_str().unwrap();
+        support::git(
+            &harness.root,
+            &["worktree", "add", "-q", "--detach", shown, &commit],
+        );
+    });
+    assert!(
+        tree.is_dir(),
+        "read the units again under the trees lock before removing a tree: {tidied:?}"
+    );
+    assert_eq!(tidied.removed, [leftover]);
+    let mut store = harness.store();
+    let candidate = *taken.get().unwrap();
+    Tracker::new(&mut store)
+        .land(claim.unit.id, candidate, &commit, harness.clock.now())
+        .unwrap();
+    let tidied = lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+    assert_eq!(
+        tidied.removed,
+        [tree],
+        "a lander that died after its landing was over leaves its tree to tidy"
+    );
+}
+
+#[test]
+fn tidy_keeps_the_trees_of_units_claimed_and_resumed_after_it_read_the_units() {
+    let harness = Harness::new();
+    let leftover = a_leftover_with_a_job_to_stop(&harness);
+    let waiting = harness.claim("waits");
+    let resumed_tree = workspace_of(&harness, &waiting);
+    let handed_back = harness.claim("handed back");
+    let now = harness.clock.now();
+    let over_at_once = tracker::WaitInput {
+        on: vec![tracker::On::Time(now)],
+        wake_on_stalled: false,
+        give_up_after: None,
+    };
+    harness
+        .sql()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 9, ?3, ?4, ?5)",
+            rusqlite::params![
+                waiting.unit.id.0,
+                waiting.attempt,
+                tracker::WAIT_STEP,
+                serde_json::to_string(&over_at_once).unwrap(),
+                now.as_millisecond()
+            ],
+        )
+        .unwrap();
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .suspend(waiting.unit.id, waiting.attempt, "waits", now)
+        .unwrap();
+    tracker
+        .release(handed_back.unit.id, handed_back.attempt, "", now)
+        .unwrap();
+    add(&harness, "new", "unit");
+    let claimed_trees = std::cell::RefCell::new(Vec::new());
+    let tidied = support::tidy_with_a_job_to_stop_while(&harness, || {
+        let resumed = Tracker::new(&mut harness.store())
+            .resume("lane", support::TTL, now)
+            .unwrap();
+        assert!(
+            matches!(&resumed, tracker::Resume::Resumed(claim) if claim.unit.id == waiting.unit.id),
+            "{resumed:?}"
+        );
+        for attempt in [2, 1] {
+            let claim = harness.claim_next("lane");
+            assert_eq!(claim.attempt, attempt);
+            claimed_trees
+                .borrow_mut()
+                .push(workspace_of(&harness, &claim));
+        }
+    });
+    assert_eq!(tidied.removed, [leftover]);
+    for tree in claimed_trees.into_inner().iter().chain([&resumed_tree]) {
+        assert!(tree.is_dir(), "{}", tree.display());
+    }
 }
 
 #[test]

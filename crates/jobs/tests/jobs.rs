@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use jobs::{
-    Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended, Error,
-    FIRST_IN_LINE_POLL, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId, Jobs,
-    LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, MEMORY_HOLD_EVENT, NoRoom,
+    Basis, CALLER_STOPPED_ASKING, CountsFiles, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended,
+    Error, FIRST_IN_LINE_POLL, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId,
+    Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, MEMORY_HOLD_EVENT, NoRoom,
     PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request,
     Room, SEEN_EVENT, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words,
     margin_for, memory_minute,
@@ -19,9 +19,9 @@ use machines::Machine;
 use machines::job::State;
 use machines::room_wait;
 use os::{
-    Admission, AnotherLooksFirst, Call, Cores, End, ForgetError, How, InLine, JobName, JobSpec,
-    LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, Scripted,
-    StartError, Systemd, Unreachable,
+    Admission, AnotherLooksFirst, Call, Cores, EarlierPeak, End, ForgetError, HeldPeak, How,
+    InLine, InUse, JobName, JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised,
+    ReadLimits, Reserved, Scripted, StartError, Systemd, Unreachable, WithFiles,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -1438,7 +1438,13 @@ fn a_command_with_an_earlier_peak_holds_that_from_launch_and_is_admitted_against
     fixture.os.set_available(gib(5));
     let ours = jobs.launch(&fixture.needing(6), "lane", at(200)).unwrap();
     let started = fixture.os.starts();
-    assert_eq!(started.last().unwrap().memory_earlier_peak, Some(GIB));
+    assert_eq!(
+        started.last().unwrap().memory_earlier_peak,
+        Some(EarlierPeak {
+            bytes: GIB,
+            counts_files: true
+        })
+    );
     assert_eq!(ours.spec.memory_needed, Some(6 * GIB));
     fixture.os.set(
         &ours.name,
@@ -1459,9 +1465,229 @@ fn a_command_with_an_earlier_peak_holds_that_from_launch_and_is_admitted_against
     let refused = no_room(jobs.launch(&fixture.needing(6), "lane", at(202)));
     assert!(
         refused.to_string().starts_with(
-            "no room: it declared 6.0 GiB and needs 1.0 GiB free, as earlier runs of its command peaked at 1.0 GiB, and 712 MiB is left to admit into: 5.0 GiB available, less 3.0 GiB kept back for the rest of the machine, less 824 MiB that running jobs hold back, less 512 MiB kept as the one margin"
+            "no room: it declared 6.0 GiB and needs 1.0 GiB free, as earlier runs of its command peaked at 1.0 GiB (the files the system keeps in memory for it are counted too, as none of those runs was read at least every 10s from launch to end), and 712 MiB is left to admit into: 5.0 GiB available, less 3.0 GiB kept back for the rest of the machine, less 824 MiB that running jobs hold back, less 512 MiB kept as the one margin"
         ),
         "{refused}"
+    );
+}
+
+fn holding(held: u64, with_files: u64) -> Observed {
+    Observed::Running {
+        pid: 42,
+        memory_in_use: Some(InUse {
+            with_files,
+            held: Some(held),
+        }),
+    }
+}
+
+fn a_run_read_every(
+    seconds: usize,
+    jobs: &mut Jobs<'_>,
+    fixture: &Fixture,
+    launched: i64,
+    held_at: impl Fn(i64) -> u64,
+) -> Job {
+    let job = jobs
+        .launch(&fixture.needing(9), "lane", at(launched))
+        .unwrap();
+    for second in (0..60).step_by(seconds) {
+        fixture.os.set(&job.name, holding(held_at(second), 8 * GIB));
+        jobs.observe(job.id, at(launched + second)).unwrap();
+    }
+    fixture.os.set(&job.name, peaked(8 * GIB, launched + 60));
+    jobs.observe(job.id, at(launched + 60)).unwrap()
+}
+
+#[test]
+fn a_command_whose_runs_peaked_at_8_gib_with_6_of_files_is_admitted_where_3_gib_are_free_beyond_the_reserve()
+ {
+    for (seconds, held_peak) in [(10, Some(2 * GIB)), (20, None)] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        fixture.os.set_available(gib(20));
+        let run = a_run_read_every(seconds, &mut jobs, &fixture, 0, |_| 2 * GIB);
+        let ending = run.ending.unwrap();
+        assert_eq!(ending.memory_peak, Some(8 * GIB));
+        assert_eq!(ending.memory_held_peak, held_peak);
+        fixture.os.set_available(gib(3 + 3));
+        let launched = jobs.launch(&fixture.needing(9), "lane", at(100));
+        if held_peak.is_some() {
+            launched.unwrap();
+            let spec = fixture.os.starts().pop().unwrap();
+            assert_eq!(
+                spec.memory_earlier_peak,
+                Some(EarlierPeak {
+                    bytes: 2 * GIB,
+                    counts_files: false
+                })
+            );
+            assert_eq!(spec.memory_earlier_curve.unwrap().peak(), 2 * GIB);
+        } else {
+            let expected = no_room(launched).expected.unwrap();
+            assert_eq!(expected.size, 8 * GIB);
+            assert_eq!(
+                expected.counts_files,
+                Some(CountsFiles::EarlierRunsNotReadCloselyEnough)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_linkers_half_minute_counts_in_the_peak_of_what_a_run_held() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(20));
+    let run = a_run_read_every(10, &mut jobs, &fixture, 0, |second| {
+        if (25..55).contains(&second) {
+            6 * GIB
+        } else {
+            GIB
+        }
+    });
+    assert_eq!(run.ending.unwrap().memory_held_peak, Some(6 * GIB));
+    assert_eq!(
+        fixture.count("SELECT count(*) FROM job_memory WHERE held < most"),
+        fixture.count("SELECT count(*) FROM job_memory")
+    );
+}
+
+#[test]
+fn a_run_read_closely_is_counted_alone_never_mixed_with_runs_whose_peaks_count_files() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    a_run_read_every(20, &mut jobs, &fixture, 0, |_| 2 * GIB);
+    a_run_read_every(5, &mut jobs, &fixture, 100, |_| 2 * GIB);
+    a_run_read_every(20, &mut jobs, &fixture, 200, |_| 2 * GIB);
+    jobs.launch(&fixture.needing(9), "lane", at(300)).unwrap();
+    let spec = fixture.os.starts().pop().unwrap();
+    assert_eq!(
+        spec.memory_earlier_peak,
+        Some(EarlierPeak {
+            bytes: 2 * GIB,
+            counts_files: false
+        })
+    );
+    assert_eq!(spec.memory_earlier_curve.unwrap().peak(), 2 * GIB);
+}
+
+#[test]
+fn a_running_job_holds_back_up_to_its_peak_from_what_it_holds_not_from_the_files_kept_for_it() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(20));
+    let job = jobs.launch(&fixture.needing(9), "lane", at(0)).unwrap();
+    for second in 0..=130 {
+        let held = if second < 60 { 3 * GIB } else { GIB };
+        fixture.os.set(&job.name, holding(held, 8 * GIB));
+        jobs.observe(job.id, at(second)).unwrap();
+    }
+    fixture.os.set_held(&job.name, gib(1));
+    fixture.os.set_with_files(&job.name, 8 * GIB, Some(8 * GIB));
+
+    let read = &jobs.room(at(131)).unwrap().promised[0];
+    assert_eq!((read.held.known(), read.peak), (Some(GIB), Some(3 * GIB)));
+    assert_eq!(read.with_files.in_use, gib(8));
+    assert_eq!(read.held_back, 2 * GIB);
+    assert_eq!(read.expected.why(), "it has peaked at 3.0 GiB");
+
+    let below_a_known_peak = &jobs.room(at(150)).unwrap().promised[0];
+    assert_eq!(below_a_known_peak.held_back, 2 * GIB);
+    assert_eq!(
+        below_a_known_peak.expected.why(),
+        "it has peaked at 3.0 GiB (its own peak is at least 3.0 GiB and may be higher, as it was not read at least every 10s since its launch)"
+    );
+
+    fixture.os.set_held(&job.name, gib(3));
+    let no_longer_read = &jobs.room(at(150)).unwrap().promised[0];
+    assert_eq!(no_longer_read.expected.size, 8 * GIB);
+    assert_eq!(no_longer_read.held_back, 0);
+    assert_eq!(
+        no_longer_read.expected.why(),
+        "it has peaked at 8.0 GiB (the files the system keeps in memory for it are counted too, as it was not read at least every 10s since its launch)"
+    );
+
+    fixture.os.set_held_unread(&job.name, "no memory.stat");
+    let unread = &jobs.room(at(131)).unwrap().promised[0];
+    assert_eq!(unread.held, gib(8));
+    assert_eq!(unread.expected.size, 8 * GIB);
+    assert_eq!(
+        unread.expected.why(),
+        "it has peaked at 8.0 GiB (the files the system keeps in memory for it are counted too, as what it holds without them cannot be read: no memory.stat)"
+    );
+}
+
+#[test]
+fn a_job_that_outgrew_its_commands_closely_read_runs_keeps_its_own_peak_through_a_gap_in_its_readings()
+ {
+    const MAY_BE_HIGHER: &str = "(its own peak is at least 6.0 GiB and may be higher, as it was not read at least every 10s since its launch)";
+    for (last_read, settled) in [(60, false), (200, true)] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        fixture.os.set_available(gib(31));
+        a_run_read_every(10, &mut jobs, &fixture, 0, |_| 2 * GIB);
+        let job = jobs.launch(&fixture.needing(9), "lane", at(100)).unwrap();
+        let spec = fixture.os.starts().pop().unwrap();
+        assert_eq!(spec.memory_earlier_curve.unwrap().peak(), 2 * GIB);
+        for second in 0..=last_read {
+            let held = if second < 30 { 6 * GIB } else { GIB };
+            fixture.os.set(&job.name, holding(held, 8 * GIB));
+            jobs.observe(job.id, at(100 + second)).unwrap();
+        }
+        fixture.os.set_with_files(&job.name, 8 * GIB, Some(8 * GIB));
+        let seen = |jobs: &mut Jobs<'_>, held: u64, second: i64| {
+            fixture.os.set_held(&job.name, gib(held));
+            let promise = jobs.room(at(100 + second)).unwrap().promised.remove(0);
+            assert_eq!(promise.settled, settled);
+            assert_eq!(promise.peak, Some(6 * GIB));
+            assert_eq!(promise.expected.basis, Basis::Shown { peak: 6 * GIB });
+            assert_eq!(promise.held_back, (6 - held) * GIB);
+            promise.expected.why()
+        };
+        let read_closely = seen(&mut jobs, 1, last_read + 10);
+        assert_eq!(read_closely, "it has peaked at 6.0 GiB");
+
+        let unread = last_read + 11;
+        for held in [1, 3] {
+            let why = seen(&mut jobs, held, unread);
+            assert_eq!(why, format!("it has peaked at 6.0 GiB {MAY_BE_HIGHER}"));
+        }
+        for second in [unread, unread + 1] {
+            fixture.os.set(&job.name, holding(GIB, 8 * GIB));
+            jobs.observe(job.id, at(100 + second)).unwrap();
+            let why = seen(&mut jobs, 1, second);
+            assert_eq!(why, format!("it has peaked at 6.0 GiB {MAY_BE_HIGHER}"));
+        }
+
+        fixture.os.set(&job.name, peaked(8 * GIB, 100 + unread + 2));
+        let ended = jobs.observe(job.id, at(100 + unread + 2)).unwrap();
+        assert_eq!(ended.ending.unwrap().memory_held_peak, None);
+    }
+}
+
+#[test]
+fn a_gap_in_a_jobs_readings_is_told_where_its_commands_earlier_runs_are_what_it_is_counted_on() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    a_run_read_every(10, &mut jobs, &fixture, 0, |_| 4 * GIB);
+    let job = jobs.launch(&fixture.needing(9), "lane", at(100)).unwrap();
+    fixture.os.set(&job.name, holding(2 * GIB, 8 * GIB));
+    jobs.observe(job.id, at(105)).unwrap();
+    fixture.os.set_held(&job.name, gib(1));
+    let promise = &jobs.room(at(120)).unwrap().promised[0];
+    assert_eq!(promise.held_back, 3 * GIB);
+    assert_eq!(
+        promise.expected.why(),
+        "earlier runs of its command peaked at 4.0 GiB (its own peak is at least 2.0 GiB and may be higher, as it was not read at least every 10s since its launch)"
     );
 }
 
@@ -2112,8 +2338,20 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         memory_needed: Some(7 * GIB),
         slots: Vec::new(),
         held: Memory::Known { bytes: 500 * MIB },
-        peak: Some(500 * MIB),
-        earlier_peak: Some(500 * MIB),
+        held_unread: None,
+        peak: Some(HeldPeak {
+            bytes: 500 * MIB,
+            read_at: Timestamp::MAX,
+            had_gap: false,
+        }),
+        with_files: WithFiles {
+            in_use: Memory::Known { bytes: 500 * MIB },
+            peak: Some(500 * MIB),
+        },
+        earlier_peak: Some(EarlierPeak {
+            bytes: 500 * MIB,
+            counts_files: false,
+        }),
         earlier_curve: None,
         launched_at: None,
     };
@@ -2134,7 +2372,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         available: gib(20),
         reserve: 3 * GIB,
         promised: vec![promise],
-        used_by_undeclared: 0,
+        in_use_by_jobs: 0,
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
@@ -2231,7 +2469,16 @@ fn settled(id: u32) -> Promise {
         memory_needed: Some(4 * GIB),
         slots: Vec::new(),
         held: Memory::Known { bytes: IN_USE },
-        peak: Some(PEAK),
+        held_unread: None,
+        peak: Some(HeldPeak {
+            bytes: PEAK,
+            read_at: Timestamp::MAX,
+            had_gap: false,
+        }),
+        with_files: WithFiles {
+            in_use: Memory::Known { bytes: IN_USE },
+            peak: Some(PEAK),
+        },
         earlier_peak: None,
         earlier_curve: None,
         launched_at: Some(at(0)),
@@ -2250,7 +2497,7 @@ fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not
         available: Memory::Known { bytes: 18 * GIB },
         reserve: 3 * GIB,
         promised: (1..=6).map(settled).collect(),
-        used_by_undeclared: 0,
+        in_use_by_jobs: 0,
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
@@ -2343,8 +2590,20 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },
-            peak: Some(peak),
-            earlier_peak: Some(GIB),
+            held_unread: None,
+            peak: Some(HeldPeak {
+                bytes: peak,
+                read_at: Timestamp::MAX,
+                had_gap: false,
+            }),
+            with_files: WithFiles {
+                in_use: Memory::Known { bytes: GIB },
+                peak: Some(peak),
+            },
+            earlier_peak: Some(EarlierPeak {
+                bytes: GIB,
+                counts_files: false,
+            }),
             earlier_curve: curve.map(|curve| os::Curve::parse(curve).unwrap()),
             launched_at: Some(at(launched)),
         };
@@ -2366,7 +2625,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
             using(4, 2 * GIB, 3590, None),
             using(5, 2 * GIB, 0, Some(&curve)),
         ],
-        used_by_undeclared: 0,
+        in_use_by_jobs: 0,
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
@@ -2427,7 +2686,7 @@ fn an_incoming_job_whose_earlier_peak_is_above_its_declared_need_is_counted_at_t
     assert!(
         refused
             .to_string()
-            .starts_with("no room: it declared 1.0 GiB and needs 3.0 GiB free, as earlier runs of its command peaked at 3.0 GiB, and 2.5 GiB is left to admit into"),
+            .starts_with("no room: it declared 1.0 GiB and needs 3.0 GiB free, as earlier runs of its command peaked at 3.0 GiB (the files the system keeps in memory for it are counted too, as none of those runs was read at least every 10s from launch to end), and 2.5 GiB is left to admit into"),
         "{refused}"
     );
     fixture.os.set_available(Memory::Known {
@@ -2624,6 +2883,14 @@ impl Os for SlowToRead {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         self.os.memory_held(name)
+    }
+
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        self.os.held_peak(name)
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        self.os.keep_held_peak(name, peak)
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
@@ -3344,6 +3611,14 @@ impl Os for OneWontUnload {
         self.os.memory_held(name)
     }
 
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        self.os.held_peak(name)
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        self.os.keep_held_peak(name, peak)
+    }
+
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
         self.os.promised()
     }
@@ -3495,7 +3770,10 @@ fn rows_following_for(reads: i64) -> (usize, Capture, Fixture) {
                 &job.name,
                 Observed::Running {
                     pid: 42,
-                    memory_in_use: Some(memory_in_use),
+                    memory_in_use: Some(InUse {
+                        with_files: memory_in_use,
+                        held: Some(memory_in_use),
+                    }),
                 },
             );
             jobs.observe(job.id, at(read / 2)).unwrap();
@@ -3571,7 +3849,10 @@ fn a_command_waiting_for_room_all_night_writes_rows_by_the_ten_minutes_never_by_
 fn running_using(mib: Option<u64>) -> Observed {
     Observed::Running {
         pid: 42,
-        memory_in_use: mib.map(|mib| mib * MIB),
+        memory_in_use: mib.map(|mib| InUse {
+            with_files: mib * MIB,
+            held: Some(mib * MIB),
+        }),
     }
 }
 
@@ -4185,6 +4466,58 @@ fn no_memory_is_held_for_a_merge_check_that_would_not_fit_with_every_job_ended()
 }
 
 #[test]
+fn files_that_count_as_available_are_not_counted_again_as_what_a_job_gives_back_when_it_ends() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[]);
+    fixture.os.set_available(gib(20));
+    let running = factory.launches(&fixture.needing(10), 0).unwrap();
+    fixture.os.set_held(&running.name, gib(4));
+    fixture
+        .os
+        .set_with_files(&running.name, 10 * GIB, Some(10 * GIB));
+    fixture.os.set_available(gib(16));
+    let (mut too_large, mut fits) = (WaitForRoom::new(), WaitForRoom::new());
+    no_room(factory.asks(&merge_check_needing(&fixture, 18), &mut too_large, 200));
+    let room = factory.room(201);
+    assert_eq!(
+        room.promised[0].held,
+        gib(10),
+        "the running job is counted with its files"
+    );
+    assert_eq!(room.memory_held_for_checks(), []);
+    no_room(factory.asks(&merge_check_needing(&fixture, 17), &mut fits, 202));
+    assert_eq!(factory.room(203).memory_held_for_checks().len(), 1);
+}
+
+#[test]
+fn a_factory_that_names_no_other_is_not_told_whose_check_memory_is_held_for() {
+    let fixture = Fixture::new();
+    let mut lander = fixture.factory(&[]);
+    let mut trial = fixture.other_factory(&[]);
+    fixture.os.unname_other_factories();
+    fixture.os.set_available(gib(20));
+    lander.launches(&fixture.needing(10), 0).unwrap();
+    let merge = merge_check_needing(&fixture, 8);
+    let mut wait = WaitForRoom::new();
+    for second in [1, 6] {
+        no_room(lander.asks(&merge, &mut wait, second));
+        let own = lander.room(second).memory_held_for_checks();
+        assert_eq!(own[0].command, merge.command, "a factory names its own");
+    }
+
+    let refused = no_room(trial.launches(&fixture.needing(1), 7)).to_string();
+    assert!(
+        refused.contains("8.0 GiB for [\"another-factorys-check\"] in another-factorys-folder, since 2027-01-15 08:00:01 UTC"),
+        "{refused}"
+    );
+    let shown = serde_json::to_string(&trial.room(8)).unwrap();
+    for told in [&refused, &shown] {
+        assert!(!told.contains(&merge.command[0]), "{told}");
+        assert!(!told.contains("/work"), "{told}");
+    }
+}
+
+#[test]
 fn memory_is_held_for_a_merge_check_that_fits_once_the_running_jobs_that_declare_none_end() {
     let fixture = Fixture::new();
     let mut lanes = fixture.other_factory(&[("heavy", 1)]);
@@ -4239,7 +4572,7 @@ fn a_job_that_declares_no_memory_is_sized_by_its_earlier_run_while_memory_is_hel
     let refused = no_room(factory.launches(&slotless, 4));
     assert_eq!(
         refused.to_string(),
-        "no room: it declares no memory, and earlier runs of its command peaked at 4.0 GiB, and the next memory that comes free goes first to a merge check that waits for it: 8.0 GiB for [\"merge-check\"] in /work, since 2027-01-15 08:00:03 UTC"
+        "no room: it declares no memory, and earlier runs of its command peaked at 4.0 GiB (the files the system keeps in memory for it are counted too, as none of those runs was read at least every 10s from launch to end), and the next memory that comes free goes first to a merge check that waits for it: 8.0 GiB for [\"merge-check\"] in /work, since 2027-01-15 08:00:03 UTC"
     );
     assert_eq!(
         refused.lacks().to_string(),

@@ -1,22 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::Context;
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use machines::Machine;
 use machines::hook_handler::{Event as Change, State};
 use serde::{Deserialize, Serialize};
 
 use super::Event;
 use super::hearing::Said;
+use super::kept::KeptForSession;
 
 const DIR: &str = "hook-handlers";
-const LOCK: &str = "lock";
-const KEPT_UNCHANGED_FOR: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 struct AtEachMoment(BTreeMap<String, String>);
+
+type AtEachHandler = BTreeMap<String, AtEachMoment>;
 
 impl AtEachMoment {
     fn state(&self, moment: &str) -> State {
@@ -34,23 +34,20 @@ impl AtEachMoment {
 }
 
 pub struct Standings {
-    dir: PathBuf,
-    file: PathBuf,
+    kept: KeptForSession,
     moment: &'static str,
 }
 
 impl Standings {
     pub fn of(state_dir: &Path, event: &Event) -> Standings {
-        let dir = state_dir.join(DIR);
         Standings {
-            file: dir.join(file_name(&event.session)),
-            dir,
+            kept: KeptForSession::in_folder(state_dir, DIR, &event.session),
             moment: (&event.moment).into(),
         }
     }
 
     pub fn left_out(&self) -> BTreeSet<String> {
-        let kept = self.read().unwrap_or_else(|error| {
+        let kept: AtEachHandler = self.kept.read().unwrap_or_else(|error| {
             tracing::warn!(name: "hook.standing_unread", error = format!("{error:#}"), "hook.standing_unread");
             BTreeMap::new()
         });
@@ -62,7 +59,7 @@ impl Standings {
 
     pub fn note(&self, said: &[Said], now: Timestamp) {
         let none_failed = said.iter().all(|said| said.answer.is_ok());
-        if none_failed && !self.file.exists() {
+        if none_failed && !self.kept.file.exists() {
             return;
         }
         if let Err(error) = self.note_under_the_lock(said, now) {
@@ -71,16 +68,8 @@ impl Standings {
     }
 
     fn note_under_the_lock(&self, said: &[Said], now: Timestamp) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&self.dir)
-            .with_context(|| format!("cannot create {}", self.dir.display()))?;
-        let lock = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.dir.join(LOCK))
-            .context("cannot open the lock of the handlers' failures")?;
-        lock.lock().context("cannot lock the handlers' failures")?;
-        let before = self.read().unwrap_or_default();
+        let _lock = self.kept.lock()?;
+        let before: AtEachHandler = self.kept.read().unwrap_or_default();
         let mut after = before.clone();
         for said in said {
             let kept = after.entry(said.handler.clone()).or_default();
@@ -90,17 +79,10 @@ impl Standings {
         if after == before {
             return Ok(());
         }
-        self.forget_old_sessions(now);
         if after.is_empty() {
-            return std::fs::remove_file(&self.file)
-                .with_context(|| format!("cannot remove {}", self.file.display()));
+            return self.kept.remove(now);
         }
-        let partial = tempfile::NamedTempFile::new_in(&self.dir)?;
-        serde_json::to_writer(&partial, &after)?;
-        partial
-            .persist(&self.file)
-            .with_context(|| format!("cannot write {}", self.file.display()))?;
-        Ok(())
+        self.kept.write(&after, now)
     }
 
     fn note_one(&self, said: &Said, kept: &mut AtEachMoment) -> anyhow::Result<()> {
@@ -121,35 +103,6 @@ impl Standings {
         }
         Ok(())
     }
-
-    fn read(&self) -> anyhow::Result<BTreeMap<String, AtEachMoment>> {
-        match std::fs::read(&self.file) {
-            Ok(text) => serde_json::from_slice(&text)
-                .with_context(|| format!("cannot read {}", self.file.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => Ok(BTreeMap::new()),
-            Err(error) => {
-                Err(error).with_context(|| format!("cannot read {}", self.file.display()))
-            }
-        }
-    }
-
-    fn forget_old_sessions(&self, now: Timestamp) {
-        let Ok(files) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        for file in files.flatten() {
-            let changed = file
-                .metadata()
-                .and_then(|found| found.modified())
-                .ok()
-                .and_then(|at| Timestamp::try_from(at).ok());
-            let is_old = changed.is_some_and(|at| now.duration_since(at) > KEPT_UNCHANGED_FOR);
-            if is_old && file.file_name() != LOCK {
-                let _ = std::fs::remove_file(file.path());
-            }
-        }
-    }
 }
 
 fn moved(handler: &str, from: State, change: Change) -> anyhow::Result<State> {
@@ -162,19 +115,6 @@ fn moved(handler: &str, from: State, change: Change) -> anyhow::Result<State> {
     Ok(to)
 }
 
-fn file_name(session: &str) -> String {
-    let mut name = String::new();
-    for byte in session.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'-' {
-            name.push(char::from(byte));
-        } else {
-            name.push_str(&format!("%{byte:02x}"));
-        }
-    }
-    name.push_str(".json");
-    name
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -183,8 +123,9 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
     use serde_json::Value;
 
-    use super::{KEPT_UNCHANGED_FOR, Standings, file_name};
+    use super::Standings;
     use crate::hook::hearing::{Failure, Said};
+    use crate::hook::kept::KEPT_UNCHANGED_FOR;
     use crate::hook::{Answer, App, Call, Ended, Event, Moment};
 
     fn call() -> Call {
@@ -247,7 +188,7 @@ mod tests {
             note(&before, Err(Failure::OverTime));
             note(&before, Ok(Answer::Nothing));
             assert!(!is_left_out(&before));
-            assert!(!before.file.exists());
+            assert!(!before.kept.file.exists());
         }
         for _ in 0..2 {
             note(&before, Err(Failure::OverTime));
@@ -289,8 +230,8 @@ mod tests {
     fn an_unreadable_record_leaves_no_handler_out_and_is_written_anew() {
         let dir = tempfile::tempdir().unwrap();
         let before = before(dir.path());
-        std::fs::create_dir_all(&before.dir).unwrap();
-        std::fs::write(&before.file, "{").unwrap();
+        std::fs::create_dir_all(&before.kept.dir).unwrap();
+        std::fs::write(&before.kept.file, "{").unwrap();
         assert!(!is_left_out(&before));
         for _ in 0..3 {
             note(&before, Err(Failure::OverTime));
@@ -311,12 +252,6 @@ mod tests {
         };
         let new = before(dir.path());
         new.note(&[said], later);
-        assert!(!old.file.exists() && new.file.exists());
-    }
-
-    #[test]
-    fn a_session_id_cannot_name_a_file_elsewhere() {
-        assert_eq!(file_name("0199-ab"), "0199-ab.json");
-        assert_eq!(file_name("../é"), "%2e%2e%2f%c3%a9.json");
+        assert!(!old.kept.file.exists() && new.kept.file.exists());
     }
 }

@@ -357,6 +357,16 @@ impl Cx<'_> {
         time_limit: SignedDuration,
         session: Option<Watch<'_>>,
     ) -> Result<Waited, Stop> {
+        self.wait_leaving_out(id, time_limit, session, &|_, _| SignedDuration::ZERO)
+    }
+
+    pub(crate) fn wait_leaving_out(
+        &mut self,
+        id: JobId,
+        time_limit: SignedDuration,
+        session: Option<Watch<'_>>,
+        no_working_time: &dyn Fn(Timestamp, Timestamp) -> SignedDuration,
+    ) -> Result<Waited, Stop> {
         let mut asked = false;
         let mut past_limit: Option<SignedDuration> = None;
         let mut silent = false;
@@ -397,7 +407,11 @@ impl Cx<'_> {
                         check_time.get_or_insert_with(|| CheckTime::since(job.launched_at));
                     self.session_limit_passed(watch, time_limit, ran, check_time)?
                 }
-                None => (ran.elapsed(self.clock) > time_limit).then_some(time_limit),
+                None => {
+                    let ran = ran.elapsed(self.clock);
+                    (ran > time_limit && ran > time_limit + no_working_time(job.launched_at, now))
+                        .then_some(time_limit)
+                }
             };
             if let Some(limit) = passed {
                 if job.state == State::Stopping {

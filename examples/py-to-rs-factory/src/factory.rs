@@ -3,8 +3,8 @@ use std::process::ExitCode;
 use wf::{Factory, Program, Revision, Script, SignedDuration};
 
 use crate::{
-    compare, keep_found, land_recordings, ledger, list_functions, port, port_library, record,
-    stale, starts_no_program,
+    compare, keep_found, land_recordings, ledger, list_functions, port, port_again, port_library,
+    record, stale, starts_no_program,
 };
 
 const WORKER_ENV: &str = "PY_TO_RS_FACTORY_WORKER";
@@ -19,6 +19,7 @@ pub fn run_factory(built_as: &str, program: Program, revision: Revision) -> Exit
     let factory = starts_no_program::register(stale::register(record::register(factory)));
     let factory = ledger::register(factory);
     let factory = port_library::register(land_recordings::register(factory));
+    let factory = port_again::register(factory);
     let factory = match std::env::var(WORKER_ENV) {
         Ok(command) => factory.env(WORKER_ENV, &command).worker(Script {
             command: vec![command],

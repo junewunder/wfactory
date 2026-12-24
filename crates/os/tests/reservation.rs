@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use os::{Admission, Curve, JobName, JobSpec, Memory, Os, Promised, Reserved, Systemd};
+use os::{
+    Admission, Curve, EarlierPeak, JobName, JobSpec, Memory, Os, Promised, Reserved, Systemd,
+    WithFiles,
+};
 
 struct Machine {
     dir: tempfile::TempDir,
@@ -46,7 +49,10 @@ fn spec() -> JobSpec {
         output: PathBuf::from("/dev/null"),
         memory_max: None,
         memory_needed: Some(123),
-        memory_earlier_peak: Some(77),
+        memory_earlier_peak: Some(EarlierPeak {
+            bytes: 77,
+            counts_files: false,
+        }),
         memory_earlier_curve: Curve::parse("0:77,3:20,9:0"),
         cpu_weight: None,
         launched_at: Timestamp::from_second(1_800_000_000).unwrap(),
@@ -79,8 +85,16 @@ fn a_reservation_made_under_the_lock_is_read_back_whole_after_it_and_is_gone_onc
                 memory_needed: Some(123),
                 slots: spec().slots,
                 held: Memory::Known { bytes: 0 },
+                held_unread: None,
                 peak: None,
-                earlier_peak: Some(77),
+                with_files: WithFiles {
+                    in_use: Memory::Known { bytes: 0 },
+                    peak: None,
+                },
+                earlier_peak: Some(EarlierPeak {
+                    bytes: 77,
+                    counts_files: false
+                }),
                 earlier_curve: spec().memory_earlier_curve,
                 launched_at: Some(spec().launched_at),
             },

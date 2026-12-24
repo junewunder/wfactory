@@ -15,6 +15,7 @@ fn greeter(github: &GitHub, second_run: &str, check: &str) {
     let metadata = json!({
         "packages": [{
             "name": "greeter",
+            "manifest_path": "/made/up/Cargo.toml",
             "targets": [{"kind": ["test"], "name": "greets", "test": true, "src_path": "/made/up/tests/greets.rs"}],
         }],
         "workspace_root": "/made/up",

@@ -37,6 +37,7 @@ pub struct FactoryKnows<'a> {
     pub expects: Option<&'a std::collections::BTreeMap<String, SignedDuration>>,
     pub kinds: Option<&'a [String]>,
     pub undoes_with: Option<&'a str>,
+    pub names_within: Option<crate::room::NamesFactoriesWithin>,
 }
 
 pub fn execute(
@@ -51,7 +52,8 @@ pub fn execute(
     let now = clock();
     let shown = match command {
         Command::Job(job) => {
-            return crate::job::execute(job, state_dir, clock, memory_reserve, out);
+            let names_within = factory.names_within;
+            return crate::job::execute(job, state_dir, clock, memory_reserve, names_within, out);
         }
         Command::Checks(asked) => {
             let root = crate::logging::git_toplevel().context(

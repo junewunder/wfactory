@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kept_file::{KeptFile, Kind};
 use crate::promised::Gate;
-use crate::{JobName, Unreachable};
+use crate::{EarlierPeak, JobName, Unreachable};
 
 const LINE: &str = "line";
 const PLACE: Kind = Kind {
@@ -24,7 +24,7 @@ pub struct Ticket {
     pub resting: bool,
     pub slots: Vec<String>,
     pub memory_needed: Option<u64>,
-    pub memory_earlier_peak: Option<u64>,
+    pub memory_earlier_peak: Option<EarlierPeak>,
     pub memory_reserve: u64,
     pub disk_refuses: bool,
     pub memory_held: Option<MemoryHeld>,
@@ -33,8 +33,25 @@ pub struct Ticket {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryHeld {
     pub since: Timestamp,
+    pub factory: String,
     pub command: Vec<String>,
     pub dir: PathBuf,
+}
+
+impl Ticket {
+    pub fn unnamed_unless_of(mut self, own_prefix: &str) -> Ticket {
+        if let Some(held) = &mut self.memory_held
+            && held.factory != own_prefix
+        {
+            *held = MemoryHeld {
+                since: held.since,
+                factory: String::from("another-factory"),
+                command: vec![String::from("another-factorys-check")],
+                dir: PathBuf::from("another-factorys-folder"),
+            };
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

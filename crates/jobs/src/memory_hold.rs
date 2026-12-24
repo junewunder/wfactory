@@ -87,6 +87,7 @@ pub(crate) fn after_a_refusal(
     ticket: &Ticket,
     before: Option<&MemoryHeld>,
     event: Option<Event>,
+    factory: &str,
     request: &Request,
     now: Timestamp,
 ) -> Option<MemoryHeld> {
@@ -96,6 +97,7 @@ pub(crate) fn after_a_refusal(
     };
     let held = before.cloned().unwrap_or_else(|| MemoryHeld {
         since: now,
+        factory: factory.to_owned(),
         command: request.command.clone(),
         dir: request.dir.clone(),
     });
@@ -114,13 +116,8 @@ pub(crate) fn ends(ticket: &Ticket, event: Event, now: Timestamp) {
 impl Room {
     pub(crate) fn has_ever_memory_for(&self, incoming: &Expected) -> bool {
         self.available.known().is_some_and(|available| {
-            self.promised
-                .iter()
-                .map(|promise| promise.held.known().unwrap_or(promise.expected.size))
-                .fold(
-                    available.saturating_add(self.used_by_undeclared),
-                    u64::saturating_add,
-                )
+            available
+                .saturating_add(self.in_use_by_jobs)
                 .saturating_sub(self.reserve)
                 .saturating_sub(incoming.margin)
                 >= incoming.size

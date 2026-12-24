@@ -171,3 +171,30 @@ fn a_pull_request_names_its_base_and_author_and_a_login_its_permission() {
     assert_eq!(refused.status.code(), Some(1));
     assert_eq!(text(&refused.stderr), "gh: Not Found (HTTP 404)\n");
 }
+
+#[test]
+fn the_issue_api_keeps_any_text_as_it_was_and_refuses_a_call_it_does_not_know() {
+    let fake = Fake::new();
+    let program = fake.dir.path().join("issue-api");
+    test_github::install_issue_api(&program, &fake.state()).unwrap();
+    let escaped = r#"[{"number":7,"body":"a \"b\" \\ \/ \r\n\t\u0001 \u00e9\ud83d\ude00","sum":-1.5e3,"none":null,"in":[[],{}]}]"#;
+    std::fs::write(fake.state().join("issues"), escaped).unwrap();
+    let read = answer_of(&program, &["api", "repos/o/r/issues/7"]);
+    assert_eq!(
+        text(&read.stdout),
+        "{\"number\": 7, \"body\": \"a \\\"b\\\" \\\\ / \\r\\n\\t\\u0001 é😀\", \"sum\": -1.5e3, \"none\": null, \"in\": [[], {}]}\n",
+        "{read:?}"
+    );
+    for (call, named) in [
+        (&["pr", "list"][..], "pr list"),
+        (&["api", "--paginate", "repos/o/r/pulls"], "api pulls"),
+        (&["api", "-X", "POST", "repos/o/r/pulls"], "api pulls"),
+    ] {
+        let refused = answer_of(&program, call);
+        assert_eq!(refused.status.code(), Some(2), "{call:?}: {refused:?}");
+        assert_eq!(
+            text(&refused.stderr),
+            format!("the fake gh does not know {named}\n")
+        );
+    }
+}

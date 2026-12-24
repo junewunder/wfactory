@@ -1,7 +1,7 @@
 use jiff::{SignedDuration, Timestamp};
 use machines::place_in_line::{Event, State};
 use machines::{Machine, memory_hold as hold, step};
-use os::{Admission, InLine, JobName, Ticket};
+use os::{Admission, EarlierPeak, InLine, JobName, Ticket};
 use serde::Serialize;
 
 use crate::memory_hold::{self, HeldForACheck};
@@ -51,6 +51,7 @@ pub(crate) struct Asking {
     pub wait: Option<JobName>,
     pub rested: Option<JobName>,
     pub asker: Option<String>,
+    pub factory: String,
 }
 
 #[derive(Default)]
@@ -94,13 +95,14 @@ impl Asking {
             wait: before.wait,
             rested,
             asker,
+            factory: prefix.to_owned(),
         }
     }
 
     pub(crate) fn refused<'r>(
         self,
         request: &'r Request,
-        memory_earlier_peak: Option<u64>,
+        memory_earlier_peak: Option<EarlierPeak>,
         room: &'r Room,
         standing: &'r Standing,
         now: Timestamp,
@@ -125,7 +127,7 @@ impl Asking {
 pub(crate) struct Refused<'r> {
     asking: Asking,
     request: &'r Request,
-    memory_earlier_peak: Option<u64>,
+    memory_earlier_peak: Option<EarlierPeak>,
     room: &'r Room,
     standing: &'r Standing,
     now: Timestamp,
@@ -188,8 +190,14 @@ impl Refused<'_> {
             .find(|seen| seen.wait == ticket.wait)
             .and_then(|seen| seen.memory_held.as_ref());
         let event = self.told_its_memory_hold(&expected);
-        let memory_held =
-            memory_hold::after_a_refusal(&ticket, before, event, self.request, self.now);
+        let memory_held = memory_hold::after_a_refusal(
+            &ticket,
+            before,
+            event,
+            &self.asking.factory,
+            self.request,
+            self.now,
+        );
         Ticket {
             memory_held,
             ..ticket
@@ -233,7 +241,7 @@ pub(crate) enum Size {
 }
 
 impl Size {
-    pub(crate) fn of(needed: Option<u64>, earlier_peak: Option<u64>) -> Size {
+    pub(crate) fn of(needed: Option<u64>, earlier_peak: Option<EarlierPeak>) -> Size {
         match (needed, earlier_peak) {
             (Some(needed), _) => Size::Declared(Expected::incoming(needed, earlier_peak)),
             (None, Some(peak)) => Size::OfEarlierRuns(Expected::of_earlier_runs(peak)),

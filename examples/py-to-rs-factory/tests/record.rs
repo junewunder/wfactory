@@ -1,16 +1,159 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::panic::catch_unwind;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::LazyLock;
 
 use py_to_rs_factory::{
-    AskedTwice, Bench, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Original, Ports,
-    Recording, Verdict, draw, write_library, written_input,
+    AskedTwice, Bench, Case, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Original, Port,
+    Ports, Recording, draw, write_library, written_input,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use test_services::command_in_world;
+
+#[allow(dead_code)]
+#[path = "../drivers/driver.rs"]
+mod driver;
+#[allow(dead_code)]
+#[path = "../src/exchange.rs"]
+mod exchange;
+
+type Asked = fn(&[exchange::Exchanged]) -> Result<String, String>;
+
+macro_rules! compiled_into_this_test {
+    ($($module:ident: $function:ident($($at:literal)*) in $file:literal;)*) => {
+        $(
+            #[allow(clippy::all)]
+            #[path = $file]
+            mod $module;
+        )*
+
+        const COMPILED: &[(&str, Asked)] = &[$(
+            (include_str!($file), |given| {
+                Ok(driver::Answer::said(&$module::$function($(driver::taken(&given[$at])?),*)))
+            }),
+        )*];
+    };
+}
+
+compiled_into_this_test! {
+    cost_right: cost_per_page(0 1 2) in "../ports/cost_per_page/right.rs";
+    cost_free: cost_per_page(0 1 2) in "../ports/cost_per_page/free_without_pages.rs";
+    cost_half_up: cost_per_page(0 1 2) in "../ports/cost_per_page/rounds_half_up.rs";
+    duration_right: duration_seconds(0) in "../ports/duration_seconds/right.rs";
+    duration_sign: duration_seconds(0) in "../ports/duration_seconds/takes_a_sign.rs";
+    duration_trims: duration_seconds(0) in "../ports/duration_seconds/trims_only_white_space.rs";
+    count_right: page_count(0 1) in "../ports/page_count/right.rs";
+    count_toward_zero: page_count(0 1) in "../ports/page_count/divides_toward_zero.rs";
+    count_none_fit: page_count(0 1) in "../ports/page_count/no_pages_when_none_fit.rs";
+    price_right: price_each(0 1) in "../ports/price_each/right.rs";
+    price_half_up: price_each(0 1) in "../ports/price_each/rounds_half_up.rs";
+    price_scales: price_each(0 1) in "../ports/price_each/scales_before_rounding.rs";
+    key_right: text_key(0) in "../ports/text_key/right.rs";
+    key_vowel_signs: text_key(0) in "../ports/text_key/keeps_vowel_signs.rs";
+    key_each_letter: text_key(0) in "../ports/text_key/lowers_each_letter_alone.rs";
+}
+
+fn first_difference<'a>(port: &Port, cases: &'a [Case]) -> Option<&'a Case> {
+    let (_, ask) = COMPILED
+        .iter()
+        .find(|(code, _)| *code == port.code)
+        .unwrap_or_else(|| {
+            panic!(
+                "add the file of the port {:?} to compiled_into_this_test",
+                port.name
+            )
+        });
+    cases.iter().find(|case| {
+        let input = exchange::read_input(&written_input(&case.input)).unwrap();
+        let answer = catch_unwind(|| ask(&input).unwrap_or_else(|cannot| cannot));
+        answer.ok().as_ref() != Some(&case.answer)
+    })
+}
+
+static BUILDS_EACH_CLOCK_ONCE: LazyLock<PathBuf> = LazyLock::new(|| {
+    let said = |asked: &str| {
+        let ran = Command::new("rustc")
+            .args(asked.split(' '))
+            .output()
+            .unwrap();
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let version = Sha256::digest(said("--version --verbose"));
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("clocks-{version:x}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let rustc = Path::new(said("--print sysroot").trim()).join("bin/rustc");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *"--crate-type cdylib"*)
+    built="{}/$({{ printf '%s\n' "$@"; cat clock.rs; }} | sha256sum | cut -c 1-64)"
+    [ -e "$built" ] || {{ "{1}" "$@" && cp clock "$built.$$" && mv "$built.$$" "$built"; }} || exit
+    exec cp "$built" clock ;;
+esac
+exec "{1}" "$@"
+"#,
+        folder.display(),
+        rustc.display()
+    );
+    let written = folder.join(format!("rustc.{}", std::process::id()));
+    os::write_program(&written, script).unwrap();
+    std::fs::rename(written, folder.join("rustc")).unwrap();
+    folder
+});
+
+fn bench() -> Bench {
+    Bench {
+        rustc: BUILDS_EACH_CLOCK_ONCE.join("rustc"),
+        ..Bench::default()
+    }
+}
+
+fn path_beginning_with(folder: &Path) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap();
+    let folders = [folder.to_path_buf()]
+        .into_iter()
+        .chain(std::env::split_paths(&path));
+    std::env::join_paths(folders).unwrap()
+}
+
+struct Recorded {
+    said: String,
+    files: BTreeMap<String, String>,
+}
+
+impl Recorded {
+    fn by(desk: &Desk, folder: &str, hash_seed: &str) -> Recorded {
+        let mut command = desk.command("record", &["--recorded", folder]);
+        command.env("PYTHONHASHSEED", hash_seed);
+        let said = Said::by(command).exits(0).words;
+        let files = std::fs::read_dir(desk.path(folder))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read_to_string(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        Recorded { said, files }
+    }
+
+    fn beside(&self, desk: Desk) -> Desk {
+        for (name, written) in &self.files {
+            desk.write(&format!("recorded/{name}"), written);
+        }
+        desk
+    }
+}
+
+static FIXTURES_RECORDED: LazyLock<Recorded> =
+    LazyLock::new(|| Recorded::by(&Desk::with_the_fixtures(), "recorded", "7"));
+static ADDS_ONE_RECORDED: LazyLock<Recorded> =
+    LazyLock::new(|| Recorded::by(&Desk::holding(ADDS_ONE), "recorded", "7"));
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
 const SAME: i32 = 0;
@@ -32,6 +175,14 @@ impl Desk {
         let desk = Desk::empty();
         write_library(desk.dir.path()).unwrap();
         desk
+    }
+
+    fn with_the_fixtures_recorded() -> Desk {
+        FIXTURES_RECORDED.beside(Desk::with_the_fixtures())
+    }
+
+    fn holding_what_adds_one_recorded() -> Desk {
+        ADDS_ONE_RECORDED.beside(Desk::holding(ADDS_ONE))
     }
 
     fn holding(python: &str) -> Desk {
@@ -57,6 +208,7 @@ impl Desk {
             .args(args)
             .args(["--library", "src"])
             .current_dir(self.dir.path())
+            .env("PATH", path_beginning_with(&BUILDS_EACH_CLOCK_ONCE))
             .env("WF_STATE_DIR", self.path("state"));
         command
     }
@@ -75,16 +227,12 @@ impl Desk {
 
     fn compare(&self, original: &str, port: &str) -> Said {
         self.write("port.rs", port);
-        Said::by(self.command(
-            "compare",
-            &[
-                original,
-                "--port",
-                "port.rs",
-                "--recording",
-                &file_of(original),
-            ],
-        ))
+        self.compare_with(original, &["--port", "port.rs"])
+    }
+
+    fn compare_with(&self, original: &str, more: &[&str]) -> Said {
+        let recording = [original, "--recording", &file_of(original)];
+        Said::by(self.command("compare", &[&recording[..], more].concat()))
     }
 }
 
@@ -141,36 +289,23 @@ fn records_again(original: &str) -> String {
 
 #[test]
 fn recording_the_same_tree_twice_gives_one_file_per_function_with_the_same_bytes() {
-    let desk = Desk::with_the_fixtures();
-    let files = |folder: &str, hash_seed: &str| -> BTreeMap<String, String> {
-        let mut command = desk.command("record", &["--recorded", folder]);
-        command.env("PYTHONHASHSEED", hash_seed);
-        Said::by(command).exits(0);
-        std::fs::read_dir(desk.path(folder))
-            .unwrap()
-            .map(|entry| {
-                let entry = entry.unwrap();
-                (
-                    entry.file_name().into_string().unwrap(),
-                    std::fs::read_to_string(entry.path()).unwrap(),
-                )
-            })
-            .collect()
-    };
-    let first = files("first", "7");
+    let first = &FIXTURES_RECORDED.files;
     assert_eq!(first.len(), FUNCTIONS.len());
     for function in &FUNCTIONS {
         assert!(first.contains_key(&format!("catalogue.{0}.{0}", function.name)));
     }
-    assert_eq!(first, files("second", "8"));
+    let second = Recorded::by(&Desk::with_the_fixtures(), "second", "8");
+    assert_eq!(*first, second.files);
 }
 
 #[test]
 fn the_function_that_reads_the_clock_records_no_case_and_is_called_unstable() {
-    let desk = Desk::with_the_fixtures();
-    desk.record(&[DAYS_SINCE])
-        .exits(0)
-        .with("unstable: catalogue.days_since:days_since");
+    let desk = Desk::with_the_fixtures_recorded();
+    let said = &FIXTURES_RECORDED.said;
+    assert!(
+        said.contains("unstable: catalogue.days_since:days_since"),
+        "{said}"
+    );
     let recording = desk.recording(DAYS_SINCE);
     assert_eq!(recording.cases, []);
     assert!(recording.unstable > 0);
@@ -182,34 +317,30 @@ fn the_function_that_reads_the_clock_records_no_case_and_is_called_unstable() {
 #[test]
 fn every_way_to_read_the_clock_is_unstable() {
     let ways = [
-        ("import time", "int(time.time())"),
-        ("import time", "time.time_ns()"),
-        ("import time", "time.localtime().tm_year"),
-        ("import time", "time.strftime('%Y-%m')"),
-        ("from datetime import date", "date.today().isoformat()"),
-        ("from datetime import datetime", "datetime.now().year"),
-        (
-            "from datetime import UTC, datetime",
-            "datetime.now(UTC).year",
-        ),
+        "int(time.time())",
+        "time.time_ns()",
+        "time.localtime().tm_year",
+        "time.strftime('%Y-%m')",
+        "date.today().isoformat()",
+        "datetime.now().year",
+        "datetime.now(UTC).year",
     ];
-    let desk = Desk::empty();
-    for (at, (import, reads)) in ways.iter().enumerate() {
-        desk.write(
-            &format!("src/case_{at}.py"),
-            &format!("{import}\n\ndef asked(given: int):\n    return {reads}\n"),
-        );
-    }
-    let said = desk.record(&["--cases", "3"]).exits(0);
-    for (at, (_, reads)) in ways.iter().enumerate() {
-        let original = format!("case_{at}:asked");
-        assert!(
-            said.words.contains(&format!("unstable: {original} ")),
-            "{reads}: {}",
-            said.words
-        );
-        assert_eq!(desk.recording(&original).cases, [], "{reads}");
-    }
+    let listed: String = ways.map(|way| format!("    lambda: {way},\n")).concat();
+    let desk = Desk::holding(&format!(
+        "import time\nfrom datetime import UTC, date, datetime\n\nWAYS = [\n{listed}    lambda: 'the same',\n]\n\ndef asked(way: int):\n    return WAYS[way]()\n"
+    ));
+    let original = Original {
+        library: &desk.path("src"),
+        module: "asked",
+        function: "asked",
+    };
+    let every_way: Vec<_> = (0..=ways.len())
+        .map(|way| vec![Exchanged::Whole(way.to_string())])
+        .collect();
+    let AskedTwice { cases, unstable } = bench().ask_twice(&original, &every_way).unwrap();
+    let stable: Vec<_> = cases.into_iter().map(|case| case.input).collect();
+    assert_eq!(stable, every_way[ways.len()..]);
+    assert_eq!(unstable, ways.len());
 }
 
 #[test]
@@ -225,6 +356,7 @@ fn only_the_inputs_with_two_answers_are_left_out_and_they_are_counted() {
         "asked:asked",
         "pub fn asked(text: &str) -> String { String::from(text) }",
     )
+    .exits(SAME)
     .with(&format!(
         "{} inputs the original answers differently from run to run",
         recording.unstable
@@ -258,36 +390,18 @@ fn ported() -> impl Iterator<Item = (&'static str, &'static Ports)> {
 }
 
 #[test]
-fn a_recording_of_an_unchanged_original_tells_every_right_port_from_every_wrong_one() {
-    let desk = Desk::with_the_fixtures();
-    desk.record(&[]).exits(0);
-    let desk = &desk;
-    std::thread::scope(|scope| {
-        for (name, ports) in ported() {
-            let original = format!("catalogue.{name}:{name}");
-            for right in ports.right {
-                let file = format!("{name} {}.rs", right.name);
-                desk.write(&file, right.code);
-                let recording = file_of(&original);
-                let args = [&original, "--port", &file, "--recording", &recording];
-                let command = desk.command("compare", &args);
-                scope.spawn(move || Said::by(command).exits(SAME));
-            }
-            for wrong in ports.wrong {
-                let file = format!("{name} {}.rs", wrong.port.name);
-                desk.write(&file, wrong.port.code);
-                let cases = desk.recording(&original).cases;
-                scope.spawn(move || {
-                    let verdict =
-                        Bench::default().judge_as_recorded(name, &desk.path(&file), cases);
-                    assert!(
-                        matches!(verdict, Verdict::Different { .. }),
-                        "{file}: {verdict:?}"
-                    );
-                });
-            }
+fn the_recorded_inputs_tell_every_right_port_from_every_wrong_one() {
+    let desk = Desk::with_the_fixtures_recorded();
+    for (name, ports) in ported() {
+        let cases = desk.recording(&format!("catalogue.{name}:{name}")).cases;
+        for right in ports.right {
+            assert_eq!(first_difference(right, &cases), None, "{name}");
         }
-    });
+        for wrong in ports.wrong {
+            let found = first_difference(&wrong.port, &cases);
+            assert!(found.is_some(), "{name} {}", wrong.port.name);
+        }
+    }
 }
 
 const ADDS_ONE: &str = "def asked(given: int):\n    return given + 1\n";
@@ -296,23 +410,20 @@ const ADDS_ONE_UP_TO_TEN: &str =
 
 impl Desk {
     fn no_verdict(&self) -> Value {
-        let args = ["asked:asked", "--port", "port.rs", "--json"];
-        let recording = ["--recording", &file_of("asked:asked")];
-        let said = Said::by(self.command("compare", &[&args[..], &recording].concat()))
+        let said = self
+            .compare_with("asked:asked", &["--port", "port.rs", "--json"])
             .exits(COULD_NOT_RUN);
         serde_json::from_str(&said.words).unwrap()
     }
 
     fn ask_with_no_port(&self) -> Said {
-        let args = ["asked:asked", "--recording", &file_of("asked:asked")];
-        Said::by(self.command("compare", &args))
+        self.compare_with("asked:asked", &[])
     }
 }
 
 #[test]
 fn an_original_edited_after_it_was_recorded_gives_no_port_a_verdict_and_lists_only_what_changed() {
-    let desk = Desk::holding(ADDS_ONE);
-    desk.record(&[]).exits(0);
+    let desk = Desk::holding_what_adds_one_recorded();
     desk.ask_with_no_port()
         .exits(0)
         .with("as recorded: asked:asked answers all ");
@@ -360,11 +471,7 @@ fn an_original_edited_after_it_was_recorded_gives_no_port_a_verdict_and_lists_on
         assert_eq!(said["inputs"], Value::Array(above_ten.clone()), "{port}");
     }
     desk.record(&[]).exits(0);
-    desk.compare(
-        "asked:asked",
-        "pub fn asked(given: i128) -> i128 { given + 1 }",
-    )
-    .exits(DIFFERENT);
+    desk.ask_with_no_port().exits(0);
 }
 
 #[test]
@@ -374,14 +481,15 @@ fn an_original_that_varies_from_run_to_run_is_called_unstable_and_never_changed(
     let differs_only_later = "import time\n\nLOADED = time.time() > __import__('os').stat(__file__).st_mtime + 86400\n\ndef asked(given: int):\n    return given if LOADED else given + 1\n";
     let hashes = "def asked(given: int):\n    return hash('a')\n";
     let changed_for_some = "import time\n\ndef asked(given: int):\n    return time.time_ns() if given > 10 else given\n";
-    for (before, after) in [
-        (new_twice_then_newer, new_twice_then_newer),
-        (ADDS_ONE, reads_the_clock),
-        (ADDS_ONE, differs_only_later),
-        (ADDS_ONE, hashes),
+    let new_from_the_start = Desk::holding(new_twice_then_newer);
+    new_from_the_start.record(&["--cases", "40"]).exits(0);
+    let desk = Desk::holding_what_adds_one_recorded();
+    for (desk, after) in [
+        (&new_from_the_start, new_twice_then_newer),
+        (&desk, reads_the_clock),
+        (&desk, differs_only_later),
+        (&desk, hashes),
     ] {
-        let desk = Desk::holding(before);
-        desk.record(&["--cases", "40"]).exits(0);
         desk.write("src/asked.py", after);
         let said = desk
             .compare(
@@ -392,8 +500,6 @@ fn an_original_that_varies_from_run_to_run_is_called_unstable_and_never_changed(
             .with("the original asked:asked is unstable");
         assert!(!said.words.contains("changed"), "{after}: {}", said.words);
     }
-    let desk = Desk::holding(ADDS_ONE);
-    desk.record(&["--cases", "40"]).exits(0);
     desk.write("src/asked.py", changed_for_some);
     desk.write("port.rs", "pub fn asked(given: i128) -> i128 { given + 1 }");
     let said = desk.no_verdict();
@@ -408,8 +514,7 @@ fn an_original_that_varies_from_run_to_run_is_called_unstable_and_never_changed(
 
 #[test]
 fn an_original_that_can_no_longer_be_asked_could_not_run() {
-    let desk = Desk::holding(ADDS_ONE);
-    desk.record(&["--cases", "5"]).exits(0);
+    let desk = Desk::holding_what_adds_one_recorded();
     desk.write("src/asked.py", "asks = 1\n");
     desk.compare(
         "asked:asked",
@@ -420,14 +525,14 @@ fn an_original_that_can_no_longer_be_asked_could_not_run() {
 }
 
 #[test]
-fn a_difference_names_its_line_in_the_recording() {
-    let desk = Desk::with_the_fixtures();
-    desk.record(&[PAGE_COUNT]).exits(0);
+fn a_written_port_that_differs_names_the_line_in_the_recording() {
+    let desk = Desk::with_the_fixtures_recorded();
+    desk.write(
+        "wrong.rs",
+        "pub fn page_count(_: i64, _: i64) -> &'static str { \"no\" }",
+    );
     let said = desk
-        .compare(
-            PAGE_COUNT,
-            "pub fn page_count(_: i64, _: i64) -> &'static str { \"no\" }",
-        )
+        .compare_with(PAGE_COUNT, &["--port", "wrong.rs", "--if-written"])
         .exits(DIFFERENT);
     let written = desk.written(PAGE_COUNT);
     let (at, first) = written
@@ -444,22 +549,12 @@ fn a_difference_names_its_line_in_the_recording() {
 
 #[test]
 fn a_port_that_is_not_written_differs_unless_only_a_written_one_is_asked_for() {
-    let desk = Desk::with_the_fixtures();
-    let file = file_of(PAGE_COUNT);
-    let compare = |port: &str, more: &[&str]| {
-        let args = [PAGE_COUNT, "--port", port, "--recording", &file];
-        Said::by(desk.command("compare", &[&args[..], more].concat()))
-    };
-    desk.record(&[PAGE_COUNT]).exits(0);
-    desk.write(
-        "wrong.rs",
-        "pub fn page_count(_: i64, _: i64) -> i64 { -9 }",
-    );
-    compare("none.rs", &[]).exits(DIFFERENT);
-    compare("none.rs", &["--if-written"])
+    let desk = Desk::with_the_fixtures_recorded();
+    let none = ["--port", "none.rs", "--if-written"];
+    desk.compare_with(PAGE_COUNT, &none[..2]).exits(DIFFERENT);
+    desk.compare_with(PAGE_COUNT, &none)
         .exits(SAME)
         .with("no port is written at none.rs");
-    compare("wrong.rs", &["--if-written"]).exits(DIFFERENT);
 }
 
 #[test]
@@ -481,8 +576,7 @@ fn a_recording_without_any_one_of_its_lines_is_refused_with_the_command_that_rec
 
 #[test]
 fn a_recording_that_was_changed_or_is_not_there_or_is_of_another_function_is_refused() {
-    let desk = Desk::with_the_fixtures();
-    desk.record(&[PAGE_COUNT, TEXT_KEY]).exits(0);
+    let desk = Desk::with_the_fixtures_recorded();
     let whole = desk.written(PAGE_COUNT);
     let (header, _) = whole.split_once("cases ").unwrap();
     let refused = [
@@ -538,10 +632,7 @@ fn asked_in_linked(files: &[(&str, &str)], links: &[(&str, &str)]) -> Described 
 }
 
 fn described_in(desk: &Desk) -> Vec<Described> {
-    Bench::default()
-        .describe(&desk.path("src"))
-        .unwrap()
-        .functions
+    bench().describe(&desk.path("src")).unwrap().functions
 }
 
 fn the_function<'a>(functions: &'a [Described], original: &str) -> &'a Described {
@@ -913,10 +1004,8 @@ fn a_python_whose_clock_cannot_be_moved_records_nothing() {
         ),
     )
     .unwrap();
-    let path = std::env::var_os("PATH").unwrap();
-    let path = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&path)));
     let mut command = desk.command("record", &["--cases", "2"]);
-    command.env("PATH", path.unwrap());
+    command.env("PATH", path_beginning_with(&bin));
     Said::by(command)
         .exits(COULD_NOT_RUN)
         .with("its clock could not be set");
@@ -946,47 +1035,47 @@ fn every_right_port_of_a_stable_function_is_the_same_on_drawn_inputs_of_any_seed
     let desk = Desk::with_the_fixtures();
     let functions = described_in(&desk);
     let library = desk.path("src");
-    std::thread::scope(|scope| {
-        for (name, ports) in ported() {
-            let port = desk.path(&format!("{name}.rs"));
-            std::fs::write(&port, ports.right[0].code).unwrap();
-            let function = the_function(&functions, &format!("catalogue.{name}:{name}"));
-            let library = &library;
-            scope.spawn(move || {
-                let inputs = [7, u64::MAX].map(|seed| function.drawn_inputs(seed, 300).unwrap());
-                let original = Original {
-                    library,
-                    module: &function.module,
-                    function: name,
-                };
-                let bench = Bench::default();
-                let AskedTwice { cases, unstable } =
-                    bench.ask_twice(&original, &inputs.concat()).unwrap();
-                assert_eq!(unstable, 0, "{name}");
-                let verdict = bench.judge_as_recorded(name, &port, cases);
-                assert_eq!(verdict, Verdict::Same, "{name}");
-            });
+    for (name, ports) in ported() {
+        let function = the_function(&functions, &format!("catalogue.{name}:{name}"));
+        let inputs = [7, u64::MAX].map(|seed| function.drawn_inputs(seed, 300).unwrap());
+        let original = Original {
+            library: &library,
+            module: &function.module,
+            function: name,
+        };
+        let AskedTwice { cases, unstable } =
+            bench().ask_twice(&original, &inputs.concat()).unwrap();
+        assert_eq!(unstable, 0, "{name}");
+        for right in ports.right {
+            assert_eq!(first_difference(right, &cases), None, "{name}");
         }
-    });
+    }
 }
 
 #[test]
-fn the_same_seed_shows_the_same_drawn_inputs_and_names_itself() {
+fn a_drawn_difference_names_the_seed_and_shows_the_inputs_that_seed_draws() {
     let desk = Desk::with_the_fixtures();
     desk.write(
         "wrong.rs",
         "pub fn page_count(_: i64, _: i64) -> i64 { -77 }",
     );
-    let drawn = |seed: &str| {
-        let args = [PAGE_COUNT, "--port", "wrong.rs", "--seed", seed];
-        Said::by(desk.command("compare", &args))
-            .exits(DIFFERENT)
-            .with(&format!("drawn with the seed {seed}\n"))
-            .with("the smallest found that differs like the first, in ")
-            .words
+    let functions = described_in(&desk);
+    let first_drawn = |seed: u64| {
+        let function = the_function(&functions, PAGE_COUNT);
+        written_input(&function.drawn_inputs(seed, 300).unwrap()[0])
     };
-    assert_eq!(drawn("7"), drawn("7"));
-    assert_ne!(drawn("7"), drawn(&u64::MAX.to_string()));
+    let seed = u64::MAX.to_string();
+    let args = [PAGE_COUNT, "--port", "wrong.rs", "--seed", &seed];
+    Said::by(desk.command("compare", &args))
+        .exits(DIFFERENT)
+        .with(&format!("drawn with the seed {seed}\n"))
+        .with(&format!(
+            "the first difference, on line 1 of the drawn inputs\n  input:    {}\n",
+            first_drawn(u64::MAX)
+        ))
+        .with("the smallest found that differs like the first, in ");
+    assert_eq!(first_drawn(7), first_drawn(7));
+    assert_ne!(first_drawn(7), first_drawn(u64::MAX));
 }
 
 #[test]

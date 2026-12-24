@@ -1,0 +1,3 @@
+What changed: report::shell::Ran::args_as_sh_splits_them is a new field. It holds the arguments with each unquoted variable split into words, as sh and bash split it. Ran::args still holds the value as one argument, as zsh passes it.
+
+What to do: Nothing where a Ran comes from everything_ran. A factory that builds a Ran with every field named sets args_as_sh_splits_them to the same words as args, and one that takes a Ran apart by its fields names the new one or ends with `..`.

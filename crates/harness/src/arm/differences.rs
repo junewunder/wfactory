@@ -41,6 +41,7 @@ fn left_over(made: &Arm, to: &Arm) -> Vec<String> {
         plan_first,
         three_plans,
         checked_by,
+        names_its_checks: _,
     } = to;
     let inputs = [
         ("work", &made.first_inputs.work, &first_inputs.work),

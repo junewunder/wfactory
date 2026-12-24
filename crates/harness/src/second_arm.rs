@@ -11,12 +11,12 @@ use wf::anyhow::Result;
 use wf::{Cx, Factory, Stop, Unit, UnitId, Workspace};
 
 use crate::arm::{self, Arm, CURRENT, UnknownArm};
-use crate::chosen_tests::ChosenTests;
+use crate::chosen_tests::{self, ChosenTests};
 use crate::trial;
 
 pub use crate::second_arm::journal::units_picked_for;
 #[cfg(test)]
-pub use crate::second_arm::share::ENOUGH;
+pub use crate::second_arm::share::{ENOUGH, Records};
 pub use crate::second_arm::share::{LEAST, MOST};
 
 pub const NAME: &str = "WFACTORY_SECOND_ARM";
@@ -57,8 +57,12 @@ impl SecondArm {
                 trial::only_a_trial_takes_a_plan(&second)
             ));
         }
+        let setting = ChosenTests::read(var(chosen_tests::SETTING).as_deref())?;
+        let as_set = |arm: &Arm| arm.or_checked_by(setting.of_a_unit_of_no_half());
         if let Ok(current) = arm::named(None)
-            && current.parts_that_differ(&second).is_empty()
+            && as_set(&current)
+                .parts_that_differ(&as_set(&second))
+                .is_empty()
         {
             return Err(format!(
                 "{NAME} is {name:?}, which gives a session what {CURRENT} does, so nothing would be compared: name an arm that differs from it, or unset {NAME}"

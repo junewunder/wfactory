@@ -118,6 +118,7 @@ fn shown(
             Some(minder) => memory_of(&processes_below(minder)?).to_string(),
             None => String::from(NOT_SET),
         },
+        "ControlGroup" => String::new(),
         "MemoryPeak" => unit.memory_peak.clone(),
         "CPUUsageNSec" => unit.cpu_ns.clone(),
         "ExecMainExitTimestamp" => unit.ended_at.clone(),
