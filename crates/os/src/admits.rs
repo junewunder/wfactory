@@ -5,6 +5,8 @@ use crate::Unreachable;
 use crate::promised::{ADMISSION_LOCK, runtime_dir};
 
 pub const ADMISSION_DIR_ENV: &str = "WF_ADMISSION_DIR";
+pub const OTHER_FACTORIES_ENV: &str = "WF_OTHER_FACTORIES";
+pub const OTHER_FACTORIES_UNNAMED: &str = "unnamed";
 const LOCK_IN_ITS_FOLDER: &str = "admission.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

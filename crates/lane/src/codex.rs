@@ -104,12 +104,13 @@ fn last_turns_rate_limits(history: &Path) -> RateLimits {
     limits
 }
 
-const SERVER_ENV: [&str; 7] = [
+const SERVER_ENV: [&str; 8] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
     "WF_EFFECT",
     os::ADMISSION_DIR_ENV,
+    os::OTHER_FACTORIES_ENV,
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
 ];
@@ -509,6 +510,10 @@ mod tests {
             (
                 "WF_ADMISSION_DIR",
                 "a test's checks and jobs are admitted with the machine's real ones",
+            ),
+            (
+                "WF_OTHER_FACTORIES",
+                "a trial's session is told the names of the real factory's jobs",
             ),
             (
                 "XDG_RUNTIME_DIR",

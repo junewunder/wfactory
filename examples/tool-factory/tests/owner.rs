@@ -450,9 +450,8 @@ fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until
     );
     let again = has_notes();
     assert!(
-        again.contains(&format!(
-            "it already passed on exactly these files, as job {job} at "
-        )),
+        again.contains("it already passed on exactly these files, in a session with no unit at ")
+            && again.contains(&format!(", as job {job}. Its full output is in ")),
         "{again}"
     );
     assert_eq!(ids(), [job]);

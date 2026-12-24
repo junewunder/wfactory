@@ -50,6 +50,7 @@ fn trial(case: &str, arm: &str, repeat: u32, verdict: Verdict) -> Trial {
         sessions: Vec::new(),
         started: "2026-01-01T10:00:00Z".parse().unwrap(),
         ended: "2026-01-01T10:30:00Z".parse().unwrap(),
+        waited_for_room_ms: None,
         ending: Ending {
             how: String::from("handed_in"),
             why: None,

@@ -197,6 +197,7 @@ mod tests {
                 sessions: Vec::new(),
                 started: ended.parse().unwrap(),
                 ended: ended.parse().unwrap(),
+                waited_for_room_ms: None,
                 ending: Ending {
                     how: String::from("cant"),
                     why: None,

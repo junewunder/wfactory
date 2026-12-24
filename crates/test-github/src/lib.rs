@@ -9,8 +9,18 @@ const COMPILED: &str = concat!(env!("OUT_DIR"), "/gh");
 const LONGEST_FIRST_LINE: usize = 255;
 
 pub fn install(program: &Path, state: &Path, origin: &Path) -> Result<()> {
-    let first = first_line_naming(COMPILED)?;
-    let text = format!("{first}\n{}\n{}\n", state.display(), origin.display());
+    install_naming(program, &[state, origin])
+}
+
+pub fn install_issue_api(program: &Path, state: &Path) -> Result<()> {
+    install_naming(program, &[state])
+}
+
+fn install_naming(program: &Path, folders: &[&Path]) -> Result<()> {
+    let mut text = first_line_naming(COMPILED)? + "\n";
+    for folder in folders {
+        text += &format!("{}\n", folder.display());
+    }
     os::write_program(program, text)
 }
 

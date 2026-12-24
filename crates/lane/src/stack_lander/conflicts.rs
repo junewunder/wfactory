@@ -15,7 +15,7 @@ use crate::resolver::{CleanMerge, Merge, Resolver, Settlement, mend_a_clean_merg
 use crate::settle_command::{SettleCommand, settle_command};
 
 pub const STACK_LANDER_CONFLICTS_TREE: &str = "conflicts";
-pub const MOST_TRIES_AT_A_CONFLICT: u32 = 3;
+pub const MOST_TRIES_AT_A_CONFLICT: u32 = 8;
 pub const FAILED_LOOKS_BORNE: u32 = 3;
 
 type Head = (u64, String);

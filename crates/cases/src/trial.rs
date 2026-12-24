@@ -588,6 +588,10 @@ fn handed_in(state: UnitState, note: &str, repo: &Path) -> anyhow::Result<Option
     Ok(Some(commit.to_owned()))
 }
 
+pub fn state_dir_in(world: &Path) -> PathBuf {
+    world.join(STATE_DIR)
+}
+
 fn points_at_the_caller(name: &OsStr) -> bool {
     let names_what_the_trial_shares = [lane::USAGE_FILE_ENV, os::ADMISSION_DIR_ENV]
         .iter()
@@ -618,5 +622,9 @@ fn env_within(
         WHAT_THE_TESTS_OWN_SERVERS_SPEAK.into(),
     );
     env.insert(TRIAL_FACTORY.0.into(), TRIAL_FACTORY.1.into());
+    env.insert(
+        os::OTHER_FACTORIES_ENV.into(),
+        os::OTHER_FACTORIES_UNNAMED.into(),
+    );
     Ok(env)
 }

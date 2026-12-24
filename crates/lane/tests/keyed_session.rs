@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
 use lane::{
-    CheckRun, CheckRunner, Clock, Cx, Judged, Keyed, RunAsk, RunCheck, SessionScope, Unanswered,
+    CheckRun, CheckRunner, Clock, Cx, FinishedCheck, Judged, Keyed, RunAsk, RunCheck, SessionScope,
+    Unanswered,
 };
 use os::{JobSpec, Observed};
 use store::Store;
@@ -162,10 +163,10 @@ fn run(
 fn passed(answer: &CheckRun) -> bool {
     matches!(
         answer,
-        CheckRun::Ended {
+        CheckRun::Ended(FinishedCheck {
             judged: Judged::Pass,
             ..
-        }
+        })
     )
 }
 
