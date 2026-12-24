@@ -38,6 +38,7 @@ pub struct FactoryKnows<'a> {
     pub kinds: Option<&'a [String]>,
     pub undoes_with: Option<&'a str>,
     pub names_within: Option<crate::room::NamesFactoriesWithin>,
+    pub machine_file: Option<&'a Path>,
 }
 
 pub fn execute(
@@ -71,6 +72,20 @@ pub fn execute(
             crate::cache_view::execute(command, &mut store, out)
         }
         Command::Changes { after } => out.show(&crate::changes::after(*after)),
+        Command::Machine(command) => {
+            let machine_file = factory
+                .machine_file
+                .context("the caller names no file that holds this machine's limits")?;
+            crate::machine_limits::execute(
+                command,
+                machine_file,
+                state_dir,
+                now,
+                memory_reserve,
+                acting,
+                out,
+            )
+        }
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
                 .into_iter()

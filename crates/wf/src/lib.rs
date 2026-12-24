@@ -19,6 +19,7 @@ mod job;
 mod job_run;
 mod like;
 mod logging;
+mod machine_limits;
 mod mcp;
 mod meant;
 mod move_back;
@@ -134,7 +135,10 @@ pub fn plain_main(revision: Revision) -> ExitCode {
                 state_dir,
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
-                &commands::FactoryKnows::default(),
+                &commands::FactoryKnows {
+                    machine_file: Some(&jobs::machine_file()),
+                    ..commands::FactoryKnows::default()
+                },
                 &acting,
                 out,
             )
