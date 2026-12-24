@@ -5,8 +5,11 @@ mod newer_build;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::time::Duration;
 
 use newer_build::MovedStore;
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -637,6 +640,45 @@ fn hold_open(notes: &Path) {
     assert!(made.success());
 }
 
+const A_JOB_OPENS_ITS_PIPE_WITHIN: Duration = Duration::from_secs(60);
+
+fn open_once_read(pipe: &Path, job: &str, limit: Duration) -> Result<std::fs::File, String> {
+    let asked = os::call_began();
+    loop {
+        match rustix::fs::open(pipe, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+            Ok(opened) => return Ok(opened.into()),
+            Err(Errno::NXIO) if asked.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(Errno::NXIO) => {
+                return Err(format!(
+                    "{job} did not open {} to read it within {limit:?}: see whether it ever ran",
+                    pipe.display()
+                ));
+            }
+            Err(other) => return Err(format!("open {}: {other}", pipe.display())),
+        }
+    }
+}
+
+fn open_once_job_reads(pipe: &Path, job: i64) -> std::fs::File {
+    let job = format!("the job count_note_lines (job {job})");
+    open_once_read(pipe, &job, A_JOB_OPENS_ITS_PIPE_WITHIN).unwrap_or_else(|why| panic!("{why}"))
+}
+
+#[test]
+fn a_pipe_its_job_never_opens_fails_the_test_within_the_limit_and_names_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("notes.txt");
+    std::fs::write(&pipe, "").unwrap();
+    hold_open(&pipe);
+    let why = open_once_read(&pipe, "the job never-ran", Duration::from_millis(50)).unwrap_err();
+    assert!(
+        why.starts_with("the job never-ran did not open ") && why.contains("within 50ms"),
+        "{why}"
+    );
+}
+
 #[test]
 fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_and_lands_it() {
     let factory = Factory::new();
@@ -667,7 +709,9 @@ fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_an
         "{text}"
     );
 
-    std::fs::write(&notes, "one\ntwo\n").unwrap();
+    open_once_job_reads(&notes, job)
+        .write_all(b"one\ntwo\n")
+        .unwrap();
     let ended = factory.factory(&["job", "wait", &job.to_string()]);
     assert!(ended.status.success(), "the job ran on: {ended:?}");
     let again = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
@@ -786,7 +830,7 @@ fn an_owners_submit_of_waits_knows_the_jobs_the_units_earlier_prompts_started() 
     let notes = tree.join("notes.txt");
     hold_open(&notes);
     let earlier = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
-    let keeps_it_reading = std::fs::File::options().write(true).open(&notes).unwrap();
+    let keeps_it_reading = open_once_job_reads(&notes, earlier);
     std::fs::remove_file(&notes).unwrap();
     git(&tree, &["checkout", "-q", "--", "notes.txt"]);
     let asked = mcp.answered(

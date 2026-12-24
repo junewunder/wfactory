@@ -1437,6 +1437,7 @@ dependencies = [
  "os",
  "pulls",
  "rusqlite",
+ "rustix",
  "serde_json",
  "tempfile",
  "test-services",

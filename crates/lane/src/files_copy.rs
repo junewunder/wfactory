@@ -354,17 +354,7 @@ impl CopiedFor {
                 };
                 let began =
                     session.start_run(runner, run, tag.to_string(), budget, RunIn::Copy(tree))?;
-                if let Ok(job) = &began {
-                    tracing::info!(
-                        name: "job.started_by_session",
-                        unit = session.unit.id.0,
-                        attempt = session.attempt,
-                        effect = session.effect,
-                        run = run.name,
-                        job = job.id.0,
-                        "job.started_by_session"
-                    );
-                }
+                session.log_if_started(run, &began);
                 Ok(began)
             }
         }
