@@ -17,6 +17,7 @@ pub enum Event {
     Landed,
     NoLongerOpen,
     LimitPassed,
+    SetApart,
 }
 
 use Event as E;
@@ -31,10 +32,12 @@ impl Machine for State {
         (S::ConflictedOnce, E::HeadConflicts, S::KeptStill),
         (S::ConflictedOnce, E::Landed, S::Free),
         (S::ConflictedOnce, E::NoLongerOpen, S::Free),
+        (S::ConflictedOnce, E::SetApart, S::Free),
         (S::KeptStill, E::HeadConflicts, S::KeptStill),
         (S::KeptStill, E::Landed, S::Free),
         (S::KeptStill, E::NoLongerOpen, S::Free),
         (S::KeptStill, E::LimitPassed, S::Free),
+        (S::KeptStill, E::SetApart, S::Free),
     ];
 }
 
@@ -51,6 +54,13 @@ mod tests {
         );
         for state in [State::ConflictedOnce, State::KeptStill] {
             assert_eq!(state.on(Event::HeadConflicts), Some(State::KeptStill));
+        }
+    }
+
+    #[test]
+    fn one_set_apart_frees_its_files_since_it_waits_until_the_others_landed() {
+        for state in [State::ConflictedOnce, State::KeptStill] {
+            assert_eq!(state.on(Event::SetApart), Some(State::Free), "{state}");
         }
     }
 

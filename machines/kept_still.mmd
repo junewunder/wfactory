@@ -4,7 +4,9 @@ stateDiagram-v2
     conflicted_once --> kept_still: head_conflicts
     conflicted_once --> free: landed
     conflicted_once --> free: no_longer_open
+    conflicted_once --> free: set_apart
     kept_still --> kept_still: head_conflicts
     kept_still --> free: landed
     kept_still --> free: no_longer_open
     kept_still --> free: limit_passed
+    kept_still --> free: set_apart
