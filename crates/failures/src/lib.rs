@@ -42,7 +42,7 @@ pub struct WhatFailed {
 }
 
 struct Shown {
-    on: RangeInclusive<usize>,
+    on: Vec<RangeInclusive<usize>>,
     failure: Failure,
 }
 
@@ -93,14 +93,17 @@ fn together(found: Vec<Found>) -> WhatFailed {
         let printed_by_a_test = |on: &RangeInclusive<usize>| {
             shown
                 .iter()
-                .map(|outer| &outer.on)
+                .flat_map(|outer| &outer.on)
                 .chain(&printed_by_passing_tests)
                 .any(|outer| outer.contains(on.start()) && outer.contains(on.end()))
         };
         let of_its_own: Vec<Shown> = format
             .failures
             .into_iter()
-            .filter(|inner| !printed_by_a_test(&inner.on))
+            .filter_map(|mut inner| {
+                inner.on.retain(|on| !printed_by_a_test(on));
+                (!inner.on.is_empty()).then_some(inner)
+            })
             .collect();
         shown.extend(of_its_own);
         printed_by_passing_tests.extend(format.printed_by_passing_tests);
@@ -110,7 +113,7 @@ fn together(found: Vec<Found>) -> WhatFailed {
             *all.tests_ran.get_or_insert(0) += ran;
         }
     }
-    shown.sort_by_key(|shown| *shown.on.start());
+    shown.sort_by_key(|shown| shown.on.first().map(|on| *on.start()));
     all.failures = shown.into_iter().map(|shown| shown.failure).collect();
     all
 }

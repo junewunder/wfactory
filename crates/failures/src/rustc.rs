@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use crate::excerpt::Excerpt;
 use crate::{Failure, Format, Found, Place, Shown};
@@ -7,7 +8,7 @@ use crate::{Failure, Format, Found, Place, Shown};
 pub struct Rustc {
     reading: Option<Diagnostic>,
     failures: Vec<Shown>,
-    seen: HashSet<Failure>,
+    seen: HashMap<Failure, usize>,
 }
 
 struct Diagnostic {
@@ -64,11 +65,16 @@ impl Rustc {
             at: read.at,
             message: read.message.into_lines(),
         };
-        if self.seen.insert(failure.clone()) {
-            self.failures.push(Shown {
-                on: read.first_line..=read.last_line,
-                failure,
-            });
+        let on = read.first_line..=read.last_line;
+        match self.seen.entry(failure) {
+            Entry::Occupied(known) => self.failures[*known.get()].on.push(on),
+            Entry::Vacant(new) => {
+                self.failures.push(Shown {
+                    on: vec![on],
+                    failure: new.key().clone(),
+                });
+                new.insert(self.failures.len() - 1);
+            }
         }
     }
 }

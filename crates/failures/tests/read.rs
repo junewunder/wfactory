@@ -95,7 +95,8 @@ fn colours_carriage_returns_and_bytes_that_are_no_utf_8_do_not_hide_a_failure() 
         .replace("---- ", "\u{1b}[1m---- ")
         .replace("thread '", "\u{1b}[33mthread '")
         .replace("failures:", "\u{1b}[1mfailures:\u{1b}[0m");
-    assert_eq!(known(coloured).failures, expected);
+    assert_eq!(known(coloured), known(&plain));
+    assert_eq!(known(&plain).failures, expected);
     assert_eq!(known(plain.replace('\n', "\r\n")).failures, expected);
     let overwritten = plain
         .replace("---- t", "\rBuilding 3/4\r---- t")
@@ -106,6 +107,44 @@ fn colours_carriage_returns_and_bytes_that_are_no_utf_8_do_not_hide_a_failure() 
     let at = bytes.windows(2).position(|pair| pair == b"it").unwrap();
     bytes.insert(at, 0xff);
     assert_eq!(known(bytes).failures, expected);
+}
+
+#[test]
+fn coloured_verdicts_with_no_captured_output_are_read_as_the_plain_ones() {
+    let coloured = |plain: &str| {
+        plain
+            .replace("FAILED", "\u{1b}[31mFAILED\u{1b}(B\u{1b}[m")
+            .replace("ok", "\u{1b}[32mok\u{1b}(B\u{1b}[m")
+    };
+    for (plain, expected) in [
+        (
+            "running 2 tests\ntest a ... FAILED\ntest b has been running for over 60 seconds\n",
+            WhatFailed {
+                failures: vec![failure("a", None, &[])],
+                started_and_not_finished: vec![String::from("b")],
+                tests_ran: Some(1),
+            },
+        ),
+        (
+            "running 2 tests\ntest a ... FAILED\ntest b ... ok\n",
+            WhatFailed {
+                failures: vec![failure("a", None, &[])],
+                started_and_not_finished: Vec::new(),
+                tests_ran: Some(2),
+            },
+        ),
+        (
+            "running 1 test\n\nfailures:\n\nfailures:\n    only_listed\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n",
+            WhatFailed {
+                failures: vec![failure("only_listed", None, &[])],
+                started_and_not_finished: Vec::new(),
+                tests_ran: Some(1),
+            },
+        ),
+    ] {
+        assert_eq!(known(plain), expected, "{plain}");
+        assert_eq!(known(coloured(plain)), expected, "{plain}");
+    }
 }
 
 #[test]
@@ -542,6 +581,29 @@ fn one_output_gives_what_both_formats_find_once_and_in_its_order() {
             "error[E0308]: mismatched types",
             "tests::adds_up",
             "error[E0425]: cannot find value `z`"
+        ]
+    );
+}
+
+#[test]
+fn a_compiler_error_is_a_failure_only_where_no_test_printed_it() {
+    let error =
+        |folder: &str| format!("error[E0308]: mismatched types\n --> {folder}/src/lib.rs:3:18\n\n");
+    let run_that_printed = |folder: &str| {
+        one_failed("first", "tests::adds_up", 1).replace("it printed this first\n", &error(folder))
+    };
+    let twice = run_that_printed("/tmp/one") + &run_that_printed("/tmp/two");
+    assert_eq!(known(&twice).failures, [adds_up("first", 1)]);
+    let and_for_real = known(twice + &error("/tmp/two"));
+    assert_eq!(
+        and_for_real.failures,
+        [
+            adds_up("first", 1),
+            failure(
+                "error[E0308]: mismatched types",
+                Some(("/tmp/two/src/lib.rs", 3)),
+                &[]
+            ),
         ]
     );
 }

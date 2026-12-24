@@ -45,9 +45,9 @@ fn after_the_sequence(text: &str) -> &str {
             .max_by_key(|after| after.len())
             .unwrap_or(command);
     }
-    let mut chars = text.chars();
-    chars.next();
-    chars.as_str()
+    let last = text.trim_start_matches(|c| ('\u{20}'..='\u{2f}').contains(&c));
+    last.strip_prefix(|c| ('\u{30}'..='\u{7e}').contains(&c))
+        .unwrap_or(last)
 }
 
 #[cfg(test)]
@@ -56,11 +56,15 @@ mod tests {
 
     #[test]
     fn a_line_loses_its_colours_links_and_carriage_returns_and_keeps_its_words() {
-        let table: [(&[u8], &[&str]); 9] = [
+        let table: [(&[u8], &[&str]); 13] = [
             (b"plain\ttext", &["plain\ttext"]),
             (b"", &[""]),
             (b"\x1b[0m\r", &[""]),
             (b"\x1b[1;31merror\x1b[0m: no\r", &["error: no"]),
+            (b"\x1b[31mFAILED\x1b(B\x1b[m", &["FAILED"]),
+            (b"\x1b7one\x1b8 \x1b$(Btwo", &["one two"]),
+            (b"a\x1b\x1b[31mb", &["ab"]),
+            (b"cut off\x1b(", &["cut off"]),
             (b"Building 3/4\rerror: no", &["Building 3/4", "error: no"]),
             (b"\r\x1b[Kerror: no\r\r", &["error: no"]),
             (

@@ -61,7 +61,7 @@ struct Listed {
 struct Failed {
     binary: String,
     name: String,
-    on: std::ops::RangeInclusive<usize>,
+    on: Vec<std::ops::RangeInclusive<usize>>,
     said: Option<Said>,
 }
 
@@ -423,15 +423,19 @@ impl CargoTest {
             .iter_mut()
             .find(|failed| failed.binary == self.binary.id && failed.name == name);
         match known {
-            Some(known) if known.said.is_none() && said.is_some() => {
-                known.on = on;
-                known.said = said;
+            Some(known) => {
+                if let Some(said) = said {
+                    if known.said.is_none() {
+                        known.on.clear();
+                        known.said = Some(said);
+                    }
+                    known.on.push(on);
+                }
             }
-            Some(_) => {}
             None => self.failed.push(Failed {
                 binary: self.binary.id.clone(),
                 name: name.to_owned(),
-                on,
+                on: vec![on],
                 said,
             }),
         }
