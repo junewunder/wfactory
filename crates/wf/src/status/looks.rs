@@ -1,0 +1,207 @@
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+use serde::Serialize;
+use store::Store;
+use tracker::{LabelFilter, QueueHeld, Run, Tracker, Wait};
+
+use super::{Status, clock_time};
+
+const LONGEST_REASON: usize = 400;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FailedLookLine {
+    pub kind: String,
+    pub lanes: Vec<String>,
+    #[serde(flatten)]
+    pub look: lane::FailedLook,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GithubSignIn {
+    pub host: String,
+    pub since: Timestamp,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LandingQueueFull {
+    pub cap: u32,
+    #[serde(flatten)]
+    pub held_by: QueueHeld,
+    pub on_the_owner: Vec<String>,
+    #[serde(skip)]
+    says: String,
+}
+
+fn in_brief(why: &str) -> String {
+    let line = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let letters = line.chars().count();
+    if letters <= LONGEST_REASON {
+        return line;
+    }
+    let end: String = line.chars().skip(letters - LONGEST_REASON).collect();
+    format!("...{end}")
+}
+
+impl FailedLookLine {
+    pub(super) fn line(&self) -> String {
+        format!(
+            "{} ({}) took no work at the last look, which failed at {} ({} in a row since {}): {}\n",
+            self.lanes.join(", "),
+            self.kind,
+            clock_time(self.look.at),
+            match self.look.in_a_row {
+                1 => String::from("1 failure"),
+                n => format!("{n} failures"),
+            },
+            clock_time(self.look.since),
+            in_brief(&self.look.why)
+        )
+    }
+
+    pub(super) fn idle(&self) -> String {
+        format!(
+            "its looks for work fail since {}: {}",
+            clock_time(self.look.since),
+            in_brief(&self.look.why)
+        )
+    }
+
+    pub(super) fn cause(&self) -> String {
+        format!(
+            "Every look for work by {} fails since {}: {}",
+            self.lanes.join(", "),
+            self.look.since,
+            in_brief(&self.look.why)
+        )
+    }
+
+    fn sign_in(&self) -> Option<GithubSignIn> {
+        let host = self.look.signed_out_of.clone()?;
+        Some(GithubSignIn {
+            since: self.look.since,
+            command: format!("gh auth login --hostname {host}"),
+            host,
+        })
+    }
+}
+
+impl GithubSignIn {
+    pub(super) fn says(&self) -> String {
+        format!(
+            "gh has no sign-in for {} that works for the lanes: run {}, or replace the GH_TOKEN they are given if they have one. The lanes look again by themselves.",
+            self.host, self.command
+        )
+    }
+
+    pub(super) fn line(&self) -> String {
+        format!("  since {}, {}\n", clock_time(self.since), self.says())
+    }
+}
+
+impl LandingQueueFull {
+    fn of(wait: Wait, cap: u32) -> Option<LandingQueueFull> {
+        let says = wait.to_string();
+        let (held_by, on_the_owner) = match wait {
+            Wait::QueueFull { held_by } => (held_by, Vec::new()),
+            Wait::QueueFullOnTheOwner {
+                held_by,
+                on_the_owner,
+            } => (held_by, on_the_owner),
+            _ => return None,
+        };
+        Some(LandingQueueFull {
+            cap,
+            held_by,
+            on_the_owner,
+            says,
+        })
+    }
+
+    pub(super) fn says(&self) -> String {
+        format!(
+            "no lane takes new work while as many wait to land as the cap of {} allows: {}",
+            self.cap, self.says
+        )
+    }
+}
+
+fn lanes_by_kind(status: &Status, run: &Run, first_kind: &str) -> BTreeMap<String, Vec<String>> {
+    let mut lanes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let of_the_run = status
+        .lanes
+        .iter()
+        .filter_map(|line| Some((tracker::lane_of_holder(&line.lane)?, line)));
+    let for_goals = status
+        .goal_lanes
+        .iter()
+        .map(|goal| (goal.goal.seat, &goal.line));
+    for (seat, line) in of_the_run.chain(for_goals) {
+        let kind = run.kind_of(seat).unwrap_or(first_kind);
+        lanes
+            .entry(kind.to_owned())
+            .or_default()
+            .push(line.lane.clone());
+    }
+    lanes
+}
+
+impl Status {
+    pub fn with_looks(
+        &mut self,
+        store: &mut Store,
+        first_kind: &str,
+        queue_cap: u32,
+    ) -> anyhow::Result<()> {
+        self.landing_queue_full = Tracker::new(store)
+            .with_queue_cap(queue_cap)
+            .landing_queue_full(self.evidence.now)?
+            .and_then(|wait| LandingQueueFull::of(wait, queue_cap));
+        let looks = lane::looks(store.state_dir());
+        self.failed_looks = match &self.run {
+            None => Vec::new(),
+            Some(run) => lanes_by_kind(self, run, first_kind)
+                .into_iter()
+                .filter_map(|(kind, lanes)| {
+                    let look = looks.failed(&kind)?.clone();
+                    (look.at >= run.started_at).then_some(FailedLookLine { kind, lanes, look })
+                })
+                .collect(),
+        };
+        self.needs_the_owner.github_sign_in =
+            self.failed_looks.iter().find_map(FailedLookLine::sign_in);
+        self.say_why_lanes_idle();
+        self.judge_faults();
+        Ok(())
+    }
+
+    pub(super) fn failed_look_of(&self, lane: &str) -> Option<&FailedLookLine> {
+        self.failed_looks
+            .iter()
+            .find(|failed| failed.lanes.iter().any(|looks| looks == lane))
+    }
+
+    pub(super) fn takes_nothing_because(&self, lane: &str, labels: &LabelFilter) -> Option<String> {
+        let full = self
+            .landing_queue_full
+            .as_ref()
+            .filter(|_| self.queue.under(labels).total() > 0);
+        match (full, self.failed_look_of(lane)) {
+            (Some(full), _) => Some(full.says()),
+            (None, failed) => failed.map(FailedLookLine::idle),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_long_reason_keeps_its_end_where_the_program_says_what_went_wrong() {
+        let long = format!("gh api -f query={}\nfailed: signed  out", "x".repeat(900));
+        let brief = super::in_brief(&long);
+        assert!(brief.starts_with("...x"), "{brief}");
+        assert!(brief.ends_with("x failed: signed out"), "{brief}");
+        assert_eq!(super::in_brief("a\n b"), "a b");
+    }
+}

@@ -311,3 +311,38 @@ fn a_push_of_the_claim_a_hook_refuses_counts_says_the_hooks_words_and_begins_no_
     assert_eq!(counted(&harness, unit), 1);
     assert!(!lane::outage_file(gh.backoff.file.as_ref().unwrap()).exists());
 }
+
+fn gh_signed_out_of(harness: &Harness, fake: &FakeGh) -> Gh {
+    let program = harness.dir.path().join("signed-out-gh");
+    os::write_program(
+        &program,
+        "#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n",
+    )
+    .unwrap();
+    Gh {
+        program,
+        ..gh_of(fake)
+    }
+}
+
+#[test]
+fn a_look_without_a_sign_in_is_kept_from_the_first_one_until_one_look_succeeds() {
+    let harness = Harness::new();
+    let fake = github(&harness, 1);
+    let state_dir = harness.store().state_dir().to_path_buf();
+    let signed_out = gh_signed_out_of(&harness, &fake);
+    let began = harness.clock.now();
+    assert!(lane_works_once(&harness, &signed_out, "lane-1").is_empty());
+    harness.clock.advance(SignedDuration::from_mins(5));
+    assert!(lane_works_once(&harness, &signed_out, "lane-2").is_empty());
+    let looks = lane::looks(&state_dir);
+    let failed = looks.failed("issues").unwrap();
+    assert_eq!((failed.since, failed.in_a_row), (began, 2));
+    assert!(failed.at > began);
+    assert!(failed.why.contains("gh auth login"), "{}", failed.why);
+    assert_eq!(failed.signed_out_of.as_deref(), Some("github.com"));
+
+    let settled = lane_works_once(&harness, &gh_of(&fake), "lane-1");
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(lane::looks(&state_dir), lane::Looks::default());
+}

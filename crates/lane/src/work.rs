@@ -1113,6 +1113,7 @@ fn take_next(
     } else {
         take.landing_queue_full()?
     };
+    let full = full_before_looking_outside.is_some();
     let took = match full_before_looking_outside {
         Some(full) => Ok(Took::Nothing(full)),
         None => kind.take(&mut take),
@@ -1121,6 +1122,9 @@ fn take_next(
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
     };
+    if took.is_ok() && !full {
+        crate::looks::succeeded(setup, kind.name());
+    }
     let claimed = match took {
         Ok(Took::Claimed(claim)) => Ok(*claim),
         Ok(Took::Nothing(wait)) => Err(wait),
@@ -1144,6 +1148,7 @@ fn take_next(
                 error = why,
                 "lane.take_failed"
             );
+            crate::looks::failed(setup, kind.name(), &why);
             let now = setup.clock.now();
             crate::outage::began(setup, &said, now);
             return Ok((Err(Wait::Empty), None));
@@ -1156,6 +1161,7 @@ fn take_next(
                 error,
                 "lane.take_failed"
             );
+            crate::looks::failed(setup, kind.name(), &error);
             return Ok((Err(Wait::Empty), None));
         }
     };

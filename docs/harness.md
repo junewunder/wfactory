@@ -535,6 +535,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 6. **Start lanes.**
    Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
+   A sign-in lost later stands in `status` under what waits on the owner, with the command that restores it, until a look for work succeeds.
    A factory whose own take function or program calls GitHub declares it with `Factory::needs_github_sign_in`.
    `up` with one lane, then read `status` and `news --wait` until the first units land unattended.
    To read the state in a browser away from the terminal, let a function given to `Factory::every` run the factory's own `status --page FILE` every few minutes: `executable` names the binary and `Hand::state_dir` its `--state-dir`.

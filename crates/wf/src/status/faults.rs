@@ -7,7 +7,7 @@ use strum::IntoEnumIterator;
 use tracker::{Run, Tracker};
 
 use super::queue::LaneClaims;
-use super::{NeedsTheOwner, RoomLine, Status};
+use super::{FailedLookLine, GithubSignIn, NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
@@ -299,6 +299,13 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
             .filter(|_| status.run.is_some())
             .map(sign_in_refused),
     );
+    faults.extend(
+        status
+            .needs_the_owner
+            .github_sign_in
+            .as_ref()
+            .map(github_sign_in),
+    );
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
@@ -415,8 +422,31 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     Some(Fault {
         key: IDLE_WITH_WORK.into(),
         since,
-        reason: format!("A running lane is idle while {work}."),
+        reason: match why_none_is_taken(status) {
+            Some(why) => format!("A running lane is idle while {work}. {why}"),
+            None => format!("A running lane is idle while {work}."),
+        },
     })
+}
+
+fn why_none_is_taken(status: &Status) -> Option<String> {
+    if let Some(full) = &status.landing_queue_full {
+        return Some(format!("The cause: {}.", full.says()));
+    }
+    status
+        .lanes
+        .iter()
+        .filter(|lane| lane.running && lane.unit.is_none())
+        .find_map(|lane| status.failed_look_of(&lane.lane))
+        .map(FailedLookLine::cause)
+}
+
+fn github_sign_in(sign_in: &GithubSignIn) -> Fault {
+    Fault {
+        key: format!("{SIGN_IN_REFUSED}github"),
+        since: sign_in.since,
+        reason: sign_in.says(),
+    }
 }
 
 fn factory_hold(status: &Status) -> Option<Fault> {
