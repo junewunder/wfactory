@@ -296,7 +296,19 @@ pub fn pull_request(
 }
 
 pub fn resolvers() -> Result<Vec<Resolver>, Stop> {
-    Ok(vec![lists::resolver()?, lock::resolver()?])
+    Ok(vec![lists::resolver()?, lock::resolver()?, api_listing()])
+}
+
+const API_LISTING: &str = "crates/wf/api.txt";
+const WRITES_THE_API_LISTING: &str = "api-listing";
+
+fn api_listing() -> Resolver {
+    Resolver::writes_again(
+        "api listing",
+        API_LISTING,
+        "cargo",
+        ["xtask", WRITES_THE_API_LISTING],
+    )
 }
 
 pub fn gate(red_base: &RedBase) -> RunCheck {
@@ -314,6 +326,19 @@ mod tests {
     use crate::{GATE_STATUS, STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
 
     const MAIN: &str = include_str!("main.rs");
+
+    #[test]
+    fn the_api_listing_is_written_again_by_a_verb_xtask_has() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(API_LISTING).is_file(), "{API_LISTING} moved");
+        assert!(resolvers().is_ok_and(|all| all.iter().any(|by| by.settles(API_LISTING))));
+        let verb = format!("Verb::new(\"{WRITES_THE_API_LISTING}\", ");
+        let xtask = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap_or_default();
+        assert!(
+            xtask.contains(&verb),
+            "xtask/src/main.rs has no {verb}...), which a merge runs"
+        );
+    }
 
     fn steps_run_in(source: &str) -> Vec<String> {
         let names_cx = source
