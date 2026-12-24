@@ -853,6 +853,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "lane",
+ "os",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "py-to-rs-factory"
 version = "0.1.0"
 dependencies = [
@@ -1378,7 +1392,9 @@ name = "tool-factory"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "lane",
  "os",
+ "pulls",
  "rusqlite",
  "serde_json",
  "tempfile",
