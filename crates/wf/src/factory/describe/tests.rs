@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 
 use super::Factory;
 use crate::describe::Group;
-use crate::hook::{Answer, Handler};
+use crate::hook::{Answer, Handler, Limits};
 use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn};
 use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 49] = [
+const EXAMPLES: [(&str, Sets); 52] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -37,6 +37,14 @@ const EXAMPLES: [(&str, Sets); 49] = [
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
+    ("hook_limits", |f| {
+        f.hook_limits(Limits {
+            stops: SignedDuration::from_secs(88),
+            ..Limits::default()
+        })
+    }),
+    ("start_lines", |f| f.start_line(crate::start::BRANCH)),
+    ("start_text_bytes", |f| f.start_text_bytes(88)),
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),

@@ -168,6 +168,7 @@ pub fn log_ended(unit: UnitId, attempt: u32, effect: i64, step: Step) {
             },
             session: None,
             diffed_from: None,
+            what_else: None,
             reviewer: reviewer.map(|transcript| Reviewer {
                 job: jobs::JobId(effect),
                 workspace: Path::new("/w"),

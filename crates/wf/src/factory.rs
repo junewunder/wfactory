@@ -30,6 +30,7 @@ use crate::mcp::{JobTarget, SessionTool};
 use crate::schedule::{
     CommandFn, EveryFn, ExitCodeFn, Handler, OwnCommand, OwnRun, Runs, Scheduled,
 };
+use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
@@ -87,7 +88,10 @@ pub struct Factory {
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
-    hooks: Vec<hook::Hooked>,
+    hooks: Vec<crate::hook::hearing::Hooked>,
+    hook_limits: Chosen<crate::hook::Limits>,
+    start_lines: Vec<StartLine>,
+    start_text_bytes: Chosen<usize>,
     undoes_with: Option<String>,
 }
 
@@ -144,6 +148,9 @@ impl Factory {
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             hooks: Vec::new(),
+            hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
+            start_lines: Vec::new(),
+            start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
             undoes_with: None,
         }
     }
@@ -643,6 +650,7 @@ impl Factory {
             probes: self.probe_names(),
             gh: self.gh.clone(),
             builds_kept_unused: *self.builds_kept_unused,
+            resolvers: self.stack_lander_resolvers.clone(),
             ..Settings::new(holder, submit, os::ThisBuild::Running)
         }
     }

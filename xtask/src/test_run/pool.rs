@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -6,10 +7,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use wait4::{ResUse, Wait4};
+
 use super::build::Executable;
 use super::times::Times;
 
 pub const TOOK: &str = "     Took ";
+const NAMED_AS_COSTLIEST: usize = 10;
 const FAILED_TESTS_EXIT: i32 = 101;
 const NAME_WHAT_RUNS_EVERY: Duration = Duration::from_secs(60);
 
@@ -49,6 +53,7 @@ pub struct Ran<'a> {
     pub ended: Ended,
     pub output: String,
     pub took: Duration,
+    pub used: Duration,
 }
 
 pub struct Docs {
@@ -59,8 +64,8 @@ pub struct Docs {
 impl Docs {
     pub fn of(command: &mut Command, beside: &Path) -> Docs {
         match output_of(command, beside) {
-            Ok((status, output)) => Docs {
-                passed: status.success(),
+            Ok((ended, output)) => Docs {
+                passed: ended.status.success(),
                 output,
             },
             Err(error) => Docs {
@@ -185,6 +190,25 @@ fn told_of_the_end(ends: &[Duration]) -> String {
     )
 }
 
+pub fn told_of_the_processor_time(root: &Path, ran: &[Ran<'_>]) -> String {
+    let mut costliest_first: Vec<&Ran<'_>> = ran.iter().collect();
+    costliest_first.sort_by_key(|ran| Reverse(ran.used));
+    let total: Duration = ran.iter().map(|ran| ran.used).sum();
+    let mut told = format!(
+        "{TOOK}{:.1}s of processor time in the {} test file(s) that ran\n",
+        total.as_secs_f64(),
+        ran.len()
+    );
+    for ran in costliest_first.iter().take(NAMED_AS_COSTLIEST) {
+        told += &format!(
+            "{TOOK}{:.1}s of processor time: {}\n",
+            ran.used.as_secs_f64(),
+            super::in_the_workspace(root, ran.executable)
+        );
+    }
+    told
+}
+
 fn told(ran: &Ran<'_>) -> String {
     let title = &ran.executable.title;
     let how = match &ran.ended {
@@ -201,11 +225,16 @@ fn told(ran: &Ran<'_>) -> String {
 pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
     let began = now();
-    let (ended, output) = match output_of(executable.command(threads).args(args), beside) {
-        Ok((status, output)) => (how_it_ended(status, &output), output),
+    let (ended, output, used) = match output_of(executable.command(threads).args(args), beside) {
+        Ok((ended, output)) => (
+            how_it_ended(ended.status, &output),
+            output,
+            ended.rusage.utime + ended.rusage.stime,
+        ),
         Err(error) => (
             Ended::Crashed(format!("could not be run: {error}")),
             String::new(),
+            Duration::ZERO,
         ),
     };
     Ran {
@@ -213,17 +242,19 @@ pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran
         ended,
         output,
         took: began.elapsed(),
+        used,
     }
 }
 
-fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ExitStatus, String)> {
+fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ResUse, String)> {
     let file = tempfile::tempfile_in(beside)?;
-    let status = command
+    let ended = command
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .stderr(file.try_clone()?)
-        .status()?;
-    Ok((status, written_to(&file)?))
+        .spawn()?
+        .wait4()?;
+    Ok((ended, written_to(&file)?))
 }
 
 fn written_to(file: &File) -> std::io::Result<String> {
@@ -318,6 +349,41 @@ mod tests {
             "     Took 75.0s in all, and the last test executable ended 15.0s after the one before it\n"
         );
         assert_eq!(told_of_the_end(&ends[..1]), "");
+    }
+
+    #[test]
+    fn the_total_and_the_ten_costliest_files_are_told_costliest_first() {
+        let executables: Vec<Executable> = (1..=12)
+            .map(|number| Executable {
+                path: "made_up".into(),
+                source: format!("/w/a/tests/t{number}.rs").into(),
+                manifest: "/w/a/Cargo.toml".into(),
+                title: String::from("made up"),
+                programs: Vec::new(),
+            })
+            .collect();
+        let ran: Vec<Ran<'_>> = executables
+            .iter()
+            .zip(1..)
+            .map(|(executable, seconds)| Ran {
+                executable,
+                ended: Ended::Passed,
+                output: String::new(),
+                took: Duration::ZERO,
+                used: Duration::from_secs(seconds),
+            })
+            .collect();
+        let told = told_of_the_processor_time(Path::new("/w"), &ran);
+        let lines: Vec<&str> = told.lines().collect();
+        assert_eq!(lines.len(), 11, "{told}");
+        assert_eq!(
+            [lines[0], lines[1], lines[10]],
+            [
+                "     Took 78.0s of processor time in the 12 test file(s) that ran",
+                "     Took 12.0s of processor time: a/tests/t12.rs",
+                "     Took 3.0s of processor time: a/tests/t3.rs",
+            ]
+        );
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub struct Function {
 pub const FUNCTIONS: [Function; 5] = [
     Function {
         name: "slugify",
-        description: "Lowercase the text, join each run of letters and digits with a single dash, and drop everything else.",
+        description: "Lowercase the text, join each run of letters and digits with a single dash, and drop everything else. The text is ASCII.",
         signature: "text",
         tests: r#"    def test_words_join_with_dashes(self):
         self.assertEqual(slugify("Hello, World!"), "hello-world")
@@ -255,7 +255,7 @@ def slugify(text):
     },
     Function {
         name: "is_palindrome",
-        description: "Say whether the text reads the same backwards, counting only letters and digits and ignoring case.",
+        description: "Say whether the text reads the same backwards, counting only letters and digits and ignoring case. The text is ASCII.",
         signature: "text",
         tests: r#"    def test_case_and_punctuation_do_not_count(self):
         self.assertTrue(is_palindrome("A man, a plan, a canal: Panama"))

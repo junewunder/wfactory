@@ -24,6 +24,20 @@ pub struct Recording {
     pub cases: Vec<Case>,
 }
 
+impl Case {
+    pub fn read(line: &str) -> Option<Case> {
+        let (input, answer) = line.split_once(ANSWERS)?;
+        Some(Case {
+            input: read_input(input)?,
+            answer: String::from(answer),
+        })
+    }
+
+    pub fn written(&self) -> String {
+        format!("{}{ANSWERS}{}", written_input(&self.input), self.answer)
+    }
+}
+
 impl Recording {
     pub fn lines_before_the_cases(&self) -> usize {
         self.header().lines().count()
@@ -31,8 +45,8 @@ impl Recording {
 
     pub fn written(&self) -> String {
         let mut written = self.header();
-        for Case { input, answer } in &self.cases {
-            written.push_str(&format!("{}{ANSWERS}{answer}\n", written_input(input)));
+        for case in &self.cases {
+            written.push_str(&format!("{}\n", case.written()));
         }
         let end = end_of(&written);
         written.push_str(&end);
@@ -86,13 +100,7 @@ impl Recording {
         let cases = header
             .lines
             .take(count)
-            .map(|line| {
-                let (input, answer) = line.split_once(ANSWERS)?;
-                Some(Case {
-                    input: read_input(input)?,
-                    answer: String::from(answer),
-                })
-            })
+            .map(Case::read)
             .collect::<Option<Vec<Case>>>()
             .ok_or("it holds a line that is not an input and its answer")?;
         Ok(Recording {

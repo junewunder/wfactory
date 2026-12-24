@@ -207,6 +207,7 @@ pub struct Lane<'h> {
     pub build: os::Build,
     pub owner_program: lane::Program,
     pub prepare: Option<lane::Prepare>,
+    pub resolvers: Vec<Resolver>,
 }
 
 impl<'h> Lane<'h> {
@@ -220,6 +221,7 @@ impl<'h> Lane<'h> {
             build: support::first_build(),
             owner_program: owner_merges,
             prepare: None,
+            resolvers: Vec::new(),
         }
     }
 
@@ -259,6 +261,7 @@ impl<'h> Lane<'h> {
             setup.settings.queue_cap = cap;
         }
         setup.settings.build = self.build.clone().into();
+        setup.settings.resolvers = self.resolvers.clone();
         setup.prepare = self.prepare;
         setup.between_polls = Some(&run_probes);
         lane::work(
@@ -340,6 +343,7 @@ pub fn fix_review() -> ReviewAsk {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     }
 }
 

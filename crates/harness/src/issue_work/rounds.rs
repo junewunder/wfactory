@@ -172,7 +172,7 @@ pub fn rounds(
         Ok(news::render(&news::changes(&first, &later)?, &answers)?.unwrap_or_default())
     });
     let mut feedback = match &previous {
-        Some(_) => arm.wording.started_before(cx.attempt()),
+        Some(previous) => arm.started_before(cx.attempt(), previous),
         None => String::new(),
     };
     let mut ended: fn(String) -> Ended = Ended::Unjudged;

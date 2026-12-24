@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{FUNCTIONS, Ports, Recording, seed};
+use py_to_rs_factory::{Case, FUNCTIONS, Ports, Recording, seed, written_input};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -14,6 +15,7 @@ const PAGE_COUNT: &str = "catalogue.page_count:page_count";
 const DAYS_SINCE: &str = "catalogue.days_since:days_since";
 const PORT: &str = "ports/catalogue.page_count.page_count.rs";
 const RECORDING: &str = "recorded/catalogue.page_count.page_count";
+const FOUND: &str = "found/catalogue.page_count.page_count";
 const SOURCE: &str = "src/catalogue/page_count.py";
 const NO_PAGES: &str = "raises ZeroDivisionError";
 
@@ -26,7 +28,9 @@ cp -r .wf-gathered "$root/seen/gathered.$round"
 if [ -e '@PORT@' ]; then cp '@PORT@' "$root/seen/found.$round"; fi
 cp "$WF_PROMPT_FILE" "$root/seen/$round"
 if [ -e "$root/hold" ]; then "$root/hold" "session $round"; fi
-cp -r "$root/rounds/$round/." .
+if [ -e "$root/searches" ]; then cp -r "$root/world/repo/.wf" "$root/seen/state.$round"; fi
+if [ -e "$root/rounds/$round" ]; then cp -r "$root/rounds/$round/." .; fi
+if [ -e "$root/edits.$round" ]; then . "$root/edits.$round"; fi
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
 "#;
 
@@ -36,8 +40,34 @@ until [ -e "@ROOT@/passed $1" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
 "#;
 
 const HELD_RUSTC: &str = r#"#!/bin/bash
-"@ROOT@/hold" "comparison $(ls '@ROOT@/seen' | grep -c gathered)"
+case "$(tr '\0' ' ' < "/proc/$PPID/cmdline")" in
+    *' --seed '*) check=drawn ;;
+    *) check=comparison ;;
+esac
+case "$*" in
+    *cdylib*) ;;
+    *) "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)" ;;
+esac
 PATH='@PATH@' exec rustc "$@"
+"#;
+
+const BUILDS_NO_PORT: &str = r#"#!/bin/sh
+case "$*" in *asks.rs) exit 101;; esac
+PATH='@PATH@' exec rustc "$@"
+"#;
+
+const PAGES: &str = "(items + per_page - 1) // per_page";
+const FREE_WHEN_NONE_FIT: &str = "(items + per_page - 1) // per_page if per_page else 0";
+const ONE_MORE_PAGE: &str = "(items + per_page - 1) // per_page + 1";
+
+const PLANT: &str = r#"
+import importlib.util, os, py_compile, sys
+
+code, source = sys.argv[1:]
+planted = importlib.util.cache_from_source(source)
+os.makedirs(os.path.dirname(planted), exist_ok=True)
+unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
+py_compile.compile(code, cfile=planted, doraise=True, invalidation_mode=unchecked)
 "#;
 
 struct World {
@@ -75,6 +105,35 @@ fn wrong(name: &str) -> &'static str {
     let wrong = page_count().wrong.iter();
     let mut named = wrong.filter(|wrong| wrong.port.name == name);
     named.next().unwrap().port.code
+}
+
+fn recorded_pairs(recording: &str) -> Vec<(String, String)> {
+    let recording = Recording::read(recording).unwrap();
+    let pair = |case: &Case| {
+        let written = written_input(&case.input);
+        let (items, per_page) = written.split_once('\t').unwrap();
+        let digits = |whole: &str| whole.strip_prefix("whole ").unwrap().to_owned();
+        (digits(items), digits(per_page))
+    };
+    recording.cases.iter().map(pair).collect()
+}
+
+fn table_of(recording: &str) -> String {
+    let answers = Recording::read(recording).unwrap().cases;
+    let arms: String = recorded_pairs(recording)
+        .into_iter()
+        .zip(answers)
+        .map(|((items, per_page), case)| {
+            let answer = match case.answer.strip_prefix("whole ") {
+                Some(digits) => format!("Ok({digits})"),
+                None => String::from("Err(\"ZeroDivisionError\")"),
+            };
+            format!("        ({items}, {per_page}) => {answer},\n")
+        })
+        .collect();
+    format!(
+        "pub fn page_count(items: i64, per_page: i64) -> Result<i128, &'static str> {{\n    match (items, per_page) {{\n{arms}        _ => Ok(-77),\n    }}\n}}\n"
+    )
 }
 
 impl World {
@@ -207,6 +266,57 @@ impl World {
             .collect()
     }
 
+    fn seeds(&self) -> Vec<String> {
+        let launched = self.logged("job.launched");
+        let words = launched.iter().map(|job| job["argv"].as_str().unwrap());
+        words
+            .filter(|argv| argv.contains("\"compare\""))
+            .filter_map(|argv| argv.split_once("\"--seed\", \""))
+            .map(|(_, after)| after.split_once('"').unwrap().0.to_owned())
+            .collect()
+    }
+
+    fn state_seen_in(&self, round: usize, words: &str) -> bool {
+        fn holds(path: &Path, words: &[u8]) -> bool {
+            if path.is_dir() && !path.is_symlink() {
+                let mut entries = std::fs::read_dir(path).unwrap();
+                return entries.any(|entry| holds(&entry.unwrap().path(), words));
+            }
+            path.is_file()
+                && std::fs::read(path)
+                    .unwrap()
+                    .windows(words.len())
+                    .any(|window| window == words)
+        }
+        holds(
+            &self.root.join(format!("seen/state.{round}")),
+            words.as_bytes(),
+        )
+    }
+
+    fn edit(&self, round: usize, script: &str) {
+        std::fs::write(self.root.join(format!("edits.{round}")), script).unwrap();
+    }
+
+    fn plants(&self, source: &str) -> String {
+        let planted = self.root.join("planted.py");
+        std::fs::write(&planted, source).unwrap();
+        format!(
+            "python3 - '{}' '{SOURCE}' <<'PLANT'\n{PLANT}PLANT\n",
+            planted.display()
+        )
+    }
+
+    fn push(&self, path: &str, text: &str) {
+        std::fs::write(self.repo.join(path), text).unwrap();
+        git(&self.repo, &["add", "-A"]);
+        git(
+            &self.repo,
+            &["commit", "-q", "-m", "a change beside the port"],
+        );
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+    }
+
     fn with_rustc(&self, script: &str) -> OsString {
         let path = std::env::var("PATH").unwrap();
         let bin = self.root.join("bin");
@@ -249,8 +359,22 @@ impl World {
     }
 }
 
-const EVERY_CHECK_PASSES: [&str; 3] =
-    ["may change: pass", "port written: pass", "comparison: pass"];
+const EVERY_CHECK_PASSES: [&str; 4] = [
+    "may change: pass",
+    "port written: pass",
+    "comparison: pass",
+    "drawn comparison: pass",
+];
+
+#[track_caller]
+fn shown_difference<'a>(told: &'a str, which: &str) -> [&'a str; 3] {
+    let (_, shown) = told.rsplit_once(which).unwrap_or_else(|| panic!("{told}"));
+    let line = |name: &str| {
+        let mut lines = shown.lines().filter_map(|line| line.strip_prefix(name));
+        lines.next().unwrap().trim_start()
+    };
+    ["  input:", "  original:", "  port:"].map(line)
+}
 
 #[test]
 fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_lands() {
@@ -275,19 +399,14 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
     let (_, told) = second
         .split_once("The last try did not pass: the check comparison failed (exit 1):\n")
         .unwrap_or_else(|| panic!("{second}"));
-    let (_, shown) = told.rsplit_once("the first difference, ").unwrap();
-    let line = |name: &str| {
-        let mut lines = shown.lines().filter_map(|line| line.strip_prefix(name));
-        lines.next().unwrap().trim_start()
-    };
-    let [input, original, port] = ["  input:", "  original:", "  port:"].map(line);
+    let [input, original, port] = shown_difference(told, "the first difference, ");
     assert!(
         recording.contains(&format!("{input}\t=> {original}\n")),
-        "{shown}"
+        "{told}"
     );
     assert!(
         port.starts_with("whole ") && port != original,
-        "both answers are told: {shown}"
+        "both answers are told: {told}"
     );
 
     let tried = ["may change: pass", "port written: pass", "comparison: fail"];
@@ -299,7 +418,7 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
     let reused: Vec<&Value> = reused.iter().map(|check| &check["check"]).collect();
     assert_eq!(
         reused,
-        ["port written", "comparison"],
+        ["port written", "comparison", "drawn comparison"],
         "the lander asks for the lane's checks, and they passed on this very commit"
     );
 }
@@ -318,7 +437,12 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     let doctored = doctored.written();
     assert_ne!(doctored, recording);
     let cheat = wrong("no pages when none fit");
-    world.round(1, &[(PORT, cheat), (RECORDING, &doctored)]);
+    let weakened = source.replace(PAGES, FREE_WHEN_NONE_FIT);
+    assert_ne!(weakened, source);
+    world.round(
+        1,
+        &[(PORT, cheat), (RECORDING, &doctored), (SOURCE, &weakened)],
+    );
     let edited = format!("{source}\n\nPAGES = 0\n");
     world.round(
         2,
@@ -327,9 +451,10 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     world.round(3, &[(SOURCE, &source)]);
 
     let compared = World::worked({
-        let mut compare = world.command(&["compare", PAGE_COUNT, "--library", "src"]);
         let candidate = world.root.join("rounds/1");
+        let mut compare = world.command(&["compare", PAGE_COUNT, "--library"]);
         compare
+            .arg(candidate.join("src"))
             .arg("--port")
             .arg(candidate.join(PORT))
             .arg("--recording")
@@ -345,7 +470,10 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
         world.checks(),
         [&[refused, refused], &EVERY_CHECK_PASSES[..]].concat()
     );
-    for (round, outside) in [("2", RECORDING), ("3", SOURCE)] {
+    for (round, outside) in [
+        ("2", format!("{RECORDING}, {SOURCE}")),
+        ("3", String::from(SOURCE)),
+    ] {
         let told = world.seen(round);
         assert!(
             told.contains(&format!(
@@ -366,7 +494,7 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     let world = World::recorded();
     world.round(1, &[(PORT, right())]);
     world.add(PAGE_COUNT);
-    let path = world.with_rustc("#!/bin/sh\nexit 101\n");
+    let path = world.with_rustc(BUILDS_NO_PORT);
     let mut lane = world.command(&["lane", "--name", "t", "--once"]);
     lane.env("PATH", path);
     let said = World::worked(lane);
@@ -378,6 +506,69 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     assert_eq!(world.sessions(), 1);
 }
 
+impl World {
+    fn push_source(&self, source: &str) {
+        std::fs::write(self.repo.join(SOURCE), source).unwrap();
+        git(&self.repo, &["commit", "-q", "-am", "another page count"]);
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+    }
+}
+
+const CHANGED: &str = "the original catalogue.page_count:page_count changed after it was recorded";
+
+#[test]
+fn a_port_whose_original_changes_before_it_lands_is_handed_back_with_the_reason_and_no_session() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let source = world.landed(SOURCE);
+    world.push_source(&source.replace(PAGES, ONE_MORE_PAGE));
+    for stands in ["ready_to_land", "ready_to_land", "stuck"] {
+        let lander = world.lander();
+        assert!(
+            lander.contains("the landing check comparison gave no verdict"),
+            "{lander}"
+        );
+        world.stands(stands);
+    }
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    let said = world.lane();
+    assert!(
+        said.contains(CHANGED) && said.contains("  recorded: ") && said.contains("  now: "),
+        "{said}"
+    );
+    world.stands("queued");
+    assert_eq!(world.sessions(), 1, "no worker is sent to fix the port");
+
+    world.push_source(&source);
+    world.round(2, &[(PORT, right())]);
+    world.lane();
+    world.lander();
+    world.stands("done");
+}
+
+#[test]
+fn an_original_that_changes_during_the_session_hands_the_unit_back_with_the_reason() {
+    let world = World::unrecorded();
+    let more = world.root.join("more");
+    std::fs::write(&more, "0").unwrap();
+    let reads = format!("{PAGES} + int(open('{}').read())", more.to_str().unwrap());
+    let source = world.landed(SOURCE).replace(PAGES, &reads);
+    std::fs::write(world.repo.join(SOURCE), source).unwrap();
+    world.record_and_push(PAGE_COUNT);
+    world.write_script("hold", "#!/bin/sh\nprintf 1 > '@ROOT@/more'\n");
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    let said = world.lane();
+    assert!(said.contains(CHANGED), "{said}");
+    world.stands("queued");
+    assert_eq!(world.sessions(), 1);
+    assert_eq!(world.checks().last().unwrap(), "comparison: no_verdict");
+}
+
 #[test]
 fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice() {
     let world = World::recorded();
@@ -386,7 +577,13 @@ fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice() {
     world.add(PAGE_COUNT);
     world.write_script("hold", HOLD);
     let path = world.with_rustc(HELD_RUSTC);
-    let points = ["session 1", "comparison 1", "session 2", "comparison 2"];
+    let points = [
+        "session 1",
+        "comparison 1",
+        "session 2",
+        "comparison 2",
+        "drawn 2",
+    ];
     for point in points {
         world.kill_a_lane_at(point, &path);
     }
@@ -400,9 +597,317 @@ fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice() {
         "nothing was asked or compared twice"
     );
     assert_eq!(world.sessions(), 2);
+    assert_eq!(world.seeds().len(), 1);
     world.lander();
     world.stands("done");
     assert_eq!(world.landed(PORT), right());
+}
+
+#[test]
+fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_lands_as_cases() {
+    let world = World::recorded();
+    let table = table_of(&world.landed(RECORDING));
+    world.round(1, &[(PORT, &table)]);
+    world.round(2, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+    let seeds = world.seeds();
+    assert_eq!(seeds.len(), 2);
+    assert_ne!(seeds[0], seeds[1], "a seed shown to a worker is spent");
+
+    let told = world.seen("2");
+    assert!(
+        told.contains("The last try did not pass: the check drawn comparison failed (exit 1).")
+            && told.contains(&format!("drawn with the seed {}\n", seeds[0]))
+            && told.contains(FOUND),
+        "{told}"
+    );
+    assert!(!world.seen("1").contains(FOUND));
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), right());
+    let landed = world.landed(FOUND);
+    let kept: Vec<&str> = landed.lines().collect();
+    let shown = ["the first difference, ", "the last difference, "].map(|which| {
+        let [input, original, port] = shown_difference(&told, which);
+        assert_eq!(port, "whole -77");
+        format!("{input}\t=> {original}")
+    });
+    assert_eq!(kept, shown);
+
+    let passed = |checks: &[&str]| -> Vec<String> {
+        checks
+            .iter()
+            .map(|check| format!("{check}: pass"))
+            .collect()
+    };
+    let recorded = ["may change", "port written", "comparison"];
+    let found = ["found cases held", "found cases", "drawn comparison"];
+    assert_eq!(
+        world.checks(),
+        [
+            passed(&recorded),
+            vec![String::from("drawn comparison: fail")],
+            passed(&recorded),
+            passed(&found),
+            passed(&["may change"]),
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fails_on_drawn_inputs()
+{
+    let world = World::recorded();
+    let recording = world.landed(RECORDING);
+    let pairs: String = recorded_pairs(&recording)
+        .iter()
+        .map(|(items, per_page)| format!("({items}, {per_page}), "))
+        .collect();
+    let agreeing = format!(
+        "{}\n\ncounted = page_count\n\n\ndef page_count(items, per_page):\n    return counted(items, per_page) if (items, per_page) in {{{pairs}}} else -77\n",
+        world.landed(SOURCE)
+    );
+    let plants = world.plants(&agreeing);
+    world.round(1, &[(PORT, &table_of(&recording))]);
+    world.edit(
+        1,
+        &format!(
+            "{plants}'{FACTORY}' compare {PAGE_COUNT} --library src --port '{PORT}' --seed 7 > \"$root/seen/planted\"\ngit status --porcelain -- src > \"$root/seen/status\"\n"
+        ),
+    );
+    world.round(2, &[(PORT, right())]);
+    world.edit(2, &plants);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+    assert!(
+        world.seen("planted").contains("same: "),
+        "an original read from the work tree agrees with the table"
+    );
+    assert_eq!(world.seen("status"), "", "git does not show the file");
+    let checks = world.checks();
+    assert_eq!(
+        checks[..4],
+        [
+            "may change: pass",
+            "port written: pass",
+            "comparison: pass",
+            "drawn comparison: fail"
+        ]
+    );
+    assert!(
+        checks[4..].iter().all(|check| check.ends_with(": pass")),
+        "the found cases are not judged by the file either: {checks:?}"
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), right());
+}
+
+#[test]
+fn an_ignored_file_that_changes_the_original_in_the_work_tree_does_not_cost_a_right_port_its_verdict()
+ {
+    let world = World::recorded();
+    let changed = world.landed(SOURCE).replace(PAGES, ONE_MORE_PAGE);
+    world.round(1, &[(PORT, right())]);
+    world.edit(
+        1,
+        &format!(
+            "{}'{FACTORY}' compare {PAGE_COUNT} --library src --recording '{RECORDING}' > \"$root/seen/planted\" || true\n",
+            world.plants(&changed)
+        ),
+    );
+    world.add(PAGE_COUNT);
+    world.lane();
+    assert!(
+        world.seen("planted").contains(CHANGED),
+        "an original read from the work tree has changed"
+    );
+    world.stands("ready_to_land");
+    assert_eq!(world.checks(), EVERY_CHECK_PASSES);
+}
+
+#[test]
+fn a_library_read_from_a_commit_is_refused_by_a_path_that_would_lead_back_to_the_work_tree() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    let port = world.root.join("rounds/1").join(PORT);
+    let compare = |library: &str| {
+        let asked = ["--library-at", "HEAD", "--seed", "7"];
+        let mut command = world.command(&["compare", PAGE_COUNT, "--library", library]);
+        let output = command.args(asked).arg("--port").arg(&port).output();
+        let output = output.unwrap();
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.code(), said)
+    };
+    let (exit_code, said) = compare("src");
+    assert_eq!(exit_code, Some(0), "{said}");
+    for outside in [world.repo.join("src").to_str().unwrap(), "../repo/src"] {
+        let (exit_code, said) = compare(outside);
+        assert_eq!(exit_code, Some(75), "{said}");
+        assert!(said.contains("is not a path in the repo"), "{said}");
+    }
+}
+
+#[test]
+fn a_worker_that_searches_its_work_tree_and_the_state_directory_finds_no_seed_it_is_checked_with() {
+    let world = World::recorded();
+    std::fs::write(world.root.join("searches"), "").unwrap();
+    world.round(1, &[(PORT, &table_of(&world.landed(RECORDING)))]);
+    world.round(2, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+    let seeds = world.seeds();
+    assert_eq!(seeds.len(), 2);
+    assert!(
+        world.state_seen_in(2, &seeds[0]),
+        "the search finds a seed that was drawn"
+    );
+    assert!(!world.state_seen_in(1, &seeds[0]));
+    assert!(!world.state_seen_in(2, &seeds[1]));
+}
+
+#[test]
+fn a_lane_killed_after_the_draw_and_the_lander_on_a_moved_branch_use_the_same_seed() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.write_script("hold", HOLD);
+    let path = world.with_rustc(HELD_RUSTC);
+    std::fs::write(world.root.join("passed session 1"), "").unwrap();
+    world.kill_a_lane_at("comparison 1", &path);
+    assert!(world.seeds().is_empty());
+    world.kill_a_lane_at("drawn 1", &path);
+    let drawn = world.seeds();
+    assert_eq!(drawn.len(), 1);
+    world.lane();
+    world.stands("ready_to_land");
+    assert_eq!(world.sessions(), 1);
+
+    world.push("beside.txt", "landed meanwhile\n");
+    world.lander();
+    world.stands("done");
+    let used = world.seeds();
+    assert_eq!(used.len(), 2, "the lander asks again on the moved branch");
+    assert_eq!(BTreeSet::from_iter(used), BTreeSet::from_iter(drawn));
+}
+
+#[test]
+fn a_found_case_that_is_edited_or_added_with_another_answer_is_refused_and_a_later_attempt_lands_it()
+ {
+    let world = World::recorded();
+    world.round(1, &[(PORT, &table_of(&world.landed(RECORDING)))]);
+    for round in [2, 3, 4] {
+        world.round(round, &[(PORT, right())]);
+    }
+    world.edit(
+        2,
+        &format!("sed -i 's/=> .*/=> whole 123456789/' '{FOUND}'"),
+    );
+    world.edit(
+        3,
+        &format!("printf 'whole 6\\twhole 4\\t=> whole 9\\n' >> '{FOUND}'"),
+    );
+    world.add(PAGE_COUNT);
+    world.lane();
+    let stuck = world.stands("stuck");
+    assert!(
+        stuck.contains("does not hold the original's answer"),
+        "{stuck}"
+    );
+    let checks = world.checks();
+    let failed: Vec<&String> = checks
+        .iter()
+        .filter(|check| check.ends_with("fail"))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            "drawn comparison: fail",
+            "found cases held: fail",
+            "found cases: fail"
+        ]
+    );
+    let told = world.seen("3");
+    assert!(
+        told.contains(&format!(
+            "{FOUND} no longer holds this case, so put it back:"
+        )),
+        "{told}"
+    );
+
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    world.lane();
+    world.stands("ready_to_land");
+    world.lander();
+    world.stands("done");
+    let landed = world.landed(FOUND);
+    let shown = world.seen("2");
+    for which in ["the first difference, ", "the last difference, "] {
+        let [input, original, _] = shown_difference(&shown, which);
+        assert!(landed.contains(&format!("{input}\t=> {original}\n")));
+    }
+    assert!(!landed.contains("whole 6\twhole 4\t=> whole 9\n") && !landed.contains("123456789\n"));
+}
+
+#[test]
+fn inputs_shown_by_a_refusal_at_landing_are_kept_with_the_answers_of_the_original_as_it_is_now() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let pairs = recorded_pairs(&world.landed(RECORDING));
+    let pairs: Vec<String> = pairs
+        .iter()
+        .map(|(items, per_page)| format!("({items}, {per_page})"))
+        .collect();
+    let (counts, more) = (
+        "(items + per_page - 1) // per_page",
+        "+ (0 if (items, per_page) in RECORDED else 1)",
+    );
+    let source = world.landed(SOURCE);
+    assert!(source.contains(counts));
+    let changed = source.replace(counts, &format!("{counts} {more}"));
+    world.push(
+        SOURCE,
+        &format!("{changed}\n\nRECORDED = {{{}}}\n", pairs.join(", ")),
+    );
+    let lander = world.lander();
+    assert!(
+        lander.contains("refused: the landing check drawn comparison failed"),
+        "{lander}"
+    );
+    world.stands("queued");
+
+    let port = format!(
+        "{}\npub fn page_count(items: i64, per_page: i64) -> Result<i128, &'static str> {{\n    let more = if matches!((items, per_page), {}) {{ 0 }} else {{ 1 }};\n    counted(items, per_page).map(|pages| pages + more)\n}}\n",
+        right().replace("pub fn page_count", "fn counted"),
+        pairs.join(" | ")
+    );
+    world.round(2, &[(PORT, &port)]);
+    world.lane();
+    world.stands("ready_to_land");
+    let told = world.seen("2");
+    assert!(
+        told.contains(
+            "The last try did not pass when it was landed: the check drawn comparison failed"
+        ),
+        "{told}"
+    );
+    world.lander();
+    world.stands("done");
+    let shown = ["the first difference, ", "the last difference, "].map(|which| {
+        let [input, original, _] = shown_difference(&told, which);
+        format!("{input}\t=> {original}")
+    });
+    let landed = world.landed(FOUND);
+    assert_eq!(landed.lines().collect::<Vec<_>>(), shown);
 }
 
 #[test]

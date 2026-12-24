@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::Jobs;
@@ -17,7 +18,9 @@ use machines::Machine;
 use machines::unit::State;
 use os::{How, Observed, StartError};
 use store::Store;
-use support::crash_points::{Swept, at_no_point_and_then_every_point_in, interrupted, panic_at};
+use support::crash_points::{
+    at_no_point_and_then_every_point_in, interrupted, remember_what_is_in,
+};
 use support::{
     CRASH, Harness, SessionPlan, captured, check, effects, ended, exited, fix_and_gate_with,
     outcome_of_land, quiet_crashes, run_check, starts_of,
@@ -49,8 +52,13 @@ fn world_of(nth_run: impl Fn(usize) -> Vec<Observed> + Send + Sync + 'static) ->
         .add("fix the greeting", "Fix it.", "unit", harness.clock.now())
         .unwrap();
     harness.plan(SessionPlan::done("hello, world"));
-    let runs = AtomicUsize::new(0);
-    harness.check_does(SUITE, move |_| nth_run(runs.fetch_add(1, Ordering::SeqCst)));
+    let runs = Arc::new(Mutex::new(0));
+    remember_what_is_in(&runs);
+    harness.check_does(SUITE, move |_| {
+        let mut runs = runs.lock().unwrap();
+        *runs += 1;
+        nth_run(*runs - 1)
+    });
     harness
 }
 
@@ -358,29 +366,25 @@ const TRIES: [&str; 4] = ["check 1", "check_pause 1", "check 2", "check 4"];
 
 #[test]
 fn a_lane_killed_at_any_moment_goes_on_with_the_remaining_tries_and_runs_none_twice() {
-    quiet_crashes();
-    let points = at_no_point_and_then_every_point_in(&TRIES, |at| {
-        let harness = world(&[COULD_NOT_RUN, COULD_NOT_RUN, COULD_NOT_RUN, 0]);
-        let clock = panic_at(&harness, at);
-        let crashed = catch_unwind(AssertUnwindSafe(|| {
-            works_on(&harness, &clock, 3, Mode::UntilEmpty)
-        }))
-        .is_err();
-        let killed_in = interrupted(&harness);
-        if crashed {
-            works_on(&harness, &*harness.clock, 3, Mode::UntilEmpty);
-        }
-        assert_landed_in_one_attempt_with_one_session(&harness);
-        let starts = starts_of(&harness, SUITE);
-        let names: BTreeSet<_> = starts.iter().map(|spec| &spec.name).collect();
-        assert_eq!((starts.len(), names.len()), (4, 4), "killed at {at:?}");
-        assert_eq!(pauses(&harness), 3, "killed at {at:?}");
-        Swept {
-            crashed,
-            clock_reads: clock.calls.into_inner(),
-            found: killed_in,
-        }
-    });
+    let points = at_no_point_and_then_every_point_in(
+        &TRIES,
+        || world(&[COULD_NOT_RUN, COULD_NOT_RUN, COULD_NOT_RUN, 0]),
+        |harness, clock| {
+            works_on(harness, clock, 3, Mode::UntilEmpty);
+        },
+        |harness, at| {
+            let killed_in = interrupted(harness);
+            if at.is_some() {
+                works_on(harness, &*harness.clock, 3, Mode::UntilEmpty);
+            }
+            assert_landed_in_one_attempt_with_one_session(harness);
+            let starts = starts_of(harness, SUITE);
+            let names: BTreeSet<_> = starts.iter().map(|spec| &spec.name).collect();
+            assert_eq!((starts.len(), names.len()), (4, 4), "killed at {at:?}");
+            assert_eq!(pauses(harness), 3, "killed at {at:?}");
+            killed_in
+        },
+    );
     for step in [CHECK_PAUSE_STEP, "check"] {
         assert!(points.iter().any(|at| at == step), "no kill in {step}");
     }

@@ -5,8 +5,8 @@ mod support;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::panic::catch_unwind;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use jiff::SignedDuration;
 use lane::{
@@ -16,11 +16,12 @@ use lane::{
 use machines::Machine;
 use machines::unit::State;
 use support::crash_points::{
-    NamesSteps, at_every_point, every_one_resumed, interrupted, panic_at, points_of, unit_events,
+    NamesSteps, at_every_chosen_point, every_one_resumed, interrupted, remember,
+    remember_what_is_in, resumed, unit_events,
 };
 use support::{
     GREETING, Harness, SessionPlan, ask, exited, greeting_checks, landing_checks, outcome_of,
-    outcome_of_land, push_elsewhere, quiet_crashes, run_check, starts_of,
+    outcome_of_land, push_elsewhere, run_check, starts_of,
 };
 use tracker::{Tracker, Unit, UnitId};
 
@@ -61,6 +62,7 @@ fn gather_fix_and_gate(
             read_first: Vec::new(),
             time_limit: SignedDuration::from_mins(10),
             worker: None,
+            asks_what_else: false,
         };
         match cx.review(&workspace, &candidate, &review)? {
             Reviewed::Pass { .. } => break candidate,
@@ -105,6 +107,8 @@ fn gather_fix_and_hand_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
 
 fn world() -> Harness {
     let harness = one_unit();
+    GATHERS.set(0);
+    remember(gathers, |count| GATHERS.set(*count));
     harness.plan(SessionPlan {
         copies: vec![(String::from(".wf-gathered/inputs.md"), String::from(SEEN))],
         ..SessionPlan::done("hello, there")
@@ -154,14 +158,22 @@ fn work(harness: &Harness, clock: &dyn lane::Clock, lands: Lands) -> Result<usiz
 
 struct World {
     tree: String,
-    commits: String,
+    commits: usize,
 }
 
 fn remote(harness: &Harness) -> World {
+    let trees = support::git(&harness.origin, &["log", "--format=%T", "main"]);
     World {
-        tree: support::git(&harness.origin, &["rev-parse", "main^{tree}"]),
-        commits: support::git(&harness.origin, &["rev-list", "--count", "main"]),
+        tree: trees.lines().next().unwrap().to_owned(),
+        commits: trees.lines().count(),
     }
+}
+
+fn landed_with(harness: &Harness, files: &[(&str, &str)]) -> World {
+    for (file, content) in files.iter().chain(&[(GREETING, "hello, world")]) {
+        assert_eq!(support::remote_file(harness, file), *content, "{file}");
+    }
+    remote(harness)
 }
 
 fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String> {
@@ -192,12 +204,7 @@ fn laws(harness: &Harness, expected: &World, lands: Lands) -> Result<(), String>
             return Err(format!("the unit landed {lands} times"));
         }
     }
-    landed_laws(harness, expected)?;
-    let seen = support::remote_file(harness, SEEN);
-    if format!("{seen}\n") != GATHERED {
-        return Err(format!("the session saw {seen:?}, not what was gathered"));
-    }
-    Ok(())
+    landed_laws(harness, expected)
 }
 
 fn landed_laws(harness: &Harness, expected: &World) -> Result<(), String> {
@@ -213,10 +220,6 @@ fn landed_laws(harness: &Harness, expected: &World) -> Result<(), String> {
     );
     if !left.is_empty() {
         return Err(format!("refs of the finished unit are left: {left}"));
-    }
-    let greeting = support::remote_file(harness, GREETING);
-    if greeting != "hello, world" {
-        return Err(format!("the remote greeting is {greeting:?}"));
     }
     Ok(())
 }
@@ -277,36 +280,37 @@ fn settled_laws(harness: &Harness, expected: &World) -> Result<(), String> {
 }
 
 fn sweep(lands: Lands, inside: &[&str]) {
-    quiet_crashes();
-    let baseline = world();
-    let counting = panic_at(&baseline, None);
-    let settled = work(&baseline, &counting, lands).unwrap();
-    assert_eq!(settled, if lands == Lands::InTheLane { 1 } else { 2 });
-    let expected = remote(&baseline);
-    laws(&baseline, &expected, lands).unwrap();
-    let n = points_of(&counting);
-    assert!(n.passed > 20, "only {n} clock reads");
-    let points = at_every_point(&n, |k| {
-        let harness = world();
-        let crashing = panic_at(&harness, Some(k));
-        let gathered_before = gathers();
-        let crashed = catch_unwind(AssertUnwindSafe(|| work(&harness, &crashing, lands)));
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let step = interrupted(&harness);
-        let checked = match work(&harness, &*harness.clock, lands) {
-            Ok(_) => laws(&harness, &expected, lands).and_then(|()| {
-                let gathered = gathers() - gathered_before;
-                let allowed = if step == "gather" { 2 } else { 1 };
-                if gathered > allowed {
-                    Err(format!("gathered {gathered} times, at most {allowed}"))
-                } else {
+    let expected = OnceLock::new();
+    let points = at_every_chosen_point(
+        |n| {
+            assert!(n.passed > 20, "only {n} clock reads");
+            n
+        },
+        world,
+        |harness, clock| {
+            let settled = work(harness, clock, lands).unwrap();
+            assert_eq!(settled, if lands == Lands::InTheLane { 1 } else { 2 });
+        },
+        |harness, at| {
+            let step = interrupted(harness);
+            let checked = resumed(
+                at,
+                || work(harness, &*harness.clock, lands),
+                || {
+                    let expected = expected
+                        .get_or_init(|| landed_with(harness, &[(SEEN, GATHERED.trim_end())]));
+                    laws(harness, expected, lands)?;
+                    let gathered = gathers();
+                    let allowed = if step == "gather" { 2 } else { 1 };
+                    if gathered > allowed {
+                        return Err(format!("gathered {gathered} times, at most {allowed}"));
+                    }
                     Ok(())
-                }
-            }),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (step, checked)
-    });
+                },
+            );
+            (step, checked)
+        },
+    );
     every_one_resumed("crash sweep", &points, inside);
 }
 
@@ -435,25 +439,25 @@ fn sessionless_laws(harness: &Harness, remote_before: &World) -> Result<(), Stri
 
 #[test]
 fn a_crash_at_every_clock_read_of_a_sessionless_unit_runs_its_command_once_and_keeps_its_work() {
-    quiet_crashes();
-    let baseline = sessionless_world();
-    let before = remote(&baseline);
-    let counting = panic_at(&baseline, None);
-    assert_eq!(work_sessionless(&baseline, &counting).unwrap(), 1);
-    sessionless_laws(&baseline, &before).unwrap();
-    let n = points_of(&counting);
-    let points = at_every_point(&n, |k| {
-        let harness = sessionless_world();
-        let crashing = panic_at(&harness, Some(k));
-        let crashed = catch_unwind(AssertUnwindSafe(|| work_sessionless(&harness, &crashing)));
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let step = interrupted(&harness);
-        let checked = match work_sessionless(&harness, &*harness.clock) {
-            Ok(_) => sessionless_laws(&harness, &before),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (step, checked)
-    });
+    let before = OnceLock::new();
+    let points = at_every_chosen_point(
+        |points| points,
+        || {
+            let harness = sessionless_world();
+            before.get_or_init(|| remote(&harness));
+            harness
+        },
+        |harness, clock| assert_eq!(work_sessionless(harness, clock).unwrap(), 1),
+        |harness, at| {
+            let step = interrupted(harness);
+            let checked = resumed(
+                at,
+                || work_sessionless(harness, &*harness.clock),
+                || sessionless_laws(harness, before.get().unwrap()),
+            );
+            (step, checked)
+        },
+    );
     every_one_resumed(
         "sessionless crash sweep",
         &points,
@@ -544,14 +548,7 @@ fn waiting_laws(harness: &Harness, expected: &[(i64, String)]) -> Result<(), Str
     if found != expected {
         return Err(format!("the transitions are {found:?}, not {expected:?}"));
     }
-    let note: String = harness
-        .sql()
-        .query_row(
-            "SELECT note FROM transition WHERE machine = 'unit' AND subject = 1 AND event = 'finish'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let note = finish_note(harness);
     if note != "finished: build exit 0, then unit 2 done: finished: build exit 0" {
         return Err(format!("unit 1 finished with {note:?}"));
     }
@@ -608,38 +605,44 @@ const WAITING_STEPS: [&str; 4] = [
     "after the replay, before the wait's result is written",
 ];
 
+fn logged(harness: Harness) -> (Harness, support::Capture) {
+    let logs = support::Capture::default();
+    remember_what_is_in(&logs.0);
+    (harness, logs)
+}
+
 #[test]
 fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_crash() {
-    quiet_crashes();
-    let baseline = waiting_world();
-    let counting = panic_at(&baseline, None);
-    let logs = support::Capture::default();
-    let step = || window(&baseline, &logs);
-    let naming = NamesSteps::on(&counting, &step);
-    let worked = support::captured_by(&logs, || work_waiting(&baseline, &naming));
-    assert_eq!(worked.unwrap(), 3);
-    let expected = unit_events(&baseline);
-    let events: Vec<&str> = expected.iter().map(|(_, e)| e.as_str()).collect();
+    let expected = OnceLock::new();
+    let points = at_every_chosen_point(
+        |points| points.and_the_first_in_each(&WAITING_STEPS),
+        || logged(waiting_world()),
+        |(harness, logs), clock| {
+            let step = &|| window(harness, logs);
+            let naming = NamesSteps { clock, step };
+            let worked = support::captured_by(logs, || work_waiting(harness, &naming));
+            assert_eq!(worked.unwrap(), 3);
+        },
+        |(harness, logs), at| {
+            let step = window(harness, logs);
+            let checked = resumed(
+                at,
+                || work_waiting(harness, &*harness.clock),
+                || waiting_laws(harness, expected.get_or_init(|| unit_events(harness))),
+            );
+            (step, checked)
+        },
+    );
+    let events: Vec<&str> = expected
+        .get()
+        .unwrap()
+        .iter()
+        .map(|(_, event)| event.as_str())
+        .collect();
     assert_eq!(
         events,
         ["claim", "suspend", "claim", "finish", "resume", "finish"]
     );
-    waiting_laws(&baseline, &expected).unwrap();
-    let n = naming.points_in_each(&WAITING_STEPS);
-    let points = at_every_point(&n, |k| {
-        let harness = waiting_world();
-        let crashing = panic_at(&harness, Some(k));
-        let (crashed, logs) = support::captured(|| {
-            catch_unwind(AssertUnwindSafe(|| work_waiting(&harness, &crashing)))
-        });
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let at = window(&harness, &logs);
-        let checked = match work_waiting(&harness, &*harness.clock) {
-            Ok(_) => waiting_laws(&harness, &expected),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (at, checked)
-    });
     every_one_resumed("waiting crash sweep", &points, &WAITING_STEPS);
 }
 
@@ -737,14 +740,7 @@ fn family_laws(harness: &Harness, expected_note: &str) -> Result<(), String> {
     if builds != 2 {
         return Err(format!("the builds ran {builds} times, not once per child"));
     }
-    let note: String = harness
-        .sql()
-        .query_row(
-            "SELECT note FROM transition WHERE machine = 'unit' AND subject = 1 AND event = 'finish'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let note = finish_note(harness);
     if note != expected_note {
         return Err(format!("unit 1 finished with {note:?}"));
     }
@@ -780,41 +776,40 @@ const FAMILY_STEPS: [&str; 7] = [
     "after the replay, before the wait's result is written",
 ];
 
-#[test]
-fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_ends_with_two_children()
- {
-    quiet_crashes();
-    let baseline = family_world();
-    let counting = panic_at(&baseline, None);
-    let logs = support::Capture::default();
-    let step = || family_window(&baseline, &logs);
-    let naming = NamesSteps::on(&counting, &step);
-    let worked = support::captured_by(&logs, || work_family(&baseline, &naming));
-    assert_eq!(worked.unwrap(), 5);
-    let note: String = baseline
+fn finish_note(harness: &Harness) -> String {
+    harness
         .sql()
         .query_row(
             "SELECT note FROM transition WHERE machine = 'unit' AND subject = 1 AND event = 'finish'",
             [],
             |row| row.get(0),
         )
-        .unwrap();
-    family_laws(&baseline, &note).unwrap();
-    let n = naming.points_in_each(&FAMILY_STEPS);
-    let points = at_every_point(&n, |k| {
-        let harness = family_world();
-        let crashing = panic_at(&harness, Some(k));
-        let (crashed, logs) = support::captured(|| {
-            catch_unwind(AssertUnwindSafe(|| work_family(&harness, &crashing)))
-        });
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let at = family_window(&harness, &logs);
-        let checked = match work_family(&harness, &*harness.clock) {
-            Ok(_) => family_laws(&harness, &note),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (at, checked)
-    });
+        .unwrap()
+}
+
+#[test]
+fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_ends_with_two_children()
+ {
+    let note = OnceLock::new();
+    let points = at_every_chosen_point(
+        |points| points.and_the_first_in_each(&FAMILY_STEPS),
+        || logged(family_world()),
+        |(harness, logs), clock| {
+            let step = &|| family_window(harness, logs);
+            let naming = NamesSteps { clock, step };
+            let worked = support::captured_by(logs, || work_family(harness, &naming));
+            assert_eq!(worked.unwrap(), 5);
+        },
+        |(harness, logs), at| {
+            let step = family_window(harness, logs);
+            let checked = resumed(
+                at,
+                || work_family(harness, &*harness.clock),
+                || family_laws(harness, note.get_or_init(|| finish_note(harness))),
+            );
+            (step, checked)
+        },
+    );
     every_one_resumed("family crash sweep", &points, &FAMILY_STEPS);
 }
 
@@ -904,14 +899,7 @@ fn starting_laws(harness: &Harness, expected: &str) -> Result<(), String> {
             unit.state, unit.attempt
         ));
     }
-    let note: String = harness
-        .sql()
-        .query_row(
-            "SELECT note FROM transition WHERE machine = 'unit' AND event = 'finish'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let note = finish_note(harness);
     if note != expected {
         return Err(format!("the unit finished with {note:?}, not {expected:?}"));
     }
@@ -949,30 +937,25 @@ fn start_window(harness: &Harness) -> &'static str {
 
 #[test]
 fn a_crash_at_every_clock_read_of_a_program_that_starts_a_job_and_waits_starts_it_once() {
-    quiet_crashes();
-    let baseline = starting_world();
-    let counting = panic_at(&baseline, None);
-    work_starting(&baseline, &counting).unwrap();
-    let events: Vec<String> = unit_events(&baseline)
-        .into_iter()
-        .map(|(_, event)| event)
-        .collect();
-    assert_eq!(events, ["claim", "suspend", "resume", "finish"]);
-    let expected = "finished: score exit 0";
-    starting_laws(&baseline, expected).unwrap();
-    let n = points_of(&counting);
-    let points = at_every_point(&n, |k| {
-        let harness = starting_world();
-        let crashing = panic_at(&harness, Some(k));
-        let crashed = catch_unwind(AssertUnwindSafe(|| work_starting(&harness, &crashing)));
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let at = start_window(&harness);
-        let checked = match work_starting(&harness, &*harness.clock) {
-            Ok(_) => starting_laws(&harness, expected),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (at, checked)
-    });
+    let points = at_every_chosen_point(
+        |points| points,
+        starting_world,
+        |harness, clock| {
+            work_starting(harness, clock).unwrap();
+            let events = unit_events(harness);
+            let events: Vec<&str> = events.iter().map(|(_, event)| event.as_str()).collect();
+            assert_eq!(events, ["claim", "suspend", "resume", "finish"]);
+        },
+        |harness, at| {
+            let step = start_window(harness);
+            let checked = resumed(
+                at,
+                || work_starting(harness, &*harness.clock),
+                || starting_laws(harness, "finished: score exit 0"),
+            );
+            (step, checked)
+        },
+    );
     every_one_resumed(
         "starting crash sweep",
         &points,
@@ -1076,14 +1059,7 @@ fn observing_laws(harness: &Harness, expected: &World, forecast: &str) -> Result
             "the session was not told the forecast is {forecast}: {prompt}"
         ));
     }
-    let note: String = harness
-        .sql()
-        .query_row(
-            "SELECT note FROM transition WHERE machine = 'unit' AND event = 'finish'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let note = finish_note(harness);
     let wanted = format!(
         "finished: {}",
         measured_under(forecast, &lane::Judged::Pass)
@@ -1103,47 +1079,47 @@ fn is_journaled(harness: &Harness, step: &str) -> bool {
 #[test]
 fn a_crash_at_every_clock_read_of_a_program_that_observes_and_measures_keeps_the_value_and_measures_once()
  {
-    quiet_crashes();
-    let baseline = observing_world();
-    let before = remote(&baseline);
-    let counting = panic_at(&baseline, None);
-    assert_eq!(
-        work_program(&baseline, &counting, observe_fix_and_measure).unwrap(),
-        1
-    );
-    observing_laws(&baseline, &before, BEFORE_THE_CRASH).unwrap();
-    assert_eq!(FORECASTS_READ.get(), 1);
-    let n = points_of(&counting);
-    let points = at_every_point(&n, |k| {
-        let harness = observing_world();
-        let crashing = panic_at(&harness, Some(k));
-        let crashed = catch_unwind(AssertUnwindSafe(|| {
-            work_program(&harness, &crashing, observe_fix_and_measure)
-        }));
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let step = interrupted(&harness);
-        let (forecast, reads_left) = if is_journaled(&harness, "observe") {
-            (BEFORE_THE_CRASH, 0)
-        } else {
-            (AFTER_THE_CRASH, 1)
-        };
-        FORECAST.set(AFTER_THE_CRASH);
-        FORECASTS_READ.set(0);
-        let checked = match work_program(&harness, &*harness.clock, observe_fix_and_measure) {
-            Ok(_) => observing_laws(&harness, &before, forecast).and_then(|()| {
-                let reads = FORECASTS_READ.get();
-                if reads == reads_left {
+    let before = OnceLock::new();
+    let points = at_every_chosen_point(
+        |points| points,
+        || {
+            let harness = observing_world();
+            before.get_or_init(|| remote(&harness));
+            harness
+        },
+        |harness, clock| {
+            assert_eq!(
+                work_program(harness, clock, observe_fix_and_measure).unwrap(),
+                1
+            );
+            assert_eq!(FORECASTS_READ.get(), 1);
+        },
+        |harness, at| {
+            let step = interrupted(harness);
+            let (forecast, reads_left) = if is_journaled(harness, "observe") {
+                (BEFORE_THE_CRASH, 0)
+            } else {
+                (AFTER_THE_CRASH, 1)
+            };
+            FORECAST.set(AFTER_THE_CRASH);
+            FORECASTS_READ.set(0);
+            let checked = resumed(
+                at,
+                || work_program(harness, &*harness.clock, observe_fix_and_measure),
+                || {
+                    observing_laws(harness, before.get().unwrap(), forecast)?;
+                    let reads = FORECASTS_READ.get();
+                    if reads != reads_left {
+                        return Err(format!(
+                            "the resumed run observed {reads} times, not {reads_left}"
+                        ));
+                    }
                     Ok(())
-                } else {
-                    Err(format!(
-                        "the resumed run observed {reads} times, not {reads_left}"
-                    ))
-                }
-            }),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (step, checked)
-    });
+                },
+            );
+            (step, checked)
+        },
+    );
     every_one_resumed("observing crash sweep", &points, &OBSERVING_STEPS);
 }
 
@@ -1182,9 +1158,10 @@ fn fix_at_the_tip_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
 fn moving_world() -> Harness {
     let harness = one_unit();
     let origin = harness.origin.clone();
-    let sessions = AtomicU32::new(0);
+    let landed = Arc::new(Mutex::new(false));
+    remember_what_is_in(&landed);
     harness.sessions_know_their_unit(move |_, _| {
-        if sessions.fetch_add(1, Ordering::SeqCst) == 0 {
+        if !std::mem::replace(&mut *landed.lock().unwrap(), true) {
             push_elsewhere(&origin, LANDED_MEANWHILE, "landed meanwhile");
             SessionPlan::done("hello, there")
         } else {
@@ -1194,41 +1171,33 @@ fn moving_world() -> Harness {
     harness
 }
 
-fn moving_laws(harness: &Harness, expected: &World) -> Result<(), String> {
-    landed_laws(harness, expected)?;
-    let meanwhile = support::remote_file(harness, LANDED_MEANWHILE);
-    if meanwhile != "landed meanwhile" {
-        return Err(format!("the other landing now reads {meanwhile:?}"));
-    }
-    Ok(())
-}
-
 #[test]
 fn a_crash_at_every_clock_read_of_a_program_that_rebases_onto_a_moved_tip_lands_on_it_once() {
-    quiet_crashes();
-    let baseline = moving_world();
-    let counting = panic_at(&baseline, None);
-    assert_eq!(
-        work_program(&baseline, &counting, fix_at_the_tip_and_land).unwrap(),
-        1
+    let expected = OnceLock::new();
+    let points = at_every_chosen_point(
+        |points| points,
+        moving_world,
+        |harness, clock| {
+            assert_eq!(
+                work_program(harness, clock, fix_at_the_tip_and_land).unwrap(),
+                1
+            );
+        },
+        |harness, at| {
+            let step = interrupted(harness);
+            let checked = resumed(
+                at,
+                || work_program(harness, &*harness.clock, fix_at_the_tip_and_land),
+                || {
+                    let expected = expected.get_or_init(|| {
+                        landed_with(harness, &[(LANDED_MEANWHILE, "landed meanwhile")])
+                    });
+                    landed_laws(harness, expected)
+                },
+            );
+            (step, checked)
+        },
     );
-    let expected = remote(&baseline);
-    moving_laws(&baseline, &expected).unwrap();
-    let n = points_of(&counting);
-    let points = at_every_point(&n, |k| {
-        let harness = moving_world();
-        let crashing = panic_at(&harness, Some(k));
-        let crashed = catch_unwind(AssertUnwindSafe(|| {
-            work_program(&harness, &crashing, fix_at_the_tip_and_land)
-        }));
-        assert!(crashed.is_err(), "clock read {k} of {n} did not crash");
-        let step = interrupted(&harness);
-        let checked = match work_program(&harness, &*harness.clock, fix_at_the_tip_and_land) {
-            Ok(_) => moving_laws(&harness, &expected),
-            Err(error) => Err(format!("the resumed run failed: {error}")),
-        };
-        (step, checked)
-    });
     every_one_resumed("moved tip crash sweep", &points, &TIP_STEPS);
 }
 

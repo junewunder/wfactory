@@ -1,0 +1,25 @@
+id = "E-005"
+name = "planted faults in realistic changes"
+status = "closed"
+goal = "junewunder/wfactory#655"
+question = "When the tests of a realistic change of several files pass, how often does one read-only review pass a planted fault or send back a right change, and what do two or three independent reviews find together?"
+baseline = "one review by the small model, with this factory's review prompt and tools"
+change = "one review by the model and effort this factory's own reviews use"
+cases = [
+    "eight made-up Rust projects, each with one right change",
+    "the same changes, each with one of four planted faults: failure path, outside the diff, corner, half done",
+    "the same changes with all four faults at once",
+]
+session_budget = 420
+stop_rule = "Stop when every planted fault has five reviews by the factory's model and three by the small one, and every right change ten and five."
+outcome = "supported"
+learned = [
+    "This factory's reviewer passed 0 of 280 changes with one planted fault, and named the fault each time. With four planted at once it named all four in 67 of 70 reviews and three in the other 3. None was missed by every repeat, and more reviewers could add nothing.",
+    "The small model passed 3 of 168 and refused one more for something else. It also sent back 13 of 40 right small changes, against 0 of 80 for this factory's reviewer.",
+    "Six made-up features in a copy of this repository were added to the eight projects, with the same kinds of fault. The size of the repository did not help a planted fault through: 0 of 120 there, 0 of 160 in the small projects.",
+    "Four of those six right changes were not right. Reviewers found mistakes their authors had not planted, and running the code confirmed six. The two that were right were sent back in 0 of 20 reviews.",
+    "Planted faults therefore overstate a reviewer. A model plants what a reviewer of the same model looks for, so this measure should not be used to choose between reviewers.",
+]
+uncertain = "Authors, reviewers and the judge that matched reports to faults are one family of models. The factory's reviewer always submitted a verdict, and so did the small one. The run took 744 sessions against the 420 planned: the repository copy was added while it ran."
+next = "E-006: the mistakes a careful author did not know about."
+design_fingerprint = "f57e96badb6cb3ae6dd863c368df38aa506416a6a7f21e245cc640c41c062a40"

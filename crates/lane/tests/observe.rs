@@ -297,3 +297,30 @@ fn a_failed_observation_is_journaled_and_stops_the_program_before_any_session() 
     assert_eq!(capture.named("observe.failed").len(), 1);
     assert!(harness.os.starts().is_empty());
 }
+
+#[test]
+fn an_attempt_went_on_without_an_observation_once_its_journal_holds_another_step_in_its_place() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let observes = |cx: &mut Cx<'_>, workspace: &lane::Workspace, name| {
+        cx.observe(workspace, name, |_| Ok::<_, String>(true))
+            .unwrap()
+    };
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    {
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        assert!(
+            !cx.went_on_without_observing("writer").unwrap(),
+            "nothing is journaled past the work tree"
+        );
+        observes(&mut cx, &workspace, "checks");
+    }
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    assert!(cx.went_on_without_observing("writer").unwrap());
+    assert!(!cx.went_on_without_observing("checks").unwrap());
+    observes(&mut cx, &workspace, "checks");
+    assert!(!cx.went_on_without_observing("writer").unwrap());
+}

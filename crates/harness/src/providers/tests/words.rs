@@ -252,15 +252,15 @@ fn the_pull_request_fix_and_its_review_read_new_edits_once_even_across_replays()
     }
     factory.session(stops()).work();
     let workers = factory.asked();
-    assert_eq!(workers.len(), 5);
+    assert_eq!(workers.len(), 5 + super::ASKED_WHAT_ELSE);
     let calls = std::fs::read_to_string(state.join("calls")).unwrap();
     assert_eq!(
         calls
             .lines()
             .filter(|line| line.starts_with("issue view 42 ") && line.contains(crate::RAW_FIELDS))
             .count(),
-        workers.len(),
-        "Gather once per new session or review, never on replay: {calls}"
+        workers.len() - super::ASKED_WHAT_ELSE,
+        "Gather once per new session or review, never on replay or to ask what else: {calls}"
     );
     let read = readings.lock().unwrap();
     let updates: Vec<_> = read

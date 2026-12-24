@@ -32,13 +32,13 @@ impl Missing {
             "{PROGRAM_MISSING_ENDED}: {}",
             missing_since(program, self.since)
         );
-        Some(Pause {
+        Some(Pause::new(
             until,
-            why: match self.plan {
+            match self.plan {
                 Some(plan) => plan.names_itself_in(&why),
                 None => why,
             },
-        })
+        ))
     }
 }
 

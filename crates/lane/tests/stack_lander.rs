@@ -5,7 +5,6 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use jiff::SignedDuration;
 use jobs::{JobId, Jobs, Request};
@@ -15,7 +14,7 @@ use lane::{
     ToGate, Verdict, WhenRedAtBase, WordsFrom,
 };
 use machines::Machine;
-use support::crash_points::{self, at_every_point};
+use support::crash_points::{at_every_chosen_point, pass_a_point, remember};
 use support::fake_gh::FakeGh;
 use support::{Harness, SessionPlan, captured, exited, run_check};
 
@@ -30,7 +29,7 @@ struct Stacks {
     harness: Harness,
     gh: FakeGh,
     writer: PathBuf,
-    gated: RefCell<Vec<String>>,
+    gated: Rc<RefCell<Vec<String>>>,
     checked_quickly: RefCell<Vec<Vec<u64>>>,
     fails: Cell<fn(&Path) -> bool>,
     fails_quickly: Cell<fn(&Path) -> bool>,
@@ -51,15 +50,12 @@ impl Stacks {
         let gh = FakeGh::new(&harness);
         gh.notices_pushed_merges();
         let writer = harness.dir.path().join("writer");
-        support::git(
-            harness.dir.path(),
-            &["clone", "-q", harness.origin.to_str().unwrap(), "writer"],
-        );
+        support::seeded::clone_in(harness.dir.path(), "writer");
         Stacks {
             harness,
             gh,
             writer,
-            gated: RefCell::default(),
+            gated: Rc::default(),
             checked_quickly: RefCell::default(),
             fails: Cell::new(holds_bad),
             fails_quickly: Cell::new(does_not_compile),
@@ -153,11 +149,14 @@ impl Stacks {
     }
 
     fn gate(&self, asked: &ToGate<'_>) -> Gated {
-        assert_eq!(
-            support::git(asked.tree, &["rev-parse", "HEAD"]),
-            asked.commit
+        let status = support::git(asked.tree, &["status", "--porcelain=v2", "--branch"]);
+        let (branch, changed): (Vec<&str>, Vec<&str>) =
+            status.lines().partition(|line| line.starts_with("# "));
+        assert!(
+            branch.contains(&format!("# branch.oid {}", asked.commit).as_str()),
+            "{status}"
         );
-        assert_eq!(support::git(asked.tree, &["status", "--porcelain"]), "");
+        assert!(changed.is_empty(), "{status}");
         if asked.check == StackGate::Quick {
             let on = asked.pull_requests.to_vec();
             self.checked_quickly.borrow_mut().push(on);
@@ -200,35 +199,32 @@ impl Stacks {
         support::remote_head(&self.harness)
     }
 
-    fn times_landed(&self, number: u64) -> usize {
+    fn landed_as(&self, number: u64) -> Vec<String> {
+        let landed = format!(" Merge pull request #{number} from wf/");
         support::git(
             &self.harness.origin,
-            &["log", "--first-parent", "--format=%s", "main"],
+            &["log", "--first-parent", "--format=%H %s", "main"],
         )
         .lines()
-        .filter(|subject| subject.starts_with(&format!("Merge pull request #{number} from wf/")))
-        .count()
+        .filter_map(|line| line.split_once(&landed))
+        .map(|(commit, _)| commit.to_owned())
+        .collect()
     }
 
     fn assert_merged(&self, number: u64) {
         if self.gh.pr_file(number, "state") != "MERGED" {
             assert_eq!(self.gh.state_of(number), "MERGED", "pull request {number}");
         }
-        assert_eq!(self.times_landed(number), 1, "pull request {number}");
-        support::git(
-            &self.harness.origin,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                &self.gh.merge_commit(number),
-                "main",
-            ],
+        assert_eq!(
+            self.landed_as(number),
+            [self.gh.merge_commit(number)],
+            "pull request {number}"
         );
     }
 
     fn assert_left(&self, number: u64) {
         assert_eq!(self.gh.state_of(number), "OPEN", "pull request {number}");
-        assert_eq!(self.times_landed(number), 0, "pull request {number}");
+        assert!(self.landed_as(number).is_empty(), "pull request {number}");
     }
 
     fn failures_posted(&self) -> usize {
@@ -789,6 +785,118 @@ fn a_command_that_gave_no_answer_is_not_blamed_on_the_pull_request() {
         let round = stacks.round_that_lists_the_parts();
         assert_eq!(landings(&round), [[1]], "{round:?}");
     }
+}
+
+const NOTES: &str = "notes";
+
+fn two_notes_share_a_number(tree: &Path) -> bool {
+    let mut numbers: Vec<String> = std::fs::read_dir(tree.join(NOTES))
+        .unwrap()
+        .map(|note| note.unwrap().file_name().to_string_lossy()[..4].to_owned())
+        .collect();
+    numbers.sort();
+    numbers.windows(2).any(|pair| pair[0] == pair[1])
+}
+
+impl Stacks {
+    fn with_a_note() -> Stacks {
+        let stacks = Stacks::new();
+        stacks.fails.set(two_notes_share_a_number);
+        support::git(&stacks.writer, &["checkout", "-q", "main"]);
+        std::fs::create_dir(stacks.writer.join(NOTES)).unwrap();
+        stacks.pushes("main", "origin/main", "notes/0001-first.txt", "first");
+        stacks
+    }
+
+    fn finishes_notes(&self, name: &str, notes: &[&str]) -> u64 {
+        let paths: Vec<String> = notes.iter().map(|note| format!("{NOTES}/{note}")).collect();
+        let files: Vec<(&str, &str)> = paths.iter().map(|path| (path.as_str(), name)).collect();
+        self.finishes_files("origin/main", name, &files)
+    }
+
+    fn lander_that_numbers(&self) -> StackLander {
+        self.lander()
+            .resolve_with(vec![Resolver::numbers("notes", NOTES)])
+    }
+
+    fn landed_notes(&self) -> Vec<(String, String)> {
+        let inside = format!("{NOTES}/");
+        let listed = ["ls-tree", "--name-only", "main", &inside];
+        support::git(&self.harness.origin, &listed)
+            .lines()
+            .map(|path| {
+                let name = path.trim_start_matches(&inside).to_owned();
+                (name, self.landed_file(path))
+            })
+            .collect()
+    }
+
+    fn assert_landed_notes(&self, notes: &[(&str, &str)]) {
+        let expected: Vec<(String, String)> = notes
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect();
+        assert_eq!(self.landed_notes(), expected);
+    }
+}
+
+#[test]
+fn two_that_add_a_file_of_one_number_land_in_one_stack_and_the_later_gets_the_next_free_number() {
+    for (of_a, of_b, landed) in [
+        ("0002-a.txt", "0002-b.txt", ["0002-a.txt", "0003-b.txt"]),
+        ("0002-b.txt", "0002-a.txt", ["0002-b.txt", "0003-a.txt"]),
+        ("0002-c.txt", "0002-c.txt", ["0002-c.txt", "0003-c.txt"]),
+    ] {
+        let stacks = Stacks::with_a_note();
+        stacks.finishes_notes("a", &[of_a]);
+        let later = stacks.finishes_notes("b", &[of_b]);
+        let head = stacks.gh.head_of(later);
+        let round = stacks.round_of(&mut stacks.lander_that_numbers());
+        assert_eq!(landings(&round), [[1, 2]], "{round:?}");
+        stacks.assert_landed_notes(&[
+            ("0001-first.txt", "first"),
+            (landed[0], "a"),
+            (landed[1], "b"),
+        ]);
+        assert_eq!(stacks.gates(), 1);
+        assert_eq!(
+            support::git(&stacks.harness.origin, &["rev-parse", "main^2"]),
+            head,
+            "the new number is part of the merge commit"
+        );
+    }
+}
+
+#[test]
+fn one_that_adds_a_file_of_a_number_that_landed_in_an_earlier_round_lands_with_the_next_free_one() {
+    let stacks = Stacks::with_a_note();
+    let later = stacks.finishes_notes("b", &["0002-b.txt", "0003-more.txt"]);
+    let head = stacks.gh.head_of(later);
+    stacks.gh.has_status(&head, GATE, "pending");
+    stacks.finishes_notes("a", &["0002-a.txt"]);
+    let mut lander = stacks.lander_that_numbers();
+    assert_eq!(landings(&stacks.round_of(&mut lander)), [[2]]);
+    stacks.gh.has_status(&head, GATE, "success");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(landings(&round), [[later]], "{round:?}");
+    stacks.assert_landed_notes(&[
+        ("0001-first.txt", "first"),
+        ("0002-a.txt", "a"),
+        ("0003-b.txt", "b"),
+        ("0004-more.txt", "b"),
+    ]);
+}
+
+#[test]
+fn a_file_the_branch_has_that_two_changed_keeps_its_number_and_the_later_change_is_left_out() {
+    let stacks = Stacks::with_a_note();
+    stacks.finishes_notes("a", &["0001-first.txt"]);
+    let later = stacks.finishes_notes("b", &["0001-first.txt", "0002-b.txt"]);
+    let round = stacks.round_of(&mut stacks.lander_that_numbers());
+    assert_eq!(landings(&round), [[1]], "{round:?}");
+    assert_eq!(round.conflicts[&later], ["notes/0001-first.txt"]);
+    stacks.assert_landed_notes(&[("0001-first.txt", "a")]);
+    stacks.assert_left(later);
 }
 
 #[test]
@@ -1956,28 +2064,7 @@ fn a_new_lander_takes_back_what_a_killed_one_said_and_leaves_what_another_machin
     assert_eq!(stacks.said_to_be_checked(), [(tip, 99)]);
 }
 
-fn killed_after_command(at: Option<u32>, notices_late: bool) -> bool {
-    let stacks = Stacks::new();
-    stacks.finishes("one.txt");
-    stacks.finishes(BAD);
-    if notices_late {
-        stacks.gh.has_not_noticed_pushed_merges();
-    }
-    let killed = match at {
-        None => {
-            support::after_each_command(|_| crash_points::pass_a_point(), || stacks.round());
-            false
-        }
-        Some(at) => {
-            let ran = AtomicU32::new(0);
-            support::killed_after(
-                move |_| ran.fetch_add(1, Ordering::SeqCst) == at,
-                || {
-                    stacks.round();
-                },
-            )
-        }
-    };
+fn goes_on_after_being_killed(stacks: &Stacks, at: Option<u32>) {
     let mut lander = stacks.lander();
     stacks.round_of(&mut lander);
     stacks.gh.notices_pushed_merges();
@@ -1993,20 +2080,37 @@ fn killed_after_command(at: Option<u32>, notices_late: bool) -> bool {
         (1..=2).contains(&stacks.comments().len()),
         "killed after command {at:?}"
     );
-    killed
 }
 
 #[test]
 fn killed_after_any_command_and_started_again_the_lander_lands_each_pull_request_once() {
     for notices_late in [false, true] {
-        killed_after_command(None, notices_late);
-        let commands = crash_points::passed_points();
-        assert!(commands.passed > 32, "{commands}");
-        for (at, killed) in
-            at_every_point(&commands, |at| killed_after_command(Some(at), notices_late))
-        {
-            assert!(killed, "command {at} of {commands} did not kill");
-        }
+        let one_good_and_one_bad = || {
+            let stacks = Stacks::new();
+            let (gated, put_back) = (stacks.gated.clone(), stacks.gated.clone());
+            remember(
+                move || gated.borrow().clone(),
+                move |seen| put_back.borrow_mut().clone_from(seen),
+            );
+            stacks.finishes("one.txt");
+            stacks.finishes(BAD);
+            if notices_late {
+                stacks.gh.has_not_noticed_pushed_merges();
+            }
+            stacks
+        };
+        let killed = at_every_chosen_point(
+            |commands| {
+                assert!(commands.passed > 32, "{commands}");
+                commands
+            },
+            one_good_and_one_bad,
+            |stacks, _| {
+                support::after_each_command(|_| pass_a_point(), || stacks.round());
+            },
+            goes_on_after_being_killed,
+        );
+        assert!(killed.len() > 10, "{}", killed.len());
     }
 }
 
