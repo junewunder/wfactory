@@ -45,21 +45,6 @@ pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
 pub const VERIFIED_TOOL: &str = "verified";
 pub const HAND_OVER_TOOL: &str = "hand_over";
-pub const HARNESS_TOOLS: &[&str] = &[
-    GITHUB_READ_TOOL,
-    crate::taken_by::TAKE_TOOL,
-    SUBMIT_TOOL,
-    RUN_CHECK_TOOL,
-    READ_INPUTS_TOOL,
-    ASK_OWNER_TOOL,
-    PAST_ANSWERS_TOOL,
-    START_JOB_TOOL,
-    JOB_TOOL,
-    NEW_TESTS_TOOL,
-    NEEDED_CHECKS_TOOL,
-    VERIFIED_TOOL,
-    HAND_OVER_TOOL,
-];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
 pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);

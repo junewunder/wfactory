@@ -2,8 +2,19 @@ use lane::{GITHUB_READ_TOOL, GithubRead};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::harness_tool::{HarnessTool, Place};
 use super::{Served, Server};
 use crate::tool_answer::Answer;
+
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: GITHUB_READ_TOOL,
+    says: "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository.",
+    lanes_sessions: true,
+    owners_sessions: |_| true,
+    place: |_| Place::AfterTheFactorys,
+    offer: |_| Some(github_read_tool()),
+    call: |server, arguments| server.github_read(arguments),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +24,7 @@ struct GithubReadArgs {
 }
 
 impl Server<'_> {
-    pub(super) fn github_read(&self, arguments: Value) -> Answer {
+    fn github_read(&self, arguments: Value) -> Answer {
         let args: GithubReadArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => {
@@ -46,7 +57,7 @@ impl Server<'_> {
     }
 }
 
-pub(super) fn github_read_tool() -> Value {
+fn github_read_tool() -> Value {
     json!({
         "name": GITHUB_READ_TOOL,
         "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",

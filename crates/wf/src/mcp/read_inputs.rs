@@ -1,11 +1,27 @@
 use lane::{READ_INPUTS_TOOL, SessionScope};
 use serde_json::{Value, json};
 
-use super::Server;
+use super::harness_tool::{HarnessTool, Place};
+use super::{Served, Server};
 use crate::tool_answer::Answer;
 
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: READ_INPUTS_TOOL,
+    says: "Return every input the harness gathered for this unit before the session started, in one call.",
+    lanes_sessions: true,
+    owners_sessions: |owners| owners.takes_units,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(scope) => {
+            (!scope.ask.read_first.is_empty()).then(|| lanes_read_inputs_tool(scope))
+        }
+        Served::Owner(owner) => owner.taking.is_some().then(taking_read_inputs_tool),
+    },
+    call: |server, _| server.read_inputs(),
+};
+
 impl Server<'_> {
-    pub(super) fn read_inputs(&mut self) -> Answer {
+    fn read_inputs(&mut self) -> Answer {
         let scope = match self.unit_scope() {
             Ok(scope) => scope,
             Err(text) => return Answer::refused(format!("read_inputs {text}")),
@@ -35,7 +51,7 @@ impl Server<'_> {
     }
 }
 
-pub(super) fn lanes_read_inputs_tool(scope: &SessionScope) -> Value {
+fn lanes_read_inputs_tool(scope: &SessionScope) -> Value {
     let names: Vec<String> = scope
         .ask
         .read_first
@@ -52,7 +68,7 @@ pub(super) fn lanes_read_inputs_tool(scope: &SessionScope) -> Value {
     })
 }
 
-pub(super) fn taking_read_inputs_tool() -> Value {
+fn taking_read_inputs_tool() -> Value {
     json!({
         "name": READ_INPUTS_TOOL,
         "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",

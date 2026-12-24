@@ -2,9 +2,23 @@ use lane::HAND_OVER_TOOL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::harness_tool::{HarnessTool, Place};
 use super::{Served, Server};
 use crate::output::Render;
 use crate::tool_answer::Answer;
+
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: HAND_OVER_TOOL,
+    says: "Hand an open pull request to the stack lander, instead of merging it.",
+    lanes_sessions: false,
+    owners_sessions: |owners| owners.hands_over,
+    place: |_| Place::AfterTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(_) => None,
+        Served::Owner(owner) => owner.hands_over_to.as_ref().map(|_| hand_over_tool()),
+    },
+    call: |server, arguments| server.hand_over(arguments),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +27,7 @@ struct HandOverArgs {
 }
 
 impl Server<'_> {
-    pub(super) fn hand_over(&self, arguments: Value) -> Answer {
+    fn hand_over(&self, arguments: Value) -> Answer {
         let args: HandOverArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => {
@@ -36,7 +50,7 @@ impl Server<'_> {
     }
 }
 
-pub(super) fn hand_over_tool() -> Value {
+fn hand_over_tool() -> Value {
     json!({
         "name": HAND_OVER_TOOL,
         "description": "Hand an open pull request to the stack lander, instead of merging it. It merges the pull request with the others that wait, checks them together and lands them, so run no full check first. Push every commit before the call: a later push does not land until it is handed over again. The answer says when no stack lander runs. If the pull request conflicts or fails the check, a comment on it says why, and no unit fixes it.",

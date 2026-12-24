@@ -121,6 +121,7 @@ pub(crate) fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripte
         store: crate::commands::open_store(state_dir, Timestamp::UNIX_EPOCH).unwrap(),
         os,
         clock: &crate::SystemClock,
+        harness_tools: super::HARNESS_TOOLS,
         tools: &[],
         job_targets: &[],
         passed_env: BTreeMap::new(),

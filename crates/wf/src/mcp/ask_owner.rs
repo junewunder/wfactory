@@ -1,10 +1,24 @@
-use lane::{ASK_OWNER_TOOL, OwnerQuestion};
+use lane::{ASK_OWNER_TOOL, OwnerQuestion, Submitter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::QuestionOption;
 
+use super::harness_tool::{HarnessTool, Place};
 use super::{NEEDS_A_UNIT, Served, Server};
 use crate::tool_answer::Answer;
+
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: ASK_OWNER_TOOL,
+    says: "Ask the owner a question this work cannot go on without.",
+    lanes_sessions: true,
+    owners_sessions: |_| false,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(scope) => (scope.submitter == Submitter::Session).then(ask_owner_tool),
+        Served::Owner(_) => None,
+    },
+    call: |server, arguments| server.ask_owner(arguments),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +33,7 @@ struct AskOwnerArgs {
 }
 
 impl Server<'_> {
-    pub(super) fn ask_owner(&mut self, arguments: Value) -> Answer {
+    fn ask_owner(&mut self, arguments: Value) -> Answer {
         let shape = "ask_owner takes question, the question in one line; detail, what the owner needs to know; options, none or at least two of {key, label, changes}; and default, the key you would pick";
         let args: AskOwnerArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
@@ -58,7 +72,7 @@ impl Server<'_> {
     }
 }
 
-pub(super) fn ask_owner_tool() -> Value {
+fn ask_owner_tool() -> Value {
     json!({
         "name": ASK_OWNER_TOOL,
         "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",

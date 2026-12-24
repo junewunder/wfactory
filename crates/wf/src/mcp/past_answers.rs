@@ -1,10 +1,27 @@
-use lane::PAST_ANSWERS_TOOL;
+use lane::{PAST_ANSWERS_TOOL, Submitter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::{Question, QuestionOption, Resolution, Tracker, UnitId};
 
+use super::harness_tool::{HarnessTool, Place};
 use super::{Served, Server};
 use crate::tool_answer::Answer;
+
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: PAST_ANSWERS_TOOL,
+    says: "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note.",
+    lanes_sessions: true,
+    owners_sessions: |_| true,
+    place: |session| match session {
+        Served::Owner(owner) if owner.taking.is_none() => Place::First,
+        Served::Owner(_) | Served::Lane(_) => Place::BeforeTheFactorys,
+    },
+    offer: |server| match &server.session {
+        Served::Lane(scope) => (scope.submitter == Submitter::Session).then(past_answers_tool),
+        Served::Owner(_) => Some(past_answers_tool()),
+    },
+    call: |server, arguments| server.past_answers(arguments),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +33,7 @@ struct PastAnswersArgs {
 pub const PAST_ANSWERS_SHOWN: usize = 10;
 
 impl Server<'_> {
-    pub(super) fn past_answers(&mut self, arguments: Value) -> Answer {
+    fn past_answers(&mut self, arguments: Value) -> Answer {
         let args: PastAnswersArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
             Err(error) => {
@@ -114,7 +131,7 @@ impl Server<'_> {
     }
 }
 
-pub(super) fn past_answers_tool() -> Value {
+fn past_answers_tool() -> Value {
     json!({
         "name": PAST_ANSWERS_TOOL,
         "description": "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note. Give the search terms as either words or query. Look here before asking the owner. The answer may already be given. Each hit names the unit that asked and says whether it is this session's: an answer given to another unit was about that unit's work.",

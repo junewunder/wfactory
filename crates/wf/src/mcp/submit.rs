@@ -2,10 +2,28 @@ use lane::{SUBMIT_TOOL, SessionScope, Submitted, Submitter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::harness_tool::{HarnessTool, Place};
 use super::start_job::offers_jobs;
 use super::{NEEDS_A_UNIT, Served, Server};
 use crate::output::Render;
+use crate::owner_take::owners_submit_tool;
 use crate::tool_answer::Answer;
+
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: SUBMIT_TOOL,
+    says: "End this session: record how it ended, then stop.",
+    lanes_sessions: true,
+    owners_sessions: |owners| owners.takes_units,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(scope) => Some(server.submit_tool(scope)),
+        Served::Owner(owner) => owner.taking.is_some().then(owners_submit_tool),
+    },
+    call: |server, arguments| match &server.session {
+        Served::Lane(_) => server.submit(arguments),
+        Served::Owner(_) => server.owners_submit(arguments),
+    },
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,7 +35,7 @@ struct SubmitArgs {
 }
 
 impl Server<'_> {
-    pub(super) fn submit_tool(&self, scope: &SessionScope) -> Value {
+    fn submit_tool(&self, scope: &SessionScope) -> Value {
         let outcomes: Vec<&str> = outcomes(scope).into_iter().map(Submitted::stored).collect();
         match scope.submitter {
             Submitter::Session if offers_jobs(scope) => json!({
@@ -87,7 +105,7 @@ impl Server<'_> {
         }
     }
 
-    pub(super) fn submit(&mut self, arguments: Value) -> Answer {
+    fn submit(&mut self, arguments: Value) -> Answer {
         let Served::Lane(scope) = &self.session else {
             return Answer::refused(String::from(NEEDS_A_UNIT));
         };

@@ -2,6 +2,7 @@ mod ask_owner;
 mod factory_tool;
 mod github_read;
 mod hand_over;
+mod harness_tool;
 mod instructions;
 mod job_target;
 mod moved;
@@ -19,32 +20,17 @@ use std::time::Duration;
 
 use anyhow::Context;
 use jiff::SignedDuration;
-use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, FilesCopies, GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL,
-    NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
-    RUN_CHECK_TOOL, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitter, TAKE_TOOL, Unanswered,
-    VERIFIED_TOOL,
-};
+use lane::{CheckRunner, Clock, FilesCopies, Prepare, Submitter, Unanswered};
 use os::Os;
 use serde_json::{Value, json};
 use store::Store;
 use tracker::ServerWas;
 
-use self::ask_owner::ask_owner_tool;
 use self::factory_tool::factory_tool_json;
-use self::github_read::github_read_tool;
-use self::hand_over::hand_over_tool;
-use self::past_answers::past_answers_tool;
-use self::read_inputs::{lanes_read_inputs_tool, taking_read_inputs_tool};
-use self::run_check::{lanes_run_check_tool, owners_run_check_tool, taking_run_check_tool};
-use self::start_job::{
-    lanes_job_tool, lanes_start_job_tool, offers_jobs, owners_job_tool, owners_start_job_tool,
-    taking_start_job_tool,
-};
 use crate::new_tests::Proving;
-use crate::owner_take::{owners_submit_tool, take_tool};
 
 pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
+pub use self::harness_tool::{HarnessTool, Place};
 pub use self::instructions::{
     OwnerRules, Takes, holds_line, owner_instructions, some_variables_missing, unheard,
 };
@@ -52,6 +38,26 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 pub use self::moved::{CallAfterTheMove, Ended};
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
+
+pub const HARNESS_TOOLS: &[HarnessTool] = &[
+    crate::owner_take::TOOL,
+    submit::TOOL,
+    run_check::TOOL,
+    read_inputs::TOOL,
+    past_answers::TOOL,
+    ask_owner::TOOL,
+    start_job::START_JOB,
+    start_job::JOB,
+    crate::new_tests::TOOL,
+    crate::needed_checks::TOOL,
+    crate::verified::TOOL,
+    hand_over::TOOL,
+    github_read::TOOL,
+];
+
+pub fn harness_tools() -> impl Iterator<Item = &'static str> {
+    HARNESS_TOOLS.iter().map(|tool| tool.name)
+}
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const PARSE_ERROR: i64 = -32700;
@@ -67,6 +73,7 @@ pub struct Server<'a> {
     pub store: Store,
     pub os: &'a dyn Os,
     pub clock: &'a dyn Clock,
+    pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
     pub job_targets: &'a [JobTarget],
     pub passed_env: BTreeMap<String, String>,
@@ -263,109 +270,23 @@ impl Server<'_> {
     }
 
     fn tool_list(&self) -> Vec<Value> {
-        let mut tools = match &self.session {
-            Served::Lane(scope) => self.lane_tools(scope),
-            Served::Owner(owner) => self.owner_tools(owner),
-        };
-        tools.extend(self.factory_tools().map(factory_tool_json));
-        if let Some(copied_for) = self.proves_new_tests_for() {
-            tools.push(crate::new_tests::tool(&copied_for, self.job_targets));
-        }
-        if self.offers(NEEDED_CHECKS_TOOL) {
-            tools.push(crate::needed_checks::tool());
-        }
-        if self.offers(VERIFIED_TOOL) {
-            tools.push(crate::verified::tool());
-        }
-        if self.offers(HAND_OVER_TOOL) {
-            tools.push(hand_over_tool());
-        }
-        tools.push(github_read_tool());
-        tools
-    }
-
-    fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
-        if owner.taking.is_some() {
-            return self.taking_tools(owner);
-        }
-        let mut tools = vec![past_answers_tool()];
-        if !owner.scope.may_run.is_empty() {
-            tools.push(owners_run_check_tool(&owner.scope));
-        }
-        if !owner.scope.may_start.is_empty() {
-            tools.push(owners_start_job_tool(&owner.scope, self.job_targets));
-            tools.push(owners_job_tool());
-        }
-        tools
-    }
-
-    fn taking_tools(&self, owner: &OwnerSession) -> Vec<Value> {
-        vec![
-            take_tool(),
-            owners_submit_tool(),
-            taking_run_check_tool(&owner.scope),
-            taking_read_inputs_tool(),
-            past_answers_tool(),
-            taking_start_job_tool(&owner.scope, self.job_targets),
-            owners_job_tool(),
-        ]
-    }
-
-    fn lane_tools(&self, scope: &SessionScope) -> Vec<Value> {
-        let mut tools = vec![self.submit_tool(scope)];
-        if !scope.ask.may_run.is_empty() {
-            tools.push(lanes_run_check_tool(scope));
-        }
-        if !scope.ask.read_first.is_empty() {
-            tools.push(lanes_read_inputs_tool(scope));
-        }
-        if scope.submitter == Submitter::Session {
-            tools.push(past_answers_tool());
-            tools.push(ask_owner_tool());
-        }
-        if offers_jobs(scope) {
-            tools.push(lanes_start_job_tool(scope, self.job_targets));
-            tools.push(lanes_job_tool());
-        }
-        tools
+        let mut offered: Vec<(Place, Value)> = self
+            .harness_tools
+            .iter()
+            .filter_map(|tool| Some(((tool.place)(&self.session), (tool.offer)(self)?)))
+            .collect();
+        offered.extend(
+            self.factory_tools()
+                .map(|tool| (Place::AmongTheFactorys, factory_tool_json(tool))),
+        );
+        offered.sort_by_key(|(place, _)| *place);
+        offered.into_iter().map(|(_, tool)| tool).collect()
     }
 
     fn offers(&self, name: &str) -> bool {
-        if name == GITHUB_READ_TOOL {
-            return true;
-        }
-        if name == NEW_TESTS_TOOL {
-            return self.proves_new_tests_for().is_some();
-        }
-        if name == NEEDED_CHECKS_TOOL || name == VERIFIED_TOOL {
-            return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
-        }
-        if name == HAND_OVER_TOOL {
-            return matches!(&self.session, Served::Owner(owner) if owner.hands_over_to.is_some());
-        }
-        let factory_tool = || self.factory_tools().any(|tool| tool.name == name);
-        match &self.session {
-            Served::Lane(scope) => match name {
-                SUBMIT_TOOL => true,
-                RUN_CHECK_TOOL => !scope.ask.may_run.is_empty(),
-                READ_INPUTS_TOOL => !scope.ask.read_first.is_empty(),
-                ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => scope.submitter == Submitter::Session,
-                START_JOB_TOOL | JOB_TOOL => offers_jobs(scope),
-                _ => factory_tool(),
-            },
-            Served::Owner(owner) if owner.taking.is_some() => match name {
-                TAKE_TOOL | SUBMIT_TOOL | RUN_CHECK_TOOL | READ_INPUTS_TOOL | PAST_ANSWERS_TOOL
-                | START_JOB_TOOL | JOB_TOOL => true,
-                _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(),
-            },
-            Served::Owner(owner) => match name {
-                PAST_ANSWERS_TOOL => true,
-                RUN_CHECK_TOOL => !owner.scope.may_run.is_empty(),
-                START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
-                _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(),
-            },
+        match self.harness_tools.iter().find(|tool| tool.name == name) {
+            Some(tool) => (tool.offer)(self).is_some(),
+            None => self.factory_tools().any(|tool| tool.name == name),
         }
     }
 
@@ -407,23 +328,10 @@ impl Server<'_> {
         };
         let _entered = span.enter();
         self.opened_session_was(ServerWas::Called);
-        let owners = matches!(self.session, Served::Owner(_));
-        let answer = match name.as_str() {
-            GITHUB_READ_TOOL => self.github_read(arguments),
-            HAND_OVER_TOOL => self.hand_over(arguments),
-            TAKE_TOOL => self.take(arguments),
-            SUBMIT_TOOL if owners => self.owners_submit(arguments),
-            SUBMIT_TOOL => self.submit(arguments),
-            RUN_CHECK_TOOL => self.run_check(arguments),
-            READ_INPUTS_TOOL => self.read_inputs(),
-            ASK_OWNER_TOOL => self.ask_owner(arguments),
-            PAST_ANSWERS_TOOL => self.past_answers(arguments),
-            START_JOB_TOOL => self.start_job(arguments),
-            JOB_TOOL => self.job(arguments),
-            NEW_TESTS_TOOL => self.new_tests(arguments),
-            NEEDED_CHECKS_TOOL => self.needed_checks(),
-            VERIFIED_TOOL => self.verified(arguments),
-            _ => self.factory_tool(&name, &arguments),
+        let harness_tool = self.harness_tools.iter().find(|tool| tool.name == name);
+        let answer = match harness_tool {
+            Some(tool) => (tool.call)(self, arguments),
+            None => self.factory_tool(&name, &arguments),
         }
         .within_limit();
         match &self.session {
@@ -483,19 +391,22 @@ fn error_reply(id: Value, error: RpcError) -> Value {
 
 #[cfg(test)]
 mod for_tests;
+#[cfg(test)]
+mod made_up;
 
 #[cfg(test)]
 mod tests {
-    use lane::{HARNESS_TOOLS, Submitter};
+    use lane::Submitter;
 
     use super::for_tests::{job, lane_session, owner_session, serving};
+    use super::harness_tools;
     use crate::describe::{OwnersSession, wf_tools};
 
     #[test]
     fn every_harness_tool_is_described_in_each_kind_of_session_that_offers_it() {
         let state = tempfile::tempdir().unwrap();
         let os = os::Scripted::new();
-        let mut never_offered = HARNESS_TOOLS.to_vec();
+        let mut never_offered: Vec<&str> = harness_tools().collect();
         let mut served: Vec<(&str, String)> = Vec::new();
         for (kind, session) in [
             (
@@ -530,11 +441,11 @@ mod tests {
                 assert_eq!(
                     said,
                     server.offers(tool.name),
-                    "describe must give {} to {kind} exactly when it is offered there: correct wf_tools in describe.rs",
+                    "describe must give {} to {kind} exactly when it is offered there: correct its HarnessTool",
                     tool.name
                 );
             }
-            for name in HARNESS_TOOLS.iter().copied() {
+            for name in harness_tools() {
                 let tool = listed.iter().find(|tool| tool["name"] == name);
                 assert_eq!(
                     tool.is_some(),
@@ -572,7 +483,7 @@ mod tests {
                 served
                     .iter()
                     .any(|(name, says)| *name == tool.name && says.starts_with(opening)),
-                "describe says of {} what no session is told: give wf_tools in describe.rs the first sentence of its description",
+                "describe says of {} what no session is told: give its HarnessTool the first sentence of its description",
                 tool.name
             );
         }

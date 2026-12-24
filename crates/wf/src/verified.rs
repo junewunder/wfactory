@@ -2,9 +2,22 @@ use lane::{Places, VERIFIED_PARTS, VERIFIED_TOOL, Verified};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::mcp::{Served, Server};
+use crate::mcp::{HarnessTool, Place, Served, Server};
 use crate::output::Render;
 use crate::tool_answer::Answer;
+
+pub(crate) const TOOL: HarnessTool = HarnessTool {
+    name: VERIFIED_TOOL,
+    says: "Say what was and was not verified about this checkout's change, from the harness's record.",
+    lanes_sessions: false,
+    owners_sessions: |owners| owners.has_checks,
+    place: |_| Place::AfterTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(_) => None,
+        Served::Owner(owner) => (!owner.scope.may_run.is_empty()).then(tool),
+    },
+    call: |server, arguments| server.verified(arguments),
+};
 
 impl Render for Verified {
     fn human(&self) -> String {
@@ -30,7 +43,7 @@ struct VerifiedArgs {
     pull_request: bool,
 }
 
-pub fn tool() -> Value {
+fn tool() -> Value {
     json!({
         "name": VERIFIED_TOOL,
         "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, and changed files no check covers. It runs nothing.",

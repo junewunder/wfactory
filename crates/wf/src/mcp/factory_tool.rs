@@ -4,7 +4,7 @@ use lane::{Submitter, TOOLS_SERVER};
 use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
-use super::{Served, Server};
+use super::{Served, Server, harness_tools};
 use crate::tool_answer::Answer;
 
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
@@ -68,7 +68,7 @@ pub fn check_tools(tools: &[SessionTool]) -> Result<(), String> {
                 tool.name
             ));
         }
-        if lane::HARNESS_TOOLS.contains(&tool.name.as_str()) {
+        if harness_tools().any(|taken| taken == tool.name) {
             return Err(format!(
                 "the factory tool {:?} has the name of a harness tool: rename it",
                 tool.name

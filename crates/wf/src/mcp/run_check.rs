@@ -2,9 +2,26 @@ use lane::{DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, OwnerScope, RUN_CHECK_TOOL, RunAs
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::harness_tool::{HarnessTool, Place};
 use super::start_job::listed_runs;
 use super::{NEEDS_A_UNIT, Served, Server};
 use crate::tool_answer::Answer;
+
+pub(super) const TOOL: HarnessTool = HarnessTool {
+    name: RUN_CHECK_TOOL,
+    says: "Run a named check for the unit.",
+    lanes_sessions: true,
+    owners_sessions: |owners| owners.takes_units || owners.has_checks,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(scope) => (!scope.ask.may_run.is_empty()).then(|| lanes_run_check_tool(scope)),
+        Served::Owner(owner) if owner.taking.is_some() => Some(taking_run_check_tool(&owner.scope)),
+        Served::Owner(owner) => {
+            (!owner.scope.may_run.is_empty()).then(|| owners_run_check_tool(&owner.scope))
+        }
+    },
+    call: |server, arguments| server.run_check(arguments),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,7 +34,7 @@ struct RunCheckArgs {
 }
 
 impl Server<'_> {
-    pub(super) fn run_check(&mut self, arguments: Value) -> Answer {
+    fn run_check(&mut self, arguments: Value) -> Answer {
         if let Served::Owner(owner) = &self.session
             && !owner.scope.may_run.is_empty()
         {
@@ -146,7 +163,7 @@ fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Value {
     })
 }
 
-pub(super) fn lanes_run_check_tool(scope: &SessionScope) -> Value {
+fn lanes_run_check_tool(scope: &SessionScope) -> Value {
     let checks = &scope.ask.may_run;
     let listed: Vec<String> = checks
         .iter()
@@ -178,7 +195,7 @@ pub(super) fn lanes_run_check_tool(scope: &SessionScope) -> Value {
     )
 }
 
-pub(super) fn owners_run_check_tool(scope: &OwnerScope) -> Value {
+fn owners_run_check_tool(scope: &OwnerScope) -> Value {
     run_check_tool(
         &format!(
             "Run a named check on this checkout as it stands. {}",
@@ -188,7 +205,7 @@ pub(super) fn owners_run_check_tool(scope: &OwnerScope) -> Value {
     )
 }
 
-pub(super) fn taking_run_check_tool(scope: &OwnerScope) -> Value {
+fn taking_run_check_tool(scope: &OwnerScope) -> Value {
     let own_checks = match scope.may_run.as_slice() {
         [] => String::new(),
         _ => format!(

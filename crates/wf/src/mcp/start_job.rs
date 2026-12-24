@@ -7,8 +7,43 @@ use lane::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::harness_tool::{HarnessTool, Place};
 use super::{JobTarget, Served, Server, TargetOf, target_args};
 use crate::tool_answer::Answer;
+
+pub(super) const START_JOB: HarnessTool = HarnessTool {
+    name: START_JOB_TOOL,
+    says: "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for.",
+    lanes_sessions: true,
+    owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(scope) => {
+            offers_jobs(scope).then(|| lanes_start_job_tool(scope, server.job_targets))
+        }
+        Served::Owner(owner) if owner.taking.is_some() => {
+            Some(taking_start_job_tool(&owner.scope, server.job_targets))
+        }
+        Served::Owner(owner) => (!owner.scope.may_start.is_empty())
+            .then(|| owners_start_job_tool(&owner.scope, server.job_targets)),
+    },
+    call: |server, arguments| server.start_job(arguments),
+};
+
+pub(super) const JOB: HarnessTool = HarnessTool {
+    name: JOB_TOOL,
+    says: "See how a job this session started is going.",
+    lanes_sessions: true,
+    owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(scope) => offers_jobs(scope).then(lanes_job_tool),
+        Served::Owner(owner) => {
+            (owner.taking.is_some() || !owner.scope.may_start.is_empty()).then(owners_job_tool)
+        }
+    },
+    call: |server, arguments| server.job(arguments),
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +62,7 @@ struct JobArgs {
 }
 
 impl Server<'_> {
-    pub(super) fn start_job(&mut self, arguments: Value) -> Answer {
+    fn start_job(&mut self, arguments: Value) -> Answer {
         let held = self.held_scope();
         let mut names = match &self.session {
             Served::Lane(scope) => scope.job_names().join(", "),
@@ -136,7 +171,7 @@ impl Server<'_> {
         lane::background_wait(&wf, &running)
     }
 
-    pub(super) fn job(&mut self, arguments: Value) -> Answer {
+    fn job(&mut self, arguments: Value) -> Answer {
         let shape = format!(
             "job takes id, the id start_job answered, and wait_seconds, from 0 to {}",
             MAX_CHECK_WAIT.as_secs()
@@ -266,7 +301,7 @@ fn job_tool(description: &str) -> Value {
     })
 }
 
-pub(super) fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
+fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
     let own_jobs = match scope.may_start.as_slice() {
         [] => String::new(),
         runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
@@ -280,7 +315,7 @@ pub(super) fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -
     )
 }
 
-pub(super) fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
+fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
     start_job_tool(
         format!(
             "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
@@ -291,7 +326,7 @@ pub(super) fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -
     )
 }
 
-pub(super) fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
+fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
     start_job_tool(
         format!(
             "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
@@ -302,13 +337,13 @@ pub(super) fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) 
     )
 }
 
-pub(super) fn lanes_job_tool() -> Value {
+fn lanes_job_tool() -> Value {
     job_tool(
         "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
     )
 }
 
-pub(super) fn owners_job_tool() -> Value {
+fn owners_job_tool() -> Value {
     job_tool(
         "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
     )
