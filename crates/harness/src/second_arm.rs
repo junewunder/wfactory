@@ -136,19 +136,19 @@ fn picked_for(
     workspace: &Workspace,
     compared: Option<&Compared>,
 ) -> Result<Option<Picked>, Stop> {
-    let (state_dir, unit, attempt) = (cx.state_dir(), cx.unit(), cx.attempt());
+    let (unit, attempt) = (cx.unit(), cx.attempt());
+    let unread = |error: wf::anyhow::Error| Stop::ObserveFailed {
+        name: OBSERVED.to_owned(),
+        why: format!("{error:#}"),
+    };
+    let journal = cx.store_to_read().map_err(|error| unread(error.into()))?;
     let began =
-        with_journal(state_dir, |conn| journal::began(conn, unit, attempt)).map_err(|error| {
-            Stop::ObserveFailed {
-                name: OBSERVED.to_owned(),
-                why: format!("{error:#}"),
-            }
-        })?;
+        in_a_snapshot(&journal, |conn| journal::began(conn, unit, attempt)).map_err(unread)?;
     if !began.picks(compared.is_some()) {
         return Ok(None);
     }
     cx.observe(workspace, OBSERVED, |_| {
-        with_journal(state_dir, |conn| pick(conn, unit, compared))
+        in_a_snapshot(&journal, |conn| pick(conn, unit, compared))
             .map_err(|error| format!("{error:#}"))
     })
 }
@@ -214,7 +214,14 @@ fn with_journal<T>(
     read: impl FnOnce(&rusqlite::Connection) -> Result<T>,
 ) -> Result<T> {
     let store = Store::open_to_read(&state_dir.join(wf::DATABASE_FILE))?;
-    let snapshot = store.sql()?.unchecked_transaction()?;
+    in_a_snapshot(store.sql()?, read)
+}
+
+fn in_a_snapshot<T>(
+    conn: &rusqlite::Connection,
+    read: impl FnOnce(&rusqlite::Connection) -> Result<T>,
+) -> Result<T> {
+    let snapshot = conn.unchecked_transaction()?;
     read(&snapshot)
 }
 

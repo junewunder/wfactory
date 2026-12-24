@@ -153,6 +153,31 @@ mod tests {
     }
 
     #[test]
+    fn a_dry_run_that_cannot_copy_the_state_says_so_in_one_line_and_names_no_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        holds_up_a_move(dir.path());
+        crate::commands::open_store(&dir.path().join("state"), jiff::Timestamp::UNIX_EPOCH)
+            .unwrap()
+            .sql()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE spare (id INTEGER PRIMARY KEY);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_schema SET rootpage =
+                   (SELECT rootpage FROM sqlite_schema WHERE name = 'run_one_open')
+                 WHERE name = 'spare';
+                 PRAGMA writable_schema = OFF;",
+            )
+            .unwrap();
+        let said = up_said(&Scripted::new(), dir.path(), &["--dry-run"]).unwrap_err();
+        assert!(said.contains("cannot read a copy of the state"), "{said}");
+        assert!(
+            said.lines().count() == 1 && !said.contains("say hello"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn up_when_quiet_moves_once_the_unit_in_the_way_is_through() {
         let dir = tempfile::tempdir().unwrap();
         let claim = holds_up_a_move(dir.path());
