@@ -311,6 +311,7 @@ impl<'a> Jobs<'a> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
+        refuse_a_taken_tag(self.store.sql()?, request)?;
         let cpu_weight = if request.merge_check {
             self.machine_limits()?.cpu_weight_of_a_merge_check()
         } else {
@@ -385,14 +386,7 @@ impl<'a> Jobs<'a> {
         now: Timestamp,
     ) -> Result<Recorded, Error> {
         let change = self.store.change()?;
-        if let Some(tag) = &request.tag
-            && let Some(job) = by_tag(change.sql(), tag)?
-        {
-            return Err(Error::TagTaken {
-                tag: tag.clone(),
-                job: job.id,
-            });
-        }
+        refuse_a_taken_tag(change.sql(), request)?;
         change.sql().execute(
             "INSERT INTO job (name, tag, state, spec, launched_at) VALUES ('', ?1, ?2, '{}', ?3)",
             params![
@@ -1160,6 +1154,19 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
     .optional()?
     .map(JobRow::into_job)
     .transpose()
+}
+
+fn refuse_a_taken_tag(conn: &Connection, request: &Request) -> Result<(), Error> {
+    let Some(tag) = &request.tag else {
+        return Ok(());
+    };
+    match by_tag(conn, tag)? {
+        Some(job) => Err(Error::TagTaken {
+            tag: tag.clone(),
+            job: job.id,
+        }),
+        None => Ok(()),
+    }
 }
 
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";

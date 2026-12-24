@@ -853,3 +853,134 @@ fn a_command_named_by_a_relative_path_runs_the_work_trees_copy_not_the_launch_di
         );
     }
 }
+
+fn run_in(factory: &Factory, dir: &Path, script: &str) -> Command {
+    let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir());
+    command
+        .args(["job", "run", "--", "sh", "-c", script])
+        .current_dir(dir)
+        .env("WF_STATE_DIR", factory.state_dir())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
+#[test]
+fn a_run_exits_with_its_commands_own_code_and_the_next_is_admitted_by_its_peak() {
+    let factory = Factory::new();
+    let run = || {
+        run_in(&factory, factory.state_dir(), "echo broken; exit 7")
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert_eq!(first.status.code(), Some(7), "{first:?}");
+    let said = String::from_utf8(first.stdout).unwrap();
+    let output = factory.state_dir().join("jobs/1.out");
+    assert!(said.starts_with("started job 1 ("), "{said}");
+    assert!(
+        said.contains(&format!("\noutput: {}\n", output.display())),
+        "{said}"
+    );
+    assert!(
+        said.contains("(job 1) failed (exit 7), after ")
+            && said.ends_with(" Its output ends:\nbroken\n"),
+        "{said}"
+    );
+    assert_eq!(run().status.code(), Some(7));
+    let launched = logged(&factory, "job.launched");
+    let basis = |at: usize| launched[at]["memory_basis"].as_str().unwrap();
+    assert!(basis(0).starts_with("no earlier run"), "{launched:?}");
+    assert!(
+        basis(1).starts_with("earlier runs of its command peaked at"),
+        "{launched:?}"
+    );
+}
+
+#[test]
+fn a_run_that_cannot_be_recorded_exits_126_never_with_a_code_of_the_command() {
+    let factory = Factory::new();
+    std::fs::write(factory.state_dir().join("jobs"), "in the way").unwrap();
+    let refused = run_in(&factory, factory.state_dir(), "exit 0")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(126), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("cannot create"), "{said}");
+}
+
+#[test]
+fn a_run_outlives_its_killed_shell_and_is_joined_there_and_started_anew_elsewhere() {
+    let mut factory = Factory::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let go = factory.state_dir().join("go");
+    let once_told = format!(
+        "until [ -e '{}' ]; do sleep 0.1; done; exit 7",
+        go.display()
+    );
+    let running = |factory: &Factory, count: usize| {
+        until("the jobs to run", || {
+            let listed = json(&factory.run(&["--json", "job", "list"]));
+            (listed.as_array().unwrap().len() == count).then_some(listed)
+        })
+    };
+    for signal in ["KILL", "TERM"] {
+        let mut waiting = run_in(&factory, factory.state_dir(), &once_told)
+            .spawn()
+            .unwrap();
+        let mut began = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(waiting.stdout.as_mut().unwrap()),
+            &mut began,
+        )
+        .unwrap();
+        let expected = match signal {
+            "KILL" => "started job 1 (",
+            _ => "joined the same command, already running here as job 1 (",
+        };
+        assert!(began.starts_with(expected), "{signal}: {began}");
+        if signal == "KILL" {
+            factory.started.push(String::from("1"));
+        }
+        let killed = Command::new("kill")
+            .args([&format!("-{signal}"), &waiting.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let ended = waiting.wait().unwrap();
+        assert_eq!(
+            ended.code(),
+            (signal == "TERM").then_some(128 + 15),
+            "{ended:?}"
+        );
+        running(&factory, 1);
+    }
+    let here = run_in(&factory, factory.state_dir(), &once_told)
+        .spawn()
+        .unwrap();
+    let there = run_in(&factory, elsewhere.path(), &once_told)
+        .spawn()
+        .unwrap();
+    let listed = running(&factory, 2);
+    factory.started.push(String::from("2"));
+    assert_eq!(
+        listed[1]["spec"]["dir"],
+        elsewhere
+            .path()
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string()
+    );
+    std::fs::write(&go, "").unwrap();
+    for (waiting, job) in [(here, 1), (there, 2)] {
+        let ended = waiting.wait_with_output().unwrap();
+        assert_eq!(ended.status.code(), Some(7), "{ended:?}");
+        let said = String::from_utf8(ended.stdout).unwrap();
+        assert!(
+            said.contains(&format!("(job {job}) failed (exit 7)")),
+            "{said}"
+        );
+    }
+    running(&factory, 2);
+}

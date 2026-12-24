@@ -2237,7 +2237,8 @@ fn a_wait_dropped_while_it_waits_is_logged_as_left_at_its_last_refusal() {
 }
 
 #[test]
-fn a_wait_admitted_into_a_tag_that_is_taken_is_left_with_that_error_not_left_waiting() {
+fn a_wait_for_a_tag_that_is_taken_meanwhile_is_left_with_that_error_though_there_is_still_no_room()
+{
     let fixture = Fixture::new();
     fixture.os.set_available(gib(5));
     let (error, capture) = captured(|| {
@@ -2250,7 +2251,6 @@ fn a_wait_admitted_into_a_tag_that_is_taken_is_left_with_that_error_not_left_wai
         let mut wait = WaitForRoom::new();
         no_room(jobs.launch_or_wait(&tagged(6), "owner", &mut wait, at(0)));
         jobs.launch(&tagged(1), "owner", at(1)).unwrap();
-        fixture.os.set_available(gib(20));
         let error = jobs
             .launch_or_wait(&tagged(6), "owner", &mut wait, at(15))
             .unwrap_err();

@@ -10,7 +10,7 @@ use crate::held::{
     CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
 };
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
-use crate::memory::{MEMINFO, read_meminfo, read_within};
+use crate::memory::{MEMINFO, read_meminfo, read_total, read_within};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
@@ -110,6 +110,10 @@ impl Systemd {
     pub fn with_systemd_run(mut self, program: impl Into<PathBuf>) -> Systemd {
         self.systemd_run = program.into();
         self
+    }
+
+    pub fn memory_total(&self) -> Memory {
+        read_total(&self.meminfo, self.limit)
     }
 
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
