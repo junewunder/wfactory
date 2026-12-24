@@ -6,6 +6,7 @@ mod chosen_tests;
 mod corrections;
 mod culprit;
 mod defect_reports;
+mod earlier_findings;
 mod effort;
 mod experiment;
 mod flaky_tests;

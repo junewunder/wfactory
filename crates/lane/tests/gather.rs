@@ -3,8 +3,13 @@
 mod support;
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lane::{Check, Cx, GATHER_NAME_RULE, Outcome, Said, Settle, Stop, Verdict};
+use jiff::SignedDuration;
+use lane::{
+    Check, Cx, GATHER_NAME_RULE, Outcome, ReviewAsk, Said, Settle, Stop, Submitted, Verdict,
+};
 use machines::unit::State;
 use support::{GREETING, Harness, Reading, Readings, SessionPlan, ask, captured, exited};
 use tracker::Unit;
@@ -358,4 +363,66 @@ fn each_attempts_session_reads_the_issue_as_that_attempt_first_gathered_it() {
         [GREETING, GREETING],
         "neither submitted diff holds a gathered input"
     );
+}
+
+const FIXES: &str = "fixes.txt";
+
+fn asks_for_two_fixes(cx: &mut Cx<'_>, gathers: &Arc<AtomicUsize>) -> lane::Workspace {
+    let counted = gathers.clone();
+    cx.gather_after_fixes(2, FIXES, move |rounds, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let told = rounds.iter().map(|round| {
+            assert_eq!(round.commit.len(), 40);
+            format!("{}: {}\n", round.attempt, round.findings)
+        });
+        Ok(told.collect())
+    });
+    let workspace = cx.workspace().unwrap();
+    for _ in 0..2 {
+        let Said::Done { candidate, .. } = cx.session(&workspace, &ask("greet")).unwrap() else {
+            panic!("not done");
+        };
+        let review = ReviewAsk {
+            prompt: String::from("Review the greeting."),
+            read_first: Vec::new(),
+            time_limit: SignedDuration::from_mins(10),
+            worker: None,
+            asks_what_else: true,
+        };
+        cx.review(&workspace, &candidate, &review).unwrap();
+        assert!(!workspace.path.join(".wf-gathered").join(FIXES).exists());
+    }
+    cx.session(&workspace, &ask("greet once more")).unwrap();
+    workspace
+}
+
+#[test]
+fn every_fix_asked_for_is_gathered_once_with_what_was_added_to_it_and_a_replay_restores_it() {
+    let harness = Harness::new();
+    let claim = harness.claim("greet");
+    for greeting in ["one", "two", "three"] {
+        harness.plan(SessionPlan::done(greeting));
+    }
+    for (outcome, report) in [
+        (Submitted::Fix, "too short"),
+        (Submitted::Fix, "too quiet"),
+        (Submitted::Fix, "too late"),
+        (Submitted::Pass, "nothing more"),
+    ] {
+        harness.plan_review(SessionPlan::says(outcome, report));
+    }
+    let gathers = Arc::default();
+    let mut store = harness.store();
+    let mut run = || {
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let tree = asks_for_two_fixes(&mut Cx::new(&mut setup, &claim), &gathers);
+        let file = tree.path.join(".wf-gathered").join(FIXES);
+        let read = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        read
+    };
+    let first = run();
+    assert_eq!(first, "1: too short\n\ntoo quiet\n1: too late\n");
+    assert_eq!(run(), first);
+    assert_eq!(gathers.load(Ordering::SeqCst), 1);
 }

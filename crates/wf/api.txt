@@ -238,6 +238,9 @@ field Findings::output_tail: String
 field Findings::why: String
 field FixGate::checks: Vec<Check>
 field FixGate::told_to_the_reviewer: Option<String>
+field FixRound::attempt: u32
+field FixRound::commit: String
+field FixRound::findings: String
 field FlakyTest::last_at: jiff::Timestamp
 field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
@@ -1601,6 +1604,7 @@ fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Opt
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::gather_after_fixes(&mut self, usize, &'static str, impl Fn(&[FixRound], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
 fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
@@ -2234,6 +2238,7 @@ impl Clone for FailedAt
 impl Clone for FailureNames
 impl Clone for Findings
 impl Clone for FixGate
+impl Clone for FixRound
 impl Clone for FlakyTest
 impl Clone for Gathered
 impl Clone for Gh
@@ -2607,6 +2612,7 @@ impl Eq for FailedAt
 impl Eq for FailureNames
 impl Eq for Findings
 impl Eq for FixGate
+impl Eq for FixRound
 impl Eq for FlakyTest
 impl Eq for Gathered
 impl Eq for Gh
@@ -2913,6 +2919,7 @@ impl PartialEq for FailedAt
 impl PartialEq for FailureNames
 impl PartialEq for Findings
 impl PartialEq for FixGate
+impl PartialEq for FixRound
 impl PartialEq for FlakyTest
 impl PartialEq for Gathered
 impl PartialEq for Gh
@@ -3437,6 +3444,7 @@ impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
+impl std::fmt::Debug for FixRound
 impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
@@ -3834,6 +3842,7 @@ struct FailedAt, open
 struct FailureNames
 struct Findings, open
 struct FixGate, open
+struct FixRound, open
 struct FlakyTest, open
 struct Gathered
 struct Gh, open

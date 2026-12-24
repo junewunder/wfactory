@@ -312,6 +312,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - an assignment spread across a tracker and its discussion → gather it once per attempt with `cx.gather` and give it to the initial and repair sessions through `Ask::read_first`.
      Use `cx.gather_after_first_session` for updates.
      Each later session and review reads the new input when it has content.
+     To give them every finding the unit's reviews had, over all its attempts, use `cx.gather_after_fixes`, which starts at the number of fixes asked for that you name, also in the first session of a new attempt.
      Replay restores the recorded bytes.
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.

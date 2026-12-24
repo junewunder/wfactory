@@ -249,7 +249,7 @@ pub use crate::review::{
     REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section,
     log_review_ended, review_prompt,
 };
-pub use crate::reviewed_before::SINCE_REVIEW_DIFF;
+pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
@@ -627,7 +627,7 @@ pub struct Cx<'a> {
     unit: Unit,
     attempt: u32,
     next_seq: u32,
-    later_input: Option<gather::LaterInput>,
+    later_inputs: Vec<gather::LaterInput>,
     gates_fixes: Option<pull_request::GatesFixes>,
     fence: Fence,
     suspended: Option<String>,
@@ -661,7 +661,7 @@ impl<'a> Cx<'a> {
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
-            later_input: None,
+            later_inputs: Vec::new(),
             gates_fixes: None,
             fence: Fence::Claim,
             suspended: None,
@@ -703,7 +703,7 @@ impl<'a> Cx<'a> {
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,
-            later_input: None,
+            later_inputs: Vec::new(),
             gates_fixes: None,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
