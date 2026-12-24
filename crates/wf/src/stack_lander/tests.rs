@@ -844,6 +844,7 @@ fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
         dir: fixture.dir.path().to_path_buf(),
         env: BTreeMap::new(),
         output_dir: fixture.path("jobs"),
+        merge_check: false,
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),
