@@ -1,6 +1,7 @@
 use std::fmt::{Display, Formatter};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::ops::Range;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
@@ -19,6 +20,8 @@ const RAISES: &str = "raises ";
 const STDERR: &str = "stderr";
 const STDERR_SHOWN_CHARACTERS: usize = 600;
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
+const RUNS_ALWAYS_ASKED: Range<u32> = 0..2;
+const RUNS_BEFORE_IT_IS_CALLED_CHANGED: Range<u32> = 2..5;
 const RUSTC_FOUND_ERRORS: i32 = 1;
 const SIGKILL: i32 = 9;
 
@@ -47,6 +50,21 @@ pub struct Case {
 pub struct AskedTwice {
     pub cases: Vec<Case>,
     pub unstable: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reanswered {
+    pub input_number: usize,
+    pub input: String,
+    pub recorded: String,
+    pub now: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskedAgain {
+    AsRecorded,
+    Changed(Vec<Reanswered>),
+    Unstable(Vec<Reanswered>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +112,7 @@ impl Bench {
         let judged = || {
             arguments_of_each(inputs.iter().map(Vec::as_slice))?;
             let scratch = self.scratch()?;
-            let heard = self.ask_the_original(scratch.path(), original, inputs, &Asking::FIRST)?;
+            let heard = self.ask_the_original(scratch.path(), original, inputs, 0)?;
             self.ask_the_port(scratch.path(), original.function, port, &heard)
         };
         judged().unwrap_or_else(|why| Verdict::CouldNotRun { why })
@@ -117,17 +135,8 @@ impl Bench {
         inputs: &[Vec<Exchanged>],
     ) -> Result<AskedTwice, String> {
         let scratch = self.scratch()?;
-        let clock = self.build_clock(scratch.path())?;
-        let ask = |asking: &Asking<'_>| {
-            let heard = self.ask_the_original(scratch.path(), original, inputs, asking)?;
-            heard.every_input_answered().map(|()| heard.answers)
-        };
-        let first = ask(&Asking::FIRST)?;
-        let second = ask(&Asking {
-            folder: "original-later",
-            hash_seed: "2",
-            clock: Some(&clock),
-        })?;
+        let ask = |run| self.every_answer(scratch.path(), original, inputs, run);
+        let (first, second) = (ask(0)?, ask(1)?);
         let asked = first.len();
         let mut cases: Vec<Case> = first
             .into_iter()
@@ -140,6 +149,64 @@ impl Bench {
             cases.clear();
         }
         Ok(AskedTwice { cases, unstable })
+    }
+
+    pub fn ask_again(&self, original: &Original<'_>, cases: &[Case]) -> Result<AskedAgain, String> {
+        let scratch = self.scratch()?;
+        let hear = |asked: Vec<(Reanswered, Vec<Exchanged>)>, runs: Range<u32>| {
+            let (mut heard, inputs): (Vec<_>, Vec<_>) = asked.into_iter().unzip();
+            for run in runs {
+                let answers = self.every_answer(scratch.path(), original, &inputs, run)?;
+                for (again, Case { answer, .. }) in heard.iter_mut().zip(answers) {
+                    if !again.now.contains(&answer) {
+                        again.now.push(answer);
+                    }
+                }
+            }
+            Ok::<_, String>(heard.into_iter().zip(inputs))
+        };
+        let recorded = cases
+            .iter()
+            .enumerate()
+            .map(|(at, Case { input, answer })| {
+                let again = Reanswered {
+                    input_number: at + 1,
+                    input: written_input(input),
+                    recorded: answer.clone(),
+                    now: Vec::new(),
+                };
+                (again, input.clone())
+            })
+            .collect();
+        let varies = |again: &Reanswered| again.now.len() > 1;
+        let mut otherwise: Vec<_> = hear(recorded, RUNS_ALWAYS_ASKED)?
+            .filter(|(again, _)| varies(again) || !again.now.contains(&again.recorded))
+            .collect();
+        if otherwise.is_empty() {
+            return Ok(AskedAgain::AsRecorded);
+        }
+        if !otherwise.iter().any(|(again, _)| varies(again)) {
+            otherwise = hear(otherwise, RUNS_BEFORE_IT_IS_CALLED_CHANGED)?.collect();
+        }
+        let (unstable, changed): (Vec<_>, Vec<_>) = otherwise
+            .into_iter()
+            .map(|(again, _)| again)
+            .partition(varies);
+        Ok(match unstable.is_empty() {
+            true => AskedAgain::Changed(changed),
+            false => AskedAgain::Unstable(unstable),
+        })
+    }
+
+    fn every_answer(
+        &self,
+        scratch: &Path,
+        original: &Original<'_>,
+        inputs: &[Vec<Exchanged>],
+        run: u32,
+    ) -> Result<Vec<Case>, String> {
+        let heard = self.ask_the_original(scratch, original, inputs, run)?;
+        heard.every_input_answered().map(|()| heard.answers)
     }
 
     fn ask_the_port(
@@ -211,9 +278,9 @@ impl Bench {
         scratch: &Path,
         original: &Original<'_>,
         inputs: &[Vec<Exchanged>],
-        asking: &Asking<'_>,
+        run: u32,
     ) -> Result<Heard, String> {
-        let mut side = self.load_the_original(scratch, original, asking)?;
+        let mut side = self.load_the_original(scratch, original, run)?;
         side.answers_within(self.answers_within)?;
         let mut heard = Heard {
             answers: Vec::new(),
@@ -263,28 +330,29 @@ impl Bench {
         &self,
         scratch: &Path,
         original: &Original<'_>,
-        asking: &Asking<'_>,
+        run: u32,
     ) -> Result<Side, String> {
         let library = original
             .library
             .canonicalize()
             .map_err(|error| format!("{}: {error}", original.library.display()))?;
-        let dir = folder_in(scratch, asking.folder)?;
+        let dir = folder_in(scratch, &format!("original-{run}"))?;
+        let ahead = LATER * run;
         write(&dir.join("ask.py"), ASK_THE_ORIGINAL.as_bytes())?;
         let mut python = Command::new(&self.python);
         python
             .args(["-P", "-s", "-B", "ask.py"])
             .arg(library)
             .args([original.module, original.function])
-            .arg(asking.seconds_ahead().to_string());
+            .arg(ahead.as_secs().to_string());
         for (name, _) in std::env::vars_os() {
             if name.as_encoded_bytes().starts_with(b"PYTHON") {
                 python.env_remove(name);
             }
         }
-        python.env("PYTHONHASHSEED", asking.hash_seed);
-        if let Some(clock) = asking.clock {
-            python.env("LD_PRELOAD", clock);
+        python.env("PYTHONHASHSEED", (run + 1).to_string());
+        if !ahead.is_zero() {
+            python.env("LD_PRELOAD", self.build_clock(&dir, ahead)?);
         }
         Side::start(python, &dir).map_err(|why| {
             format!(
@@ -294,15 +362,15 @@ impl Bench {
         })
     }
 
-    fn build_clock(&self, scratch: &Path) -> Result<PathBuf, String> {
-        let dir = folder_in(scratch, "clock")?;
-        let code = format!("{CLOCK}\nconst SECONDS_AHEAD: i64 = {};\n", LATER.as_secs());
+    fn build_clock(&self, original: &Path, ahead: Duration) -> Result<PathBuf, String> {
+        let dir = folder_in(original, "clock")?;
+        let code = format!("{CLOCK}\nconst SECONDS_AHEAD: i64 = {};\n", ahead.as_secs());
         let built = self.compile(&dir, "clock", &code, &["--crate-type", "cdylib"])?;
         if built.status.success() {
             return Ok(dir.join("clock"));
         }
         Err(format!(
-            "{} did not build the clock of the second run ({}): {}",
+            "{} did not build the clock of a later run ({}): {}",
             self.rustc.display(),
             built.status,
             stderr_of(&built)
@@ -378,24 +446,6 @@ impl Bench {
 }
 
 const PROGRAM: &str = "asks";
-
-struct Asking<'a> {
-    folder: &'a str,
-    hash_seed: &'a str,
-    clock: Option<&'a Path>,
-}
-
-impl Asking<'_> {
-    const FIRST: Asking<'static> = Asking {
-        folder: "original",
-        hash_seed: "1",
-        clock: None,
-    };
-
-    fn seconds_ahead(&self) -> u64 {
-        self.clock.map_or(0, |_| LATER.as_secs())
-    }
-}
 
 struct Heard {
     answers: Vec<Case>,
