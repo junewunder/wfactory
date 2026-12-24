@@ -1,4 +1,4 @@
-"crates/harness/src/main.rs" = 58
+"crates/harness/src/main.rs" = 40
 "crates/harness/tests/issue.rs" = 29
 "crates/harness/tests/trial_verdicts.rs" = 17
 "crates/lane/tests/crash_sweep.rs" = 61

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::path::PathBuf;
+
 use rusqlite::Connection;
 use wf::{SignedDuration, Timestamp, Tracker, Value, json};
 
@@ -11,7 +13,8 @@ use crate::{cargo_jobs, check};
 const MINUTE_MS: i64 = 60_000;
 
 pub struct Journal {
-    pub dir: tempfile::TempDir,
+    pub dir: PathBuf,
+    _made: Option<tempfile::TempDir>,
     pub store: Store,
     pub now: Timestamp,
 }
@@ -20,12 +23,22 @@ pub type Step = (&'static str, Value, Value);
 
 impl Journal {
     pub fn new() -> Journal {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(wf::DATABASE_FILE);
+        let made = tempfile::tempdir().unwrap();
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let kept = Journal::kept_in(made.path(), now);
         Journal {
+            _made: Some(made),
+            ..kept
+        }
+    }
+
+    pub fn kept_in(dir: &Path, now: Timestamp) -> Journal {
+        let path = dir.join(wf::DATABASE_FILE);
+        Journal {
+            dir: dir.to_owned(),
+            _made: None,
             store: Store::open(&path, uuid::Uuid::from_u128(1)).unwrap(),
-            dir,
-            now: Timestamp::from_second(1_800_000_000).unwrap(),
+            now,
         }
     }
 
@@ -95,6 +108,24 @@ impl Journal {
         let picked = pick(self.conn(), unit, Some(compared)).unwrap().unwrap();
         self.steps(unit, &[picks(&picked)]);
         picked
+    }
+
+    pub fn works_and_sends_back_only_the_second_arm(&mut self, number: i64) -> Picked {
+        let unit = self.taken(number);
+        let compared = second(50).beside(ChosenTests::Off, unit).unwrap();
+        let picked = self.picks(unit, &compared);
+        if picked.arm == CURRENT {
+            self.steps(unit, &[session(), gate("pass"), review("pass")]);
+            self.lands(unit, &format!("{number:040x}"));
+        } else {
+            self.steps(unit, &[session(), gate("fail"), session(), gate("fail")]);
+            self.gets_stuck(unit);
+        }
+        picked
+    }
+
+    pub fn records(&self, set: &SecondArm) -> Records {
+        journal::records(self.conn(), set).unwrap()
     }
 }
 
@@ -213,7 +244,7 @@ fn units_are_split_by_the_share_and_the_two_comparisons_share_no_unit() {
     }
 }
 
-fn record(finished: usize, clean: usize) -> Record {
+pub fn record(finished: usize, clean: usize) -> Record {
     Record { finished, clean }
 }
 
@@ -258,20 +289,9 @@ fn the_share_moves_by_whole_standard_errors_and_stays_with_too_few_units() {
 #[test]
 fn the_share_moves_away_from_an_arm_sent_back_every_time_and_never_reaches_none() {
     let mut journal = Journal::new();
-    let mut picked = Vec::new();
-    for number in 1..=160 {
-        let unit = journal.taken(number);
-        let compared = second(50).beside(ChosenTests::Off, unit).unwrap();
-        let pick = journal.picks(unit, &compared);
-        if pick.arm == CURRENT {
-            journal.steps(unit, &[session(), gate("pass"), review("pass")]);
-            journal.lands(unit, &format!("{number:040x}"));
-        } else {
-            journal.steps(unit, &[session(), gate("fail"), session(), gate("fail")]);
-            journal.gets_stuck(unit);
-        }
-        picked.push(pick);
-    }
+    let picked: Vec<Picked> = (1..=160)
+        .map(|number| journal.works_and_sends_back_only_the_second_arm(number))
+        .collect();
     let shares: Vec<u8> = picked.iter().map(|pick| pick.share).collect();
     assert_eq!(shares[..2 * ENOUGH], [50; 2 * ENOUGH], "too few to tell");
     assert!(shares.is_sorted_by(|one, next| one >= next), "{shares:?}");
@@ -292,14 +312,13 @@ fn setting_the_share_anew_starts_its_count_anew_and_old_units_drop_out_of_it() {
         journal.picks(unit, &compared);
         journal.gets_stuck(unit);
     }
-    let counted = |set: &SecondArm| journal::records(journal.conn(), set).unwrap();
     let two = record(2, 0);
     let both = Records {
         current: two,
         second: two,
     };
-    assert_eq!(counted(&second(50)), both);
-    assert_eq!(counted(&second(20)), Records::default());
+    assert_eq!(journal.records(&second(50)), both);
+    assert_eq!(journal.records(&second(20)), Records::default());
 
     let worked = journal::worked(journal.conn()).unwrap();
     let many: Vec<journal::Worked> = (0..LATEST).flat_map(|_| worked.clone()).collect();
