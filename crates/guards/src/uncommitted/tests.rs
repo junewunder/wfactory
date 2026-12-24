@@ -294,6 +294,7 @@ fn a_folder_left_again_in_a_subshell_leaves_no_checkout_uncopied() {
         "(cd ../b && git status); git checkout .",
         "bash -c 'cd ../b'; git checkout .",
         "cd ../b; cd -; git checkout .",
+        "(cd $SOMEWHERE && git status); git checkout .",
     ] {
         let fixture = Fixture::dirty();
         fixture.told(command);
@@ -302,11 +303,38 @@ fn a_folder_left_again_in_a_subshell_leaves_no_checkout_uncopied() {
 }
 
 #[test]
+fn a_relative_folder_is_looked_up_from_every_folder_the_shell_may_be_back_in() {
+    for command in [
+        "cd ..; (cd b && git checkout .); (cd a && git checkout .)",
+        "cd ..; cd b; git checkout .; cd -; cd a && git checkout .",
+    ] {
+        let fixture = Fixture::dirty();
+        fixture.write_in("b", "unstaged", b"in b");
+        fixture.told(command);
+        for name in ["a", "b"] {
+            assert_eq!(fixture.copies(name).len(), 1, "{command}: {name}");
+        }
+    }
+}
+
+#[test]
+fn an_unknown_folder_stays_possible_after_a_subshell_went_to_a_known_one() {
+    let fixture = Fixture::dirty();
+    let b = fixture.top("b");
+    let told = fixture.told(&format!(
+        "cd $SOMEWHERE; (cd {} && git status); git reset --hard",
+        b.display()
+    ));
+    assert!(told.contains("made no copy"), "{told}");
+}
+
+#[test]
 fn a_checkout_the_text_does_not_name_is_told_to_have_no_copy() {
     let fixture = Fixture::dirty();
     for command in [
         "cd \"$SOMEWHERE\" && git reset --hard",
         "git -C $SOMEWHERE reset --hard",
+        "at='-C ../b'; git $at reset --hard",
     ] {
         let told = fixture.told(command);
         assert!(told.contains("made no copy"), "{told}");
@@ -322,6 +350,65 @@ fn a_path_only_the_shell_knows_gets_every_uncommitted_change_copied() {
     let files = &fixture.copies("a")[0].files;
     assert!(files.contains(&PathBuf::from("unstaged")), "{files:?}");
     assert!(files.contains(&PathBuf::from("both")), "{files:?}");
+}
+
+#[test]
+fn a_command_only_sh_splits_into_words_gets_its_copy() {
+    let fixture = Fixture::dirty();
+    fixture.told("undo='reset --hard'; git $undo");
+    assert_eq!(fixture.copies("a").len(), 1);
+}
+
+#[test]
+fn a_file_staged_or_unstaged_by_a_name_only_the_shell_knows_is_in_the_copy() {
+    for command in [
+        "git add \"$f\" && git reset --hard",
+        "for f in loose; do git add $f; done; git reset --hard",
+        "for f in loose; do git reset --hard; git add loose; done",
+        "undo() { git reset --hard; }; git add loose; undo",
+        "f='loose other'; git add $f; git reset --hard",
+        "git add --chmod=+x loose && git reset --hard",
+    ] {
+        let fixture = Fixture::new();
+        fixture.write("loose", RAW);
+        fixture.told(command);
+        let files = &fixture.copies("a")[0].files;
+        assert_eq!(files, &[Path::new("loose")], "{command}");
+    }
+    for command in [
+        "git reset \"$f\" && git clean -fd",
+        "git restore --staged \"$f\" && git clean -fd",
+    ] {
+        let fixture = Fixture::new();
+        fixture.write("new", RAW);
+        fixture.git(&["add", "new"]);
+        fixture.told(command);
+        let files = &fixture.copies("a")[0].files;
+        assert_eq!(files, &[Path::new("new")], "{command}");
+    }
+}
+
+#[test]
+fn an_ignored_file_staged_by_a_name_only_the_shell_knows_is_told_to_have_no_copy() {
+    let fixture = Fixture::new();
+    let command = "git add -f \"$f\" && git reset --hard";
+    assert_eq!(fixture.asks(command), None);
+    fixture.write("run.log", b"ignored");
+    let told = fixture.told(command);
+    assert!(told.contains("may stage ignored files first"), "{told}");
+}
+
+#[test]
+fn a_file_staged_only_after_the_discarding_command_is_not_copied() {
+    let fixture = Fixture::new();
+    fixture.write("loose", RAW);
+    for command in [
+        "git reset --hard && git add -A",
+        "git checkout -- both && git add \"$f\"",
+    ] {
+        assert_eq!(fixture.asks(command), None, "{command}");
+    }
+    assert_eq!(fixture.copies("a"), []);
 }
 
 #[test]
@@ -351,6 +438,55 @@ fn an_ignored_file_and_a_repository_inside_are_named_and_not_copied() {
     assert!(files.contains(&PathBuf::from("inner/file")), "{files:?}");
     let left_out = |file: &PathBuf| file.starts_with("out") || file.ends_with("run.log");
     assert!(!files.iter().any(left_out), "{files:?}");
+}
+
+#[test]
+fn a_clean_of_a_path_only_the_shell_knows_names_what_is_not_in_the_copy() {
+    let fixture = Fixture::with_untracked();
+    fixture.write("out/x/y", b"ignored");
+    fixture.write("inner/file", b"in a repository of its own");
+    fixture.git(&["init", "-q", "inner"]);
+    for (command, names_ignored, names_the_repository) in [
+        ("git clean -fd \"$DIR\"", false, false),
+        ("git clean -fdx \"$DIR\"", true, false),
+        ("git clean -fX \"$DIR\"", true, false),
+        ("git clean -ffd \"$DIR\"", false, true),
+        ("git clean --force --force -d \"$DIR\"", false, true),
+        ("git clean $FLAGS", true, true),
+    ] {
+        let told = fixture.told(command);
+        assert_eq!(told.contains("out/ (ignored)"), names_ignored, "{told}");
+        assert_eq!(told.contains("inner/.git/"), names_the_repository, "{told}");
+        let copies = fixture.copies("a");
+        let files = &copies[0].files;
+        assert!(files.contains(&PathBuf::from("loose")), "{command}");
+        assert_eq!(
+            files.contains(&PathBuf::from("inner/file")),
+            names_the_repository,
+            "{command}"
+        );
+        drop_one(&fixture.top("a"), &copies[0].id).unwrap();
+    }
+}
+
+#[test]
+fn a_large_untracked_file_staged_before_a_reset_is_refused_too() {
+    let fixture = Fixture::new();
+    let large = std::fs::File::create(fixture.at("large.bin")).unwrap();
+    large.set_len(MOST_UNTRACKED_BYTES + 1).unwrap();
+    for command in [
+        "git add -A && git reset --hard",
+        "git add \"$f\" && git reset --hard",
+    ] {
+        let refused = fixture.asks(command).unwrap();
+        assert_eq!(refused.answer, Answer::Refuse, "{command}");
+        let reason = &refused.advice.reason;
+        assert!(reason.contains("The largest: large.bin"), "{reason}");
+    }
+    assert_eq!(fixture.asks("git reset --hard && git add -A"), None);
+    assert_eq!(fixture.copies("a"), []);
+    fixture.git(&["add", "large.bin"]);
+    fixture.told("git reset --hard");
 }
 
 #[test]

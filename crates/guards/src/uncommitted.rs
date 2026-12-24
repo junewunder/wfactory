@@ -25,6 +25,8 @@ const WHERE_THE_CHECKOUT_BEGINS: &str = "$(git rev-parse --show-toplevel)";
 const HERE: &[u8] = b"./";
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 const FILLED_IN_BY_THE_SHELL: [char; 3] = ['$', '`', '{'];
+const RUNS_AGAIN_OR_LATER: [&str; 3] = ["done", "function", "trap"];
+const DEFINES_A_FUNCTION: &str = "()";
 
 pub fn guard() -> Guard {
     Guard {
@@ -79,18 +81,63 @@ enum Discards {
     Always,
 }
 
-fn discards(git_arguments: &[String]) -> Discards {
+struct Flags<'a>(&'a [String]);
+
+impl Flags<'_> {
+    fn before_the_dashes(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .map(String::as_str)
+            .take_while(|arg| *arg != "--")
+    }
+
+    fn long(&self, start: &str) -> bool {
+        self.before_the_dashes().any(|arg| arg.starts_with(start))
+    }
+
+    fn times_short(&self, letter: char) -> usize {
+        self.before_the_dashes()
+            .filter_map(|arg| arg.strip_prefix('-'))
+            .filter(|letters| !letters.starts_with('-'))
+            .map(|letters| letters.matches(letter).count())
+            .sum()
+    }
+
+    fn short(&self, letter: char) -> bool {
+        self.times_short(letter) > 0
+    }
+}
+
+fn readings(ran: &Ran) -> [&[String]; 2] {
+    [&ran.args, &ran.args_as_sh_splits_them]
+}
+
+fn is_one_of(ran: &Ran, names: &[&str]) -> bool {
+    readings(ran)
+        .into_iter()
+        .filter_map(subcommand)
+        .any(|(name, _)| names.contains(&name))
+}
+
+fn may_have(ran: &Ran, has: impl Fn(&Flags<'_>) -> bool) -> bool {
+    readings(ran)
+        .into_iter()
+        .filter_map(subcommand)
+        .any(|(_, args)| has(&Flags(args)))
+}
+
+fn discards(ran: &Ran) -> Discards {
+    let [whole, split] = readings(ran).map(discards_with);
+    whole.max(split)
+}
+
+fn discards_with(git_arguments: &[String]) -> Discards {
     let Some((name, args)) = subcommand(git_arguments) else {
         return Discards::Never;
     };
-    let flags = || args.iter().take_while(|arg| *arg != "--");
-    let long = |start: &str| flags().any(|arg| arg.starts_with(start));
-    let short = |letter: char| {
-        flags().any(|arg| {
-            arg.strip_prefix('-')
-                .is_some_and(|letters| !letters.starts_with('-') && letters.contains(letter))
-        })
-    };
+    let flags = Flags(args);
+    let long = |start: &str| flags.long(start);
+    let short = |letter: char| flags.short(letter);
     let is_forced = || short('f') || args.iter().any(|arg| arg == "--force");
     let when = |discards: bool| {
         if discards {
@@ -118,7 +165,7 @@ fn may_discard(asked: &Asked<'_>) -> bool {
     asked
         .ran()
         .iter()
-        .any(|ran| ran.program == "git" && discards(&ran.args) != Discards::Never)
+        .any(|ran| ran.program == "git" && discards(ran) != Discards::Never)
 }
 
 fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
@@ -190,6 +237,8 @@ struct LostHere {
     untracked: BTreeSet<PathBuf>,
     staged_or_unstaged_first: BTreeSet<PathBuf>,
     ignored: Vec<String>,
+    may_stage_ignored_first: bool,
+    may_lose_ignored: bool,
     is_acted_on: bool,
 }
 
@@ -197,14 +246,23 @@ impl Call {
     fn answer(&self) -> anyhow::Result<Option<Found>> {
         let mut lost = self.lost()?;
         lost.in_checkouts.retain(|_, here| here.is_acted_on);
+        let order_is_unknown = self.may_run_out_of_order();
         for (top, here) in &mut lost.in_checkouts {
+            if order_is_unknown {
+                here.act_on();
+            }
             here.leave_out_ignored(top)?;
-            if let Some(refused) = here.too_large(top) {
+            if let Some(refused) = here.too_large(top)? {
                 return Ok(Some(refused));
             }
         }
         let mut told = Vec::new();
         for (top, here) in lost.in_checkouts {
+            if here.may_lose_ignored {
+                told.push(no_copy(
+                    "it may stage ignored files first, by a name only the shell knows",
+                ));
+            }
             let kept = self.keep(&top, here);
             told.extend(kept.unwrap_or_else(|error| Some(no_copy(&format!("{error:#}")))));
         }
@@ -217,7 +275,6 @@ impl Call {
     fn keep(&self, top: &Path, here: LostHere) -> anyhow::Result<Option<Found>> {
         let mut files = here.discarded;
         files.extend(here.untracked);
-        files.extend(here.staged_or_unstaged_first);
         let before = Before {
             checkout: top.to_string_lossy().into_owned(),
             session: self.session.clone(),
@@ -282,10 +339,8 @@ impl Call {
             if ran.program != "git" {
                 continue;
             }
-            let discards = discards(&ran.args);
-            let changes_the_index = subcommand(&ran.args).is_some_and(|(name, _)| {
-                matches!(name, "add" | "stage" | "reset" | "rm" | "restore")
-            });
+            let discards = discards(ran);
+            let changes_the_index = is_one_of(ran, &["add", "stage", "reset", "rm", "restore"]);
             if discards == Discards::Never && !changes_the_index {
                 continue;
             }
@@ -295,13 +350,23 @@ impl Call {
                 .any(|arg| arg.contains(FILLED_IN_BY_THE_SHELL));
             if folders.is_lost {
                 lost.somewhere_unknown |= discards == Discards::Always;
-                continue;
+                if !folders.may_be_in_any {
+                    continue;
+                }
             }
             for folder in folders.git_may_run_in() {
                 lost.add(ran, folder, discards, is_filled_in)?;
             }
         }
         Ok(lost)
+    }
+
+    fn may_run_out_of_order(&self) -> bool {
+        self.command.contains(DEFINES_A_FUNCTION)
+            || self
+                .command
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| RUNS_AGAIN_OR_LATER.contains(&word))
     }
 
     fn leaves_a_folder_again(&self) -> bool {
@@ -338,21 +403,25 @@ impl Lost {
             return Ok(());
         };
         let Some(top) = call.checkout.and_then(|checkout| checkout.work_tree) else {
-            self.somewhere_unknown |= is_filled_in && discards == Discards::Always;
+            let is_unclear = is_filled_in || ran.args != ran.args_as_sh_splits_them;
+            self.somewhere_unknown |= is_unclear && discards == Discards::Always;
             return Ok(());
         };
         let here = self.in_checkouts.entry(top.clone()).or_default();
+        if discards == Discards::Never && (is_filled_in || call.does == Does::Unknown) {
+            here.add_all_it_may_stage_or_unstage(&top, ran)?;
+        }
         match call.does {
             Does::OnlyReads if !is_filled_in => {}
             Does::Acts(acts) if !is_filled_in || discards == Discards::Never => {
                 for act in acts {
                     match act {
                         Act::Discards { files } => {
-                            here.is_acted_on = true;
+                            here.act_on();
                             here.discarded.extend(files);
                         }
                         Act::RemovesUntracked { files } => {
-                            here.is_acted_on = true;
+                            here.act_on();
                             here.untracked.extend(files);
                         }
                         Act::Stages { files } | Act::Unstages { files } => {
@@ -364,10 +433,13 @@ impl Lost {
             }
             _ if discards == Discards::Never => {}
             _ => {
-                here.is_acted_on = true;
-                let removes_untracked =
-                    subcommand(&ran.args).is_some_and(|(name, _)| name == "clean");
-                here.add_everything_uncommitted(&top, removes_untracked)?;
+                here.act_on();
+                if is_one_of(ran, &["clean"]) {
+                    here.add_all_a_clean_may_remove(&top, ran)?;
+                } else {
+                    let changed = uncommitted(&top, "--untracked-files=no")?;
+                    here.discarded.extend(changed);
+                }
             }
         }
         Ok(())
@@ -375,27 +447,68 @@ impl Lost {
 }
 
 impl LostHere {
-    fn add_everything_uncommitted(&mut self, top: &Path, untracked: bool) -> anyhow::Result<()> {
-        let status = [
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--ignore-submodules=all",
-            if untracked {
+    fn act_on(&mut self) {
+        self.is_acted_on = true;
+        self.discarded.append(&mut self.staged_or_unstaged_first);
+        self.may_lose_ignored |= self.may_stage_ignored_first;
+    }
+
+    fn add_all_it_may_stage_or_unstage(&mut self, top: &Path, ran: &Ran) -> anyhow::Result<()> {
+        let stages = is_one_of(ran, &["add", "stage"]);
+        let files = uncommitted(
+            top,
+            if stages {
                 "--untracked-files=all"
             } else {
                 "--untracked-files=no"
             },
-        ];
-        for entry in fields(&Git::new(top, &status).bytes()?) {
-            if let Some((how, path)) = entry.split_at_checked(3) {
-                let files = if how.starts_with(b"?") {
-                    &mut self.untracked
-                } else {
-                    &mut self.discarded
-                };
-                files.insert(path_of(path));
+        )?;
+        self.staged_or_unstaged_first.extend(files);
+        if stages && may_have(ran, |flags| flags.short('f') || flags.long("--fo")) {
+            let ignored = [
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ];
+            self.may_stage_ignored_first |= !Git::new(top, &ignored).bytes()?.is_empty();
+        }
+        Ok(())
+    }
+
+    fn add_all_a_clean_may_remove(&mut self, top: &Path, ran: &Ran) -> anyhow::Result<()> {
+        let shows_its_flags = may_have(ran, |flags| {
+            flags.short('f') || flags.long("--f") || flags.short('i') || flags.long("--i")
+        });
+        let ignored = may_have(ran, |flags| flags.short('x') || flags.short('X'));
+        let repositories = may_have(ran, |flags| {
+            let long = flags.before_the_dashes();
+            flags.times_short('f') + long.filter(|arg| arg.starts_with("--f")).count() > 1
+        });
+        let mut args = vec!["clean", "-d", "--force"];
+        if repositories || !shows_its_flags {
+            args.push("--force");
+        }
+        if ignored || !shows_its_flags {
+            args.push("-x");
+        }
+        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let widest = Ran {
+            program: String::from("git"),
+            args_as_sh_splits_them: args.clone(),
+            args,
+            paths_named: Vec::new(),
+            read_from: Vec::new(),
+        };
+        let call = what_git_would_do(&widest, top)?;
+        let Some(Does::Acts(acts)) = call.map(|call| call.does) else {
+            anyhow::bail!("git does not say what a clean of {} removes", top.display());
+        };
+        for act in acts {
+            if let Act::RemovesUntracked { files } = act {
+                self.untracked.extend(files);
             }
         }
         Ok(())
@@ -445,18 +558,25 @@ impl LostHere {
         Ok(())
     }
 
-    fn too_large(&self, top: &Path) -> Option<Found> {
+    fn too_large(&self, top: &Path) -> anyhow::Result<Option<Found>> {
         let mut sizes: Vec<(u64, &Path)> = self
             .untracked
-            .iter()
+            .union(&self.discarded)
             .filter_map(|path| {
                 let metadata = top.join(path).symlink_metadata().ok()?;
                 Some((metadata.len(), path.as_path()))
             })
             .collect();
-        let whole: u64 = sizes.iter().map(|(size, _)| size).sum();
+        let whole = |sizes: &[(u64, &Path)]| sizes.iter().map(|(size, _)| size).sum::<u64>();
+        if whole(&sizes) <= MOST_UNTRACKED_BYTES {
+            return Ok(None);
+        }
+        let tracked = Git::new(top, &["ls-files", "-z"]).bytes()?;
+        let tracked: BTreeSet<PathBuf> = fields(&tracked).map(path_of).collect();
+        sizes.retain(|(_, path)| !tracked.contains(*path));
+        let whole = whole(&sizes);
         if whole <= MOST_UNTRACKED_BYTES {
-            return None;
+            return Ok(None);
         }
         sizes.sort_by(|one, other| other.cmp(one));
         let largest: Vec<String> = sizes
@@ -464,22 +584,38 @@ impl LostHere {
             .take(LARGEST_NAMED)
             .map(|(size, path)| format!("{} ({} MB)", path.display(), megabytes(*size)))
             .collect();
-        Some(Found {
+        Ok(Some(Found {
             answer: Answer::Refuse,
             advice: Advice {
                 reason: format!(
-                    "Not run: the untracked files it would remove in {} hold {} MB, and wf copies at most {} MB before git removes them. The largest: {}.",
+                    "Not run: the untracked files it may remove in {} hold {} MB, and wf copies at most {} MB before git removes them. The largest: {}.",
                     top.display(),
                     megabytes(whole),
                     megabytes(MOST_UNTRACKED_BYTES),
                     largest.join(", ")
                 ),
                 instead: String::from(
-                    "Move or delete the large ones by name if they are yours to remove, or give git clean only the paths you mean, then run it again.",
+                    "Move or delete the large ones by name if they are yours to remove, or give git only the paths you mean, then run it again.",
                 ),
             },
-        })
+        }))
     }
+}
+
+fn uncommitted(top: &Path, untracked: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let status = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all",
+        untracked,
+    ];
+    let answer = Git::new(top, &status).bytes()?;
+    Ok(fields(&answer)
+        .filter_map(|entry| entry.split_at_checked(3))
+        .map(|(_, path)| path_of(path))
+        .collect())
 }
 
 fn megabytes(bytes: u64) -> u64 {
@@ -529,28 +665,34 @@ impl Folders {
             self.may_be_in_any = true;
             return;
         }
-        let Some(here) = self.visited.last() else {
-            return;
-        };
         let home = std::env::home_dir();
         let from_home = ["~", "$HOME", "${HOME}"].iter().find_map(|name| {
             let rest = to.strip_prefix(name)?;
             (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/'))
         });
-        let next = match (from_home, home) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ if to == WHERE_THE_CHECKOUT_BEGINS => match top_of(here) {
-                Ok(top) => top,
-                Err(_) => return,
-            },
-            _ => here.join(to),
-        };
-        if next.is_dir() {
-            self.is_lost &= from_home.is_none() && Path::new(to).is_relative();
-            self.visited.retain(|folder| *folder != next);
-            self.visited.push(next);
-        } else if to.contains(FILLED_IN_BY_THE_SHELL) {
-            self.is_lost = true;
+        let in_home = from_home.zip(home).map(|(rest, home)| home.join(rest));
+        let reached: Vec<PathBuf> = self
+            .git_may_run_in()
+            .iter()
+            .filter_map(|here| match &in_home {
+                Some(folder) => Some(folder.clone()),
+                None if to == WHERE_THE_CHECKOUT_BEGINS => top_of(here).ok(),
+                None => Some(here.join(to)),
+            })
+            .filter(|folder| folder.is_dir())
+            .filter_map(|folder| folder.canonicalize().ok())
+            .collect();
+        if reached.is_empty() {
+            self.is_lost |= to != WHERE_THE_CHECKOUT_BEGINS && to.contains(FILLED_IN_BY_THE_SHELL);
+            return;
+        }
+        let leaves_the_unknown = from_home.is_some() || Path::new(to).is_absolute();
+        self.is_lost &= self.may_be_in_any || !leaves_the_unknown;
+        self.visited.retain(|folder| !reached.contains(folder));
+        for folder in reached {
+            if !self.visited.contains(&folder) {
+                self.visited.push(folder);
+            }
         }
     }
 }
