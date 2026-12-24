@@ -1316,7 +1316,7 @@ fn folder_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<
             let since = time("job_folder_wait", "started_at", started_at)?;
             let job = jobs::load_job(conn, JobId(job))?;
             let says = format!(
-                "job {} (`{}`) has waited {LONG_FOLDER_WAIT:#} since {since} for the build folder {folder}, which {held_by} holds, so it has not begun its work",
+                "job {} (`{}`) has waited {LONG_FOLDER_WAIT:#} since {since} for the build folder {folder}, which {held_by} holds",
                 job.id,
                 jobs::command_in_brief(&job.spec.command)
             );

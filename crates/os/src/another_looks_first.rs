@@ -105,7 +105,7 @@ impl Os for AnotherLooksFirst<'_> {
         self.os.memory_held(name)
     }
 
-    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
         self.os.cpu_used(name)
     }
 

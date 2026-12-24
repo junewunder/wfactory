@@ -4286,7 +4286,7 @@ fn time_spent_waiting_for_a_build_folder_is_no_running_time_of_this_job_or_of_ea
     )
     .unwrap();
     let why = format!(
-        "job {} (`{GATE}`) holds the build folder /tree/target/debug, so job {} (`{GATE}`) has not begun its work",
+        "job {} (`{GATE}`) holds the build folder /tree/target/debug, which job {} (`{GATE}`) waits for",
         long_wait.id, job.id
     );
     let text = crate::output::Render::human(&shown);
@@ -4319,6 +4319,21 @@ fn time_spent_waiting_for_a_build_folder_is_no_running_time_of_this_job_or_of_ea
             ),
         }]
     );
+
+    let again = LAUNCHED + 331 * 60;
+    os.set_waits_for_folder(&job.name, Ok(held_by(Some(&long_wait.name))));
+    jobs::Jobs::new(&mut store, &os)
+        .observe(job.id, at(again))
+        .unwrap();
+    let shown = status(&mut store, &os, at(again), None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    let line = format!(
+        "waits:\n  job {} waits since {} in unit {unit} \"Repair parser\": {why}\n",
+        job.id,
+        super::clock_time(at(again))
+    );
+    assert!(text.contains(&line), "after 30m of work: {text}");
+    assert_eq!(outlasting(&mut store, &os, 400), []);
 }
 
 #[test]

@@ -212,7 +212,7 @@ pub trait Os {
     }
     fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
-    fn cpu_used(&self, name: &JobName) -> Option<Duration>;
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable>;
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String>;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>;

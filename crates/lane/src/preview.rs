@@ -479,8 +479,8 @@ impl Os for RefusesEveryChange {
         }
     }
 
-    fn cpu_used(&self, _name: &JobName) -> Option<Duration> {
-        None
+    fn cpu_used(&self, _name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        Err(refused())
     }
 
     fn waits_for_folder(&self, _name: &JobName) -> Result<Option<os::HeldFolder>, String> {

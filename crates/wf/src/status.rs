@@ -266,7 +266,7 @@ pub struct FolderLine {
 impl FolderLine {
     fn why(&self) -> String {
         format!(
-            "{} holds the build folder {}, so job {} (`{}`) has not begun its work",
+            "{} holds the build folder {}, which job {} (`{}`) waits for",
             self.wait.held_by,
             self.wait.folder.display(),
             self.wait.job,

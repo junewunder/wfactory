@@ -21,6 +21,7 @@ pub enum Call {
     Disk(PathBuf),
     Cores,
     MemoryHeld(JobName),
+    CpuUsed(JobName),
     InstallService(Service),
     ServiceEnv(JobName),
     StartService { name: JobName, restart: bool },
@@ -471,8 +472,9 @@ impl Os for Scripted {
         }
     }
 
-    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
-        self.script().cpu_used.get(name).copied()
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        let script = self.record(Call::CpuUsed(name.clone()))?;
+        Ok(script.cpu_used.get(name).copied())
     }
 
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {

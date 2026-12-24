@@ -518,12 +518,15 @@ impl Os for Systemd {
         }
     }
 
-    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
         let unit = name.systemd_unit();
-        let ran = self
-            .systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)
-            .ok()?;
-        ran.succeeded().then(|| parse_cpu_used(&ran.stdout))?
+        let ran = self.systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(parse_cpu_used(&ran.stdout))
     }
 
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {

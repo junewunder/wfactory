@@ -205,6 +205,8 @@ fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
         };
         let did_nothing = os
             .cpu_used(&job.name)
+            .ok()
+            .flatten()
             .filter(|used| *used < NEXT_TO_NO_WORK)
             .map(|used| {
                 format!(
