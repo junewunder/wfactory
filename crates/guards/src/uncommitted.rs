@@ -27,6 +27,9 @@ const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 const FILLED_IN_BY_THE_SHELL: [char; 3] = ['$', '`', '{'];
 const RUNS_AGAIN_OR_LATER: [&str; 3] = ["done", "function", "trap"];
 const DEFINES_A_FUNCTION: &str = "()";
+const READS_NO_OTHER_TREE: [&str; 3] = ["HEAD", "@", "."];
+const IGNORED_IT_MAY_OVERWRITE: &str = "ignored files that the revision it names tracks";
+const UNTRACKED_IT_MAY_OVERWRITE: &str = "untracked files that the revision it names tracks, as all untracked files are over the limit of";
 
 pub fn guard() -> Guard {
     Guard {
@@ -51,6 +54,7 @@ pub fn guard() -> Guard {
                 "git -C ../b clean -fd",
                 "git switch --discard-changes main",
                 "git rm -rf old",
+                "git clean -fd -ename",
                 "bash -c 'git clean -fdx'",
             ]
             .map(Example::runs)
@@ -64,6 +68,9 @@ pub fn guard() -> Guard {
                 "git switch main",
                 "git checkout -b fix",
                 "git rm old",
+                "git clean -nd old",
+                "git clean -fd --dry-run",
+                "git rm -rfn old",
                 "git commit -m 'git reset --hard'",
                 "echo git clean -fd",
             ]
@@ -106,7 +113,43 @@ impl Flags<'_> {
     fn short(&self, letter: char) -> bool {
         self.times_short(letter) > 0
     }
+
+    fn is_a_dry_run(&self, takes_a_value: Option<TakesAValue>) -> bool {
+        let mut is_dry = false;
+        let mut words = self.before_the_dashes();
+        while let Some(word) = words.next() {
+            if word.starts_with("--d") {
+                is_dry = true;
+            } else if word.starts_with("--no-d") {
+                is_dry = false;
+            } else if takes_a_value.is_some_and(|option| word == option.long) {
+                words.next();
+            } else if let Some(letters) =
+                word.strip_prefix('-').filter(|rest| !rest.starts_with('-'))
+            {
+                let value_at = takes_a_value.and_then(|option| letters.find(option.short));
+                let flags = &letters[..value_at.unwrap_or(letters.len())];
+                let shown = flags.split(FILLED_IN_BY_THE_SHELL).next();
+                is_dry |= shown.is_some_and(|shown| shown.contains('n'));
+                if value_at.is_some_and(|at| at + 1 == letters.len()) {
+                    words.next();
+                }
+            }
+        }
+        is_dry
+    }
 }
+
+#[derive(Clone, Copy)]
+struct TakesAValue {
+    short: char,
+    long: &'static str,
+}
+
+const EXCLUDES: TakesAValue = TakesAValue {
+    short: 'e',
+    long: "--exclude",
+};
 
 fn readings(ran: &Ran) -> [&[String]; 2] {
     [&ran.args, &ran.args_as_sh_splits_them]
@@ -147,11 +190,11 @@ fn discards_with(git_arguments: &[String]) -> Discards {
         }
     };
     match name {
-        "clean" => Discards::Always,
+        "clean" => when(!flags.is_a_dry_run(Some(EXCLUDES))),
         "reset" => when(long("--h") || long("--me")),
         "restore" => when(!(long("--st") || short('S')) || long("--w") || short('W')),
         "switch" => when(is_forced() || long("--di")),
-        "rm" => when(is_forced()),
+        "rm" => when(is_forced() && !flags.is_a_dry_run(None)),
         "checkout" if is_forced() || args.iter().any(|arg| arg == "--" || arg == ".") => {
             Discards::Always
         }
@@ -159,6 +202,33 @@ fn discards_with(git_arguments: &[String]) -> Discards {
         "checkout" => Discards::Perhaps,
         _ => Discards::Never,
     }
+}
+
+fn may_write_another_tree(ran: &Ran) -> bool {
+    readings(ran)
+        .into_iter()
+        .filter_map(subcommand)
+        .any(|(name, args)| {
+            let flags = Flags(args);
+            let mut operands = flags
+                .before_the_dashes()
+                .filter(|arg| *arg == "-" || !arg.starts_with('-'));
+            let names_a_tree = operands
+                .next()
+                .is_some_and(|first| !READS_NO_OTHER_TREE.contains(&first));
+            match name {
+                "reset" => names_a_tree && flags.long("--h"),
+                "switch" => names_a_tree,
+                "restore" => flags.short('s') || flags.long("--so"),
+                "checkout" => {
+                    let has_paths = operands.next().is_some()
+                        || args.iter().any(|arg| arg == "--")
+                        || flags.long("--pathspec-from");
+                    names_a_tree && (has_paths || flags.short('f') || flags.long("--fo"))
+                }
+                _ => false,
+            }
+        })
 }
 
 fn may_discard(asked: &Asked<'_>) -> bool {
@@ -236,6 +306,8 @@ struct LostHere {
     discarded: BTreeSet<PathBuf>,
     untracked: BTreeSet<PathBuf>,
     staged_or_unstaged_first: BTreeSet<PathBuf>,
+    may_be_overwritten: BTreeSet<PathBuf>,
+    may_overwrite_uncopied: Vec<String>,
     ignored: Vec<String>,
     may_stage_ignored_first: bool,
     may_lose_ignored: bool,
@@ -252,6 +324,7 @@ impl Call {
                 here.act_on();
             }
             here.leave_out_ignored(top)?;
+            here.copy_what_may_be_overwritten_within_the_limit(top)?;
             if let Some(refused) = here.too_large(top)? {
                 return Ok(Some(refused));
             }
@@ -275,14 +348,16 @@ impl Call {
     fn keep(&self, top: &Path, here: LostHere) -> anyhow::Result<Option<Found>> {
         let mut files = here.discarded;
         files.extend(here.untracked);
+        let uncopied = here.may_overwrite_uncopied;
         let before = Before {
             checkout: top.to_string_lossy().into_owned(),
             session: self.session.clone(),
             command: self.command.clone(),
-            not_kept: here.ignored,
+            not_kept: [uncopied.clone(), here.ignored].concat(),
         };
         let Some(copy) = kept::keep(top, &files, before, self.now)? else {
-            return Ok(None);
+            return Ok((!uncopied.is_empty())
+                .then(|| no_copy(&format!("it may overwrite {}", uncopied.join(", and ")))));
         };
         if let Err(error) = kept::drop_old(top, self.now) {
             tracing::warn!(name: "kept.not_dropped", error = format!("{error:#}"), "kept.not_dropped");
@@ -439,6 +514,9 @@ impl Lost {
                 } else {
                     let changed = uncommitted(&top, "--untracked-files=no")?;
                     here.discarded.extend(changed);
+                    if may_write_another_tree(ran) {
+                        here.add_all_another_tree_may_overwrite(&top)?;
+                    }
                 }
             }
         }
@@ -465,15 +543,35 @@ impl LostHere {
         )?;
         self.staged_or_unstaged_first.extend(files);
         if stages && may_have(ran, |flags| flags.short('f') || flags.long("--fo")) {
-            let ignored = [
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "-z",
-            ];
-            self.may_stage_ignored_first |= !Git::new(top, &ignored).bytes()?.is_empty();
+            self.may_stage_ignored_first |= holds_ignored_files(top)?;
+        }
+        Ok(())
+    }
+
+    fn add_all_another_tree_may_overwrite(&mut self, top: &Path) -> anyhow::Result<()> {
+        let files = uncommitted(top, "--untracked-files=all")?;
+        self.may_be_overwritten.extend(files);
+        let ignored = IGNORED_IT_MAY_OVERWRITE.to_owned();
+        if !self.may_overwrite_uncopied.contains(&ignored) && holds_ignored_files(top)? {
+            self.may_overwrite_uncopied.push(ignored);
+        }
+        Ok(())
+    }
+
+    fn copy_what_may_be_overwritten_within_the_limit(&mut self, top: &Path) -> anyhow::Result<()> {
+        let overwritten = std::mem::take(&mut self.may_be_overwritten);
+        if overwritten.is_empty() {
+            return Ok(());
+        }
+        let mut every = overwritten.clone();
+        every.extend(self.discarded.iter().chain(&self.untracked).cloned());
+        if untracked_over_the_limit(top, &every)?.is_none() {
+            self.discarded.extend(overwritten);
+        } else {
+            self.may_overwrite_uncopied.push(format!(
+                "{UNTRACKED_IT_MAY_OVERWRITE} {} MB",
+                megabytes(MOST_UNTRACKED_BYTES)
+            ));
         }
         Ok(())
     }
@@ -559,25 +657,11 @@ impl LostHere {
     }
 
     fn too_large(&self, top: &Path) -> anyhow::Result<Option<Found>> {
-        let mut sizes: Vec<(u64, &Path)> = self
-            .untracked
-            .union(&self.discarded)
-            .filter_map(|path| {
-                let metadata = top.join(path).symlink_metadata().ok()?;
-                Some((metadata.len(), path.as_path()))
-            })
-            .collect();
-        let whole = |sizes: &[(u64, &Path)]| sizes.iter().map(|(size, _)| size).sum::<u64>();
-        if whole(&sizes) <= MOST_UNTRACKED_BYTES {
+        let files = self.untracked.union(&self.discarded).cloned().collect();
+        let Some(mut sizes) = untracked_over_the_limit(top, &files)? else {
             return Ok(None);
-        }
-        let tracked = Git::new(top, &["ls-files", "-z"]).bytes()?;
-        let tracked: BTreeSet<PathBuf> = fields(&tracked).map(path_of).collect();
-        sizes.retain(|(_, path)| !tracked.contains(*path));
+        };
         let whole = whole(&sizes);
-        if whole <= MOST_UNTRACKED_BYTES {
-            return Ok(None);
-        }
         sizes.sort_by(|one, other| other.cmp(one));
         let largest: Vec<String> = sizes
             .iter()
@@ -600,6 +684,42 @@ impl LostHere {
             },
         }))
     }
+}
+
+fn whole(sizes: &[(u64, &Path)]) -> u64 {
+    sizes.iter().map(|(size, _)| size).sum()
+}
+
+fn untracked_over_the_limit<'a>(
+    top: &Path,
+    files: &'a BTreeSet<PathBuf>,
+) -> anyhow::Result<Option<Vec<(u64, &'a Path)>>> {
+    let mut sizes: Vec<(u64, &Path)> = files
+        .iter()
+        .filter_map(|path| {
+            let metadata = top.join(path).symlink_metadata().ok()?;
+            Some((metadata.len(), path.as_path()))
+        })
+        .collect();
+    if whole(&sizes) <= MOST_UNTRACKED_BYTES {
+        return Ok(None);
+    }
+    let tracked = Git::new(top, &["ls-files", "-z"]).bytes()?;
+    let tracked: BTreeSet<PathBuf> = fields(&tracked).map(path_of).collect();
+    sizes.retain(|(_, path)| !tracked.contains(*path));
+    Ok((whole(&sizes) > MOST_UNTRACKED_BYTES).then_some(sizes))
+}
+
+fn holds_ignored_files(top: &Path) -> anyhow::Result<bool> {
+    let ignored = [
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "-z",
+    ];
+    Ok(!Git::new(top, &ignored).bytes()?.is_empty())
 }
 
 fn uncommitted(top: &Path, untracked: &str) -> anyhow::Result<Vec<PathBuf>> {

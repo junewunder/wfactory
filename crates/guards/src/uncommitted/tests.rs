@@ -237,6 +237,10 @@ fn a_call_that_discards_nothing_gets_no_copy_in_a_dirty_checkout() {
     for command in [
         "git checkout other",
         "git clean -n",
+        "git clean -nd \"$DIR\"",
+        "git clean -fd --dry-run $DIR",
+        "git clean -e name -n \"$DIR\"",
+        "git rm -rfn \"$DIR\"",
         "git reset",
         "git restore --staged .",
         "git checkout -b new $BASE",
@@ -487,6 +491,99 @@ fn a_large_untracked_file_staged_before_a_reset_is_refused_too() {
     assert_eq!(fixture.copies("a"), []);
     fixture.git(&["add", "large.bin"]);
     fixture.told("git reset --hard");
+}
+
+#[test]
+fn a_dry_run_is_never_refused_and_an_excluded_name_is_not_read_as_one() {
+    let fixture = Fixture::new();
+    let large = std::fs::File::create(fixture.at("large.bin")).unwrap();
+    large.set_len(MOST_UNTRACKED_BYTES + 1).unwrap();
+    for command in ["git clean -nd \"$DIR\"", "git clean --dry-run -d \"$DIR\""] {
+        assert_eq!(fixture.asks(command), None, "{command}");
+    }
+    for command in [
+        "git clean -fd \"$DIR\"",
+        "git clean -fd -ename \"$DIR\"",
+        "git clean -fde -n \"$DIR\"",
+        "git clean -fd --exclude -n \"$DIR\"",
+        "git clean -fd -$name",
+        "git clean -n --no-dry-run -fd \"$DIR\"",
+    ] {
+        let refused = fixture.asks(command).unwrap();
+        assert_eq!(refused.answer, Answer::Refuse, "{command}");
+    }
+}
+
+fn with_notes_only_an_older_commit_tracks() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write("notes", b"old");
+    fixture.git(&["add", "notes"]);
+    fixture.git(&["commit", "-q", "-m", "notes"]);
+    fixture.git(&["tag", "old"]);
+    fixture.git(&["rm", "-q", "notes"]);
+    fixture.git(&["commit", "-q", "-m", "no notes"]);
+    fixture.write("notes", RAW);
+    fixture
+}
+
+#[test]
+fn an_untracked_file_a_revision_only_the_shell_knows_may_overwrite_is_in_the_copy() {
+    for command in [
+        "git reset --hard \"$BASE\"",
+        "BASE=$(git merge-base main HEAD); git reset --hard $BASE",
+        "git fetch && git reset --hard origin/new",
+        "git checkout -f \"$BASE\"",
+        "git checkout \"$BASE\" -- notes",
+        "git checkout \"$BASE\" notes",
+        "git checkout old -- \"$f\"",
+        "git switch --discard-changes \"$BASE\"",
+        "git restore --source=\"$BASE\" notes",
+        "git restore -s \"$BASE\" notes",
+    ] {
+        let fixture = with_notes_only_an_older_commit_tracks();
+        fixture.told(command);
+        let files = &fixture.copies("a")[0].files;
+        assert_eq!(files, &[Path::new("notes")], "{command}");
+    }
+    let fixture = with_notes_only_an_older_commit_tracks();
+    fixture.told("git reset --hard \"$BASE\"");
+    fixture.git(&["reset", "-q", "--hard", "old"]);
+    assert_eq!(fixture.read("notes"), b"old");
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.read("notes"), RAW);
+}
+
+#[test]
+fn an_untracked_file_is_not_copied_when_the_command_reads_the_index_or_head() {
+    let fixture = with_notes_only_an_older_commit_tracks();
+    fixture.write("run.log", b"ignored");
+    for command in [
+        "git checkout -- \"$f\"",
+        "git checkout -f -- \"$f\"",
+        "git checkout HEAD -- \"$f\"",
+        "git checkout \"$BRANCH\"",
+        "git restore \"$f\"",
+    ] {
+        assert_eq!(fixture.asks(command), None, "{command}");
+    }
+}
+
+#[test]
+fn what_an_unknown_revision_may_overwrite_and_no_copy_holds_is_told() {
+    let command = "git reset --hard \"$BASE\"";
+    let fixture = Fixture::new();
+    fixture.write("run.log", b"ignored");
+    let told = fixture.told(command);
+    assert!(told.contains("made no copy"), "{told}");
+    assert!(told.contains(IGNORED_IT_MAY_OVERWRITE), "{told}");
+    let large = std::fs::File::create(fixture.at("large.bin")).unwrap();
+    large.set_len(MOST_UNTRACKED_BYTES + 1).unwrap();
+    fixture.write("unstaged", RAW);
+    let told = fixture.told(command);
+    for named in [IGNORED_IT_MAY_OVERWRITE, UNTRACKED_IT_MAY_OVERWRITE] {
+        assert!(told.contains(named), "{told}");
+    }
+    assert_eq!(fixture.copies("a")[0].files, [Path::new("unstaged")]);
 }
 
 #[test]
