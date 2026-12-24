@@ -930,6 +930,22 @@ A port cannot send itself SIGKILL by accident, so that is read as memory running
 A difference already found stands.
 The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
+### The second run of an original has its clock moved
+
+Two runs a moment apart read the same date, so a function that asks what day it is looks stable, and hash seeds do not change that.
+The clock is moved under Python, where every way to read the time ends, because a patch in Python misses the modules written in C.
+A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
+When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
+
+### A recording depends on whole files along the imports
+
+Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
+So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
+A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Folders behind links count too.
+Data files the library reads, installed packages and environment variables are not covered.
+The cost: an edit to an unrelated function in one of those files asks for the recording again.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
