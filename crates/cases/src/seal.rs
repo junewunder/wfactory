@@ -49,7 +49,7 @@ impl LandedTests {
     fn doubt(&self) -> &'static str {
         match self.may_hold_others {
             true => {
-                "\nits landed revision is no merge and does not follow its base directly, so tests of other work that landed in between may be among these: check them, and narrow test_paths in its file"
+                "\nits landed revision neither follows its base directly nor merges into a branch that holds it, so tests of other work that landed in between may be among these: check them, and narrow test_paths in its file"
             }
             false => "",
         }
@@ -148,7 +148,7 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
     let unnamed = match &derived.never_reported_at_base[..] {
         [] => String::new(),
         names => format!(
-            "\nnot named, since the base never reports them, as with tests of other work: {}",
+            "\nnot named, since the base never reports them, as with tests of other work or ones that do not compile or finish there: {}",
             names.join(", ")
         ),
     };
@@ -192,11 +192,11 @@ fn seal(
         "it is synthetic, so no landed tests can seal it: put the sealed files in its directory sealed/ and name them in a table sealed_check in its file",
     )?;
     let tests = landed_tests(root, manifest, past)?;
-    let left_out = tests.left_out();
+    let context = format!("{}{}", tests.left_out(), tests.doubt());
     let derived =
-        derive(root, manifest, past, tests, asked).map_err(|why| match left_out.is_empty() {
+        derive(root, manifest, past, tests, asked).map_err(|why| match context.is_empty() {
             true => why,
-            false => anyhow::anyhow!("{why:#}{left_out}"),
+            false => anyhow::anyhow!("{why:#}{context}"),
         })?;
     written.add_sealed_check(&derived.check)?;
     Ok(derived)
@@ -243,7 +243,7 @@ fn landed_tests(root: &Path, manifest: &Manifest, past: &Past) -> anyhow::Result
     Ok(LandedTests {
         own,
         also_changed_by_others,
-        may_hold_others: merged_into.is_none() && !parents.contains(base),
+        may_hold_others: merged_into.is_none() && parents != [base.as_str()],
     })
 }
 
@@ -305,7 +305,15 @@ fn derive(
     );
     ensure!(
         !at_base.failed.is_empty(),
-        "its base fails ({base_failed_with}), yet every result it reports of the landed ones passes there too with the landed {files} written over it, so none of them tells done from not done. Narrow the command to the landed tests, or write its sealed_check by hand"
+        "its base fails ({base_failed_with}), yet every result it reports of the landed ones passes there too with the landed {files} written over it, so none of them tells done from not done.{} Narrow the command to the landed tests, or write its sealed_check by hand",
+        match &at_base.never[..] {
+            [] => String::new(),
+            never => format!(
+                " It never reports {}: they may not compile or finish there, or print a failure no line of which matches --{FAILED} {:?}.",
+                never.join(", "),
+                results.failed().pattern()
+            ),
+        }
     );
     let names = results.names().iter().cloned().collect();
     Ok(Derived {

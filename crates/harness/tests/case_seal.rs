@@ -259,7 +259,10 @@ fn landed_tests_that_never_run_at_the_base_are_refused() {
     );
     let only_the_old_runs = "grep -q world src/greeting.txt || { echo 'test tests/old.sh ... ok'; exit 101; }; sh run-tests.sh";
     let said = fixture.refused(&["sh", "-c", only_the_old_runs]);
-    assert!(said.contains("passes there too"), "{said}");
+    assert!(
+        said.contains(&format!("It never reports {LANDED_TEST}")),
+        "{said}"
+    );
 }
 
 #[test]
