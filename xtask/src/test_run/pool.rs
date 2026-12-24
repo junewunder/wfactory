@@ -325,7 +325,7 @@ pub fn ended_within(child: Child, limit: Duration) -> std::io::Result<(ResUse, b
     })
 }
 
-fn written_to(file: &File) -> std::io::Result<String> {
+pub fn written_to(file: &File) -> std::io::Result<String> {
     let mut written = vec![0; usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX)];
     file.read_exact_at(&mut written, 0)?;
     Ok(String::from_utf8_lossy(&written).into_owned())

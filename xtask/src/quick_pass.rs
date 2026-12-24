@@ -68,7 +68,7 @@ impl JudgedBy {
     }
 }
 
-fn said_by(root: &Path, program: &mut Command) -> anyhow::Result<String> {
+pub fn said_by(root: &Path, program: &mut Command) -> anyhow::Result<String> {
     program
         .current_dir(root)
         .stdin(Stdio::null())
@@ -220,6 +220,8 @@ fn counts(root: &Path, told_files: &str) -> Option<ReliedOn> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
     use crate::files::tests::git;
     use crate::{CHECK, QUICK, run_steps};
@@ -228,15 +230,21 @@ mod tests {
     const FAILS: &str = "target/fails";
 
     fn runs(root: &Path, name: &str) -> anyhow::Result<()> {
-        let ran = ran(root);
-        std::fs::write(root.join(RAN), format!("{ran}{name}\n"))?;
+        let mut ran = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(root.join(RAN))?;
+        ran.write_all(format!("{name}\n").as_bytes())?;
         let fails = std::fs::read_to_string(root.join(FAILS)).unwrap_or_default();
         anyhow::ensure!(fails != name, "{name} finds a fault");
         Ok(())
     }
 
-    fn ran(root: &Path) -> String {
-        std::fs::read_to_string(root.join(RAN)).unwrap_or_default()
+    fn ran(root: &Path) -> Vec<String> {
+        let ran = std::fs::read_to_string(root.join(RAN)).unwrap_or_default();
+        let mut ran: Vec<String> = ran.lines().map(String::from).collect();
+        ran.sort_unstable();
+        ran
     }
 
     const STEPS: &[Step] = &[
@@ -246,7 +254,7 @@ mod tests {
         Step::builds("clippy", |root| runs(root, "clippy")),
         Step::builds("tests", |root| runs(root, "tests")),
     ];
-    const EACH_STEP: &str = "lint\nhistory\nbridge\nclippy\ntests\n";
+    const EACH_STEP: [&str; 5] = ["bridge", "clippy", "history", "lint", "tests"];
 
     struct Checkout {
         dir: tempfile::TempDir,
@@ -360,7 +368,7 @@ mod tests {
         checkout.commits();
         std::fs::remove_file(checkout.root().join(RAN)).unwrap();
         checkout.is_checked_after(&files).unwrap();
-        assert_eq!(ran(checkout.root()), "history\ntests\n");
+        assert_eq!(ran(checkout.root()), ["history", "tests"]);
     }
 
     #[test]

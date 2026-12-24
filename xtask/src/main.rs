@@ -1,5 +1,6 @@
 mod api_notes;
 mod branch_lint;
+mod bridge;
 #[cfg(test)]
 mod build_profile;
 mod citation_lint;
@@ -30,18 +31,17 @@ mod worth;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
-use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
 use quick_pass::ReliedOn;
 
-use test_run::pool::{LONGER_THAN_ANY_TEST_PROGRAM, ended_within};
-
 const CHECK: &str = "check";
 const LINT: &str = "lint";
 const QUICK: &str = "quick";
 const TEST: &str = "test";
+const BRIDGE_TEST: &str = "wf-t3 bridge test";
+const TESTS: &str = "tests";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -80,18 +80,15 @@ const STEPS: &[Step] = &[
     Step::reads("machines diagrams", machine_diagrams::check),
     Step::reads_commits_too("machine first", machine_first::check),
     Step::reads_commits_too("wf API notes", api_notes::check),
-    Step::tests_without_a_build("wf-t3 bridge test", |root| {
-        check_bridge(
-            root,
-            &mut Command::new("python3"),
-            LONGER_THAN_ANY_TEST_PROGRAM,
-        )
-    }),
+    Step::tests_without_a_build(BRIDGE_TEST, bridge::test_what_changed),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds_and_reads_commits("tests", test_run::run_what_changed),
+    Step::builds_and_reads_commits(TESTS, test_run::run_what_changed),
 ];
 
-const EVERY_TEST: Step = Step::builds_and_reads_commits("tests", test_run::run_every_test);
+const EVERY_TEST: &[Step] = &[
+    Step::tests_without_a_build(BRIDGE_TEST, bridge::test_again),
+    Step::builds_and_reads_commits(TESTS, test_run::run_every_test),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Does {
@@ -297,7 +294,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nThe bridge's test runs beside Clippy and the tests, and its failure is told with theirs at the end.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The bridge's test is kept the same way, by the files of tools/wf-t3, its guide and the version of python3. The output lists each one, and each that runs every time because it may read files outside its package.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -317,11 +314,10 @@ fn check(root: &Path) -> anyhow::Result<()> {
 
 fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
     STEPS.iter().map(move |step| {
-        if every_test && step.name == EVERY_TEST.name {
-            &EVERY_TEST
-        } else {
-            step
-        }
+        EVERY_TEST
+            .iter()
+            .find(|every| every_test && every.name == step.name)
+            .unwrap_or(step)
     })
 }
 
@@ -357,24 +353,37 @@ fn run_steps<'a>(
     steps: impl IntoIterator<Item = &'a Step>,
     passed_quickly: Option<&ReliedOn>,
 ) -> anyhow::Result<()> {
-    let mut failed = Vec::new();
-    for step in steps {
-        if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
-            println!(
-                "xtask {verb}: {}: not run again, it passed in {}",
-                step.name,
-                relied_on.told()
-            );
-            continue;
+    let failed = std::thread::scope(|scope| {
+        let mut failed = Vec::new();
+        let mut beside_the_builds = Vec::new();
+        for step in steps {
+            if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
+                println!(
+                    "xtask {verb}: {}: not run again, it passed in {}",
+                    step.name,
+                    relied_on.told()
+                );
+                continue;
+            }
+            if step.does == Does::Builds && !failed.is_empty() {
+                break;
+            }
+            println!("xtask {verb}: {}", step.name);
+            if step.does == Does::TestsWithoutABuild {
+                beside_the_builds.push((step, scope.spawn(|| step.run(root))));
+            } else if let Err(error) = step.run(root) {
+                failed.push((step, error));
+            }
         }
-        if step.does == Does::Builds && !failed.is_empty() {
-            break;
+        for (step, running) in beside_the_builds {
+            match running.join() {
+                Ok(Ok(())) => println!("xtask {verb}: {}: passed", step.name),
+                Ok(Err(error)) => failed.push((step, error)),
+                Err(panicked) => std::panic::resume_unwind(panicked),
+            }
         }
-        println!("xtask {verb}: {}", step.name);
-        if let Err(error) = step.run(root) {
-            failed.push((step, error));
-        }
-    }
+        failed
+    });
     reported_together(failed)?;
     println!("xtask {verb}: all passed");
     Ok(())
@@ -388,7 +397,14 @@ fn reported_together(failed: Vec<(&Step, anyhow::Error)>) -> anyhow::Result<()> 
         a_lint: failed.iter().any(|(step, _)| step.does == Does::OnlyReads),
         every_message: failed
             .iter()
-            .map(|(step, error)| format!("{}: {error:#}", step.name))
+            .map(|(step, error)| {
+                let told = format!("{}: {error:#}", step.name);
+                if failed.len() > 1 {
+                    test_run::set_apart_from_the_list(&told)
+                } else {
+                    told
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     };
@@ -447,25 +463,6 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
         bail!("{failure}");
     }
     Ok(())
-}
-
-fn check_bridge(root: &Path, python: &mut Command, limit: Duration) -> anyhow::Result<()> {
-    let bridge = start(
-        python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
-        "install python3",
-    )?;
-    let (used, past_its_limit) = ended_within(bridge, limit)?;
-    if used.status.success() {
-        return Ok(());
-    }
-    if past_its_limit {
-        bail!(
-            "tools/wf-t3/test_bridge.py had not ended after {limit:?}, so the check ended it: the trace it printed before that shows where it waited, so give that wait an end that says what it waited for"
-        );
-    }
-    bail!(
-        "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
-    )
 }
 
 #[cfg(test)]
@@ -545,7 +542,7 @@ mod tests {
             .filter(|(usual, every)| !std::ptr::fn_addr_eq(usual.run, every.run))
             .map(|(usual, _)| usual.name)
             .collect();
-        assert_eq!(changed, ["tests"]);
+        assert_eq!(changed, [BRIDGE_TEST, TESTS]);
         let asked = |flags: &[&str]| {
             AskedToCheck::try_parse_from(["check"].iter().chain(flags))
                 .map(|asked| asked.every_test)
@@ -723,6 +720,52 @@ mod tests {
         assert!(error.is_some() && ran_the_test, "{error:?}");
     }
 
+    fn meets(root: &Path, mine: &str, other: &str) -> anyhow::Result<()> {
+        std::fs::write(root.join(mine), "")?;
+        for _ in 0..600 {
+            if root.join(other).exists() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        bail!("{mine} never ran at the same time as {other}")
+    }
+
+    #[test]
+    fn a_test_that_needs_no_build_runs_beside_the_builds() {
+        let (error, _) = ran(&[
+            Step::tests_without_a_build("bridge test", |root| meets(root, "bridge", "clippy")),
+            Step::builds("cargo clippy", |root| meets(root, "clippy", "bridge")),
+        ]);
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    #[test]
+    fn a_failure_beside_the_builds_is_named_with_theirs_and_hides_behind_no_listed_test() {
+        fn lists_a_failed_test(_: &Path) -> anyhow::Result<()> {
+            bail!("1 failed:\nfailed test: one/tests/one.rs: a")
+        }
+        let alone = [Step::builds(TESTS, lists_a_failed_test)];
+        let listed = |steps: &[Step]| {
+            let told = told(&ran(steps).0.unwrap());
+            let listed = told.lines().any(|line| line.starts_with("failed test: "));
+            (told, listed)
+        };
+        assert!(listed(&alone).1);
+        let (told, listed) = listed(&[
+            Step::tests_without_a_build("bridge test", fails_to_build),
+            Step::builds("cargo clippy", passes),
+            Step::builds(TESTS, lists_a_failed_test),
+        ]);
+        for named in ["bridge test: the build is broken", "one/tests/one.rs: a"] {
+            assert!(told.contains(named), "{told}");
+        }
+        assert!(
+            !listed,
+            "WFACTORY_RED_BASE=compare lands a change whose listed tests all fail at its base too, so a failed bridge beside them must leave no list: {told}"
+        );
+    }
+
     #[test]
     fn failures_together_give_no_verdict_only_when_none_of_them_is_a_finding() {
         let missing = Step::reads("wf-t3 bridge test", cannot_start);
@@ -743,63 +786,6 @@ mod tests {
             error.to_string().contains("install the interpreter"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn missing_python_gives_no_verdict_but_a_failed_bridge_does() -> anyhow::Result<()> {
-        let bin = tempfile::tempdir()?;
-        let bridge = || {
-            check_bridge(
-                bin.path(),
-                Command::new("python3").env("PATH", bin.path()),
-                LONGER_THAN_ANY_TEST_PROGRAM,
-            )
-            .err()
-            .context("the synthetic bridge must not pass")
-        };
-        let missing = bridge()?;
-        assert!(
-            missing.is::<CouldNotStart>(),
-            "classify a missing interpreter at spawn"
-        );
-        assert_eq!(error_exit(&missing), ExitCode::from(75));
-        assert!(missing.to_string().contains("install python3"));
-
-        os::write_program(
-            bin.path().join("python3"),
-            "#!/bin/sh\necho 'cannot run python3' >&2\nexit 1\n",
-        )?;
-        let failed = bridge()?;
-        assert_eq!(
-            error_exit(&failed),
-            ExitCode::FAILURE,
-            "a started interpreter can report a failed test"
-        );
-        assert_eq!(
-            error_exit(&failed.context("cannot run python3")),
-            ExitCode::FAILURE,
-            "classify errors by type even when the diagnostic says cannot run"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_bridge_test_that_never_ends_is_ended_and_named() -> anyhow::Result<()> {
-        let bin = tempfile::tempdir()?;
-        let endless = bin.path().join("python3");
-        os::write_program(&endless, "#!/bin/sh\nwhile :; do sleep 0.1; done\n")?;
-        let limit = Duration::from_millis(300);
-        let error = check_bridge(bin.path(), &mut Command::new(&endless), limit)
-            .err()
-            .context("a test that never ends must not pass")?;
-        assert_eq!(error_exit(&error), ExitCode::FAILURE);
-        assert!(
-            error
-                .to_string()
-                .starts_with("tools/wf-t3/test_bridge.py had not ended after 300ms"),
-            "{error}"
-        );
-        Ok(())
     }
 
     #[test]
