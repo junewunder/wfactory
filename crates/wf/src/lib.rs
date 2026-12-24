@@ -111,7 +111,7 @@ const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 
 pub fn plain_main(revision: Revision) -> ExitCode {
     revision.names_this_program();
-    let cli = match meant::matches(Cli::command(), std::env::args_os())
+    let cli = match meant::matches(Cli::command(), Cli::command, std::env::args_os())
         .and_then(|matches| Cli::from_arg_matches(&matches))
     {
         Ok(cli) => cli,
