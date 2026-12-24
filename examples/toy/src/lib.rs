@@ -673,6 +673,7 @@ pub const IDLE_MS_ENV: &str = "TOY_IDLE_MS";
 pub const KEEPER_PATH_ENV: &str = "TOY_KEEPER_PATH";
 pub const SHARED_CHANGE: &str = "shared-change";
 pub const GATED_BY_TESTS: &str = "gated-by-tests";
+pub const UNDOES: &str = "undo";
 pub const SHARED_PATTERNS: [&str; 4] = [
     "src/toy/__init__.py",
     "src/toy/_*.py",

@@ -19,6 +19,8 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
             children: tracker.children(id)?,
             made_like: tracker.made_like(id)?,
             made_from: tracker.made_from(id)?,
+            undoes: tracker.undoes(id)?,
+            undone_by: tracker.undone_by(id)?,
             transitions,
             candidates: tracker.candidates(id)?,
         })
@@ -40,6 +42,10 @@ struct Shown {
     made_like: Option<Unit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     made_from: Vec<Unit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undoes: Option<Unit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undone_by: Option<Unit>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
 }
@@ -113,6 +119,17 @@ impl Render for Shown {
         }
         lines.extend(self.made_like.iter().map(made_like_line));
         lines.extend(self.made_from.iter().map(made_from_line));
+        lines.extend(self.undoes.iter().map(|undone| {
+            format!(
+                "undoes unit {} {:?} ({})",
+                undone.id, undone.title, undone.state
+            )
+        }));
+        lines.extend(
+            self.undone_by
+                .iter()
+                .map(|by| format!("undone by unit {} {:?} ({})", by.id, by.title, by.state)),
+        );
         if !self.unit.payload.is_null() {
             lines.push(format!("payload: {}", self.unit.payload));
         }

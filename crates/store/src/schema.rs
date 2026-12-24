@@ -1269,6 +1269,17 @@ CREATE INDEX made_like_earlier ON made_like(earlier);
 ",
         then: None,
     },
+    Migration {
+        name: "undoes",
+        sql: "
+CREATE TABLE undoes (
+  unit INTEGER PRIMARY KEY REFERENCES unit(id),
+  undone INTEGER NOT NULL REFERENCES unit(id) CHECK (undone != unit)
+) STRICT;
+CREATE INDEX undoes_undone ON undoes(undone);
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

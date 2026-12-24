@@ -15,7 +15,7 @@ use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
-use crate::resolver::Resolver;
+use crate::resolver::{Resolver, write_again_after_a_merge};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said};
 use crate::wait_on::Wait;
@@ -911,6 +911,7 @@ impl Cx<'_> {
                             Some(base_moved) => base_moved,
                             None => continue,
                         },
+                        &pull_request.resolvers,
                     )? {
                         BaseSeen::MergedAlready { commit } => {
                             return self.landed(&opened, &commit, gated.as_deref());
@@ -927,7 +928,13 @@ impl Cx<'_> {
                                 ));
                             }
                             rechecks += 1;
-                            head = self.push_fix(workspace, &opened, &merged, &mut findings)?;
+                            head = self.push_fix(
+                                workspace,
+                                &opened,
+                                &merged,
+                                &pull_request.resolvers,
+                                &mut findings,
+                            )?;
                             ungated = Some(head.clone());
                             merges = pull_request.merges;
                             continue;
@@ -1052,7 +1059,9 @@ impl Cx<'_> {
                             head: &head,
                             merge_base_branch,
                         },
-                        |cx, _| Ok(cx.sync(workspace, merge_base_branch)?),
+                        |cx, _| {
+                            Ok(cx.sync(workspace, merge_base_branch, &pull_request.resolvers)?)
+                        },
                     )?;
                     self.resolve_conflicts(
                         workspace,
@@ -1082,7 +1091,13 @@ impl Cx<'_> {
                             ),
                         });
                     }
-                    head = self.push_fix(workspace, &opened, &synced.head, &mut findings)?;
+                    head = self.push_fix(
+                        workspace,
+                        &opened,
+                        &synced.head,
+                        &pull_request.resolvers,
+                        &mut findings,
+                    )?;
                     ungated = Some(head.clone());
                     merges = pull_request.merges;
                     continue;
@@ -1231,7 +1246,13 @@ impl Cx<'_> {
                 }
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             }
-            head = self.push_fix(workspace, &opened, checked.commit(), &mut findings)?;
+            head = self.push_fix(
+                workspace,
+                &opened,
+                checked.commit(),
+                &pull_request.resolvers,
+                &mut findings,
+            )?;
             unpushed_fix = None;
             if head == checked.commit() {
                 if findings.is_none() && pull_request.has_checks() {
@@ -1551,6 +1572,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         opened: &Opened,
         commit: &str,
+        resolvers: &[Resolver],
         findings: &mut Option<Fix>,
     ) -> Result<String, Stop> {
         let input = NumberedInput {
@@ -1558,7 +1580,7 @@ impl Cx<'_> {
             head: commit,
         };
         let pushed: Pushed = self.step(PULL_REQUEST_PUSH_STEP, &input, |cx, in_flight| {
-            Ok(cx.push_branch(workspace, in_flight.resuming, true)?)
+            Ok(cx.push_branch(workspace, in_flight.resuming, true, resolvers)?)
         })?;
         match pushed {
             Pushed::To { head } => Ok(head),
@@ -1588,7 +1610,12 @@ impl Cx<'_> {
             }
             .into());
         }
-        let (head, redo) = match self.push_branch(workspace, resuming, already.is_some())? {
+        let (head, redo) = match self.push_branch(
+            workspace,
+            resuming,
+            already.is_some(),
+            &pull_request.resolvers,
+        )? {
             Pushed::To { head } => (head, None),
             Pushed::Conflicts { ours } => (
                 self.git().head(&workspace.path).map_err(Error::from)?,
@@ -1651,6 +1678,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         resuming: bool,
         shared: bool,
+        resolvers: &[Resolver],
     ) -> Result<Pushed, Error> {
         let git = self.git();
         let path = &workspace.path;
@@ -1681,6 +1709,7 @@ impl Cx<'_> {
                     git.run(path, &["reset", "-q", "--hard", theirs])?;
                     return Ok(Pushed::Conflicts { ours });
                 }
+                self.write_again_what_a_merge_left_stale(path, &ours, theirs, resolvers)?;
             }
             let head = git.head(path)?;
             git.run(path, &["fetch", "-q", remote])?;
@@ -1709,6 +1738,27 @@ impl Cx<'_> {
         })
     }
 
+    fn write_again_what_a_merge_left_stale(
+        &self,
+        path: &Path,
+        before: &str,
+        merged_in: &str,
+        resolvers: &[Resolver],
+    ) -> Result<(), Error> {
+        let not_written =
+            write_again_after_a_merge(&self.git(), path, before, merged_in, resolvers)?;
+        if let Some(not_written) = not_written {
+            tracing::warn!(
+                name: "pull_request.not_written_again",
+                unit = self.unit.id.0,
+                attempt = self.attempt,
+                why = not_written.why(),
+                "pull_request.not_written_again"
+            );
+        }
+        Ok(())
+    }
+
     fn refuse_if_the_pull_request_brings_back(
         &self,
         workspace: &Workspace,
@@ -1729,7 +1779,12 @@ impl Cx<'_> {
         self.refuse_to_bring_back_keeping(path, pushed, unpushed_fix)
     }
 
-    fn sync(&self, workspace: &Workspace, merge_base_branch: bool) -> Result<Synced, Error> {
+    fn sync(
+        &self,
+        workspace: &Workspace,
+        merge_base_branch: bool,
+        resolvers: &[Resolver],
+    ) -> Result<Synced, Error> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
@@ -1757,6 +1812,7 @@ impl Cx<'_> {
         args.extend(["merge", "-q", "--no-edit", &upstream]);
         let ran = git.ran(path, &args)?;
         if ran.code == Some(0) {
+            self.write_again_what_a_merge_left_stale(path, &head, &upstream, resolvers)?;
             return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;
@@ -1919,6 +1975,7 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         base_moved: BaseMoved,
+        resolvers: &[Resolver],
     ) -> Result<BaseSeen, Stop> {
         let BaseMoved::Rechecks { .. } = base_moved else {
             return Ok(BaseSeen::Contained);
@@ -1933,7 +1990,7 @@ impl Cx<'_> {
                 head,
                 merge_base_branch: true,
             },
-            |cx, _| Ok(cx.sync(workspace, true)?),
+            |cx, _| Ok(cx.sync(workspace, true, resolvers)?),
         )?;
         let seen = if !synced.conflicted.is_empty() {
             BaseSeen::Conflicts
