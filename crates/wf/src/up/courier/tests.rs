@@ -1,0 +1,441 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender as Told, channel};
+use std::sync::{Arc, Mutex};
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{Clock, Keeper, Kept, VirtualClock};
+use os::{Observed, Scripted};
+use store::Store;
+use tracker::{
+    AskedBy, Cause, LONGEST_MESSAGE_PAUSE, Message, MessageOption, NewQuestion, NewsKind,
+    QuestionOption, Runs, StopTime, Tracker, UnitId, Up,
+};
+
+use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, Sender};
+use crate::up::{KEEP_EVERY, keep};
+
+const LEASE: SignedDuration = SignedDuration::from_hours(12);
+const A_MINUTE: SignedDuration = SignedDuration::from_mins(1);
+
+type Sent = Arc<Mutex<Vec<(Timestamp, Message)>>>;
+type Answers = Result<(), String>;
+
+struct Factory {
+    dir: tempfile::TempDir,
+    clock: Arc<VirtualClock>,
+    os: Scripted,
+    sent: Sent,
+    began: Timestamp,
+}
+
+fn open(path: &Path) -> Store {
+    Store::open(path, uuid::Uuid::from_u128(1)).unwrap()
+}
+
+fn close_the_run(path: &Path, now: Timestamp) {
+    let mut store = open(path);
+    let mut runs = Runs::new(&mut store);
+    if let Some(run) = runs.open_run().unwrap() {
+        assert!(runs.close(&run, || now).unwrap());
+    }
+}
+
+impl Factory {
+    fn with_a_run(until: StopTime) -> Factory {
+        let began = Timestamp::from_second(1_800_000_000).unwrap();
+        let factory = Factory {
+            dir: tempfile::tempdir().unwrap(),
+            clock: Arc::new(VirtualClock::new(began)),
+            os: Scripted::new(),
+            sent: Sent::default(),
+            began,
+        };
+        factory.os.on_start(|_| {
+            vec![Observed::Running {
+                pid: 7,
+                memory_in_use: None,
+            }]
+        });
+        let up = Up {
+            lanes: Some(1),
+            until,
+            ..Up::default()
+        };
+        Runs::new(&mut factory.store()).up(&up, began).unwrap();
+        factory
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("state.db")
+    }
+
+    fn store(&self) -> Store {
+        open(&self.path())
+    }
+
+    fn unit_claimed_by(&self, title: &str, holder: &str) -> (UnitId, u32) {
+        let mut store = self.store();
+        let mut tracker = Tracker::new(&mut store);
+        let now = self.clock.now();
+        let unit = tracker
+            .add(title, "a body to keep home", "unit", now)
+            .unwrap();
+        let claim = tracker.claim(holder, LEASE, now).unwrap().unwrap();
+        assert_eq!(claim.unit.id, unit);
+        (unit, claim.attempt)
+    }
+
+    fn stick(&self, title: &str, cause: Cause) {
+        let (unit, attempt) = self.unit_claimed_by(title, "lane-2");
+        Tracker::new(&mut self.store())
+            .escalate_with_cause(
+                unit,
+                attempt,
+                "a report to keep home",
+                cause,
+                self.clock.now(),
+            )
+            .unwrap();
+    }
+
+    fn sender(&self, answer: impl Fn(usize) -> Answers + Send + Sync + 'static) -> Sender {
+        let (sent, clock) = (Arc::clone(&self.sent), Arc::clone(&self.clock));
+        Arc::new(move |message: &Message| {
+            let tries = {
+                let mut sent = sent.lock().unwrap();
+                sent.push((clock.now(), message.clone()));
+                sent.len()
+            };
+            answer(tries)
+        })
+    }
+
+    fn courier<'a>(
+        &'a self,
+        tiers: &'a BTreeMap<NewsKind, tracker::Tier>,
+        sender: Sender,
+    ) -> Courier<'a> {
+        Courier::new(self.store(), &*self.clock, "toy", tiers, sender)
+    }
+
+    fn sent(&self) -> Vec<(Timestamp, Message)> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    fn kinds_sent(&self) -> Vec<NewsKind> {
+        self.sent().iter().map(|(_, sent)| sent.kind).collect()
+    }
+
+    fn keep(&self, sender: Sender) -> Kept {
+        let (mut store, mut down_store) = (self.store(), self.store());
+        let output_dir = self.dir.path().join("jobs");
+        let launch = |member: lane::Member, _: &tracker::Run| jobs::Request {
+            merge_check: false,
+            sandbox: None,
+            command: vec![String::from("/bin/toy"), member.to_string()],
+            dir: self.dir.path().to_path_buf(),
+            env: BTreeMap::new(),
+            output_dir: output_dir.clone(),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: None,
+            tag: None,
+        };
+        let build = os::Build::of(b"build");
+        let file_build = |_: &Path| Ok(build.clone());
+        let mut keeper = Keeper::new(
+            &mut store,
+            &self.os,
+            &*self.clock,
+            &launch,
+            build.clone(),
+            &file_build,
+        );
+        let tiers = BTreeMap::new();
+        keep(
+            &mut keeper,
+            &mut down_store,
+            Some(&mut self.courier(&tiers, sender)),
+            &mut |_| Ok(()),
+            |_| Ok(false),
+            || Ok(()),
+        )
+        .unwrap()
+    }
+
+    fn fault(&self) -> Option<crate::status::Fault> {
+        let mut store = self.store();
+        let landers = crate::status::Landers {
+            branch: "main",
+            scopes: None,
+        };
+        let now = self.clock.now();
+        let mut shown =
+            crate::status::status(&mut store, &self.os, now, None, &landers, None).unwrap();
+        shown.with_messages(&store).unwrap();
+        shown
+            .faults
+            .into_iter()
+            .find(|fault| fault.key == "messages_not_taken")
+    }
+}
+
+#[test]
+fn a_question_reaches_the_sender_within_a_minute_while_the_only_lane_is_in_a_long_session() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    let (asker, attempt) = factory.unit_claimed_by("Name\nthe maps", "lane-2");
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let asked_at = factory.began + SignedDuration::from_mins(10);
+    let ends_at = factory.began + SignedDuration::from_mins(20);
+    let (path, asked) = (factory.path(), Mutex::new(false));
+    factory.clock.on_sleep(move |now| {
+        if now >= asked_at && !std::mem::replace(&mut *asked.lock().unwrap(), true) {
+            let option = |key: &str, label: &str| QuestionOption {
+                key: key.to_owned(),
+                label: label.to_owned(),
+                changes: String::from("a change to keep home"),
+            };
+            Tracker::new(&mut open(&path))
+                .add_question(
+                    &NewQuestion {
+                        title: "Which names?",
+                        detail: "a detail to keep home",
+                        options: &[option("short", "Short ones"), option("long", "Long ones")],
+                        asked_by: Some(AskedBy {
+                            unit: asker,
+                            attempt,
+                        }),
+                        ..NewQuestion::default()
+                    },
+                    now,
+                )
+                .unwrap();
+        }
+        if now >= ends_at {
+            close_the_run(&path, now);
+        }
+    });
+    assert_eq!(factory.keep(factory.sender(|_| Ok(()))), Kept::NoRun);
+    let sent = factory.sent();
+    assert_eq!(
+        factory.kinds_sent(),
+        [NewsKind::QuestionAsked, NewsKind::RunEnded]
+    );
+    let waited = sent[0].0.duration_since(asked_at);
+    assert!(waited <= A_MINUTE, "the question waited {waited:#}");
+    let option = |key: &str, label: &str| MessageOption {
+        key: key.to_owned(),
+        label: label.to_owned(),
+    };
+    assert_eq!(
+        sent[0].1,
+        Message {
+            kind: NewsKind::QuestionAsked,
+            factory: String::from("toy"),
+            line: format!("question asked by unit {asker} \"Name the maps\": Which names?"),
+            options: vec![option("short", "Short ones"), option("long", "Long ones")],
+        }
+    );
+    assert_eq!(
+        factory.os.starts().len(),
+        3,
+        "the two lanes that hold a unit and the lander each started once and never ended"
+    );
+}
+
+#[test]
+fn the_end_of_a_run_is_sent_before_the_keeper_that_closed_it_ends() {
+    let stop = Timestamp::from_second(1_800_000_000).unwrap() + A_MINUTE;
+    let factory = Factory::with_a_run(StopTime::At(stop));
+    factory.os.on_start(|_| {
+        vec![Observed::Ended(os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: None,
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        })]
+    });
+    let kept = factory.keep(factory.sender(|_| Ok(())));
+    assert!(matches!(kept, Kept::Closed(_)), "{kept:?}");
+    let lines: Vec<String> = factory
+        .sent()
+        .into_iter()
+        .map(|(_, sent)| sent.line)
+        .collect();
+    assert_eq!(lines, ["run ended: run 1"]);
+}
+
+#[test]
+fn a_keeper_gives_up_on_the_last_messages_after_a_minute_and_the_next_one_sends_them() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    close_the_run(&factory.path(), factory.began);
+    factory.clock.advance(A_MINUTE);
+    let tiers = BTreeMap::new();
+    factory
+        .courier(&tiers, factory.sender(|_| Ok(())))
+        .carry_the_last_ones();
+    assert_eq!(factory.sent(), [], "what came before the sender is not new");
+
+    factory.stick("Fold the maps", Cause::NeedsOwner);
+    let gave_up_from = factory.clock.now();
+    factory
+        .courier(&tiers, factory.sender(|_| Err(String::from("no route"))))
+        .carry_the_last_ones();
+    let took = factory.clock.now().duration_since(gave_up_from);
+    assert!(
+        took >= LAST_ONES_WITHIN && took < LAST_ONES_WITHIN + A_MINUTE,
+        "{took:#}"
+    );
+    let tries = factory.sent().len();
+    assert!(tries > 1, "{tries}");
+    factory.clock.advance(LONGEST_MESSAGE_PAUSE);
+    factory
+        .courier(&tiers, factory.sender(|_| Ok(())))
+        .carry_the_last_ones();
+    let since = factory.kinds_sent().split_off(tries);
+    assert!(since.contains(&NewsKind::UnitStuck), "{since:?}");
+    assert_eq!(factory.fault(), None);
+}
+
+#[test]
+fn a_message_whose_keeper_was_killed_before_it_recorded_the_answer_comes_once_more() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let tiers = BTreeMap::new();
+    let (release, held): (Told<()>, Receiver<()>) = channel();
+    let held = Mutex::new(held);
+    let never_answers = factory.sender(move |_| {
+        let _ = held.lock().unwrap().recv();
+        Ok(())
+    });
+    factory.courier(&tiers, factory.sender(|_| Ok(()))).carry();
+    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Colour the maps", Cause::NeedsOwner);
+    let mut killed = factory.courier(&tiers, never_answers);
+    killed.carry();
+    drop(killed);
+    drop(release);
+
+    for _ in 0..3 {
+        let mut next = factory.courier(&tiers, factory.sender(|_| Ok(())));
+        for _ in 0..30 {
+            next.carry();
+            factory.clock.advance(KEEP_EVERY);
+        }
+        next.hear_the_one_on_its_way();
+    }
+    let mut lines: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, message) in factory.sent() {
+        *lines.entry(message.line).or_default() += 1;
+    }
+    assert_eq!(
+        lines,
+        BTreeMap::from([
+            (String::from("unit stuck: unit 2 \"Name the maps\""), 2),
+            (String::from("unit stuck: unit 3 \"Colour the maps\""), 1),
+        ])
+    );
+}
+
+#[test]
+fn a_sender_that_fails_is_tried_again_with_growing_pauses_and_status_says_so_until_it_takes_it() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let tiers = BTreeMap::new();
+    let sender = factory.sender(|tries| match tries {
+        1 | 2 | 4 => Err(String::from("no route")),
+        3 => panic!("the third try panics"),
+        _ => Ok(()),
+    });
+    let mut courier = factory.courier(&tiers, sender);
+    courier.carry();
+    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.clock.advance(SignedDuration::from_secs(10));
+    let failed_since = factory.clock.now();
+    while factory.sent().len() < 4 {
+        courier.carry();
+        factory.clock.advance(SignedDuration::from_secs(1));
+    }
+    courier.hear_the_one_on_its_way();
+    let fault = factory.fault().unwrap();
+    assert!(
+        fault.since >= failed_since && fault.since <= failed_since + ANSWERS_WITHIN,
+        "{fault:?}"
+    );
+    for says in ["unit 2", "Name the maps", "no route"] {
+        assert!(fault.reason.contains(says), "{fault:?}");
+    }
+    while factory.sent().len() < 5 {
+        courier.carry();
+        factory.clock.advance(SignedDuration::from_secs(1));
+    }
+    courier.hear_the_one_on_its_way();
+    assert_eq!(factory.fault(), None);
+    let sent = factory.sent();
+    let pauses: Vec<SignedDuration> = sent
+        .windows(2)
+        .map(|two| two[1].0.duration_since(two[0].0))
+        .collect();
+    for (pause, least) in pauses.iter().zip([10, 20, 40, 80]) {
+        assert!(*pause >= SignedDuration::from_secs(least), "{pauses:?}");
+    }
+}
+
+#[test]
+fn a_sender_that_hangs_holds_up_neither_the_keeper_nor_another_message() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let tiers = BTreeMap::new();
+    let (release, held): (Told<()>, Receiver<()>) = channel();
+    let held = Mutex::new(held);
+    let sender = factory.sender(move |tries| {
+        if tries == 1 {
+            let _ = held.lock().unwrap().recv();
+        }
+        Ok(())
+    });
+    let mut courier = factory.courier(&tiers, sender);
+    courier.carry();
+    factory.stick("Name the maps", Cause::NeedsOwner);
+    factory.stick("Colour the maps", Cause::NeedsOwner);
+    factory.clock.advance(SignedDuration::from_secs(10));
+    courier.carry();
+    assert_eq!(
+        factory.sent().len(),
+        1,
+        "carry comes back without an answer"
+    );
+    factory.clock.advance(ANSWERS_WITHIN);
+    courier.carry();
+    courier.hear_the_one_on_its_way();
+    let sent = factory.sent();
+    assert!(sent[1].1.line.contains("Colour the maps"), "{sent:?}");
+    let fault = factory.fault().unwrap();
+    assert!(fault.reason.contains("gave no answer within"), "{fault:?}");
+    drop(release);
+}
+
+#[test]
+fn one_cause_that_stops_many_units_is_one_message() {
+    let factory = Factory::with_a_run(StopTime::Keep);
+    factory.unit_claimed_by("Fold the maps", "lane-1");
+    let tiers = BTreeMap::new();
+    let mut courier = factory.courier(&tiers, factory.sender(|_| Ok(())));
+    courier.carry();
+    for title in ["Name the maps", "Colour the maps", "Sell the maps"] {
+        factory.stick(title, Cause::Network);
+        factory.clock.advance(SignedDuration::from_secs(10));
+        courier.carry();
+        courier.hear_the_one_on_its_way();
+    }
+    let lines: Vec<String> = factory
+        .sent()
+        .into_iter()
+        .map(|(_, sent)| sent.line)
+        .collect();
+    assert_eq!(lines, ["unit stuck: unit 2 \"Name the maps\""]);
+}

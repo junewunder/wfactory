@@ -345,6 +345,12 @@ field Measured::commit: String
 field Measured::judged: Judged
 field Measured::output_tail: Option<String>
 field Measured::tree: Option<String>
+field Message::factory: String
+field Message::kind: NewsKind
+field Message::line: String
+field Message::options: Vec<MessageOption>
+field MessageOption::key: String
+field MessageOption::label: String
 field NewUnit::body: &'a str
 field NewUnit::kind: &'a str
 field NewUnit::labels: &'a [String]
@@ -1471,6 +1477,9 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptMessage::column: &'static str
+field tracker::error::Error::CorruptMessage::id: i64
+field tracker::error::Error::CorruptMessage::value: String
 field tracker::error::Error::CorruptOpenedSession::column: &'static str
 field tracker::error::Error::CorruptOpenedSession::id: i64
 field tracker::error::Error::CorruptOpenedSession::value: String
@@ -1924,6 +1933,7 @@ fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
 fn Factory::requires(self, &str) -> Factory, in impl Factory
 fn Factory::scope(self, Scope) -> Factory, in impl Factory
 fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
+fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory
@@ -2070,6 +2080,7 @@ fn MayChange::patterns(&self) -> &[String], in impl MayChange
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
 fn NewsKind::name(self) -> &'static str, in impl NewsKind
+fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
@@ -2585,6 +2596,8 @@ impl Clone for Measured
 impl Clone for MergeMethod
 impl Clone for MergedFiles
 impl Clone for Merges
+impl Clone for Message
+impl Clone for MessageOption
 impl Clone for NewUnit
 impl Clone for NewsKind
 impl Clone for NoVerdictRun
@@ -3014,6 +3027,8 @@ impl Eq for Measured
 impl Eq for MergeMethod
 impl Eq for MergedFiles
 impl Eq for Merges
+impl Eq for Message
+impl Eq for MessageOption
 impl Eq for NewUnit
 impl Eq for NewsKind
 impl Eq for NoVerdictRun
@@ -3373,6 +3388,8 @@ impl PartialEq for Measured
 impl PartialEq for MergeMethod
 impl PartialEq for MergedFiles
 impl PartialEq for Merges
+impl PartialEq for Message
+impl PartialEq for MessageOption
 impl PartialEq for NewUnit
 impl PartialEq for NewsKind
 impl PartialEq for NoVerdictRun
@@ -3679,6 +3696,7 @@ impl serde::Deserialize for MayChange
 impl serde::Deserialize for MergeMethod
 impl serde::Deserialize for MergedFiles
 impl serde::Deserialize for Merges
+impl serde::Deserialize for MessageOption
 impl serde::Deserialize for On
 impl serde::Deserialize for Pause
 impl serde::Deserialize for PermissionMode
@@ -3771,6 +3789,8 @@ impl serde::Serialize for Measured
 impl serde::Serialize for MergeMethod
 impl serde::Serialize for MergedFiles
 impl serde::Serialize for Merges
+impl serde::Serialize for Message
+impl serde::Serialize for MessageOption
 impl serde::Serialize for NewsKind
 impl serde::Serialize for NoVerdictRun
 impl serde::Serialize for On
@@ -3976,6 +3996,8 @@ impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
 impl std::fmt::Debug for MergedFiles
 impl std::fmt::Debug for Merges
+impl std::fmt::Debug for Message
+impl std::fmt::Debug for MessageOption
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
@@ -4437,6 +4459,8 @@ struct LatestStackGate, open
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
+struct Message, open
+struct MessageOption, open
 struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OpenPullRequest, open
@@ -5221,6 +5245,7 @@ variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptMessage {}
 variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptPlannedCommand {}
 variant tracker::error::Error::CorruptProbe {}

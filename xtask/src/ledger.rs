@@ -65,6 +65,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A keeper that fails is started again after five seconds",
     },
     Promise {
+        name: "a-message-is-sent-until-it-is-taken",
+        opening: "What needs the operator is handed to the factory's sender until the sender takes it",
+    },
+    Promise {
         name: "a-run-keeps-its-build",
         opening: "A run keeps its own copy of the factory",
     },

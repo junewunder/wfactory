@@ -274,6 +274,16 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- What needs the operator is handed to the factory's sender until the sender takes it.
+  `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
+  The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
+  A `Message` holds the kind, the factory's name, one line and a question's options: the line names the unit by number and title, and a question by its title, never a body, a question's detail or a report.
+  The first `up` with a sender starts with what happens from that `up` on.
+  Units stuck for one machine-wide cause are one message, unless one was requeued and is stuck for it again.
+  A sender that fails, panics or gives no answer within 30 seconds is tried again after 10 seconds, and then after pauses that double up to 15 minutes, while `status` shows the standing fault `messages_not_taken` with what it last said.
+  A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
+  A message can also come twice when the keeper was killed before it recorded the answer.
+  At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
   The owner's commands and tool servers still use their checkout.

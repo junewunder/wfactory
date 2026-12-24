@@ -107,7 +107,7 @@ pub use tracker::{
     QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply, Tracker, Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
-pub use tracker::{NewsKind, Tier};
+pub use tracker::{Message, MessageOption, NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
 #[macro_export]

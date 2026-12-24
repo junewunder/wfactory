@@ -125,6 +125,10 @@ impl NewsKind {
         }
     }
 
+    pub fn named(name: &str) -> Option<NewsKind> {
+        NewsKind::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             NewsKind::QuestionAsked => "question_asked",

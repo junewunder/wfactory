@@ -76,9 +76,20 @@ impl Factory {
         .with_scopes(self.scoped.as_ref())
         .passing_on(environment);
         let service = crate::up::keeper_name(&down_store)?;
+        let mut courier = match &self.sends_messages_with {
+            Some(sender) => Some(crate::up::Courier::new(
+                open_store(state_dir, clock.now())?,
+                &clock,
+                &self.name,
+                &self.news_tiers,
+                sender.clone(),
+            )),
+            None => None,
+        };
         let kept = crate::up::keep(
             &mut keeper,
             &mut down_store,
+            courier.as_mut(),
             &mut run_on_down,
             |store| crate::run_image::tidy(state_dir, &exe, store, &os),
             || os.forget_failed_starts(&service),
