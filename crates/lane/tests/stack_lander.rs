@@ -1698,13 +1698,105 @@ fn of_two_that_fail_the_quick_check_only_together_the_first_lands_and_the_second
 }
 
 #[test]
+fn one_that_fails_the_quick_check_alone_goes_back_before_any_full_check_and_is_sorted_once() {
+    let stacks = Stacks::new();
+    let files = ["one.txt", BAD, "three.txt", DOES_NOT_COMPILE, "five.txt"];
+    let [one, bad, three, broken, five] = files.map(|file| stacks.finishes(file));
+    let sent_back_before_a_full_check = RefCell::new(Vec::new());
+    let (round, capture) = captured(|| {
+        stacks
+            .quick_lander()
+            .round(&mut |asked: &ToGate<'_>| {
+                if asked.check == StackGate::Full {
+                    let sent_back = stacks.failures_posted();
+                    sent_back_before_a_full_check.borrow_mut().push(sent_back);
+                    assert!(!asked.pull_requests.contains(&broken));
+                }
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap()
+    });
+    assert_eq!(sent_back_before_a_full_check.borrow()[0], 1);
+    assert_eq!(round.sent_back, [broken, bad], "{round:?}");
+    let sorted = capture.named("stack_lander.sorted_by_the_quick_check");
+    assert_eq!(sorted.len(), 1, "{sorted:?}");
+    for number in [one, three, five] {
+        stacks.assert_merged(number);
+    }
+}
+
+fn holds_one_and_four(tree: &Path) -> bool {
+    tree.join("one.txt").exists() && tree.join("four.txt").exists()
+}
+
+#[test]
+fn one_that_fails_the_quick_check_only_beside_another_waits_until_that_one_landed() {
+    let stacks = Stacks::new();
+    stacks.fails_quickly.set(holds_one_and_four);
+    let files = ["one.txt", BAD, "three.txt", "four.txt"];
+    let [one, bad, three, four] = files.map(|file| stacks.finishes(file));
+    let (round, capture) = captured(|| stacks.round_of(&mut stacks.quick_lander()));
+    assert_eq!(round.sent_back, [bad, four], "{round:?}");
+    stacks.assert_merged(one);
+    stacks.assert_merged(three);
+    let sorted = capture.named("stack_lander.sorted_by_the_quick_check");
+    assert_eq!(sorted.len(), 1, "{sorted:?}");
+}
+
+#[test]
+fn one_that_fails_the_quick_check_only_beside_one_that_goes_back_lands() {
+    let stacks = Stacks::new();
+    stacks
+        .fails_quickly
+        .set(|tree| holds_bad(tree) && tree.join("four.txt").exists());
+    let files = ["one.txt", BAD, "three.txt", "four.txt"];
+    let [one, bad, three, four] = files.map(|file| stacks.finishes(file));
+    let round = stacks.round_of(&mut stacks.quick_lander());
+    assert_eq!(round.sent_back, [bad], "{round:?}");
+    for number in [one, three, four] {
+        stacks.assert_merged(number);
+    }
+}
+
+#[test]
+fn one_left_out_while_the_branch_moves_is_judged_alone_first_in_the_next_round() {
+    let stacks = Stacks::new();
+    let files = ["one.txt", "two.txt", DOES_NOT_COMPILE];
+    let [one, two, broken] = files.map(|file| stacks.finishes(file));
+    stacks.the_toolchain_is("1.0");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    let moved = Cell::new(false);
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            let gated = stacks.gate(asked);
+            if asked.pull_requests == [broken] && !moved.replace(true) {
+                support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+            }
+            Ok::<_, lane::Error>(gated)
+        })
+        .unwrap();
+    assert!(
+        round.started_over && round.sent_back.is_empty(),
+        "{round:?}"
+    );
+    assert_eq!(stacks.gates(), 0);
+    let before = stacks.quick_checks();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [broken], "{round:?}");
+    assert_eq!(landings(&round), [[one, two]], "{round:?}");
+    let checked = stacks.checked_quickly.borrow()[before..].to_vec();
+    let expected: [&[u64]; 4] = [&[broken], &[], &[broken], &[one, two]];
+    assert_eq!(checked, expected);
+}
+
+#[test]
 fn one_that_only_the_full_check_fails_is_found_by_halving_beside_one_the_quick_check_fails() {
     let stacks = Stacks::new();
     for file in ["one.txt", BAD, "three.txt", DOES_NOT_COMPILE, "five.txt"] {
         stacks.finishes(file);
     }
     let round = stacks.round_of(&mut stacks.quick_lander());
-    assert_eq!(round.sent_back, [2, 4], "{round:?}");
+    assert_eq!(round.sent_back, [4, 2], "{round:?}");
     for number in [1, 3, 5] {
         stacks.assert_merged(number);
     }
@@ -1851,7 +1943,8 @@ fn a_quick_pass_of_the_branch_does_not_hide_that_the_full_check_cannot_run() {
                 lander.waits_until().is_some(),
                 "{left_out_by_the_quick_check} {anew_each_round}: {round:?}"
             );
-            assert_eq!(stacks.failures_posted(), 0);
+            let sent_back = usize::from(left_out_by_the_quick_check == DOES_NOT_COMPILE);
+            assert_eq!(stacks.failures_posted(), sent_back);
         }
     }
 }
@@ -2881,6 +2974,7 @@ impl Stacks {
     ) -> Checked {
         let mut branch_alone = Vec::new();
         let began_at = self.tip();
+        let mut started_now = Vec::new();
         let (round, capture) = captured(|| {
             lander
                 .round(&mut |asked: &ToGate<'_>| {
@@ -2905,6 +2999,7 @@ impl Stacks {
                     };
                     let exit = i32::from(!matches!(gated, Gated::Passed { .. }));
                     let job = self.an_earlier_lander_ran(check, asked.commit, exited(exit));
+                    started_now.push(job.to_string());
                     Ok(match gated {
                         Gated::Passed { .. } => Gated::Passed { job },
                         gated => gated,
@@ -2912,13 +3007,15 @@ impl Stacks {
                 })
                 .unwrap()
         });
-        let relied_on = capture
+        let mut relied_on: Vec<_> = capture
             .named("stack_lander.gated")
             .into_iter()
             .filter(|gated| gated["pull_requests"] == "[]" && gated["verdict"] == "passed_before")
             .filter(|gated| gated["commit"] == began_at)
             .map(|line| relied_on_in(&line))
+            .filter(|(job, _)| !started_now.contains(job))
             .collect();
+        relied_on.dedup();
         let from_memory = capture
             .named("stack_lander.branch_passed_before")
             .into_iter()

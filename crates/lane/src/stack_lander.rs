@@ -31,12 +31,14 @@ use crate::{Error, Gh, Merges, Repo};
 
 mod conflicts;
 mod moved;
+mod to_try;
 
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
 use moved::Lands;
+use to_try::ToTry;
 
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const QUICK_CHECK_PASSED_ON: &str = "WF_QUICK_CHECK_PASSED_ON";
@@ -241,18 +243,6 @@ impl Sorted {
                 .collect(),
         }
     }
-
-    fn into_groups_last_first(self) -> Vec<Vec<Finished>> {
-        if self.pass_together.is_empty() {
-            return self
-                .left_out
-                .into_iter()
-                .rev()
-                .map(|one| vec![one])
-                .collect();
-        }
-        vec![self.left_out, self.pass_together]
-    }
 }
 
 struct Answer {
@@ -294,6 +284,13 @@ impl Refused {
 struct Failures {
     last: Gated,
     times: usize,
+}
+
+enum Alone {
+    Fails { why: String, output: String },
+    NotToBlame,
+    BranchMoved,
+    NotJudged { why: String },
 }
 
 enum Base {
@@ -351,6 +348,7 @@ pub struct StackLander {
     files_that_passed_quickly: BTreeMap<String, JobId>,
     failed: BTreeMap<(StackGate, String), Failures>,
     sent_back: BTreeSet<(u64, String)>,
+    left_out_and_not_judged: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
     told_of_lost: BTreeSet<(u64, String)>,
     not_fetchable: BTreeSet<String>,
@@ -388,6 +386,7 @@ impl StackLander {
             files_that_passed_quickly: BTreeMap::new(),
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
+            left_out_and_not_judged: BTreeSet::new(),
             set_apart: BTreeMap::new(),
             told_of_lost: BTreeSet::new(),
             not_fetchable: BTreeSet::new(),
@@ -537,11 +536,18 @@ impl StackLander {
             round.no_verdict = Some(why);
             return Ok(round);
         }
-        let mut to_try = vec![self.next_to_try()?];
-        while let Some(asked) = to_try.pop() {
+        let (not_judged, others) = self
+            .next_to_try()?
+            .into_iter()
+            .partition(|one| self.left_out_and_not_judged.contains(&one.key()));
+        let Some(pass_alone) = self.judged_by_the_quick_check(not_judged, &mut round, gate)? else {
+            return Ok(round);
+        };
+        let mut to_try = ToTry::new(others, pass_alone);
+        while let Some(asked) = to_try.next() {
             let mut judged_alone: Vec<Finished> = Vec::new();
             let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
-            try_each_alone_last(&mut to_try, judged_alone);
+            to_try.try_each_alone_at_the_end(judged_alone);
             let Some(mut stack) = stacked else {
                 continue;
             };
@@ -569,9 +575,14 @@ impl StackLander {
                             let Some(mut sorted) = self.sorted(stack.on, &mut round, gate)? else {
                                 return Ok(round);
                             };
-                            let judged_alone = std::mem::take(&mut sorted.judged_alone);
-                            try_each_alone_last(&mut to_try, judged_alone);
-                            to_try.extend(sorted.into_groups_last_first());
+                            let left_out = std::mem::take(&mut sorted.left_out);
+                            let Some(pass_alone) =
+                                self.judged_by_the_quick_check(left_out, &mut round, gate)?
+                            else {
+                                return Ok(round);
+                            };
+                            sorted.left_out = pass_alone;
+                            to_try.try_sorted(sorted);
                             continue;
                         }
                         Base::Fails => {}
@@ -587,8 +598,8 @@ impl StackLander {
                     }
                 }
                 let second = stack.on.split_off(stack.on.len() / 2);
-                to_try.push(second);
-                to_try.push(stack.on);
+                to_try.try_next(second);
+                to_try.try_next(stack.on);
                 continue;
             }
             let no_verdict = matches!(gated, Gated::NoVerdict { .. });
@@ -619,7 +630,7 @@ impl StackLander {
                     return Ok(round);
                 }
                 if again.by != by {
-                    to_try.push(stack.on);
+                    to_try.try_next(stack.on);
                     continue;
                 }
                 gated = again.gated;
@@ -646,10 +657,7 @@ impl StackLander {
                 }
             }
             match base {
-                Base::Passes => {
-                    let rest: Vec<Finished> = to_try.drain(..).rev().flatten().collect();
-                    to_try.push(rest);
-                }
+                Base::Passes => to_try.try_the_groups_as_one(),
                 Base::Fails => {}
                 Base::Moved => {
                     self.name_what_was_merged_past(&stack.base, stack.began);
@@ -723,7 +731,7 @@ impl StackLander {
         &mut self,
         stack: &Stack,
         round: &mut StackRound,
-        to_try: &mut Vec<Vec<Finished>>,
+        to_try: &mut ToTry,
     ) -> Result<bool, Error> {
         let landed = self.landed_as_checked(stack, round, to_try);
         self.say_nothing_is_checked();
@@ -734,7 +742,7 @@ impl StackLander {
         &mut self,
         stack: &Stack,
         round: &mut StackRound,
-        to_try: &mut Vec<Vec<Finished>>,
+        to_try: &mut ToTry,
     ) -> Result<bool, Error> {
         let landed = match self.lands(stack)? {
             Lands::As(commit) => self.pushed(&stack.base, &commit)?.then_some(commit),
@@ -745,7 +753,9 @@ impl StackLander {
                 tracing::info!(name: "stack_lander.started_over", pull_request = withdrawn, why, next = ?numbers(&below), commit = stack.commit, base = stack.base, "stack_lander.started_over");
                 round.started_over = true;
                 let any_below = !below.is_empty();
-                to_try.extend(any_below.then_some(below));
+                if any_below {
+                    to_try.try_next(below);
+                }
                 return Ok(any_below);
             }
         };
@@ -850,6 +860,69 @@ impl StackLander {
         let sorted = Sorted::new(pass_together, left_out, judged_alone);
         tracing::info!(name: "stack_lander.sorted_by_the_quick_check", pass_together = ?numbers(&sorted.pass_together), left_out = ?numbers(&sorted.left_out), judged_alone = ?numbers(&sorted.judged_alone), "stack_lander.sorted_by_the_quick_check");
         Ok(Some(sorted))
+    }
+
+    fn judged_by_the_quick_check<E: From<Error>>(
+        &mut self,
+        left_out: Vec<Finished>,
+        round: &mut StackRound,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Option<Vec<Finished>>, E> {
+        self.left_out_and_not_judged
+            .extend(left_out.iter().map(Finished::key));
+        let mut not_sent_back = Vec::new();
+        for one in left_out {
+            let alone = std::slice::from_ref(&one);
+            if let Some(stack) = self.stacked(alone, round, &mut Vec::new())? {
+                match self.fails_the_quick_check_alone(&stack, gate)? {
+                    Alone::Fails { why, output } => {
+                        self.send_back(&one, &stack.base, &why, &output)?;
+                        round.sent_back.push(one.number());
+                    }
+                    Alone::NotToBlame => not_sent_back.push(one.clone()),
+                    Alone::BranchMoved => {
+                        self.name_what_was_merged_past(&stack.base, stack.began);
+                        round.started_over = true;
+                        return Ok(None);
+                    }
+                    Alone::NotJudged { why } => {
+                        round.no_verdict = Some(why);
+                        return Ok(None);
+                    }
+                }
+            } else {
+                not_sent_back.push(one.clone());
+            }
+            self.left_out_and_not_judged.remove(&one.key());
+        }
+        Ok(Some(not_sent_back))
+    }
+
+    fn fails_the_quick_check_alone<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Alone, E> {
+        let check = StackGate::Quick;
+        match self.gated(stack, check, gate)? {
+            Gated::Failed { .. } => {}
+            Gated::Stopped { why } => return Ok(Alone::NotJudged { why }),
+            _ => return Ok(Alone::NotToBlame),
+        }
+        match self.passes_alone(&stack.base, check, gate)? {
+            Base::Passes => {}
+            Base::Fails => return Ok(Alone::NotToBlame),
+            Base::Moved => return Ok(Alone::BranchMoved),
+            Base::NoVerdict { why } => return Ok(Alone::NotJudged { why }),
+        }
+        self.git
+            .restore(&self.tree(), &stack.commit)
+            .map_err(Error::from)?;
+        Ok(match self.gated(stack, check, gate)? {
+            Gated::Failed { why, output } => Alone::Fails { why, output },
+            Gated::Stopped { why } => Alone::NotJudged { why },
+            _ => Alone::NotToBlame,
+        })
     }
 
     fn keeps_it_whole<E: From<Error>>(
@@ -1745,10 +1818,6 @@ fn to_try_again(first: &str, number: u64) -> String {
         "It was handed over from outside any unit, so no unit works on it. {first}, then hand it over again: call the tool `{}` with {number}, or run the factory's command `hand-over {number}`.",
         crate::HAND_OVER_TOOL
     )
-}
-
-fn try_each_alone_last(to_try: &mut Vec<Vec<Finished>>, judged_alone: Vec<Finished>) {
-    to_try.splice(0..0, judged_alone.into_iter().rev().map(|one| vec![one]));
 }
 
 fn halves_last_first(mut whole: Vec<Finished>) -> [Vec<Finished>; 2] {

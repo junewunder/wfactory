@@ -138,7 +138,8 @@ Everything it promises nothing about is the factory's own Rust.
   `Factory::stack_lander_quick_check` names a second, quicker check that a stack passes before that one starts, such as the lints and the compiler.
   A pull request that lands on an earlier pass of the full check skips the quick one too.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
-  Those left out are tried again on what landed, and go back only for failing twice alone there.
+  Before that full check starts, the quick check judges each one left out alone: one that fails twice there goes back to its unit at once.
+  One that passes alone fails only together with another change: it waits until the others landed or went back, is tried again on what landed, and goes back only for failing twice alone there.
   Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
   A pull request that gets new commits during the check still lands as it was checked, with the stack.
   When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
