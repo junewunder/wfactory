@@ -14,8 +14,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::{Claim, Tracker, UnitId};
 
-use crate::mcp::{Served, Server};
+use crate::mcp::{HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
+
+pub(crate) const TOOL: HarnessTool = HarnessTool {
+    name: TAKE_TOOL,
+    says: "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you.",
+    lanes_sessions: false,
+    owners_sessions: |owners| owners.takes_units,
+    place: |_| Place::BeforeTheFactorys,
+    offer: |server| server.taking().map(|_| take_tool()),
+    call: |server, arguments| server.take(arguments),
+};
 
 pub const NO_SESSION_ID: &str = "take needs to know which session this is, to hold the unit for it and find it again after a restart, and neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set in this server's environment: start the server from T3 Code or Claude Code";
 pub const TAKE_A_UNIT_FIRST: &str =
@@ -137,7 +147,7 @@ fn std_duration(wait: SignedDuration) -> std::time::Duration {
     std::time::Duration::from_millis(u64::try_from(wait.as_millis()).unwrap_or(0))
 }
 
-pub fn take_tool() -> Value {
+fn take_tool() -> Value {
     json!({
         "name": TAKE_TOOL,
         "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted.",

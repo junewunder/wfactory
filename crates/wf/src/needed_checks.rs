@@ -1,9 +1,22 @@
 use lane::{NEEDED_CHECKS_TOOL, NeededChecks};
 use serde_json::{Value, json};
 
-use crate::mcp::{Served, Server};
+use crate::mcp::{HarnessTool, Place, Served, Server};
 use crate::output::Render;
 use crate::tool_answer::Answer;
+
+pub(crate) const TOOL: HarnessTool = HarnessTool {
+    name: NEEDED_CHECKS_TOOL,
+    says: "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
+    lanes_sessions: false,
+    owners_sessions: |owners| owners.has_checks,
+    place: |_| Place::AfterTheFactorys,
+    offer: |server| match &server.session {
+        Served::Lane(_) => None,
+        Served::Owner(owner) => (!owner.scope.may_run.is_empty()).then(tool),
+    },
+    call: |server, _| server.needed_checks(),
+};
 
 impl Render for NeededChecks {
     fn human(&self) -> String {
@@ -11,7 +24,7 @@ impl Render for NeededChecks {
     }
 }
 
-pub fn tool() -> Value {
+fn tool() -> Value {
     json!({
         "name": NEEDED_CHECKS_TOOL,
         "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. Call it before run_check, to run what the change needs and nothing else. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. It runs nothing.",

@@ -62,7 +62,7 @@ const LIST: &[Rule] = &[
         id: "job-by-id",
         sentence: "Pass the returned id to job.",
         held_by: HeldBy::WfWords {
-            file: "crates/wf/src/mcp.rs",
+            file: "crates/wf/src/mcp/start_job.rs",
             phrase: "The job's id, as start_job answered",
         },
     },

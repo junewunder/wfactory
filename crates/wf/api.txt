@@ -2238,6 +2238,7 @@ fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
+fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
