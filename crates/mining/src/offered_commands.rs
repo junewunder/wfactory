@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde::Serialize;
-use wf::report::shell::Pipeline;
+use wf::report::shell::{placed, words_that_run};
 
 use crate::calls::{Call, Calls, Session};
 use crate::detectors::requested;
@@ -29,7 +30,7 @@ struct OfferedName<'a> {
 
 struct OfferedCommand<'a> {
     named: OfferedName<'a>,
-    words: &'a [String],
+    words: Vec<String>,
 }
 
 #[derive(Default)]
@@ -52,7 +53,7 @@ fn commands_of(offered: &Offered) -> impl Iterator<Item = OfferedCommand<'_>> {
                 name: &command.name,
                 asked_with,
             },
-            words: &command.command,
+            words: words_that_run(&command.command),
         })
     })
 }
@@ -61,15 +62,19 @@ pub(crate) fn detours(calls: &Calls, call: &Call) -> Vec<String> {
     let ran_one = calls
         .offers
         .get(&call.session)
-        .is_some_and(|offered| !run_in_shell(offered, call).is_empty());
+        .is_some_and(|offered| !run_in_shell(calls, offered, call).is_empty());
     ran_one
         .then(|| String::from(OFFERED_COMMAND_IN_SHELL))
         .into_iter()
         .collect()
 }
 
-pub(crate) fn offered_and_used(offered: &Offered, call: &Call) -> Vec<(OfferKind, String)> {
-    run_in_shell(offered, call)
+pub(crate) fn offered_and_used(
+    calls: &Calls,
+    offered: &Offered,
+    call: &Call,
+) -> Vec<(OfferKind, String)> {
+    run_in_shell(calls, offered, call)
         .into_iter()
         .chain(asked_for(offered, call))
         .map(|named| {
@@ -90,36 +95,27 @@ fn asked_for<'a>(offered: &'a Offered, call: &Call) -> Option<OfferedName<'a>> {
         .find(|named| (named.asked_with, named.name) == (asked.tool, asked.name.as_str()))
 }
 
-fn run_in_shell<'a>(offered: &'a Offered, call: &Call) -> BTreeSet<OfferedName<'a>> {
-    let mut found = BTreeSet::new();
-    add_run_by(&call.pipelines_besides_submit, offered, &mut found);
-    found
+fn run_in_shell<'a>(calls: &Calls, offered: &'a Offered, call: &Call) -> BTreeSet<OfferedName<'a>> {
+    let anywhere = Path::new("");
+    let starts_in = calls.directory(call).unwrap_or(anywhere);
+    let work_tree = calls
+        .workspaces
+        .get(&call.session.key)
+        .map_or(starts_in, |workspace| workspace.as_path());
+    placed(
+        &call.pipelines_besides_submit,
+        starts_in,
+        calls.variables_given_to_the_shell(),
+    )
+    .iter()
+    .filter(|command| command.runs_within(work_tree))
+    .flat_map(|command| most_specific(offered, &command.words))
+    .collect()
 }
 
-fn add_run_by<'a>(
-    pipelines: &[Pipeline],
-    offered: &'a Offered,
-    found: &mut BTreeSet<OfferedName<'a>>,
-) {
-    for command in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
-        found.extend(most_specific(
-            offered,
-            &command.program_and_arguments_after_keywords_and_assignments(),
-        ));
-        add_run_by(&command.substitutions(), offered, found);
-    }
-}
-
-fn most_specific<'a>(offered: &'a Offered, typed: &[&str]) -> Vec<OfferedName<'a>> {
+fn most_specific<'a>(offered: &'a Offered, typed: &[String]) -> Vec<OfferedName<'a>> {
     let begun_with: Vec<OfferedCommand<'a>> = commands_of(offered)
-        .filter(|command| {
-            !command.words.is_empty()
-                && typed.len() >= command.words.len()
-                && typed
-                    .iter()
-                    .zip(command.words)
-                    .all(|(typed, word)| typed == word)
-        })
+        .filter(|command| !command.words.is_empty() && typed.starts_with(&command.words))
         .collect();
     let longest = begun_with.iter().map(|command| command.words.len()).max();
     begun_with
@@ -146,7 +142,7 @@ pub(crate) fn uses(calls: &Calls, judges: impl Fn(Session) -> bool) -> Vec<Offer
                 .insert(session.session);
         }
         for call in &session.calls {
-            for named in run_in_shell(offered, call) {
+            for named in run_in_shell(calls, offered, call) {
                 let used = uses.entry(named).or_default();
                 used.in_shell.insert(session.session);
                 used.shell_calls += 1;

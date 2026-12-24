@@ -1239,6 +1239,8 @@ field report::shell::InlineScript::code: String
 field report::shell::InlineScript::interpreter: String
 field report::shell::Pipeline::commands: Vec<report::shell::Simple>
 field report::shell::Pipeline::text: String
+field report::shell::Placed::folder: Option<std::path::PathBuf>
+field report::shell::Placed::words: Vec<String>
 field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
 field report::shell::PublicCommand::text: String
 field report::shell::Ran::args: Vec<String>
@@ -2279,6 +2281,7 @@ fn report::one_line(&str) -> String
 fn report::read_path(&str) -> Option<String>
 fn report::relative(&str, Option<&std::path::Path>) -> String
 fn report::session_of(&serde_json::Value) -> Option<report::SessionKey>
+fn report::shell::Placed::runs_within(&self, &std::path::Path) -> bool, in impl report::shell::Placed
 fn report::shell::PublicShell::command(&mut self, &str) -> String, in impl report::shell::PublicShell
 fn report::shell::PublicShell::command_with_its_paths(&mut self, &str) -> report::shell::PublicCommand, in impl report::shell::PublicShell
 fn report::shell::PublicShell::path(&self, &str) -> String, in impl report::shell::PublicShell
@@ -2299,9 +2302,12 @@ fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::Submit
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
+fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
+fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
 fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
+fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
@@ -2583,6 +2589,7 @@ impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
 impl Clone for report::shell::InlineScript
 impl Clone for report::shell::Pipeline
+impl Clone for report::shell::Placed
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
@@ -2958,6 +2965,7 @@ impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
 impl Eq for report::shell::InlineScript
 impl Eq for report::shell::Pipeline
+impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
@@ -3306,6 +3314,7 @@ impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
 impl PartialEq for report::shell::InlineScript
 impl PartialEq for report::shell::Pipeline
+impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
@@ -3895,6 +3904,7 @@ impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
 impl std::fmt::Debug for report::shell::InlineScript
 impl std::fmt::Debug for report::shell::Pipeline
+impl std::fmt::Debug for report::shell::Placed
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
@@ -4265,6 +4275,7 @@ struct report::checkout::WorktreeFolder, open
 struct report::decisions::Decisions
 struct report::shell::InlineScript, open
 struct report::shell::Pipeline, open
+struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open

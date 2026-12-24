@@ -4,15 +4,18 @@ use std::path::Path;
 
 mod exit;
 pub mod git;
+mod places;
 mod public;
 
 pub use exit::{ToldByExit, told_by_exit};
+pub use places::{Placed, is_complete, placed, words_that_run};
 pub use public::{PublicCommand, PublicShell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
     Separator(Joint),
+    Paren(Paren),
     Pipe,
     Redirect { op: String, takes_target: bool },
     Heredoc(usize),
@@ -25,6 +28,12 @@ enum Joint {
     Or,
     Background,
     Group,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paren {
+    Opens,
+    Closes,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +115,7 @@ pub struct Simple {
     heredoc: Option<String>,
     here_string: Option<String>,
     redirects: Vec<(String, Option<Word>)>,
+    subshells: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +145,7 @@ struct Lexer {
     pending: Vec<Pending>,
     data_since_paren: Option<usize>,
     in_a_test: bool,
+    is_cut_off: bool,
 }
 
 impl Lexer {
@@ -148,6 +159,7 @@ impl Lexer {
             pending: Vec::new(),
             data_since_paren: None,
             in_a_test: false,
+            is_cut_off: false,
         }
     }
 
@@ -196,10 +208,11 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.at += 1;
             if c == close {
-                break;
+                return text;
             }
             text.push(c);
         }
+        self.is_cut_off = true;
         text
     }
 
@@ -210,7 +223,7 @@ impl Lexer {
             match c {
                 '"' => {
                     self.at += 1;
-                    break;
+                    return;
                 }
                 '\\' => {
                     self.at += 1;
@@ -231,6 +244,7 @@ impl Lexer {
                 }
             }
         }
+        self.is_cut_off = true;
     }
 
     fn take_dollar_quoted(&mut self) {
@@ -239,7 +253,7 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.at += 1;
             match c {
-                '\'' => break,
+                '\'' => return,
                 '\\' => {
                     self.word().text.push('\\');
                     if let Some(escaped) = self.peek(0) {
@@ -250,6 +264,7 @@ impl Lexer {
                 c => self.word().text.push(c),
             }
         }
+        self.is_cut_off = true;
     }
 
     fn take_backticks(&mut self) {
@@ -301,6 +316,7 @@ impl Lexer {
         let closed = inside.scan_to_closing_paren();
         self.chars = inside.chars;
         self.at = inside.at;
+        self.is_cut_off |= inside.is_cut_off || !closed;
         let script_end = if closed { self.at - 1 } else { self.at };
         let script: String = self.chars[start..script_end].iter().collect();
         let word = self.word();
@@ -341,6 +357,7 @@ impl Lexer {
             let mut body = Vec::new();
             loop {
                 if self.at >= self.chars.len() {
+                    self.is_cut_off = true;
                     break;
                 }
                 let start = self.at;
@@ -424,13 +441,17 @@ impl Lexer {
         });
     }
 
-    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+    fn scan_all(&mut self) {
         while self.scan_to_closing_paren() {
             self.end_word();
-            self.tokens.push(Token::Separator(Joint::Group));
+            self.tokens.push(Token::Paren(Paren::Closes));
         }
         self.end_word();
         self.read_bodies();
+    }
+
+    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+        self.scan_all();
         (self.tokens, self.bodies)
     }
 
@@ -492,10 +513,11 @@ impl Lexer {
                         _ => self.end_word(),
                     }
                     self.at += 1;
-                    self.tokens.push(Token::Separator(match c {
-                        ';' => Joint::Sequence,
-                        _ => Joint::Group,
-                    }));
+                    self.tokens.push(match c {
+                        '(' => Token::Paren(Paren::Opens),
+                        ')' => Token::Paren(Paren::Closes),
+                        _ => Token::Separator(Joint::Sequence),
+                    });
                 }
                 '&' if self.peek(1) == Some('>') => {
                     self.end_word();
@@ -544,6 +566,7 @@ impl Lexer {
                 }
             }
         }
+        self.is_cut_off |= open > 0;
         false
     }
 }
@@ -598,6 +621,8 @@ fn parts(command: &str) -> Parts {
     let mut found = Parts::default();
     let mut commands = vec![Simple::default()];
     let mut text: Vec<String> = Vec::new();
+    let mut subshells: Vec<usize> = Vec::new();
+    let mut opened = 0;
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         let Some(simple) = commands.last_mut() else {
@@ -606,7 +631,20 @@ fn parts(command: &str) -> Parts {
         match token {
             Token::Word(word) => {
                 text.push(shown(&word));
+                simple.subshells.clone_from(&subshells);
                 simple.words.push(word);
+            }
+            Token::Paren(paren) => {
+                found.end_one(&mut commands, &mut text, Joint::Group);
+                match paren {
+                    Paren::Opens => {
+                        opened += 1;
+                        subshells.push(opened);
+                    }
+                    Paren::Closes => {
+                        subshells.pop();
+                    }
+                }
             }
             Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {

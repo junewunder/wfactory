@@ -380,6 +380,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     When it matters which folder a command runs in, `wf::report::shell::placed` gives each command of a line with the folder a `cd` before it leads to, or none where that cannot be told.
      What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
      When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.

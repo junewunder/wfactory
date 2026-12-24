@@ -62,8 +62,12 @@ pub fn job_target() -> JobTarget {
     }
 }
 
-pub fn has_the_form_of_one(words: &[&str]) -> bool {
-    matches!(words, ["-p", _, "--lib"] | ["-p", _, "--test" | "--bin", _])
+pub fn has_the_form_of_one(words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["-p", _, "--lib"] | ["-p", _, "--test" | "--bin", _]
+    )
 }
 
 fn args(root: &Path, target: &str) -> Result<Vec<String>, String> {
@@ -192,7 +196,7 @@ mod tests {
             for flags in package.targets.iter().filter_map(Target::flags) {
                 let target = format!("-p {} {flags}", package.name);
                 assert_eq!(choose(&packages, &target)?.join(" "), target);
-                let words: Vec<&str> = target.split(' ').collect();
+                let words: Vec<String> = target.split(' ').map(String::from).collect();
                 assert!(has_the_form_of_one(&words), "{target}");
                 files += usize::from(flags.starts_with("--test "));
             }
