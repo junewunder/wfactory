@@ -223,9 +223,13 @@ fn told(ran: &Ran<'_>) -> String {
 }
 
 pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran<'a> {
+    run_command(executable, executable.command(threads).args(args))
+}
+
+pub fn run_command<'a>(executable: &'a Executable, command: &mut Command) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
     let began = now();
-    let (ended, output, used) = match output_of(executable.command(threads).args(args), beside) {
+    let (ended, output, used) = match output_of(command, beside) {
         Ok((ended, output)) => (
             how_it_ended(ended.status, &output),
             output,

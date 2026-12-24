@@ -1,3 +1,4 @@
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -5,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{ArgGroup, Parser};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use super::build::{self, Executable};
@@ -14,6 +15,7 @@ use super::rerun::ONE_PASSED;
 
 const LOOKS_FOR_SIGNALS_EVERY: Duration = Duration::from_millis(50);
 const ENDING_COPIES: Duration = Duration::from_secs(1);
+const NOT_REACHED_BY_WHAT_INTERRUPTS_THIS: i32 = 0;
 const OWN_STATUS: &str = "/proc/self/status";
 const SIGNALS_IGNORED: &str = "SigIgn:";
 const HANGUP_BIT: u64 = 1 << (SIGHUP - 1);
@@ -228,7 +230,13 @@ fn run_copies(executable: &Executable, asked: &Asked) -> anyhow::Result<(Tally, 
 }
 
 fn run_alone<'a>(executable: &'a Executable, name: &str) -> Ran<'a> {
-    let mut ran = pool::run(executable, 1, &["--exact", "--include-ignored", name]);
+    let mut ran = pool::run_command(
+        executable,
+        executable
+            .command(1)
+            .args(["--exact", "--include-ignored", name])
+            .process_group(NOT_REACHED_BY_WHAT_INTERRUPTS_THIS),
+    );
     if ran.ended == Ended::Passed && !ran.output.contains(ONE_PASSED) {
         ran.ended = Ended::Crashed(String::from(
             "exit status: 0, but it never said that the test passed",
@@ -238,10 +246,13 @@ fn run_alone<'a>(executable: &'a Executable, name: &str) -> Ran<'a> {
 }
 
 fn signals_that_end_this() -> Vec<i32> {
-    let status = std::fs::read_to_string(OWN_STATUS).unwrap_or_default();
-    let mut signals = vec![SIGTERM, SIGINT];
-    signals.extend((!ignores_a_hangup(&status)).then_some(SIGHUP));
+    let mut signals = vec![SIGTERM, SIGINT, SIGQUIT];
+    signals.extend((!this_ignores_a_hangup()).then_some(SIGHUP));
     signals
+}
+
+fn this_ignores_a_hangup() -> bool {
+    ignores_a_hangup(&std::fs::read_to_string(OWN_STATUS).unwrap_or_default())
 }
 
 fn ignores_a_hangup(status: &str) -> bool {
@@ -388,12 +399,24 @@ fn one_fails_beside_one_that_stays() {
         panic!("{what} never came");
     }
 
-    fn signalled(running: &Child, signal: &str) {
+    fn signal_its_whole_group(running: &Child, signal: &str) {
         let sent = Command::new("kill")
-            .args([signal, &running.id().to_string()])
+            .args([signal, "--", &format!("-{}", running.id())])
             .status()
             .unwrap();
         assert!(sent.success());
+    }
+
+    fn ended_soon(mut running: Child, signal: &str) -> Output {
+        for _ in 0..TRIES {
+            if running.try_wait().unwrap().is_some() {
+                return running.wait_with_output().unwrap();
+            }
+            std::thread::sleep(BETWEEN_TRIES);
+        }
+        running.kill().unwrap();
+        running.wait().unwrap();
+        panic!("{signal} did not end the command");
     }
 
     #[test]
@@ -458,16 +481,18 @@ fn one_fails_beside_one_that_stays() {
     #[test]
     fn no_copy_and_nothing_a_copy_started_outlives_the_command() {
         let fixture = Fixture::new();
-        for signal in ["-INT", "-TERM", "-HUP"] {
+        let hangup = (!this_ignores_a_hangup()).then_some("-HUP");
+        for signal in ["-INT", "-TERM", "-QUIT"].into_iter().chain(hangup) {
             let running = fixture
                 .command("stays --runs 9 --at-once 2")
+                .process_group(0)
                 .spawn()
                 .unwrap();
             until("the second copy", || fixture.pids().len() == 4);
             let started = fixture.pids();
             assert!(started.iter().all(|process| process.exists()));
-            signalled(&running, signal);
-            let (code, said) = code_and_text(&running.wait_with_output().unwrap());
+            signal_its_whole_group(&running, signal);
+            let (code, said) = code_and_text(&ended_soon(running, signal));
             assert_eq!(code, Some(1), "{signal}: {said}");
             assert!(said.contains("after 0 of 9 runs"), "{signal}: {said}");
             assert_eq!(fixture.pids(), started, "{signal}: another copy began");
