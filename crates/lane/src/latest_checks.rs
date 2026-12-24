@@ -217,6 +217,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_conflict_names_a_failed_check_only_when_its_latest_run_failed() {
+        for (case, checks, expected) in cases() {
+            let mut conflicting = listed(checks);
+            conflicting["mergeable"] = json!("CONFLICTING");
+            let viewed: Viewed = serde_json::from_value(conflicting).unwrap();
+            let Some(PrSaid::Conflicts { failed }) = said_of_open(&viewed, HEAD, Merges::Factory)
+            else {
+                unreachable!("{case}");
+            };
+            assert_eq!(
+                failed.len(),
+                usize::from(expected == Expected::Fails),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn whoever_merges_the_wait_tells_a_cancelled_run_from_one_that_waits_for_approval() {
         for merges in [Merges::Factory, Merges::Owner, Merges::StackLander] {
             for (conclusion, says) in [

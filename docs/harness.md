@@ -91,6 +91,9 @@ Everything it promises nothing about is the factory's own Rust.
   A check on the host counts by the latest run of each workflow's job.
   When that run was cancelled or waits for a person's approval, the pull request waits, no session starts to fix that check, and the wait names the check and which of the two it is.
   A stack lander does not wait for a check that still runs, unless it runs again after a run that failed, was cancelled or waited for approval.
+  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree and what was found, and answers with the checks; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
+  A failure of the stack lander then needs no session when merging the base alone passes them, unless the last such pass was followed by a failure with the same checks.
+  A program that gates its candidate itself adds them with `cx.with_what_failed`.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
   The unit lands either way, and the program decides what a difference means.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.

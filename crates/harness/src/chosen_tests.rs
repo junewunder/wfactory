@@ -166,20 +166,27 @@ impl Kept {
     }
 }
 
+pub fn target_check(target: &str, red_base: &RedBase, run_as: &RunAs) -> RunCheck {
+    RunCheck {
+        name: TESTS.into(),
+        command: run_as
+            .a_target
+            .iter()
+            .map(String::as_str)
+            .chain(target.split_whitespace())
+            .map(String::from)
+            .collect(),
+        red_at_base: red_base.when_red(),
+        ..but_tests()
+    }
+}
+
 impl Chosen {
     fn checks(&self, red_base: &RedBase, run_as: &RunAs) -> Vec<Check> {
-        let one_each_as_the_base_may_lack_one = self.targets.iter().map(|chosen| RunCheck {
-            name: TESTS.into(),
-            command: run_as
-                .a_target
-                .iter()
-                .map(String::as_str)
-                .chain(chosen.target.split_whitespace())
-                .map(String::from)
-                .collect(),
-            red_at_base: red_base.when_red(),
-            ..but_tests()
-        });
+        let one_each_as_the_base_may_lack_one = self
+            .targets
+            .iter()
+            .map(|chosen| target_check(&chosen.target, red_base, run_as));
         std::iter::once(run_as.but_tests.clone())
             .chain(one_each_as_the_base_may_lack_one)
             .map(Check::Run)

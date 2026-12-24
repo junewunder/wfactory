@@ -68,6 +68,7 @@ mod numbered;
 mod observe;
 mod old_spelling;
 mod on_no_branch;
+mod open_failure;
 mod outage;
 mod owner;
 mod owner_calls;
@@ -247,6 +248,7 @@ pub use crate::needed_checks::{
 };
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::on_no_branch::sessions_work_on_no_branch;
+pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
@@ -263,9 +265,9 @@ pub use crate::preview::{
 };
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
-    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FIX_HEADING, FailedCheck, FixGate,
-    GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened,
-    PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
+    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FAILED_BEFORE_FINDINGS, FIX_HEADING,
+    FailedCheck, FixGate, GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges,
+    OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
     PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid,
     PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
     STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
@@ -674,6 +676,7 @@ pub struct Cx<'a> {
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
     gates_fixes: Option<pull_request::GatesFixes>,
+    runs_again: Option<open_failure::RunsAgain>,
     files_further: Option<further_findings::FilesFurther>,
     moved_base_rounds: u32,
     fence: Fence,
@@ -710,6 +713,7 @@ impl<'a> Cx<'a> {
             next_seq: 0,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            runs_again: None,
             files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Claim,
@@ -754,6 +758,7 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            runs_again: None,
             files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Candidate(entry.candidate),
