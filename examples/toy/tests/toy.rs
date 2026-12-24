@@ -248,7 +248,7 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
     eval "$WF_SUBMIT --outcome pass --report 'it follows the specification'"
   else
     touch "{reviewed}"
-    eval "$WF_SUBMIT --outcome fix --report 'clamp returns 0 for clamp(0, 1, 9); it must return 1'"
+    eval "$WF_SUBMIT --outcome fix --finding 'new: clamp returns 0 for clamp(0, 1, 9); it must return 1'"
   fi
   exit 0
 fi
@@ -1959,7 +1959,7 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   said=$(python3 -I "$root/probe.py" src/toy/clamp.py)
   case "$said" in
     right) eval "$WF_SUBMIT --outcome pass --report 'the probe found every answer right'" ;;
-    wrong:*) eval "$WF_SUBMIT --outcome fix --report \"remove the zero exception, \$said\"" ;;
+    wrong:*) eval "$WF_SUBMIT --outcome fix --finding \"new: remove the zero exception, \$said\"" ;;
     *) exit 1 ;;
   esac
   exit

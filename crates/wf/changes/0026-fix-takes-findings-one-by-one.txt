@@ -1,0 +1,3 @@
+What changed: A review that submits fix gives its findings one by one instead of in a report: the submit tool takes findings, and the command takes --finding "KIND: TEXT" once for each. lane::submit still takes a fix with one text. With the new Cx::file_further_findings, a finding of a later review that was there already when an earlier one looked, and that nobody asked for, is filed by the factory and no longer holds the change back.
+
+What to do: A scripted reviewer that runs submit --outcome fix --report TEXT runs submit --outcome fix --finding "new: TEXT". Everything else stays as it is until a program calls file_further_findings.

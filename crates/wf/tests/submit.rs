@@ -123,14 +123,39 @@ fn a_review_submits_pass_or_fix_through_the_binary_and_is_refused_a_sessions_out
         &env,
         &["--outcome", "fix", "--report", "the greeting is wrong"],
     );
+    let stderr = String::from_utf8(fix.stderr).unwrap();
+    assert!(
+        stderr.contains("give each as --finding \"KIND: TEXT\""),
+        "{stderr}"
+    );
+    let fix = submit(
+        temp.path(),
+        &env,
+        &[
+            "--outcome",
+            "fix",
+            "--finding",
+            "still_open: the greeting is wrong",
+            "--finding",
+            "further: it is late",
+        ],
+    );
     assert!(fix.status.success(), "{fix:?}");
-    let row: (String, String) = conn
-        .query_row("SELECT outcome, report FROM submission", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+    let row: (String, String, String) = conn
+        .query_row(
+            "SELECT outcome, report, findings FROM submission",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
         .unwrap();
+    let findings: Vec<lane::Finding> = serde_json::from_str(&row.2).unwrap();
+    let kinds: Vec<_> = findings
+        .iter()
+        .map(|one| (one.kind.name(), one.asked_before))
+        .collect();
+    assert_eq!(kinds, [("new", true), ("further", false)]);
     assert_eq!(
-        row,
-        (String::from("fix"), String::from("the greeting is wrong"))
+        (row.0.as_str(), row.1.as_str()),
+        ("fix", "1. the greeting is wrong\n\n2. it is late")
     );
 }

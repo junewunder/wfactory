@@ -29,8 +29,10 @@ mod failed_at;
 mod failed_check_steps;
 mod fence;
 mod files_copy;
+mod findings;
 mod finished_check;
 mod fixes_asked;
+mod further_findings;
 mod gather;
 mod gh_log;
 mod git;
@@ -182,6 +184,7 @@ pub use crate::fence::{
 pub use crate::files_copy::{
     CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
 };
+pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
@@ -312,7 +315,7 @@ pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
-pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
+pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
 pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
@@ -660,6 +663,7 @@ pub struct Cx<'a> {
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
     gates_fixes: Option<pull_request::GatesFixes>,
+    files_further: Option<further_findings::FilesFurther>,
     moved_base_rounds: u32,
     fence: Fence,
     suspended: Option<String>,
@@ -695,6 +699,7 @@ impl<'a> Cx<'a> {
             next_seq: 0,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Claim,
             suspended: None,
@@ -738,6 +743,7 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,

@@ -312,9 +312,17 @@ pub enum Command {
         outcome: SubmitOutcome,
         #[arg(
             long,
-            help = "What was done, why it cannot be done, the question for the owner, why to try later, what the review checked, or its findings"
+            required_unless_present = "finding",
+            help = "What was done, why it cannot be done, the question for the owner, why to try later, or what the review checked. A fix gives its findings instead"
         )]
-        report: String,
+        report: Option<String>,
+        #[arg(
+            long,
+            value_name = "KIND: TEXT",
+            conflicts_with = "report",
+            help = "A finding of a review that ends with fix, once for each: where, what is wrong, and why. KIND is new, still_open (an earlier review asked for it), asked_for or further"
+        )]
+        finding: Vec<lane::Finding>,
         #[arg(long, env = "WF_UNIT", hide = true)]
         unit: Option<i64>,
         #[arg(long, env = "WF_ATTEMPT", hide = true)]

@@ -1747,6 +1747,7 @@ impl Cx<'_> {
             number = opened.number,
             commit,
             files = files.name(),
+            further_findings = self.further_findings_filed()?,
             "pull_request.merged"
         );
         Ok(Outcome::Landed(Landed {

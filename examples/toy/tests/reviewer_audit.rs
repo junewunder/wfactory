@@ -304,7 +304,7 @@ fn a_reviewer_that_always_asks_for_a_fix_raises_a_false_alarm_on_the_right_one()
         dir.path(),
         "claude",
         r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"src/toy/clamp.py"}}]}}'
-eval "$WF_SUBMIT --outcome fix --report 'it could be better'""#,
+eval "$WF_SUBMIT --outcome fix --finding 'new: it could be better'""#,
     );
     let path = std::env::join_paths(
         std::iter::once(dir.path().to_owned())

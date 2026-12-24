@@ -1407,6 +1407,11 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "submission_findings",
+        sql: "ALTER TABLE submission ADD COLUMN findings TEXT CHECK (findings IS NULL OR (outcome = 'fix' AND json_valid(findings) AND json_type(findings) = 'array'));",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
