@@ -163,10 +163,11 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
     if found.is_empty() {
         return Ok(());
     }
-    for waits in &found {
-        eprintln!("{}:{}", waits.path.display(), waits.line);
-    }
-    bail!(MESSAGE)
+    let places: Vec<String> = found
+        .iter()
+        .map(|waits| format!("{}:{}", waits.path.display(), waits.line))
+        .collect();
+    bail!("{}: {MESSAGE}", places.join(", "))
 }
 
 #[cfg(test)]
@@ -227,6 +228,20 @@ let reads = "while read -r line; do echo \"$line\"; done";
                 path: "crates/test-a/program/main.rs".into(),
                 line: 1
             }]
+        );
+    }
+
+    #[test]
+    fn the_error_alone_names_every_place() {
+        let root = tempfile::tempdir().unwrap();
+        let tests = root.path().join("crates/a/tests");
+        std::fs::create_dir_all(&tests).unwrap();
+        let endless = "\nwhile !gone() { sleep(LOOK); }\n";
+        std::fs::write(tests.join("a.rs"), endless.repeat(2)).unwrap();
+        files::tests::git(root.path(), &["init", "-q"]).unwrap();
+        assert_eq!(
+            check(root.path()).unwrap_err().to_string(),
+            format!("crates/a/tests/a.rs:2, crates/a/tests/a.rs:4: {MESSAGE}")
         );
     }
 

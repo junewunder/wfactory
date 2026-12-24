@@ -14,6 +14,7 @@ use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
 use crate::conflicts_again::met_conflicts_again;
 use crate::flaky_tests::told_flaky;
+use crate::held_watch::holds_told;
 use crate::incidents::{Incident, IncidentUnit, incidents};
 use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
@@ -41,6 +42,7 @@ pub enum NewsKind {
     RunEnded,
     LandingStalled,
     AllWaitOnTheOwner,
+    HeldLong,
     ConflictsAgain,
     Landed,
     Finished,
@@ -63,7 +65,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 20] = [
+    pub const ALL: [NewsKind; 21] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
@@ -72,6 +74,7 @@ impl NewsKind {
         NewsKind::RunEnded,
         NewsKind::LandingStalled,
         NewsKind::AllWaitOnTheOwner,
+        NewsKind::HeldLong,
         NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
@@ -95,7 +98,8 @@ impl NewsKind {
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
             | NewsKind::LandingStalled
-            | NewsKind::AllWaitOnTheOwner => Tier::Wake,
+            | NewsKind::AllWaitOnTheOwner
+            | NewsKind::HeldLong => Tier::Wake,
             NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished
@@ -121,6 +125,7 @@ impl NewsKind {
             NewsKind::RunEnded => "run_ended",
             NewsKind::LandingStalled => "landing_stalled",
             NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
+            NewsKind::HeldLong => "held_long",
             NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
@@ -1016,6 +1021,16 @@ fn read(
         item.run = Some(stall.run);
         items.push(item);
     }
+    for told in holds_told(conn, after.transition, cursor.transition)? {
+        items.push(
+            NewsItem::new(
+                NewsKind::HeldLong,
+                time("transition", "at", told.at)?,
+                told.says,
+            )
+            .of_unit(told.unit, told.title),
+        );
+    }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
@@ -1386,13 +1401,15 @@ fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
         .query_row(
             "SELECT id FROM transition WHERE id <= ?1 AND NOT (machine = ?2 AND event = 'note')
-               AND machine NOT IN (?3, ?4)
+               AND machine NOT IN (?3, ?4, ?5, ?6)
              ORDER BY id DESC LIMIT 1",
             params![
                 cursor.transition,
                 State::NAME,
                 machines::attendance::State::NAME,
-                machines::landing_watch::State::NAME
+                machines::landing_watch::State::NAME,
+                machines::held_watch::State::NAME,
+                machines::hold_exemption::State::NAME
             ],
             |row| row.get(0),
         )

@@ -1143,6 +1143,7 @@ fn six_units_stuck_on_a_failed_gate_are_six_items() {
         tracker::Cause::StopTime,
         tracker::Cause::FixRounds,
         tracker::Cause::ConflictRounds,
+        tracker::Cause::MovedBaseRounds,
         tracker::Cause::BaseKeptMoving,
         tracker::Cause::NeedsOwner,
         tracker::Cause::Named(String::from("network")),

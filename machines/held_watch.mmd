@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> not_held
+    not_held --> held: hold
+    held --> told: tell
+    held --> not_held: let_go
+    told --> not_held: let_go

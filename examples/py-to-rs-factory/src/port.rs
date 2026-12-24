@@ -122,7 +122,7 @@ impl Wanted {
     }
 
     fn found(&self) -> String {
-        format!("{FOUND}/{}", file_name(&self.original()))
+        found_path(&self.original())
     }
 
     fn rulings(&self) -> String {
@@ -574,6 +574,10 @@ pub fn recording_path(original: &str) -> String {
     format!("{RECORDED}/{}", file_name(original))
 }
 
+pub fn found_path(original: &str) -> String {
+    format!("{FOUND}/{}", file_name(original))
+}
+
 pub fn rulings_path(original: &str) -> String {
     format!("{RULINGS}/{}", file_name(original))
 }
@@ -766,6 +770,7 @@ fn port_checked(
             slots: Vec::new(),
             may_run: may_run.clone(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: read_first.clone(),
             worker: None,
             continues: None,

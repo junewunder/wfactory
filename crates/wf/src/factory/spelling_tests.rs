@@ -26,8 +26,9 @@ fn at(second: i64) -> Timestamp {
 }
 
 fn asked(factory: &Factory, words: &[&str]) -> Result<clap::ArgMatches, clap::Error> {
-    let command = FactoryCli::command().name("toy");
+    let command = || FactoryCli::command().name("toy");
     factory.asked(
+        command(),
         command,
         ["toy"]
             .iter()
@@ -255,6 +256,32 @@ fn a_guess_is_answered_only_where_it_was_made() {
         assert!(
             !refused.to_string().contains("the command for this is"),
             "{words:?}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn the_tree_of_commands_is_built_again_only_for_a_name_no_command_has() {
+    for (words, times) in [
+        (&["tracker", "list"][..], 0),
+        (&["--version"], 0),
+        (&["tracker", "--help"], 0),
+        (&["tracker", "show"], 0),
+        (&["tracker", "list", "--nothing"], 0),
+        (&["tracker", "take"], 1),
+        (&["nothing"], 1),
+    ] {
+        let built = std::cell::Cell::new(0);
+        let build_again = || {
+            built.set(built.get() + 1);
+            FactoryCli::command().name("toy")
+        };
+        let said = ["toy"].iter().chain(words).map(OsString::from);
+        let _ = Factory::new("toy").asked(FactoryCli::command().name("toy"), build_again, said);
+        assert_eq!(
+            built.get(),
+            times,
+            "{words:?}: every start of a command pays for a tree of commands built for nothing, so build it again only to name what an unknown command meant"
         );
     }
 }

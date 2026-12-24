@@ -112,6 +112,7 @@ impl Session {
                 ),
             ],
             may_start,
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,

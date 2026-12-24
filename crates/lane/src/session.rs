@@ -45,6 +45,8 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_start: Vec<Run>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_prove: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerChoice>,
@@ -1466,6 +1468,7 @@ mod tests {
                 red_at_base: None,
             }],
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
+use crate::followed::Followed;
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
@@ -61,6 +62,7 @@ pub struct Systemd {
     pub(crate) launch_limits: LaunchLimits,
     unit_dir: Option<PathBuf>,
     linger_dir: PathBuf,
+    followed: Followed,
 }
 
 pub const OOM_SCORE_ADJUST: &str = "OOMScoreAdjust=500";
@@ -83,6 +85,7 @@ impl Default for Systemd {
             launch_limits: LAUNCH_LIMITS,
             unit_dir: None,
             linger_dir: PathBuf::from(LINGER_DIR),
+            followed: Followed::default(),
         }
     }
 }
@@ -456,15 +459,22 @@ impl Os for Systemd {
     }
 
     fn observe(&self, name: &JobName) -> Observed {
+        if let Some(running) = self.followed.still_running(name) {
+            return running;
+        }
         let unit = name.systemd_unit();
-        observed(&unit, self.systemctl_reads(&OBSERVE, &unit))
+        let observed = observed(&unit, self.systemctl_reads(&OBSERVE, &unit));
+        self.followed.seen(name, &observed);
+        observed
     }
 
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.followed.leave(name);
         self.unit_call(&["stop", "--no-block"], name)
     }
 
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        self.followed.leave(name);
         let stop_timeout = match stop_timeout {
             Some(stop_timeout) => stop_timeout,
             None => self.stop_timeout_of(name)?,

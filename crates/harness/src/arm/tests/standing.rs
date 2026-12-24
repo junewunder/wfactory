@@ -496,7 +496,7 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
             "current+no-tool-submit",
             &[
                 "\"submit\"",
-                "may hide: github_read, run_check, read_inputs, ask_owner, past_answers, start_job, job.",
+                "may hide: github_read, run_check, read_inputs, ask_owner, past_answers, start_job, job, new_tests.",
             ],
         ),
         (

@@ -76,6 +76,12 @@ impl SettlesConflicts {
         ended_by: &Receiver<i32>,
         looks_again_after: SignedDuration,
     ) -> anyhow::Result<()> {
+        let state_dir = std::path::absolute(&self.state_dir)?;
+        let mut env = self.env;
+        env.insert(
+            String::from(lane::WF_STATE_DIR),
+            state_dir.to_string_lossy().into_owned(),
+        );
         let mut store = open_store(&self.state_dir, crate::now())?;
         let mut jobs = GateJobs {
             store: &mut store,
@@ -84,7 +90,7 @@ impl SettlesConflicts {
             check: &self.with,
             quick_check: None,
             same_check: &[],
-            env: self.env,
+            env,
             output_dir: self.state_dir.join(lane::JOBS_DIR),
             poll: self.poll,
             room_poll: lane::DEFAULT_ROOM_POLL,
@@ -104,7 +110,9 @@ impl SettlesConflicts {
         loop {
             let wait = match jobs.settles_the_next(&mut settler) {
                 Ok(Turn::Settled { .. } | Turn::LeftToItsLane { .. }) => SignedDuration::ZERO,
-                Ok(Turn::NothingToSettle | Turn::Interrupted { .. }) => looks_again_after,
+                Ok(Turn::NothingToSettle | Turn::CouldNotRun { .. } | Turn::Interrupted { .. }) => {
+                    looks_again_after
+                }
                 Err(error) => {
                     tracing::warn!(name: "stack_lander.look_at_conflicts_failed", why = %format!("{error:#}"), "stack_lander.look_at_conflicts_failed");
                     looks_again_after

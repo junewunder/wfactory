@@ -8,6 +8,7 @@ mod factory;
 mod functions;
 mod keep_found;
 mod land_recordings;
+mod ledger;
 mod library;
 mod list_functions;
 mod port;
@@ -24,7 +25,8 @@ mod standing;
 mod starts_no_program;
 
 pub use bench::{
-    AskedAgain, AskedTwice, Bench, Case, Difference, Linked, Original, Reanswered, Verdict,
+    AskedAgain, AskedTwice, Bench, Case, Difference, Linked, Original, RaisedAt, Reanswered,
+    Verdict,
 };
 pub use draw::{GENERATOR, Kind, Plain, draw};
 pub use exchange::{Exchanged, read_input, written_input};

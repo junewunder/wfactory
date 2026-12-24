@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::kept_texts::NOT_KEPT_FOR_A_TRIAL;
 use crate::tools::{GITHUB_READ_TOOL, served_name};
 
 pub const GH_REFUSED_IN_A_TRIAL: &str =
@@ -88,10 +89,11 @@ impl CallRefused {
             let ran = answer
                 .strip_prefix(BEFORE_THE_PROGRAM_IN_A_WAIT)
                 .unwrap_or(answer);
-            let gh_was_refused = failed
+            let read_was_refused = failed
                 && tool == served_name(GITHUB_READ_TOOL)
-                && ran.split_whitespace().next() == Some(RUNS_FOR_GH_IN_A_TRIAL);
-            gh_was_refused
+                && (ran.split_whitespace().next() == Some(RUNS_FOR_GH_IN_A_TRIAL)
+                    || answer.starts_with(NOT_KEPT_FOR_A_TRIAL));
+            read_was_refused
                 .then_some(CallRefused::GhInATrial)
                 .into_iter()
                 .collect()
@@ -102,9 +104,11 @@ impl CallRefused {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kept_texts::{KeptText, KeptTexts};
+    use crate::words::GithubRead;
 
     #[test]
-    fn a_refusal_is_told_by_a_whole_line_of_the_shell_and_by_the_program_a_failed_read_ran() {
+    fn a_refusal_is_told_by_a_whole_line_of_the_shell_and_by_what_a_failed_read_says() {
         let read = served_name(GITHUB_READ_TOOL);
         let gh = GH_REFUSED_IN_A_TRIAL;
         let failed_read =
@@ -112,6 +116,17 @@ mod tests {
         let waits = format!(
             "GitHub refused {RUNS_FOR_GH_IN_A_TRIAL} issue view 7 in /w for its rate limit"
         );
+        let kept = KeptTexts {
+            as_of: jiff::Timestamp::UNIX_EPOCH,
+            texts: vec![KeptText {
+                number: 12,
+                pull_request: false,
+                title: String::from("How to greet"),
+                body: NOT_KEPT_FOR_A_TRIAL.to_owned(),
+            }],
+        };
+        let not_kept = kept.answer(GithubRead::Issue, 13).unwrap_err();
+        let is_kept = kept.answer(GithubRead::Issue, 12).unwrap();
         for (tool, failed, answer, refusals) in [
             (BASH, true, format!("Exit code 1\n{gh}"), "gh_in_a_trial"),
             (BASH, false, format!("a.rs\n{gh}\nb.rs"), "gh_in_a_trial"),
@@ -131,6 +146,8 @@ mod tests {
             (&read, true, failed_read.clone(), "gh_in_a_trial"),
             (&read, false, failed_read, ""),
             (&read, true, waits, "gh_in_a_trial"),
+            (&read, true, not_kept, "gh_in_a_trial"),
+            (&read, false, is_kept, ""),
             (
                 &read,
                 true,

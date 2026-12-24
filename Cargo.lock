@@ -764,6 +764,7 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",

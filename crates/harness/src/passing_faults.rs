@@ -78,6 +78,7 @@ fn passing(cause: &Cause) -> Option<&'static str> {
         | Cause::Harness
         | Cause::FixRounds
         | Cause::ConflictRounds
+        | Cause::MovedBaseRounds
         | Cause::BaseKeptMoving
         | Cause::NeedsOwner
         | Cause::Named(_)
