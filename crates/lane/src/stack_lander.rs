@@ -27,11 +27,13 @@ use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
 mod conflicts;
+mod moved;
 
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
+use moved::Lands;
 
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
@@ -504,7 +506,7 @@ impl StackLander {
             };
             let Answer { by, mut gated } = self.answered(&stack, gate)?;
             if gated.lands() {
-                if self.landed(&stack, &mut round)? {
+                if self.landed(&stack, &mut round, &mut to_try)? {
                     continue;
                 }
                 break;
@@ -566,7 +568,7 @@ impl StackLander {
                     .map_err(Error::from)?;
                 let again = self.answered(&stack, gate)?;
                 if again.gated.lands() {
-                    if self.landed(&stack, &mut round)? {
+                    if self.landed(&stack, &mut round, &mut to_try)? {
                         continue;
                     }
                     break;
@@ -676,24 +678,48 @@ impl StackLander {
         }
     }
 
-    fn landed(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
-        let landed = self.landed_as_checked(stack, round);
+    fn landed(
+        &mut self,
+        stack: &Stack,
+        round: &mut StackRound,
+        to_try: &mut Vec<Vec<Finished>>,
+    ) -> Result<bool, Error> {
+        let landed = self.landed_as_checked(stack, round, to_try);
         self.say_nothing_is_checked();
         landed
     }
 
-    fn landed_as_checked(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
-        if !self.still_finished(stack)? || !self.pushed(stack)? {
-            tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
+    fn landed_as_checked(
+        &mut self,
+        stack: &Stack,
+        round: &mut StackRound,
+        to_try: &mut Vec<Vec<Finished>>,
+    ) -> Result<bool, Error> {
+        let landed = match self.lands(stack)? {
+            Lands::As(commit) => self.pushed(&stack.base, &commit)?.then_some(commit),
+            Lands::NotOnAMovedBranch => None,
+            Lands::Without { at, why } => {
+                let withdrawn = stack.on[at].number();
+                let below = stack.on[..at].to_vec();
+                tracing::info!(name: "stack_lander.started_over", pull_request = withdrawn, why, next = ?numbers(&below), commit = stack.commit, base = stack.base, "stack_lander.started_over");
+                round.started_over = true;
+                let any_below = !below.is_empty();
+                to_try.extend(any_below.then_some(below));
+                return Ok(any_below);
+            }
+        };
+        let Some(commit) = landed else {
+            let why = format!("{} moved", self.repo.branch);
+            tracing::info!(name: "stack_lander.started_over", why, commit = stack.commit, base = stack.base, "stack_lander.started_over");
             self.name_what_was_merged_past(&stack.base, stack.began);
             round.started_over = true;
             return Ok(false);
-        }
+        };
         let landed = StackLanded {
             pull_requests: numbers(&stack.on),
-            commit: stack.commit.clone(),
+            commit,
         };
-        tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
+        tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, checked = stack.commit, "stack_lander.landed");
         round.landed.push(landed);
         if let Some(conflicts) = &self.conflicts {
             conflicts.landed(&stack.on);
@@ -951,18 +977,6 @@ impl StackLander {
         }
         open.sort_by_key(Finished::number);
         Ok(open)
-    }
-
-    fn still_finished(&self, stack: &Stack) -> Result<bool, Error> {
-        let mut now = self.open()?;
-        for one in &mut now {
-            one.a_merge_tells_whether_it_conflicts();
-        }
-        now.retain(|one| self.may_land(one));
-        Ok(stack.on.iter().all(|gated| {
-            now.iter()
-                .any(|one| one.number() == gated.number() && one.head() == gated.head())
-        }))
     }
 
     fn tree(&self) -> PathBuf {
@@ -1262,13 +1276,22 @@ impl StackLander {
         before: &str,
         files: &str,
     ) -> Result<String, ToolError> {
-        let message = one.merge_message();
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", files, "-p", before, "-p", one.head()]);
-        args.extend(["-m", &message]);
-        let commit = self.git.run(tree, &args)?;
+        let commit = self.merge_commit(tree, files, [before, one.head()], &one.merge_message())?;
         self.git.restore(tree, &commit)?;
         Ok(commit)
+    }
+
+    fn merge_commit(
+        &self,
+        tree: &Path,
+        files: &str,
+        [onto, merged_in]: [&str; 2],
+        message: &str,
+    ) -> Result<String, ToolError> {
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["commit-tree", files, "-p", onto, "-p", merged_in]);
+        args.extend(["-m", message]);
+        self.git.run(tree, &args)
     }
 
     fn conflicts_with_the_branch(
@@ -1453,11 +1476,11 @@ impl StackLander {
         Ok(gated)
     }
 
-    fn pushed(&self, stack: &Stack) -> Result<bool, Error> {
+    fn pushed(&self, base: &str, commit: &str) -> Result<bool, Error> {
         let tree = self.tree();
         let branch = &self.repo.branch;
-        let only_over_its_base = format!("--force-with-lease=refs/heads/{branch}:{}", stack.base);
-        let refspec = format!("{}:refs/heads/{branch}", stack.commit);
+        let only_over_its_base = format!("--force-with-lease=refs/heads/{branch}:{base}");
+        let refspec = format!("{commit}:refs/heads/{branch}");
         let args = [
             "push",
             "-q",

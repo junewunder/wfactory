@@ -6,6 +6,7 @@ use crate::{Answer, Refused, says};
 const OF_THIS_REPOSITORY: &str = "repos/{owner}/{repo}/";
 const PUSHED_BY_FORCE: &str = "activity?ref=refs/heads/main&activity_type=force_push&";
 const FIRST_COMMENT: usize = 7000;
+const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
 
 pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
@@ -88,11 +89,25 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if asked.contains(ONLY_THE_VIEWER) {
         return says(format!(r#"{{"data":{{"viewer":{viewer}}}}}"#));
     }
+    if asked.contains(CHECKS_OF_A_COMMIT) {
+        return checks_of(github, words.field("commit"));
+    }
     github.shows(if asked.contains("--cache") {
         "listing"
     } else {
         "fresh"
     })
+}
+
+fn checks_of(github: &GitHub, commit: &str) -> Answer {
+    let told = format!("checks.{commit}");
+    let mut asked = PullRequest::new(github, "");
+    for pull_request in github.pull_requests()? {
+        if pull_request.has(&told) {
+            asked = pull_request;
+        }
+    }
+    says(asked.checks(commit)?)
 }
 
 fn comments(github: &GitHub, number: &str, words: &Words) -> Answer {

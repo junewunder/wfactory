@@ -497,7 +497,7 @@ impl Render for StackRound {
         }
         if self.started_over {
             said.push(String::from(
-                "the branch or a stacked pull request moved while the gate ran, so it starts over",
+                "the branch moved or a stacked pull request was withdrawn while the gate ran, so it starts over",
             ));
         }
         if let Some(why) = &self.no_verdict {
