@@ -82,7 +82,8 @@ fn a_second_draft_waits_for_the_next_utc_day() {
 #[test]
 fn an_issue_without_the_label_does_not_count_toward_the_cap() {
     let fake = Fake::new();
-    let mut other = issue("Oil every hinge", "", "OPEN");
+    let from_a_source = draft("Oil every hinge", "squeak").body();
+    let mut other = issue("Oil every hinge", &from_a_source, "OPEN");
     other["createdAt"] = json!(MORNING);
     fake.holds(&json!([other]));
     fake.files(&draft("Sweep the hall", "dust"), NIGHT).unwrap();

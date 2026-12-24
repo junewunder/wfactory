@@ -4,6 +4,9 @@ use wf::clap::FromArgMatches;
 use wf::{Value, json};
 
 use super::*;
+use crate::intake::defect::{Defect, Observed, Reproduce};
+use crate::intake::voice::{Named, marked_as};
+use crate::propose::PROPOSED;
 use crate::propose::tests::fake::Fake;
 
 const PRIVATE_FILE: &str = "/home/made-up/checks.log";
@@ -111,6 +114,34 @@ impl Fixture {
             .unwrap();
     }
 
+    fn has_a_defect_reported(&self, now: &str) {
+        let command = String::from("greet --reader Ada");
+        let defect = Defect {
+            observed: Observed {
+                command: command.clone(),
+                output: "greet: no names".into(),
+            },
+            reproduce: Reproduce {
+                setup: None,
+                command,
+            },
+            expected: "The reader is greeted by name.".into(),
+            suspected_cause: None,
+        }
+        .check()
+        .unwrap();
+        let rendered = defect.render();
+        let named = defect.fingerprint();
+        self.fake.holds(&json!([{
+            "number": 1,
+            "title": rendered.title,
+            "body": marked_as(&rendered.body, wf::UnitId(1), Named::Defect(&named)),
+            "state": "OPEN",
+            "labels": [{"name": PROPOSED}, {"name": crate::DEFECT}],
+            "createdAt": now,
+        }]));
+    }
+
     fn proposed(&self) -> Vec<Value> {
         self.fake.issues().as_array().unwrap().clone()
     }
@@ -158,6 +189,23 @@ fn the_most_widespread_friction_above_the_floor_is_proposed_once_and_the_next_on
         "{said}"
     );
     assert_eq!(fixture.sources().len(), 2);
+}
+
+#[test]
+fn a_defect_reported_the_same_day_leaves_room_for_the_one_proposal() {
+    let fixture = Fixture::with_two_above_the_floor();
+    fixture.has_a_defect_reported(DAYS[0]);
+
+    let said = fixture.runs(DAYS[0]);
+    assert_eq!(said, "proposed https://github.test/o/r/issues/2");
+    assert_eq!(
+        fixture.sources(),
+        [fixture.friction(MOST_WIDESPREAD).name.as_str()]
+    );
+
+    let said = fixture.runs(DAYS[0]);
+    assert!(said.contains("the cap of 1 proposed a day"), "{said}");
+    assert_eq!(fixture.proposed().len(), 2);
 }
 
 #[test]

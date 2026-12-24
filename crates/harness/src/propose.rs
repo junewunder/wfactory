@@ -76,7 +76,7 @@ fn command() -> Command {
     Propose::augment_args(
         Command::new(NAME)
             .about("File one drafted issue labelled proposed, for the owner to admit or close")
-            .after_help("Refuses a draft that asks for any other label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
+            .after_help("Refuses a draft that asks for any other label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
     )
 }
 
@@ -212,6 +212,12 @@ impl Draft {
     }
 }
 
+impl Existing {
+    fn is_a_filed_draft(&self) -> bool {
+        self.issue.has_label(PROPOSED) && source_keys(&self.issue.body).next().is_some()
+    }
+}
+
 impl Proposals {
     pub fn file(
         self,
@@ -270,7 +276,7 @@ impl Proposals {
     fn why_full(self, existing: &[Existing], now: Timestamp) -> Option<String> {
         let today = existing
             .iter()
-            .filter(|it| it.issue.has_label(PROPOSED) && utc_day(it.created_at) == utc_day(now))
+            .filter(|it| it.is_a_filed_draft() && utc_day(it.created_at) == utc_day(now))
             .count();
         (today >= self.a_day).then(|| {
             format!(
