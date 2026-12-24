@@ -119,6 +119,8 @@ enum lane::taken_by::Handing, unnamed
 enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
+enum machines::planned_command::Event, unnamed
+enum machines::planned_command::State, unnamed
 enum os::ForgetError, unnamed
 enum os::How, unnamed
 enum os::Observed, unnamed
@@ -1204,6 +1206,14 @@ field os::service::Service::dir: std::path::PathBuf
 field os::service::Service::env: std::collections::BTreeMap<String, String>
 field os::service::Service::name: os::name::JobName
 field os::service::Service::output: std::path::PathBuf
+field os::timer::TimedCommand::at: jiff::Timestamp
+field os::timer::TimedCommand::command: Vec<String>
+field os::timer::TimedCommand::description: String
+field os::timer::TimedCommand::dir: std::path::PathBuf
+field os::timer::TimedCommand::env: std::collections::BTreeMap<String, String>
+field os::timer::TimedCommand::name: os::name::JobName
+field os::timer::TimedCommand::output: std::path::PathBuf
+field os::timer::TimedCommand::unset: Vec<String>
 field report::BeforeFirstEdit::calls: report::Spread
 field report::BeforeFirstEdit::sessions_without_an_edit: usize
 field report::BeforeFirstEdit::share: report::Spread
@@ -1413,6 +1423,8 @@ field tracker::error::Error::CorruptLaneWait::value: String
 field tracker::error::Error::CorruptOpenedSession::column: &'static str
 field tracker::error::Error::CorruptOpenedSession::id: i64
 field tracker::error::Error::CorruptOpenedSession::value: String
+field tracker::error::Error::CorruptPlannedCommand::id: i64
+field tracker::error::Error::CorruptPlannedCommand::value: String
 field tracker::error::Error::CorruptProbe::column: &'static str
 field tracker::error::Error::CorruptProbe::probe: String
 field tracker::error::Error::CorruptProbe::value: String
@@ -1472,6 +1484,7 @@ field tracker::error::Error::NoSuchGoalLane::name: String
 field tracker::error::Error::NoSuchGoalLane::run: tracker::runs::RunId
 field tracker::error::Error::NoSuchNeed::id: UnitId
 field tracker::error::Error::NoSuchNeed::on: On
+field tracker::error::Error::NoSuchPlannedCommand::0: i64
 field tracker::error::Error::NoSuchProbe::name: String
 field tracker::error::Error::NoSuchProbe::registered: String
 field tracker::error::Error::NoSuchQuestion::0: QuestionRef
@@ -1487,11 +1500,14 @@ field tracker::error::Error::NotGranted::0: tracker::grants::NotGranted
 field tracker::error::Error::NotLanding::candidate: CandidateId
 field tracker::error::Error::NotLanding::id: UnitId
 field tracker::error::Error::NotLanding::state: UnitState
+field tracker::error::Error::NotToBeCancelled::id: i64
+field tracker::error::Error::NotToBeCancelled::state: machines::planned_command::State
 field tracker::error::Error::OneOption::0: String
 field tracker::error::Error::OnlyTheOwnerGrants::0: String
 field tracker::error::Error::OutsideLabels::filter: String
 field tracker::error::Error::OutsideLabels::key: String
 field tracker::error::Error::OutsideLabels::labels: String
+field tracker::error::Error::PlannedForThePast::0: jiff::Timestamp
 field tracker::error::Error::QuestionExists::0: String
 field tracker::error::Error::RepeatedOption::0: String
 field tracker::error::Error::RunStoppedInTheWait::0: tracker::runs::RunId
@@ -1907,6 +1923,7 @@ fn Install::mcp_json_drift(&self, &std::path::Path) -> Option<wf::install::McpJs
 fn Install::new(&str, &str, &str) -> anyhow::Result<Install>, in impl Install
 fn Install::other_code_than(&self, &std::path::Path, &str, &std::path::Path) -> Option<String>, in impl Install
 fn Install::shim(&self) -> String, in impl Install
+fn Install::shim_in(&self, &std::path::Path) -> Option<std::path::PathBuf>, in impl Install
 fn Install::write_mcp_json(&self, &std::path::Path) -> anyhow::Result<wf::install::McpInstalled>, in impl Install
 fn Issue::has_label(&self, &str) -> bool, in impl Issue
 fn Issue::is_open(&self) -> bool, in impl Issue
@@ -2293,8 +2310,10 @@ fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
+fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
+fn os::Os::set_timer(&self, &os::timer::TimedCommand) -> Result<(), os::service::InstallError>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
@@ -2606,6 +2625,8 @@ impl Clone for logdb::read::EventRow
 impl Clone for logdb::read::Filter
 impl Clone for logdb::read::Table
 impl Clone for machines::Illegal
+impl Clone for machines::planned_command::Event
+impl Clone for machines::planned_command::State
 impl Clone for os::End
 impl Clone for os::ForgetError
 impl Clone for os::How
@@ -2639,6 +2660,7 @@ impl Clone for os::service::InstallError
 impl Clone for os::service::Installed
 impl Clone for os::service::Lingering
 impl Clone for os::service::Service
+impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
 impl Clone for report::KindReport
 impl Clone for report::LoggedCall
@@ -2766,6 +2788,8 @@ impl Copy for lane::submit::Submitted
 impl Copy for lane::usage::RateLimits
 impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
+impl Copy for machines::planned_command::Event
+impl Copy for machines::planned_command::State
 impl Copy for os::How
 impl Copy for os::disk::Disk
 impl Copy for os::held::EarlierPeak
@@ -3001,6 +3025,8 @@ impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
 impl Eq for logdb::read::Filter
 impl Eq for machines::Illegal
+impl Eq for machines::planned_command::Event
+impl Eq for machines::planned_command::State
 impl Eq for os::End
 impl Eq for os::ForgetError
 impl Eq for os::How
@@ -3032,6 +3058,7 @@ impl Eq for os::service::InstallError
 impl Eq for os::service::Installed
 impl Eq for os::service::Lingering
 impl Eq for os::service::Service
+impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
 impl Eq for report::LoggedEnd
 impl Eq for report::SessionKey
@@ -3350,6 +3377,8 @@ impl PartialEq for logdb::read::EventRow
 impl PartialEq for logdb::read::Filter
 impl PartialEq for logdb::read::Table
 impl PartialEq for machines::Illegal
+impl PartialEq for machines::planned_command::Event
+impl PartialEq for machines::planned_command::State
 impl PartialEq for os::End
 impl PartialEq for os::ForgetError
 impl PartialEq for os::How
@@ -3382,6 +3411,7 @@ impl PartialEq for os::service::InstallError
 impl PartialEq for os::service::Installed
 impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
+impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
 impl PartialEq for report::KindReport
 impl PartialEq for report::LoggedCall
@@ -3490,6 +3520,7 @@ impl clap::ValueEnum for hook::App
 impl lane::clock::Clock for SystemClock
 impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
+impl machines::Machine for machines::planned_command::State
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
 impl serde::Deserialize for Build
@@ -3946,6 +3977,8 @@ impl std::fmt::Debug for logdb::read::EventRow
 impl std::fmt::Debug for logdb::read::Filter
 impl std::fmt::Debug for logdb::read::Table
 impl std::fmt::Debug for machines::Illegal
+impl std::fmt::Debug for machines::planned_command::Event
+impl std::fmt::Debug for machines::planned_command::State
 impl std::fmt::Debug for os::End
 impl std::fmt::Debug for os::ForgetError
 impl std::fmt::Debug for os::How
@@ -3982,6 +4015,7 @@ impl std::fmt::Debug for os::service::InstallError
 impl std::fmt::Debug for os::service::Installed
 impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
+impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
 impl std::fmt::Debug for report::KindReport
 impl std::fmt::Debug for report::LoggedCall
@@ -4117,6 +4151,8 @@ impl std::fmt::Display for lane::journal::SessionsUsedUp
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
 impl std::fmt::Display for machines::Illegal
+impl std::fmt::Display for machines::planned_command::Event
+impl std::fmt::Display for machines::planned_command::State
 impl std::fmt::Display for os::ForgetError
 impl std::fmt::Display for os::StartError
 impl std::fmt::Display for os::Unreachable
@@ -4159,6 +4195,8 @@ impl std::hash::Hash for Trust
 impl std::hash::Hash for UnitEvent
 impl std::hash::Hash for UnitId
 impl std::hash::Hash for UnitState
+impl std::hash::Hash for machines::planned_command::Event
+impl std::hash::Hash for machines::planned_command::State
 impl std::hash::Hash for os::build::Build
 impl std::hash::Hash for os::name::JobName
 impl std::hash::Hash for report::SessionKey
@@ -4172,12 +4210,16 @@ impl std::str::FromStr for QuestionOption
 impl std::str::FromStr for QuestionRef
 impl std::str::FromStr for UnitEvent
 impl std::str::FromStr for UnitState
+impl std::str::FromStr for machines::planned_command::Event
+impl std::str::FromStr for machines::planned_command::State
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
 impl strum::EnumIter for Plan
 impl strum::EnumIter for UnitEvent
 impl strum::EnumIter for UnitState
+impl strum::EnumIter for machines::planned_command::Event
+impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
@@ -4185,6 +4227,8 @@ impl strum::IntoStaticStr for first_look::ChangedBefore
 impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
+impl strum::IntoStaticStr for machines::planned_command::Event
+impl strum::IntoStaticStr for machines::planned_command::State
 struct Answer, open
 struct Ask, open
 struct Build, open
@@ -4366,6 +4410,7 @@ struct os::promised::Promised, unnamed
 struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
+struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open
 struct report::LoggedCall, open
@@ -4446,6 +4491,7 @@ type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
+type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
@@ -4883,6 +4929,21 @@ variant logdb::error::Error::SchemaTooNew {}
 variant logdb::error::Error::SchemaUnknown {}
 variant logdb::error::Error::Spawn()
 variant logdb::error::Error::Sqlite()
+variant machines::planned_command::Event::Cancel
+variant machines::planned_command::Event::CannotStart
+variant machines::planned_command::Event::CutOff
+variant machines::planned_command::Event::Fail
+variant machines::planned_command::Event::Plan
+variant machines::planned_command::Event::Start
+variant machines::planned_command::Event::Succeed
+variant machines::planned_command::Event::TooLate
+variant machines::planned_command::State::Cancelled
+variant machines::planned_command::State::Done
+variant machines::planned_command::State::Failed
+variant machines::planned_command::State::Missed
+variant machines::planned_command::State::NotPlanned
+variant machines::planned_command::State::Planned
+variant machines::planned_command::State::Running
 variant os::ForgetError::Failed {}
 variant os::ForgetError::NoAnswer {}
 variant os::How::Exited {}
@@ -4984,6 +5045,7 @@ variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
 variant tracker::error::Error::CorruptOpenedSession {}
+variant tracker::error::Error::CorruptPlannedCommand {}
 variant tracker::error::Error::CorruptProbe {}
 variant tracker::error::Error::CorruptQuestion {}
 variant tracker::error::Error::CorruptRun {}
@@ -5022,6 +5084,7 @@ variant tracker::error::Error::NoOpenRun
 variant tracker::error::Error::NoSuchCandidate()
 variant tracker::error::Error::NoSuchGoalLane {}
 variant tracker::error::Error::NoSuchNeed {}
+variant tracker::error::Error::NoSuchPlannedCommand()
 variant tracker::error::Error::NoSuchProbe {}
 variant tracker::error::Error::NoSuchQuestion()
 variant tracker::error::Error::NoSuchRun()
@@ -5032,9 +5095,11 @@ variant tracker::error::Error::NotACursor()
 variant tracker::error::Error::NotExempt {}
 variant tracker::error::Error::NotGranted()
 variant tracker::error::Error::NotLanding {}
+variant tracker::error::Error::NotToBeCancelled {}
 variant tracker::error::Error::OneOption()
 variant tracker::error::Error::OnlyTheOwnerGrants()
 variant tracker::error::Error::OutsideLabels {}
+variant tracker::error::Error::PlannedForThePast()
 variant tracker::error::Error::QuestionExists()
 variant tracker::error::Error::RepeatedOption()
 variant tracker::error::Error::Resize

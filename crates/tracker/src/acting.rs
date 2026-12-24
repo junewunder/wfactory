@@ -4,7 +4,8 @@ use strum::{Display, EnumIter};
 
 use crate::{
     Error, Exemption, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR,
-    Question, Run, STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
+    PlannedCommand, Question, Run, STACK_LANDER_ACTOR, TIMER_ACTOR, TRACKER_ACTOR, Unit, UnitId,
+    lane_of_holder, load,
 };
 
 pub const OWNER_ACTED_EVENT: &str = "owner.acted";
@@ -32,6 +33,8 @@ pub enum OwnerAction {
     EndGoalLane,
     Exempt,
     Unexempt,
+    PlanCommand,
+    CancelPlannedCommand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +89,7 @@ pub(crate) fn is_part_of_wf(actor: &str) -> bool {
         STACK_LANDER_ACTOR,
         KEEPER_ACTOR,
         FACTORY_ACTOR,
+        TIMER_ACTOR,
     ]
     .contains(&actor)
         || lane_of_holder(actor).is_some()
@@ -133,6 +137,7 @@ pub(crate) enum Stood<'a> {
         after: &'a GoalLane,
     },
     Exemption(&'a Exemption),
+    PlannedCommand(&'a PlannedCommand),
 }
 
 pub(crate) fn log_owner_action(
@@ -148,14 +153,15 @@ pub(crate) fn log_owner_action(
             .collect::<Vec<_>>()
             .join(" ")
     });
-    let (mut unit, mut question, mut run, mut goal_lane, mut exemption) =
-        (None, None, None, None, None);
+    let (mut unit, mut question, mut run, mut goal_lane, mut exemption, mut planned) =
+        (None, None, None, None, None, None);
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
         Stood::Run { before, after } => run = Some((*before, *after)),
         Stood::GoalLane { before, after } => goal_lane = Some((*before, *after)),
         Stood::Exemption(stood) => exemption = Some(*stood),
+        Stood::PlannedCommand(stood) => planned = Some(*stood),
     }
     let goal_before = goal_lane.and_then(|(before, _)| before);
     let goal_after = goal_lane.map(|(_, after)| after);
@@ -196,6 +202,9 @@ pub(crate) fn log_owner_action(
         reading = goal_after
             .and_then(|lane| lane.latest_reading.as_ref())
             .map(|reading| reading.value),
+        planned_command = planned.map(|planned| planned.id),
+        command = planned.map(|planned| planned.words.join(" ")),
+        planned_for = planned.map(|planned| planned.at.to_string()),
         "owner.acted"
     );
 }

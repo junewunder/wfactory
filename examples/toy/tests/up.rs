@@ -49,6 +49,18 @@ fn runtime_service_dir() -> PathBuf {
     PathBuf::from(runtime).join("systemd").join("user")
 }
 
+const MOST_PLANNED: i64 = 4;
+
+fn planned_files(tail: &str, id: i64) -> [PathBuf; 3] {
+    let dir = runtime_service_dir();
+    let timer = format!("wf-at-{tail}-{id}.timer");
+    [
+        dir.join(&timer),
+        dir.join("timers.target.wants").join(&timer),
+        dir.join(format!("wf-at-{tail}-{id}.service")),
+    ]
+}
+
 impl Kept {
     fn new(functions: &[&str]) -> Kept {
         let dir = tempfile::tempdir().unwrap();
@@ -96,14 +108,22 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
         let tail = self.store_tail();
         let keeper = format!("wf-keeper-{tail}");
         let service_dir = runtime_service_dir();
+        let mut files = vec![
+            service_dir.join(format!("{keeper}.service")),
+            service_dir
+                .join("default.target.wants")
+                .join(format!("{keeper}.service")),
+        ];
+        for id in 1..=MOST_PLANNED {
+            files.extend(planned_files(&tail, id));
+        }
         self._services = Some(own_services(
-            &[format!("{keeper}.service"), format!("wf-{tail}-*")],
             &[
-                service_dir.join(format!("{keeper}.service")),
-                service_dir
-                    .join("default.target.wants")
-                    .join(format!("{keeper}.service")),
+                format!("{keeper}.service"),
+                format!("wf-at-{tail}-*"),
+                format!("wf-{tail}-*"),
             ],
+            &files,
         ));
     }
 
@@ -1642,6 +1662,59 @@ fn a_lane_for_one_goal_takes_only_its_label_outlives_a_kill_and_a_move_and_leave
         2,
         "both goals are kept with their reasons"
     );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn a_timer_runs_planned_commands_with_the_variables_of_the_shell_that_planned_them_and_keeps_what_a_failing_one_said()
+ {
+    let kept = Kept::new(&["slugify"]);
+    let planned = |id: i64| {
+        let listed = kept.json(&["at", "list"]);
+        let found = listed.as_array().unwrap().iter().find(|it| it["id"] == id);
+        found.cloned().unwrap()
+    };
+    let later = kept.json(&["at", "8h", "--", "up", "--lanes", "4"]);
+    assert_eq!(later["state"], "planned", "{later}");
+    let tail = kept.store_tail();
+    assert!(planned_files(&tail, 1).iter().all(|file| file.exists()));
+    kept.json(&["at", "cancel", "1", "--note", "not tonight"]);
+    assert_eq!(planned(1)["state"], "cancelled");
+
+    kept.json(&["at", "2s", "--", "resize", "99", "1", "2"]);
+    kept.json(&[
+        "at",
+        "2s",
+        "--by",
+        "overseer-1",
+        "--note",
+        "quiet",
+        "--",
+        "up",
+        "--lanes",
+        "1",
+    ]);
+    until(&kept, "both planned commands end", || {
+        [2, 3].iter().all(|id| !planned(*id)["ended_at"].is_null())
+    });
+    let failed = planned(2);
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let said = std::fs::read_to_string(failed["output"].as_str().unwrap()).unwrap();
+    assert!(said.contains("error: "), "{said}");
+    let opened = planned(3);
+    let said = std::fs::read_to_string(opened["output"].as_str().unwrap()).unwrap();
+    assert_eq!(opened["state"], "done", "{opened}: {said}");
+    until(&kept, "the timers are removed", || {
+        (1..=3).all(|id| planned_files(&tail, id).iter().all(|file| !file.exists()))
+    });
+
+    until(
+        &kept,
+        "a lane starts the worker TOY_WORKER named in the planning shell",
+        || kept.started("slugify"),
+    );
+    kept.release();
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }

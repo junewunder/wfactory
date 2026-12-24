@@ -153,6 +153,19 @@ pub enum Error {
         "run {run} already has a goal lane {name}: give another name, or change its goal with goal-lane goal {name} GOAL --note WHY"
     )]
     GoalLaneExists { run: crate::RunId, name: String },
+    #[error("{0} has passed: plan a command for a time to come, or run it now without at")]
+    PlannedForThePast(jiff::Timestamp),
+    #[error("there is no planned command {0}: at list shows them")]
+    NoSuchPlannedCommand(i64),
+    #[error(
+        "planned command {id} is {state}, so there is nothing left to cancel: only one that has not started can be"
+    )]
+    NotToBeCancelled {
+        id: i64,
+        state: machines::planned_command::State,
+    },
+    #[error("planned command {id}: its record holds {value:?}, which is not a valid value")]
+    CorruptPlannedCommand { id: i64, value: String },
     #[error("run {run} has no goal lane {name}; its goal lanes: {has}")]
     NoSuchGoalLane {
         run: crate::RunId,

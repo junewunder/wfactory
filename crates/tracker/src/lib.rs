@@ -37,6 +37,7 @@ mod news;
 mod opened_sessions;
 mod outside;
 mod plan;
+mod planned_commands;
 mod play;
 mod probes;
 mod questions;
@@ -127,6 +128,9 @@ pub use crate::outside::{Outside, UnderKey, under_key};
 pub use crate::plan::{
     DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
 };
+pub use crate::planned_commands::{
+    PlannedCommand, PlannedCommands, RUNS_LATE_BY_LESS_THAN, too_late,
+};
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,
@@ -177,6 +181,7 @@ pub const STACK_LANDER_ACTOR: &str = "stack-lander";
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
 pub const FACTORY_ACTOR: &str = "factory";
+pub const TIMER_ACTOR: &str = "timer";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";

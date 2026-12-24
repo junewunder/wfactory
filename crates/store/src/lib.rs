@@ -35,6 +35,7 @@ pub struct Store {
     state_dir: PathBuf,
     id: Uuid,
     migrated: bool,
+    schema: i64,
     when_moved: WhenMoved,
 }
 
@@ -243,8 +244,33 @@ impl Store {
             state_dir: state_dir_of(path),
             id,
             migrated,
+            schema: schema::VERSION,
             when_moved: WhenMoved::EndTheProcess,
         }
+    }
+
+    pub fn open_as_it_stands(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
+        match Store::open(path, id_if_new) {
+            Err(Error::RunOnAnotherBuild { .. }) => {}
+            opened => return Ok(opened?.reporting_moves()),
+        }
+        let mut conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_handler(Some(os::retry_while_busy))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.execute_batch(schema::RUNNING_BUILD)?;
+        let found = version_of(&conn)?;
+        if let Some(moved) = moved_in(&conn, found.clamp(1, schema::VERSION))? {
+            return Err(Error::Moved(moved));
+        }
+        Ok(Store {
+            id: schema::stored_id(&conn)?,
+            conn,
+            state_dir: state_dir_of(path),
+            migrated: false,
+            schema: found,
+            when_moved: WhenMoved::ReportAnError,
+        })
     }
 
     pub fn read_a_copy(live: &Path, copy: &Path) -> Result<Store, Error> {
@@ -256,7 +282,7 @@ impl Store {
 
     pub fn open_to_read(live: &Path) -> Result<Store, Error> {
         let conn = open_read_only(live)?;
-        if let Some(moved) = moved_in(&conn)? {
+        if let Some(moved) = moved_in(&conn, schema::VERSION)? {
             return Err(Error::Moved(moved));
         }
         conn.execute_batch(schema::RUNNING_BUILD)?;
@@ -265,6 +291,7 @@ impl Store {
             conn,
             state_dir: state_dir_of(live),
             migrated: false,
+            schema: schema::VERSION,
             when_moved: WhenMoved::ReportAnError,
         })
     }
@@ -316,7 +343,7 @@ impl Store {
     }
 
     pub fn moved(&self) -> Result<Option<Moved>, Error> {
-        moved_in(&self.conn)
+        moved_in(&self.conn, self.schema)
     }
 
     pub fn sql(&self) -> Result<&Connection, Error> {
@@ -340,11 +367,11 @@ impl Store {
     }
 
     pub fn change(&mut self) -> Result<Change<'_>, Error> {
-        let when_moved = self.when_moved;
+        let (when_moved, schema) = (self.when_moved, self.schema);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(moved) = moved_in(&tx)? {
+        if let Some(moved) = moved_in(&tx, schema)? {
             drop(tx);
             return Err(on_move(when_moved, moved));
         }
@@ -381,12 +408,9 @@ pub fn told_build(conn: &Connection) -> Result<Option<String>, Error> {
         .optional()?)
 }
 
-fn moved_in(conn: &Connection) -> Result<Option<Moved>, Error> {
+fn moved_in(conn: &Connection, understood: i64) -> Result<Option<Moved>, Error> {
     let found = version_of(conn)?;
-    Ok((found != schema::VERSION).then_some(Moved {
-        found,
-        understood: schema::VERSION,
-    }))
+    Ok((found != understood).then_some(Moved { found, understood }))
 }
 
 fn on_move(when_moved: WhenMoved, moved: Moved) -> Error {

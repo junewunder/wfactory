@@ -123,17 +123,17 @@ fn unquoted(word: &str) -> String {
     out
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.replace(['\n', '\r'], " ").replace('%', "%%")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Dollars {
+pub(crate) enum Dollars {
     Kept,
     Doubled,
 }
 
-fn quoted(word: &str, dollars: Dollars) -> String {
+pub(crate) fn quoted(word: &str, dollars: Dollars) -> String {
     let mut out = String::from("\"");
     for ch in word.chars() {
         match ch {

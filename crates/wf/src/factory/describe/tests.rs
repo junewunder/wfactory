@@ -131,7 +131,11 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("undoes_with", |f| f.undoes_with("unfold")),
 ];
 
-const NOT_SHOWN: [(&str, &str); 3] = [
+const NOT_SHOWN: &[(&str, &str)] = &[
+    (
+        "planned_env",
+        "main reads it from the timer of a planned command, never from the factory's code",
+    ),
     (
         "commands",
         "--help lists each of the factory's commands with its about",

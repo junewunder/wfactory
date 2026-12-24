@@ -1,3 +1,4 @@
+mod at;
 mod chosen;
 mod clock;
 mod describe;
@@ -100,6 +101,7 @@ pub struct Factory {
     start_text_bytes: Chosen<usize>,
     tells_of_named_issues: bool,
     undoes_with: Option<String>,
+    planned_env: BTreeMap<String, String>,
 }
 
 impl Factory {
@@ -164,6 +166,7 @@ impl Factory {
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
             tells_of_named_issues: false,
             undoes_with: None,
+            planned_env: BTreeMap::new(),
         }
     }
 
@@ -652,7 +655,9 @@ impl Factory {
     }
 
     fn passed_env(&self) -> BTreeMap<String, String> {
-        crate::job::job_env(&self.env)
+        let mut env = crate::job::job_env(&self.env);
+        env.extend(self.planned_env.clone());
+        env
     }
 
     fn repo(&self, root: std::path::PathBuf) -> Repo {
@@ -694,6 +699,9 @@ mod words_tests;
 
 #[cfg(test)]
 mod owner_act_tests;
+
+#[cfg(test)]
+mod at_tests;
 
 #[cfg(test)]
 mod spelling_tests;

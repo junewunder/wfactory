@@ -1,3 +1,4 @@
+mod at_command;
 mod cache_command;
 mod global;
 mod goal_lane_command;
@@ -22,6 +23,7 @@ use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
 use self::parsers::{parse_duration, parse_overseer};
 
+pub use self::at_command::*;
 pub use self::cache_command::*;
 pub use self::global::*;
 pub use self::goal_lane_command::*;
@@ -117,6 +119,7 @@ impl FactoryCommand {
             FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
             FactoryCommand::GoalLane(command) => return Some(command.owner_act()),
+            FactoryCommand::At(args) => return args.owner_act(),
             FactoryCommand::Wf(command) => return command.owner_act(),
             _ => return None,
         };
@@ -203,6 +206,12 @@ pub enum FactoryCommand {
         after_help = "For the one thing that holds a whole run back, such as slow tests. The lane takes only units with its label, beside the lanes `up` and `resize` count, on the run's own program, PATH and settings. The run's keeper starts it, starts it again when it dies, moves it with the run to another wf build, and it ends with the run. Other lanes may still take units with that label.\n\nA first goal is a guess: whoever works for it may find a better one by measuring, and replaces it here with the reason. Every goal, reading, name and reason is kept: log --sql \"SELECT at, event, actor, note, detail FROM state.transition WHERE machine = 'goal_lane'\".\n\nNo grant is needed to use it under --by. `status` shows each such lane apart from the others, with its goal, its first and latest reading and who started it."
     )]
     GoalLane(GoalLaneCommand),
+    #[command(
+        about = "Plan a command of this factory for a set time, and wf runs it then with nobody there: at 02:00 -- up --lanes 4",
+        override_usage = "at [OPTIONS] <TIME> -- <COMMAND>...\n       at list\n       at cancel [OPTIONS] <ID>",
+        after_help = "It takes the commands that change the run or its units and record who used them and why, such as up, down, resize, goal-lane and tracker park. A timer of your systemd user manager runs it, which outlives this shell and a reboot, and your logout when lingering is on (loginctl enable-linger).\n\nAt its time it runs the factory's command as it is installed then, in the main checkout, with PATH, HOME and the variables the factory passes to its lanes as this shell has them now. It runs under the name given to --by, and a grant that name needs is looked for when it runs. A time in the command itself, such as --until 8h, counts from when it runs.\n\nIt runs once: one that fails is not tried again, and at list names the file with its output. When the machine was asleep or off at its time, it runs as soon as it can if it is less than an hour late, and is missed otherwise. Repeat a command by planning it again."
+    )]
+    At(AtArgs),
     #[command(
         about = "Owner: let whoever acts for you with --by do, in one run, what is otherwise yours alone, or list the grants",
         after_help = "Without a grant, --by with any name but owner may not drop a unit (drop), move the open run's stop time later or clear it (later-stop), or change its --only or --kind or add lanes past the ones its --kind named (wider-run). A grant holds until its run ends, and the next run starts with none. The owner.acted event of a command that used one names it. Refused under --by."

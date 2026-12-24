@@ -10,6 +10,10 @@ pub fn open_store(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
     open_store_with(state_dir, now, Store::open)
 }
 
+pub fn open_store_as_it_stands(state_dir: &Path, now: Timestamp) -> anyhow::Result<Store> {
+    open_store_with(state_dir, now, Store::open_as_it_stands)
+}
+
 pub fn open_store_to_move_the_run(
     state_dir: &Path,
     now: Timestamp,

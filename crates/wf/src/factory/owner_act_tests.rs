@@ -20,6 +20,7 @@ use crate::output::Output;
 
 const OVERSEER: &str = "overseer-2";
 const WHY: &str = "network was down";
+const PLANNED_FOR: &str = "2027-02-01T00:00:00Z";
 
 fn now() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
@@ -72,7 +73,15 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::EndGoalLane => &["goal-lane", "end", "trim-tests"],
         OwnerAction::Exempt => &["tracker", "exempt", "o/r#7"],
         OwnerAction::Unexempt => &["tracker", "unexempt", "o/r#7"],
+        OwnerAction::PlanCommand => &["at", PLANNED_FOR, "--", "down", "--note", "quiet"],
+        OwnerAction::CancelPlannedCommand => &["at", "cancel", "1"],
     }
+}
+
+fn with_options<'a>(words: &[&'a str], options: &[&'a str]) -> Vec<&'a str> {
+    let end = words.iter().position(|word| *word == "--");
+    let (before, after) = words.split_at(end.unwrap_or(words.len()));
+    [before, options, after].concat()
 }
 
 fn stood(action: OwnerAction) -> Value {
@@ -116,6 +125,9 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
         OwnerAction::EndGoalLane => goal_lane(Some("under 1475"), "under 1475", None),
         OwnerAction::Exempt | OwnerAction::Unexempt => json!({"key": "github:o/r#7"}),
+        OwnerAction::PlanCommand | OwnerAction::CancelPlannedCommand => json!({
+            "planned_command": 1, "command": "down --note quiet", "planned_for": PLANNED_FOR,
+        }),
     }
 }
 
@@ -185,6 +197,12 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
                 .unwrap()
                 .unwrap();
         }
+        OwnerAction::CancelPlannedCommand => {
+            let words = ["down", "--note", "quiet"].map(String::from);
+            tracker::PlannedCommands::new(&mut store)
+                .plan(&words, PLANNED_FOR.parse().unwrap(), now())
+                .unwrap();
+        }
         OwnerAction::MoveBack => {
             drop(store);
             super::move_back_tests::moves_to_this_build(state_dir);
@@ -222,6 +240,23 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         }
         FactoryCommand::GoalLane(command) => {
             factory.goal_lane(command, &acting, &state_dir, &now, out)?
+        }
+        FactoryCommand::At(args) => {
+            let ground = super::at::Ground {
+                os: &os,
+                clock: &Stands,
+                state_dir: &state_dir,
+            };
+            match (&args.command, &args.plan) {
+                (Some(crate::cli::AtCommand::Cancel { id, .. }), _) => {
+                    super::at::cancel(&ground, *id, &acting)?;
+                }
+                (_, Some(plan)) => {
+                    factory.plan_command(&ground, plan, &acting, (Path::new("/bin/f"), dir))?;
+                }
+                _ => panic!("{args:?} is no owner's command"),
+            }
+            ExitCode::SUCCESS
         }
         FactoryCommand::Grant(args) => grant(args, &acting, &state_dir, &now, out)?,
         FactoryCommand::Wf(command) => {
@@ -300,11 +335,11 @@ fn every_owner_command_logs_one_event_with_who_acted_why_and_what_stood() {
     for action in OwnerAction::iter() {
         for actor in [OVERSEER, tracker::OWNER_ACTOR] {
             let dir = prepared(action);
-            let mut said = words(action).to_vec();
-            said.extend(["--note", WHY]);
+            let mut options = vec!["--note", WHY];
             if actor != tracker::OWNER_ACTOR {
-                said.extend(["--by", actor]);
+                options.extend(["--by", actor]);
             }
+            let said = with_options(words(action), &options);
             let (ran, events) = logged(dir.path(), &said);
             ran.unwrap_or_else(|error| panic!("{said:?}: {error:#}"));
             let events: Vec<Value> = events.into_iter().map(without_message).collect();
@@ -320,8 +355,7 @@ fn every_owner_command_by_another_name_without_a_reason_names_note_and_changes_n
         let before = everything(dir.path());
         for note in [&[][..], &["--note", ""], &["--note", "  "]] {
             let mut said = vec!["--by", OVERSEER];
-            said.extend(words(action));
-            said.extend(note);
+            said.extend(with_options(words(action), note));
             let (ran, events) = logged(dir.path(), &said);
             let refused = ran.unwrap_err().to_string();
             assert!(refused.contains("--note"), "{said:?}: {refused}");
