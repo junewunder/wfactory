@@ -88,6 +88,8 @@ pub struct Wording {
     pub review_found: &'static str,
 }
 
+pub const PLAN_TASK: &str = "plan";
+
 #[derive(Debug, Clone, Copy)]
 pub enum Task<'a> {
     Plan {
@@ -104,7 +106,7 @@ pub enum Task<'a> {
 impl Task<'_> {
     fn name(self) -> &'static str {
         match self {
-            Task::Plan { .. } => "plan",
+            Task::Plan { .. } => PLAN_TASK,
             Task::Work { .. } => "work",
             Task::Fix => "fix",
         }
