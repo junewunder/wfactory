@@ -1666,6 +1666,7 @@ dependencies = [
  "os",
  "proof",
  "pulldown-cmark",
+ "ra-ap-rustc_lexer",
  "rusqlite",
  "serde",
  "serde_json",

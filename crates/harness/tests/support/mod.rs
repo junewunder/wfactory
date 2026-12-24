@@ -19,7 +19,7 @@ pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 18] = [
+const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
