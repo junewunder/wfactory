@@ -245,12 +245,14 @@ enum Shape {
     RunsUncounted,
 }
 
-const SHAPES: [(&str, Shape); 32] = [
+const SHAPES: [(&str, Shape); 35] = [
     ("{}", Shape::Refused),
     ("{} 2>&1 | tail -20", Shape::Refused),
     ("{} > out.log 2>&1", Shape::Refused),
     ("timeout 600 {}", Shape::Refused),
     ("timeout -k 5 10m {} | tail", Shape::Refused),
+    ("timeout -s KILL 600 {}", Shape::Refused),
+    ("timeout --signal KILL 600 {} 2>&1 | tail", Shape::Refused),
     ("RUST_BACKTRACE=1 {}", Shape::Refused),
     ("env RUST_BACKTRACE=1 {}", Shape::Refused),
     ("cd <tree> && {}", Shape::Refused),
@@ -282,6 +284,7 @@ const SHAPES: [(&str, Shape); 32] = [
     ("cd /tmp && {}", Shape::RunsUncounted),
     ("cd <tree>/.. && {}", Shape::RunsUncounted),
     ("cd \"$(mktemp -d)\" && {}", Shape::RunsUncounted),
+    ("env -C /tmp {}", Shape::RunsUncounted),
     ("ssh host {}", Shape::RunsUncounted),
     ("ssh host 'cd /w && {}'", Shape::RunsUncounted),
 ];

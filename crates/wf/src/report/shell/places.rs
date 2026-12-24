@@ -228,6 +228,7 @@ mod tests {
             "cd - && ls -a",
             "pushd /tmp; popd; ls -a",
             "env --chdir=/tmp ls -a",
+            "env -C /tmp ls -a",
         ] {
             assert_eq!(folders_of_ls(unknown), [None], "{unknown}");
         }

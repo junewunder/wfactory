@@ -1192,6 +1192,12 @@ const LEADING_KEYWORDS: [&str; 10] = [
 ];
 const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
 const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
+const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"]),
+    ("exec", &["-a"]),
+    ("nice", &["-n", "--adjustment"]),
+];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
 const TEST_OPENS: &str = "[[";
 const TEST_CLOSES: &str = "]]";
@@ -1265,11 +1271,7 @@ impl Simple {
                 };
                 return (Some(ran), assigned);
             }
-            let its_own = rest
-                .iter()
-                .take_while(|word| word.text.starts_with('-') || is_duration(&word.text))
-                .count();
-            words = &rest[its_own..];
+            words = after_what_the_wrapper_takes(&program, rest);
         }
         (None, assigned)
     }
@@ -1285,6 +1287,24 @@ impl Simple {
             None => self.heredoc.clone(),
         }
     }
+}
+
+fn after_what_the_wrapper_takes<'a>(wrapper: &str, mut words: &'a [Word]) -> &'a [Word] {
+    let takes_a_value = |word: &Word| {
+        WRAPPER_FLAGS_WITH_A_VALUE
+            .iter()
+            .any(|(name, flags)| *name == wrapper && flags.contains(&word.text.as_str()))
+    };
+    while let Some((first, rest)) = words.split_first()
+        && (first.text.starts_with('-') || is_duration(&first.text))
+    {
+        words = if takes_a_value(first) {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+    words
 }
 
 fn is_duration(text: &str) -> bool {
@@ -1587,6 +1607,19 @@ mod tests {
             ["grep", "sleep", "done"]
         );
         assert_eq!(ran("timeout -k 5 10m nohup /bin/sleep 5"), ["sleep"]);
+        for wrapped in [
+            "timeout -s KILL 600 sleep 5",
+            "timeout --signal KILL --kill-after 5 10m sleep 5",
+            "timeout --signal=KILL 600 sleep 5",
+            "timeout -v -sKILL 600 sleep 5",
+            "env -i -u HOME A=1 sleep 5",
+            "env -C /tmp sleep 5",
+            "exec -a other sleep 5",
+            "nice -n 10 sleep 5",
+        ] {
+            assert_eq!(ran(wrapped), ["sleep"], "{wrapped}");
+        }
+        assert_eq!(ran("timeout -s"), [""; 0]);
         assert_eq!(
             ran("timeout 60 bash -lc 'sleep 5 && tail a.log'"),
             ["bash", "sleep", "tail"]
