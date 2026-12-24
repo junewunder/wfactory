@@ -5,6 +5,7 @@ mod functions;
 mod library;
 mod recording;
 mod seed;
+mod shrink;
 mod source;
 mod standing;
 
@@ -17,6 +18,7 @@ pub use library::{
 };
 pub use recording::Recording;
 pub use seed::{Seeded, seed};
+pub use shrink::{SearchEnd, Shrinker, Shrunk};
 pub use source::{Described, Library};
 pub use standing::{Changed, Standing};
 

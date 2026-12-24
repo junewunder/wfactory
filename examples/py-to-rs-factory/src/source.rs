@@ -79,7 +79,7 @@ impl Described {
                     format!("its argument {name} has no type: annotate it, such as {name}: str")
                 })?;
                 Kind::annotated(annotation).ok_or_else(|| {
-                    format!("its argument {name} is {annotation}, and only str, int, float and bool, each perhaps with | None, can be drawn")
+                    format!("its argument {name} is {annotation}, and only str, int, float and bool, each perhaps with | None and an int perhaps with bounds, such as Annotated[int, Ge(1)], can be drawn")
                 })
             })
             .collect()
