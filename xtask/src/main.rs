@@ -5,6 +5,7 @@ mod build_profile;
 mod citation_lint;
 mod code_words;
 mod comment_lint;
+mod counted_lists;
 mod docs_lint;
 mod files;
 mod ledger;
@@ -60,7 +61,8 @@ const STEPS: &[Step] = &[
     Step::reads("test world lint", check_worlds),
     Step::reads("query name lint", check_queries),
     Step::reads("checked-out commit lint", check_revisions),
-    Step::reads("store migration lint", check_migrations),
+    Step::reads("store migration lint", migration_lint::check),
+    Step::reads("counted list lint", counted_lists::check),
     Step::reads("docs lint", check_docs),
     Step::reads("experiment records", check_experiments),
     Step::reads("guidance citations", citation_lint::check),
@@ -452,25 +454,6 @@ fn check_revisions(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}: {}", follows.path.display(), follows.what);
     }
     bail!(revision_lint::MESSAGE)
-}
-
-fn check_migrations(root: &Path) -> anyhow::Result<()> {
-    let found = migration_lint::scan(root)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for problem in &found {
-        eprintln!(
-            "{}:{}: {}",
-            migration_lint::LISTED_IN,
-            problem.line,
-            problem.why
-        );
-    }
-    bail!(
-        "{} problem(s) in the store's list of migrations",
-        found.len()
-    )
 }
 
 fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {

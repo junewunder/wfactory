@@ -19,7 +19,7 @@ use crate::room::{RoomShown, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 8] = [
+pub const PASSED_THROUGH: &[&str] = &[
     "CODEX_HOME",
     "PATH",
     "HOME",
@@ -282,11 +282,11 @@ pub fn start_when_room(
 }
 
 pub fn job_env(given: &[(String, String)]) -> BTreeMap<String, String> {
-    from_this_shell(&PASSED_THROUGH, given)
+    from_this_shell(PASSED_THROUGH, given)
 }
 
 fn job_env_naming_the_unit(given: &[(String, String)]) -> BTreeMap<String, String> {
-    from_this_shell(&[&PASSED_THROUGH[..], &[lane::WF_UNIT]].concat(), given)
+    from_this_shell(&[PASSED_THROUGH, &[lane::WF_UNIT]].concat(), given)
 }
 
 fn from_this_shell(names: &[&str], given: &[(String, String)]) -> BTreeMap<String, String> {

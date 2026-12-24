@@ -6,7 +6,7 @@ use wf::{Hand, Value, json};
 use super::adoptions::{headline, named};
 
 const EARLIER: &str = "earlier_closings";
-const SHOWN_OTHERWISE: [&str; 13] = [
+const SHOWN_OTHERWISE: &[&str] = &[
     "title",
     "id",
     "name",

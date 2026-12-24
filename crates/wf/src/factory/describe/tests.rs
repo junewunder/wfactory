@@ -12,7 +12,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 53] = [
+const EXAMPLES: &[(&str, Sets)] = &[
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -243,7 +243,7 @@ fn every_setting_of_a_factory_changes_what_describe_says_or_is_listed_with_a_rea
     for (field, sets) in EXAMPLES {
         let set = sets(Factory::new("f"));
         assert_ne!(json_of(&set), json, "describe --json does not show {field}");
-        if field != "name" {
+        if *field != "name" {
             assert_ne!(human_of(&set), human, "describe does not show {field}");
         }
     }

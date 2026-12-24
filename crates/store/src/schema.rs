@@ -1839,6 +1839,37 @@ mod tests {
     }
 
     #[test]
+    fn a_store_that_ran_the_first_of_two_migrations_takes_the_second_when_a_merge_brings_it() {
+        const LAMP: Migration = Migration {
+            name: "lamp",
+            sql: "CREATE TABLE lamp (id INTEGER PRIMARY KEY) STRICT;",
+            then: None,
+        };
+        let id = Uuid::from_u128(8);
+        let latest = MIGRATIONS.last().unwrap().name;
+        for (lands_first, lands_second) in [(GADGET, LAMP), (LAMP, GADGET)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut one = file_as_of(&dir.path().join("one.db"), latest);
+            let mut neither = file_as_of(&dir.path().join("neither.db"), latest);
+            let alone = [MIGRATIONS, &[lands_first]].concat();
+            let merged = [MIGRATIONS, &[lands_first, lands_second]].concat();
+            migrate(&mut one, id, &alone, OpenRun::KeepsItsSchema).unwrap();
+            for conn in [&mut one, &mut neither] {
+                assert!(
+                    migrate(conn, id, &merged, OpenRun::KeepsItsSchema)
+                        .unwrap()
+                        .1
+                );
+                assert_eq!(user_version(conn), VERSION + 2);
+            }
+            assert_eq!(schema(&one), schema(&neither));
+            for table in ["gadget", "lamp"] {
+                assert!(schema(&one).iter().any(|(_, name, _, _)| name == table));
+            }
+        }
+    }
+
+    #[test]
     fn a_file_rewritten_as_of_an_older_migration_has_its_schema_and_keeps_the_rows_it_can_hold() {
         let (dir, conn) = fresh();
         conn.execute_batch(

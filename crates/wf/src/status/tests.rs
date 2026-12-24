@@ -295,7 +295,38 @@ fn holds_a_claim(store: &mut Store, second: i64) {
     claim(store, second);
 }
 
+const HOLDS_THE_STORES_SCHEMA: &str = "schema";
+const IN_PLACE_OF_ITS_NUMBER: &str = "store::SCHEMA_VERSION";
+
+fn without_the_schema_number(value: &serde_json::Value, schema: i64) -> serde_json::Value {
+    use serde_json::Value;
+
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, held)| {
+                let held = if name == HOLDS_THE_STORES_SCHEMA && held.is_number() {
+                    assert_eq!(
+                        *held, schema,
+                        "{name} is not the schema version of the store"
+                    );
+                    Value::from(IN_PLACE_OF_ITS_NUMBER)
+                } else {
+                    without_the_schema_number(held, schema)
+                };
+                (name.clone(), held)
+            })
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| without_the_schema_number(item, schema))
+            .collect(),
+        held => held.clone(),
+    }
+}
+
 fn snapshot(name: &str, value: &serde_json::Value) {
+    let value = &without_the_schema_number(value, store::SCHEMA_VERSION);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots")
         .join(format!("{name}.json"));
@@ -433,6 +464,17 @@ fn status_json_keeps_its_documented_shape() {
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
     snapshot("status", &serde_json::to_value(&shown).unwrap());
+
+    let this_schema = store::SCHEMA_VERSION;
+    let kept = without_the_schema_number(&serde_json::to_value(&shown).unwrap(), this_schema);
+    let build = shown.run.as_mut().unwrap().build.as_mut().unwrap();
+    build.schema = Some(this_schema + 1);
+    let after_a_migration = serde_json::to_value(&shown).unwrap();
+    assert_eq!(
+        without_the_schema_number(&after_a_migration, this_schema + 1),
+        kept,
+        "a new migration must not change the snapshot, or two changes that each add one cannot land together"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-pub const ALLOWED: [&str; 5] = [
+pub const ALLOWED: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "README.md",

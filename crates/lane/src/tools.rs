@@ -41,7 +41,7 @@ pub const JOB_TOOL: &str = "job";
 pub const GITHUB_READ_TOOL: &str = "github_read";
 pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const HAND_OVER_TOOL: &str = "hand_over";
-pub const HARNESS_TOOLS: [&str; 11] = [
+pub const HARNESS_TOOLS: &[&str] = &[
     GITHUB_READ_TOOL,
     crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,

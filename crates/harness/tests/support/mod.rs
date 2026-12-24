@@ -19,7 +19,7 @@ pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 18] = [
+const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -271,7 +271,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     pub fn runs_a_trial(&self, base: &str, assignment: &Path, world: &Path) -> cases::TrialEnded {
         let state = self.at("state");
         let mut caller_env: BTreeMap<OsString, OsString> = std::env::vars_os()
-            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == set))
+            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == *set))
             .collect();
         for (name, value) in [
             ("PATH", self.path()),

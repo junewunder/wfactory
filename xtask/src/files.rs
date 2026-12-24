@@ -86,6 +86,41 @@ pub mod tests {
         Ok(())
     }
 
+    pub struct Checkout(tempfile::TempDir);
+
+    impl Checkout {
+        pub fn on_main(files: &[(&str, &str)]) -> Checkout {
+            let checkout = Checkout(tempfile::tempdir().unwrap());
+            checkout.git(&["init", "-q", "-b", "main"]);
+            checkout.git(&["config", "user.name", "Test"]);
+            checkout.git(&["config", "user.email", "test@example.com"]);
+            for (relative, text) in files {
+                checkout.put(relative, text);
+            }
+            checkout.commit();
+            checkout
+        }
+
+        pub fn root(&self) -> &Path {
+            self.0.path()
+        }
+
+        pub fn git(&self, args: &[&str]) {
+            git(self.root(), args).unwrap();
+        }
+
+        pub fn put(&self, relative: &str, text: &str) {
+            let path = self.root().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        pub fn commit(&self) {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", "work"]);
+        }
+    }
+
     #[test]
     fn lists_tracked_and_new_files_but_not_ignored_ones() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

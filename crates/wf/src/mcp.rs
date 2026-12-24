@@ -2221,7 +2221,7 @@ mod tests {
                     tool.name
                 );
             }
-            for name in HARNESS_TOOLS {
+            for name in HARNESS_TOOLS.iter().copied() {
                 let tool = listed.iter().find(|tool| tool["name"] == name);
                 assert_eq!(
                     tool.is_some(),
