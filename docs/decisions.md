@@ -838,11 +838,11 @@ A unit made from a GitHub issue is not copied: its key is what claims the issue 
 
 ### A landed change is undone as the difference it made, not commit by commit
 
-The store keeps one commit for a landing: a squash, the last of several, or a merge with other units.
-So the revert is one three-way merge from the branch after the unit to the branch without it.
+The revert is one three-way merge from the branch after the unit to the branch without it.
 Reverting commit by commit would stop on conflicts between the unit's own commits.
-A commit wf does not know as the unit's stays in and is named, since work taken out by mistake might go unseen.
-Another unit's commit is known by id, or by author, time and message, which a rebase keeps, and belongs to whoever recorded it first.
+wf makes it only where every commit in between is recorded as the unit's.
+Working out whose the others are, from authors, bases and who recorded what first, was tried, and each round of review found another history where the guess took out another unit's work or left this unit's in.
+A revert that looks clean and is wrong might go unseen, while a session told what is unclear can look.
 A second undo names the first even after that one landed: the way back is to undo the undo.
 
 ### A lane stops only by being killed

@@ -214,7 +214,7 @@ fn a_clean_undo_starts_from_the_revert_and_a_conflicting_one_from_the_branch_tol
 }
 
 #[test]
-fn a_unit_that_landed_mixed_with_another_ones_work_is_undone_by_hand_and_told_whose_work_to_keep() {
+fn a_unit_that_landed_mixed_with_another_ones_work_is_undone_by_hand_and_told_what_is_unclear() {
     let world = World::new();
     let base = world.at("HEAD");
     git(&world.repo(), &["checkout", "-q", "-b", "candidate"]);
@@ -242,9 +242,11 @@ fn a_unit_that_landed_mixed_with_another_ones_work_is_undone_by_hand_and_told_wh
     let by_hand = world.undone_by(upper).unwrap();
     assert_eq!(by_hand.starts_from, None);
     for told in [
-        "also holds work of unit 1",
-        "only what unit 2 changed",
-        "The files to look at:\n- upper.txt",
+        "wf is not sure which commits are unit 2's own",
+        "The commits wf is sure are its own:\n- ",
+        "write lower and upper",
+        "The commits wf is not sure of, and why:\n- ",
+        "write lower: unit 1 recorded it",
     ] {
         assert!(by_hand.body.contains(told), "{told} in {}", by_hand.body);
     }

@@ -2,12 +2,13 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use lane::{
     BaseMoved, Clock, Cx, MergeMethod, Merges, Mode, NotUndone, Outcome, Programs, PullRequest,
-    Repo, Revert, Stop, Submitted, Undoing, Undone,
+    Repo, Revert, Stop, Submitted, Undoing, Undone, WhyNotSure,
 };
 use machines::unit::State;
 use serde_json::json;
@@ -61,6 +62,27 @@ fn files_once_undone(harness: &Harness, id: UnitId) -> Vec<String> {
     let parents = git(&harness.root, &["rev-parse", &format!("{commit}^@")]);
     assert_eq!(parents, remote_head(harness), "one commit on the tip");
     files_at(&harness.root, commit)
+}
+
+fn withheld(harness: &Harness, id: UnitId) -> Undone {
+    let undone = undo(harness, id).unwrap();
+    assert_eq!(undone.revert, Revert::NotSureWhatIsItsOwn, "{undone:?}");
+    assert!(!undone.not_sure.is_empty(), "{undone:?}");
+    assert_eq!(ref_of(harness, &lane::undo_ref(id)), None);
+    undone
+}
+
+fn whys(undone: &Undone) -> Vec<WhyNotSure> {
+    let not_sure = undone.not_sure.iter();
+    not_sure.map(|not_sure| not_sure.why.clone()).collect()
+}
+
+fn recorded_by(other: UnitId) -> WhyNotSure {
+    WhyNotSure::AnotherUnitRecordedIt(BTreeSet::from([other]))
+}
+
+fn built_on(other: UnitId) -> WhyNotSure {
+    WhyNotSure::HoldsWorkOf(BTreeSet::from([other]))
 }
 
 fn says_done() -> SessionPlan {
@@ -242,18 +264,7 @@ fn an_undo_that_finished_with_nothing_landed_lets_another_be_made() {
 }
 
 fn hands_off(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    sessions_then_hand_off(cx, unit, 1)
-}
-
-fn hands_off_after_two_sessions(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    sessions_then_hand_off(cx, unit, 2)
-}
-
-fn sessions_then_hand_off(cx: &mut Cx<'_>, unit: &Unit, sessions: u32) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    for _ in 1..sessions {
-        cx.session(&workspace, &ask(&unit.body))?;
-    }
     let lane::Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
         panic!("the session says it is done");
     };
@@ -269,23 +280,17 @@ fn sessions_then_hand_off(cx: &mut Cx<'_>, unit: &Unit, sessions: u32) -> Result
 
 fn handed_off(harness: &Harness, file: &str) -> (UnitId, String) {
     add(harness, &format!("write {file}"));
-    handed_off_by(harness, hands_off, &[SessionPlan::writes(file, file)])
+    hands_off_what(harness, SessionPlan::writes(file, file))
 }
 
-fn handed_off_by(
-    harness: &Harness,
-    program: lane::Program,
-    plans: &[SessionPlan],
-) -> (UnitId, String) {
-    for plan in plans {
-        harness.plan(plan.clone());
-    }
+fn hands_off_what(harness: &Harness, plan: SessionPlan) -> (UnitId, String) {
+    harness.plan(plan);
     let claim = harness.claim_next("lane");
     let id = claim.unit.id;
     let mut store = harness.store();
     let settled = lane::run(
         &mut harness.setup(&mut store, &harness.worker),
-        program,
+        hands_off,
         &claim,
     );
     assert!(
@@ -377,76 +382,62 @@ fn add_from(harness: &Harness, title: &str, start: &str) -> UnitId {
 }
 
 #[test]
-fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_is_undone_alone() {
+fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_gets_no_revert() {
     for moved in [false, true] {
         let harness = world();
         let (lower, candidate) = handed_off(&harness, "lower.txt");
         add_from(&harness, "build on it", &candidate);
-        let mut others = Vec::new();
         if moved {
             support::push_elsewhere(&harness.origin, "before.txt", "landed before");
-            others.push("before.txt");
         }
-        let upper = runs(
-            &harness,
-            one_session,
-            &[SessionPlan::writes("upper.txt", "upper")],
-        );
-        let without_upper = [others.clone(), vec!["lower.txt"]].concat();
-        let without_lower = [others, vec!["upper.txt"]].concat();
-        let undone = undo(&harness, upper).unwrap();
+        let plan = SessionPlan::writes("upper.txt", "upper");
+        let upper = runs(&harness, one_session, &[plan]);
+        let undone = withheld(&harness, upper);
         assert_eq!(undone.commits.len(), 1, "{undone:?}");
-        assert_eq!(files_once_undone(&harness, upper), without_upper);
+        let mut expected = vec![recorded_by(lower)];
+        expected.extend(moved.then(|| built_on(lower)));
+        assert_eq!(whys(&undone), expected);
         let open = undo(&harness, lower).unwrap_err();
         assert!(matches!(open, NotUndone::NotLanded { .. }), "{open}");
         let landed = lander_takes_one(&harness);
         assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
-        assert_eq!(files_once_undone(&harness, upper), without_upper);
-        assert_eq!(files_once_undone(&harness, lower), without_lower);
+        if moved {
+            let refused = undo(&harness, lower).unwrap_err();
+            assert!(
+                matches!(refused, NotUndone::NoChangeOfItsOwn { .. }),
+                "{refused}"
+            );
+        } else {
+            assert_eq!(
+                whys(&withheld(&harness, lower)),
+                [WhyNotSure::NotBroughtByItsLanding]
+            );
+        }
     }
 }
 
 #[test]
-fn a_unit_that_landed_only_the_candidate_it_took_in_is_refused_and_names_whose_work_it_is() {
-    for (moved, started_from_it) in [(false, true), (true, true), (true, false)] {
+fn a_unit_that_landed_only_the_candidate_it_took_in_gets_no_revert() {
+    for (moved, starts_from_it) in [(false, true), (true, true), (true, false)] {
         let harness = world();
-        let older = (!started_from_it).then(|| add(&harness, "take it in"));
-        if let Some(older) = older {
-            Tracker::new(&mut harness.store())
-                .park(older, "later", harness.clock.now())
-                .unwrap();
-        }
         let (maker, candidate) = handed_off(&harness, "lower.txt");
-        harness.clock.advance(EVERY);
-        let mut others = Vec::new();
         if moved {
             support::push_elsewhere(&harness.origin, "before.txt", "landed before");
-            others.push("before.txt");
         }
-        let plan = if let Some(older) = older {
-            Tracker::new(&mut harness.store())
-                .unpark(older, "now", harness.clock.now())
-                .unwrap();
+        let plan = if starts_from_it {
+            add_from(&harness, "land it as it is", &candidate);
+            says_done()
+        } else {
+            add(&harness, "take it in");
             SessionPlan {
                 git_first: vec![["cherry-pick", &candidate].map(String::from).to_vec()],
                 ..says_done()
             }
-        } else {
-            add_from(&harness, "land it as it is", &candidate);
-            says_done()
         };
         let lander = runs(&harness, one_session, &[plan]);
-        let refused = undo(&harness, lander).unwrap_err();
-        assert!(
-            matches!(&refused, NotUndone::OnlyWorkOfOthers { others, .. } if others.contains(&maker)),
-            "{refused}"
-        );
-        let named = format!("tracker undo {maker} --note WHY");
-        assert!(refused.to_string().contains(&named), "{refused}");
-        assert_eq!(ref_of(&harness, &lane::undo_ref(lander)), None);
-        let landed = lander_takes_one(&harness);
-        assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
-        assert_eq!(files_once_undone(&harness, maker), others);
+        let undone = withheld(&harness, lander);
+        assert_eq!(undone.commits, Vec::<String>::new());
+        assert_eq!(undone.not_sure[0].why, recorded_by(maker));
     }
 }
 
@@ -458,98 +449,28 @@ fn picks_then_writes(commit: &str, file: &str) -> SessionPlan {
 }
 
 #[test]
-fn a_candidate_taken_in_between_a_units_own_commits_is_told_apart_from_them() {
-    for moved in [false, true] {
-        let harness = world();
-        let (taken, candidate) = handed_off(&harness, "taken.txt");
-        let mut others = Vec::new();
-        if moved {
-            support::push_elsewhere(&harness.origin, "before.txt", "landed before");
-            others.push("before.txt");
-        }
-        add(&harness, "take it in halfway");
-        let taker = runs(
-            &harness,
-            two_sessions,
-            &[
-                SessionPlan::writes("one.txt", "1"),
-                picks_then_writes(&candidate, "two.txt"),
-            ],
-        );
-        let undone = undo(&harness, taker).unwrap();
-        assert_eq!(undone.commits.len(), 2, "{undone:?}");
-        let without_taker = [others.clone(), vec!["taken.txt"]].concat();
-        assert_eq!(files_once_undone(&harness, taker), without_taker);
-        Tracker::new(&mut harness.store())
-            .drop_unit(taken, "it landed with the other", harness.clock.now())
-            .unwrap();
-        let undone = undo(&harness, taken).unwrap();
-        assert_eq!(undone.commits.len(), 1, "{undone:?}");
-        let without_taken = [others, vec!["one.txt", "two.txt"]].concat();
-        assert_eq!(files_once_undone(&harness, taken), without_taken);
-    }
-}
-
-#[test]
-fn a_candidate_of_several_commits_taken_in_apart_is_told_apart_from_the_work_around_it() {
+fn a_unit_that_landed_mixed_with_anothers_commit_and_an_unrecorded_one_names_both_kinds() {
     let harness = world();
-    add(&harness, "write two files");
-    let (taken, candidate) = handed_off_by(
-        &harness,
-        hands_off_after_two_sessions,
-        &["first.txt", "second.txt"].map(|file| SessionPlan::writes(file, file)),
-    );
-    add(&harness, "take it in piece by piece");
+    let (taken, candidate) = handed_off(&harness, "taken.txt");
+    add(&harness, "take it in halfway");
     let taker = runs(
         &harness,
         two_sessions,
         &[
-            picks_then_writes(&format!("{candidate}~1"), "one.txt"),
+            SessionPlan::writes("one.txt", "1"),
             picks_then_writes(&candidate, "two.txt"),
         ],
     );
+    let undone = withheld(&harness, taker);
+    assert_eq!(undone.commits.len(), 1, "{undone:?}");
     assert_eq!(
-        files_once_undone(&harness, taker),
-        ["first.txt", "second.txt"]
-    );
-    Tracker::new(&mut harness.store())
-        .drop_unit(taken, "it landed with the other", harness.clock.now())
-        .unwrap();
-    assert_eq!(files_once_undone(&harness, taken), ["one.txt", "two.txt"]);
-}
-
-#[test]
-fn a_candidate_that_changes_the_lines_of_the_commit_below_it_gets_no_revert() {
-    let harness = world();
-    let (taken, candidate) = handed_off(&harness, "shared.txt");
-    add(&harness, "write over it");
-    let taker = runs(
-        &harness,
-        two_sessions,
-        &[
-            SessionPlan::writes("shared.txt", "its own"),
-            SessionPlan {
-                git_first: vec![
-                    ["cherry-pick", "-X", "theirs", &candidate]
-                        .map(String::from)
-                        .to_vec(),
-                ],
-                ..SessionPlan::writes("two.txt", "2")
-            },
-        ],
-    );
-    let undone = undo(&harness, taker).unwrap();
-    assert_eq!(undone.mixed_with, [taken]);
-    assert_eq!(
-        undone.revert,
-        Revert::Conflicts {
-            files: vec![String::from("shared.txt")]
-        }
+        whys(&undone),
+        [recorded_by(taken), WhyNotSure::NobodyRecordedIt]
     );
 }
 
 #[test]
-fn a_dropped_unit_whose_work_another_unit_landed_can_be_undone() {
+fn a_dropped_unit_whose_work_another_unit_landed_is_refused() {
     let harness = world();
     let (lower, candidate) = handed_off(&harness, "lower.txt");
     add_from(&harness, "build on it", &candidate);
@@ -558,7 +479,8 @@ fn a_dropped_unit_whose_work_another_unit_landed_can_be_undone() {
     Tracker::new(&mut harness.store())
         .drop_unit(lower, "it landed with the other", harness.clock.now())
         .unwrap();
-    assert_eq!(files_once_undone(&harness, lower), ["upper.txt"]);
+    let refused = undo(&harness, lower).unwrap_err();
+    assert!(matches!(refused, NotUndone::NotLanded { .. }), "{refused}");
 }
 
 #[test]
@@ -575,19 +497,13 @@ fn a_unit_that_melted_another_ones_candidate_into_its_own_commit_gets_no_revert(
         ..SessionPlan::writes("upper.txt", "upper")
     };
     let upper = runs(&harness, one_session, &[melted]);
-    let undone = undo(&harness, upper).unwrap();
-    assert_eq!(undone.mixed_with, [lower]);
-    assert_eq!(
-        undone.revert,
-        Revert::Conflicts {
-            files: vec![String::from("lower.txt"), String::from("upper.txt")]
-        }
-    );
-    assert_eq!(ref_of(&harness, &lane::undo_ref(upper)), None);
+    let undone = withheld(&harness, upper);
+    assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    assert_eq!(whys(&undone), [built_on(lower)]);
 }
 
 #[test]
-fn work_landed_again_after_it_was_undone_belongs_to_the_unit_that_landed_it_again() {
+fn work_brought_back_after_it_was_undone_gets_no_revert_with_what_brought_it_back() {
     let harness = world();
     let first = landed(&harness, "one.txt");
     let work = remote_head(&harness);
@@ -597,30 +513,43 @@ fn work_landed_again_after_it_was_undone_belongs_to_the_unit_that_landed_it_agai
     add_undo(&harness, first, Some(&commit));
     runs(&harness, one_session, &[says_done()]);
     add(&harness, "bring it back");
-    let again = SessionPlan {
-        git_first: vec![["cherry-pick", &work].map(String::from).to_vec()],
-        ..SessionPlan::writes("two.txt", "two")
-    };
-    let again = runs(&harness, one_session, &[again]);
-    assert_eq!(files_at(&harness.origin, "main"), ["one.txt", "two.txt"]);
-    assert_eq!(files_once_undone(&harness, again), Vec::<String>::new());
+    let again = runs(
+        &harness,
+        one_session,
+        &[picks_then_writes(&work, "two.txt")],
+    );
+    assert_eq!(whys(&withheld(&harness, again)), [recorded_by(first)]);
 }
 
 #[test]
-fn a_unit_that_landed_as_several_commits_is_undone_whole() {
+fn a_hand_off_on_an_older_base_claims_nothing_that_landed_in_between() {
+    let harness = world();
+    let base = remote_head(&harness);
+    let between = landed(&harness, "between.txt");
+    let stale = add_from(&harness, "catch up", &base);
+    let moves_up = SessionPlan {
+        git_first: vec![
+            ["fetch", "-q", "origin"].map(String::from).to_vec(),
+            ["rebase", "-q", "origin/main"].map(String::from).to_vec(),
+        ],
+        ..SessionPlan::writes("own.txt", "own")
+    };
+    assert_eq!(hands_off_what(&harness, moves_up).0, stale);
+    let landed = lander_takes_one(&harness);
+    assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
+    assert_eq!(files_once_undone(&harness, stale), ["between.txt"]);
+    assert_eq!(files_once_undone(&harness, between), ["own.txt"]);
+}
+
+#[test]
+fn a_unit_whose_earlier_session_left_an_unrecorded_commit_gets_no_revert() {
     let harness = world();
     add(&harness, "write two files");
-    let id = runs(
-        &harness,
-        two_sessions,
-        &[
-            SessionPlan::writes("one.txt", "1"),
-            SessionPlan::writes("two.txt", "2"),
-        ],
-    );
-    landed(&harness, "later.txt");
-    assert_eq!(undo(&harness, id).unwrap().commits.len(), 2);
-    assert_eq!(files_once_undone(&harness, id), ["later.txt"]);
+    let plans = ["one.txt", "two.txt"].map(|file| SessionPlan::writes(file, file));
+    let id = runs(&harness, two_sessions, &plans);
+    let undone = withheld(&harness, id);
+    assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    assert_eq!(whys(&undone), [WhyNotSure::NobodyRecordedIt]);
 }
 
 fn lands_twice(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -629,7 +558,7 @@ fn lands_twice(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 #[test]
-fn a_unit_that_landed_twice_has_both_landings_taken_out() {
+fn a_unit_that_landed_as_several_recorded_commits_is_undone_whole() {
     let harness = world();
     add(&harness, "land twice");
     let id = runs(
@@ -640,14 +569,16 @@ fn a_unit_that_landed_twice_has_both_landings_taken_out() {
             SessionPlan::writes("one.txt", "2"),
         ],
     );
+    landed(&harness, "later.txt");
     let undone = undo(&harness, id).unwrap();
     assert_eq!(undone.landed.len(), 2, "{undone:?}");
-    assert_eq!(files_once_undone(&harness, id), Vec::<String>::new());
+    assert_eq!(undone.commits.len(), 2, "{undone:?}");
+    assert_eq!(files_once_undone(&harness, id), ["later.txt"]);
 }
 
 #[test]
-fn a_pull_request_is_undone_whole_however_github_merged_it() {
-    for method in ["--squash", "--rebase", "--merge"] {
+fn a_pull_request_is_undone_whole_when_squashed_and_gets_no_revert_when_merged() {
+    for method in ["--squash", "--merge"] {
         let harness = world();
         let gh = FakeGh::new(&harness);
         let id = add(&harness, "write two files");
@@ -674,11 +605,15 @@ fn a_pull_request_is_undone_whole_however_github_merged_it() {
         harness.clock.advance(EVERY);
         work();
         assert_eq!(unit(&harness, id).state, State::Done, "{method}");
-        assert_eq!(
-            files_once_undone(&harness, id),
-            ["after.txt", "before.txt"],
-            "{method}"
-        );
+        if method == "--squash" {
+            let left = files_once_undone(&harness, id);
+            assert_eq!(left, ["after.txt", "before.txt"]);
+        } else {
+            assert_eq!(
+                whys(&withheld(&harness, id)),
+                [WhyNotSure::Merge, WhyNotSure::NobodyRecordedIt]
+            );
+        }
     }
 }
 
@@ -727,7 +662,35 @@ impl Github {
     }
 
     fn push(&self) {
-        self.git(&["push", "-q", "origin", "main"]);
+        self.git(&["push", "-q", "--all", "origin"]);
+    }
+
+    fn squash(&self, branch: &str) -> String {
+        self.git(&["checkout", "-q", "main"]);
+        self.git(&["merge", "-q", "--squash", branch]);
+        let head = self.git(&["rev-parse", branch]);
+        self.git(&["commit", "-q", "-m", &format!("Squash {head}")]);
+        self.head()
+    }
+
+    fn pushed(&self, id: UnitId, onto: &str, commit: &str) {
+        self.step(
+            id,
+            tracker::LANDING_PUSH_STEP,
+            &json!({"commit": commit, "onto": onto}),
+            &json!({"push": "landed", "already": false}),
+        );
+    }
+
+    fn candidate(&self, id: UnitId, base: &str, commit: &str) {
+        self.harness
+            .sql()
+            .execute(
+                "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks)
+                 VALUES (?1, 1, ?2, ?3, 0, '{}', '[]')",
+                rusqlite::params![id.0, commit, base],
+            )
+            .unwrap();
     }
 
     fn done(&self, title: &str) -> UnitId {
@@ -780,124 +743,152 @@ impl Github {
     fn left(&self, id: UnitId) -> Vec<String> {
         files_once_undone(&self.harness, id)
     }
+
+    fn whys(&self, id: UnitId) -> Vec<WhyNotSure> {
+        whys(&withheld(&self.harness, id))
+    }
 }
 
 #[test]
-fn units_that_landed_in_one_merge_of_a_shared_branch_are_each_undone_alone() {
+fn units_that_landed_in_one_merge_get_no_revert() {
     let github = Github::new();
     let one = github.branch_with("one", "one.txt");
     let two = github.branch_with("two", "two.txt");
-    github.on("train", "one");
-    github.merge_into("train", &[&two]);
-    let merge = github.merge_into("main", &["train"]);
-    github.commit("later.txt", "later");
+    let merge = github.merge_into("main", &[&one, &two]);
     github.push();
     let first = github.merged(1, &one, &merge);
-    let second = github.merged(2, &two, &merge);
-    assert_eq!(github.left(first), ["later.txt", "two.txt"]);
-    assert_eq!(github.left(second), ["later.txt", "one.txt"]);
+    github.merged(2, &two, &merge);
+    assert_eq!(github.whys(first)[0], WhyNotSure::Merge);
 }
 
 #[test]
-fn units_that_landed_in_one_merge_of_many_branches_are_each_undone_alone() {
+fn a_pull_request_of_several_commits_that_was_rebased_onto_main_gets_no_revert() {
     let github = Github::new();
-    let one = github.branch_with("one", "one.txt");
-    let two = github.branch_with("two", "two.txt");
-    let three = github.branch_with("three", "three.txt");
-    let merge = github.merge_into("main", &[&one, &two, &three]);
+    github.branch_with("one", "one.txt");
+    let head = github.commit("two.txt", "2");
+    github.git(&["checkout", "-q", "main"]);
+    github.commit("main.txt", "main");
+    github.git(&["cherry-pick", "main..one"]);
+    let landed = github.head();
     github.push();
-    let ids = [(1, &one), (2, &two), (3, &three)]
-        .map(|(number, head)| github.merged(number, head, &merge));
-    assert_eq!(github.left(ids[0]), ["three.txt", "two.txt"]);
-    assert_eq!(github.left(ids[1]), ["one.txt", "three.txt"]);
-    assert_eq!(github.left(ids[2]), ["one.txt", "two.txt"]);
+    let id = github.merged(1, &head, &landed);
+    let undone = withheld(&github.harness, id);
+    assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    assert_eq!(whys(&undone), [WhyNotSure::BelowPullRequest(1)]);
+    assert!(undone.not_sure[0].commit.ends_with("write one.txt"));
 }
 
 #[test]
-fn a_unit_built_on_another_ones_branch_and_merged_with_it_is_undone_alone() {
+fn a_branch_pushed_straight_onto_main_gets_no_revert() {
+    let github = Github::new();
+    github.commit("one.txt", "1");
+    let head = github.commit("two.txt", "2");
+    github.push();
+    let id = github.merged(1, &head, &head);
+    assert_eq!(github.whys(id), [WhyNotSure::BelowPullRequest(1)]);
+}
+
+#[test]
+fn a_squash_that_holds_more_than_the_recorded_head_or_whose_head_is_lost_gets_no_revert() {
+    let github = Github::new();
+    let seen = github.branch_with("one", "one.txt");
+    github.commit("unseen.txt", "pushed at the last moment");
+    let landed = github.squash("one");
+    github.push();
+    let more = github.merged(1, &seen, &landed);
+    let lost = github.merged(2, &"1".repeat(40), &landed);
+    for (id, number) in [(more, 1), (lost, 2)] {
+        assert!(
+            github
+                .whys(id)
+                .contains(&WhyNotSure::BelowPullRequest(number))
+        );
+    }
+}
+
+#[test]
+fn a_squashed_pull_request_built_on_another_ones_open_head_gets_no_revert() {
     let github = Github::new();
     let lower = github.branch_with("lower", "lower.txt");
     github.on("upper", "lower");
     let upper = github.commit("upper.txt", "upper");
-    let merge = github.merge_into("main", &["upper"]);
+    let landed = github.squash("upper");
     github.push();
-    let below = github.merged(1, &lower, &merge);
-    let above = github.merged(2, &upper, &merge);
-    assert_eq!(github.left(above), ["lower.txt"]);
-    assert_eq!(github.left(below), ["upper.txt"]);
+    let open = github.done("still open");
+    let opened = json!({"number": 1, "head": lower});
+    github.step(open, tracker::PULL_REQUEST_STEP, &json!({}), &opened);
+    let above = github.merged(2, &upper, &landed);
+    assert_eq!(github.whys(above), [built_on(open)]);
 }
 
 #[test]
-fn a_branch_that_merged_main_in_is_undone_without_what_main_brought() {
-    let github = Github::new();
-    github.branch_with("one", "one.txt");
-    github.git(&["checkout", "-q", "main"]);
-    github.commit("main.txt", "main");
-    let head = github.merge_into("one", &["main"]);
-    let merge = github.merge_into("main", &["one"]);
-    github.push();
-    let id = github.merged(1, &head, &merge);
-    assert_eq!(github.left(id), ["main.txt"]);
+fn a_commit_that_landed_between_two_landings_of_a_unit_withholds_the_revert() {
+    for recorded in [false, true] {
+        let github = Github::new();
+        let base = github.head();
+        let first = github.commit("one.txt", "1");
+        let between = github.commit("between.txt", "between");
+        let second = github.commit("two.txt", "2");
+        github.push();
+        let id = github.done("land twice");
+        github.pushed(id, &base, &first);
+        let why = if recorded {
+            let other = github.done("land between");
+            github.pushed(other, &first, &between);
+            recorded_by(other)
+        } else {
+            WhyNotSure::NobodyRecordedIt
+        };
+        github.pushed(id, &between, &second);
+        let undone = withheld(&github.harness, id);
+        assert_eq!(undone.commits.len(), 2, "{undone:?}");
+        assert_eq!(whys(&undone), [why]);
+    }
 }
 
 #[test]
-fn a_branch_pushed_straight_onto_main_is_undone_from_where_the_unit_began() {
+fn a_hand_off_records_its_commit_only_when_its_base_is_directly_below_it() {
+    for directly in [true, false] {
+        let github = Github::new();
+        let older = github.head();
+        let base = github.commit("before.txt", "before");
+        let lower = github.commit("one.txt", "1");
+        let upper = github.commit("two.txt", "2");
+        github.push();
+        let id = github.done("hand off, then land");
+        github.candidate(id, if directly { &base } else { &older }, &lower);
+        github.pushed(id, &base, &upper);
+        if directly {
+            assert_eq!(github.left(id), ["before.txt"]);
+        } else {
+            assert_eq!(github.whys(id), [WhyNotSure::HandedOffOnAnOlderBase]);
+        }
+    }
+}
+
+#[test]
+fn a_recorded_commit_that_something_else_brought_to_the_branch_withholds_the_revert() {
     let github = Github::new();
     let base = github.head();
-    github.commit("one.txt", "1");
-    let head = github.commit("two.txt", "2");
-    github.commit("later.txt", "later");
+    let early = github.commit("early.txt", "early");
+    let between = github.commit("between.txt", "between");
+    let late = github.commit("late.txt", "late");
     github.push();
-    let id = github.done("pushed straight");
-    github.step(id, "workspace", &json!({}), &json!({"base": base}));
-    github.lands(id, 1, &head, &head);
-    assert_eq!(github.left(id), ["later.txt"]);
-}
-
-#[test]
-fn commits_pushed_after_the_last_look_stay_in_and_are_named() {
-    let github = Github::new();
-    let seen = github.branch_with("one", "one.txt");
-    github.commit("unseen.txt", "pushed at the last moment");
-    let merge = github.merge_into("main", &["one"]);
-    github.push();
-    let id = github.merged(1, &seen, &merge);
-    let undone = undo(&github.harness, id).unwrap();
-    assert_eq!(undone.left_beside.len(), 1, "{undone:?}");
-    assert!(undone.left_beside[0].ends_with("write unseen.txt"));
-    assert_eq!(github.left(id), ["unseen.txt"]);
-}
-
-#[test]
-fn a_lost_head_is_asked_for_and_a_rewritten_landing_without_it_is_refused_with_the_fetch_to_run() {
-    let github = Github::new();
-    let gone = "1".repeat(40);
-    github.on("one", "main");
-    github.commit("one.txt", "1");
-    let head = github.commit("two.txt", "2");
-    github.git(&["checkout", "-q", "main"]);
-    github.commit("main.txt", "main");
-    github.git(&["cherry-pick", "one~2..one"]);
-    let landed = github.head();
-    github.push();
-    let id = github.merged(7, &gone, &landed);
-    let refused = undo(&github.harness, id).unwrap_err().to_string();
-    assert!(
-        refused.contains("git fetch origin refs/pull/7/head"),
-        "{refused}"
-    );
-    github.git(&["push", "-q", "origin", &format!("{head}:refs/pull/7/head")]);
-    assert_eq!(github.left(id), ["main.txt"]);
+    let id = github.done("half of it came earlier");
+    github.candidate(id, &base, &early);
+    github.pushed(id, &between, &late);
+    assert_eq!(github.whys(id), [WhyNotSure::NotBroughtByItsLanding]);
 }
 
 #[test]
 fn only_later_units_that_touched_the_same_files_are_named() {
     let github = Github::new();
     let merge = |number: u64, file: &str, content: &str| {
-        github.on("work", "main");
+        let branch = format!("work-{number}");
+        github.on(&branch, "main");
         let head = github.commit(file, content);
-        let merge = github.merge_into("main", &["work"]);
-        github.merged(number, &head, &merge)
+        let landed = github.squash(&branch);
+        github.merged(number, &head, &landed)
     };
     merge(1, "shared.txt", "a\nb\nc\nd\ne\nf\ng\n");
     let undone = merge(2, "shared.txt", "A\nb\nc\nd\ne\nf\ng\n");
@@ -914,8 +905,8 @@ fn only_later_units_that_touched_the_same_files_are_named() {
         later,
         [(same, "pull request 3", vec![String::from("shared.txt")])]
     );
-    let Revert::Made { commit, .. } = told.revert else {
-        panic!("the two changes are lines apart");
+    let Revert::Made { commit, .. } = &told.revert else {
+        panic!("{told:?}");
     };
     assert_eq!(
         git(

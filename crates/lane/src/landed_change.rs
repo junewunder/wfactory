@@ -1,39 +1,41 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use tracker::{LandingStep, On, PULL_REQUEST_STEP, UnitId, WAIT_STEP, WaitInput};
+use tracker::{LandingStep, On, PULL_REQUEST_STEP, WAIT_STEP, WaitInput};
 
 use crate::git::{AUTHOR, Git, ToolError, failed};
-use crate::made_by::{Below, Brought};
 use crate::pull_request::{
     MERGED_ALREADY_STEP, OWNER_PR_PROBE, PR_PROBE, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
     STACK_LANDER_PR_PROBE, is_ancestor, parse_pr_arg,
 };
+use crate::recorded::{NotSure, Records, WhyNotSure};
 use crate::undo::NotUndone;
 
 const SQUASH: &str = "squash";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Commit {
+    pub(crate) id: String,
+    pub(crate) parents: Vec<String>,
+    pub(crate) told: String,
+    pub(crate) authored: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Change {
+    pub(crate) sure: Vec<String>,
+    pub(crate) not_sure: Vec<NotSure>,
+    pub(crate) files: BTreeSet<String>,
+    pub(crate) first: String,
+    pub(crate) range: Option<Range>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Range {
     pub(crate) before: String,
     pub(crate) after: String,
-    pub(crate) left_beside: Vec<String>,
-    pub(crate) of_others: Vec<(UnitId, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Found {
-    Change(Change),
-    CannotBeToldApart(Mixed),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Mixed {
-    pub(crate) change: Change,
-    pub(crate) files: Vec<String>,
-    pub(crate) with: BTreeSet<UnitId>,
 }
 
 #[derive(Clone, Copy)]
@@ -41,67 +43,242 @@ pub(crate) struct Landings<'a> {
     pub(crate) conn: &'a Connection,
     pub(crate) git: Git<'a>,
     pub(crate) root: &'a Path,
-    pub(crate) remote: Option<&'a str>,
-}
-
-struct Head {
-    commit: String,
-    squashed: bool,
-}
-
-enum Recorded {
-    Head(Head),
-    Missing { head: Option<String> },
 }
 
 impl Landings<'_> {
     pub(crate) fn change_of(
         &self,
-        landing: &LandingStep,
-        brought: &Brought,
-    ) -> Result<Found, NotUndone> {
-        match self.with_what_came_along(landing)? {
-            Found::Change(change) => self.without(change, landing.unit, brought),
-            unclear @ Found::CannotBeToldApart(_) => Ok(unclear),
-        }
-    }
-
-    pub(crate) fn with_what_came_along(&self, landing: &LandingStep) -> Result<Found, NotUndone> {
-        Ok(match (&landing.onto, landing.pull_request) {
-            (Some(onto), None) => Found::Change(Change {
-                before: onto.clone(),
-                after: landing.commit.clone(),
-                left_beside: Vec::new(),
-                of_others: Vec::new(),
-            }),
-            (_, Some(number)) => self.merged_by_pull_request(landing, number)?,
-            (None, None) => Found::Change(self.whole(&landing.commit)?),
-        })
-    }
-
-    pub(crate) fn whole(&self, commit: &str) -> Result<Change, ToolError> {
-        Ok(Change {
-            before: self.first_parent(commit)?,
-            after: commit.to_owned(),
-            left_beside: Vec::new(),
-            of_others: Vec::new(),
-        })
-    }
-
-    pub(crate) fn commits_landed_by_each(
-        &self,
-        landings: &[LandingStep],
-    ) -> Result<Vec<(UnitId, String)>, NotUndone> {
-        let mut brought = Vec::new();
-        for landing in landings.iter().filter(|landing| !landing.added_nothing()) {
-            brought.push((landing.unit, landing.commit.clone()));
-            if let Some(number) = landing.pull_request
-                && let Some(head) = self.recorded_head(landing, number)?
+        landed: &[&LandingStep],
+        records: &Records,
+        tip: &str,
+    ) -> Result<Option<Change>, NotUndone> {
+        let mut befores = Vec::new();
+        let mut not_sure = Vec::new();
+        for step in landed {
+            let before = self.before(step)?;
+            if let Some(number) = step.pull_request
+                && !self.landed_as_one_commit(step, number, &before)?
             {
-                brought.push((landing.unit, head));
+                not_sure.push((before.clone(), WhyNotSure::BelowPullRequest(number)));
+            }
+            befores.push(before);
+        }
+        let (range, commits) = if befores.is_empty() {
+            (None, Vec::new())
+        } else {
+            let before = self.where_they_all_part(&befores)?;
+            let not_before = format!("^{before}");
+            let mut asked = vec!["--topo-order", not_before.as_str()];
+            asked.extend(landed.iter().map(|step| step.commit.as_str()));
+            (Some(before), self.log(&asked)?)
+        };
+        let within: HashSet<&str> = commits.iter().map(|commit| commit.id.as_str()).collect();
+        not_sure.retain(|(commit, _)| !within.contains(commit.as_str()));
+        let mut below = Vec::new();
+        for (commit, why) in not_sure {
+            below.extend(self.one(&commit)?.map(|commit| NotSure {
+                commit: commit.told,
+                why,
+            }));
+        }
+        let mut sure = Vec::new();
+        let mut not_sure = Vec::new();
+        for (at, commit) in commits.iter().enumerate() {
+            let next = commits.get(at + 1).map(|next| &next.id).or(range.as_ref());
+            let why = records
+                .doubt(commit)
+                .or_else(|| (commit.parents.first() != next).then_some(WhyNotSure::OutOfLine));
+            match why {
+                Some(why) => not_sure.push(NotSure {
+                    commit: commit.told.clone(),
+                    why,
+                }),
+                None => sure.push(commit.told.clone()),
             }
         }
-        Ok(brought)
+        not_sure.extend(below);
+        let mut files = BTreeSet::new();
+        if let (Some(before), Some(last)) = (&range, commits.first()) {
+            not_sure.extend(self.built_on(landed, records, before, &within)?);
+            files.extend(self.files(before, &last.id)?);
+        }
+        let mut elsewhere = Vec::new();
+        for own in records.own() {
+            if !within.contains(own.as_str()) && self.has(own)? && self.holds(tip, own)? {
+                elsewhere.push(own.as_str());
+            }
+        }
+        if !elsewhere.is_empty() {
+            elsewhere.sort_unstable();
+            for commit in self.log(&[&["--no-walk"], elsewhere.as_slice()].concat())? {
+                if let Some(parent) = commit.parents.first() {
+                    files.extend(self.files(parent, &commit.id)?);
+                }
+                let why = match records.others(&commit) {
+                    Some(others) => WhyNotSure::AnotherUnitRecordedIt(others),
+                    None => WhyNotSure::NotBroughtByItsLanding,
+                };
+                not_sure.push(NotSure {
+                    commit: commit.told,
+                    why,
+                });
+            }
+        }
+        let first = match (landed.first(), elsewhere.as_slice()) {
+            (Some(step), _) => step.commit.clone(),
+            (None, []) => return Ok(None),
+            (None, commits) => self.where_they_all_part(commits)?,
+        };
+        Ok(Some(Change {
+            sure,
+            not_sure,
+            files,
+            first,
+            range: range.zip(commits.first()).map(|(before, last)| Range {
+                before,
+                after: last.id.clone(),
+            }),
+        }))
+    }
+
+    fn built_on(
+        &self,
+        landed: &[&LandingStep],
+        records: &Records,
+        before: &str,
+        within: &HashSet<&str>,
+    ) -> Result<Vec<NotSure>, NotUndone> {
+        let start: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT starts_from FROM unit WHERE id = ?1",
+                params![records.unit().0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut from: Vec<String> = start.flatten().into_iter().collect();
+        for step in landed {
+            if let Some(number) = step.pull_request {
+                from.extend(self.recorded_head(step, number)?);
+            }
+        }
+        let mut known = Vec::new();
+        for commit in from {
+            if self.has(&commit)? {
+                known.push(commit);
+            }
+        }
+        if known.is_empty() {
+            return Ok(Vec::new());
+        }
+        let not_before = format!("^{before}");
+        let mut asked = vec!["--topo-order", not_before.as_str()];
+        asked.extend(known.iter().map(String::as_str));
+        Ok(self
+            .log(&asked)?
+            .into_iter()
+            .filter(|commit| !within.contains(commit.id.as_str()))
+            .filter_map(|commit| {
+                Some(NotSure {
+                    why: WhyNotSure::HoldsWorkOf(records.others(&commit)?),
+                    commit: commit.told,
+                })
+            })
+            .collect())
+    }
+
+    fn before(&self, step: &LandingStep) -> Result<String, ToolError> {
+        match (&step.onto, step.pull_request) {
+            (Some(onto), None) => Ok(onto.clone()),
+            _ => self.first_parent(&step.commit),
+        }
+    }
+
+    fn landed_as_one_commit(
+        &self,
+        step: &LandingStep,
+        number: u64,
+        before: &str,
+    ) -> Result<bool, NotUndone> {
+        if self.squashed(step)? {
+            return Ok(true);
+        }
+        let landed = self.one(&step.commit)?;
+        if landed.is_some_and(|landed| landed.parents.len() > 1) {
+            return Ok(true);
+        }
+        let Some(head) = self.known_head(step, number)? else {
+            return Ok(false);
+        };
+        if self.holds(&step.commit, &head)? {
+            return Ok(false);
+        }
+        let base = self.git.run(self.root, &["merge-base", &head, before])?;
+        let without_all_of_it = self.merged(&head, &step.commit, &base)?;
+        Ok(without_all_of_it == Ok(self.tree_of(before)?))
+    }
+
+    pub(crate) fn files_of(&self, step: &LandingStep) -> Result<BTreeSet<String>, NotUndone> {
+        let before = self.before(step)?;
+        if let Some(number) = step.pull_request
+            && let Some(head) = self.known_head(step, number)?
+        {
+            let base = self.git.run(self.root, &["merge-base", &head, &before])?;
+            return Ok(self.files(&base, &head)?);
+        }
+        Ok(self.files(&before, &step.commit)?)
+    }
+
+    fn known_head(&self, step: &LandingStep, number: u64) -> Result<Option<String>, NotUndone> {
+        match self.recorded_head(step, number)? {
+            Some(head) if self.has(&head)? => Ok(Some(head)),
+            _ => Ok(None),
+        }
+    }
+
+    fn where_they_all_part<C: AsRef<str>>(&self, commits: &[C]) -> Result<String, ToolError> {
+        let mut asked = vec!["merge-base", "--octopus"];
+        asked.extend(commits.iter().map(AsRef::as_ref));
+        self.git.run(self.root, &asked)
+    }
+
+    fn one(&self, commit: &str) -> Result<Option<Commit>, ToolError> {
+        Ok(self.log(&["--no-walk", commit])?.pop())
+    }
+
+    pub(crate) fn log(&self, asked: &[&str]) -> Result<Vec<Commit>, ToolError> {
+        let told = [
+            "log",
+            "-z",
+            "--no-show-signature",
+            "--format=%H%n%P%n%h %s%n%ae %at%n%B",
+        ];
+        let listed = self.git.run(self.root, &[&told, asked].concat())?;
+        Ok(listed
+            .split('\0')
+            .filter_map(|told| {
+                let mut lines = told.splitn(4, '\n');
+                Some(Commit {
+                    id: lines.next()?.to_owned(),
+                    parents: lines
+                        .next()?
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
+                    told: lines.next()?.to_owned(),
+                    authored: lines.next()?.trim_end().to_owned(),
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) fn tree_of(&self, commit: &str) -> Result<String, ToolError> {
+        self.git
+            .run(self.root, &["rev-parse", &format!("{commit}^{{tree}}")])
+    }
+
+    pub(crate) fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, ToolError> {
+        is_ancestor(&self.git, self.root, ancestor, commit)
     }
 
     pub(crate) fn has(&self, commit: &str) -> Result<bool, ToolError> {
@@ -119,43 +296,10 @@ impl Landings<'_> {
         Ok(listed.lines().map(str::to_owned).collect())
     }
 
-    pub(crate) fn newest_first(&self, before: &str, after: &str) -> Result<Vec<String>, ToolError> {
-        let asked = ["rev-list", "--topo-order", after, &format!("^{before}")];
-        let listed = self.git.run(self.root, &asked)?;
-        Ok(listed.lines().map(str::to_owned).collect())
-    }
-
-    pub(crate) fn own_commits(&self, change: &Change) -> Result<Vec<String>, ToolError> {
+    pub(crate) fn files(&self, before: &str, after: &str) -> Result<BTreeSet<String>, ToolError> {
         let listed = self.git.run(
             self.root,
-            &[
-                "log",
-                "--no-show-signature",
-                "--no-merges",
-                "--format=%H %h %s",
-                &change.after,
-                &format!("^{}", change.before),
-            ],
-        )?;
-        Ok(listed
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .filter(|(commit, _)| !change.of_others.iter().any(|(_, other)| other == commit))
-            .map(|(_, told)| told.to_owned())
-            .collect())
-    }
-
-    pub(crate) fn files(&self, change: &Change) -> Result<BTreeSet<String>, ToolError> {
-        let listed = self.git.run(
-            self.root,
-            &[
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                &change.before,
-                &change.after,
-            ],
+            &["diff", "--name-only", "--no-renames", "-z", before, after],
         )?;
         Ok(listed
             .split('\0')
@@ -166,20 +310,21 @@ impl Landings<'_> {
 
     pub(crate) fn merged(
         &self,
-        base: Option<&str>,
+        base: &str,
         ours: &str,
         theirs: &str,
     ) -> Result<Result<String, Vec<String>>, ToolError> {
-        let base = base.map(|base| format!("--merge-base={base}"));
-        let mut args = vec![
+        let base = format!("--merge-base={base}");
+        let args = [
             "merge-tree",
             "--write-tree",
             "-z",
             "--name-only",
             "--no-messages",
+            &base,
+            ours,
+            theirs,
         ];
-        args.extend(base.as_deref());
-        args.extend([ours, theirs]);
         let ran = self.git.ran(self.root, &args)?;
         let mut said = ran.stdout.split('\0').filter(|part| !part.is_empty());
         match (ran.code, said.next()) {
@@ -195,27 +340,12 @@ impl Landings<'_> {
     pub(crate) fn commit(
         &self,
         tree: &str,
-        parents: &[&str],
+        parent: &str,
         message: &str,
     ) -> Result<String, ToolError> {
         let mut args = AUTHOR.to_vec();
-        args.extend(["commit-tree", tree]);
-        for parent in parents {
-            args.extend(["-p", parent]);
-        }
-        args.extend(["-m", message]);
+        args.extend(["commit-tree", tree, "-p", parent, "-m", message]);
         self.git.run(self.root, &args)
-    }
-
-    fn parents(&self, commit: &str) -> Result<Vec<String>, ToolError> {
-        let listed = self
-            .git
-            .run(self.root, &["rev-list", "--parents", "-n", "1", commit])?;
-        Ok(listed
-            .split_whitespace()
-            .skip(1)
-            .map(str::to_owned)
-            .collect())
     }
 
     fn first_parent(&self, commit: &str) -> Result<String, ToolError> {
@@ -223,250 +353,6 @@ impl Landings<'_> {
             self.root,
             &["rev-parse", "--verify", &format!("{commit}^1")],
         )
-    }
-
-    pub(crate) fn holds(&self, commit: &str, ancestor: &str) -> Result<bool, ToolError> {
-        is_ancestor(&self.git, self.root, ancestor, commit)
-    }
-
-    fn merged_by_pull_request(
-        &self,
-        landing: &LandingStep,
-        number: u64,
-    ) -> Result<Found, NotUndone> {
-        let landed = &landing.commit;
-        let parents = self.parents(landed)?;
-        let head = match self.head_of(landing, number)? {
-            Recorded::Head(head) => head,
-            Recorded::Missing { .. } if parents.len() > 1 => {
-                return Ok(Found::Change(self.whole(landed)?));
-            }
-            Recorded::Missing { .. } if self.names_the_pull_request(landed, number)? => {
-                return Ok(Found::Change(self.whole(landed)?));
-            }
-            Recorded::Missing { head } => {
-                return Err(NotUndone::HeadMissing {
-                    unit: landing.unit,
-                    number,
-                    head,
-                    commit: landed.clone(),
-                    remote: self.remote.unwrap_or("origin").to_owned(),
-                });
-            }
-        };
-        if self.holds(landed, &head.commit)? {
-            return self.where_it_was_merged(landing, &head.commit);
-        }
-        let mut before = self.first_parent(landed)?;
-        if !head.squashed {
-            let own = self.authored_since(landed, &head.commit)?;
-            if own.contains(&self.authored(landed)?) {
-                while own.contains(&self.authored(&before)?) {
-                    before = self.first_parent(&before)?;
-                }
-            }
-        }
-        Ok(Found::Change(Change {
-            before,
-            after: landed.clone(),
-            left_beside: Vec::new(),
-            of_others: Vec::new(),
-        }))
-    }
-
-    fn where_it_was_merged(&self, landing: &LandingStep, head: &str) -> Result<Found, NotUndone> {
-        let mut at = landing.commit.clone();
-        let mut merged_onto: Option<(String, String)> = None;
-        loop {
-            while at != head {
-                let below = self.parents(&at)?.into_iter().next();
-                match below {
-                    Some(below) if self.holds(&below, head)? => at = below,
-                    _ => break,
-                }
-            }
-            if at == head {
-                break;
-            }
-            let parents = self.parents(&at)?;
-            let mut brings = None;
-            for parent in parents.iter().skip(1) {
-                if self.holds(parent, head)? {
-                    brings = Some(parent.clone());
-                    break;
-                }
-            }
-            let (Some(onto), Some(brings)) = (parents.first().cloned(), brings) else {
-                return Ok(Found::Change(self.whole(&at)?));
-            };
-            if brings == head {
-                let beside = parents.iter().skip(1).filter(|parent| **parent != brings);
-                return Ok(match self.with_all(onto, beside)? {
-                    Ok(before) => Found::Change(Change {
-                        before,
-                        after: at,
-                        left_beside: Vec::new(),
-                        of_others: Vec::new(),
-                    }),
-                    Err(files) => Found::CannotBeToldApart(Mixed {
-                        change: self.whole(&at)?,
-                        files,
-                        with: BTreeSet::new(),
-                    }),
-                });
-            }
-            merged_onto = Some((onto, brings.clone()));
-            at = brings;
-        }
-        let (before, left_beside) = match merged_onto {
-            Some((onto, brings)) => (
-                self.git.run(self.root, &["merge-base", head, &onto])?,
-                self.git
-                    .run(
-                        self.root,
-                        &[
-                            "log",
-                            "--no-show-signature",
-                            "--no-merges",
-                            "--format=%h %s",
-                            &brings,
-                            &format!("^{head}"),
-                            &format!("^{onto}"),
-                        ],
-                    )?
-                    .lines()
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-            None => (self.where_it_parted(landing.unit, head)?, Vec::new()),
-        };
-        Ok(Found::Change(Change {
-            before,
-            after: head.to_owned(),
-            left_beside,
-            of_others: Vec::new(),
-        }))
-    }
-
-    fn where_it_parted(&self, unit: UnitId, head: &str) -> Result<String, NotUndone> {
-        let bases: Vec<String> = self
-            .conn
-            .prepare(
-                "SELECT DISTINCT json_extract(result, '$.base') FROM effect WHERE unit = ?1
-                 AND kind IN ('workspace', 'workspace_at_tip') AND result IS NOT NULL",
-            )?
-            .query_map([unit.0], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        let mut nearest: Option<(usize, String)> = None;
-        for base in bases {
-            if !self.has(&base)? {
-                continue;
-            }
-            let met = self.git.run(self.root, &["merge-base", head, &base])?;
-            let away = self.between(&met, head)?.len();
-            if away > 0 && nearest.as_ref().is_none_or(|(least, _)| away < *least) {
-                nearest = Some((away, met));
-            }
-        }
-        match nearest {
-            Some((_, met)) => Ok(met),
-            None => Ok(self.first_parent(head)?),
-        }
-    }
-
-    fn without(&self, change: Change, unit: UnitId, brought: &Brought) -> Result<Found, NotUndone> {
-        let held = self.between(&change.before, &change.after)?;
-        if held.is_empty() {
-            return Ok(Found::Change(change));
-        }
-        if let Some(other) = self.lost_in(&change, &held, unit, brought)? {
-            return Ok(Found::CannotBeToldApart(Mixed {
-                files: self.files(&change)?.into_iter().collect(),
-                change,
-                with: BTreeSet::from([other]),
-            }));
-        }
-        let others = self.of_others(&change, &held, unit, brought)?;
-        let change = Change {
-            of_others: others.newest_first,
-            ..change
-        };
-        let theirs = change.of_others.iter().map(|(_, commit)| commit);
-        let before = match others.below {
-            Below::OnlyOthers => self.with_all(change.before.clone(), theirs)?,
-            Below::WorkOfTheUnit => self.with_each_alone(&change, theirs.rev())?,
-            Below::WorkOfNobodyKnown => Err(self.files(&change)?.into_iter().collect()),
-        };
-        Ok(match before {
-            Ok(before) => Found::Change(Change { before, ..change }),
-            Err(files) => Found::CannotBeToldApart(Mixed {
-                files,
-                with: change.of_others.iter().map(|(other, _)| *other).collect(),
-                change,
-            }),
-        })
-    }
-
-    fn with_each_alone<'c>(
-        &self,
-        change: &Change,
-        oldest_first: impl Iterator<Item = &'c String>,
-    ) -> Result<Result<String, Vec<String>>, ToolError> {
-        let mut onto = change.before.clone();
-        for commit in oldest_first {
-            let parents = self.parents(commit)?;
-            let [parent] = parents.as_slice() else {
-                return Ok(Err(self.files(change)?.into_iter().collect()));
-            };
-            match self.merged(Some(parent), &onto, commit)? {
-                Ok(tree) => onto = self.commit(&tree, &[&onto], "what landed beside it")?,
-                Err(files) => return Ok(Err(files)),
-            }
-        }
-        Ok(Ok(onto))
-    }
-
-    fn with_all<'c>(
-        &self,
-        mut onto: String,
-        commits: impl Iterator<Item = &'c String>,
-    ) -> Result<Result<String, Vec<String>>, ToolError> {
-        for commit in commits {
-            if self.holds(&onto, commit)? {
-                continue;
-            }
-            match self.merged(None, &onto, commit)? {
-                Ok(tree) => {
-                    onto = self.commit(&tree, &[&onto, commit], "what landed beside it")?;
-                }
-                Err(files) => return Ok(Err(files)),
-            }
-        }
-        Ok(Ok(onto))
-    }
-
-    fn head_of(&self, landing: &LandingStep, number: u64) -> Result<Recorded, NotUndone> {
-        let recorded = self.recorded_head(landing, number)?;
-        if let Some(head) = &recorded
-            && self.has(head)?
-        {
-            return Ok(Recorded::Head(Head {
-                commit: head.clone(),
-                squashed: self.squashed(landing)?,
-            }));
-        }
-        if let Some(remote) = self.remote {
-            let asked = ["fetch", "-q", remote, &format!("refs/pull/{number}/head")];
-            let fetched = self.git.ran(self.root, &asked)?;
-            if fetched.code == Some(0) {
-                let commit = self.git.run(self.root, &["rev-parse", "FETCH_HEAD"])?;
-                return Ok(Recorded::Head(Head {
-                    commit,
-                    squashed: self.squashed(landing)?,
-                }));
-            }
-        }
-        Ok(Recorded::Missing { head: recorded })
     }
 
     fn squashed(&self, landing: &LandingStep) -> Result<bool, NotUndone> {
@@ -511,42 +397,6 @@ impl Landings<'_> {
         Ok(steps
             .iter()
             .find_map(|(kind, input, result)| head_in(kind, input, result.as_deref(), number)))
-    }
-
-    fn names_the_pull_request(&self, commit: &str, number: u64) -> Result<bool, ToolError> {
-        let subject = self.git.run(
-            self.root,
-            &["log", "-1", "--no-show-signature", "--format=%s", commit],
-        )?;
-        Ok(subject.trim_end().ends_with(&format!("(#{number})")))
-    }
-
-    fn authored(&self, commit: &str) -> Result<String, ToolError> {
-        self.git.run(
-            self.root,
-            &[
-                "log",
-                "-1",
-                "--no-show-signature",
-                "--format=%ae %at %s",
-                commit,
-            ],
-        )
-    }
-
-    fn authored_since(&self, landed: &str, head: &str) -> Result<HashSet<String>, ToolError> {
-        let listed = self.git.run(
-            self.root,
-            &[
-                "log",
-                "--no-show-signature",
-                "--no-merges",
-                "--format=%ae %at %s",
-                head,
-                &format!("^{landed}"),
-            ],
-        )?;
-        Ok(listed.lines().map(str::to_owned).collect())
     }
 }
 

@@ -1,5 +1,5 @@
 use anyhow::Context;
-use lane::{LaterUnit, Revert, Undoing, Undone, undo_ref};
+use lane::{LaterUnit, NotSure, Revert, Undoing, Undone, undo_ref};
 use serde::Serialize;
 use tracker::{Ensured, NewUnit, Tracker, Unit, UnitId};
 
@@ -47,7 +47,7 @@ pub(super) fn undo(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()>
             checkout: root,
             commit: commit.clone(),
         }),
-        Revert::Conflicts { .. } => None,
+        Revert::Conflicts { .. } | Revert::NotSureWhatIsItsOwn => None,
     };
     let body = body(&unit, note, &branch, &undone);
     let new = NewUnit {
@@ -86,10 +86,8 @@ fn body(unit: &Unit, note: &str, branch: &str, undone: &Undone) -> String {
         Revert::Made { commit, .. } => format!(
             "## Where it stands\n\nThe revert is made and committed as {commit}, where this work starts. It applied with no conflict, but nothing has checked it yet. If nothing else has to change, leave the files as they are and say it is done."
         ),
-        Revert::Conflicts { files } if !undone.mixed_with.is_empty() => format!(
-            "## Where it stands\n\nWhat unit {id} landed also holds work of {}, and wf cannot tell the two apart, so no revert is made and this work starts from the branch as it is. Take out by hand only what unit {id} changed, and keep the other work and what was built on top. The files to look at:\n{}",
-            units(&undone.mixed_with),
-            listed(files)
+        Revert::NotSureWhatIsItsOwn => format!(
+            "## Where it stands\n\nwf is not sure which commits are unit {id}'s own, so no revert is made and this work starts from the branch as it is. Find out what unit {id} changed, take out only that by hand, and keep the work of others and what was built on top."
         ),
         Revert::Conflicts { files } => format!(
             "## Where it stands\n\nThe revert conflicts with what landed since, so none of it is made and this work starts from the branch as it is. Take the change out by hand, and keep what later work built on top. The files that conflict:\n{}",
@@ -97,15 +95,23 @@ fn body(unit: &Unit, note: &str, branch: &str, undone: &Undone) -> String {
         ),
     });
     parts.push(format!(
-        "## What unit {id} landed\n\n{:?}, on the branch as {}. Its commits:\n{}",
+        "## What unit {id} landed\n\n{:?}, on the branch as {}. {}",
         unit.title,
         undone.landed.join(", "),
-        listed(&undone.commits)
+        if undone.commits.is_empty() {
+            String::from("wf is sure of no commit that it is this unit's own.")
+        } else {
+            format!(
+                "The commits wf is sure are its own:\n{}",
+                listed(&undone.commits)
+            )
+        }
     ));
-    if !undone.left_beside.is_empty() {
+    if !undone.not_sure.is_empty() {
+        let lines: Vec<String> = undone.not_sure.iter().map(not_sure_line).collect();
         parts.push(format!(
-            "The same merge brought these commits, which wf does not know as this unit's, so the revert leaves them in:\n{}",
-            listed(&undone.left_beside)
+            "The commits wf is not sure of, and why:\n{}",
+            listed(&lines)
         ));
     }
     if !undone.reports.is_empty() {
@@ -133,11 +139,8 @@ fn body(unit: &Unit, note: &str, branch: &str, undone: &Undone) -> String {
     parts.join("\n\n")
 }
 
-fn units(ids: &[UnitId]) -> String {
-    ids.iter()
-        .map(|id| format!("unit {id}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn not_sure_line(not_sure: &NotSure) -> String {
+    format!("{}: {}", not_sure.commit, not_sure.why)
 }
 
 fn listed(lines: &[String]) -> String {
@@ -167,14 +170,18 @@ struct Later {
 }
 
 #[derive(Debug, Serialize)]
+struct Doubted {
+    commit: String,
+    why: String,
+}
+
+#[derive(Debug, Serialize)]
 struct Told {
     undoes: UnitId,
     landed: Vec<String>,
     commits: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    left_beside: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    mixed_with: Vec<UnitId>,
+    not_sure: Vec<Doubted>,
     branch_at: String,
     revert: Option<String>,
     #[serde(rename = "ref")]
@@ -190,6 +197,7 @@ impl Told {
         let (revert, conflicts) = match &undone.revert {
             Revert::Made { commit, .. } => (Some(commit.clone()), Vec::new()),
             Revert::Conflicts { files } => (None, files.clone()),
+            Revert::NotSureWhatIsItsOwn => (None, Vec::new()),
         };
         let git_ref = revert.as_ref().map(|_| undo_ref(unit.id));
         let mut lines = vec![format!(
@@ -198,25 +206,29 @@ impl Told {
             unit.title,
             undone.landed.join(", ")
         )];
+        let does = if revert.is_some() {
+            "takes out"
+        } else {
+            "is sure of"
+        };
         lines.extend(
             undone
                 .commits
                 .iter()
-                .map(|commit| format!("  takes out {commit}")),
+                .map(|commit| format!("  {does} {commit}")),
         );
         lines.extend(
             undone
-                .left_beside
+                .not_sure
                 .iter()
-                .map(|commit| format!("  leaves in {commit}, which wf does not know as its own")),
+                .map(|not_sure| format!("  is not sure of {}", not_sure_line(not_sure))),
         );
         if let (Some(revert), Some(git_ref)) = (&revert, &git_ref) {
             lines.push(format!("the revert is {revert}, kept at {git_ref}"));
-        } else if !undone.mixed_with.is_empty() {
+        } else if undone.revert == Revert::NotSureWhatIsItsOwn {
             lines.push(format!(
-                "it landed mixed with work of {}, which wf cannot tell apart from it in {}, so no revert was made",
-                units(&undone.mixed_with),
-                conflicts.join(", ")
+                "wf is not sure which commits are unit {}'s own, so no revert was made",
+                unit.id
             ));
         } else {
             lines.push(format!(
@@ -234,8 +246,14 @@ impl Told {
             undoes: unit.id,
             landed: undone.landed.clone(),
             commits: undone.commits.clone(),
-            left_beside: undone.left_beside.clone(),
-            mixed_with: undone.mixed_with.clone(),
+            not_sure: undone
+                .not_sure
+                .iter()
+                .map(|not_sure| Doubted {
+                    commit: not_sure.commit.clone(),
+                    why: not_sure.why.to_string(),
+                })
+                .collect(),
             branch_at: undone.tip.clone(),
             revert,
             git_ref,

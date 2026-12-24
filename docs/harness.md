@@ -95,10 +95,13 @@ Everything it promises nothing about is the factory's own Rust.
   If the remote says it no longer has the tip, commits known only through that tip go unseen.
   A commit a session itself rebased has a new id, so wf does not see it.
 - `tracker undo ID --note WHY` takes what one landed unit changed out of the branch by a new unit, checked and landed like any other.
-  The revert covers that unit's commits only, however it landed: as several, squashed, rebased, or in a merge with other units.
-  Work of another unit that it started from or took in stays, and is undone with that other unit.
-  A unit that landed nothing but such work is refused, and the refusal names the other unit.
-  Where the revert conflicts, or the two units' work cannot be told apart, none is made: the new unit starts from the branch and names the files.
+  wf makes the revert only when every commit from where the unit's landed work begins to where it ends is recorded as that unit's own: by its landing, its push, or a hand-off whose base is directly below it.
+  A squashed pull request is one such commit.
+  Otherwise it makes none: a commit nobody recorded, one another unit recorded, a merge commit, or a unit started from another unit's unlanded work.
+  A copy of another unit's commit with the same author, time and message counts as that unit's, which can only withhold a revert.
+  The body then names the commits wf is sure of and those it is not, each with why, and the new unit starts from the branch.
+  A session's earlier commits are not recorded, so a unit of several sessions that lands without a squash gets no revert.
+  Where the revert conflicts, none is made either, and the body names the files.
   Name the kind for such units with `Factory::undoes_with`, and give it a program that works from the unit's body and lets a session change nothing.
   A program made for a GitHub issue would read the issue and build the change again, so the factory refuses such a kind.
   A factory that names no kind, as this repo's does, gets the revert on a ref and no unit.

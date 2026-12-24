@@ -42,7 +42,6 @@ mod lander;
 mod lander_of;
 mod landing_watch;
 mod look_outside;
-mod made_by;
 mod measure;
 mod missing_program;
 mod name_pattern;
@@ -55,6 +54,7 @@ mod owner_calls;
 mod owner_check;
 mod preview;
 mod pull_request;
+mod recorded;
 mod red_at_base;
 mod resolver;
 mod review;
@@ -207,6 +207,7 @@ pub use crate::pull_request::{
     pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::pull_request::{MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
+pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_STEP,

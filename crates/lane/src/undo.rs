@@ -1,4 +1,3 @@
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -8,8 +7,8 @@ use store::Store;
 use tracker::{LandingStep, Unit, UnitId};
 
 use crate::git::{Git, ToolError};
-use crate::landed_change::{Change, Found, Landings, Mixed};
-use crate::made_by::Brought;
+use crate::landed_change::{Change, Landings, Range};
+use crate::recorded::{NotSure, Records};
 
 pub const UNDO_REFS: &str = "refs/wf/undo/";
 
@@ -29,8 +28,7 @@ pub struct Undoing<'a> {
 pub struct Undone {
     pub landed: Vec<String>,
     pub commits: Vec<String>,
-    pub left_beside: Vec<String>,
-    pub mixed_with: Vec<UnitId>,
+    pub not_sure: Vec<NotSure>,
     pub tip: String,
     pub revert: Revert,
     pub reports: Vec<String>,
@@ -41,6 +39,7 @@ pub struct Undone {
 pub enum Revert {
     Made { commit: String, git_ref: String },
     Conflicts { files: Vec<String> },
+    NotSureWhatIsItsOwn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,19 +59,9 @@ pub enum NotUndone {
         instead: String,
     },
     #[error(
-        "unit {unit} landed as {commit}, and wf finds no change of its own in that, so it makes no revert: if the branch does hold the unit's change, it came there without wf, so find its commits with git log {commit} and add a unit that takes them out"
+        "unit {unit} landed as {commit}, and wf finds no change of its own in that, so it makes no revert: if the branch does hold the unit's change, something else brought it, so find its commits with git log {commit} and add a unit that takes them out"
     )]
     NoChangeOfItsOwn { unit: UnitId, commit: String },
-    #[error(
-        "unit {unit} landed as {commit}, and all wf finds in that is work of {}, so it makes no revert: to take that work out, run {}, which works once the unit it names is done or dropped",
-        others.iter().map(|other| format!("unit {other}")).collect::<Vec<_>>().join(", "),
-        others.iter().map(|other| format!("tracker undo {other} --note WHY")).collect::<Vec<_>>().join(" and ")
-    )]
-    OnlyWorkOfOthers {
-        unit: UnitId,
-        commit: String,
-        others: BTreeSet<UnitId>,
-    },
     #[error(
         "unit {unit} landed as {commit}, which {branch} does not hold: if this checkout is behind, run git fetch; if the branch was moved back, the change is already gone from it"
     )]
@@ -83,16 +72,6 @@ pub enum NotUndone {
     },
     #[error("{branch} holds nothing of unit {unit} any more, so there is nothing left to undo")]
     GoneAlready { unit: UnitId, branch: String },
-    #[error(
-        "unit {unit} landed by pull request #{number} as {commit}, and without the pull request's head{} nothing tells how many commits are its own: run git fetch {remote} refs/pull/{number}/head, then undo it again", head.as_ref().map(|head| format!(" {head}")).unwrap_or_default()
-    )]
-    HeadMissing {
-        unit: UnitId,
-        number: u64,
-        head: Option<String>,
-        commit: String,
-        remote: String,
-    },
     #[error(transparent)]
     Tool(#[from] ToolError),
     #[error(transparent)]
@@ -158,16 +137,9 @@ pub fn undo(
             &format!("{}^{{commit}}", asked.branch),
         ],
     )?;
-    let landings = Landings {
-        conn,
-        git,
-        root,
-        remote: asked.remote,
-    };
+    let landings = Landings { conn, git, root };
     for step in recorded.iter().filter(|step| step.unit == unit.id) {
-        if !landings.has(&step.commit)?
-            || !crate::pull_request::is_ancestor(&git, root, &step.commit, &tip)?
-        {
+        if !landings.has(&step.commit)? || !landings.holds(&tip, &step.commit)? {
             return Err(NotUndone::NotOnTheBranch {
                 unit: unit.id,
                 commit: step.commit.clone(),
@@ -176,87 +148,47 @@ pub fn undo(
         }
     }
     let all = with_unanswered_pushes(&landings, recorded, &tip)?;
-    let brought = landings.brought(&all, &tip)?;
-    let mut own = landings.carried_in_by_others(unit.id, &all, &brought)?;
-    own.extend(all.iter().filter(|step| step.unit == unit.id).cloned());
-    own.sort_by_key(|step| step.effect);
-    let Some(newest) = own.last() else {
+    let own: Vec<&LandingStep> = all.iter().filter(|step| step.unit == unit.id).collect();
+    let Some(newest) = own.last().copied() else {
         return Err(not_landed());
     };
-    let mut parts = Vec::new();
-    let mut unclear = BTreeSet::new();
-    let mut mixed_with = BTreeSet::new();
-    let mut only_brought_along = BTreeSet::new();
-    for step in &own {
-        match landings.change_of(step, &brought)? {
-            Found::Change(change) => {
-                let files = landings.files(&change)?;
-                if files.is_empty() {
-                    only_brought_along.extend(change.of_others.iter().map(|(other, _)| *other));
-                } else {
-                    parts.push(Part {
-                        landed: step.commit.clone(),
-                        change,
-                        files,
-                    });
-                }
-            }
-            Found::CannotBeToldApart(Mixed {
-                change,
-                files,
-                with,
-            }) => {
-                unclear.extend(files);
-                mixed_with.extend(with);
-                parts.push(Part {
-                    landed: step.commit.clone(),
-                    files: landings.files(&change)?,
-                    change,
-                });
-            }
-        }
-    }
-    if parts.is_empty() && !only_brought_along.is_empty() {
-        return Err(NotUndone::OnlyWorkOfOthers {
-            unit: unit.id,
-            commit: newest.commit.clone(),
-            others: only_brought_along,
-        });
-    }
-    if parts.is_empty() {
-        return Err(NotUndone::NoChangeOfItsOwn {
-            unit: unit.id,
-            commit: newest.commit.clone(),
-        });
-    }
-    let later = later_units(&landings, store, &all, &brought, unit.id, &parts, &tip)?;
-    let mut commits = Vec::new();
-    for part in parts.iter().rev() {
-        for commit in landings.own_commits(&part.change)? {
-            if !commits.contains(&commit) {
-                commits.push(commit);
-            }
-        }
-    }
-    let revert = if unclear.is_empty() {
-        reverted(&landings, asked, unit, &parts, &tip, why)?
+    let landed: Vec<&LandingStep> = own.into_iter().filter(|s| !s.added_nothing()).collect();
+    let records = Records::read(&landings, unit.id)?;
+    let nothing_of_its_own = || NotUndone::NoChangeOfItsOwn {
+        unit: unit.id,
+        commit: newest.commit.clone(),
+    };
+    let change = landings
+        .change_of(&landed, &records, &tip)?
+        .ok_or_else(nothing_of_its_own)?;
+    let landed: Vec<String> = if landed.is_empty() {
+        vec![newest.commit.clone()]
     } else {
-        Revert::Conflicts {
-            files: unclear.into_iter().collect(),
+        landed.iter().map(|step| step.commit.clone()).collect()
+    };
+    let revert = match &change.range {
+        Some(range) if change.not_sure.is_empty() => {
+            if change.files.is_empty() {
+                return Err(nothing_of_its_own());
+            }
+            reverted(&landings, asked, unit, range, &landed, &tip, why)?
         }
+        _ => Revert::NotSureWhatIsItsOwn,
     };
     let git_ref = undo_ref(unit.id);
-    match &revert {
+    let (commit, conflicts) = match &revert {
         Revert::Made { commit, .. } => {
             git.run(root, &["update-ref", &git_ref, commit])?;
+            (Some(commit.as_str()), None)
         }
-        Revert::Conflicts { .. } => {
+        Revert::Conflicts { .. } | Revert::NotSureWhatIsItsOwn => {
             git.run(root, &["update-ref", "-d", &git_ref])?;
+            let conflicts = match &revert {
+                Revert::Conflicts { files } => Some(files.join(" ")),
+                _ => None,
+            };
+            (None, conflicts)
         }
-    }
-    let (commit, conflicts) = match &revert {
-        Revert::Made { commit, .. } => (Some(commit.as_str()), None),
-        Revert::Conflicts { files } => (None, Some(files.join(" "))),
     };
     tracing::info!(
         name: "undo.made",
@@ -264,17 +196,15 @@ pub fn undo(
         tip,
         commit,
         conflicts,
+        not_sure = change.not_sure.len(),
         why,
         "undo.made"
     );
+    let later = later_units(&landings, &all, unit.id, &change, &tip)?;
     Ok(Undone {
-        landed: parts.iter().map(|part| part.landed.clone()).collect(),
-        commits,
-        left_beside: parts
-            .iter()
-            .flat_map(|part| part.change.left_beside.clone())
-            .collect(),
-        mixed_with: mixed_with.into_iter().collect(),
+        landed,
+        commits: change.sure,
+        not_sure: change.not_sure,
         tip,
         revert,
         reports: reports_of(store, newest)?,
@@ -303,47 +233,25 @@ fn with_unanswered_pushes(
     Ok(all)
 }
 
-struct Part {
-    landed: String,
-    change: Change,
-    files: BTreeSet<String>,
-}
-
 fn reverted(
     landings: &Landings<'_>,
     asked: &Undoing<'_>,
     unit: &Unit,
-    parts: &[Part],
+    range: &Range,
+    landed: &[String],
     tip: &str,
     why: &str,
 ) -> Result<Revert, NotUndone> {
-    let mut at = tip.to_owned();
-    let mut conflicts = BTreeSet::new();
-    for part in parts.iter().rev() {
-        let Change { before, after, .. } = &part.change;
-        match landings.merged(Some(after), &at, before)? {
-            Ok(tree) => at = landings.commit(&tree, &[&at], "one landing taken out")?,
-            Err(files) => conflicts.extend(files),
-        }
-    }
-    if !conflicts.is_empty() {
-        return Ok(Revert::Conflicts {
-            files: conflicts.into_iter().collect(),
-        });
-    }
-    let tree_of = |commit: &str| {
-        landings
-            .git
-            .run(asked.root, &["rev-parse", &format!("{commit}^{{tree}}")])
+    let tree = match landings.merged(&range.after, tip, &range.before)? {
+        Ok(tree) => tree,
+        Err(files) => return Ok(Revert::Conflicts { files }),
     };
-    let tree = tree_of(&at)?;
-    if tree == tree_of(tip)? {
+    if tree == landings.tree_of(tip)? {
         return Err(NotUndone::GoneAlready {
             unit: unit.id,
             branch: asked.branch.to_owned(),
         });
     }
-    let landed: Vec<&str> = parts.iter().map(|part| part.landed.as_str()).collect();
     let message = format!(
         "Undo unit {}: {}\n\n{why}\n\nIt landed as {}.",
         unit.id,
@@ -351,55 +259,36 @@ fn reverted(
         landed.join(", ")
     );
     Ok(Revert::Made {
-        commit: landings.commit(&tree, &[tip], &message)?,
+        commit: landings.commit(&tree, tip, &message)?,
         git_ref: undo_ref(unit.id),
     })
 }
 
 fn later_units(
     landings: &Landings<'_>,
-    store: &Store,
     all: &[LandingStep],
-    brought: &Brought,
     undone: UnitId,
-    parts: &[Part],
+    change: &Change,
     tip: &str,
 ) -> Result<Vec<LaterUnit>, NotUndone> {
-    let offline = Landings {
-        remote: None,
-        ..*landings
-    };
-    let mut touched: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    let since = landings.between(&change.first, tip)?;
     let mut found: BTreeMap<UnitId, (String, BTreeSet<String>)> = BTreeMap::new();
-    for part in parts {
-        let since = landings.between(&part.landed, tip)?;
-        for step in all {
-            if step.unit == undone || !since.contains(&step.commit) {
-                continue;
-            }
-            if let Entry::Vacant(untold) = touched.entry(step.effect) {
-                let change = match offline.change_of(step, brought) {
-                    Ok(Found::Change(change)) => change,
-                    Ok(Found::CannotBeToldApart(mixed)) => mixed.change,
-                    Err(NotUndone::HeadMissing { .. }) => landings.whole(&step.commit)?,
-                    Err(error) => return Err(error),
-                };
-                untold.insert(landings.files(&change)?);
-            }
-            let shared = touched[&step.effect].intersection(&part.files).cloned();
-            let mut shared = shared.peekable();
-            if shared.peek().is_some() {
-                let (landed, files) = found.entry(step.unit).or_default();
-                landed.clone_from(&step.commit);
-                files.extend(shared);
-            }
+    for step in all {
+        if step.unit == undone || step.added_nothing() || !since.contains(&step.commit) {
+            continue;
+        }
+        let touched = landings.files_of(step)?;
+        let mut shared = touched.intersection(&change.files).cloned().peekable();
+        if shared.peek().is_some() {
+            let (landed, files) = found.entry(step.unit).or_default();
+            landed.clone_from(&step.commit);
+            files.extend(shared);
         }
     }
-    let conn = store.sql()?;
     found
         .into_iter()
         .map(|(unit, (landed, files))| {
-            let title = conn.query_row(
+            let title = landings.conn.query_row(
                 "SELECT title FROM unit WHERE id = ?1",
                 params![unit.0],
                 |row| row.get(0),
