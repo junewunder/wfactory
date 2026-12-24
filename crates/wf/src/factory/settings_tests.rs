@@ -200,6 +200,11 @@ fn up_without_a_setting_the_open_run_has_changes_nothing_and_names_it_and_with_i
         ] {
             assert!(why.contains(part), "{part} in {why}");
         }
+        assert!(
+            why.find("add: --keep-settings") < why.find("env TOY_MODEL=one toy up")
+                && why.contains("add: --keep-settings"),
+            "{why}"
+        );
     }
     assert!(world.run().left_down.contains_key(&1));
     assert!(matches!(world.up(&with_model("one"), &[]), Said::Opened(_)));
@@ -388,7 +393,7 @@ fn path_and_home_are_no_settings_and_a_secret_is_named_without_its_value() {
         assert!(!refused.contains(absent), "{absent} in {refused}");
     }
     for part in [
-        "set GH_TOKEN before toy up, to the value the run was started with",
+        "Or set GH_TOKEN before toy up, to the value the run was started with",
         "systemctl --user cat wf-keeper-1.service",
         "--change-setting GH_TOKEN",
     ] {
@@ -462,4 +467,99 @@ fn a_store_from_before_runs_were_kept_has_no_open_run_and_an_older_open_run_is_f
     );
     let current = store::Store::open(&dir.path().join("current.db"), id).unwrap();
     assert_eq!(found, Some(crate::up::keeper_name(&current).unwrap()));
+}
+
+fn variables(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn kept_settings_are_all_the_runs_but_the_named_and_what_this_shell_held_is_ignored_with_secrets_hidden()
+ {
+    let run = variables(&[
+        ("PATH", "/run"),
+        ("GH_TOKEN", "made-up-1"),
+        (MODEL, "one"),
+        ("TOY_MISSING", "m"),
+        ("TOY_SAME", "s"),
+    ]);
+    let shell = variables(&[
+        ("PATH", "/shell"),
+        ("GH_TOKEN", "made-up-2"),
+        (MODEL, "two"),
+        ("TOY_NEW", "n"),
+        ("TOY_SAME", "s"),
+    ]);
+    let keep = |now: &std::collections::BTreeMap<String, String>, named: &[&str]| {
+        let named: Vec<String> = named.iter().map(|name| (*name).to_owned()).collect();
+        crate::up::KeptSettings::unless_the_same(&run, now, &named)
+    };
+    let kept = keep(&shell, &[MODEL]).unwrap();
+    assert_eq!(
+        kept.from_the_run,
+        variables(&[
+            ("GH_TOKEN", "made-up-1"),
+            ("TOY_MISSING", "m"),
+            ("TOY_SAME", "s"),
+        ])
+    );
+    assert_eq!(kept.not_in_the_run, ["TOY_NEW"]);
+    let ignored: Vec<&str> = kept.ignored.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(ignored, ["GH_TOKEN", "TOY_NEW"]);
+    assert!(!format!("{:?}", kept.ignored).contains("made-up"));
+    let mut same = run.clone();
+    same.insert(String::from("PATH"), String::from("/shell"));
+    assert_eq!(keep(&same, &[]), None);
+    same.insert(MODEL.to_owned(), String::from("two"));
+    assert_eq!(keep(&same, &[MODEL]), None, "nothing is left to keep");
+}
+
+#[test]
+fn up_keeping_settings_refuses_what_the_factorys_code_sets_otherwise_and_does_not_offer_the_same_again()
+ {
+    let world = World::with_a_run_on_this_build();
+    let two = with_model("two");
+    let Said::Refused(why) = world.unchanged_by(|| world.up(&two, &["--keep-settings"])) else {
+        panic!("up changed a setting it was told to keep");
+    };
+    assert!(
+        why.contains("the factory's own code sets it otherwise")
+            && why.contains("add: --change-setting TOY_MODEL")
+            && !why.contains("add: --keep-settings"),
+        "{why}"
+    );
+}
+
+#[test]
+fn up_keeping_settings_with_no_open_run_or_no_keeper_to_read_changes_nothing_and_opens_no_run() {
+    let keeping = ["--keep-settings", "--lanes", "2"];
+    let mut world = World {
+        dir: tempfile::tempdir().unwrap(),
+        os: Scripted::new(),
+    };
+    let Said::Refused(why) = world.up(&plain(), &keeping) else {
+        panic!("there was no run to keep settings of");
+    };
+    assert!(why.contains("no run is open"), "{why}");
+    assert_eq!(
+        Runs::new(&mut world.store()).open_run().unwrap(),
+        None,
+        "a refused up opens no run"
+    );
+
+    world = World::with_a_run_on_this_build();
+    world.os = Scripted::new();
+    for factory in [plain(), with_model("one")] {
+        let Said::Refused(why) = world.unchanged_by(|| world.up(&factory, &keeping)) else {
+            panic!("up went on without the settings it was told to keep");
+        };
+        assert!(
+            why.contains("could not read the settings the open run has")
+                && why.contains("wf-keeper-"),
+            "{why}"
+        );
+    }
 }

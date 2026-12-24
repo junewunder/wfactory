@@ -885,6 +885,94 @@ fn a_changed_setting_or_path_starts_the_lanes_again_though_an_up_was_killed_and_
 }
 
 #[test]
+fn up_keeping_settings_changes_only_the_stop_time_and_what_is_named_from_a_shell_without_the_runs()
+{
+    let kept = Kept::new(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    works_its_first_session(&kept, &first);
+    let another_shell = |words: &[&str]| {
+        kept.toy(&[&["--json", "up"], words].concat())
+            .env_remove(toy::POLL_MS_ENV)
+            .env_remove("TOY_WORKER")
+            .env(toy::IDLE_MS_ENV, "300")
+            .env(toy::SCOPES_ENV, "1")
+            .output()
+            .unwrap()
+    };
+    let read = |words: &[&str]| -> Value {
+        let output = another_shell(words);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let refused = |words: &[&str]| {
+        let run = kept.status()["run"].clone();
+        let output = another_shell(words);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(kept.status()["run"], run);
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let names = |changes: &Value| -> Vec<String> {
+        let changes = changes.as_array().unwrap().iter();
+        changes
+            .map(|change| change["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let suggested = refused(&["--until", "5h"]);
+    assert!(suggested.contains("add: --keep-settings"), "{suggested}");
+
+    let lane = kept.running_member(1);
+    let later = read(&["--keep-settings", "--until", "5h"]);
+    assert!(first["run"]["until"].is_null(), "{first}");
+    assert!(!later["run"]["until"].is_null(), "{later}");
+    assert_eq!(
+        (&later["installed"], &later["restarts"], &later["settings"]),
+        (&"unchanged".into(), &false.into(), &serde_json::json!([])),
+        "{later}"
+    );
+    assert_eq!(
+        names(&later["ignored_settings"]),
+        [toy::IDLE_MS_ENV, toy::SCOPES_ENV],
+        "{later}"
+    );
+    assert_eq!(kept.running_member(1), lane, "no lane starts again");
+
+    let named = [
+        "--keep-settings",
+        "--change-setting",
+        toy::IDLE_MS_ENV,
+        "--hand-back",
+    ];
+    let changed = read(&named);
+    assert_eq!(names(&changed["settings"]), [toy::IDLE_MS_ENV], "{changed}");
+    assert_eq!(names(&changed["ignored_settings"]), [toy::SCOPES_ENV]);
+    assert_eq!(changed["run"]["until"], later["run"]["until"], "{changed}");
+    until(&kept, "lane-1 is started again", || {
+        kept.started_again(1, &lane)
+    });
+    let environment = environment_of(&kept.running_member(1));
+    for part in [
+        format!("{}=300", toy::IDLE_MS_ENV),
+        format!("{}=100", toy::POLL_MS_ENV),
+        String::from("TOY_WORKER="),
+    ] {
+        assert!(environment.contains(&part), "{part} in {environment}");
+    }
+    assert!(!environment.contains(toy::SCOPES_ENV), "{environment}");
+
+    let service = runtime_service_dir().join(format!("wf-keeper-{}.service", kept.store_tail()));
+    let text = std::fs::read(&service).unwrap();
+    std::fs::remove_file(&service).unwrap();
+    let unread = refused(&["--keep-settings", "--until", "6h"]);
+    let still_gone = !service.exists();
+    std::fs::write(&service, text).unwrap();
+    assert!(still_gone, "a refused up installs no keeper");
+    assert!(
+        unread.contains("could not read the settings the open run has"),
+        "{unread}"
+    );
+}
+
+#[test]
 fn a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_session_and_goes_back()
 {
     let kept = Kept::installed(&["slugify", "clamp"]);

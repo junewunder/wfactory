@@ -6,7 +6,9 @@ use tracker::Run;
 
 use super::answers::logout_warning;
 use super::fates::{in_flight_lines, in_the_way};
-use super::settings::{EnvironmentChanges, SettingChange, beside_settings_line, setting_lines};
+use super::settings::{
+    EnvironmentChanges, SettingChange, beside_settings_line, ignored_settings_lines, setting_lines,
+};
 use super::sign_ins::{SignInLine, sign_in_lines};
 use crate::output::Render;
 
@@ -22,6 +24,8 @@ pub struct InFlightLine {
     pub settings: Vec<SettingChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub beside_settings: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_settings: Vec<SettingChange>,
     #[serde(skip)]
     pub how_to_settle: Option<String>,
     pub hands_back: usize,
@@ -104,6 +108,7 @@ impl InFlight {
             restarts: self.restarts,
             settings: self.changes.settings,
             beside_settings: self.changes.beside_settings,
+            ignored_settings: Vec::new(),
             in_flight: self.units,
             lingering,
             sign_ins,
@@ -256,6 +261,7 @@ impl Render for InFlightLine {
                 setting_lines(&self.settings)
             ));
         }
+        text.extend(ignored_settings_lines(&self.ignored_settings));
         text.extend(beside_settings_line(&self.beside_settings));
         if let Some(how) = &self.how_to_settle {
             text.push_str(&format!("\nup refuses this as it was run. {how}"));

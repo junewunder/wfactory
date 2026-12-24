@@ -62,6 +62,11 @@ pub struct UpArgs {
     pub change_setting: Vec<String>,
     #[arg(
         long,
+        help = "Keep every environment variable the open run passes to its lanes as the run has it, whatever this shell holds, and list this shell's values that were ignored. Those --change-setting names come from this shell. PATH and HOME come from this shell as always. Refused when no run is open or its keeper's service cannot be read"
+    )]
+    pub keep_settings: bool,
+    #[arg(
+        long,
         value_name = "true|false",
         num_args = 0..=1,
         require_equals = true,
@@ -71,7 +76,7 @@ pub struct UpArgs {
     pub stack_lander: Option<bool>,
     #[arg(
         long,
-        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "stack_lander"],
+        conflicts_with_all = ["lanes", "kind", "until", "only", "grace", "hand_back", "when_quiet", "hold_claims", "change_setting", "keep_settings", "stack_lander"],
         help = "Move the open run back to the wf build it was on before its last move, and to the store as it stood then, which status names. It stops the lanes, landers and every session started since, brings the kept store up to date from the branches, pull requests, issues and the store it replaces, and starts the lanes on the kept wf build. A unit that landed since is done, and one with work on its branch or a pull request goes on from there or is left stuck for you with the reason. The run keeps the lanes, stop time and settings it has now. The store it replaces is set aside in set-aside in the state directory. Cut off partway, run it again to finish. With --dry-run it changes nothing and lists each unit that changed since and what becomes of it"
     )]
     pub back: bool,
