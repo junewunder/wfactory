@@ -204,6 +204,21 @@ fn discards_with(git_arguments: &[String]) -> Discards {
     }
 }
 
+fn may_move_refs(ran: &Ran) -> bool {
+    ran.program == "git"
+        && readings(ran)
+            .into_iter()
+            .filter_map(subcommand)
+            .any(|(name, args)| match name {
+                "fetch" | "pull" => true,
+                "remote" => args
+                    .iter()
+                    .find(|arg| !arg.starts_with('-'))
+                    .is_some_and(|action| action == "update"),
+                _ => false,
+            })
+}
+
 fn may_write_another_tree(ran: &Ran) -> bool {
     readings(ran)
         .into_iter()
@@ -406,7 +421,10 @@ impl Call {
     fn lost(&self) -> anyhow::Result<Lost> {
         let mut lost = Lost::default();
         let mut folders = Folders::from(&self.folder, self.leaves_a_folder_again());
+        let mut refs_may_have_moved =
+            self.may_run_out_of_order() && self.ran.iter().any(may_move_refs);
         for ran in &self.ran {
+            refs_may_have_moved |= may_move_refs(ran);
             if matches!(ran.program.as_str(), "cd" | "pushd" | "popd") {
                 folders.follow(ran);
                 continue;
@@ -430,7 +448,7 @@ impl Call {
                 }
             }
             for folder in folders.git_may_run_in() {
-                lost.add(ran, folder, discards, is_filled_in)?;
+                lost.add(ran, folder, discards, is_filled_in, refs_may_have_moved)?;
             }
         }
         Ok(lost)
@@ -473,6 +491,7 @@ impl Lost {
         folder: &Path,
         discards: Discards,
         is_filled_in: bool,
+        refs_may_have_moved: bool,
     ) -> anyhow::Result<()> {
         let Some(call) = what_git_would_do(ran, folder)? else {
             return Ok(());
@@ -486,8 +505,8 @@ impl Lost {
         if discards == Discards::Never && (is_filled_in || call.does == Does::Unknown) {
             here.add_all_it_may_stage_or_unstage(&top, ran)?;
         }
-        match call.does {
-            Does::OnlyReads if !is_filled_in => {}
+        let its_tree_is_unknown = match call.does {
+            Does::OnlyReads if !is_filled_in => refs_may_have_moved,
             Does::Acts(acts) if !is_filled_in || discards == Discards::Never => {
                 for act in acts {
                     match act {
@@ -505,8 +524,9 @@ impl Lost {
                         _ => {}
                     }
                 }
+                refs_may_have_moved
             }
-            _ if discards == Discards::Never => {}
+            _ if discards == Discards::Never => false,
             _ => {
                 here.act_on();
                 if is_one_of(ran, &["clean"]) {
@@ -514,11 +534,13 @@ impl Lost {
                 } else {
                     let changed = uncommitted(&top, "--untracked-files=no")?;
                     here.discarded.extend(changed);
-                    if may_write_another_tree(ran) {
-                        here.add_all_another_tree_may_overwrite(&top)?;
-                    }
                 }
+                true
             }
+        };
+        if its_tree_is_unknown && discards != Discards::Never && may_write_another_tree(ran) {
+            here.act_on();
+            here.add_all_another_tree_may_overwrite(&top)?;
         }
         Ok(())
     }

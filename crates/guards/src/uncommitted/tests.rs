@@ -568,6 +568,60 @@ fn an_untracked_file_is_not_copied_when_the_command_reads_the_index_or_head() {
     }
 }
 
+fn with_notes_only_the_next_fetch_brings() -> Fixture {
+    let fixture = Fixture::new();
+    let remote = fixture.top("b");
+    fixture.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    fixture.git(&["fetch", "-q"]);
+    fixture.write_in("b", "notes", b"theirs");
+    fixture.git_in("b", &["add", "notes"]);
+    fixture.git_in("b", &["commit", "-q", "-m", "notes"]);
+    fixture.write("notes", RAW);
+    fixture
+}
+
+#[test]
+fn an_untracked_file_a_fetch_in_the_same_call_may_make_a_reset_overwrite_is_in_the_copy() {
+    for command in [
+        "git fetch && git reset --hard origin/main",
+        "git fetch -q origin main; git reset --hard FETCH_HEAD",
+        "git pull; git reset --hard origin/main",
+        "git remote -v update && git reset --hard origin/main",
+        "git fetch && git checkout -f origin/main",
+        "git fetch && git checkout origin/main -- notes",
+        "git fetch && git checkout origin/main both",
+        "git fetch && git switch --discard-changes --detach origin/main",
+        "f() { git reset --hard origin/main; }; git fetch && f",
+    ] {
+        let fixture = with_notes_only_the_next_fetch_brings();
+        fixture.told(command);
+        let files = &fixture.copies("a")[0].files;
+        assert_eq!(files, &[Path::new("notes")], "{command}");
+    }
+    let fixture = with_notes_only_the_next_fetch_brings();
+    fixture.told("git fetch && git reset --hard origin/main");
+    fixture.git(&["fetch", "-q"]);
+    fixture.git(&["reset", "-q", "--hard", "origin/main"]);
+    assert_eq!(fixture.read("notes"), b"theirs");
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.read("notes"), RAW);
+}
+
+#[test]
+fn an_untracked_file_is_not_copied_when_no_fetch_comes_before_a_reset_to_a_known_revision() {
+    let fixture = with_notes_only_the_next_fetch_brings();
+    for command in [
+        "git reset --hard origin/main",
+        "git remote -v && git reset --hard origin/main",
+        "git reset --hard origin/main && git fetch",
+        "git fetch && git reset --hard",
+        "git fetch && git checkout origin/main",
+        "git fetch && git checkout -b fix origin/main",
+    ] {
+        assert_eq!(fixture.asks(command), None, "{command}");
+    }
+}
+
 #[test]
 fn what_an_unknown_revision_may_overwrite_and_no_copy_holds_is_told() {
     let command = "git reset --hard \"$BASE\"";

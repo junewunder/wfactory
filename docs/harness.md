@@ -379,7 +379,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Its `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
      It refuses any git command that may remove more than 200 MB of untracked files, such as a `git clean`, or a `git reset --hard` after a `git add` in the same call.
      It names files git ignores without copying them.
-     When only the shell knows which revision a command writes, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
+     When only the shell knows which revision a command writes, or a `git fetch`, `git pull` or `git remote update` in the same call may move it first, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
      When it cannot copy them in time, the command runs and the session is told that there is no copy.
      It reads the command's text, so what a script or an alias discards goes uncopied.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
