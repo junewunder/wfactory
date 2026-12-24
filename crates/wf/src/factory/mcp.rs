@@ -509,6 +509,9 @@ impl Factory {
         .with_checks(self.owner_checks.clone())
         .taking_over_from(took_over_from);
         let has_programs = self.programs.kinds().next().is_some();
+        let main_checkout =
+            crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
+        let hands_over_to = self.hands_over_to(main_checkout.clone());
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
             state_dir,
@@ -522,6 +525,7 @@ impl Factory {
                 (true, Some(_)) => crate::mcp::Takes::Units,
             },
             other_code,
+            hands_over: hands_over_to.is_some(),
         });
         let taking = has_programs.then(|| crate::owner_take::Taking {
             held_while_paused: self.held_while_paused(holder.as_deref()),
@@ -532,8 +536,7 @@ impl Factory {
             program: None,
             no_program: None,
             kinds: self.lane_kinds(),
-            repo: self
-                .repo(crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone())),
+            repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
         });
@@ -545,6 +548,7 @@ impl Factory {
             checks: lane::OwnerChecks::new(),
             copies: lane::OwnerCopies::new(),
             session_lock,
+            hands_over_to,
         })
     }
 

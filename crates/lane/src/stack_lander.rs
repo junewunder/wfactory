@@ -2,16 +2,17 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{DiskSpace, JobId};
 use machines::Machine;
 use machines::stack_check::{Event, State};
 use os::Disk;
 use serde::{Deserialize, Serialize};
 
-use crate::being_checked::{BEING_CHECKED_FOR, SAID_AGAIN_EVERY, say_only};
+use crate::being_checked::{BEING_CHECKED_FOR, SAID_AGAIN_EVERY, Says, say_only};
 use crate::brings_back::{Lost, lost_in};
 use crate::git::{AUTHOR, Git, ToolError};
+use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
@@ -133,20 +134,29 @@ impl Finished {
         (self.number(), self.head().to_owned())
     }
 
-    fn already_merged_in_the_stack(&mut self) {
+    fn a_merge_tells_whether_it_conflicts(&mut self) {
         self.viewed.mergeable.clear();
     }
 
-    fn is_finished(&self, gate_status: &str) -> bool {
-        let checks = &self.viewed.status_check_rollup;
-        !self.is_draft
-            && !self.is_cross_repository
-            && self.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
-            && checks.iter().any(|check| {
+    fn is_handed_over(&self) -> bool {
+        is_handed_over(&self.head_ref_name, &self.viewed)
+    }
+
+    fn passed_its_units_gate(&self, gate_status: &str) -> bool {
+        self.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
+            && self.viewed.status_check_rollup.iter().any(|check| {
                 check.context.as_deref() == Some(gate_status)
                     && check.standing() == Standing::Passed
             })
-            && !checks
+    }
+
+    fn is_finished(&self, gate_status: &str) -> bool {
+        !self.is_draft
+            && !self.is_cross_repository
+            && (self.passed_its_units_gate(gate_status) || self.is_handed_over())
+            && !self
+                .viewed
+                .status_check_rollup
                 .iter()
                 .any(|check| check.standing() == Standing::Failed)
             && said_of_open(&self.viewed, self.head(), Merges::StackLander).is_none()
@@ -156,6 +166,7 @@ impl Finished {
 struct Stack {
     on: Vec<Finished>,
     base: String,
+    began: Timestamp,
     commit: String,
     files: String,
 }
@@ -206,7 +217,32 @@ struct Answer {
 enum Merged {
     Onto,
     Conflicts(Vec<String>),
-    NotWrittenAgain { why: String, gate_judges: bool },
+    NotWrittenAgain {
+        why: String,
+        gate_judges: bool,
+        conflicted: Vec<String>,
+    },
+}
+
+struct Refused {
+    conflicted: Vec<String>,
+    why_unsettled: Option<String>,
+}
+
+impl Refused {
+    fn of(merged: &Merged) -> Option<Refused> {
+        let (conflicted, why_unsettled) = match merged {
+            Merged::Onto => return None,
+            Merged::Conflicts(files) => (files, None),
+            Merged::NotWrittenAgain {
+                why, conflicted, ..
+            } => (conflicted, Some(why.clone())),
+        };
+        (!conflicted.is_empty()).then(|| Refused {
+            conflicted: conflicted.clone(),
+            why_unsettled,
+        })
+    }
 }
 
 struct Failures {
@@ -231,6 +267,12 @@ impl Base {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SaysItRuns {
+    looks_every: SignedDuration,
+    again_at: Timestamp,
+}
+
 type ReadDisk = Box<dyn Fn(&Path) -> Result<Disk, String>>;
 type ReadClock = Box<dyn Fn() -> Timestamp>;
 
@@ -250,6 +292,7 @@ pub struct StackLander {
     branch_failed_this_round: Option<(String, StackGate)>,
     say_again_at: Cell<Timestamp>,
     may_have_said_so: Cell<bool>,
+    says_it_runs: Cell<Option<SaysItRuns>>,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
     resolvers: Vec<Resolver>,
@@ -281,6 +324,7 @@ impl StackLander {
             branch_failed_this_round: None,
             say_again_at: Cell::new(Timestamp::MIN),
             may_have_said_so: Cell::new(true),
+            says_it_runs: Cell::new(None),
             unmeasured_since_a_gate: true,
             home: None,
             resolvers: Vec::new(),
@@ -345,7 +389,44 @@ impl StackLander {
         self.check.cannot_run().map(|last| last.until)
     }
 
+    pub fn say_it_runs(&self, looks_every: SignedDuration) {
+        let now = (self.read_clock)();
+        if self
+            .says_it_runs
+            .get()
+            .is_some_and(|said| now < said.again_at)
+        {
+            return;
+        }
+        let after = |wait| now.saturating_add(wait).unwrap_or(Timestamp::MAX);
+        self.says_it_runs.set(Some(SaysItRuns {
+            looks_every,
+            again_at: after(SAID_AGAIN_EVERY),
+        }));
+        let until = after(BEING_CHECKED_FOR.saturating_add(looks_every));
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        let root = &self.repo.root;
+        let said = self
+            .git
+            .run(root, &["fetch", "-q", &self.repo.remote])
+            .and_then(|_| self.git.run(root, &["rev-parse", "--verify", &tip]))
+            .and_then(|tip| say_only(Says::StackLanderRuns, &self.repo, &[&tip], until));
+        match said {
+            Ok(()) => {
+                tracing::info!(name: "stack_lander.said_it_runs", until = %until, "stack_lander.said_it_runs");
+            }
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.did_not_say_it_runs", why = %why, "stack_lander.did_not_say_it_runs");
+            }
+        }
+    }
+
     pub fn ends(&mut self) {
+        if self.says_it_runs.take().is_some()
+            && let Err(why) = say_only(Says::StackLanderRuns, &self.repo, &[], (self.read_clock)())
+        {
+            tracing::warn!(name: "stack_lander.still_says_it_runs", why = %why, "stack_lander.still_says_it_runs");
+        }
         if self.check.state() != State::INITIAL {
             self.check_moved(Event::LanderEnded, "");
         }
@@ -418,6 +499,7 @@ impl StackLander {
                         }
                         Base::Fails => {}
                         Base::Moved => {
+                            self.name_what_was_merged_past(&stack.base, stack.began);
                             round.started_over = true;
                             break;
                         }
@@ -490,6 +572,7 @@ impl StackLander {
                 }
                 Base::Fails => {}
                 Base::Moved => {
+                    self.name_what_was_merged_past(&stack.base, stack.began);
                     round.started_over = true;
                     break;
                 }
@@ -511,7 +594,7 @@ impl StackLander {
             self.may_have_said_so.set(true);
         }
         let heads: Vec<&str> = on.iter().map(Finished::head).collect();
-        match say_only(&self.repo, &heads, until) {
+        match say_only(Says::BeingChecked, &self.repo, &heads, until) {
             Ok(()) => {
                 self.may_have_said_so.set(!on.is_empty());
                 tracing::info!(name: "stack_lander.said_what_is_checked", pull_requests = ?numbers(on), until = %until, "stack_lander.said_what_is_checked");
@@ -529,6 +612,9 @@ impl StackLander {
     }
 
     fn say_again_when_due(&self, on: &[Finished]) {
+        if let Some(said) = self.says_it_runs.get() {
+            self.say_it_runs(said.looks_every);
+        }
         if !on.is_empty() && (self.read_clock)() >= self.say_again_at.get() {
             self.say_what_is_checked(on);
         }
@@ -543,6 +629,7 @@ impl StackLander {
     fn landed_as_checked(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
         if !self.still_finished(stack)? || !self.pushed(stack)? {
             tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
+            self.name_what_was_merged_past(&stack.base, stack.began);
             round.started_over = true;
             return Ok(false);
         }
@@ -553,6 +640,40 @@ impl StackLander {
         tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
         round.landed.push(landed);
         Ok(true)
+    }
+
+    fn name_what_was_merged_past(&self, base: &str, began: Timestamp) {
+        let checked_ms = (self.read_clock)().duration_since(began).as_millis();
+        match self.merged_past(base) {
+            Ok(Some(merged)) => {
+                tracing::warn!(name: "stack_lander.merged_by_hand", merged, base, checked_ms, "stack_lander.merged_by_hand");
+            }
+            Ok(None) => {}
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.move_not_read", base, checked_ms, why = %why, "stack_lander.move_not_read");
+            }
+        }
+    }
+
+    fn merged_past(&self, base: &str) -> Result<Option<String>, Error> {
+        let root = &self.repo.root;
+        self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        if !is_ancestor(&self.git, root, base, &tip)? {
+            return Ok(None);
+        }
+        let since = format!("{base}..{tip}");
+        let merged = self.git.run(
+            root,
+            &[
+                "log",
+                "--first-parent",
+                "--reverse",
+                "--format=%h %s",
+                &since,
+            ],
+        )?;
+        Ok(Some(merged).filter(|merged| !merged.is_empty()))
     }
 
     fn sorted<E: From<Error>>(
@@ -750,6 +871,9 @@ impl StackLander {
         let ids: Vec<&str> = reviews.map(|review| review.id.as_str()).collect();
         let trusted = self.gh.trusted(&self.repo.root, &ids)?;
         for one in &mut open {
+            if one.is_handed_over() {
+                one.a_merge_tells_whether_it_conflicts();
+            }
             one.viewed
                 .reviews
                 .retain(|review| trusted.comment(&review.id));
@@ -761,7 +885,7 @@ impl StackLander {
     fn still_finished(&self, stack: &Stack) -> Result<bool, Error> {
         let mut now = self.open()?;
         for one in &mut now {
-            one.already_merged_in_the_stack();
+            one.a_merge_tells_whether_it_conflicts();
         }
         now.retain(|one| self.may_land(one));
         Ok(stack.on.iter().all(|gated| {
@@ -857,6 +981,7 @@ impl StackLander {
         let (tree, base) = self.at_the_branch()?;
         Ok(Stack {
             on: Vec::new(),
+            began: (self.read_clock)(),
             commit: base.clone(),
             files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
             base,
@@ -902,8 +1027,17 @@ impl StackLander {
         let onto = &self.repo.branch;
         let remote = &self.repo.remote;
         let head = one.head();
+        let to_keep_its_own_work = if one.is_handed_over() {
+            format!(
+                "No unit works on it: to land only its own work, rebase the branch's own commits onto {onto}, push them and hand it over again."
+            )
+        } else {
+            String::from(
+                "The unit that opened it stops too, and its reason gives the commands that keep only its own work.",
+            )
+        };
         let body = format!(
-            "body={onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\nThe unit that opened it stops too, and its reason gives the commands that keep only its own work. To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
+            "body={onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\n{to_keep_its_own_work} To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
             lost.named, lost.let_through
         );
         let says = format!("Holds commits {onto} dropped when it was moved back");
@@ -952,9 +1086,19 @@ impl StackLander {
             }
             round.conflicts.remove(&one.number());
             round.not_written_again.remove(&one.number());
-            match self.merged_onto(&tree, one, asked.len() == 1)? {
+            let merged = self.merged_onto(&tree, one, asked.len() == 1)?;
+            if one.is_handed_over()
+                && let Some(refused) = self.conflicts_with_the_branch(&tree, &base, one, &merged)?
+            {
+                self.send_back_unmerged(one, &base, &refused)?;
+                round.sent_back.push(one.number());
+                continue;
+            }
+            match merged {
                 Merged::Onto => on.push(one.clone()),
-                Merged::NotWrittenAgain { why, gate_judges } => {
+                Merged::NotWrittenAgain {
+                    why, gate_judges, ..
+                } => {
                     if gate_judges && on.is_empty() {
                         judged_alone.push(one.clone());
                     }
@@ -974,6 +1118,7 @@ impl StackLander {
         Ok(Some(Stack {
             on,
             base,
+            began: (self.read_clock)(),
             commit: self.git.head(&tree)?,
             files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
         }))
@@ -1003,7 +1148,11 @@ impl StackLander {
                 return Ok(Merged::Onto);
             }
             self.git.restore(tree, &before)?;
-            return Ok(Merged::NotWrittenAgain { why, gate_judges });
+            return Ok(Merged::NotWrittenAgain {
+                why,
+                gate_judges,
+                conflicted: Vec::new(),
+            });
         }
         let conflicted = unmerged(&self.git, tree)?;
         if conflicted.is_empty() {
@@ -1018,6 +1167,7 @@ impl StackLander {
                 return Ok(Merged::NotWrittenAgain {
                     why,
                     gate_judges: false,
+                    conflicted,
                 });
             }
             Err(why) => {
@@ -1031,6 +1181,26 @@ impl StackLander {
         let commit = self.git.run(tree, &args)?;
         self.git.restore(tree, &commit)?;
         Ok(Merged::Onto)
+    }
+
+    fn conflicts_with_the_branch(
+        &self,
+        tree: &Path,
+        base: &str,
+        one: &Finished,
+        merged: &Merged,
+    ) -> Result<Option<Refused>, Error> {
+        let Some(refused) = Refused::of(merged) else {
+            return Ok(None);
+        };
+        let stacked = self.git.head(tree)?;
+        if stacked == base {
+            return Ok(Some(refused));
+        }
+        self.git.restore(tree, base)?;
+        let alone = self.merged_onto(tree, one, false)?;
+        self.git.restore(tree, &stacked)?;
+        Ok(Refused::of(&alone))
     }
 
     fn settled(
@@ -1219,15 +1389,46 @@ impl StackLander {
     ) -> Result<(), Error> {
         let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
-        let body = format!(
+        let mut body = format!(
             "body=The stack lander merged {} onto {} at {base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
             one.head(),
             self.repo.branch,
             output.trim_end()
         );
+        if one.is_handed_over() {
+            body.push_str("\n\n");
+            body.push_str(&to_try_again("Push what mends it", one.number()));
+        }
         let says = format!("The gate failed with this merged onto {}", self.repo.branch);
         let link = self.comment_and_fail(one, &body, &says)?;
         tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, comment = link, "stack_lander.sent_back");
+        self.sent_back.insert(one.key());
+        Ok(())
+    }
+
+    fn send_back_unmerged(
+        &mut self,
+        one: &Finished,
+        base: &str,
+        refused: &Refused,
+    ) -> Result<(), Error> {
+        let onto = &self.repo.branch;
+        let mut said = refused.conflicted.join("\n");
+        if let Some(why) = &refused.why_unsettled {
+            said.push_str("\n\n");
+            said.push_str(&self.without_paths(why));
+        }
+        let fence = fence_around(&said);
+        let body = format!(
+            "body=This pull request did not land: {} conflicts with {onto} at {base} in\n\n{fence}text\n{said}\n{fence}\n\n{}",
+            one.head(),
+            to_try_again(
+                &format!("Merge {onto} into its branch, push that"),
+                one.number()
+            )
+        );
+        let link = self.comment_and_fail(one, &body, &format!("Conflicts with {onto}"))?;
+        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, conflicts = ?refused.conflicted, comment = link, "stack_lander.sent_back");
         self.sent_back.insert(one.key());
         Ok(())
     }
@@ -1271,6 +1472,13 @@ impl StackLander {
             None => output,
         }
     }
+}
+
+fn to_try_again(first: &str, number: u64) -> String {
+    format!(
+        "It was handed over from outside any unit, so no unit works on it. {first}, then hand it over again: call the tool `{}` with {number}, or run the factory's command `hand-over {number}`.",
+        crate::HAND_OVER_TOOL
+    )
 }
 
 fn try_each_alone_last(to_try: &mut Vec<Vec<Finished>>, judged_alone: Vec<Finished>) {

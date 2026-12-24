@@ -254,11 +254,12 @@ case "$command" in
     if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); rm "$d/stale_head"; fi
     merged=$(cat "$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
-    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s}\n' \
+    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s,"baseRefName":"%s","author":{"login":"%s"}}\n' \
         "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
         "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
         "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")" \
-        "$(fork_of "$n")" "$n" "$(json_string "$(cat "$d/title" 2>/dev/null)")" "$(json_string "$(cat "$d/body" 2>/dev/null)")"
+        "$(fork_of "$n")" "$n" "$(json_string "$(cat "$d/title" 2>/dev/null)")" "$(json_string "$(cat "$d/body" 2>/dev/null)")" \
+        "$(cat "$d/base" 2>/dev/null || echo main)" "$(cat "$d/author" 2>/dev/null || echo keeper)"
     ;;
 "pr merge")
     n="$1"
@@ -335,6 +336,12 @@ case "$command" in
     mkdir -p "$at"
     printf '{"__typename":"StatusContext","context":"%s","state":"%s","targetUrl":"%s"}' \
         "$context" "$(value_of state "$@" | tr '[:lower:]' '[:upper:]')" "$(value_of target_url "$@")" > "$at/${context//\//-}"
+    ;;
+"api repos/{owner}/{repo}/collaborators/"*/permission)
+    login="${command%/permission}"
+    login="${login##*/}"
+    if [ -f "$S/unknown-$login" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    cat "$S/permission-$login" 2>/dev/null || echo write
     ;;
 "api repos/{owner}/{repo}/activity?ref=refs/heads/main&activity_type=force_push&"*)
     if [ -f "$S/moved_back_from" ]; then cat "$S/moved_back_from"; fi

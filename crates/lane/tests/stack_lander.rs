@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use jiff::SignedDuration;
 use jobs::{JobId, Jobs, Request};
 use lane::{
-    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Check, Clock, Cx, Gated, Repo, ResolveFn, Resolver,
-    RunCheck, SAID_AGAIN_EVERY, STACK_LANDER_STATUS, Said, StackGate, StackLander, StackRound,
-    ToGate, Verdict, WhenRedAtBase, WordsFrom,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Check, Clock, Cx, Gated, HANDED_OVER_STATUS, HandedOver,
+    Repo, ResolveFn, Resolver, RunCheck, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
+    STACK_LANDER_STATUS, Said, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
+    Verdict, WhenRedAtBase, WordsFrom,
 };
 use machines::Machine;
 use support::crash_points::{self, at_every_point};
@@ -186,6 +187,27 @@ impl Stacks {
         lander
             .round(&mut |asked: &ToGate<'_>| Ok::<_, lane::Error>(self.gate(asked)))
             .unwrap()
+    }
+
+    fn hands_over(&self, number: u64) -> Result<HandedOver, String> {
+        self.hands_over_at(number, jiff::Timestamp::UNIX_EPOCH)
+    }
+
+    fn hands_over_at(&self, number: u64, now: jiff::Timestamp) -> Result<HandedOver, String> {
+        let repo = Repo::new(&self.harness.root);
+        lane::hand_over(&self.gh.shared(), &repo, number, now).unwrap()
+    }
+
+    fn opens_outside_any_unit(&self, file: &str, content: &str) -> u64 {
+        self.opens(&format!("chat/{file}"), file, content).0
+    }
+
+    fn the_one_comment_says(&self, words: &[&str]) {
+        let comments = self.comments();
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        for word in words {
+            assert!(comments[0].contains(word), "{word}: {}", comments[0]);
+        }
     }
 
     fn round(&self) -> StackRound {
@@ -2367,4 +2389,240 @@ fn a_landing_on_an_earlier_pass_does_not_show_that_the_gate_can_run_on_this_mach
     assert_eq!(asked_for, [vec![passed, silent], vec![silent], vec![]]);
     assert_eq!(round.without_a_verdict.len(), 0, "{round:?}");
     assert!(round.no_verdict.is_some(), "{round:?}");
+}
+
+#[test]
+fn one_handed_over_from_a_branch_no_unit_made_waits_like_any_other_and_lands_in_their_stack() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit("chat.txt", "text");
+    assert!(stacks.round().did_nothing(), "nobody handed it over yet");
+    let said = stacks.hands_over(handed).unwrap();
+    assert_eq!(said.head, stacks.gh.head_of(handed));
+    let of_a_unit = stacks.finishes("unit.txt");
+    let round = stacks.round();
+    assert_eq!(landings(&round), [[handed, of_a_unit]], "{round:?}");
+    assert_eq!(stacks.gates(), 1);
+    assert_eq!(stacks.gh.state_of(handed), "MERGED");
+    stacks.assert_merged(of_a_unit);
+    let again = stacks.hands_over(handed).unwrap_err();
+    assert!(again.contains("landed already"), "{again}");
+}
+
+#[test]
+fn one_handed_over_that_fails_the_check_goes_back_with_the_reason_and_a_way_to_try_again() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit(BAD, "text");
+    stacks.hands_over(handed).unwrap();
+    let mut lander = stacks.lander();
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [handed]);
+    stacks.the_one_comment_says(&[GATE_SAYS, "no unit works on it", "hand-over 1"]);
+    assert_eq!(stacks.failures_posted(), 1);
+    assert!(stacks.round_of(&mut lander).did_nothing());
+    let refused = stacks.hands_over(handed).unwrap_err();
+    assert!(refused.contains(STACK_LANDER_STATUS), "{refused}");
+    stacks.assert_left(handed);
+}
+
+#[test]
+fn one_handed_over_that_conflicts_with_the_branch_goes_back_and_lands_once_mended() {
+    for behind_another in [false, true] {
+        let stacks = Stacks::new();
+        if behind_another {
+            stacks.finishes("first.txt");
+        }
+        let handed = stacks.opens_outside_any_unit("same.txt", "ours");
+        support::push_elsewhere(&stacks.harness.origin, "same.txt", "theirs");
+        let said = stacks.hands_over(handed).unwrap();
+        let mut lander = stacks.lander();
+        let round = stacks.round_of(&mut lander);
+        assert_eq!(round.sent_back, [handed], "{round:?}");
+        assert!(round.conflicts.is_empty(), "{round:?}");
+        assert_eq!(round.landed.len(), usize::from(behind_another));
+        stacks.the_one_comment_says(&["conflicts with main", "same.txt", &said.head]);
+        assert!(stacks.round_of(&mut lander).did_nothing());
+        support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+        let merges = ["merge", "-q", "-s", "ours", "-m", "mend", "origin/main"];
+        support::git(
+            &stacks.writer,
+            &["checkout", "-q", "-B", "mend", "origin/chat/same.txt"],
+        );
+        support::git(&stacks.writer, &merges);
+        support::git(
+            &stacks.writer,
+            &["push", "-q", "origin", "HEAD:chat/same.txt"],
+        );
+        stacks.hands_over(handed).unwrap();
+        let round = stacks.round_of(&mut lander);
+        assert_eq!(landings(&round), [[handed]], "{round:?}");
+        assert_eq!(stacks.landed_file("same.txt"), "ours");
+    }
+}
+
+#[test]
+fn one_handed_over_that_conflicts_only_with_another_waits_for_that_one() {
+    let stacks = Stacks::new();
+    stacks.finishes_with("same.txt", "one");
+    let handed = stacks.opens_outside_any_unit("same.txt", "two");
+    stacks.hands_over(handed).unwrap();
+    let mut lander = stacks.lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(landings(&round), [[1]], "{round:?}");
+    assert_eq!(round.conflicts[&handed], ["same.txt"]);
+    assert_eq!(stacks.failures_posted(), 0);
+    assert_eq!(stacks.round_of(&mut lander).sent_back, [handed]);
+}
+
+#[test]
+fn one_handed_over_whose_conflict_a_resolver_settles_lands_though_github_says_it_conflicts() {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    let handed = stacks.opens_outside_any_unit(LIST, "first\napple\n");
+    support::push_elsewhere(&stacks.harness.origin, LIST, "first\nzebra\n");
+    stacks.hands_over(handed).unwrap();
+    let round = stacks.round_of(&mut stacks.lander_with(puts_the_base_branchs_line_first));
+    assert_eq!(landings(&round), [[handed]], "{round:?}");
+    assert_eq!(stacks.landed_file(LIST), "first\nzebra\napple");
+}
+
+#[test]
+fn a_push_to_one_handed_over_does_not_land_until_it_is_handed_over_again() {
+    for during_the_check in [false, true] {
+        let stacks = Stacks::new();
+        let handed = stacks.opens_outside_any_unit("chat.txt", "text");
+        stacks.hands_over(handed).unwrap();
+        let pushes = || {
+            support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+            stacks.pushes("chat/chat.txt", "origin/chat/chat.txt", "more.txt", "text")
+        };
+        if during_the_check {
+            let round = stacks.lander().round(&mut |asked: &ToGate<'_>| {
+                pushes();
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            });
+            assert!(round.unwrap().landed.is_empty());
+        } else {
+            pushes();
+        }
+        assert!(stacks.round().did_nothing());
+        stacks.assert_left(handed);
+        stacks.hands_over(handed).unwrap();
+        assert_eq!(landings(&stacks.round()), [[handed]]);
+        assert_eq!(stacks.landed_file("more.txt"), "text");
+    }
+}
+
+#[test]
+fn what_no_stack_lander_may_land_is_refused_and_gets_no_status() {
+    let stacks = Stacks::new();
+    let cases: [(&str, &str, &str, &str); 8] = [
+        ("chat/draft", "draft", "", "it is a draft"),
+        ("chat/closed", "state", "CLOSED", "it is closed"),
+        ("chat/fork", "fork", "", "its branch is in a fork"),
+        ("chat/base", "base", "release", "it merges into release"),
+        ("chat/reader", "author", "reader", "may not write"),
+        ("chat/stranger", "author", "stranger", "may not write"),
+        ("chat/robot", "author", "app/robot", "may not write"),
+        ("wf/unit", "author", "keeper", "is a unit's"),
+    ];
+    std::fs::write(stacks.gh.state.join("permission-reader"), "read").unwrap();
+    std::fs::write(stacks.gh.state.join("unknown-stranger"), "").unwrap();
+    for (branch, file, holds, why) in cases {
+        let (number, _) = stacks.opens(branch, &branch.replace('/', "-"), "text");
+        std::fs::write(stacks.gh.pr(number).join(file), holds).unwrap();
+        let refused = stacks.hands_over(number).unwrap_err();
+        assert!(refused.contains(why), "{branch}: {refused}");
+    }
+    assert_eq!(stacks.gh.called("api repos/{owner}/{repo}/statuses/"), 0);
+    assert!(stacks.round().did_nothing());
+}
+
+#[test]
+fn a_draft_and_another_pull_request_of_the_same_commit_do_not_land_on_an_earlier_handing_over() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit("chat.txt", "text");
+    stacks.hands_over(handed).unwrap();
+    std::fs::write(stacks.gh.pr(handed).join("draft"), "").unwrap();
+    let same = stacks.gh.opened("chat/chat.txt", "the same commit");
+    let head = stacks.gh.head_of(same);
+    assert_eq!(head, stacks.gh.head_of(handed));
+    assert!(stacks.round().did_nothing());
+    stacks.gh.has_status(&head, HANDED_OVER_STATUS, "success");
+    assert!(
+        stacks.round().did_nothing(),
+        "a status that names no pull request hands none over"
+    );
+}
+
+#[test]
+fn handing_over_says_whether_a_stack_lander_runs_until_it_ends_or_was_not_heard_from() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit("chat.txt", "text");
+    let now = Rc::new(Cell::new(jiff::Timestamp::UNIX_EPOCH));
+    let reads = now.clone();
+    let mut lander = stacks.lander().reads_clock_with(move || reads.get());
+    let seen = || {
+        let said = stacks.hands_over_at(handed, now.get());
+        said.unwrap().stack_lander
+    };
+    let every = SignedDuration::from_mins(1);
+    assert_eq!(seen(), StackLanderSeen::Nowhere);
+    lander.say_it_runs(every);
+    assert_eq!(seen(), StackLanderSeen::Runs);
+    now.set(now.get() + SAID_AGAIN_EVERY);
+    lander
+        .round(&mut |asked: &ToGate<'_>| {
+            for _ in 0..4 {
+                (asked.say_it_is_still_checked)();
+                assert_eq!(seen(), StackLanderSeen::Runs, "during a long check");
+                now.set(now.get() + SAID_AGAIN_EVERY);
+            }
+            Ok::<_, lane::Error>(Gated::NoVerdict {
+                why: String::from("it was killed"),
+            })
+        })
+        .unwrap();
+    now.set(now.get() + BEING_CHECKED_FOR + every);
+    assert_eq!(seen(), StackLanderSeen::Nowhere, "it was killed long ago");
+    lander.say_it_runs(every);
+    assert_eq!(seen(), StackLanderSeen::Runs);
+    let refs = ["for-each-ref", STACK_LANDER_RUNS_REFS];
+    let said = support::git(&stacks.harness.origin, &refs);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    lander.ends();
+    assert_eq!(seen(), StackLanderSeen::Nowhere);
+}
+
+#[test]
+fn a_merge_by_hand_during_a_check_is_logged_with_the_time_the_check_had_taken() {
+    let by_the_owner = |stacks: &Stacks, one: u64| {
+        stacks.gh.owner_merges(one, "--merge");
+        format!("merge pull request {one}")
+    };
+    for the_stacked_one in [false, true] {
+        let stacks = Stacks::new();
+        stacks.finishes("one.txt");
+        let (other, _) = stacks.opens("chat/other", "other.txt", "text");
+        let now = Rc::new(Cell::new(jiff::Timestamp::UNIX_EPOCH));
+        let reads = now.clone();
+        let mut lander = stacks.lander().reads_clock_with(move || reads.get());
+        let merged = Cell::new(None);
+        let (round, capture) = captured(|| {
+            lander.round(&mut |asked: &ToGate<'_>| {
+                now.set(now.get() + SignedDuration::from_mins(9));
+                let one = if the_stacked_one { 1 } else { other };
+                merged.set(Some(by_the_owner(&stacks, one)));
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+        });
+        assert!(round.unwrap().started_over);
+        let named = capture.named("stack_lander.merged_by_hand");
+        assert_eq!(named.len(), 1, "{named:?}");
+        let subject = merged.take().unwrap();
+        assert!(named[0]["merged"].contains(&subject), "{named:?}");
+        assert_eq!(named[0]["checked_ms"], (9 * 60 * 1000).to_string());
+    }
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let (_, capture) = captured(|| stacks.round());
+    assert!(capture.named("stack_lander.merged_by_hand").is_empty());
 }

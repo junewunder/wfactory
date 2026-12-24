@@ -294,7 +294,7 @@ impl CheckState {
         }
     }
 
-    fn named(&self) -> String {
+    pub(crate) fn named(&self) -> String {
         self.name
             .clone()
             .or_else(|| self.context.clone())
