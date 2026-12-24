@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiff::Timestamp;
-use lane::{CLAUDE_HOLDER_PREFIX, T3_HOLDER_PREFIX};
+use lane::{CLAUDE_HOLDER_PREFIX, CONFLICT_TAG, T3_HOLDER_PREFIX};
 use serde_json::Value;
 
 use super::Opened;
@@ -14,6 +14,11 @@ SELECT at,
   json_extract(fields, '$.session'), json_extract(fields, '$.thread')
 FROM event WHERE name IN ('worker.selected', 'session.ended', 'review.ended') ORDER BY id";
 
+const SETTLED_CONFLICTS: &str = "
+SELECT id, at, name, json_extract(fields, '$.id'), json_extract(fields, '$.tag'),
+  json_extract(fields, '$.session')
+FROM event WHERE name IN ('job.launched', 'conflict.session_ended', 'conflict.moved') ORDER BY id";
+
 const HAS_OPENED_SESSIONS: &str =
     "SELECT 1 FROM state.sqlite_master WHERE type = 'table' AND name = 'opened_session'";
 const OPENED_SESSIONS: &str =
@@ -22,7 +27,7 @@ const OPENED_SESSIONS: &str =
 pub(super) type Attempt = (i64, i64);
 
 pub(super) struct JobOfASession {
-    pub session: Option<String>,
+    pub sessions: BTreeSet<String>,
     pub attempt: Option<Attempt>,
     pub first: Timestamp,
     pub last: Timestamp,
@@ -33,6 +38,8 @@ pub(super) struct Whose {
     pub jobs: BTreeMap<i64, JobOfASession>,
     attempts: BTreeMap<Attempt, BTreeSet<String>>,
     threads: HashMap<String, BTreeSet<String>>,
+    units: BTreeSet<i64>,
+    settling: HashMap<i64, i64>,
 }
 
 pub(super) fn text(value: &Value) -> Option<String> {
@@ -46,33 +53,40 @@ fn all(sessions: Option<&BTreeSet<String>>) -> Vec<String> {
 impl Whose {
     pub fn read(opened: &Opened) -> anyhow::Result<Whose> {
         let mut whose = Whose::default();
+        let mut known_by_thread: Vec<(Attempt, String)> = Vec::new();
         for row in opened.reader.query(RUNS)?.rows {
             let [at, unit, attempt, job, session, thread] = row.as_slice() else {
                 continue;
             };
             let at = from_micros(at.as_i64().unwrap_or_default())?;
             let attempt = unit.as_i64().zip(attempt.as_i64());
-            let session = text(session);
+            let (session, thread) = (text(session), text(thread));
+            whose.units.extend(unit.as_i64());
             if let Some(job) = job.as_i64() {
                 let known = whose.jobs.entry(job).or_insert(JobOfASession {
-                    session: None,
+                    sessions: BTreeSet::new(),
                     attempt,
                     first: at,
                     last: at,
                 });
                 known.last = at;
-                known.session = session.clone().or(known.session.take());
+                if let Some(session) = &session {
+                    known.sessions = BTreeSet::from([session.clone()]);
+                }
             }
             if let Some(session) = session {
                 if let Some(attempt) = attempt {
                     let of_it = whose.attempts.entry(attempt).or_default();
                     of_it.insert(session.clone());
                 }
-                if let Some(thread) = text(thread) {
+                if let Some(thread) = thread {
                     whose.threads.entry(thread).or_default().insert(session);
                 }
+            } else if let Some(by_thread) = attempt.zip(thread) {
+                known_by_thread.push(by_thread);
             }
         }
+        whose.read_settled_conflicts(opened)?;
         if opened.has_store && !opened.reader.query(HAS_OPENED_SESSIONS)?.rows.is_empty() {
             for row in opened.reader.query(OPENED_SESSIONS)?.rows {
                 if let [Value::String(session), Value::String(thread)] = row.as_slice() {
@@ -81,7 +95,51 @@ impl Whose {
                 }
             }
         }
+        for (attempt, thread) in known_by_thread {
+            let of_it = whose.of_thread(&thread);
+            whose.attempts.entry(attempt).or_default().extend(of_it);
+        }
         Ok(whose)
+    }
+
+    fn read_settled_conflicts(&mut self, opened: &Opened) -> anyhow::Result<()> {
+        let mut settling = None;
+        for row in opened.reader.query(SETTLED_CONFLICTS)?.rows {
+            let [event, at, Value::String(name), job, tag, session] = row.as_slice() else {
+                continue;
+            };
+            if name == "job.launched" {
+                let settles = tag
+                    .as_str()
+                    .is_some_and(|tag| tag.starts_with(CONFLICT_TAG));
+                settling = job.as_i64().filter(|_| settles).or(settling);
+            } else if let Some(job) = settling {
+                if let Some(session) = text(session) {
+                    let at = from_micros(at.as_i64().unwrap_or_default())?;
+                    let known = self.jobs.entry(job).or_insert(JobOfASession {
+                        sessions: BTreeSet::new(),
+                        attempt: None,
+                        first: at,
+                        last: at,
+                    });
+                    known.last = at;
+                    known.sessions.insert(session);
+                }
+                self.settling
+                    .extend(event.as_i64().map(|event| (event, job)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn of_settled_conflict(&self, moved: i64) -> Vec<String> {
+        self.settling
+            .get(&moved)
+            .map_or_else(Vec::new, |job| self.of_job(*job))
+    }
+
+    pub fn a_session_ran_for(&self, unit: i64) -> bool {
+        self.units.contains(&unit)
     }
 
     pub fn of_attempt(&self, attempt: Attempt) -> Vec<String> {
@@ -115,7 +173,6 @@ impl Whose {
     }
 
     pub fn of_job(&self, job: i64) -> Vec<String> {
-        let session = self.jobs.get(&job).and_then(|run| run.session.clone());
-        session.into_iter().collect()
+        all(self.jobs.get(&job).map(|run| &run.sessions))
     }
 }

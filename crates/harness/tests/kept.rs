@@ -534,6 +534,7 @@ fn what_is_kept_is_listed_by_place_and_goes_by_itself_only_where_a_factory_says_
             ("copied-calls", 3, false),
             ("logged-words", 0, true),
             ("session-output", 1, false),
+            ("lane-output", 0, true),
             ("prompts", 0, true),
             ("follow-ups", 2, true),
             ("readings", 0, false)
@@ -571,6 +572,21 @@ impl Lanes {
             .world
             .workers_edit_by(&format!("echo hello >> greeting.txt\n{script}"));
         Lanes { github }
+    }
+
+    fn whose_session_calls(tool: &str, arguments: &Value, then: &str) -> Lanes {
+        let mut asked = support::issue();
+        asked["body"] = json!("The greeting is hard to change. Readers leave before it.");
+        asked["labels"] = json!([{"name": "small"}]);
+        let github = GitHub::with_issue(asked);
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+        github.sessions_ask_their_server(&[call], then);
+        Lanes { github }
+    }
+
+    fn refuses_the_write(&self, nth: u32) {
+        let fault = json!({"write": nth, "lands": false}).to_string();
+        std::fs::write(self.github.world.at("pieces/fault"), fault).unwrap();
     }
 
     fn state(&self) -> PathBuf {
@@ -691,7 +707,7 @@ fn what_a_session_that_did_not_finish_handed_in_leaves_the_log_too() {
 }
 
 #[test]
-fn a_session_whose_unit_waits_for_the_owners_answer_keeps_its_question() {
+fn a_question_and_its_answer_stay_while_the_unit_waits_and_leave_once_it_ended() {
     let lanes =
         Lanes::whose_sessions_hand_in(&format!("outcome=needs\nreport='which greeting, {MARK}?'"));
     lanes.works_once();
@@ -712,6 +728,203 @@ fn a_session_whose_unit_waits_for_the_owners_answer_keeps_its_question() {
         .unwrap();
     assert!(!refused.status.success(), "{refused:?}");
     assert_eq!(lanes.events_with(MARK), asked);
+
+    let answer = ["tracker", "answer", "1", "--note", OTHERS_MARK];
+    succeeds(lanes.github.runs(&answer));
+    lanes
+        .github
+        .world
+        .workers_edit_by("outcome=cant\nreport='it is not mine to say'");
+    lanes.works_once();
+    let told = lanes.ended("session.ended").pop().unwrap();
+    let noted = lanes.events_with(OTHERS_MARK);
+    for event in ["job.launched", "owner.acted", "question.resolved"] {
+        assert!(noted.contains(&String::from(event)), "{noted:?}");
+    }
+
+    lanes.forgets(&told);
+
+    assert_eq!(lanes.files_with(OTHERS_MARK), [""; 0]);
+    assert_eq!(lanes.events_with(MARK), [""; 0]);
+
+    lanes.forgets(session);
+
+    assert_eq!(lanes.files_with(MARK), [""; 0]);
+}
+
+#[test]
+fn the_pieces_a_session_split_its_issue_into_leave_with_it_also_when_github_refused_one() {
+    let piece = |key: &str, reason: &str| {
+        json!({
+            "key": key,
+            "title": format!("Greet in {MARK} {key}"),
+            "reason": reason,
+            "change": format!("Say {MARK} first."),
+            "doneWhen": [format!("The page says {MARK}.")]
+        })
+    };
+    let split = json!({
+        "issue": {"repo": "o/r", "number": 42},
+        "pieces": [
+            piece("one", "The greeting is hard to change."),
+            piece("two", "Readers leave before it.")
+        ]
+    });
+    std::thread::scope(|tests| {
+        for refused in [None, Some(2)] {
+            let split = &split;
+            tests.spawn(move || {
+                let lanes = Lanes::whose_session_calls("split", split, "");
+                if let Some(nth) = refused {
+                    lanes.refuses_the_write(nth);
+                }
+                lanes.works_once();
+                let filed = lanes.github.pieces("issues");
+                let expected = if refused.is_some() { 1 } else { 2 };
+                assert_eq!(filed.as_array().unwrap().len(), expected, "{filed:#}");
+                let failed = support::logged(&lanes.state(), "gather.failed");
+                assert_eq!(failed.len(), usize::from(refused.is_some()), "{failed:#?}");
+                for event in ["gather.failed", "gh.run"] {
+                    let quoting = lanes.events_with(MARK);
+                    assert!(!quoting.contains(&String::from(event)), "{quoting:?}");
+                }
+
+                lanes.forgets(&lanes.ended("session.ended")[0]);
+
+                assert_eq!(lanes.files_with(MARK), [""; 0], "refused {refused:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_defect_a_session_reported_leaves_with_it_also_when_github_refused_it() {
+    let defect = json!({
+        "observed": {"command": format!("greet {MARK}"), "output": format!("greet: no {MARK}")},
+        "reproduce": {"command": format!("greet {MARK}")},
+        "expected": format!("It greets {MARK}.")
+    });
+    std::thread::scope(|tests| {
+        for refused in [false, true] {
+            let defect = &defect;
+            tests.spawn(move || {
+                let lanes = Lanes::whose_session_calls("report_defect", defect, "outcome=cant");
+                if refused {
+                    lanes.refuses_the_write(1);
+                }
+                lanes.works_once();
+                let answers = lanes.github.answers_of_their_server();
+                assert_eq!(answers[0]["result"]["isError"], refused, "{answers:#?}");
+
+                lanes.forgets(&lanes.ended("session.ended")[0]);
+
+                assert_eq!(lanes.files_with(MARK), [""; 0], "refused {refused}");
+            });
+        }
+    });
+}
+
+#[test]
+fn what_a_unit_handed_in_leaves_with_a_session_known_only_by_its_thread_or_by_no_id() {
+    let checkout = Checkout::new();
+    let thread = "a-thread";
+    let hands_in = |unit: i64, thread: Option<&str>, mark: &str| {
+        let attempt = 1;
+        tracing::info!(name: "session.ended", unit, attempt, thread, said = "cant", "session.ended");
+        tracing::info!(name: "question.added", question = unit, title = format!("which {mark}?"), asked_by_unit = unit, "question.added");
+        tracing::info!(name: "transition", machine = "unit", id = unit, to = "stuck", note = format!("can't: {mark}"), "transition");
+        tracing::info!(name: "run.ended", unit, attempt, error = format!("can't: {mark}"), "run.ended");
+        tracing::debug!(name: "git.run", args = "rev-parse HEAD", code = 0, "git.run");
+    };
+    checkout.log(|| {
+        hands_in(7, Some(thread), MARK);
+        hands_in(8, None, OTHERS_MARK);
+        tracing::info!(name: "transition", machine = "unit", id = 9, to = "dropped", note = "no session ran", "transition");
+    });
+    let words = &checkout.kept()["places"][1];
+    assert_eq!(
+        (&words["sessions"], &words["sessions_without_an_id"]),
+        (&json!(1), &json!(1))
+    );
+
+    checkout.forget(&["--session", thread]);
+
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+    assert!(!checkout.files_with(OTHERS_MARK).is_empty());
+
+    checkout.forget(&["--all"]);
+
+    assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
+    let stays = support::logged(&checkout.state(), "transition");
+    assert_eq!(stays[2]["note"], "no session ran");
+}
+
+#[test]
+fn what_a_lane_printed_goes_with_a_session_that_ran_meanwhile_once_the_lane_has_ended() {
+    let checkout = Checkout::new();
+    let output = |job: i64| {
+        let path = jobs::output_in(&checkout.state().join(lane::JOBS_DIR), jobs::JobId(job));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("job.launched argv=[\"claude\", \"{MARK}\"]")).unwrap();
+    };
+    let launches = |job: i64| {
+        output(job);
+        tracing::info!(name: "job.launched", machine = "job", id = job, actor = lane::KEEPER_ACTOR, argv = "[\"wf\", \"lane\"]", "job.launched");
+    };
+    let ends = |job: i64| {
+        tracing::info!(name: "job.ended", machine = "job", id = job, "job.ended");
+    };
+    checkout.log(|| {
+        launches(80);
+        ends(80);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        launches(81);
+        launches(82);
+        tracing::info!(name: "session.ended", unit = 7, attempt = 1, job = LANES_JOB, session = LANES, "session.ended");
+        ends(81);
+    });
+
+    checkout.forget(&["--session", LANES]);
+
+    assert_eq!(
+        checkout.files_with(MARK),
+        ["jobs/80.out", "jobs/82.out"],
+        "no session ran beside lane 80, and lane 82 still writes its output"
+    );
+
+    checkout.log(|| ends(82));
+    checkout.forget(&["--older-than", EVER]);
+
+    assert_eq!(checkout.files_with(MARK), ["jobs/80.out"]);
+}
+
+#[test]
+fn what_a_session_said_of_a_merge_conflict_leaves_the_log_and_its_jobs_output() {
+    let checkout = Checkout::new();
+    let settles = |job: i64, session: &str, mark: &str| {
+        let tag = format!("{}head-{job}:1", lane::CONFLICT_TAG);
+        tracing::info!(name: "job.launched", machine = "job", id = job, tag, argv = "[\"settle-conflict\"]", "job.launched");
+        tracing::info!(name: "conflict.session_ended", session, "conflict.session_ended");
+        let why = format!("settle-conflict: exit 3\nCANNOT: {mark}");
+        tracing::info!(name: "conflict.moved", machine = "conflict", pull_request = job, event = "not_settled", why, "conflict.moved");
+        let output = jobs::output_in(&checkout.state().join(lane::JOBS_DIR), jobs::JobId(job));
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(output, format!("CANNOT: {mark}")).unwrap();
+    };
+    checkout.log(|| {
+        settles(71, LANES, MARK);
+        settles(72, OTHER, OTHERS_MARK);
+    });
+
+    checkout.forget(&["--session", LANES]);
+
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+    let left = checkout.files_with(OTHERS_MARK);
+    assert!(left.contains(&String::from("jobs/72.out")), "{left:?}");
+    assert!(
+        left.iter().any(|file| file.starts_with("log.db")),
+        "{left:?}"
+    );
 }
 
 #[test]
@@ -793,6 +1006,9 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         });
         tracing::debug!(name: "git.run", args = format!("commit -q -m unit 1: Greet\n\n{MARK}"), code = 0, "git.run");
         tracing::debug!(name: "gh.run", args = format!("pr edit 6 --body {MARK}"), code = 0, "gh.run");
+        tracing::debug!(name: "gh.run", args = format!("api -X POST repos/o/r/issues -f title={MARK} -f body=(9 bytes)"), code = 0, "gh.run");
+        tracing::warn!(name: "gather.failed", unit, attempt, gathered = "pieces", why = format!("gh api -f body={MARK} failed"), "gather.failed");
+        tracing::warn!(name: "observe.failed", unit, attempt, observed = "split", why = format!("no valid split: {MARK}"), "observe.failed");
         tracing::debug!(name: "git.run", args = "rev-parse HEAD", code = 0, "git.run");
         tracing::debug!(name: "os.run", command = "systemctl --user stop wf-70", code = 0, "os.run");
         tracing::info!(name: "transition", machine = "unit", id = unit, to = "blocked", note = format!("can't: {MARK}"), "transition");
@@ -801,7 +1017,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         tracing::info!(name: "job.launched", machine = "job", id = LANES_JOB, argv = format!("[\"claude\", \"{MARK}\"]"), dir = "/work", "job.launched");
         tracing::info!(name: "job.launched", machine = "job", id = 71, argv = "[\"make\"]", "job.launched");
         tracing::info!(name: "question.added", question = 5, title = format!("which {MARK}?"), asked_by_unit = unit, asked_by_attempt = attempt, "question.added");
-        tracing::debug!(name: "owner.acted", action = "answer", question = 5, title = format!("which {MARK}?"), "owner.acted");
+        tracing::debug!(name: "owner.acted", action = "answer", question = 5, title = format!("which {MARK}?"), reason = format!("say {MARK}"), "owner.acted");
     });
 
     checkout.forget(&["--session", LANES]);

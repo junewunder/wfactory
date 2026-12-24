@@ -378,7 +378,7 @@ fn said<T>(changed: Result<T, Illegal>) -> Option<T> {
 fn rate_limited(gh: &Gh, dir: &Path, args: &[&str], refused: &Refused) -> ToolError {
     let error = || ToolError::RateLimited {
         program: gh.program.display().to_string(),
-        args: args.join(" "),
+        args: crate::gh_log::shown(args),
         dir: dir.to_path_buf(),
         until: refused.until,
         why: refused.why.clone(),

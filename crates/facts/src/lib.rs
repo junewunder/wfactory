@@ -16,8 +16,8 @@ pub use crate::check::{Checks, NamedChecks};
 pub use crate::event::{Event, What};
 pub use crate::facts::{Ended, Facts, Source, StartedBy};
 pub use crate::kept::{
-    COPIED_CALLS, COPIED_EVENTS, Goes, Held, Keeping, LOGGED_WORDS, PRINTED, PROMPTS, Place,
-    WORDS_IN_EVENTS,
+    COPIED_CALLS, COPIED_EVENTS, Goes, Held, Keeping, LANE_OUTPUT, LOGGED_WORDS, PRINTED, PROMPTS,
+    Place, WORDS_IN_EVENTS,
 };
 pub use crate::line::{Sender, Usage};
 pub use crate::read::{LINE_LIMIT_BYTES, read};

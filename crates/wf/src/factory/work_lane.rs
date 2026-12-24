@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context;
-use lane::{Clock, Mode, Settings, Settled, Setup};
+use lane::{Clock, Mode, Outcome, Settings, Settled, Setup, Stop};
 use os::Systemd;
 use serde::Serialize;
 use tracker::Tracker;
@@ -117,7 +117,7 @@ impl Factory {
                 setup.kind = Some(kind.clone());
                 let settled = lane::work(&mut setup, &self.programs, Mode::Once)?;
                 for one in &settled {
-                    out.show(&SettledLine::from(one))?;
+                    out.show(&SettledLine::of_a_lane(one))?;
                 }
                 if settled.is_empty()
                     && !ran_scheduled
@@ -148,6 +148,27 @@ pub(super) struct SettledLine {
     attempt: u32,
     outcome: &'static str,
     note: String,
+}
+
+impl SettledLine {
+    fn of_a_lane(settled: &Settled) -> SettledLine {
+        let line = SettledLine::from(settled);
+        let may_quote_a_session = matches!(
+            &settled.ended,
+            Ok(Outcome::HandedBack { .. }
+                | Outcome::Cant { .. }
+                | Outcome::Needs { .. }
+                | Outcome::Finished { .. }
+                | Outcome::SetAside { .. })
+                | Err(Stop::Suspended { .. } | Stop::ObserveFailed { .. })
+        );
+        if settled.wrote.is_ok() && may_quote_a_session {
+            let note = format!("tracker show {} says why", line.unit);
+            SettledLine { note, ..line }
+        } else {
+            line
+        }
+    }
 }
 
 impl From<&Settled> for SettledLine {
@@ -183,6 +204,35 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lane_prints_no_words_of_a_session_since_its_output_is_kept() {
+        for ended in [
+            Ok(lane::Outcome::Cant {
+                why: String::from("no greeting fits"),
+            }),
+            Ok(lane::Outcome::HandedBack {
+                why: String::from("no greeting fits"),
+            }),
+            Err(lane::Stop::Suspended {
+                on: String::from("no greeting fits"),
+            }),
+        ] {
+            let settled = lane::Settled {
+                unit: tracker::UnitId(4),
+                attempt: 2,
+                settle: lane::settle_of(&ended),
+                ended,
+                wrote: Ok(None),
+            };
+            let line = crate::output::Render::human(&super::SettledLine::of_a_lane(&settled));
+            let outcome = settled.outcome_name();
+            assert_eq!(
+                line,
+                format!("unit 4 at attempt 2: {outcome}: tracker show 4 says why")
+            );
+        }
+    }
+
     #[test]
     fn an_owners_session_whose_unit_another_build_handed_back_hears_why_at_its_next_call() {
         let stop = || lane::Stop::FromAnotherBuild {

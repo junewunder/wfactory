@@ -16,7 +16,9 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 22] = [
+pub const WORDS_IN_EVENTS: [(&str, &[&str]); 25] = [
+    (CONFLICT_MOVED, &["why"]),
+    ("gather.failed", &["why"]),
     ("gh.rate_limited", &["args"]),
     ("gh.run", &["args"]),
     ("gh.waits_out_rate_limit", &["args"]),
@@ -31,8 +33,9 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 22] = [
     ("job.refused", &["argv"]),
     ("job.waits_for_room", &["argv"]),
     ("landing.ended", &["note", "error"]),
+    ("observe.failed", &["why"]),
     ("os.run", &["command", "failed"]),
-    ("owner.acted", &["latest_note", "title"]),
+    ("owner.acted", &["latest_note", "reason", "title"]),
     ("question.added", &["title", "options"]),
     ("question.resolved", &["chosen", "note"]),
     ("reading.ended", &["why"]),
@@ -41,6 +44,7 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 22] = [
     ("wait.suspended", &["on"]),
 ];
 
+const CONFLICT_MOVED: &str = "conflict.moved";
 const LAUNCHES: [&str; 6] = [
     "job.found_room",
     "job.launched",
@@ -53,7 +57,10 @@ const RUNS_GIT: [&str; 3] = ["git.locked", "git.run", "git.stale_lock_removed"];
 const STARTS_A_JOB: &str = "systemd-run ";
 const RUNS_GH: [&str; 3] = ["gh.rate_limited", "gh.run", "gh.waits_out_rate_limit"];
 const GIVES_A_MESSAGE: [&str; 1] = [" -m "];
-const GIVES_A_BODY: [&str; 6] = [
+const GIVES_A_TEXT: [&str; 9] = [
+    " --title ",
+    " -t ",
+    "title=",
     " --body ",
     " -b ",
     " --comment ",
@@ -142,7 +149,7 @@ fn may_quote(name: &str, words: &str) -> bool {
     if RUNS_GIT.contains(&name) {
         gives_a_text_after(&GIVES_A_MESSAGE, words)
     } else if RUNS_GH.contains(&name) {
-        gives_a_text_after(&GIVES_A_BODY, words)
+        gives_a_text_after(&GIVES_A_TEXT, words)
     } else if name == "os.run" {
         words.contains(STARTS_A_JOB)
     } else {
@@ -198,15 +205,21 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
             .or_else(|| asked_by.get(&question?).copied())
             .or_else(|| around.and_then(|around| around.unit))
             .or_else(|| its_job.and_then(|job| job.attempt).map(|(unit, _)| unit));
-        let sessions = unit.map_or_else(Vec::new, |unit| whose.of_unit(unit));
+        let sessions = if name == CONFLICT_MOVED {
+            whose.of_settled_conflict(event)
+        } else {
+            unit.map_or_else(Vec::new, |unit| whose.of_unit(unit))
+        };
         let starts_a_session = its_job.is_some()
             || around
                 .and_then(|around| around.step.as_deref())
                 .is_some_and(|step| STEPS_OF_A_SESSION.contains(&step));
         let quotes_a_session = if LAUNCHES.contains(&name.as_str()) {
             starts_a_session
-        } else {
+        } else if name == CONFLICT_MOVED {
             !sessions.is_empty()
+        } else {
+            unit.is_some_and(|unit| whose.a_session_ran_for(unit))
         };
         if quotes_a_session {
             let at = Some(from_micros(at.as_i64().unwrap_or_default())?);
@@ -226,17 +239,23 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
     Ok(quotes)
 }
 
-fn by_unit(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
-    let mut units: BTreeMap<Option<i64>, Held> = BTreeMap::new();
+type OfWhom = (Option<i64>, Vec<String>);
+
+fn of_whom(held: &Held) -> OfWhom {
+    (held.unit, held.sessions.clone())
+}
+
+fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
+    let mut units: BTreeMap<OfWhom, Held> = BTreeMap::new();
     for held in quotes {
-        match units.get_mut(&held.unit) {
+        match units.get_mut(&of_whom(&held)) {
             Some(known) => {
                 known.first = known.first.min(held.first);
                 known.last = known.last.max(held.last);
                 known.bytes += held.bytes;
             }
             None => {
-                units.insert(held.unit, held);
+                units.insert(of_whom(&held), held);
             }
         }
     }
@@ -245,7 +264,7 @@ fn by_unit(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
 
 fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
     let quotes = quotes(state_dir)?;
-    Ok(by_unit(quotes.into_iter().map(|quote| quote.held)))
+    Ok(together(quotes.into_iter().map(|quote| quote.held)))
 }
 
 fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
@@ -254,15 +273,15 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
         return Ok(());
     }
     let quotes = quotes(state_dir)?;
-    let whole = by_unit(quotes.iter().map(|quote| quote.held.clone()));
-    let going: Vec<Option<i64>> = whole
+    let whole = together(quotes.iter().map(|quote| quote.held.clone()));
+    let going: Vec<OfWhom> = whole
         .iter()
         .filter(|held| goes(held))
-        .map(|held| held.unit)
+        .map(of_whom)
         .collect();
     let cuts: Vec<(i64, &[&str])> = quotes
         .iter()
-        .filter(|quote| going.contains(&quote.held.unit))
+        .filter(|quote| going.contains(&of_whom(&quote.held)))
         .map(|quote| (quote.event, quote.fields))
         .collect();
     Ok(logdb::cut(&log, &cuts)?)
@@ -280,7 +299,22 @@ mod tests {
             ("git.run", "commit -q -m (see the report)", true),
             ("git.run", "rev-parse HEAD", false),
             ("gh.run", "pr edit 6 --title Greet --body a report", true),
-            ("gh.run", "pr edit 6 --title Greet --body (8 bytes)", false),
+            ("gh.run", "pr edit 6 --title Greet --body (8 bytes)", true),
+            (
+                "gh.run",
+                "pr edit 6 --title (5 bytes) --body (8 bytes)",
+                false,
+            ),
+            (
+                "gh.run",
+                "api repos/o/r/issues -f title=Greet -f body=(8 bytes)",
+                true,
+            ),
+            (
+                "gh.run",
+                "api repos/o/r/issues -f title=(5 bytes) -f body=(8 bytes)",
+                false,
+            ),
             (
                 "gh.run",
                 "api repos/o/r/issues/6/comments -f body=a report",

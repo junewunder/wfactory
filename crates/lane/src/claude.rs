@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::call_refused::CallRefused;
 use crate::effort::Effort;
-use crate::git::ran_with_limit;
+use crate::git::{Tool, ran_with_limit};
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
 };
@@ -205,7 +205,13 @@ impl Worker for ClaudeCode {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
-        let ran = ran_with_limit(Path::new("env"), dir, &args, SIGN_IN_ANSWER_LIMIT, &env);
+        let ran = ran_with_limit(
+            Tool::given_no_words(Path::new("env")),
+            dir,
+            &args,
+            SIGN_IN_ANSWER_LIMIT,
+            &env,
+        );
         let sign_in = ran
             .as_ref()
             .ok()

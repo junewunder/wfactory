@@ -23,7 +23,7 @@ const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
 const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
 const NAMES_A_SESSION: [&str; 4] = ["session", "thread", "owner_session", "subagent"];
-const HOLDS_WORDS: [&str; 14] = [
+const HOLDS_WORDS: [&str; 15] = [
     "answer",
     "args",
     "argv",
@@ -33,6 +33,7 @@ const HOLDS_WORDS: [&str; 14] = [
     "instead",
     "latest_note",
     "note",
+    "plan",
     "prompt",
     "question",
     "report",
@@ -74,10 +75,217 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
     "worker.selected",
 ];
 
-const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: [&str; 2] =
-    ["trial.asked", "trial.ended"];
+const HOLD_WORDS_OF_NO_SESSION: [&str; 8] = [
+    "case.cut",
+    "case.opened",
+    "need.added",
+    "need.removed",
+    "overlap.hold_switched",
+    "run.granted",
+    "run.moved_back",
+    "unit.added",
+];
 
-const IS_AN_ID_IN: [(&str, &str); 3] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 184] = [
+    "awake.not_held",
+    "awake.not_needed",
+    "branch.lander_probe_failed",
+    "branch.turn_kept",
+    "build.prune_skipped",
+    "build.tree_kept",
+    "cache.assembled_kept",
+    "cache.marker_kept",
+    "cache.not_failed",
+    "cache.scratch_kept",
+    "check.runs_again",
+    "check.tree_kept",
+    "check.tree_unread",
+    "claims.hold",
+    "claims.hold_not_ended",
+    "claims.hold_not_written",
+    "claims.hold_unread",
+    "claude.sign_in_unread",
+    "cmd.end",
+    "conflict.goes_to_its_lane",
+    "conflict.illegal",
+    "copy.not_removed",
+    "copy.tree_kept",
+    "down.keeper_not_started",
+    "fence.not_closed",
+    "fence.push_refused",
+    "gather.picture_left_out",
+    "git.stale_lock_kept",
+    "github.illegal",
+    "github.not_recorded",
+    "github.unanswered",
+    "github.unreadable",
+    "goals.experiments_unread",
+    "goals.list_unread",
+    "guard.failed",
+    "hook.failed",
+    "hook.orphans_not_adopted",
+    "hook.standing_not_kept",
+    "hook.standing_unread",
+    "hook.start_line_left_out",
+    "issue.branch_held_elsewhere",
+    "issue.deferred",
+    "issue.fence_lost",
+    "issue.hold_not_shared",
+    "issue.holds_failed",
+    "issue.prioritized_unread",
+    "issue.settled_at_take",
+    "issue.unverified",
+    "issues.not_shared",
+    "issues.titles_not_shared",
+    "issues.writers_unknown",
+    "job.forget_failed",
+    "job.no_builds_given_back",
+    "job.read_unrecorded",
+    "job.reservation_not_cleared",
+    "job.stop_failed",
+    "job.stopped_with_its_program",
+    "job.sweep_gave_up: the service manager gave no answer, so this sweep asks it nothing more",
+    "job.unknown",
+    "keeper.failed",
+    "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
+    "keeper.landings_unread",
+    "keeper.on_down_failed",
+    "keeper.stopped",
+    "keeper.tidy_failed",
+    "lander.fetch_failed",
+    "landing.ref_kept",
+    "landing.usage_unread",
+    "landing.work_tree_kept",
+    "lane.build_wait_not_ended",
+    "lane.build_wait_not_recorded",
+    "lane.build_wait_started",
+    "lane.claims_held",
+    "lane.pause_not_ended",
+    "lane.pause_not_recorded",
+    "lane.paused_for_usage",
+    "lane.probe_failed",
+    "lane.room_wait_not_ended",
+    "lane.room_wait_not_recorded",
+    "lane.room_wait_started",
+    "lane.stops_claiming",
+    "lane.take_failed",
+    "lane.take_waits_out_github",
+    "lane.waits_out_an_outage",
+    "mcp.build_passed_over",
+    "mcp.copies_not_removed",
+    "mcp.left_jobs_not_stopped",
+    "mcp.owner_take_held",
+    "mcp.program_not_started",
+    "mcp.running_jobs_not_listed",
+    "mcp.session_lock_not_held",
+    "mcp.started_job_not_remembered",
+    "mcp.take_over_failed",
+    "missing_program.not_kept",
+    "news.wait_unread",
+    "opened_session.gone_not_given_up",
+    "opened_session.mark_not_removed",
+    "opened_session.not_marked",
+    "os.reservation_left",
+    "overlap.pull_request_unread",
+    "overlap.unit_unread",
+    "plan_try.not_kept",
+    "probe.could_not_tell",
+    "probe.not_yet",
+    "provider.illegal",
+    "provider.moved",
+    "pull_request.after_review_failed",
+    "pull_request.failed_base_unknown",
+    "pull_request.head_ancestry_unknown",
+    "pull_request.merged_files_unknown",
+    "pull_request.not_handed_over",
+    "pull_request.not_written_again",
+    "readiness.refused",
+    "run.branch_kept",
+    "run.lane_left_down",
+    "run.left_wait_unread",
+    "run.not_marked_not_counted",
+    "run.started_jobs_not_stopped",
+    "run.work_tree_kept",
+    "schedule.abandoned",
+    "schedule.between_polls_failed",
+    "schedule.end_dropped: the run had already ended or was taken again",
+    "schedule.failed",
+    "settle_command.illegal",
+    "settle_command.moved",
+    "settle_command.not_kept",
+    "stack_check.illegal",
+    "stack_check.moved",
+    "stack_check.not_kept",
+    "stack_lander.did_not_say_it_runs",
+    "stack_lander.did_not_say_what_is_checked",
+    "stack_lander.dropped_tip_not_fetched",
+    "stack_lander.gated",
+    "stack_lander.gates_it_not_written_again",
+    "stack_lander.ignored_files_not_removed",
+    "stack_lander.let_go",
+    "stack_lander.look_at_conflicts_failed",
+    "stack_lander.move_not_read",
+    "stack_lander.not_written_again",
+    "stack_lander.resolvers_failed",
+    "stack_lander.round_failed",
+    "stack_lander.set_apart",
+    "stack_lander.settled_conflict_no_longer_fits",
+    "stack_lander.settles_no_conflicts",
+    "stack_lander.still_says_it_runs",
+    "stack_lander.waits_for_another",
+    "status.claim_hold_unread",
+    "status.disk_reading_not_kept",
+    "status.listings_not_kept",
+    "status.listings_unread",
+    "status.locks_unread",
+    "status.may_sleep_unknown",
+    "status.not_read",
+    "status.observation_unread",
+    "step.unread_from_another_build",
+    "store.moved",
+    "store.rows_not_carried",
+    "take.queued_issue_passed_over",
+    "take.queued_issues_wait_out_github",
+    "tidy.left_for_later",
+    "tidy.not_given_back",
+    "tidy.stopped",
+    "trial.candidate_log_unread",
+    "trial.cannot_resume",
+    "trial.friction_uncounted",
+    "trial.leaks_unread",
+    "trial.log_unread",
+    "trial.not_tidied",
+    "trial.service_not_stopped",
+    "undo.made",
+    "unit.attempt_not_counted",
+    "unlanded.answer_unread",
+    "up.in_flight_unknown",
+    "up.keeper_not_started_again: up --back stopped the run's keeper and could not start it again, so nothing brings the lanes back until up runs again",
+    "up.keeper_not_started_again: up stopped the run's keeper and could not start it again, so nothing brings the lanes back until up runs again",
+    "up.lanes_not_seen_moved: a lane started before this up may claim before it is stopped",
+    "up.last_way_back_not_removed",
+    "up.look_failed",
+    "up.no_way_back",
+    "up.unit_carried",
+    "up.way_back_not_retracted",
+    "usage.not_kept",
+    "usage.unreadable",
+    "wait.unread_from_another_build",
+];
+const SAYS_WHY: [&str; 2] = ["error", "why"];
+
+const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: [&str; 4] = [
+    "plan.accepted",
+    "plan.refused",
+    "trial.asked",
+    "trial.ended",
+];
+
+const HOLDS_NO_WORDS_IN: [(&str, &str); 7] = [
+    ("git.stale_lock_removed", "why"),
+    ("job.left_without_room", "why"),
+    ("job.refused", "why"),
+    ("job.waits_for_room", "why"),
     ("owner.acted", "question"),
     ("question.added", "question"),
     ("question.resolved", "question"),
@@ -836,36 +1044,55 @@ fn sources() -> Vec<(String, Vec<TokenTree>)> {
     found
 }
 
+fn fields_that_hold_words() -> BTreeSet<&'static str> {
+    let cut = facts::WORDS_IN_EVENTS
+        .iter()
+        .flat_map(|(_, fields)| fields.iter().copied());
+    HOLDS_WORDS.into_iter().chain(cut).collect()
+}
+
 fn cuts_the_words_of(event: &Written, name: &str) -> bool {
     let cut = facts::WORDS_IN_EVENTS
         .iter()
         .find(|(cut, _)| *cut == name)
         .map(|(_, fields)| *fields);
     cut.is_some_and(|cut| {
-        HOLDS_WORDS
+        fields_that_hold_words()
             .iter()
             .filter(|field| event.fields.contains(**field))
-            .all(|field| cut.contains(field) || IS_AN_ID_IN.contains(&(name, *field)))
+            .all(|field| cut.contains(field) || HOLDS_NO_WORDS_IN.contains(&(name, *field)))
     })
 }
 
+fn says_only_why(event: &Written) -> bool {
+    fields_that_hold_words()
+        .into_iter()
+        .chain(NAMES_A_SESSION)
+        .filter(|field| event.fields.contains(*field))
+        .all(|field| SAYS_WHY.contains(&field))
+}
+
 fn not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
-    let has =
-        |event: &Written, fields: &[&str]| fields.iter().any(|field| event.fields.contains(*field));
+    let named = || {
+        let words = fields_that_hold_words();
+        words.into_iter().chain(NAMES_A_SESSION)
+    };
     written(source)
         .into_iter()
-        .filter(|event| has(event, &NAMES_A_SESSION) || has(event, &HOLDS_WORDS))
+        .filter(|event| named().any(|field| event.fields.contains(field)))
         .filter(|event| {
             !event.name.as_deref().is_some_and(|name| {
                 facts::COPIED_EVENTS.contains(&name)
                     || cuts_the_words_of(event, name)
                     || SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN.contains(&name)
                     || HOLD_NO_WORDS_OF_A_SESSION.contains(&name)
+                    || HOLD_WORDS_OF_NO_SESSION.contains(&name)
+                    || says_only_why(event) && SAY_WHY_IN_WORDS_OF_WF.contains(&name)
             })
         })
         .map(|event| {
             format!(
-                "{path} logs {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the event to COPIED_EVENTS in crates/facts/src/kept/copied.rs, or, if the rest of the row has to stay, the event with each such field to WORDS_IN_EVENTS in crates/facts/src/kept/logged_words.rs, or, if it can hold no command, path or text of a session, to HOLD_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs",
+                "{path} logs {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the event to COPIED_EVENTS in crates/facts/src/kept/copied.rs, or, if the rest of the row has to stay, the event with each such field to WORDS_IN_EVENTS in crates/facts/src/kept/logged_words.rs, or, if it can hold no command, path or text of a session, to HOLD_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs, or, if all it holds is an error or a reason that wf itself words, to SAY_WHY_IN_WORDS_OF_WF there",
                 event.name.unwrap_or_default(),
                 event.fields
             )
@@ -1046,6 +1273,10 @@ fn a_new_place_that_keeps_something_of_a_session_is_found() {
         r#"tracing::info!(id, argv = format!("{:?}", request.command), "job.begun")"#,
         r#"tracing::debug!(args = args.join(" "), "git.asked")"#,
         r#"tracing::debug!(name: "git.run", args, input, "git.run")"#,
+        r#"tracing::warn!(unit, why, "recap.failed")"#,
+        r#"tracing::warn!(why, title, "keeper.failed")"#,
+        r#"tracing::info!(plan = %arguments, "recap.planned")"#,
+        r#"tracing::info!(unit, reason, "recap.asked_for")"#,
     ] {
         let found = not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(event));
         assert_eq!(found.len(), 1, "{event}");

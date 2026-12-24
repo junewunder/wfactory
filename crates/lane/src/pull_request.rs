@@ -14,7 +14,7 @@ use crate::being_checked::is_in_hand;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
-use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
+use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
@@ -93,7 +93,7 @@ impl Gh {
 
     pub(crate) fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
         let ran = ran_with_limit(
-            &self.program,
+            Tool::gh(&self.program),
             dir,
             args,
             self.limit,
@@ -108,12 +108,7 @@ impl Gh {
         if ran.code == Some(0) {
             Ok(ran.stdout.trim_end().to_owned())
         } else {
-            Err(failed_running(
-                &self.program.display().to_string(),
-                dir,
-                args,
-                &ran,
-            ))
+            Err(failed_running(Tool::gh(&self.program), dir, args, &ran))
         }
     }
 

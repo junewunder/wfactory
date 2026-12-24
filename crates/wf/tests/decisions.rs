@@ -173,6 +173,24 @@ fn the_latest_runs_decisions_are_listed_in_order_whether_or_not_it_is_open() {
 }
 
 #[test]
+fn a_decision_whose_reason_was_forgotten_is_still_listed_and_says_so() {
+    let fixture = Fixture::two_runs();
+    let log = fixture.temp.path().join("log.db");
+    let answer: i64 = Connection::open(&log)
+        .unwrap()
+        .query_row(
+            "SELECT id FROM event WHERE json_extract(fields, '$.action') = 'answer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    logdb::cut(&log, &[(answer, &["latest_note", "reason", "title"])]).unwrap();
+    let said = fixture.said(&["report", "decisions"]);
+    let line = said.lines().find(|line| line.contains("(q:1)")).unwrap();
+    assert!(line.ends_with("(forgotten on request)"), "{said}");
+}
+
+#[test]
 fn a_run_an_actor_and_the_owners_own_can_be_asked_for() {
     let fixture = Fixture::two_runs();
     let decisions = ["report", "decisions"];

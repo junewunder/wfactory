@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::base_commits::of_the_merge_under_way;
 use crate::check::Globs;
-use crate::git::{AUTHOR, Git, ToolError, ran_with_limit};
+use crate::git::{AUTHOR, Git, Tool, ToolError, ran_with_limit};
 use crate::numbered::NumberedFiles;
 use crate::pull_request::{LOG_TAIL_CHARS, Synced, merging, tail, unmerged};
 use crate::session::shell_join;
@@ -185,8 +185,14 @@ impl WrittenFile {
         let mut words = vec![self.program.clone()];
         words.extend_from_slice(&self.args);
         let command = shell_join(&words);
-        let ran = ran_with_limit(Path::new(&self.program), work_tree, &args, WRITE_LIMIT, &[])
-            .map_err(|why| NotWritten::CommandGaveNoAnswer(why.to_string()))?;
+        let ran = ran_with_limit(
+            Tool::given_no_words(Path::new(&self.program)),
+            work_tree,
+            &args,
+            WRITE_LIMIT,
+            &[],
+        )
+        .map_err(|why| NotWritten::CommandGaveNoAnswer(why.to_string()))?;
         let ended_with = |how: &str| {
             let said = tail(ran.stderr.trim(), LOG_TAIL_CHARS);
             format!(

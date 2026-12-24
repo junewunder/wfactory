@@ -1,6 +1,7 @@
 mod copied;
 mod forget;
 mod holders;
+mod lane_output;
 mod logged_words;
 mod printed;
 mod prompts;
@@ -15,6 +16,7 @@ use logdb::Reader;
 
 pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
 pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
+pub use self::lane_output::LANE_OUTPUT;
 pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS};
 pub use self::printed::PRINTED;
 pub use self::prompts::PROMPTS;
@@ -61,7 +63,7 @@ pub struct Place {
     pub remove: fn(&Path, &Goes<'_>) -> anyhow::Result<()>,
 }
 
-const OWN: &[Place] = &[COPIED_CALLS, LOGGED_WORDS, PRINTED, PROMPTS];
+const OWN: &[Place] = &[COPIED_CALLS, LOGGED_WORDS, PRINTED, LANE_OUTPUT, PROMPTS];
 
 pub trait Keeping {
     const ADDED: &'static [Place] = &[];

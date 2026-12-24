@@ -269,6 +269,24 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: KEPT,
     },
     ReadEvent {
+        name: "conflict.session_ended",
+        fields: &["session"],
+        writer: Writer::PrivateCodeIn("crates/harness/src/settle_conflict.rs"),
+        reader: KEPT,
+    },
+    ReadEvent {
+        name: "conflict.moved",
+        fields: &["why"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/stack_lander/conflicts.rs"),
+        reader: KEPT,
+    },
+    ReadEvent {
+        name: "job.launched",
+        fields: &["id", "tag"],
+        writer: Writer::PrivateCodeIn("crates/jobs/src/lib.rs"),
+        reader: KEPT,
+    },
+    ReadEvent {
         name: "job.ended",
         fields: &["id"],
         writer: Writer::PrivateCodeIn("crates/jobs/src/lib.rs"),
