@@ -23,3 +23,4 @@ soak.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 uuid.workspace = true
 test-services.workspace = true
+tracker.workspace = true

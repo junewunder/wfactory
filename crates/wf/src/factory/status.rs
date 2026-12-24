@@ -132,6 +132,16 @@ impl Factory {
                 )
             });
         }
+        if let Some(run) = shown.run.as_ref().and_then(|run| run.build.as_ref()) {
+            shown.branch_asks_for = part("branch_asks_for", || {
+                self.branch_asks_for_another_wf(
+                    &run.build,
+                    look.checkout(),
+                    state_dir,
+                    OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
+                )
+            });
+        }
         shown.wf_behind = part("wf_behind", || {
             self.wf_behind(look.checkout(), state_dir, now)
         });

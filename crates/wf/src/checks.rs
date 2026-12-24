@@ -14,6 +14,7 @@ use crate::output::Render;
 
 pub const UPSTREAM: &str = "@{upstream}";
 pub const HEAD: &str = "HEAD";
+pub const NEVER_FETCHES: (&str, &str) = ("GIT_NO_LAZY_FETCH", "1");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChecksAt {
@@ -165,6 +166,7 @@ pub fn resolve(root: &Path, rev: &str) -> anyhow::Result<Option<String>> {
     let output = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
         .arg(format!("{rev}^{{commit}}"))
+        .env(NEVER_FETCHES.0, NEVER_FETCHES.1)
         .current_dir(root)
         .output()
         .with_context(|| format!("cannot run git in {}", root.display()))?;
