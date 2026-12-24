@@ -42,6 +42,7 @@ fn ask_naming_every_field(body: &str) -> lane::Ask {
         memory_needed: None,
         slots: Vec::new(),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,

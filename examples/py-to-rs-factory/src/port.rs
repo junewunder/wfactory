@@ -766,6 +766,7 @@ fn port_checked(
             slots: Vec::new(),
             may_run: may_run.clone(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: read_first.clone(),
             worker: None,
             continues: None,

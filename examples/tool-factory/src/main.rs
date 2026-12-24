@@ -183,6 +183,7 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                     SignedDuration::from_mins(1),
                 )],
             },
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,

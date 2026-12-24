@@ -28,6 +28,7 @@ mod error;
 mod failed_at;
 mod failed_check_steps;
 mod fence;
+mod files_copy;
 mod fixes_asked;
 mod gather;
 mod gh_log;
@@ -61,7 +62,6 @@ mod outage;
 mod owner;
 mod owner_calls;
 mod owner_check;
-mod owner_copy;
 mod picture_links;
 mod pictures;
 mod plan_try;
@@ -169,6 +169,9 @@ pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
+pub use crate::files_copy::{
+    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
+};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -224,7 +227,6 @@ pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks, PassReuse};
-pub use crate::owner_copy::{CopyAsk, CopyRun, OWNER_COPIES_DIR, OwnerCopies, OwnerCopy};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
@@ -319,8 +321,8 @@ pub use crate::words::{
 };
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
-    Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
-    attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
+    Mode, NameGuard, Programs, SESSIONS_DIR, SessionCopyTag, SessionJobTag, StepTag, Tidied,
+    Watched, attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
     expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
     hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
     stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,

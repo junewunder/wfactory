@@ -6,9 +6,9 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead,
-    HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, OwnerChecks,
-    OwnerCopies, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, GITHUB_READ_TOOL,
+    GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
+    OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
     RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
     TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use store::Store;
 use tracker::{Question, QuestionOption, Resolution, ServerWas, Tracker, Unit, UnitId};
 
+use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
@@ -86,7 +87,6 @@ pub struct OwnerSession {
     pub started: Vec<StartedHere>,
     pub checks: OwnerChecks,
     pub repo: lane::Repo,
-    pub copies: OwnerCopies,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
     pub opened: Option<Opened>,
     pub hands_over_to: Option<lane::Repo>,
@@ -174,7 +174,8 @@ pub struct Server<'a> {
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
     pub instructions_unheard: bool,
-    pub new_tests_command: Vec<String>,
+    pub copies: FilesCopies,
+    pub proving: Proving,
 }
 
 struct RpcError {
@@ -400,8 +401,8 @@ impl Server<'_> {
     }
 
     pub fn remove_copies_left(&mut self) {
-        if let Served::Owner(owner) = &mut self.session {
-            owner.copies = OwnerCopies::new();
+        if let Served::Owner(owner) = &self.session {
+            self.copies = FilesCopies::new();
             let scope = owner.scope.clone();
             if let Err(error) = scope.remove_copies_left(&mut self.runner()) {
                 tracing::warn!(name: "mcp.copies_not_removed", error = %error, "mcp.copies_not_removed");
@@ -558,10 +559,8 @@ impl Server<'_> {
             Served::Owner(owner) => self.owner_tools(owner),
         };
         tools.extend(self.factory_tools().map(factory_tool_json));
-        if let Served::Owner(owner) = &self.session
-            && self.offers(NEW_TESTS_TOOL)
-        {
-            tools.push(crate::new_tests::tool(&owner.scope, self.job_targets));
+        if let Some(copied_for) = self.proves_new_tests_for() {
+            tools.push(crate::new_tests::tool(&copied_for, self.job_targets));
         }
         if self.offers(NEEDED_CHECKS_TOOL) {
             tools.push(crate::needed_checks::tool());
@@ -853,7 +852,7 @@ impl Server<'_> {
             return true;
         }
         if name == NEW_TESTS_TOOL {
-            return matches!(self.session, Served::Owner(_)) && !self.new_tests_command.is_empty();
+            return self.proves_new_tests_for().is_some();
         }
         if name == NEEDED_CHECKS_TOOL {
             return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
@@ -1964,6 +1963,7 @@ mod tests {
         ToolScope, check_tools, owner_instructions, some_variables_missing,
     };
     use crate::describe::{OwnersSession, wf_tools};
+    use crate::new_tests::Proving;
     use crate::owner_take::Taking;
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
@@ -2047,6 +2047,7 @@ mod tests {
                 memory_needed: None,
                 slots: Vec::new(),
                 may_run,
+                may_prove: may_start.clone(),
                 may_start,
                 read_first,
                 worker: None,
@@ -2078,7 +2079,6 @@ mod tests {
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
             repo: Repo::new("/repo"),
-            copies: lane::OwnerCopies::new(),
             session_lock: None,
             opened: None,
             hands_over_to: takes.then(|| Repo::new("/repo")),
@@ -2130,7 +2130,11 @@ mod tests {
             unanswered: Unanswered::new(),
             prepare: None,
             instructions_unheard: false,
-            new_tests_command: vec![String::from("prove")],
+            copies: lane::FilesCopies::new(),
+            proving: Proving {
+                in_owners_sessions: true,
+                ..Proving::default()
+            },
         }
     }
 
