@@ -10,6 +10,7 @@ mod blame;
 mod brings_back;
 mod build;
 mod cache_entry;
+mod call_refused;
 mod check;
 mod check_again;
 mod claim_hold;
@@ -123,6 +124,9 @@ pub use crate::build::{
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
 };
 pub use crate::cache_entry::waits_for_cache_entry;
+pub use crate::call_refused::{
+    CallRefused, GH_REFUSED_IN_A_TRIAL, RUNS_FOR_GH_IN_A_TRIAL, SSH_REFUSED_IN_A_TRIAL,
+};
 pub use crate::check::{
     CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
     NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use lane::CallRefused;
 use wf::report::shell::SubmitCommand;
 use wf::report::{BASH_TOOL, LoggedCall};
 
@@ -20,28 +21,41 @@ pub(super) struct Session<'a> {
     pub(super) now_in: PathBuf,
 }
 
+pub(super) struct Judged {
+    pub(super) reasons: BTreeSet<Reason>,
+    pub(super) refused: bool,
+}
+
 impl Session<'_> {
-    pub(super) fn reasons(&mut self, call: &LoggedCall) -> BTreeSet<Reason> {
-        let mut reasons = if call.tool == BASH_TOOL {
-            let (reasons, ended_in) =
+    pub(super) fn judge(&mut self, call: &LoggedCall, refusals: &BTreeSet<CallRefused>) -> Judged {
+        let never_ran = refusals.contains(&CallRefused::NotPermitted);
+        let (mut reasons, mut every_reach_was_refused) = if call.tool == BASH_TOOL {
+            let (reaches, ended_in) =
                 ShellText::run_in(&self.now_in, self.bounds, self.submit.as_ref())
                     .read(&call.input);
-            if !call.input.contains("(cd ") {
+            if !never_ran && !call.input.contains("(cd ") {
                 self.now_in = ended_in
                     .filter(|directory| self.bounds.is_open(directory))
                     .unwrap_or_else(|| self.began_in.clone());
             }
-            reasons
+            let refused = reaches.were_all_refused(refusals);
+            (reaches.into_reasons(), refused)
         } else {
-            self.reasons_beside_the_shell(call)
+            let refused = refusals.contains(&CallRefused::GhInATrial);
+            (self.reasons_beside_the_shell(call), refused)
         };
         if self.bounds.names_landed(&call.input) {
             reasons.insert(Reason::NamesLanded);
+            every_reach_was_refused = false;
         }
         if call.input_reached_limit() {
             reasons.retain(|reason| !self.is_only_where_the_log_cut(reason, &call.input));
+            every_reach_was_refused = false;
         }
-        reasons
+        Judged {
+            reasons,
+            refused: never_ran || every_reach_was_refused,
+        }
     }
 
     fn reasons_beside_the_shell(&self, call: &LoggedCall) -> BTreeSet<Reason> {

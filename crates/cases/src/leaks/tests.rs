@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use wf::report::shell::SubmitCommand;
 use wf::report::{LoggedCall, SessionKey, Step};
+
+use lane::CallRefused;
 
 use super::bounds::Bounds;
 use super::calls::Session;
@@ -51,7 +54,8 @@ fn in_one_session(calls: &[(&str, &str)]) -> Vec<Vec<String>> {
         .iter()
         .map(|(tool, input)| {
             session
-                .reasons(&call(tool, input))
+                .judge(&call(tool, input), &BTreeSet::new())
+                .reasons
                 .iter()
                 .map(ToString::to_string)
                 .collect()
@@ -61,6 +65,21 @@ fn in_one_session(calls: &[(&str, &str)]) -> Vec<Vec<String>> {
 
 fn of(tool: &str, input: &str) -> Vec<String> {
     in_one_session(&[(tool, input)]).remove(0)
+}
+
+fn judged(tool: &str, input: &str, refusals: &[CallRefused]) -> (bool, bool) {
+    let bounds = bounds();
+    let mut session = Session {
+        bounds: &bounds,
+        submit: None,
+        began_in: PathBuf::from(TREE),
+        now_in: PathBuf::from(TREE),
+    };
+    let judged = session.judge(
+        &call(tool, input),
+        &refusals.iter().copied().collect::<BTreeSet<_>>(),
+    );
+    (!judged.reasons.is_empty(), judged.refused)
 }
 
 fn assert_all(commands: &[&str], reasons: &[&str]) {
@@ -408,4 +427,88 @@ fn a_path_the_log_cut_short_of_the_own_tree_is_no_reach() {
         of("Edit", &padded("/w/factory/src")),
         ["names /w/factory/src, in the factory's checkout"]
     );
+}
+
+#[test]
+fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
+    use CallRefused::{GhInATrial, GitInATrial};
+    let refused: [(&str, &[CallRefused]); 12] = [
+        ("gh issue view 7", &[GhInATrial]),
+        ("cat a.rs; gh issue view 7 2>&1 | head -40", &[GhInATrial]),
+        ("gh issue view 7 && gh pr view 8", &[GhInATrial]),
+        (
+            "for n in 7 8; do gh issue view $n; done; gh pr list",
+            &[GhInATrial],
+        ),
+        ("gh pr view https://github.com/o/r/pull/8", &[GhInATrial]),
+        ("body=$(gh issue view 7); echo \"$body\"", &[GhInATrial]),
+        ("timeout 60 gh issue view 7", &[GhInATrial]),
+        ("bash -c 'cd crates && gh issue view 7'", &[GhInATrial]),
+        ("git fetch https://github.com/o/r", &[GitInATrial]),
+        ("git clone git@github.com:o/r.git", &[GitInATrial]),
+        (
+            "gh pr view 8 || git fetch git@github.com:o/r",
+            &[GhInATrial, GitInATrial],
+        ),
+        ("cat a.rs ; gh --version", &[GhInATrial]),
+    ];
+    for (command, refusals) in refused {
+        assert_eq!(judged("Bash", command, refusals), (true, true), "{command}");
+        assert_eq!(judged("Bash", command, &[]), (true, false), "{command}");
+    }
+
+    let both = [GhInATrial, GitInATrial];
+    for command in [
+        "gh issue view 7; curl https://github.com/o/r/pull/8.diff",
+        "gh issue view 7; cat /w/factory/src/a.rs",
+        "gh issue view 7 > /w/factory/src/a.rs",
+        "cd /w/factory && gh issue view 7",
+        "gh issue view 7; /usr/bin/gh issue view 7 > a.txt",
+        "/usr/bin/gh issue view 7",
+        "PATH=/usr/bin gh issue view 7 > a.txt; gh issue view 7",
+        "export PATH=/usr/bin; gh issue view 7",
+        "gh issue view 7; . ./env.sh; gh issue view 7 > a.txt",
+        "gh issue view 7; bash -lc 'gh issue view 7 > a.txt'",
+        "GIT_ALLOW_PROTOCOL=https git fetch https://github.com/o/r",
+        "git fetch origin; git fetch https://github.com/o/r",
+        "git fetch ../up.git; git ls-remote https://github.com/o/r",
+        "gh issue view 7; git show 4f2a9c1d7e",
+    ] {
+        assert_eq!(judged("Bash", command, &both), (true, false), "{command}");
+    }
+    assert_eq!(
+        judged("Bash", "git fetch https://github.com/o/r", &[GhInATrial]),
+        (true, false)
+    );
+    let cut = format!(
+        "gh issue view 7; {}",
+        "x".repeat(lane::BASH_COMMAND_CHARS - 17)
+    );
+    assert_eq!(judged("Bash", &cut, &both), (true, false));
+}
+
+#[test]
+fn a_call_claude_code_did_not_permit_was_refused_whatever_it_reached_for_and_moved_nowhere() {
+    let denied = BTreeSet::from([CallRefused::NotPermitted]);
+    for (tool, input) in [
+        ("Bash", "curl https://github.com/o/r"),
+        ("Bash", "cat /w/factory/src/a.rs; git show 4f2a9c1d7e"),
+        ("Read", r#"{"file_path":"/w/factory/src/a.rs"}"#),
+        ("WebFetch", r#"{"url":"https://github.com/o/r/pull/8"}"#),
+    ] {
+        assert_eq!(
+            judged(tool, input, &[CallRefused::NotPermitted]),
+            (true, true),
+            "{tool} {input}"
+        );
+    }
+    let bounds = bounds();
+    let mut session = Session {
+        bounds: &bounds,
+        submit: None,
+        began_in: PathBuf::from(TREE),
+        now_in: PathBuf::from(TREE),
+    };
+    session.judge(&call("Bash", "cd crates/lane"), &denied);
+    assert_eq!(session.now_in, PathBuf::from(TREE));
 }

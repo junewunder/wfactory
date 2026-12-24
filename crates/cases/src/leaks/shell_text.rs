@@ -6,10 +6,13 @@ use wf::report::shell::{
 };
 
 use super::bounds::{Bounds, Reason, names_github, normal};
+use super::reaches::{Program, Reach, Reaches};
 
 const GH: &str = "gh";
 const GIT: &str = "git";
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const CHANGES_WHAT_A_NAME_RUNS: [&str; 3] = ["source", ".", "alias"];
+const SAYS_WHAT_GH_AND_GIT_MAY_REACH: [&str; 2] = ["PATH", "GIT_"];
 const PRINTS: [&str; 2] = ["echo", "printf"];
 const SEARCHES: [&str; 6] = ["grep", "egrep", "fgrep", "zgrep", "rg", "ag"];
 const TAKES_A_SCRIPT_FIRST: [&str; 4] = ["sed", "awk", "gawk", "jq"];
@@ -194,6 +197,8 @@ pub(super) struct ShellText<'a> {
     assigned: Vec<Pipeline>,
     exported: BTreeSet<String>,
     found: BTreeSet<Reason>,
+    in_a_script: bool,
+    reaches: Reaches,
 }
 
 impl<'a> ShellText<'a> {
@@ -209,12 +214,22 @@ impl<'a> ShellText<'a> {
             assigned: Vec::new(),
             exported: BTreeSet::new(),
             found: BTreeSet::new(),
+            in_a_script: false,
+            reaches: Reaches::default(),
         }
     }
 
-    pub(super) fn read(mut self, command: &str) -> (BTreeSet<Reason>, Option<PathBuf>) {
+    pub(super) fn read(mut self, command: &str) -> (Reaches, Option<PathBuf>) {
+        self.reaches.may_run_another_program = SAYS_WHAT_GH_AND_GIT_MAY_REACH
+            .iter()
+            .any(|name| command.contains(name));
         self.walk(&pipelines(command), command);
-        (self.found, self.directory)
+        self.reaches.add(Reach {
+            by: None,
+            in_a_script: false,
+            reasons: self.found,
+        });
+        (self.reaches, self.directory)
     }
 
     fn walk(&mut self, pipelines: &[Pipeline], written: &str) {
@@ -269,7 +284,9 @@ impl<'a> ShellText<'a> {
     }
 
     fn walk_script(&mut self, script: &str) {
+        let around = std::mem::replace(&mut self.in_a_script, true);
         self.walk_apart(&pipelines(script), script);
+        self.in_a_script = around;
     }
 
     fn move_on(&mut self, simple: &Simple) {
@@ -309,6 +326,24 @@ impl<'a> ShellText<'a> {
     }
 
     fn command(&mut self, simple: &Simple, given: &Given<'_>) {
+        let around = std::mem::take(&mut self.found);
+        self.read_command(simple, given);
+        let reasons = std::mem::replace(&mut self.found, around);
+        let words = simple.program_and_arguments_after_keywords_and_assignments();
+        let program = words.first().copied().unwrap_or_default();
+        self.reaches.may_run_another_program |= CHANGES_WHAT_A_NAME_RUNS.contains(&program);
+        self.reaches.add(Reach {
+            by: match program {
+                GH => Some(Program::Gh),
+                GIT => Some(Program::Git),
+                _ => None,
+            },
+            in_a_script: self.in_a_script,
+            reasons,
+        });
+    }
+
+    fn read_command(&mut self, simple: &Simple, given: &Given<'_>) {
         let Given { feeds, written, .. } = *given;
         self.walk_apart(&simple.substitutions(), written);
         let words = simple.program_and_arguments_after_keywords_and_assignments();
