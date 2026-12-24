@@ -1708,7 +1708,7 @@ impl Cx<'_> {
                     git.run(path, &["reset", "-q", "--hard", theirs])?;
                     return Ok(Pushed::Conflicts { ours });
                 }
-                self.write_again_what_a_merge_left_stale(path, &ours, resolvers)?;
+                self.write_again_what_a_merge_left_stale(path, &ours, theirs, resolvers)?;
             }
             let head = git.head(path)?;
             git.run(path, &["fetch", "-q", remote])?;
@@ -1741,15 +1741,17 @@ impl Cx<'_> {
         &self,
         path: &Path,
         before: &str,
+        merged_in: &str,
         resolvers: &[Resolver],
     ) -> Result<(), Error> {
-        let not_written = write_again_after_a_merge(&self.git(), path, before, resolvers)?;
-        if let Some(why) = not_written {
+        let not_written =
+            write_again_after_a_merge(&self.git(), path, before, merged_in, resolvers)?;
+        if let Some(not_written) = not_written {
             tracing::warn!(
                 name: "pull_request.not_written_again",
                 unit = self.unit.id.0,
                 attempt = self.attempt,
-                why,
+                why = not_written.why(),
                 "pull_request.not_written_again"
             );
         }
@@ -1809,7 +1811,7 @@ impl Cx<'_> {
         args.extend(["merge", "-q", "--no-edit", &upstream]);
         let ran = git.ran(path, &args)?;
         if ran.code == Some(0) {
-            self.write_again_what_a_merge_left_stale(path, &head, resolvers)?;
+            self.write_again_what_a_merge_left_stale(path, &head, &upstream, resolvers)?;
             return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;

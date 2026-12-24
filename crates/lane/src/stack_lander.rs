@@ -17,7 +17,7 @@ use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
 };
-use crate::resolver::{Merge, Resolver, Settlement, write_again_after_a_merge};
+use crate::resolver::{Merge, NotWritten, Resolver, Settlement, write_again_after_a_merge};
 use crate::stack_check::{StackCheck, stack_check};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
@@ -139,7 +139,7 @@ struct Stack {
 enum Merged {
     Onto,
     Conflicts(Vec<String>),
-    NotWrittenAgain(String),
+    NotWrittenAgain { why: String, gate_judges: bool },
 }
 
 struct Failures {
@@ -301,7 +301,10 @@ impl StackLander {
         }
         let mut to_try = vec![self.next_to_try()?];
         while let Some(asked) = to_try.pop() {
-            let Some(mut stack) = self.stacked(&asked, &mut round)? else {
+            let mut judged_alone: Vec<Finished> = Vec::new();
+            let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
+            to_try.splice(0..0, judged_alone.into_iter().rev().map(|one| vec![one]));
+            let Some(mut stack) = stacked else {
                 continue;
             };
             let mut gated = self.gated(&stack, gate)?;
@@ -695,6 +698,7 @@ impl StackLander {
         &mut self,
         asked: &[Finished],
         round: &mut StackRound,
+        judged_alone: &mut Vec<Finished>,
     ) -> Result<Option<Stack>, Error> {
         if asked.is_empty() {
             return Ok(None);
@@ -730,9 +734,12 @@ impl StackLander {
             }
             round.conflicts.remove(&one.number());
             round.not_written_again.remove(&one.number());
-            match self.merged_onto(&tree, one)? {
+            match self.merged_onto(&tree, one, asked.len() == 1)? {
                 Merged::Onto => on.push(one.clone()),
-                Merged::NotWrittenAgain(why) => {
+                Merged::NotWrittenAgain { why, gate_judges } => {
+                    if gate_judges && on.is_empty() {
+                        judged_alone.push(one.clone());
+                    }
                     let why = self.without_paths(&why);
                     tracing::warn!(name: "stack_lander.not_written_again", pull_request = one.number(), head = one.head(), why, after = ?numbers(&on), "stack_lander.not_written_again");
                     round.not_written_again.insert(one.number(), why);
@@ -754,7 +761,7 @@ impl StackLander {
         }))
     }
 
-    fn merged_onto(&self, tree: &Path, one: &Finished) -> Result<Merged, Error> {
+    fn merged_onto(&self, tree: &Path, one: &Finished, alone: bool) -> Result<Merged, Error> {
         let before = self.git.head(tree)?;
         let message = format!(
             "Merge pull request #{} from {}\n\n{}",
@@ -766,14 +773,19 @@ impl StackLander {
         args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
         let ran = self.git.ran(tree, &args)?;
         if ran.code == Some(0) {
-            let not_written = write_again_after_a_merge(&self.git, tree, &before, &self.resolvers)?;
-            return Ok(match not_written {
-                None => Merged::Onto,
-                Some(why) => {
-                    self.git.restore(tree, &before)?;
-                    Merged::NotWrittenAgain(why)
-                }
-            });
+            let not_written =
+                write_again_after_a_merge(&self.git, tree, &before, one.head(), &self.resolvers)?;
+            let Some(not_written) = not_written else {
+                return Ok(Merged::Onto);
+            };
+            let gate_judges = matches!(not_written, NotWritten::CommandFailed(_));
+            let why = not_written.why();
+            if gate_judges && alone {
+                tracing::warn!(name: "stack_lander.gates_it_not_written_again", pull_request = one.number(), head = one.head(), why = self.without_paths(&why), "stack_lander.gates_it_not_written_again");
+                return Ok(Merged::Onto);
+            }
+            self.git.restore(tree, &before)?;
+            return Ok(Merged::NotWrittenAgain { why, gate_judges });
         }
         let conflicted = unmerged(&self.git, tree)?;
         if conflicted.is_empty() {
@@ -784,7 +796,12 @@ impl StackLander {
         let files = match settled {
             Ok(Ok(files)) => files,
             Ok(Err(None)) => return Ok(Merged::Conflicts(conflicted)),
-            Ok(Err(Some(why))) => return Ok(Merged::NotWrittenAgain(why)),
+            Ok(Err(Some(why))) => {
+                return Ok(Merged::NotWrittenAgain {
+                    why,
+                    gate_judges: false,
+                });
+            }
             Err(why) => {
                 tracing::warn!(name: "stack_lander.resolvers_failed", pull_request = one.number(), head = one.head(), why = %why, "stack_lander.resolvers_failed");
                 return Ok(Merged::Conflicts(conflicted));

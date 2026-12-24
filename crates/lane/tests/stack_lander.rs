@@ -573,10 +573,28 @@ impl Stacks {
         )
     }
 
-    fn round_that_lists_the_parts(&self) -> StackRound {
-        let listing = Resolver::writes_again("listing", LISTING, "sh", ["-c", LISTS_THE_PARTS]);
-        self.round_of(&mut self.lander().resolve_with(vec![listing]))
+    fn lander_that_lists_with(&self, program: &str, script: &str) -> StackLander {
+        let listing = Resolver::writes_again("listing", LISTING, program, ["-c", script]);
+        self.lander().resolve_with(vec![listing])
     }
+
+    fn round_that_lists_the_parts(&self) -> StackRound {
+        self.round_of(&mut self.lander_that_lists_with("sh", LISTS_THE_PARTS))
+    }
+
+    fn assert_its_lane_was_told(&self, number: u64) {
+        self.assert_left(number);
+        assert_eq!(self.failures_posted(), 1);
+        let comments = self.comments();
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        assert!(comments[0].contains(GATE_SAYS), "{}", comments[0]);
+    }
+}
+
+fn holds_a_broken_part(tree: &Path) -> bool {
+    ["part-a.txt", "part-b.txt"]
+        .iter()
+        .any(|part| std::fs::read_to_string(tree.join(part)).is_ok_and(|text| text == "broken\n"))
 }
 
 #[test]
@@ -642,7 +660,9 @@ fn one_whose_file_cannot_be_written_again_is_left_out_with_the_reason_and_the_re
             stacks.finishes_files("origin/main", "b", &[("part-b.txt", "broken\n")]);
         }
         stacks.finishes_files("origin/main", "c", &[("part-c.txt", "c\n")]);
-        let round = stacks.round_that_lists_the_parts();
+        stacks.fails.set(holds_a_broken_part);
+        let mut lander = stacks.lander_that_lists_with("sh", LISTS_THE_PARTS);
+        let round = stacks.round_of(&mut lander);
         assert_eq!(landings(&round), [[1, 3]], "{round:?}");
         let why = &round.not_written_again[&2];
         assert!(why.contains(CANNOT_READ) && why.contains("exit 3"), "{why}");
@@ -651,6 +671,54 @@ fn one_whose_file_cannot_be_written_again_is_left_out_with_the_reason_and_the_re
         assert_eq!(stacks.landed_file(LISTING), "a\nc\nm");
         stacks.assert_left(2);
         assert!(round.sent_back.is_empty(), "{round:?}");
+        assert!(round.look_again_now(), "{round:?}");
+        let round = stacks.round_of(&mut lander);
+        if conflicts {
+            assert!(
+                round.did_nothing(),
+                "GitHub tells its lane of the conflict: {round:?}"
+            );
+            assert_eq!(stacks.failures_posted(), 0);
+        } else {
+            assert_eq!(round.sent_back, [2], "{round:?}");
+            assert!(round.not_written_again.is_empty(), "{round:?}");
+            stacks.assert_its_lane_was_told(2);
+            assert!(stacks.round_of(&mut lander).did_nothing());
+        }
+    }
+}
+
+#[test]
+fn one_whose_file_cannot_be_written_on_the_branch_is_gated_alone_after_the_rest_of_its_round_landed()
+ {
+    let stacks = Stacks::new();
+    stacks.starts_a_listing();
+    stacks.fails.set(holds_a_broken_part);
+    stacks.finishes_files("origin/main", "a", &[("part-a.txt", "broken\n")]);
+    stacks.finishes_files("origin/main", "c", &[("part-c.txt", "c\n")]);
+    let round = stacks.round_that_lists_the_parts();
+    assert_eq!(landings(&round), [[2]], "{round:?}");
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(stacks.landed_file(LISTING), "c\nm");
+    stacks.assert_its_lane_was_told(1);
+}
+
+#[test]
+fn a_command_that_gave_no_answer_is_not_blamed_on_the_pull_request() {
+    for (program, script) in [("no-such-program", ""), ("sh", "kill -9 $$")] {
+        let stacks = Stacks::new();
+        stacks.starts_a_listing();
+        stacks.finishes_files("origin/main", "a", &[("part-a.txt", "a\n")]);
+        let mut lander = stacks.lander_that_lists_with(program, script);
+        for _ in 0..2 {
+            let round = stacks.round_of(&mut lander);
+            assert!(round.not_written_again[&1].contains(program), "{round:?}");
+            assert!(round.sent_back.is_empty(), "{round:?}");
+        }
+        assert_eq!((stacks.gates(), stacks.failures_posted()), (0, 0));
+        stacks.assert_left(1);
+        let round = stacks.round_that_lists_the_parts();
+        assert_eq!(landings(&round), [[1]], "{round:?}");
     }
 }
 

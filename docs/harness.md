@@ -27,6 +27,8 @@ The person the factory works for is its **owner**.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
   A pull request whose command fails is left out of the stack with the reason.
+  If it merges without a conflict and the command fails on the branch's tip too, the gate judges that merge alone, so a failure sends it back to its lane.
+  A command that could not start, timed out or was killed says nothing about the work: the pull request is left out and tried again in the next round.
 - **Job**: any detached process the harness starts and finds again by name: a session, a check, a build.
 
 A session reaches the harness in one of two ways, through the same server, `<factory> mcp`:

@@ -105,7 +105,7 @@ impl Resolver {
             How::Settles { resolve, .. } => resolve(work_tree, conflicted),
             How::WritesAgain(file) if conflicted.contains(&file.path) => {
                 file.takes_the_base_side(work_tree)?;
-                file.write(work_tree)
+                file.write(work_tree).map_err(NotWritten::why)
             }
             How::WritesAgain(_) => Ok(()),
         }
@@ -119,6 +119,19 @@ impl Resolver {
     }
 }
 
+pub(crate) enum NotWritten {
+    CommandFailed(String),
+    CommandGaveNoAnswer(String),
+}
+
+impl NotWritten {
+    pub(crate) fn why(self) -> String {
+        match self {
+            NotWritten::CommandFailed(why) | NotWritten::CommandGaveNoAnswer(why) => why,
+        }
+    }
+}
+
 impl WrittenFile {
     fn takes_the_base_side(&self, work_tree: &Path) -> Result<(), String> {
         let base_side = "--theirs";
@@ -126,24 +139,29 @@ impl WrittenFile {
         self.git(work_tree, &["add"])
     }
 
-    fn write(&self, work_tree: &Path) -> Result<(), String> {
+    fn write(&self, work_tree: &Path) -> Result<(), NotWritten> {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let mut words = vec![self.program.clone()];
         words.extend_from_slice(&self.args);
         let command = shell_join(&words);
         let ran = ran_with_limit(Path::new(&self.program), work_tree, &args, WRITE_LIMIT, &[])
-            .map_err(|why| why.to_string())?;
-        if ran.code != Some(0) {
-            let how = ran
-                .code
-                .map_or_else(|| String::from("a signal"), |code| format!("exit {code}"));
+            .map_err(|why| NotWritten::CommandGaveNoAnswer(why.to_string()))?;
+        let ended_with = |how: &str| {
             let said = tail(ran.stderr.trim(), LOG_TAIL_CHARS);
-            return Err(format!(
+            format!(
                 "`{command}`, which writes {} again, ended with {how}: {said}",
                 self.path
-            ));
+            )
+        };
+        match ran.code {
+            Some(0) => self
+                .git(work_tree, &["add"])
+                .map_err(NotWritten::CommandGaveNoAnswer),
+            Some(code) => Err(NotWritten::CommandFailed(ended_with(&format!(
+                "exit {code}"
+            )))),
+            None => Err(NotWritten::CommandGaveNoAnswer(ended_with("a signal"))),
         }
-        self.git(work_tree, &["add"])
     }
 
     fn is_tracked(&self, git: &Git<'_>, work_tree: &Path) -> Result<bool, ToolError> {
@@ -164,14 +182,15 @@ pub(crate) fn write_again_after_a_merge(
     git: &Git<'_>,
     path: &Path,
     before: &str,
+    merged_in: &str,
     resolvers: &[Resolver],
-) -> Result<Option<String>, ToolError> {
+) -> Result<Option<NotWritten>, ToolError> {
     if !resolvers.iter().any(|by| by.written().is_some()) {
         return Ok(None);
     }
-    let merged = git.head(path)?;
-    let second_parent = ["rev-parse", "--verify", "--quiet", "HEAD^2"];
-    if merged == before || git.ran(path, &second_parent)?.code != Some(0) {
+    let (merged, parents) = head_and_parents(git, path)?;
+    let merged_in = git.run(path, &["rev-parse", "--verify", merged_in])?;
+    if parents != [before, &merged_in] {
         return Ok(None);
     }
     for resolver in resolvers {
@@ -196,6 +215,12 @@ pub(crate) fn write_again_after_a_merge(
     let written = git.head(path)?;
     git.restore(path, &written)?;
     Ok(None)
+}
+
+fn head_and_parents(git: &Git<'_>, path: &Path) -> Result<(String, Vec<String>), ToolError> {
+    let listed = git.run(path, &["rev-list", "--parents", "-n", "1", "HEAD"])?;
+    let mut commits = listed.split(' ').map(str::to_owned);
+    Ok((commits.next().unwrap_or_default(), commits.collect()))
 }
 
 #[derive(Serialize)]
@@ -415,7 +440,7 @@ impl Merge<'_> {
         }
         for (resolver, file) in &files {
             let written = match file.write(self.path) {
-                Err(why) => Err(why),
+                Err(not_written) => Err(not_written.why()),
                 Ok(()) if !merging(&self.git, self.path)? => Err(String::from(NOT_MERGING)),
                 Ok(()) => self
                     .left_by_resolver(&file.path)?
@@ -458,15 +483,8 @@ impl Merge<'_> {
     }
 
     fn committed(&self) -> Result<Option<String>, ToolError> {
-        let commit = self
-            .git
-            .run(self.path, &["rev-list", "--parents", "-n", "1", "HEAD"])?;
-        Ok(match commit.split(' ').collect::<Vec<_>>()[..] {
-            [merged, first, second] if first == self.head && second == self.base => {
-                Some(merged.to_owned())
-            }
-            _ => None,
-        })
+        let (merged, parents) = head_and_parents(&self.git, self.path)?;
+        Ok((parents == [self.head, self.base]).then_some(merged))
     }
 
     fn start_with(&self, settled: &[Settled]) -> Result<Vec<String>, ToolError> {
@@ -554,7 +572,68 @@ fn holds_markers(content: &[u8], size: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::holds_markers;
+    use std::path::Path;
+
+    use super::{Resolver, holds_markers, write_again_after_a_merge};
+    use crate::git::{AUTHOR, Git};
+
+    const LISTING: &str = "listing.txt";
+
+    fn commits(git: &Git<'_>, dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        git.run(dir, &["add", "-A"]).unwrap();
+        let commit = ["commit", "-q", "-m", file];
+        git.run(dir, &[&AUTHOR[..], &commit].concat()).unwrap();
+    }
+
+    #[test]
+    fn a_merge_someone_else_made_and_a_fast_forward_reached_is_not_written_again() {
+        let git = Git::limited_to(crate::DEFAULT_GIT_LIMIT);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let run = |args: &[&str]| git.run(dir, args).unwrap();
+        let merges = |other: &str| {
+            let merge = ["merge", "-q", "--no-edit", other];
+            run(&[&AUTHOR[..], &merge].concat());
+        };
+        run(&["init", "-q", "-b", "ours"]);
+        commits(&git, dir, LISTING, "stale\n");
+        run(&["branch", "main"]);
+        commits(&git, dir, "ours.txt", "ours\n");
+        let ours = git.head(dir).unwrap();
+        run(&["checkout", "-q", "main"]);
+        commits(&git, dir, "main.txt", "main\n");
+        run(&["checkout", "-q", "-b", "updated-elsewhere", &ours]);
+        merges("main");
+        let updated_elsewhere = git.head(dir).unwrap();
+        let writes = [Resolver::writes_again(
+            "listing",
+            LISTING,
+            "sh",
+            ["-c", "echo written > listing.txt"],
+        )];
+        let written_again = |merged_in: &str| {
+            assert!(
+                write_again_after_a_merge(&git, dir, &ours, merged_in, &writes)
+                    .unwrap()
+                    .is_none()
+            );
+            git.head(dir).unwrap()
+        };
+
+        run(&["checkout", "-q", "ours"]);
+        merges("updated-elsewhere");
+        assert_eq!(git.head(dir).unwrap(), updated_elsewhere);
+        assert_eq!(run(&["rev-parse", "HEAD^1"]), ours);
+        assert_eq!(written_again("updated-elsewhere"), updated_elsewhere);
+
+        run(&["reset", "-q", "--hard", &ours]);
+        merges("main");
+        let merged = git.head(dir).unwrap();
+        assert_ne!(written_again("main"), merged);
+        assert_eq!(run(&["show", "HEAD:listing.txt"]), "written");
+        assert_eq!(run(&["rev-parse", "HEAD^1"]), ours);
+    }
 
     #[test]
     fn a_line_of_any_marker_git_writes_is_found_at_the_size_the_file_uses() {
