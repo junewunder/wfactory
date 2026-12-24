@@ -1,5 +1,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+#[cfg(false)]
+#[path = "../program/main.rs"]
+mod compiled_by_the_build_script;
 mod stand_in;
 
 use std::ffi::OsStr;

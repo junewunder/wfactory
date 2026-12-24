@@ -479,6 +479,40 @@ fn a_stop_ends_all_a_job_left_running_but_no_job_that_it_started() {
     assert_eq!(in_words(&other), "running");
 }
 
+fn parent_of(pid: u32) -> u32 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let (_, after_the_name) = stat.rsplit_once(')').unwrap();
+    let parent = after_the_name.split_whitespace().nth(1).unwrap();
+    parent.parse().unwrap()
+}
+
+#[test]
+fn a_job_whose_minder_was_killed_is_unknown_and_never_taken_for_ended_or_absent() {
+    let manager = Manager::stand_in();
+    manager
+        .os
+        .start(&manager.spec("unminded", &["sleep", "5"]))
+        .unwrap();
+    let name = manager.name("unminded");
+    let Observed::Running { pid, .. } = manager.os.observe(&name) else {
+        panic!("not running");
+    };
+    let minder = parent_of(pid);
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &minder.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    until("lost its minder", || {
+        (!runs(&minder.to_string())).then_some(())
+    });
+    let seen = manager.os.observe(&name);
+    assert!(
+        matches!(&seen, Observed::Unknown { why } if why.contains("so how it ends is unknown")),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn a_job_ends_once_the_folder_of_its_test_is_gone() {
     let manager = Manager::stand_in();
