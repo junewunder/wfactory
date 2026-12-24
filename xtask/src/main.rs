@@ -6,6 +6,7 @@ mod build_profile;
 mod citation_lint;
 mod code_words;
 mod comment_lint;
+mod counted_lists;
 mod docs_lint;
 mod endless_wait_lint;
 mod experiment_records;
@@ -68,7 +69,8 @@ const STEPS: &[Step] = &[
     Step::reads("endless wait lint", endless_wait_lint::check),
     Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
-    Step::reads("store migration lint", migration_lint::check),
+    Step::reads_commits_too("store migration lint", migration_lint::check),
+    Step::reads_commits_too("counted list lint", counted_lists::check),
     Step::reads("docs lint", docs_lint::check),
     Step::reads("experiment records", experiment_records::check),
     Step::reads("guidance citations", citation_lint::check),

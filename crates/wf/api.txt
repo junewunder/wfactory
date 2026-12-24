@@ -4095,6 +4095,7 @@ impl std::str::FromStr for UnitEvent
 impl std::str::FromStr for UnitState
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
+impl strum::EnumCount for NewsKind
 impl strum::EnumIter for Plan
 impl strum::EnumIter for UnitEvent
 impl strum::EnumIter for UnitState

@@ -44,7 +44,7 @@ pub const GITHUB_READ_TOOL: &str = "github_read";
 pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
 pub const HAND_OVER_TOOL: &str = "hand_over";
-pub const HARNESS_TOOLS: [&str; 12] = [
+pub const HARNESS_TOOLS: &[&str] = &[
     GITHUB_READ_TOOL,
     crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,
