@@ -128,6 +128,10 @@ pub struct LaneLine {
 }
 
 impl LaneLine {
+    pub(super) fn is_idle(&self) -> bool {
+        self.running && self.unit.is_none()
+    }
+
     fn does(&self) -> String {
         let mut text = String::from(if self.running { ": running" } else { ": down" });
         if let (Some(unit), Some(attempt)) = (self.unit, self.attempt) {
@@ -778,7 +782,7 @@ impl Status {
     fn say_why_lanes_idle(&mut self) {
         let labels = self.labels_of_the_run();
         let why = |line: &LaneLine, labels: &tracker::LabelFilter| {
-            (line.running && line.unit.is_none()).then(|| match &self.claims_held {
+            line.is_idle().then(|| match &self.claims_held {
                 Some(held) => format!("{} ({})", held_until(held), held.why),
                 None => self
                     .takes_nothing_because(&line.lane, labels)

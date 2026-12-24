@@ -354,13 +354,15 @@ impl IssueQueue {
     ) -> Result<(), TakeFailed> {
         match (self.read(issues, numbers, false), numbers) {
             (Ok(more), _) => listing.extend(more),
-            (Err(TakeFailed::Tracker(why)), [number]) => tracing::warn!(
-                name: "issue.prioritized_unread",
-                issue = number,
-                why,
-                "issue.prioritized_unread"
-            ),
-            (Err(TakeFailed::Tracker(_)), _) => {
+            (Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)), [number]) => {
+                tracing::warn!(
+                    name: "issue.prioritized_unread",
+                    issue = number,
+                    why,
+                    "issue.prioritized_unread"
+                )
+            }
+            (Err(TakeFailed::Tracker(_) | TakeFailed::GithubCall(_)), _) => {
                 for number in numbers {
                     self.read_each_it_can(issues, std::slice::from_ref(number), listing)?;
                 }
@@ -495,7 +497,7 @@ impl IssueQueue {
                 for p in extra {
                     let state = match prerequisite(issues, p) {
                         Ok(state) => state,
-                        Err(TakeFailed::Tracker(why)) => {
+                        Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
                             tracing::warn!(name:"issue.unverified",issue=n,prerequisite=p,why,"issue.unverified");
                             listing
                                 .holds

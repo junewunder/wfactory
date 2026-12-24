@@ -22,6 +22,8 @@ pub enum TakeFailed {
     Store(#[from] tracker::Error),
     #[error("{0}")]
     Tracker(String),
+    #[error("{0}")]
+    GithubCall(String),
     #[error("{why}")]
     RateLimited { until: Timestamp, why: String },
     #[error("{why}")]
@@ -49,7 +51,38 @@ impl From<crate::Error> for TakeFailed {
                     why: error.to_string(),
                 }
             }
+            _ if error.is_a_failed_github_call() => TakeFailed::GithubCall(error.to_string()),
             _ => TakeFailed::Tracker(error.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum PassedOnGithub {
+    #[default]
+    Nothing,
+    Unasked,
+    Failed {
+        why: String,
+    },
+}
+
+impl PassedOnGithub {
+    pub(crate) fn unasked(&mut self) {
+        if *self == PassedOnGithub::Nothing {
+            *self = PassedOnGithub::Unasked;
+        }
+    }
+
+    pub(crate) fn over(&mut self, failed: &TakeFailed) {
+        match failed {
+            TakeFailed::GithubCall(why) | TakeFailed::Unanswered { why, .. } => {
+                if !matches!(self, PassedOnGithub::Failed { .. }) {
+                    *self = PassedOnGithub::Failed { why: why.clone() };
+                }
+            }
+            TakeFailed::RateLimited { .. } => self.unasked(),
+            TakeFailed::Store(_) | TakeFailed::Tracker(_) => {}
         }
     }
 }
@@ -200,6 +233,7 @@ pub struct Take<'a> {
     pub(crate) only_key: Option<&'a str>,
     pub(crate) passed_over: Option<(&'a mut PassedOver, &'a dyn crate::Clock)>,
     pub(crate) listed: Listed,
+    pub(crate) passed_on_github: PassedOnGithub,
 }
 
 impl<'a> Take<'a> {
@@ -240,10 +274,14 @@ impl<'a> Take<'a> {
             return Ok(Took::Nothing(full));
         }
         for unit in &unfenced {
-            match take_queued_issue(self, unit) {
+            let took = take_queued_issue(self, unit);
+            if let Err(failed) = &took {
+                self.passed_on_github.over(failed);
+            }
+            match took {
                 Ok(Some(took)) => return Ok(took),
                 Ok(None) => {}
-                Err(TakeFailed::Tracker(why)) => tracing::warn!(
+                Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => tracing::warn!(
                     name: "take.queued_issue_passed_over",
                     unit = unit.id.0,
                     key = unit.key,
@@ -412,6 +450,7 @@ pub fn take_by_key(
             only_key: Some(by_key.key),
             passed_over: None,
             listed: Listed::default(),
+            passed_on_github: PassedOnGithub::default(),
         };
         if let Took::Claimed(claim) = kind.take(&mut take)? {
             return Ok(Some(*claim));

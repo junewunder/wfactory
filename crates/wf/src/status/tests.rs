@@ -4890,8 +4890,10 @@ fn status_names_a_failed_look_its_error_and_the_sign_in_to_restore_until_a_look_
     let since = super::clock_time(at(20));
     let text = crate::output::Render::human(&shown);
     for said in [
-        String::from("lane-1, lane-2 (issues) took no work at the last look"),
-        format!("3 failures in a row since {since}): gh api failed with exit code 4: no sign-in"),
+        String::from("the last look for work of kind issues failed at"),
+        format!(
+            "3 failures in a row since {since}) and leaves lane-1, lane-2 idle: gh api failed with exit code 4: no sign-in"
+        ),
         format!("idle: its looks for work fail since {since}: gh api failed"),
         format!("waits on the owner:\n  since {since}, gh has no sign-in for git.example.test"),
         String::from("gh auth login --hostname git.example.test"),
@@ -4921,6 +4923,34 @@ fn status_names_a_failed_look_its_error_and_the_sign_in_to_restore_until_a_look_
     assert!(text.contains("a lane takes one at its next look"), "{text}");
     assert!(cleared.failed_looks.is_empty());
     assert!(!reason_of(&cleared, "idle_with_work").contains("look"));
+}
+
+#[test]
+fn a_failed_look_names_only_the_lanes_it_keeps_idle_and_is_shown_when_there_is_none() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 3, 1);
+    claimed(&mut store, "Repair parser", 2);
+    add(&mut store, "Repair printer", &[], 3);
+    the_last_look_failed(&store, Some("github.com"), 20, 650);
+    let mut shown = running_lanes(&mut store, 661);
+    shown.lanes[2].running = false;
+    shown.with_looks(&mut store, FIRST_KIND, 8).unwrap();
+    assert!(shown.lanes[0].unit.is_some());
+    assert_eq!(shown.failed_looks[0].lanes, ["lane-2"]);
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains(") and leaves lane-2 idle: gh api"), "{text}");
+    let reason = reason_of(&shown, "idle_with_work");
+    assert!(reason.contains("which leaves lane-2 idle"), "{reason}");
+
+    shown.lanes[1].running = false;
+    shown.with_looks(&mut store, FIRST_KIND, 8).unwrap();
+    assert!(shown.failed_looks[0].lanes.is_empty());
+    assert!(shown.needs_the_owner.github_sign_in.is_some());
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains("kind issues failed at"), "{text}");
+    assert!(!text.contains("and leaves"), "{text}");
+    assert!(text.contains("gh auth login --hostname github.com"));
 }
 
 #[test]

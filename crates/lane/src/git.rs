@@ -8,6 +8,8 @@ use wait_timeout::ChildExt;
 
 use crate::stale_lock::TreesOf;
 
+const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
     #[error("cannot run {program} {args} in {}: {source}", dir.display())]
@@ -71,6 +73,19 @@ impl ToolError {
             )),
             _ => None,
         }
+    }
+
+    pub(crate) fn is_a_failed_github_call(&self) -> bool {
+        let (ToolError::Spawn { program, args, .. }
+        | ToolError::TimedOut { program, args, .. }
+        | ToolError::RateLimited { program, args, .. }
+        | ToolError::Failed { program, args, .. }) = self;
+        let no_such_issue = matches!(
+            self,
+            ToolError::Failed { stderr, .. }
+                if stderr.to_ascii_lowercase().contains(NO_SUCH_ISSUE)
+        );
+        (program != "git" || crate::outage::asks_a_remote(args)) && !no_such_issue
     }
 
     pub fn says_nothing_about_the_work(&self) -> bool {

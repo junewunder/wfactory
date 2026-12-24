@@ -436,7 +436,7 @@ fn why_none_is_taken(status: &Status) -> Option<String> {
     status
         .lanes
         .iter()
-        .filter(|lane| lane.running && lane.unit.is_none())
+        .filter(|lane| lane.is_idle())
         .find_map(|lane| status.failed_look_of(&lane.lane))
         .map(FailedLookLine::cause)
 }

@@ -346,3 +346,76 @@ fn a_look_without_a_sign_in_is_kept_from_the_first_one_until_one_look_succeeds()
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert_eq!(lane::looks(&state_dir), lane::Looks::default());
 }
+
+fn queued_from_github(harness: &Harness, number: u64) {
+    Tracker::new(&mut harness.store())
+        .ensure_outside(
+            &lane::issue_key(REPO, number),
+            &tracker::NewUnit {
+                title: "queued by hand",
+                kind: KIND,
+                ..tracker::NewUnit::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+}
+
+fn queue_lane_looks_once(harness: &Harness, gh: &Gh) -> Vec<lane::Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh.clone();
+    setup.kind = Some(LaneKind::queue());
+    lane::work(&mut setup, &Programs::new().with(KIND, works), Mode::Once).unwrap()
+}
+
+#[test]
+fn a_queue_lane_that_passes_over_its_issues_without_a_sign_in_keeps_a_failed_look() {
+    let harness = Harness::new();
+    let fake = github(&harness, 1);
+    let state_dir = harness.store().state_dir().to_path_buf();
+    let signed_out = gh_signed_out_of(&harness, &fake);
+    queued_from_github(&harness, 1);
+    let began = harness.clock.now();
+    for _ in 0..2 {
+        assert!(queue_lane_looks_once(&harness, &signed_out).is_empty());
+        harness.clock.advance(SignedDuration::from_mins(5));
+    }
+    let kept = lane::looks(&state_dir);
+    let failed = kept.failed(lane::QUEUE_KIND).unwrap();
+    assert_eq!(failed.since, began);
+    assert!(failed.at > began && failed.in_a_row > 1, "{failed:?}");
+    assert!(failed.why.contains("gh auth login"), "{}", failed.why);
+    assert_eq!(failed.signed_out_of.as_deref(), Some("github.com"));
+
+    Tracker::new(&mut harness.store())
+        .add("needs no GitHub", "", KIND, harness.clock.now())
+        .unwrap();
+    assert_eq!(queue_lane_looks_once(&harness, &signed_out).len(), 1);
+    assert_eq!(lane::looks(&state_dir), kept, "no look at GitHub succeeded");
+
+    assert_eq!(queue_lane_looks_once(&harness, &gh_of(&fake)).len(), 1);
+    assert_eq!(lane::looks(&state_dir), lane::Looks::default());
+}
+
+#[test]
+fn a_queued_issue_that_is_refused_for_itself_is_no_failed_look() {
+    let harness = Harness::new();
+    let fake = github(&harness, 1);
+    let state_dir = harness.store().state_dir().to_path_buf();
+    let no_such_issue = harness.dir.path().join("no-such-issue-gh");
+    os::write_program(
+        &no_such_issue,
+        "#!/bin/sh\necho 'GraphQL: Could not resolve to an issue or pull request with the number of 1. (repository.issue)' >&2\nexit 1\n",
+    )
+    .unwrap();
+    queued_from_github(&harness, 1);
+    let gh = Gh {
+        program: no_such_issue,
+        ..gh_of(&fake)
+    };
+    let (settled, log) = support::captured(|| queue_lane_looks_once(&harness, &gh));
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(!log.named("take.queued_issue_passed_over").is_empty());
+    assert_eq!(lane::looks(&state_dir), lane::Looks::default());
+}

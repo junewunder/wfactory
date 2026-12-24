@@ -8,9 +8,10 @@ use sha2::{Digest, Sha256};
 use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
+use crate::draft_close::Retried;
 use crate::fence::{Held, Ours, held_elsewhere};
 use crate::github::{hold_github, write_github};
-use crate::take::{Take, TakeFailed, Took};
+use crate::take::{PassedOnGithub, Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
 pub const GITHUB_KEY_PREFIX: &str = "github:";
@@ -679,9 +680,13 @@ impl Issues {
         if let Some(queue) = queue
             && !take.by_key()
         {
-            match queue.verify(self, at.number) {
+            let verified = queue.verify(self, at.number);
+            if let Err(failed) = &verified {
+                take.passed_on_github.over(failed);
+            }
+            match verified {
                 Ok(_) => {}
-                Err(TakeFailed::Tracker(why)) => {
+                Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) => {
                     tracing::info!(name:"issue.deferred",key,why,"issue.deferred");
                     return Ok(None);
                 }
@@ -713,7 +718,12 @@ impl Issues {
             gh: &gh,
             ..take.site()
         };
-        if !crate::draft_close::retry(take.store, &site, Some(key))? {
+        if let Retried::StillOpen { why } = crate::draft_close::retry(take.store, &site, Some(key))?
+        {
+            match why.map(TakeFailed::from) {
+                Some(failed) => take.passed_on_github.over(&failed),
+                None => take.passed_on_github.unasked(),
+            }
             return if take.by_key() {
                 Err(format!("wf is still closing its previous draft for {key}. Try again once GitHub answers.").into())
             } else {
@@ -840,6 +850,7 @@ impl Issues {
         let (id, attempt) = (claim.unit.id, claim.attempt);
         match site.hold(take.store, &claim) {
             Ok(Held::Held) => {
+                take.passed_on_github = PassedOnGithub::Nothing;
                 let branch = crate::unit_branch(take.store, id)?;
                 tracing::info!(
                     name: "issue.taken",

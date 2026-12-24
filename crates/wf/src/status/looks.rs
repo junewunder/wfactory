@@ -47,8 +47,7 @@ fn in_brief(why: &str) -> String {
 impl FailedLookLine {
     pub(super) fn line(&self) -> String {
         format!(
-            "{} ({}) took no work at the last look, which failed at {} ({} in a row since {}): {}\n",
-            self.lanes.join(", "),
+            "the last look for work of kind {} failed at {} ({} in a row since {}){}: {}\n",
             self.kind,
             clock_time(self.look.at),
             match self.look.in_a_row {
@@ -56,6 +55,10 @@ impl FailedLookLine {
                 n => format!("{n} failures"),
             },
             clock_time(self.look.since),
+            match self.lanes.as_slice() {
+                [] => String::new(),
+                idle => format!(" and leaves {} idle", idle.join(", ")),
+            },
             in_brief(&self.look.why)
         )
     }
@@ -70,9 +73,10 @@ impl FailedLookLine {
 
     pub(super) fn cause(&self) -> String {
         format!(
-            "Every look for work by {} fails since {}: {}",
-            self.lanes.join(", "),
+            "Every look for work of kind {} fails since {}, which leaves {} idle: {}",
+            self.kind,
             self.look.since,
+            self.lanes.join(", "),
             in_brief(&self.look.why)
         )
     }
@@ -127,7 +131,11 @@ impl LandingQueueFull {
     }
 }
 
-fn lanes_by_kind(status: &Status, run: &Run, first_kind: &str) -> BTreeMap<String, Vec<String>> {
+fn idle_lanes_by_kind(
+    status: &Status,
+    run: &Run,
+    first_kind: &str,
+) -> BTreeMap<String, Vec<String>> {
     let mut lanes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let of_the_run = status
         .lanes
@@ -139,10 +147,10 @@ fn lanes_by_kind(status: &Status, run: &Run, first_kind: &str) -> BTreeMap<Strin
         .map(|goal| (goal.goal.seat, &goal.line));
     for (seat, line) in of_the_run.chain(for_goals) {
         let kind = run.kind_of(seat).unwrap_or(first_kind);
-        lanes
-            .entry(kind.to_owned())
-            .or_default()
-            .push(line.lane.clone());
+        let idle = lanes.entry(kind.to_owned()).or_default();
+        if line.is_idle() {
+            idle.push(line.lane.clone());
+        }
     }
     lanes
 }
@@ -161,7 +169,7 @@ impl Status {
         let looks = lane::looks(store.state_dir());
         self.failed_looks = match &self.run {
             None => Vec::new(),
-            Some(run) => lanes_by_kind(self, run, first_kind)
+            Some(run) => idle_lanes_by_kind(self, run, first_kind)
                 .into_iter()
                 .filter_map(|(kind, lanes)| {
                     let look = looks.failed(&kind)?.clone();

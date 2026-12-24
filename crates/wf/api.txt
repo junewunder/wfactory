@@ -550,6 +550,7 @@ field Stop::Previewed::seq: u32
 field Stop::SessionsUsedUp::0: lane::journal::SessionsUsedUp
 field Stop::Suspended::on: String
 field Stop::WaitRefused::why: String
+field TakeFailed::GithubCall::0: String
 field TakeFailed::RateLimited::until: jiff::Timestamp
 field TakeFailed::RateLimited::why: String
 field TakeFailed::Store::0: tracker::error::Error
@@ -4732,6 +4733,7 @@ variant Stop::Suspended {}, open
 variant Stop::WaitRefused {}, open
 variant Submitter::Review, open
 variant Submitter::Session, open
+variant TakeFailed::GithubCall(), open
 variant TakeFailed::RateLimited {}, open
 variant TakeFailed::Store(), open
 variant TakeFailed::Tracker(), open
