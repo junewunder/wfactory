@@ -622,6 +622,8 @@ pub struct Status {
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_asks_for: Option<crate::asked_for::AsksForAnother>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub way_back: Option<crate::way_back::WayBack>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wf_behind: Option<crate::update::LastChecked>,
@@ -1024,6 +1026,9 @@ impl Render for Status {
             ),
             _ => String::new(),
         });
+        if let Some(another) = &self.branch_asks_for {
+            text.push_str(&another.line());
+        }
         for not_read in &self.not_read {
             text.push_str(&not_read.line());
         }
@@ -1732,6 +1737,7 @@ pub fn status(
         evidence,
         mcp_json: None,
         on_another_build,
+        branch_asks_for: None,
         way_back: crate::way_back::newest(store.state_dir())?,
         wf_behind: None,
         github: None,

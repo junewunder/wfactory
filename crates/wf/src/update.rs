@@ -1,161 +1,18 @@
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
-use toml::{Table, Value};
 
 use crate::checks::short;
-use crate::install::without_a_sign_in;
 use crate::output::Render;
+use crate::wf_source::{Manifests, PACKAGE, Pin, Source};
 
 const KEPT_FILE: &str = "wf-behind.json";
 const ASKING_LIMIT: Duration = Duration::from_secs(300);
-const PACKAGE: &str = "wf";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Pin {
-    repository: String,
-    revision: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Source {
-    Folder(String),
-    Commit(Pin),
-}
-
-fn table_in(path: &Path) -> anyhow::Result<Table> {
-    let cannot = || format!("cannot read {}", path.display());
-    std::fs::read_to_string(path)
-        .with_context(cannot)?
-        .parse()
-        .with_context(cannot)
-}
-
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            Component::CurDir => {}
-            other => plain.push(other),
-        }
-    }
-    plain
-}
-
-fn workspace_of(top: &Path, manifest: &str, own: &Table) -> anyhow::Result<Table> {
-    if own.contains_key("workspace") {
-        return Ok(own.clone());
-    }
-    let crate_dir = top.join(manifest).parent().map(Path::to_path_buf);
-    let crate_dir = crate_dir.unwrap_or_else(|| top.to_path_buf());
-    let named = own
-        .get("package")
-        .and_then(|package| package.get("workspace"))
-        .and_then(Value::as_str);
-    if let Some(named) = named {
-        return table_in(&without_dots(&crate_dir.join(named)).join("Cargo.toml"));
-    }
-    let above = crate_dir
-        .ancestors()
-        .skip(1)
-        .take_while(|dir| dir.starts_with(top))
-        .map(|dir| dir.join("Cargo.toml"))
-        .filter(|path| path.is_file());
-    for path in above {
-        let table = table_in(&path)?;
-        if table.contains_key("workspace") {
-            return Ok(table);
-        }
-    }
-    bail!(
-        "{manifest} inherits dependencies from a workspace, and no Cargo.toml above it in this checkout has one"
-    )
-}
-
-fn dependencies(manifest: &Table) -> impl Iterator<Item = (&String, &Value)> {
-    let for_targets = manifest
-        .get("target")
-        .and_then(Value::as_table)
-        .into_iter()
-        .flat_map(Table::values)
-        .filter_map(|target| target.get("dependencies"));
-    manifest
-        .get("dependencies")
-        .into_iter()
-        .chain(for_targets)
-        .filter_map(Value::as_table)
-        .flatten()
-}
-
-fn inherits(dependency: &Value) -> bool {
-    dependency.get("workspace").and_then(Value::as_bool) == Some(true)
-}
-
-impl Source {
-    fn read(top: &Path, manifest: &str) -> anyhow::Result<Source> {
-        let own = table_in(&top.join(manifest))?;
-        let workspace = if dependencies(&own).any(|(_, dependency)| inherits(dependency)) {
-            workspace_of(top, manifest, &own)?
-        } else {
-            Table::new()
-        };
-        let shared = workspace
-            .get("workspace")
-            .and_then(|workspace| workspace.get("dependencies"));
-        dependencies(&own)
-            .filter_map(|(name, dependency)| {
-                let written = if inherits(dependency) {
-                    shared?.get(name)?
-                } else {
-                    dependency
-                };
-                let package = written.get("package").and_then(Value::as_str);
-                (package.unwrap_or(name) == PACKAGE).then_some(written)
-            })
-            .map(|written| Source::of(manifest, written))
-            .next()
-            .with_context(|| {
-                format!("{manifest} has no dependency on {PACKAGE}, so it pins no commit of it")
-            })?
-    }
-
-    fn of(manifest: &str, dependency: &Value) -> anyhow::Result<Source> {
-        let field = |name: &str| dependency.get(name).and_then(Value::as_str);
-        if let Some(folder) = field("path") {
-            return Ok(Source::Folder(folder.to_owned()));
-        }
-        let Some(address) = field("git") else {
-            bail!(
-                "the dependency on {PACKAGE} that {manifest} builds with has neither git nor path, so it names no commit: write it with git = \"URL\" and rev = \"COMMIT\""
-            );
-        };
-        let revision = field("rev")
-            .filter(|rev| {
-                (4..=64).contains(&rev.len()) && rev.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-            .with_context(|| {
-                format!(
-                    "the dependency on {PACKAGE} that {manifest} builds with is not pinned to one commit: give it rev = \"COMMIT\", with the commit's id"
-                )
-            })?;
-        Ok(Source::Commit(Pin {
-            repository: if address.starts_with("http") {
-                without_a_sign_in(address)
-            } else {
-                address.to_owned()
-            },
-            revision: revision.to_ascii_lowercase(),
-        }))
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dated {
@@ -172,7 +29,7 @@ impl Dated {
     }
 }
 
-fn minute(at: Timestamp) -> String {
+pub fn minute(at: Timestamp) -> String {
     at.to_zoned_datetime(TimeZone::system())
         .strftime("%Y-%m-%d %H:%M")
         .to_string()
@@ -361,7 +218,7 @@ impl Answer {
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
     ) -> anyhow::Result<Answer> {
-        let pin = match Source::read(top, manifest)? {
+        let pin = match Source::read(&Manifests::InCheckout(top), manifest)? {
             Source::Folder(folder) => {
                 return Ok(Answer::NoPin {
                     manifest: manifest.to_owned(),
@@ -406,7 +263,7 @@ impl LastChecked {
             None
         })?;
         let still_pinned = top.is_none_or(|top| {
-            matches!(Source::read(top, manifest), Ok(Source::Commit(pin)) if checked.is_about(&pin))
+            matches!(Source::read(&Manifests::InCheckout(top), manifest), Ok(Source::Commit(pin)) if checked.is_about(&pin))
         });
         (still_pinned && checked.stands != Stands::Newest).then(|| LastChecked {
             age_seconds: now
@@ -425,90 +282,5 @@ impl LastChecked {
             self.checked.says(),
             lane::age_in_words(jiff::SignedDuration::from_secs(age))
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::{Pin, Source};
-
-    fn read(files: &[(&str, &str)]) -> Result<Source, String> {
-        let dir = tempfile::tempdir().unwrap();
-        for (path, text) in files {
-            let path = dir.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/"))).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        Source::read(dir.path(), "harness/Cargo.toml").map_err(|why| format!("{why:#}"))
-    }
-
-    fn pinned(repository: &str, revision: &str) -> Result<Source, String> {
-        Ok(Source::Commit(Pin {
-            repository: repository.to_owned(),
-            revision: revision.to_owned(),
-        }))
-    }
-
-    #[test]
-    fn the_pin_is_read_wherever_cargo_would_read_it() {
-        let git = r#"{ git = "https://example.test/wf", rev = "85F72cd" }"#;
-        let found = pinned("https://example.test/wf", "85f72cd");
-        for own in [
-            format!("[dependencies]\nclap = \"4\"\nwf = {git}"),
-            String::from("[dependencies.wf]\ngit = \"https://example.test/wf\"\nrev = \"85f72cd\""),
-            format!("[target.'cfg(unix)'.dependencies]\nwf = {git}"),
-            String::from(
-                "[dependencies]\nframework = { package = \"wf\", git = \"https://me:a-secret@example.test/wf\", rev = \"85f72cd\" }",
-            ),
-            format!("[workspace.dependencies]\nwf = {git}\n[dependencies]\nwf.workspace = true"),
-        ] {
-            assert_eq!(read(&[("harness/Cargo.toml", &own)]), found, "{own}");
-        }
-        let shared = format!("[workspace.dependencies]\nwf = {git}");
-        let inherits = "[dependencies]\nwf.workspace = true";
-        let above = [("harness/Cargo.toml", inherits), ("Cargo.toml", &shared)];
-        assert_eq!(read(&above), found);
-        let named = format!("[package]\nworkspace = \"../crates\"\n{inherits}");
-        let beside = [
-            ("harness/Cargo.toml", named.as_str()),
-            ("crates/Cargo.toml", &shared),
-        ];
-        assert_eq!(read(&beside), found);
-    }
-
-    #[test]
-    fn an_ssh_address_keeps_the_user_it_signs_in_as() {
-        let own = "[dependencies]\nwf = { git = \"ssh://git@example.test/wf\", rev = \"85f72cd\" }";
-        assert_eq!(
-            read(&[("harness/Cargo.toml", own)]),
-            pinned("ssh://git@example.test/wf", "85f72cd")
-        );
-    }
-
-    #[test]
-    fn a_wf_built_from_a_folder_has_no_pin_and_one_with_no_commit_is_told_how_to_name_it() {
-        let read = |own: &str| read(&[("harness/Cargo.toml", own)]);
-        assert_eq!(
-            read("[dependencies]\nwf = { path = \"../crates/wf\" }"),
-            Ok(Source::Folder(String::from("../crates/wf")))
-        );
-        for (own, fix) in [
-            ("[dependencies]\nwf = \"1\"", "rev = \"COMMIT\""),
-            (
-                "[dependencies]\nwf = { git = \"https://example.test/wf\" }",
-                "not pinned to one commit",
-            ),
-            (
-                "[dependencies]\nwf = { git = \"https://example.test/wf\", branch = \"main\" }",
-                "not pinned to one commit",
-            ),
-            ("[dependencies]\nclap = \"4\"", "no dependency on wf"),
-            ("[dependencies]\nwf.workspace = true", "from a workspace"),
-        ] {
-            let refused = read(own).unwrap_err();
-            assert!(refused.contains(fix), "{refused}");
-        }
     }
 }

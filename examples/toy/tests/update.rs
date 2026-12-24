@@ -217,3 +217,231 @@ fn a_factory_that_builds_wf_from_its_own_tree_has_no_pin() {
     let status = world.says(&["status"]);
     assert!(!status.contains("pinned wf"), "{status}");
 }
+
+const NEVER_BY_STATUS: [&str; 6] = ["fetch", "pull", "clone", "ls-remote", "remote", "push"];
+
+struct Running {
+    world: World,
+    build: os::Build,
+}
+
+impl Running {
+    fn on(revision: &str, world: World) -> Running {
+        let running = Running {
+            world,
+            build: os::Build::of_file(Path::new(env!("CARGO_BIN_EXE_toy"))).unwrap(),
+        };
+        running.world.says(&["status"]);
+        let mut store = store::Store::open(
+            &running.world.state_dir().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        )
+        .unwrap();
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let mut runs = tracker::Runs::new(&mut store);
+        let up = tracker::Up {
+            lanes: Some(1),
+            ..tracker::Up::default()
+        };
+        let run = runs.up(&up, now).unwrap().run;
+        runs.move_to_build(&run, &running.build, || now).unwrap();
+        running.copy_is_built_from(revision);
+        running
+    }
+
+    fn copy_is_built_from(&self, revision: &str) {
+        let copies = self.world.state_dir().join("run");
+        os::write_program(
+            copies.join(self.build.hex()).join("toy"),
+            format!("#!/bin/sh\necho 'toy wfactory {revision} (store schema 7)'\n"),
+        )
+        .unwrap();
+    }
+
+    fn told(&self) -> (Value, String) {
+        let (text, called) = self.world.git_calls_of_status();
+        for call in called {
+            let verb = call.split(' ').next().unwrap();
+            assert!(!NEVER_BY_STATUS.contains(&verb), "git {call}");
+        }
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("the open run is"))
+            .collect();
+        assert!(lines.len() <= 1, "{text}");
+        let json = self.world.json(&["status"]);
+        assert!(
+            !self.world.at("cargo-calls").exists(),
+            "status built something"
+        );
+        (json, lines.concat())
+    }
+
+    fn is_told_nothing(&self) {
+        let (json, line) = self.told();
+        assert_eq!(json.get("branch_asks_for"), None, "{json:#}");
+        assert_eq!(line, "");
+    }
+
+    fn cannot_tell(&self, because: &str) {
+        let (json, line) = self.told();
+        assert_eq!(json["branch_asks_for"]["answer"], "cannot_tell", "{line}");
+        assert!(
+            line.starts_with("cannot tell") && line.contains(because),
+            "{because}: {line}"
+        );
+    }
+}
+
+impl World {
+    fn state_dir(&self) -> PathBuf {
+        self.at("factory/.wf")
+    }
+
+    fn factory_commits(&self, day: i64) -> String {
+        let factory = self.at("factory");
+        git(&factory, day, &["add", "-A", "--", ".", ":(exclude).wf"]);
+        git(
+            &factory,
+            day,
+            &["commit", "-q", "--allow-empty", "-m", "work"],
+        );
+        git(&factory, day, &["rev-parse", "HEAD"])
+    }
+
+    fn fetched_tip_is(&self, commit: &str) {
+        let tip = "refs/remotes/origin/main";
+        git(&self.at("factory"), 0, &["update-ref", tip, commit]);
+    }
+
+    fn writes(&self, path: &str, text: &str) {
+        let path = self.at("factory").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn with_a_cargo_that_tells(self) -> World {
+        os::write_program(
+            self.at("bin/cargo"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n",
+                self.at("cargo-calls").display()
+            ),
+        )
+        .unwrap();
+        self
+    }
+}
+
+#[test]
+fn a_fetched_pin_the_run_is_not_on_is_told_with_both_revisions_and_the_command_though_nothing_was_built()
+ {
+    let world = World::new().with_a_cargo_that_tells();
+    let (old, new) = (world.commits(0), world.commits(1));
+    world.pins(&old[..9]);
+    let before = world.factory_commits(2);
+    let pinned = world.pins(&new[..9].to_uppercase());
+    world.factory_commits(5);
+    world.writes(
+        MANIFEST,
+        &format!("{pinned}guards = {{ git = \"file:///wf\", rev = \"{new}\" }}\n"),
+    );
+    world.writes("README.md", "later");
+    let tip = world.factory_commits(8);
+    world.fetched_tip_is(&tip);
+    let factory = world.at("factory");
+    git(&factory, 8, &["reset", "-q", "--hard", &before]);
+
+    let running = Running::on(&old, world);
+    let (json, line) = running.told();
+    assert_eq!(
+        json["on_another_build"],
+        Value::Null,
+        "a comparison of executables sees no difference here"
+    );
+    let told = &json["branch_asks_for"];
+    assert_eq!(told["answer"], "pinned", "{json:#}");
+    assert_eq!(told["running"], old);
+    assert_eq!(told["asked"], new[..9]);
+    assert_eq!(told["since"], "2026-01-06T00:00:00Z");
+    for words in [
+        &old[..12],
+        &new[..9],
+        "since 2026-01-06",
+        "git pull --ff-only origin main && toy up",
+    ] {
+        assert!(line.contains(words), "{words}: {line}");
+    }
+
+    running.copy_is_built_from(&new);
+    running.is_told_nothing();
+}
+
+#[test]
+fn a_branch_whose_pin_cannot_be_read_is_told_as_that_with_the_reason() {
+    let world = World::new().with_a_cargo_that_tells();
+    let pinned = world.commits(0);
+    world.pins(&pinned);
+    let running = Running::on(&pinned, world);
+    let world = &running.world;
+    running.cannot_tell("has no refs/remotes/origin/main: run git fetch origin");
+    world.writes(MANIFEST, "[dependencies\n");
+    world.fetched_tip_is(&world.factory_commits(1));
+    running.cannot_tell("cannot read examples/toy/Cargo.toml: TOML parse error");
+    std::fs::remove_file(world.at("factory").join(MANIFEST)).unwrap();
+    world.fetched_tip_is(&world.factory_commits(2));
+    running.cannot_tell("there is no such file");
+    world.pins(&pinned);
+    world.fetched_tip_is(&world.factory_commits(3));
+    running.is_told_nothing();
+    running.copy_is_built_from("unknown");
+    running.cannot_tell("names no revision");
+}
+
+#[test]
+fn a_run_built_from_the_factorys_own_tree_is_told_of_the_last_change_to_the_code_it_uses() {
+    let world = World::new().with_a_cargo_that_tells();
+    world.builds_with("{ path = \"../../crates/wf\" }");
+    world.writes(
+        "crates/wf/Cargo.toml",
+        "[dependencies]\nstore = { path = \"../store\" }\n",
+    );
+    world.writes("crates/store/Cargo.toml", "");
+    world.writes("crates/store/src/lib.rs", "one");
+    let built = world.factory_commits(1);
+    let running = Running::on(&built, world);
+    let world = &running.world;
+    world.fetched_tip_is(&built);
+    running.is_told_nothing();
+
+    world.writes("crates/store/tests/store.rs", "a test");
+    world.writes("crates/unused/src/lib.rs", "unused");
+    world.fetched_tip_is(&world.factory_commits(2));
+    running.is_told_nothing();
+
+    world.writes("crates/store/src/lib.rs", "two");
+    let changed = world.factory_commits(3);
+    world.writes("README.md", "later");
+    world.fetched_tip_is(&world.factory_commits(4));
+    let (json, line) = running.told();
+    let told = &json["branch_asks_for"];
+    assert_eq!(told["answer"], "own_tree", "{json:#}");
+    assert_eq!(told["running"], built);
+    assert_eq!(told["asked"], changed);
+    assert_eq!(told["since"], "2026-01-04T00:00:00Z");
+    assert!(
+        line.contains(&built[..12])
+            && line.contains(&changed[..12])
+            && line.contains("git pull --ff-only origin main && toy up"),
+        "{line}"
+    );
+
+    running.copy_is_built_from(&changed);
+    running.is_told_nothing();
+    running.copy_is_built_from(&built);
+    world.writes("crates/store/src/lib.rs", "one");
+    world.fetched_tip_is(&world.factory_commits(5));
+    running.is_told_nothing();
+    running.copy_is_built_from(&"a".repeat(40));
+    running.cannot_tell("lacks aaaaaaaaaaaa");
+}
