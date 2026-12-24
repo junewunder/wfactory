@@ -14,6 +14,7 @@ pub const ROOM_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
 pub const WAIT_HEARD_WITHIN: SignedDuration = SignedDuration::from_mins(12);
 pub const REFUSED_EVENT: &str = "job.refused";
 pub const LAUNCHED_EVENT: &str = "job.launched";
+pub const ENDED_EVENT: &str = "job.ended";
 pub const WAITS_FOR_ROOM_EVENT: &str = "job.waits_for_room";
 pub const FOUND_ROOM_EVENT: &str = "job.found_room";
 pub const LEFT_WITHOUT_ROOM_EVENT: &str = "job.left_without_room";
