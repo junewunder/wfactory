@@ -418,10 +418,31 @@ pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
         .unwrap();
 }
 
+pub fn in_the_shell_of(state: &Path, step: Option<[&str; 3]>, command: &str) -> Command {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut shell = apart_from_a_surrounding_factory("sh", state);
+    shell
+        .args(["-c", command])
+        .current_dir(&root)
+        .env("CLAUDE_PROJECT_DIR", &root)
+        .env("WF_STATE_DIR", state)
+        .env(
+            "WF_SUBMIT",
+            format!("'{}' submit", env!("CARGO_BIN_EXE_wfactory")),
+        );
+    if let Some([unit, attempt, effect]) = step {
+        shell
+            .env("WF_UNIT", unit)
+            .env("WF_ATTEMPT", attempt)
+            .env("WF_EFFECT", effect);
+    }
+    shell
+}
+
 pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
     let mut command = wfactory(state);
     command
-        .args(["refuse-offered", "--quiet"])
+        .args(["guide-on-edit", "--quiet"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("WF_STATE_DIR", state)
         .env("WF_GITHUB_FILE", state.join("github.json"));

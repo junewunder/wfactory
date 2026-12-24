@@ -320,18 +320,30 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
      If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
-     A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
+     A handler that needs no store is still heard when the state cannot be opened.
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
      After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
      Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
-     `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
+     `crates/guards` holds ready-made ones.
+     What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
+     In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
+     All guards are asked at once, beside the handlers, under the same `hook_limits`.
+     The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
+     A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
+     It is asked again at the next call, however often it failed.
+     Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
+
+   `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+   A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.
