@@ -1,8 +1,12 @@
+use std::collections::HashSet;
+
 use crate::excerpt::Excerpt;
 use crate::{Failure, Format, Found, Place, Shown};
 
 const AFTER_THE_NAME: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 const RUNNING_LONG: &str = " has been running for over ";
+const LIST_OF_FAILURES: &str = "failures:";
+const LIST_OF_SUCCESSES: &str = "successes:";
 const NOT_FROM_THE_PANIC: [&str; 3] = [
     "note: run with `RUST_BACKTRACE",
     "stack backtrace:",
@@ -16,6 +20,7 @@ pub struct CargoTest {
     binary: Binary,
     section: Section,
     failed: Vec<Failed>,
+    printed_by_passing_tests: Vec<std::ops::RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     ran: u64,
 }
@@ -26,6 +31,7 @@ struct Binary {
     title: Option<String>,
     lists_tests: bool,
     finished: u64,
+    failed: Vec<String>,
     begun_on_an_open_line: Option<String>,
     running_long: Vec<String>,
     panics: Vec<Panic>,
@@ -36,9 +42,20 @@ struct Binary {
 enum Section {
     #[default]
     Progress,
-    PassedOutput,
-    Output(CapturedOutput),
-    FailedNames(Vec<(usize, String)>),
+    PassedOutput {
+        begins_on: usize,
+        names_follow: bool,
+    },
+    Output(FailedOutputs),
+    FailedNames {
+        names: Vec<Listed>,
+        read: Option<FailedOutputs>,
+    },
+}
+
+struct Listed {
+    on: usize,
+    name: String,
 }
 
 struct Failed {
@@ -90,18 +107,17 @@ struct CapturedOutput {
     first_line: usize,
     last_line: usize,
     beginning: Excerpt,
+    before_any_reason: Excerpt,
     returned_error: Option<Excerpt>,
-    own_panic: Option<Said>,
-    other_panic: Option<Said>,
+    panics: Vec<Panic>,
     reading: Reading,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
     Beginning,
     ReturnedError,
-    OwnPanic,
-    OtherPanic,
+    LastPanic,
     Backtrace,
 }
 
@@ -112,9 +128,9 @@ impl CapturedOutput {
             first_line: number,
             last_line: number,
             beginning: Excerpt::default(),
+            before_any_reason: Excerpt::default(),
             returned_error: None,
-            own_panic: None,
-            other_panic: None,
+            panics: Vec::new(),
             reading: Reading::Beginning,
         }
     }
@@ -123,13 +139,8 @@ impl CapturedOutput {
         self.last_line = number;
         self.beginning.push(line);
         if let Some(panic) = Panic::begins(line) {
-            if panic.thread == self.name || panic.thread == "main" {
-                self.own_panic = Some(panic.said);
-                self.reading = Reading::OwnPanic;
-            } else {
-                self.other_panic = Some(panic.said);
-                self.reading = Reading::OtherPanic;
-            }
+            self.panicked(panic);
+            self.reading = Reading::LastPanic;
             return;
         }
         if is_not_from_the_panic(line) {
@@ -138,23 +149,133 @@ impl CapturedOutput {
             self.returned_error = Some(Excerpt::default());
             self.reading = Reading::ReturnedError;
         }
-        let message = match self.reading {
-            Reading::Beginning | Reading::Backtrace => None,
-            Reading::ReturnedError => self.returned_error.as_mut(),
-            Reading::OwnPanic => self.own_panic.as_mut().map(|said| &mut said.message),
-            Reading::OtherPanic => self.other_panic.as_mut().map(|said| &mut said.message),
-        };
-        if let Some(message) = message {
+        if let Some(message) = self.message_being_read() {
             message.push(line);
         }
     }
 
-    fn said(self) -> Said {
+    fn panicked(&mut self, panic: Panic) {
+        self.panics.retain(|before| before.thread != panic.thread);
+        self.panics.push(panic);
+    }
+
+    fn message_being_read(&mut self) -> Option<&mut Excerpt> {
+        match self.reading {
+            Reading::Beginning => Some(&mut self.before_any_reason),
+            Reading::ReturnedError => self.returned_error.as_mut(),
+            Reading::LastPanic => self.panics.last_mut().map(|panic| &mut panic.said.message),
+            Reading::Backtrace => None,
+        }
+    }
+
+    fn quoted(&mut self, quoted: CapturedOutput) {
+        self.goes_on(quoted.first_line, &header_of_captured_output(&quoted.name));
+        self.last_line = quoted.last_line;
+        self.beginning.extend(quoted.beginning);
+        if let Some(message) = self.message_being_read() {
+            message.extend(quoted.before_any_reason);
+        }
+        for panic in quoted.panics {
+            self.panicked(panic);
+        }
+        if quoted.returned_error.is_some() {
+            self.returned_error = quoted.returned_error;
+        }
+        if quoted.reading != Reading::Beginning {
+            self.reading = quoted.reading;
+        }
+    }
+
+    fn said(mut self) -> Said {
         let without_a_place = |message| Said { at: None, message };
-        self.own_panic
-            .or(self.returned_error.map(without_a_place))
-            .or(self.other_panic)
+        let of_the_test = [self.name.as_str(), "main"]
+            .iter()
+            .find_map(|thread| self.panics.iter().position(|panic| panic.thread == *thread));
+        if let Some(own) = of_the_test {
+            return self.panics.swap_remove(own).said;
+        }
+        self.returned_error
+            .map(without_a_place)
+            .or(self.panics.pop().map(|panic| panic.said))
             .unwrap_or(without_a_place(self.beginning))
+    }
+}
+
+struct FailedOutputs {
+    first: CapturedOutput,
+    later_or_quoted: Vec<CapturedOutput>,
+    list: Option<PossibleClosingList>,
+}
+
+struct PossibleClosingList {
+    begins_on: usize,
+    names: Vec<Listed>,
+}
+
+impl FailedOutputs {
+    fn beginning_with(first: CapturedOutput) -> FailedOutputs {
+        FailedOutputs {
+            first,
+            later_or_quoted: Vec::new(),
+            list: None,
+        }
+    }
+
+    fn names_of_the_closing_list_at(&mut self, number: usize, line: &str) -> Option<Vec<Listed>> {
+        if let Some(list) = &mut self.list
+            && let Some(name) = listed_name(line)
+        {
+            list.names.push(Listed {
+                on: number,
+                name: name.to_owned(),
+            });
+            return (name == self.first.name)
+                .then(|| self.list.take())
+                .flatten()
+                .map(|list| list.names);
+        }
+        self.list_was_quoted();
+        if line.trim_end() == LIST_OF_FAILURES {
+            self.list = Some(PossibleClosingList {
+                begins_on: number,
+                names: Vec::new(),
+            });
+        } else if let Some(name) = captured_output_of(line) {
+            self.later_or_quoted.push(CapturedOutput::of(name, number));
+        } else {
+            self.last().goes_on(number, line);
+        }
+        None
+    }
+
+    fn last(&mut self) -> &mut CapturedOutput {
+        self.later_or_quoted.last_mut().unwrap_or(&mut self.first)
+    }
+
+    fn list_was_quoted(&mut self) {
+        if let Some(list) = self.list.take() {
+            let output = self.last();
+            output.goes_on(list.begins_on, LIST_OF_FAILURES);
+            for Listed { on, name } in list.names {
+                output.goes_on(on, &format!("    {name}"));
+            }
+        }
+    }
+
+    fn of_tests(mut self, has_failed: impl Fn(&str) -> bool) -> Vec<CapturedOutput> {
+        self.list_was_quoted();
+        let mut before = Vec::new();
+        let mut current = self.first;
+        let mut seen = HashSet::from([current.name.clone()]);
+        for output in self.later_or_quoted {
+            if has_failed(&output.name) && seen.insert(output.name.clone()) {
+                before.push(std::mem::replace(&mut current, output));
+            } else {
+                current.quoted(output);
+            }
+        }
+        before.push(current);
+        before
     }
 }
 
@@ -168,6 +289,16 @@ fn captured_output_of(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix("---- ")?
         .strip_suffix(" stdout ----")
+}
+
+fn header_of_captured_output(name: &str) -> String {
+    format!("---- {name} stdout ----")
+}
+
+fn listed_name(line: &str) -> Option<&str> {
+    line.strip_prefix("    ")
+        .map(str::trim_end)
+        .filter(|name| !name.is_empty() && !name.starts_with(' '))
 }
 
 fn title_of_a_binary(line: &str) -> Option<&str> {
@@ -313,6 +444,7 @@ impl CargoTest {
         }
         if verdict == Verdict::Failed {
             self.recognised = true;
+            self.binary.failed.push(name.to_owned());
             self.failed(name, number..=number, None);
         }
     }
@@ -335,12 +467,26 @@ impl CargoTest {
         self.failed(&name, number..=number, Some(said));
     }
 
-    fn end_section(&mut self) {
-        if let Section::Output(output) = std::mem::take(&mut self.section) {
+    fn end_section(&mut self) -> Vec<Listed> {
+        let (names, read) = match std::mem::take(&mut self.section) {
+            Section::Progress | Section::PassedOutput { .. } => return Vec::new(),
+            Section::Output(read) => (Vec::new(), Some(read)),
+            Section::FailedNames { names, read } => (names, read),
+        };
+        let known: HashSet<&str> = names
+            .iter()
+            .map(|listed| listed.name.as_str())
+            .chain(self.binary.failed.iter().map(String::as_str))
+            .collect();
+        let outputs = read.map_or_else(Vec::new, |read| {
+            read.of_tests(|name| known.is_empty() || known.contains(name))
+        });
+        for output in outputs {
             let on = output.first_line..=output.last_line;
             let name = output.name.clone();
             self.failed(&name, on, Some(output.said()));
         }
+        names
     }
 
     fn progress(&mut self, number: usize, line: &str) {
@@ -391,55 +537,85 @@ impl CargoTest {
 
 impl Format for CargoTest {
     fn line(&mut self, number: usize, line: &str) {
-        if !matches!(self.section, Section::Output(_))
-            && let Some(totals) = totals(line)
-        {
+        match &mut self.section {
+            Section::Output(outputs) => {
+                if let Some(names) = outputs.names_of_the_closing_list_at(number, line)
+                    && let Section::Output(read) = std::mem::take(&mut self.section)
+                {
+                    self.section = Section::FailedNames {
+                        names,
+                        read: Some(read),
+                    };
+                }
+                return;
+            }
+            Section::PassedOutput {
+                begins_on,
+                names_follow,
+            } if !*names_follow => {
+                if line.trim_end() == LIST_OF_SUCCESSES {
+                    *names_follow = true;
+                    self.printed_by_passing_tests.push(*begins_on..=number);
+                }
+                return;
+            }
+            Section::Progress | Section::PassedOutput { .. } | Section::FailedNames { .. } => {}
+        }
+        if let Some(totals) = totals(line) {
             self.recognised = true;
-            if let Section::FailedNames(names) = &mut self.section
-                && totals.failed
-            {
-                for (on, name) in std::mem::take(names) {
+            let names = self.end_section();
+            if totals.failed {
+                for Listed { on, name } in names {
                     self.failed(&name, on..=on, None);
                 }
             }
-            self.end_section();
             self.end_binary_with(Some(&totals));
             return;
         }
         match line.trim_end() {
-            "failures:" => {
+            LIST_OF_FAILURES => {
                 self.end_section();
-                self.section = Section::FailedNames(Vec::new());
+                self.section = Section::FailedNames {
+                    names: Vec::new(),
+                    read: None,
+                };
                 return;
             }
-            "successes:" => {
+            LIST_OF_SUCCESSES => {
                 self.end_section();
-                self.section = Section::PassedOutput;
+                self.section = Section::PassedOutput {
+                    begins_on: number,
+                    names_follow: false,
+                };
                 return;
             }
             _ => {}
         }
-        if matches!(self.section, Section::PassedOutput) {
+        if matches!(self.section, Section::PassedOutput { .. }) {
             return;
         }
         if let Some(name) = captured_output_of(line) {
             self.recognised = true;
             self.end_section();
-            self.section = Section::Output(CapturedOutput::of(name, number));
+            self.section = Section::Output(FailedOutputs::beginning_with(CapturedOutput::of(
+                name, number,
+            )));
             return;
         }
-        match &mut self.section {
-            Section::Output(output) => output.goes_on(number, line),
-            Section::FailedNames(names) => {
-                if let Some(name) = line.strip_prefix("    ") {
-                    names.push((number, name.trim_end().to_owned()));
-                } else if !line.trim().is_empty() {
-                    self.section = Section::Progress;
-                    self.progress(number, line);
-                }
+        if let Section::FailedNames { names, .. } = &mut self.section {
+            if let Some(name) = listed_name(line) {
+                names.push(Listed {
+                    on: number,
+                    name: name.to_owned(),
+                });
+                return;
             }
-            Section::Progress | Section::PassedOutput => self.progress(number, line),
+            if line.trim().is_empty() {
+                return;
+            }
+            self.end_section();
         }
+        self.progress(number, line);
     }
 
     fn found_if_recognised(mut self: Box<Self>) -> Option<Found> {
@@ -461,6 +637,7 @@ impl Format for CargoTest {
                     }
                 })
                 .collect(),
+            printed_by_passing_tests: self.printed_by_passing_tests,
             started_and_not_finished: self.started_and_not_finished,
             tests_ran: Some(self.ran),
         })

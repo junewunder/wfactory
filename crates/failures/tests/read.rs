@@ -243,6 +243,165 @@ fn the_message_of_a_failed_test_is_why_it_failed_wherever_that_stands_in_what_it
     }
 }
 
+const A_WHOLE_FAILED_RUN: &str = "     Running tests/broken.rs (/tmp/broken-01)
+
+running 2 tests
+test b ... FAILED
+test c ... FAILED
+
+failures:
+
+---- b stdout ----
+
+thread 'b' (9) panicked at tests/broken.rs:1:1:
+why b
+---- c stdout ----
+error[E0308]: mismatched types
+ --> src/c.rs:3:18
+
+
+failures:
+    b
+    c
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+
+error: test failed, to rerun pass `--test broken`
+";
+
+fn a_run_with_two_failed(verdicts: &str, outer: &str) -> String {
+    format!(
+        "     Running unittests src/main.rs (/t/xtask-ab)
+
+running 90 tests
+{verdicts}
+failures:
+
+---- outer stdout ----
+{outer}
+
+---- outer2 stdout ----
+
+thread 'outer2' (6) panicked at src/y.rs:9:14:
+why outer2
+
+
+failures:
+    a_silent_one
+    outer
+    outer2
+
+test result: FAILED. 87 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out
+
+     Running tests/next.rs (/t/next-cd)
+
+running 1 test
+test outer ... FAILED
+
+failures:
+
+---- outer stdout ----
+why the next
+
+failures:
+    outer
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+"
+    )
+}
+
+#[test]
+fn a_whole_failed_run_that_a_failed_test_printed_is_no_failure_and_ends_nothing() {
+    let named = "test outer ... FAILED\ntest a_silent_one ... FAILED\ntest outer2 ... FAILED\n";
+    let quiet = "F.F.F\n";
+    let panic = "thread 'outer' (5) panicked at src/x.rs:8:13:\nwrong names:";
+    let quoted = A_WHOLE_FAILED_RUN;
+    let mut in_the_message: Vec<&str> = quoted.lines().filter(|line| !line.is_empty()).collect();
+    in_the_message.insert(0, "wrong names:");
+    let ends_at = in_the_message
+        .iter()
+        .position(|line| line.starts_with("thread 'b'"))
+        .unwrap();
+    in_the_message.truncate(ends_at);
+    for verdicts in [named, quiet] {
+        for (outer, message) in [
+            (format!("{panic}\n{quoted}"), in_the_message.as_slice()),
+            (format!("{quoted}{panic}\n"), &["wrong names:"]),
+            (
+                format!("{quoted}{quoted}{panic}\n{quoted}"),
+                in_the_message.as_slice(),
+            ),
+        ] {
+            let output = a_run_with_two_failed(verdicts, &outer);
+            let read = known(&output);
+            let mut failures = read.failures;
+            failures.sort_by_key(|failure| failure.name == "a_silent_one");
+            assert_eq!(
+                failures,
+                [
+                    failure("outer", Some(("src/x.rs", 8)), message),
+                    failure("outer2", Some(("src/y.rs", 9)), &["why outer2"]),
+                    failure("outer", None, &["why the next"]),
+                    failure("a_silent_one", None, &[]),
+                ],
+                "{output}"
+            );
+            assert_eq!(read.tests_ran, Some(91), "{output}");
+            assert_eq!(read.started_and_not_finished, Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn a_run_cut_off_inside_a_failed_test_that_printed_a_failed_run_gives_only_the_real_ones() {
+    let whole = a_run_with_two_failed(
+        "test outer ... FAILED\ntest outer2 ... FAILED\n",
+        A_WHOLE_FAILED_RUN,
+    );
+    let (cut, _) = whole.split_once("why outer2").unwrap();
+    let read = known(cut);
+    let names: Vec<&str> = read
+        .failures
+        .iter()
+        .map(|failure| failure.name.as_str())
+        .collect();
+    assert_eq!(names, ["outer", "outer2"]);
+    assert_eq!(read.tests_ran, Some(2));
+}
+
+#[test]
+fn a_quoted_list_that_ends_in_text_stays_in_the_message() {
+    let read = known(
+        "running 1 test
+test t ... FAILED
+
+failures:
+
+---- t stdout ----
+thread 't' (2) panicked at src/t.rs:2:2:
+wanted
+failures:
+    other
+and got this
+
+
+failures:
+    t
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+",
+    );
+    assert_eq!(
+        read.failures,
+        [failure(
+            "t",
+            Some(("src/t.rs", 2)),
+            &["wanted", "failures:", "    other", "and got this"]
+        )]
+    );
+}
+
 #[test]
 fn a_test_whose_output_is_not_captured_keeps_its_panic() {
     let read = known(
@@ -286,6 +445,12 @@ fn what_a_passing_test_printed_is_no_failure() {
         1,
     );
     assert_eq!(known(output).failures, [adds_up("first", 1)]);
+    let quoting = known(format!(
+        "running 1 test\ntest t ... ok\n\nsuccesses:\n\n---- t stdout ----\n{A_WHOLE_FAILED_RUN}\n\nsuccesses:\n    t\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    ));
+    assert_eq!(quoting.tests_ran, Some(1));
+    let names: Vec<String> = quoting.failures.into_iter().map(|it| it.name).collect();
+    assert_eq!(names, Vec::<String>::new());
 }
 
 #[test]

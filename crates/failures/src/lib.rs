@@ -49,6 +49,7 @@ struct Shown {
 #[derive(Default)]
 struct Found {
     failures: Vec<Shown>,
+    printed_by_passing_tests: Vec<RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     tests_ran: Option<u64>,
 }
@@ -86,19 +87,23 @@ pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
 
 fn together(found: Vec<Found>) -> WhatFailed {
     let mut shown: Vec<Shown> = Vec::new();
+    let mut printed_by_passing_tests: Vec<RangeInclusive<usize>> = Vec::new();
     let mut all = WhatFailed::default();
     for format in found {
-        let printed_by_a_failure = |on: &RangeInclusive<usize>| {
+        let printed_by_a_test = |on: &RangeInclusive<usize>| {
             shown
                 .iter()
-                .any(|outer| outer.on.contains(on.start()) && outer.on.contains(on.end()))
+                .map(|outer| &outer.on)
+                .chain(&printed_by_passing_tests)
+                .any(|outer| outer.contains(on.start()) && outer.contains(on.end()))
         };
         let of_its_own: Vec<Shown> = format
             .failures
             .into_iter()
-            .filter(|inner| !printed_by_a_failure(&inner.on))
+            .filter(|inner| !printed_by_a_test(&inner.on))
             .collect();
         shown.extend(of_its_own);
+        printed_by_passing_tests.extend(format.printed_by_passing_tests);
         all.started_and_not_finished
             .extend(format.started_and_not_finished);
         if let Some(ran) = format.tests_ran {

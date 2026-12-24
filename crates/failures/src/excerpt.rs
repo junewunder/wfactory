@@ -18,6 +18,12 @@ impl Excerpt {
         self.0.push(kept);
     }
 
+    pub fn extend(&mut self, more: Excerpt) {
+        for line in more.0 {
+            self.push(&line);
+        }
+    }
+
     pub fn into_lines(self) -> Vec<String> {
         self.0
     }
