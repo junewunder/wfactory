@@ -304,6 +304,7 @@ Everything it promises nothing about is the factory's own Rust.
   wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
   When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
+  `machine set` changes a slot's limit or the reserve for every factory on the machine: a job that waits sees it at its next look, and a job that runs is never stopped for it.
   When the disk holding the state directory runs low, `status` asks the owner to free space.
   Lanes then also remove the ignored files, such as build output, from the work trees of waiting units with no running job, longest wait first, until enough is free.
   With less still, new jobs wait for space or are refused, and a job that waits frees space the same way.

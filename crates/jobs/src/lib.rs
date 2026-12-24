@@ -7,6 +7,7 @@ mod folder_wait;
 mod follow;
 mod line;
 mod machine;
+mod machine_change;
 mod memory_hold;
 mod reservation;
 mod types;
@@ -40,6 +41,9 @@ pub use crate::line::{
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
+};
+pub use crate::machine_change::{
+    Change, LastChange, Limit, NotChanged, change_limit, last_changes,
 };
 use crate::memory_hold::any_memory_is_held;
 pub use crate::memory_hold::{HeldForACheck, MEMORY_HOLD_EVENT};
@@ -990,15 +994,7 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn tagged_from(&self, prefix: &str) -> Result<Vec<Job>, Error> {
-        let rows: Vec<JobRow> = self
-            .store
-            .sql()?
-            .prepare(&format!(
-                "SELECT {JOB_COLUMNS} FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id"
-            ))?
-            .query_map(params![prefix], JobRow::read)?
-            .collect::<Result<_, _>>()?;
-        rows.into_iter().map(JobRow::into_job).collect()
+        jobs_tagged_from(self.store.sql()?, prefix)
     }
 
     pub fn show(&self, id: JobId) -> Result<(Job, Vec<Transition>), Error> {
@@ -1447,6 +1443,16 @@ pub fn stopped_past_limit(conn: &Connection, id: JobId) -> Result<Option<SignedD
             })
         })
         .transpose()
+}
+
+pub fn jobs_tagged_from(conn: &Connection, prefix: &str) -> Result<Vec<Job>, Error> {
+    let rows: Vec<JobRow> = conn
+        .prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM job WHERE substr(tag, 1, length(?1)) = ?1 ORDER BY id"
+        ))?
+        .query_map(params![prefix], JobRow::read)?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter().map(JobRow::into_job).collect()
 }
 
 pub fn load_job(conn: &Connection, id: JobId) -> Result<Job, Error> {

@@ -222,6 +222,7 @@ field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
 field ChecksAt::commit: String
+field ChecksAt::stack_gates: Vec<LatestStackGate>
 field Child::key: String
 field Child::unit: Unit
 field ClaudeCode::effort: Option<Effort>
@@ -313,6 +314,13 @@ field LatestCheck::no_verdict_since: Option<NoVerdictRun>
 field LatestCheck::tree: Option<String>
 field LatestCheck::unit: UnitId
 field LatestCheck::verdict: Option<CheckVerdict>
+field LatestStackGate::at: jiff::Timestamp
+field LatestStackGate::command: Vec<String>
+field LatestStackGate::commit: String
+field LatestStackGate::commits_back: u32
+field LatestStackGate::holds_at: String
+field LatestStackGate::job: JobId
+field LatestStackGate::verdict: CheckVerdict
 field ListedIssues::checkout: &'a std::path::Path
 field ListedIssues::open: &'a [Issue]
 field ListedIssues::pull_requests: &'a [OpenPullRequest]
@@ -2484,6 +2492,7 @@ impl Clone for Landed
 impl Clone for LanderOf
 impl Clone for LaneKind
 impl Clone for LatestCheck
+impl Clone for LatestStackGate
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -2896,6 +2905,7 @@ impl Eq for LabelFilter
 impl Eq for Landed
 impl Eq for LanderOf
 impl Eq for LatestCheck
+impl Eq for LatestStackGate
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -3240,6 +3250,7 @@ impl PartialEq for LabelFilter
 impl PartialEq for Landed
 impl PartialEq for LanderOf
 impl PartialEq for LatestCheck
+impl PartialEq for LatestStackGate
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -3622,6 +3633,7 @@ impl serde::Serialize for Judged
 impl serde::Serialize for Keeps
 impl serde::Serialize for Keyed
 impl serde::Serialize for LatestCheck
+impl serde::Serialize for LatestStackGate
 impl serde::Serialize for MayChange
 impl serde::Serialize for Measured
 impl serde::Serialize for MergeMethod
@@ -3821,6 +3833,7 @@ impl std::fmt::Debug for Landed
 impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
 impl std::fmt::Debug for LatestCheck
+impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -4261,6 +4274,7 @@ struct LabelFilter, open
 struct Landed
 struct LaneKind
 struct LatestCheck, open
+struct LatestStackGate, open
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open

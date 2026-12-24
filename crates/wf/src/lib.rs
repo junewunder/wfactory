@@ -20,6 +20,7 @@ mod job;
 mod job_run;
 mod like;
 mod logging;
+mod machine_limits;
 mod mcp;
 mod meant;
 mod move_back;
@@ -55,7 +56,7 @@ use clap::{CommandFactory, FromArgMatches};
 use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::output::Output;
 
-pub use crate::checks::ChecksAt;
+pub use crate::checks::{ChecksAt, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
 pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
@@ -137,7 +138,10 @@ pub fn plain_main(revision: Revision) -> ExitCode {
                 state_dir,
                 clock,
                 jobs::DEFAULT_MEMORY_RESERVE,
-                &commands::FactoryKnows::default(),
+                &commands::FactoryKnows {
+                    machine_file: Some(&jobs::machine_file()),
+                    ..commands::FactoryKnows::default()
+                },
                 &acting,
                 out,
             )
