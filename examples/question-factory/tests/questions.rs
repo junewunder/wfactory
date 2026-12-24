@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_question-factory");
 const MONEY: &str = "pub fn parse_price(text: &str) -> Option<u64> {\n    text.parse().ok()\n}\n";
@@ -91,7 +92,7 @@ impl Shop {
     }
 
     fn factory(&self, args: &[&str]) -> Value {
-        let output = Command::new("timeout")
+        let output = command_in_world("timeout", &self.root)
             .args(["--kill-after=10", "240", FACTORY, "--json"])
             .args(args)
             .current_dir(&self.repo)

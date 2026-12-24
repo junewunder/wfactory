@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
+use test_services::command_in_world;
 use tracker::Tracker;
 
 #[expect(
@@ -16,7 +17,7 @@ fn wall_clock() -> Timestamp {
 }
 
 fn submit(state_dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wf"));
+    let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir);
     command
         .arg("submit")
         .args(args)

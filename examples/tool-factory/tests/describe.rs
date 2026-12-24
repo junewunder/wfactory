@@ -1,14 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::process::Command;
-
 use serde_json::Value;
+use test_services::command_in_world;
 
 const SOURCE: &str = include_str!("../src/main.rs");
 
 fn describe(group: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_tool-factory"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_tool-factory"), dir.path())
         .args(["describe", group, "--json"])
         .current_dir(dir.path())
         .env_remove("WF_STATE_DIR")

@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 use store::Store;
+use test_services::command_in_world;
 use tracker::{
     AskedBy, FencePullRequest, NewFence, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP,
     QuestionOption, Runs, StopTime, Tracker, Up,
@@ -98,7 +99,7 @@ impl Checkout {
         let path = [self.at().join("bin"), built.to_path_buf()]
             .into_iter()
             .chain(std::env::split_paths(&path));
-        Command::new(program)
+        command_in_world(program, self.at())
             .args(args)
             .current_dir(self.at())
             .env("PATH", std::env::join_paths(path).unwrap())

@@ -14,12 +14,14 @@ mod machine_list;
 mod migration_lint;
 mod pinned_texts;
 mod program_lint;
+mod revision_lint;
 mod sentence_lines;
 mod state_lint;
 mod test_items;
 mod test_run;
 #[cfg(test)]
 mod workspace_members;
+mod world_lint;
 mod worth;
 
 use std::path::{Path, PathBuf};
@@ -48,6 +50,8 @@ const STEPS: &[Step] = &[
     Step::reads("branch name lint", check_branch_names),
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", check_programs),
+    Step::reads("test world lint", check_worlds),
+    Step::reads("checked-out commit lint", check_revisions),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
     Step::reads("experiment records", check_experiments),
@@ -360,6 +364,31 @@ fn check_programs(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", written.path.display(), written.line);
     }
     bail!(program_lint::MESSAGE)
+}
+
+fn check_worlds(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = world_lint::scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for started in &found {
+        eprintln!("{}:{}", started.path.display(), started.line);
+    }
+    bail!(world_lint::MESSAGE)
+}
+
+fn check_revisions(root: &Path) -> anyhow::Result<()> {
+    let manifests = files::with_extension(root, "toml")?;
+    let sources = files::with_extension(root, "rs")?;
+    let found = revision_lint::scan(root, &manifests, &sources)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for follows in &found {
+        eprintln!("{}: {}", follows.path.display(), follows.what);
+    }
+    bail!(revision_lint::MESSAGE)
 }
 
 fn check_migrations(root: &Path) -> anyhow::Result<()> {

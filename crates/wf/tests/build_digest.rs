@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 use tempfile::TempDir;
+use test_services::command_in_world;
 
 const WF: &str = env!("CARGO_BIN_EXE_wf");
 
@@ -37,7 +38,7 @@ impl World {
     }
 
     fn start(&self, state: &str) -> Command {
-        let mut command = Command::new(WF);
+        let mut command = command_in_world(WF, self.root.path());
         command
             .args(["tracker", "list"])
             .env("WF_STATE_DIR", self.root.path().join(state))

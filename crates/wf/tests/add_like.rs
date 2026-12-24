@@ -1,15 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use store::Store;
+use test_services::command_in_world;
 use tracker::{Tracker, UnitId};
 
 fn run(state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -233,7 +234,7 @@ fn a_unit_made_from_an_issue_is_refused_with_a_command_that_queues_the_issue_aga
     assert_eq!(units(state), 1);
 
     let (_, command) = told.trim_end().split_once("run: ").unwrap();
-    let ran = Command::new("sh")
+    let ran = command_in_world("sh", state)
         .args(["-c", &format!("\"$WF\" {command}")])
         .env("WF", env!("CARGO_BIN_EXE_wf"))
         .env("WF_STATE_DIR", state)

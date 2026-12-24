@@ -225,8 +225,8 @@ mod tests {
                 "start_job (mcp__wf__start_job) with name build,",
             ),
             (
-                "cargo test  -p lane --test   pull_request",
-                "with name test and target -p lane --test pull_request,",
+                "cargo test  -p lane --test   pull_request_lands",
+                "with name test and target -p lane --test pull_request_lands,",
             ),
             (
                 "cargo test",
@@ -241,10 +241,10 @@ mod tests {
             "cargo",
             "cargo build",
             "cargo test -p lane",
-            "cargo test -p lane --test pull_request one_test",
-            "cargo test -p lane --test pull_request -- one_test",
-            "cargo test -p lane --test pull_request | tail",
-            "cargo test\n-p lane --test pull_request",
+            "cargo test -p lane --test pull_request_lands one_test",
+            "cargo test -p lane --test pull_request_lands -- one_test",
+            "cargo test -p lane --test pull_request_lands | tail",
+            "cargo test\n-p lane --test pull_request_lands",
             "cargo test -p nope --lib",
         ] {
             assert_eq!(refused(offered(), command), None, "{command:?}");

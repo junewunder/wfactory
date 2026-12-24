@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const SOURCE: &str = include_str!("../src/main.rs");
 
@@ -20,7 +21,7 @@ fn repository() -> tempfile::TempDir {
 }
 
 fn toy(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_toy"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_toy"), dir)
         .args(args)
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")

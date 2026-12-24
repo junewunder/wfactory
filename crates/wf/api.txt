@@ -1552,7 +1552,7 @@ fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> 
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory, in impl Factory
-fn Factory::main(self) -> std::process::ExitCode, in impl Factory
+fn Factory::main(self, Revision) -> std::process::ExitCode, in impl Factory
 fn Factory::max_attempts(self, u32) -> Factory, in impl Factory
 fn Factory::max_refusals(self, u32) -> Factory, in impl Factory
 fn Factory::max_sessions(self, u32) -> Factory, in impl Factory
@@ -1725,6 +1725,8 @@ fn Resolver::patterns(&self) -> &[String], in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
+fn Revision::names_this_program(self), in impl Revision
+fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
 fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy
 fn RunCopy::revision(&self) -> Result<&str, &str>, in impl RunCopy
@@ -1903,6 +1905,7 @@ fn Writer::commit(self, &std::path::Path) -> Result<(), CacheError>, in impl Wri
 fn Writer::key(&self) -> &Key, in impl Writer<'_>
 fn Writer::scratch_dir(&self) -> Result<std::path::PathBuf, CacheError>, in impl Writer<'_>
 fn add_unit(&std::path::Path, &str, &str, &str) -> anyhow::Result<i64>
+fn checked_out::commit(proc_macro::TokenStream) -> proc_macro::TokenStream
 fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
@@ -1989,7 +1992,7 @@ fn os::promised::Curve::most_from(&self, u32) -> u64, in impl os::promised::Curv
 fn os::promised::Curve::peak(&self) -> u64, in impl os::promised::Curve
 fn parse_issue(&str, &str) -> Result<Issue, lane::error::Error>
 fn parse_report_window(&str) -> Result<jiff::SignedDuration, String>
-fn plain_main() -> std::process::ExitCode
+fn plain_main(Revision) -> std::process::ExitCode
 fn report::LoggedCall::directory<'a>(&'a self, &'a std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> Option<&'a std::path::Path>, in impl report::LoggedCall
 fn report::LoggedCall::edits(&self, &std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> bool, in impl report::LoggedCall
 fn report::LoggedCall::input_reached_limit(&self) -> bool, in impl report::LoggedCall
@@ -2156,6 +2159,7 @@ impl Clone for Reply
 impl Clone for Resolver
 impl Clone for ReviewAsk
 impl Clone for Reviewed
+impl Clone for Revision
 impl Clone for Run
 impl Clone for RunCheck
 impl Clone for RunCopy
@@ -2345,6 +2349,7 @@ impl Copy for PermissionMode
 impl Copy for Plan
 impl Copy for QuestionId
 impl Copy for QueueHeld
+impl Copy for Revision
 impl Copy for Submitter
 impl Copy for Tier
 impl Copy for ToolFn
@@ -2489,6 +2494,7 @@ impl Eq for Reply
 impl Eq for Resolver
 impl Eq for ReviewAsk
 impl Eq for Reviewed
+impl Eq for Revision
 impl Eq for Run
 impl Eq for RunCheck
 impl Eq for RunCopy
@@ -2779,6 +2785,7 @@ impl PartialEq for Reply
 impl PartialEq for Resolver
 impl PartialEq for ReviewAsk
 impl PartialEq for Reviewed
+impl PartialEq for Revision
 impl PartialEq for Run
 impl PartialEq for RunCheck
 impl PartialEq for RunCopy
@@ -3283,6 +3290,7 @@ impl std::fmt::Debug for Reply
 impl std::fmt::Debug for Resolver
 impl std::fmt::Debug for ReviewAsk
 impl std::fmt::Debug for Reviewed
+impl std::fmt::Debug for Revision
 impl std::fmt::Debug for Run
 impl std::fmt::Debug for RunCheck
 impl std::fmt::Debug for RunCopy
@@ -3635,6 +3643,7 @@ struct Ran, open
 struct RedAtBase, open
 struct Resolver
 struct ReviewAsk, open
+struct Revision
 struct Run, open
 struct RunCheck, open
 struct RunCopy

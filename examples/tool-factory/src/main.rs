@@ -83,9 +83,9 @@ fn main() -> ExitCode {
                 input_schema: json!({ "type": "object" }),
                 call: ToolFn::Anywhere(count_words),
             })
-            .main()
+            .main(wf::revision!())
     } else {
-        factory.main()
+        factory.main(wf::revision!())
     }
 }
 

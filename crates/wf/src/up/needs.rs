@@ -27,7 +27,7 @@ pub fn warn_about_older_wf() {
     } else {
         return;
     };
-    let install = store::install_wf(store::WFACTORY_REV);
+    let install = store::install_wf(store::wfactory_rev());
     tracing::warn!(name: "up.older_wf", "{reason}. Upgrade wf with\n{install}\n");
 }
 

@@ -129,7 +129,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> std::process::Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(args)
             .current_dir(self.dir.path())
