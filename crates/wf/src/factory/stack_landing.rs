@@ -90,6 +90,7 @@ impl Factory {
             },
             check,
             quick_check: self.stack_lander_quick_check.as_ref(),
+            same_check: &self.stack_lander_same_check,
             env: self.passed_env(),
             output_dir: state_dir.join(lane::JOBS_DIR),
             poll: self.poll,

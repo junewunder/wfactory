@@ -52,6 +52,8 @@ mod outage;
 mod owner;
 mod owner_calls;
 mod owner_check;
+mod picture_links;
+mod pictures;
 mod preview;
 mod pull_request;
 mod red_at_base;
@@ -95,6 +97,7 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
+pub use crate::already_passed::passed_before;
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
@@ -192,6 +195,10 @@ pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
+pub use crate::pictures::{
+    Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
+    PICTURES_STEP, keep_picture, picture_link,
+};
 pub use crate::preview::{
     Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
     preview,
@@ -355,6 +362,7 @@ pub struct Settings {
     pub pause_below: u32,
     pub probes: Vec<String>,
     pub gh: Gh,
+    pub download: Download,
     pub builds_kept_unused: SignedDuration,
     pub build: os::ThisBuild,
 }
@@ -390,6 +398,7 @@ impl Settings {
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
             gh: Gh::default(),
+            download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),
         }

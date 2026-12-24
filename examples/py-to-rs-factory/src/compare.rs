@@ -1,10 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use py_to_rs_factory::{Bench, Difference, Exchanged, Original, Verdict, read_input};
+use crate::record;
+use py_to_rs_factory::{Bench, Difference, Exchanged, Original, Recording, Verdict, read_input};
 use wf::anyhow::{Context, bail};
-use wf::clap::{Arg, ArgMatches, Command, value_parser};
+use wf::clap::{Arg, ArgGroup, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
 
 const DIFFERENT: u8 = 1;
@@ -21,7 +22,7 @@ const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("compare")
-            .about("Ask a Python function and its Rust port the same inputs: exits 0 if every answer is the same, 1 if one differs or the port does not compile, 75 if they could not be compared")
+            .about("Ask a Python function, or its recording, and its Rust port the same inputs: exits 0 if every answer is the same, 1 if one differs or the port does not compile, 75 if they could not be compared")
             .arg(
                 Arg::new("original")
                     .value_name("MODULE:FUNCTION")
@@ -49,9 +50,20 @@ pub fn register(factory: Factory) -> Factory {
                 Arg::new("inputs")
                     .long("inputs")
                     .value_name("FILE")
-                    .required(true)
                     .value_parser(value_parser!(PathBuf))
-                    .help("One input a line, its arguments separated by tabs, each written as text \"caf\\u{e9}\", whole -4, real 0.5, truth true or nothing"),
+                    .help("Ask the original too, on one input a line, its arguments separated by tabs, each written as text \"caf\\u{e9}\", whole -4, real 0.5, truth true or nothing"),
+            )
+            .arg(
+                Arg::new("recording")
+                    .long("recording")
+                    .value_name("FILE")
+                    .value_parser(value_parser!(PathBuf))
+                    .help("Take the inputs and the original's answers from a file that record wrote, and ask only the port"),
+            )
+            .group(
+                ArgGroup::new("asked")
+                    .args(["inputs", "recording"])
+                    .required(true),
             )
             .arg(
                 Arg::new("seconds")
@@ -66,7 +78,7 @@ pub fn register(factory: Factory) -> Factory {
     )
 }
 
-fn module_and_function(written: &str) -> Result<(String, String), String> {
+pub fn module_and_function(written: &str) -> Result<(String, String), String> {
     let is_name = |name: &str| {
         !name.starts_with(|first: char| first.is_numeric())
             && !name.is_empty()
@@ -94,35 +106,59 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         .get_one::<(String, String)>("original")
         .context("compare needs MODULE:FUNCTION")?;
     let library = path("library")?;
-    let inputs = read_inputs(path("inputs")?)?;
     let port = path("port")?;
     let bench = Bench {
         answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
         ..Bench::default()
     };
-    let original = Original {
-        library,
-        module,
-        function,
+    let (asked, verdict) = match matches.get_one::<PathBuf>("recording") {
+        Some(path) => {
+            let recording = read_recording(path, &format!("{module}:{function}"), library)?;
+            let asked = Asked {
+                count: recording.cases.len(),
+                unstable: recording.unstable,
+                from: "recording",
+                lines_before: recording.lines_before_the_cases(),
+            };
+            let verdict = bench.judge_as_recorded(function, port, recording.cases);
+            (asked, verdict)
+        }
+        None => {
+            let inputs = read_inputs(path("inputs")?)?;
+            let asked = Asked {
+                count: inputs.len(),
+                unstable: 0,
+                from: "inputs",
+                lines_before: 0,
+            };
+            let original = Original {
+                library,
+                module,
+                function,
+            };
+            (asked, bench.judge(&original, port, &inputs))
+        }
     };
-    let verdict = bench.judge(&original, port, &inputs);
     let (exit_code, human, mut json) = match verdict {
         Verdict::Same => (
             ExitCode::SUCCESS,
-            format!("same: the answers to all {} inputs", inputs.len()),
-            json!({"verdict": "same", "asked": inputs.len()}),
+            format!("same: the answers to all {} inputs", asked.count),
+            json!({"verdict": "same", "asked": asked.count}),
         ),
         Verdict::Different {
             first,
             later,
-            asked,
+            asked: answered,
         } => (
             ExitCode::from(DIFFERENT),
-            describe(&first, &later, asked, inputs.len()),
+            describe(&first, &later, answered, &asked),
             json!({
                 "verdict": "different",
-                "asked": asked,
-                "differences": std::iter::once(&first).chain(&later).map(as_json).collect::<Vec<_>>(),
+                "asked": answered,
+                "differences": std::iter::once(&first)
+                    .chain(&later)
+                    .map(|difference| as_json(difference, &asked))
+                    .collect::<Vec<_>>(),
             }),
         ),
         Verdict::NoPort => (
@@ -141,12 +177,58 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         ),
         Verdict::CouldNotRun { why } => bail!("could not compare: {why}"),
     };
-    json["not_compared"] = json!(NOT_COMPARED);
+    let mut not_compared: Vec<String> = NOT_COMPARED.map(String::from).to_vec();
+    if asked.unstable > 0 {
+        not_compared.push(format!(
+            "{} inputs the original answers differently from run to run",
+            asked.unstable
+        ));
+    }
+    json["not_compared"] = json!(not_compared);
     hand.show(
-        &format!("not compared: {}\n{human}", NOT_COMPARED.join(", ")),
+        &format!("not compared: {}\n{human}", not_compared.join(", ")),
         &json,
     )?;
     Ok(exit_code)
+}
+
+struct Asked {
+    count: usize,
+    unstable: usize,
+    from: &'static str,
+    lines_before: usize,
+}
+
+fn read_recording(path: &Path, original: &str, library: &Path) -> anyhow::Result<Recording> {
+    let shown = path.display();
+    let recorded = path.parent().unwrap_or(Path::new(""));
+    let again = || {
+        format!(
+            "record it again: {}",
+            record::command_line(original, library, recorded)
+        )
+    };
+    let recording = std::fs::read_to_string(path)
+        .map_err(|error| error.to_string())
+        .and_then(|written| Recording::read(&written))
+        .map_err(|why| {
+            anyhow::anyhow!("the recording {shown} cannot be used: {why}. {}", again())
+        })?;
+    if recording.original != original {
+        bail!(
+            "the recording {shown} is of {}, not of {original}. {}",
+            recording.original,
+            again()
+        );
+    }
+    if recording.cases.is_empty() {
+        bail!(
+            "could not compare: the recording {shown} holds no case. {original} is unstable: it answered {} of the {} inputs drawn differently when asked twice",
+            recording.unstable,
+            recording.drawn
+        );
+    }
+    Ok(recording)
 }
 
 fn read_inputs(path: &PathBuf) -> anyhow::Result<Vec<Vec<Exchanged>>> {
@@ -167,19 +249,20 @@ fn read_inputs(path: &PathBuf) -> anyhow::Result<Vec<Vec<Exchanged>>> {
         .collect()
 }
 
-fn describe(first: &Difference, later: &[Difference], asked: usize, inputs: usize) -> String {
+fn describe(first: &Difference, later: &[Difference], answered: usize, asked: &Asked) -> String {
     let mut human = format!(
-        "different: {} of the {asked} inputs asked, of {inputs} in all\n",
-        later.len() + 1
+        "different: {} of the {answered} inputs asked, of {} in all\n",
+        later.len() + 1,
+        asked.count
     );
     if let Some(last) = later.last() {
-        human.push_str(&format!("the last difference, {}\n", shown(last)));
+        human.push_str(&format!("the last difference, {}\n", shown(last, asked)));
     }
-    human.push_str(&format!("the first difference, {}", shown(first)));
+    human.push_str(&format!("the first difference, {}", shown(first, asked)));
     human
 }
 
-fn shown(difference: &Difference) -> String {
+fn shown(difference: &Difference, asked: &Asked) -> String {
     let Difference {
         input_number,
         input,
@@ -193,7 +276,9 @@ fn shown(difference: &Difference) -> String {
         .count();
     let from = alike.saturating_sub(SHOWN_BEFORE_THE_DIFFERENCE);
     format!(
-        "on line {input_number} of the inputs\n  input:    {}\n  original: {}\n  port:     {}",
+        "on line {} of the {}\n  input:    {}\n  original: {}\n  port:     {}",
+        asked.lines_before + input_number,
+        asked.from,
         excerpt(input, 0, VALUE_SHOWN_CHARACTERS),
         excerpt(original, from, VALUE_SHOWN_CHARACTERS),
         excerpt(port, from, VALUE_SHOWN_CHARACTERS)
@@ -214,9 +299,9 @@ fn excerpt(text: &str, from: usize, most: usize) -> String {
     )
 }
 
-fn as_json(difference: &Difference) -> Value {
+fn as_json(difference: &Difference, asked: &Asked) -> Value {
     json!({
-        "line": difference.input_number,
+        "line": asked.lines_before + difference.input_number,
         "input": difference.input,
         "original": difference.original,
         "port": difference.port,

@@ -930,6 +930,22 @@ A port cannot send itself SIGKILL by accident, so that is read as memory running
 A difference already found stands.
 The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
+### The second run of an original has its clock moved
+
+Two runs a moment apart read the same date, so a function that asks what day it is looks stable, and hash seeds do not change that.
+The clock is moved under Python, where every way to read the time ends, because a patch in Python misses the modules written in C.
+A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
+When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
+
+### A recording depends on whole files along the imports
+
+Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
+So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
+A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Folders behind links count too.
+Data files the library reads, installed packages and environment variables are not covered.
+The cost: an edit to an unrelated function in one of those files asks for the recording again.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
@@ -1202,11 +1218,12 @@ Given up: a stall under a second, and the count of a follower that dies, or read
 ### The harness's tests run their jobs from a stand-in for systemd
 
 A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
-The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
-One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+The tests of `crates/harness` ask what a program does, so a python program runs their jobs.
+Each call starts Python anew, so it imports one compiled module all tests share, without the slow `json`.
+One table of jobs runs on it and on real systemd, or it could drift.
 A job waits there until its starter has ended, or a lane killed in between never logs its session.
 A memory cap is taken and not enforced, because every stack gate has one.
-A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+A fence or a user service is refused, naming the real systemd.
 
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
@@ -1217,6 +1234,14 @@ The first request can still get through later, but systemd refuses a second unit
 A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone.
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
+
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
 
 ### A read of the service manager is asked twice, the second time for longer
 
@@ -1523,6 +1548,15 @@ It is derived when the record is written, so a trial's frozen record gets it too
 A comment between two of the owner's counts as an earlier proposal, since the first may only be a question.
 The body is listed there too, for its options on that choice and not for the rest of what it asks.
 
+### A picture is fetched only from GitHub's own hosts, and matched by its upload's id
+
+Fetching any address in an issue would let its author make the machine call it.
+So wf takes an address only from GitHub's rendered text, only on the two hosts GitHub serves uploads from, and follows no redirect.
+The id in the trusted text and in that address must agree, so an edit made in between adds no picture.
+The address opens a private picture for some minutes, so it stays out of the journal, the log and the process list.
+A picture that cannot be had is left out and the session told so, because the text may be enough.
+The bytes are kept beside the store, which is copied whole before each move to another build.
+
 ### Two gatherings are compared by their texts
 
 A comment's creation time misses an edit, and GitHub's edited flag stays set from an edit made before the first gathering.
@@ -1743,6 +1777,15 @@ The second gate costs one gate for each that is really broken.
 On a broken branch it waits for the next round, since one that mends the branch may land first.
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
+
+### The stack lander takes a unit's pass on the same files
+
+With nothing landed since, a merge gives exactly the files its unit's check passed on: 5 of 20 stack gates in one day checked such files again.
+wf cannot tell a flag that changes nothing from one that does, so the factory says which check is the same.
+A recorded reuse of a pass is no run of its own, or it would hide a failure between the two.
+Such a landing does not show that the check can run on this machine now.
+Here `--locked` sits in the `xtask` alias: without it a unit's check mends a stale lock file and passes.
+The cost: after changing a dependency, have cargo write the lock file before `cargo xtask` runs.
 
 ### A stack without a verdict is split only once the branch gets one
 
@@ -2076,3 +2119,16 @@ The questions and stuck units also change as the owner acts on them.
 So the summary is a file written at the end, and never worked out later from the store.
 When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none.
 An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.
+
+### The status page takes markup and text through two functions, and tells the browser to load nothing
+
+A title can come from an issue somebody else wrote, and the page opens in the owner's browser.
+Escaping at each place a title is shown fails at the one place that forgets.
+So the function for markup takes only `&'static str`, and everything read from the store has one way in, which escapes it.
+The page's content policy is a second guard: markup that got through all the same could still run or load nothing.
+
+### A page of titles leaves out a question's options and a stuck unit's cause
+
+`--titles-only` is for a page that goes where others can read it.
+An option says what would change, and a program names its causes, so both can tell what the title does not.
+The page keeps titles, ids, times, states and the names of lanes, steps, checks and faults.

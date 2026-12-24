@@ -5,8 +5,9 @@ pub mod fake_gh;
 mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
@@ -905,6 +906,34 @@ pub fn remote_head(harness: &Harness) -> String {
 
 pub fn remote_file(harness: &Harness, file: &str) -> String {
     git(&harness.origin, &["show", &format!("main:{file}")])
+}
+
+pub fn commits_straight_to(
+    repository: &Path,
+    branch: &str,
+    from: &str,
+    file: &str,
+    content: &str,
+) -> String {
+    let mut import = Command::new("git")
+        .args(["fast-import", "--quiet", "--force"])
+        .current_dir(repository)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let commit = format!(
+        "commit refs/heads/{branch}\nmark :1\ncommitter test <test@localhost> {} +0000\ndata {}\n{file}\nfrom {from}\nM 100644 inline {file}\ndata {}\n{content}\nget-mark :1\n",
+        start().as_second(),
+        file.len(),
+        content.len(),
+    );
+    let mut stdin = import.stdin.take().unwrap();
+    stdin.write_all(commit.as_bytes()).unwrap();
+    drop(stdin);
+    let output = import.wait_with_output().unwrap();
+    assert!(output.status.success(), "git fast-import: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {

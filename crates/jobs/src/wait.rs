@@ -22,6 +22,7 @@ pub const CALLER_STOPPED_ASKING: &str = "its caller stopped asking";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Lacks {
     pub disk: bool,
+    pub turn: bool,
     pub unseen: bool,
     pub memory: Option<u64>,
     pub slots: Vec<String>,
@@ -32,11 +33,8 @@ impl NoRoom {
         Lacks {
             disk: self.room.disk.refuses(),
             unseen: self.room.unseen.is_some(),
-            memory: self
-                .expected
-                .as_ref()
-                .filter(|expected| !self.room.has_memory_for(expected))
-                .map(|expected| expected.size),
+            turn: self.lock_busy.is_some(),
+            memory: self.lacks_memory().map(|expected| expected.size),
             slots: self
                 .room
                 .full_slots(&self.slots)
@@ -52,6 +50,9 @@ impl Display for Lacks {
         let mut lacks: Vec<String> = Vec::new();
         if self.disk {
             lacks.push(String::from("disk space"));
+        }
+        if self.turn {
+            lacks.push(String::from("its turn at the machine's admission lock"));
         }
         if self.unseen {
             lacks.push(String::from(

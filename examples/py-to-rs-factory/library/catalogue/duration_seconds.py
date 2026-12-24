@@ -3,7 +3,7 @@ import re
 PARTS = re.compile(r"(?:([0-9]{1,9})h)?(?:([0-9]{1,9})m)?(?:([0-9]{1,9})s)?")
 
 
-def duration_seconds(text):
+def duration_seconds(text: str) -> int:
     """Return the seconds in a duration such as 1h30m or 45s."""
     written = text.strip()
     parts = PARTS.fullmatch(written)

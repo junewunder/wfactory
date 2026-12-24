@@ -154,6 +154,7 @@ fn usual_factory() -> Result<Factory, String> {
         .program(KIND, issue_work::maintain)
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS)
+        .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     Ok(DefectReports::in_force().register(Splitting::in_force().register(parts(factory))))
@@ -346,6 +347,18 @@ mod tests {
     {
         let factory = usual_factory().map_err(wf::anyhow::Error::msg)?;
         assert_eq!(factory.stack_lander_resolvers(), resolvers()?);
+        Ok(())
+    }
+
+    #[test]
+    fn the_stack_lander_takes_a_pass_of_the_units_check_which_refuses_a_stale_lock_as_its_gate_does()
+    -> wf::anyhow::Result<()> {
+        let factory = usual_factory().map_err(wf::anyhow::Error::msg)?;
+        assert_eq!(factory.stack_lander_same_check(), [check()]);
+        assert!(
+            include_str!("../../../.cargo/config.toml").contains("xtask = \"run --locked "),
+            "Keep --locked in the xtask alias: without it a unit's check rewrites a stale Cargo.lock and passes, and the stack lander would land the stale one on that pass"
+        );
         Ok(())
     }
 

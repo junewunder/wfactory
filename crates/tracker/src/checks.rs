@@ -91,6 +91,32 @@ impl RanAs {
 
 const NO_VERDICT: &str = "no_verdict";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    ReusesToo,
+    RunsAlone,
+}
+
+impl Counted {
+    fn ended_at(self) -> &'static str {
+        match self {
+            Counted::ReusesToo => "check_run.ended_at",
+            Counted::RunsAlone => {
+                "COALESCE((SELECT ended_at FROM job WHERE id = json_extract(effect.result, '$.job')), check_run.ended_at)"
+            }
+        }
+    }
+
+    fn admits(self) -> &'static str {
+        match self {
+            Counted::ReusesToo => "TRUE",
+            Counted::RunsAlone => {
+                "check_run.reused_from IS NULL AND check_run.reused_session_run IS NULL"
+            }
+        }
+    }
+}
+
 const IS_KEYED: &str =
     "(check_run.key IS NOT NULL OR json_extract(effect.input, '$.reads') IS NOT NULL)";
 
@@ -102,7 +128,8 @@ pub fn verdict_at_commit(
     command: &[String],
     at: CommitTree<'_>,
 ) -> Result<Option<VerdictRun>, Error> {
-    verdict_run(conn, check, command, (Some(at.commit), at.tree), None)
+    let at = (Some(at.commit), at.tree);
+    verdict_run(conn, check, command, at, None, Counted::ReusesToo)
 }
 
 fn verdict_run(
@@ -111,21 +138,24 @@ fn verdict_run(
     command: &[String],
     (commit, tree): (Option<&str>, &str),
     judged: Option<UnitId>,
+    counted: Counted,
 ) -> Result<Option<VerdictRun>, Error> {
+    let (ended_at, admits) = (counted.ended_at(), counted.admits());
     let command = serde_json::Value::from(command.to_vec()).to_string();
     let found: Option<VerdictRow> = conn
         .query_row(
             &format!(
                 "SELECT check_run.effect, check_run.verdict, check_run.unit,
                    COALESCE(json_extract(effect.result, '$.job'), check_run.reused_session_run),
-                   check_run.ended_at, json_extract(effect.result, '$.failures')
+                   {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures')
                  FROM check_run JOIN effect ON effect.id = check_run.effect
                  WHERE check_run.check_name = ?1
                    AND (check_run.commit_id = ?3
                      OR (check_run.tree_id = ?4 AND NOT {IS_KEYED} AND check_run.unit IS NOT ?5))
                    AND check_run.verdict IN ('pass', 'fail')
                    AND json_extract(effect.input, '$.command') = json(?2)
-                 ORDER BY check_run.ended_at DESC, check_run.effect DESC LIMIT 1"
+                   AND {admits}
+                 ORDER BY run_ended_at DESC, check_run.effect DESC LIMIT 1"
             ),
             rusqlite::params![check, command, commit, tree, judged.map(|unit| unit.0)],
             |row| {
@@ -198,7 +228,15 @@ impl Tracker<'_> {
         command: &[String],
         tree: &str,
     ) -> Result<Option<VerdictRun>, Error> {
-        self.verdict_run(check, command, (None, tree), None)
+        let on_tree = (None, tree);
+        verdict_run(
+            self.store.sql()?,
+            check,
+            command,
+            on_tree,
+            None,
+            Counted::RunsAlone,
+        )
     }
 
     fn verdict_run(
@@ -208,7 +246,14 @@ impl Tracker<'_> {
         at: (Option<&str>, &str),
         judged: Option<UnitId>,
     ) -> Result<Option<VerdictRun>, Error> {
-        verdict_run(self.store.sql()?, check, command, at, judged)
+        verdict_run(
+            self.store.sql()?,
+            check,
+            command,
+            at,
+            judged,
+            Counted::ReusesToo,
+        )
     }
 
     pub fn verdict_under(&self, key: &str) -> Result<Option<CheckVerdict>, Error> {

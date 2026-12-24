@@ -13,6 +13,9 @@ use crate::exchange::{Exchanged, written_input};
 const EXCHANGE: &str = include_str!("exchange.rs");
 const DRIVER: &str = include_str!("../drivers/driver.rs");
 const ASK_THE_ORIGINAL: &str = include_str!("../drivers/original.py");
+const CLOCK: &str = include_str!("../drivers/clock.rs");
+const LATER: Duration = Duration::from_secs(500 * 24 * 60 * 60 + 5 * 60 * 60 + 7 * 60 + 11);
+const RAISES: &str = "raises ";
 const STDERR: &str = "stderr";
 const STDERR_SHOWN_CHARACTERS: usize = 600;
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
@@ -32,6 +35,18 @@ pub struct Difference {
     pub input: String,
     pub original: String,
     pub port: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Case {
+    pub input: Vec<Exchanged>,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskedTwice {
+    pub cases: Vec<Case>,
+    pub unstable: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,19 +91,65 @@ impl Bench {
         port: &Path,
         inputs: &[Vec<Exchanged>],
     ) -> Verdict {
-        self.run(original, port, inputs)
-            .unwrap_or_else(|why| Verdict::CouldNotRun { why })
+        let judged = || {
+            arguments_of_each(inputs.iter().map(Vec::as_slice))?;
+            let scratch = self.scratch()?;
+            let heard = self.ask_the_original(scratch.path(), original, inputs, &Asking::FIRST)?;
+            self.ask_the_port(scratch.path(), original.function, port, &heard)
+        };
+        judged().unwrap_or_else(|why| Verdict::CouldNotRun { why })
     }
 
-    fn run(
+    pub fn judge_as_recorded(&self, function: &str, port: &Path, cases: Vec<Case>) -> Verdict {
+        let judged = || {
+            let heard = Heard {
+                answers: cases,
+                silence: None,
+            };
+            self.ask_the_port(self.scratch()?.path(), function, port, &heard)
+        };
+        judged().unwrap_or_else(|why| Verdict::CouldNotRun { why })
+    }
+
+    pub fn ask_twice(
         &self,
         original: &Original<'_>,
-        port: &Path,
         inputs: &[Vec<Exchanged>],
-    ) -> Result<Verdict, String> {
-        let arguments = arguments_of_each(inputs)?;
+    ) -> Result<AskedTwice, String> {
         let scratch = self.scratch()?;
-        let heard = self.ask_the_original(scratch.path(), original, inputs)?;
+        let clock = self.build_clock(scratch.path())?;
+        let ask = |asking: &Asking<'_>| {
+            let heard = self.ask_the_original(scratch.path(), original, inputs, asking)?;
+            heard.every_input_answered().map(|()| heard.answers)
+        };
+        let first = ask(&Asking::FIRST)?;
+        let second = ask(&Asking {
+            folder: "original-later",
+            hash_seed: "2",
+            clock: Some(&clock),
+        })?;
+        let asked = first.len();
+        let mut cases: Vec<Case> = first
+            .into_iter()
+            .zip(second)
+            .filter(|(first, second)| first.answer == second.answer)
+            .map(|(first, _)| first)
+            .collect();
+        let unstable = asked - cases.len();
+        if unstable > 0 && cases.iter().all(|case| case.answer.starts_with(RAISES)) {
+            cases.clear();
+        }
+        Ok(AskedTwice { cases, unstable })
+    }
+
+    fn ask_the_port(
+        &self,
+        scratch: &Path,
+        function: &str,
+        port: &Path,
+        heard: &Heard,
+    ) -> Result<Verdict, String> {
+        let arguments = arguments_of_each(heard.answers.iter().map(|case| case.input.as_slice()))?;
         let port = match std::fs::read(port) {
             Ok(code) => code,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -96,8 +157,8 @@ impl Bench {
             }
             Err(error) => return Err(format!("{}: {error}", port.display())),
         };
-        let dir = folder_in(scratch.path(), "port")?;
-        if let Some(output) = self.build(&dir, original.function, arguments, &port)? {
+        let dir = folder_in(scratch, "port")?;
+        if let Some(output) = self.build(&dir, function, arguments, &port)? {
             return heard
                 .every_input_answered()
                 .map(|()| Verdict::DoesNotBuild { output });
@@ -108,9 +169,10 @@ impl Bench {
 
         let mut differences = Vec::new();
         let mut asked = 0;
-        for Answered { input, answer } in &heard.answers {
+        for Case { input, answer } in &heard.answers {
             let input_number = asked + 1;
-            let (port, port_is_gone) = match asked_port.ask(input) {
+            let input = written_input(input);
+            let (port, port_is_gone) = match asked_port.ask(&input) {
                 Ok(answer) => (answer, false),
                 Err(Silence::Killed) if !differences.is_empty() => break,
                 Err(killed @ Silence::Killed) => {
@@ -124,7 +186,7 @@ impl Bench {
             if *answer != port {
                 differences.push(Difference {
                     input_number,
-                    input: input.clone(),
+                    input,
                     original: answer.clone(),
                     port,
                 });
@@ -149,21 +211,25 @@ impl Bench {
         scratch: &Path,
         original: &Original<'_>,
         inputs: &[Vec<Exchanged>],
+        asking: &Asking<'_>,
     ) -> Result<Heard, String> {
-        let mut side = self.load_the_original(scratch, original)?;
+        let mut side = self.load_the_original(scratch, original, asking)?;
         side.answers_within(self.answers_within)?;
         let mut heard = Heard {
             answers: Vec::new(),
             silence: None,
         };
         for input in inputs {
-            let input = written_input(input);
-            match side.ask(&input) {
-                Ok(answer) => heard.answers.push(Answered { input, answer }),
+            let written = written_input(input);
+            match side.ask(&written) {
+                Ok(answer) => heard.answers.push(Case {
+                    input: input.clone(),
+                    answer,
+                }),
                 Err(silence) => {
                     let input_number = heard.answers.len() + 1;
                     heard.silence = Some(format!(
-                        "the original {silence}, on input {input_number}: {input}"
+                        "the original {silence}, on input {input_number}: {written}"
                     ));
                     break;
                 }
@@ -175,7 +241,7 @@ impl Bench {
         Ok(heard)
     }
 
-    fn scratch(&self) -> Result<tempfile::TempDir, String> {
+    pub(crate) fn scratch(&self) -> Result<tempfile::TempDir, String> {
         let within = self
             .scratch_in
             .canonicalize()
@@ -193,24 +259,54 @@ impl Bench {
         tempfile::tempdir_in(&within).map_err(|error| format!("{}: {error}", within.display()))
     }
 
-    fn load_the_original(&self, scratch: &Path, original: &Original<'_>) -> Result<Side, String> {
+    fn load_the_original(
+        &self,
+        scratch: &Path,
+        original: &Original<'_>,
+        asking: &Asking<'_>,
+    ) -> Result<Side, String> {
         let library = original
             .library
             .canonicalize()
             .map_err(|error| format!("{}: {error}", original.library.display()))?;
-        let dir = folder_in(scratch, "original")?;
+        let dir = folder_in(scratch, asking.folder)?;
         write(&dir.join("ask.py"), ASK_THE_ORIGINAL.as_bytes())?;
         let mut python = Command::new(&self.python);
         python
-            .args(["-I", "-B", "ask.py"])
+            .args(["-P", "-s", "-B", "ask.py"])
             .arg(library)
-            .args([original.module, original.function]);
+            .args([original.module, original.function])
+            .arg(asking.seconds_ahead().to_string());
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"PYTHON") {
+                python.env_remove(name);
+            }
+        }
+        python.env("PYTHONHASHSEED", asking.hash_seed);
+        if let Some(clock) = asking.clock {
+            python.env("LD_PRELOAD", clock);
+        }
         Side::start(python, &dir).map_err(|why| {
             format!(
                 "the original {}:{} was not loaded: {why}",
                 original.module, original.function
             )
         })
+    }
+
+    fn build_clock(&self, scratch: &Path) -> Result<PathBuf, String> {
+        let dir = folder_in(scratch, "clock")?;
+        let code = format!("{CLOCK}\nconst SECONDS_AHEAD: i64 = {};\n", LATER.as_secs());
+        let built = self.compile(&dir, "clock", &code, &["--crate-type", "cdylib"])?;
+        if built.status.success() {
+            return Ok(dir.join("clock"));
+        }
+        Err(format!(
+            "{} did not build the clock of the second run ({}): {}",
+            self.rustc.display(),
+            built.status,
+            stderr_of(&built)
+        ))
     }
 
     fn build(
@@ -230,7 +326,7 @@ impl Bench {
         write(&dir.join("driver.rs"), DRIVER.as_bytes())?;
         write(&dir.join("exchange.rs"), EXCHANGE.as_bytes())?;
         write(&dir.join("port.rs"), port)?;
-        let built = self.compile(dir, PROGRAM, &program)?;
+        let built = self.compile(dir, PROGRAM, &program, &[])?;
         if built.status.success() {
             return Ok(None);
         }
@@ -242,7 +338,7 @@ impl Bench {
                 stderr_of(&built)
             ));
         }
-        let empty = self.compile(dir, "empty", "fn main() {}\n")?;
+        let empty = self.compile(dir, "empty", "fn main() {}\n", &[])?;
         if !empty.status.success() {
             return Err(format!(
                 "{} does not build an empty program ({}): {}",
@@ -254,10 +350,17 @@ impl Bench {
         Ok(Some(stderr_of(&built)))
     }
 
-    fn compile(&self, dir: &Path, name: &str, code: &str) -> Result<Output, String> {
+    fn compile(
+        &self,
+        dir: &Path,
+        name: &str,
+        code: &str,
+        options: &[&str],
+    ) -> Result<Output, String> {
         let source = format!("{name}.rs");
         write(&dir.join(&source), code.as_bytes())?;
         Command::new(&self.rustc)
+            .args(options)
             .args([
                 "--edition",
                 "2024",
@@ -276,13 +379,26 @@ impl Bench {
 
 const PROGRAM: &str = "asks";
 
-struct Answered {
-    input: String,
-    answer: String,
+struct Asking<'a> {
+    folder: &'a str,
+    hash_seed: &'a str,
+    clock: Option<&'a Path>,
+}
+
+impl Asking<'_> {
+    const FIRST: Asking<'static> = Asking {
+        folder: "original",
+        hash_seed: "1",
+        clock: None,
+    };
+
+    fn seconds_ahead(&self) -> u64 {
+        self.clock.map_or(0, |_| LATER.as_secs())
+    }
 }
 
 struct Heard {
-    answers: Vec<Answered>,
+    answers: Vec<Case>,
     silence: Option<String>,
 }
 
@@ -292,15 +408,14 @@ impl Heard {
     }
 }
 
-fn arguments_of_each(inputs: &[Vec<Exchanged>]) -> Result<usize, String> {
-    let first = inputs.first().ok_or("there are no inputs to compare on")?;
-    match inputs.iter().position(|input| input.len() != first.len()) {
-        None => Ok(first.len()),
-        Some(at) => Err(format!(
-            "input {} has {} arguments and input 1 has {}: a port takes the same number every time",
-            at + 1,
-            inputs[at].len(),
-            first.len()
+fn arguments_of_each<'a>(inputs: impl Iterator<Item = &'a [Exchanged]>) -> Result<usize, String> {
+    let mut counts = inputs.map(<[Exchanged]>::len).enumerate();
+    let (_, first) = counts.next().ok_or("there are no inputs to compare on")?;
+    match counts.find(|(_, count)| *count != first) {
+        None => Ok(first),
+        Some((at, count)) => Err(format!(
+            "input {} has {count} arguments and input 1 has {first}: a port takes the same number every time",
+            at + 1
         )),
     }
 }
@@ -311,11 +426,11 @@ fn folder_in(scratch: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
     std::fs::write(path, contents).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn stderr_of(ran: &Output) -> String {
+pub(crate) fn stderr_of(ran: &Output) -> String {
     String::from_utf8_lossy(&ran.stderr).trim().to_owned()
 }
 

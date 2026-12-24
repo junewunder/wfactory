@@ -106,6 +106,7 @@ enum os::StartError, unnamed
 enum os::build::ThisBuild, unnamed
 enum os::cores::Cores, unnamed
 enum os::memory::Memory, unnamed
+enum os::promised::NotAdmitted, unnamed
 enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
@@ -632,6 +633,7 @@ field jobs::error::Error::Illegal::0: machines::Illegal
 field jobs::error::Error::Json::0: serde_json::Error
 field jobs::error::Error::NoRoom::0: Box<jobs::types::NoRoom>
 field jobs::error::Error::NoSuchJob::0: JobId
+field jobs::error::Error::NotReserved::0: String
 field jobs::error::Error::Sqlite::0: rusqlite::Error
 field jobs::error::Error::Store::0: store::error::Error
 field jobs::error::Error::TagTaken::job: JobId
@@ -660,6 +662,7 @@ field jobs::types::Expected::basis: jobs::types::Basis
 field jobs::types::Expected::margin: u64
 field jobs::types::Expected::size: u64
 field jobs::types::NoRoom::expected: Option<jobs::types::Expected>
+field jobs::types::NoRoom::lock_busy: Option<String>
 field jobs::types::NoRoom::needed: Option<u64>
 field jobs::types::NoRoom::room: jobs::types::Room
 field jobs::types::NoRoom::slots: Vec<String>
@@ -685,6 +688,7 @@ field jobs::types::Slot::name: String
 field jobs::wait::Lacks::disk: bool
 field jobs::wait::Lacks::memory: Option<u64>
 field jobs::wait::Lacks::slots: Vec<String>
+field jobs::wait::Lacks::turn: bool
 field jobs::wait::Lacks::unseen: bool
 field lane::Between::Ran::0: String
 field lane::Repo::branch: String
@@ -693,6 +697,7 @@ field lane::Repo::root: std::path::PathBuf
 field lane::Settings::build: os::build::ThisBuild
 field lane::Settings::builds_kept_unused: jiff::SignedDuration
 field lane::Settings::checks_run_again: u32
+field lane::Settings::download: lane::pictures::Download
 field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDuration>
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
@@ -875,6 +880,8 @@ field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
 field lane::owner_calls::UnitsSpan::submitted: Option<jiff::Timestamp>
+field lane::pictures::Download::limit: std::time::Duration
+field lane::pictures::Download::program: std::path::PathBuf
 field lane::pull_request::Author::login: String
 field lane::pull_request::CheckState::conclusion: Option<String>
 field lane::pull_request::CheckState::context: Option<String>
@@ -1007,6 +1014,8 @@ field os::disk::Disk::total: u64
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
+field os::promised::NotAdmitted::LockBusy::why: String
+field os::promised::NotAdmitted::Unreachable::0: os::Unreachable
 field os::promised::Promised::earlier_curve: Option<os::promised::Curve>
 field os::promised::Promised::earlier_peak: Option<u64>
 field os::promised::Promised::held: os::memory::Memory
@@ -1015,6 +1024,10 @@ field os::promised::Promised::memory_needed: Option<u64>
 field os::promised::Promised::name: os::name::JobName
 field os::promised::Promised::peak: Option<u64>
 field os::promised::Promised::slots: Vec<String>
+field os::promised::Promised::started: bool
+field os::reservation::Reserved::at: jiff::Timestamp
+field os::reservation::Reserved::launcher_gone: bool
+field os::reservation::Reserved::promised: os::promised::Promised
 field os::service::InstallError::EmptyCommand::0: os::name::JobName
 field os::service::InstallError::File::path: std::path::PathBuf
 field os::service::InstallError::File::what: &'static str
@@ -1489,6 +1502,7 @@ fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Sto
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
 fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
 fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
@@ -1568,6 +1582,8 @@ fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
+fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
+fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
@@ -1575,12 +1591,14 @@ fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<S
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
 fn FailureNames::pattern(&self) -> &str, in impl FailureNames
 fn Gathered::bytes(&self) -> usize, in impl Gathered
+fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
+fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
@@ -1939,7 +1957,7 @@ fn machines::Machine::on(self, Self::Event) -> Option<Self>
 fn os::JobSpec::command_in_dir(&self) -> Vec<std::ffi::OsString>, in impl os::JobSpec
 fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
-fn os::Os::admission(&self) -> Result<os::promised::Admission, os::Unreachable>
+fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
@@ -1952,6 +1970,7 @@ fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
+fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collections::BTreeMap<String, String>>, os::service::InstallError>
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
@@ -1961,6 +1980,8 @@ fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::Bui
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
+fn os::promised::Admission::clear(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
+fn os::promised::Admission::reserve(&self, &os::JobSpec) -> Result<os::reservation::Reservation, os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Curve::most_from(&self, u32) -> u64, in impl os::promised::Curve
 fn os::promised::Curve::peak(&self) -> u64, in impl os::promised::Curve
 fn parse_issue(&str, &str) -> Result<Issue, lane::error::Error>
@@ -2192,6 +2213,7 @@ impl Clone for lane::issues::Listing
 impl Clone for lane::journal::SessionsUsedUp
 impl Clone for lane::lander::Entry
 impl Clone for lane::owner_calls::UnitsSpan
+impl Clone for lane::pictures::Download
 impl Clone for lane::pull_request::Author
 impl Clone for lane::pull_request::CheckState
 impl Clone for lane::pull_request::Comment
@@ -2229,7 +2251,9 @@ impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
 impl Clone for os::promised::Curve
+impl Clone for os::promised::NotAdmitted
 impl Clone for os::promised::Promised
+impl Clone for os::reservation::Reserved
 impl Clone for os::service::InstallError
 impl Clone for os::service::Installed
 impl Clone for os::service::Lingering
@@ -2366,6 +2390,7 @@ impl Default for WorkerChoice
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
+impl Default for lane::pictures::Download
 impl Default for lane::pull_request::Author
 impl Default for lane::pull_request::CheckState
 impl Default for lane::pull_request::Comment
@@ -2384,6 +2409,7 @@ impl Default for tracker::acting::Acting
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
 impl Drop for Writer
+impl Drop for os::reservation::Reservation
 impl Eq for Answer
 impl Eq for Ask
 impl Eq for BaseMoved
@@ -2516,6 +2542,7 @@ impl Eq for lane::issues::Listing
 impl Eq for lane::journal::SessionsUsedUp
 impl Eq for lane::lander::Entry
 impl Eq for lane::owner_calls::UnitsSpan
+impl Eq for lane::pictures::Download
 impl Eq for lane::pull_request::Author
 impl Eq for lane::pull_request::CheckState
 impl Eq for lane::pull_request::Comment
@@ -2548,7 +2575,9 @@ impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
 impl Eq for os::promised::Curve
+impl Eq for os::promised::NotAdmitted
 impl Eq for os::promised::Promised
+impl Eq for os::reservation::Reserved
 impl Eq for os::service::InstallError
 impl Eq for os::service::Installed
 impl Eq for os::service::Lingering
@@ -2628,6 +2657,7 @@ impl From<machines::Illegal> for tracker::error::Error
 impl From<os::How> for jobs::types::Ended
 impl From<os::Unreachable> for jobs::error::Error
 impl From<os::Unreachable> for os::StartError
+impl From<os::Unreachable> for os::promised::NotAdmitted
 impl From<os::Unreachable> for os::service::InstallError
 impl From<os::build::Build> for os::build::ThisBuild
 impl From<os::build::BuildUnread> for lane::error::Error
@@ -2802,6 +2832,7 @@ impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::journal::SessionsUsedUp
 impl PartialEq for lane::lander::Entry
 impl PartialEq for lane::owner_calls::UnitsSpan
+impl PartialEq for lane::pictures::Download
 impl PartialEq for lane::pull_request::Author
 impl PartialEq for lane::pull_request::CheckState
 impl PartialEq for lane::pull_request::Comment
@@ -2837,7 +2868,9 @@ impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
 impl PartialEq for os::promised::Curve
+impl PartialEq for os::promised::NotAdmitted
 impl PartialEq for os::promised::Promised
+impl PartialEq for os::reservation::Reserved
 impl PartialEq for os::service::InstallError
 impl PartialEq for os::service::Installed
 impl PartialEq for os::service::Lingering
@@ -3156,6 +3189,7 @@ impl std::error::Error for os::StartError
 impl std::error::Error for os::Unreachable
 impl std::error::Error for os::build::BuildUnread
 impl std::error::Error for os::name::BadName
+impl std::error::Error for os::promised::NotAdmitted
 impl std::error::Error for os::service::InstallError
 impl std::error::Error for store::error::Error
 impl std::error::Error for tracker::error::Error
@@ -3313,6 +3347,7 @@ impl std::fmt::Debug for lane::journal::SessionsUsedUp
 impl std::fmt::Debug for lane::lander::Entry
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
+impl std::fmt::Debug for lane::pictures::Download
 impl std::fmt::Debug for lane::pull_request::Author
 impl std::fmt::Debug for lane::pull_request::CheckState
 impl std::fmt::Debug for lane::pull_request::Comment
@@ -3354,7 +3389,10 @@ impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
 impl std::fmt::Debug for os::promised::Admission
 impl std::fmt::Debug for os::promised::Curve
+impl std::fmt::Debug for os::promised::NotAdmitted
 impl std::fmt::Debug for os::promised::Promised
+impl std::fmt::Debug for os::reservation::Reservation
+impl std::fmt::Debug for os::reservation::Reserved
 impl std::fmt::Debug for os::service::InstallError
 impl std::fmt::Debug for os::service::Installed
 impl std::fmt::Debug for os::service::Lingering
@@ -3478,6 +3516,7 @@ impl std::fmt::Display for os::build::BuildUnread
 impl std::fmt::Display for os::name::BadName
 impl std::fmt::Display for os::name::JobName
 impl std::fmt::Display for os::promised::Curve
+impl std::fmt::Display for os::promised::NotAdmitted
 impl std::fmt::Display for os::service::InstallError
 impl std::fmt::Display for store::Moved
 impl std::fmt::Display for store::error::Error
@@ -3646,6 +3685,7 @@ struct lane::lander::Desk<'s, 'a>, unnamed
 struct lane::lander::Entry, unnamed
 struct lane::owner_calls::UnitsSpan, unnamed
 struct lane::owner_calls::UnitsSpans, unnamed
+struct lane::pictures::Download, unnamed
 struct lane::pull_request::Author, unnamed
 struct lane::pull_request::CheckState, unnamed
 struct lane::pull_request::Comment, unnamed
@@ -3677,6 +3717,8 @@ struct os::name::JobName, unnamed
 struct os::promised::Admission, unnamed
 struct os::promised::Curve, unnamed
 struct os::promised::Promised, unnamed
+struct os::reservation::Reservation, unnamed
+struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
 struct report::BeforeFirstEdit, open
 struct report::KindReport, open
@@ -4019,6 +4061,7 @@ variant jobs::error::Error::Illegal()
 variant jobs::error::Error::Json()
 variant jobs::error::Error::NoRoom()
 variant jobs::error::Error::NoSuchJob()
+variant jobs::error::Error::NotReserved()
 variant jobs::error::Error::Sqlite()
 variant jobs::error::Error::Store()
 variant jobs::error::Error::TagTaken {}
@@ -4156,6 +4199,8 @@ variant os::cores::Cores::Known {}
 variant os::cores::Cores::Unknown {}
 variant os::memory::Memory::Known {}
 variant os::memory::Memory::Unknown {}
+variant os::promised::NotAdmitted::LockBusy {}
+variant os::promised::NotAdmitted::Unreachable()
 variant os::service::InstallError::EmptyCommand()
 variant os::service::InstallError::File {}
 variant os::service::InstallError::Unreachable()

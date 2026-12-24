@@ -26,6 +26,7 @@ use crate::output::Output;
 
 const TERM: i32 = 15;
 const COMMIT: &str = "a3f1c5";
+const FILES: &str = "b7e204";
 const MOMENT: SignedDuration = SignedDuration::from_millis(1);
 
 struct Fixture {
@@ -33,6 +34,7 @@ struct Fixture {
     os: Scripted,
     check: RunCheck,
     quick_check: Option<RunCheck>,
+    same_check: Vec<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
     kept_by: Option<KeptBy>,
@@ -82,6 +84,7 @@ impl Fixture {
                 red_at_base: None,
             },
             quick_check: None,
+            same_check: Vec::new(),
             signals,
             ended_by,
             kept_by: None,
@@ -103,6 +106,7 @@ impl Fixture {
             policy: Policy::default(),
             check: &self.check,
             quick_check: self.quick_check.as_ref(),
+            same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
             poll: MOMENT,
@@ -121,6 +125,7 @@ impl Fixture {
                 check: StackGate::Full,
                 tree: self.dir.path(),
                 commit: COMMIT,
+                files: FILES,
                 pull_requests: &[3],
                 free_a_low_disk_before_the_start: &|| {},
                 say_it_is_still_checked: &|| {},
@@ -211,6 +216,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
             check: StackGate::Quick,
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
@@ -359,6 +365,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &free,
             say_it_is_still_checked: &|| {},
@@ -398,6 +405,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &says,
@@ -422,6 +430,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
+        files: FILES,
         pull_requests: &[3],
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
@@ -467,6 +476,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
@@ -629,6 +639,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
+        files: FILES,
         pull_requests: &[3],
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
@@ -847,4 +858,90 @@ fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_s
         [],
         "a stack lander that ended is not one whose check cannot run"
     );
+}
+
+fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
+    let mut store = fixture.store();
+    let unit = tracker::Tracker::new(&mut store)
+        .add("part", "", "unit", now())
+        .unwrap();
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let request = Request {
+        sandbox: None,
+        command: check.command.clone(),
+        dir: fixture.dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: fixture.path("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+        time_limit: None,
+        tag: None,
+    };
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&request, "lane", now())
+        .unwrap()
+        .id;
+    let input = serde_json::json!({ "name": check.name, "command": check.command, "commit": "c1" });
+    let result =
+        serde_json::json!({ "check": check.name, "tree": files, "verdict": "pass", "job": job.0 });
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 1, 'check', ?2, 0)",
+        rusqlite::params![unit.0, input.to_string()],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = ?1, ended_at = 0 WHERE unit = ?2",
+        rusqlite::params![result.to_string(), unit.0],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_passed_on_its_files()
+{
+    let suite = |command: &str| RunCheck {
+        command: vec![String::from(command)],
+        ..Fixture::new().check
+    };
+    let table = [
+        ("run-suite", vec![], 0),
+        ("run-suite-loosely", vec![suite("run-suite-loosely")], 0),
+        ("run-suite-loosely", vec![], 1),
+    ];
+    let checks = [None, Some(suite("run-quick"))];
+    for ((command, same_check, gates), quick_check) in table
+        .iter()
+        .flat_map(|row| checks.iter().map(move |quick| (row, quick)))
+    {
+        let mut fixture = Fixture::new();
+        fixture.same_check = same_check.clone();
+        fixture.quick_check = quick_check.clone();
+        let checks_a_gate = 1 + usize::from(quick_check.is_some());
+        fixture
+            .os
+            .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+        let mut lander = lander_of_finished(&fixture, 1).quick_check_first(quick_check.is_some());
+        let repo = fixture.path("repo");
+        let files = git(&repo, &["rev-parse", "wf/part-1^{tree}"]);
+        a_unit_passed(&fixture, &suite(command), files.trim());
+        let before = fixture.os.starts().len();
+        let seconds = Cell::new(0);
+        let a_second_later = || {
+            seconds.set(seconds.get() + 1);
+            Timestamp::from_second(seconds.get()).unwrap()
+        };
+        let round = fixture
+            .jobs(&mut fixture.store(), &a_second_later)
+            .round(&mut lander)
+            .unwrap();
+        assert_eq!(round.landed.len(), 1, "{round:?}");
+        assert_eq!(
+            fixture.os.starts().len() - before,
+            gates * checks_a_gate,
+            "{command} {quick_check:?}"
+        );
+    }
 }
