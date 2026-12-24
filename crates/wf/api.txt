@@ -697,6 +697,7 @@ field lane::Repo::root: std::path::PathBuf
 field lane::Settings::build: os::build::ThisBuild
 field lane::Settings::builds_kept_unused: jiff::SignedDuration
 field lane::Settings::checks_run_again: u32
+field lane::Settings::download: lane::pictures::Download
 field lane::Settings::expects: std::collections::BTreeMap<String, jiff::SignedDuration>
 field lane::Settings::gh: Gh
 field lane::Settings::git_limit: std::time::Duration
@@ -879,6 +880,8 @@ field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
 field lane::owner_calls::UnitsSpan::submitted: Option<jiff::Timestamp>
+field lane::pictures::Download::limit: std::time::Duration
+field lane::pictures::Download::program: std::path::PathBuf
 field lane::pull_request::Author::login: String
 field lane::pull_request::CheckState::conclusion: Option<String>
 field lane::pull_request::CheckState::context: Option<String>
@@ -1499,6 +1502,7 @@ fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Sto
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
+fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
 fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
 fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
@@ -1577,6 +1581,8 @@ fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
+fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
+fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
@@ -1584,12 +1590,14 @@ fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<S
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
 fn FailureNames::pattern(&self) -> &str, in impl FailureNames
 fn Gathered::bytes(&self) -> usize, in impl Gathered
+fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
+fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
@@ -2204,6 +2212,7 @@ impl Clone for lane::issues::Listing
 impl Clone for lane::journal::SessionsUsedUp
 impl Clone for lane::lander::Entry
 impl Clone for lane::owner_calls::UnitsSpan
+impl Clone for lane::pictures::Download
 impl Clone for lane::pull_request::Author
 impl Clone for lane::pull_request::CheckState
 impl Clone for lane::pull_request::Comment
@@ -2380,6 +2389,7 @@ impl Default for WorkerChoice
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
+impl Default for lane::pictures::Download
 impl Default for lane::pull_request::Author
 impl Default for lane::pull_request::CheckState
 impl Default for lane::pull_request::Comment
@@ -2531,6 +2541,7 @@ impl Eq for lane::issues::Listing
 impl Eq for lane::journal::SessionsUsedUp
 impl Eq for lane::lander::Entry
 impl Eq for lane::owner_calls::UnitsSpan
+impl Eq for lane::pictures::Download
 impl Eq for lane::pull_request::Author
 impl Eq for lane::pull_request::CheckState
 impl Eq for lane::pull_request::Comment
@@ -2820,6 +2831,7 @@ impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::journal::SessionsUsedUp
 impl PartialEq for lane::lander::Entry
 impl PartialEq for lane::owner_calls::UnitsSpan
+impl PartialEq for lane::pictures::Download
 impl PartialEq for lane::pull_request::Author
 impl PartialEq for lane::pull_request::CheckState
 impl PartialEq for lane::pull_request::Comment
@@ -3334,6 +3346,7 @@ impl std::fmt::Debug for lane::journal::SessionsUsedUp
 impl std::fmt::Debug for lane::lander::Entry
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
+impl std::fmt::Debug for lane::pictures::Download
 impl std::fmt::Debug for lane::pull_request::Author
 impl std::fmt::Debug for lane::pull_request::CheckState
 impl std::fmt::Debug for lane::pull_request::Comment
@@ -3671,6 +3684,7 @@ struct lane::lander::Desk<'s, 'a>, unnamed
 struct lane::lander::Entry, unnamed
 struct lane::owner_calls::UnitsSpan, unnamed
 struct lane::owner_calls::UnitsSpans, unnamed
+struct lane::pictures::Download, unnamed
 struct lane::pull_request::Author, unnamed
 struct lane::pull_request::CheckState, unnamed
 struct lane::pull_request::Comment, unnamed
