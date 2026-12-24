@@ -1,0 +1,25 @@
+title = "Run a candidate branch as the worker side of a trial while the running build does the judging"
+unit = "github:junewunder/wfactory#487"
+goal = "github:junewunder/wfactory#350"
+attempt = 1
+base = "bbf00d6e831c79549428be10a90613aee983ab8b"
+landed = "ace040e4c77b85496cc27932d15b6292b46ea9f4"
+split = "development"
+also_told = "The command is `wfactory trial run --candidate <branch>`, where `<branch>` is a local branch of the checkout.\nIf there is none, it is refused with a message that holds `no branch \"<branch>\"`.\nA refusal over changed paths names on stderr only the paths the evaluator reads, not the branch's other paths.\nThe evaluator's sources do not include `crates/lane`.\nA refusal comes before anything is built and before `trial-worlds` is made.\nA candidate is kept in `<state dir>/trial-candidates/<full commit>/`, with the state directory canonicalized.\nIts work tree is `tree` in that folder.\nThe build runs the `cargo` on PATH, at the root of that tree, with `build` as its first argument.\nThe build leaves the program at `target/release/wfactory` in that tree.\nThe built program is kept as `wfactory` in the candidate's folder, and once built that file is all the folder holds.\nA commit whose `wfactory` file is there is not built again. If the file is missing, the commit is built.\nThe candidate binary is only ever run with `WF_STATE_DIR` set to the trial's `<evidence>/world/state`.\nThe record's `arm.name` is `<arm>@<first 12 characters of the commit>`, for example `current@0123456789ab`.\nThe record's `arm.fingerprint` differs from that of the same arm without `--candidate`.\nThat fingerprint is the same for the same arm and commit, whatever the bytes of the built file.\nThe record's `factory_build` stays that of the running build.\nThe record's `facts.candidate` is an object with exactly `branch`, `commit` (full) and `factory_build`.\nThat inner `factory_build` is `os::Build::of_file` of the kept `wfactory`, as `hex()`.\nWithout `--candidate`, `facts` has no `candidate` key and `arm.name` is as before.\nWith `--candidate`, an arm the candidate does not know is still recorded as a trial, with verdict `no_verdict`.\nThe reason of that verdict holds `no arm \"<arm>\"`.\nThe crate `lane` exports `pub fn hold_trees(state_dir: &Path) -> Result<TreesHeld, Error>`, called as `lane::hold_trees`."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "wfactory", "--test", "trial_run", "--", "--exact", "--skip", "a_runner_that_died_while_its_candidate_was_built_waits_for_that_build"]
+time_limit = "30m"
+files = ["crates/harness/tests/trial_run.rs"]
+
+[sealed_check.results]
+names = ["a_candidate_that_changes_what_judges_it_is_refused_by_path_before_it_is_built", "a_candidates_sessions_run_under_a_factory_built_once_at_its_commit", "a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_lock", "a_held_out_case_opens_only_for_a_running_experiment_that_names_it_and_each_repeat_once", "a_passing_record_a_candidate_writes_itself_changes_nothing_in_the_one_kept", "a_question_an_earlier_session_left_open_is_not_what_the_last_one_asked", "a_question_asked_once_the_waits_are_used_up_is_recorded_as_unanswered", "a_question_filed_by_a_worker_that_then_claims_done_unchanged_keeps_the_no_change_ending", "a_question_with_no_recorded_answer_ends_the_trial_without_a_verdict_or_a_second_session", "a_recorded_trial_is_down_to_evidence_its_sealed_check_can_judge_again", "a_runner_that_died_after_the_answer_goes_on_without_giving_it_again", "a_runner_that_died_before_recording_an_ended_unit_does_not_attempt_it_again", "a_second_question_ends_the_trial_without_a_verdict", "a_second_runner_is_refused_by_the_name_of_the_first_and_changes_nothing", "a_session_a_usage_limit_stopped_gives_no_verdict_and_is_not_waited_out", "a_trial_is_recorded_under_the_arm_whose_name_spells_a_change", "a_trial_that_hands_nothing_in_fails_only_if_the_worker_or_its_rounds_gave_up", "a_trial_whose_runner_died_goes_on_with_the_session_it_started_and_is_recorded_once", "a_worker_that_asks_first_is_answered_from_the_case_and_then_judged", "a_world_left_half_made_before_any_session_is_made_afresh", "a_world_whose_state_file_is_missing_gives_no_verdict_and_is_not_made_again", "an_unknown_case_or_arm_is_refused_with_the_known_ones_before_any_repository_is_made", "the_sealed_check_and_not_the_gate_or_the_worker_decides_a_trials_verdict", "tidy_reduces_a_trial_only_once_it_has_a_record_that_names_its_commit", "what_a_worker_changed_before_asking_is_recorded_committed_or_not"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:515aa786229f75ea1d5c9e05101d2d4389b4286d2aba76f668235b6274c4d970"
+assignment = "sha256:895bca8c61423d7f28e8e1655b51fae20737f590c1e730778a1223dd19e3624d"
+given = "sha256:4bdb419e7ae8c63b6e454a64d0131f6c644847a1b8de871532179c75897ba378"
+base_tree = "sha256:8570e40c1467fe3f5c4c48b20b22360c81b4380ca72d28a8c4cbb45168b1db91"
+sealed_check = "sha256:361a5ac12e447690b156be37b3b2de03417e72e4fdd7cf1016cc669c5b13fbef"

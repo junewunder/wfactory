@@ -1,0 +1,25 @@
+title = "Pause the lanes, and count no attempt, while the worker's program is missing"
+unit = "github:junewunder/wfactory#869"
+goal = "github:junewunder/wfactory#869"
+attempt = 1
+base = "ef4c5b0321bf8df4924be6f537fa7d22e84e5f7d"
+landed = "73c7d77e28439150241e2737e539f77efa76b677"
+split = "held-out"
+also_told = "Names to use exactly:\n`os::find_program(program: &Path, path: Option<&str>) -> os::FoundProgram` looks a program up on a PATH value. `FoundProgram` is an enum with `PartialEq`; its variant `Runnable` carries nothing.\n`os::NO_EXECUTABLE_FOUND: &str` is \"Failed to find executable\", the words systemd-run prints before the program's name.\n`os::Scripted::refuse_start(&self, refuse: impl Fn(&JobSpec) -> Option<StartError> + Send + Sync + 'static)`: asked at each start; a returned error is what `start` returns. The call is still recorded in `starts()`.\n`jobs::program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, jobs::Error>`: the ended job's program, as its command names it, if it could not be found or executed.\n`tracker::PROGRAM_MISSING_ENDED: &str` is \"the worker's program could not be found or executed\".\nThe reason reads `{PROGRAM_MISSING_ENDED}: {program}, missing since {since}`. `program` is the command's first word, and `since` is when it was first found missing.\nThe `why` of `Stop::CalledOff` is that reason, and the cause is `Cause::ProviderUnreachable`.\nThe `why` of a lane's pause is that reason too, with the plan's name in front (`claude: `) if the worker has a plan, as `Plan::named_in` reads it.\n`lane::MISSING_PROGRAMS_FILE: &str` is the name of a file in the factory's state directory. It keeps the waits for missing worker programs, shared by the factory's lanes.\nThat file exists only once a worker's program has been missing. The machine's usage file does not record a missing program.\n`lane::usage_pause` and `Cx::plan_pause` keep their signatures and return this pause too, with or without a plan.\nThe wait has the same lengths as a provider outage's.\nThe news item for a lane's pause over a missing program has the kind `NewsKind::UsagePause`.\n`tracker::news`, `tracker::open_lane_waits` and `LaneWaits::paused_for_usage` keep their signatures.\n`lane::Worker` gets no new required method, and `lane::Setup` no new field."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "jobs", "-p", "lane", "-p", "tracker", "--test", "systemd", "--test", "missing_program", "--test", "lane_waits", "--", "--exact", "--skip", "news_tells_a_missing_program_once_however_often_it_is_tried_and_again_when_it_goes_missing_anew", "--skip", "units_queued_while_the_workers_program_is_gone_for_an_hour_are_all_worked_once_it_is_back"]
+time_limit = "30m"
+files = ["crates/jobs/tests/systemd.rs", "crates/lane/tests/missing_program.rs", "crates/tracker/tests/lane_waits.rs"]
+
+[sealed_check.results]
+names = ["a_check_whose_program_is_gone_costs_its_attempt_and_pauses_no_lane", "a_named_workers_missing_program_holds_no_claim_that_another_worker_could_work", "a_reviewer_whose_program_is_gone_costs_no_attempt", "a_worker_that_started_and_exited_with_127_costs_its_attempt", "news_tells_a_missing_reviewer_once_while_the_default_worker_is_healthy", "only_a_program_that_was_never_found_or_executed_is_named_missing"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:a26fb042b93c21916f186ff41122eb66f21c31ab1137c0cc037f7db6973819d4"
+assignment = "sha256:24cafbeb2993830ea618c3cd49895251decd8d16935e63168890afbb4d624def"
+given = "sha256:1875c5bdf45b83a5aaa20f3446a585ddc2a8674f348c8091ff496f0321de9bbf"
+base_tree = "sha256:8064a95d5130e079442834b42632afef2119d1235a1717fca9945c2b8715263c"
+sealed_check = "sha256:8384a2445fdcf0787432e4a027a9f6debf326ab309983335c66267a531a420f8"

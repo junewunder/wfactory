@@ -1,0 +1,25 @@
+title = "Say where a unit's wall time went, from its steps, waits and states"
+unit = "github:junewunder/wfactory#603"
+goal = "github:junewunder/wfactory#351"
+attempt = 1
+base = "3402293007bc08f19a01047b354be823df42b0b2"
+landed = "4e852915cfe13b883fa8021b17121738f82c48e0"
+split = "development"
+also_told = "`wfactory spent unit ID_OR_KEY` prints `UnitSpent::human()`, or with the global `--json` the `UnitSpent` as JSON. An unknown one fails with `no unit has the id or key toy#3`.\n`lane` exports `CHECK_STEP` (\"check\") and `SESSION_STEP` (\"session\") beside `REVIEW_STEP`.\n`tracker`: `Tracker::unit_named(&self, text: &str) -> Result<Option<Unit>, Error>` takes an id or a key.\n`mining` exports `Part`, `Parts`, `UnitSpent` and `unit_spent(conn: &rusqlite::Connection, unit: &Unit, scopes: Option<&wf::Scopes>, now: Timestamp) -> Result<UnitSpent, _>`; the error is `Debug`.\n`Part` (`Debug, Clone, Copy, PartialEq, Serialize` in snake case), in this order: `Sessions, Checks, Reviews, OtherSteps, Room, Build, Usage, Github, Owner, JobUnitOrTime, ToLand, BetweenAttempts, Unaccounted`.\n`Usage` is a pause for usage. `ToLand` is ready to land until a lander takes it.\n`Parts`: `of(&self, Part) -> i64` and `sum(&self) -> i64`, in milliseconds. As JSON, always all 13 parts, each the part's snake case name and `_ms`, such as `sessions_ms`.\n`UnitSpent` (`Debug, Serialize`) has public `title`, `ended: bool`, `wall_ms: i64`, `parts: Parts`, `attempts` (a `Vec`) and `still_running` (an `Option`), and `human(&self) -> String`.\nEach of `attempts` (`Debug, Serialize`) has public `wall_ms: i64` and `parts: Parts`. An attempt runs from its claim to the next claim, the last one to the end of the wall time.\n`still_running` holds a struct (`Debug, Clone, PartialEq, Serialize`) with public `step: String` (the step's kind), `part: Part`, `since: Timestamp`.\n`ended` is true for a unit that is done or dropped. For any other claimed unit the wall time runs to `now`.\nA unit never claimed has no attempts and `wall_ms` 0, and `human()` is `Say goodbye (unit 2) was never claimed`.\nOtherwise `human()` is a headline, a blank line and a table, with no newline at the end:\n`Say goodbye (unit 2) is done: 2h 5m from its first claim to its end`, or `Say goodbye (unit 2) is claimed: 25m from its first claim to now`.\nThe table's header is `TIME`, `ATTEMPT 1`, `ATTEMPT 2` and so on, `TOTAL`. Columns are left-aligned, padded to the widest cell, two spaces apart, with no trailing spaces.\nThen one row for each part that has any time, in the order of `Part`, and last a `wall time` row. Times read `1h 30m`, `50m`, `0s`.\nRow names include `sessions`, `checks`, `reviews`, `waiting for room`, `waiting on GitHub`, `queued between attempts`.\nWith a step still running, its part's time is followed by `, still running`, as in `25m, still running`.\nThe text then ends with the line `Its session step has run since {since} and is counted to now.`, with `since` as `Timestamp` displays it."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "wfactory", "-p", "mining", "-p", "tracker", "--test", "spent", "--test", "tracker", "--", "--exact", "--skip", "a_pause_for_usage_counts_only_where_it_kept_the_units_own_lane_from_a_session", "--skip", "a_step_that_never_ended_counts_until_the_next_one_or_the_end_of_its_attempt", "--skip", "a_unit_is_named_by_its_id_or_by_its_key_and_a_dropped_one_gives_way", "--skip", "a_wait_counts_under_the_owner_first_then_github_then_the_rest"]
+time_limit = "30m"
+files = ["crates/harness/tests/spent.rs", "crates/mining/tests/spent.rs", "crates/tracker/tests/tracker.rs"]
+
+[sealed_check.results]
+names = ["a_pause_for_usage_in_a_landing_counts_only_for_the_lander_that_took_the_unit", "a_pause_still_open_at_a_recall_counts_until_the_lander_notices_the_recall", "a_step_still_running_is_counted_to_now_and_marked", "a_unit_never_claimed_says_so", "a_wait_for_a_build_and_the_wait_for_the_lander_have_parts_of_their_own", "a_wait_for_room_inside_a_session_is_taken_out_of_it_so_the_parts_add_up_to_the_wall_time", "the_factory_says_where_a_units_time_went_by_its_id_or_its_key", "the_json_names_every_part_in_milliseconds", "time_stuck_or_parked_is_the_owners_in_the_attempt_before_it"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:bd93c55bcf3c3fb60bf0c3a57bd242ff5b14049b6db6a859efd5526a7082ef1c"
+assignment = "sha256:97e11447ed6d27c2b2fded702a37b9ad534a5a71f949eb4d67a64de6d21e8efb"
+given = "sha256:91f96f31e5ba5fa843e9f4cecbb757df8b3c11a359529c5c81b25863afc09cdd"
+base_tree = "sha256:2d82a9dc6cf16acfe1df03557ed5f907e3ca873bdf10458896963dba34e928cb"
+sealed_check = "sha256:d2a0a6dc350aa39d8b6f4462f217e60e9119c80b7834a98dfdd350cb385cb22e"
