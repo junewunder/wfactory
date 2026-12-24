@@ -349,6 +349,12 @@ impl Factory {
                 &self.stack_lander_keeps,
                 bytes,
             ),
+            limit(
+                "start_text_bytes",
+                "bytes of the text a session is told at its start",
+                &self.start_text_bytes,
+                |most| Amount::Count(u32::try_from(*most).unwrap_or(u32::MAX)),
+            ),
         ]
     }
 
@@ -451,6 +457,11 @@ impl Factory {
                 .hooks
                 .iter()
                 .map(|hooked| unprinted.prose(&hooked.name))
+                .collect(),
+            start_lines: self
+                .start_lines
+                .iter()
+                .map(|line| unprinted.prose(&format!("{} (rank {})", line.name, line.rank)))
                 .collect(),
             news_moved: self
                 .news_tiers
