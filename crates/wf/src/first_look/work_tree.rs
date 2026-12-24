@@ -31,26 +31,26 @@ pub struct WorkTree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Committed {
+pub(super) enum Committed {
     Blob(String),
     Deletion,
 }
 
 #[derive(Debug, Default)]
-pub struct Uncommitted {
+pub(super) struct Uncommitted {
     changed: BTreeSet<PathBuf>,
     ignored: BTreeSet<PathBuf>,
 }
 
 impl Uncommitted {
-    pub fn holds(&self, place: &Path) -> bool {
+    pub(super) fn holds(&self, place: &Path) -> bool {
         let is_listed = |path: &Path| self.changed.contains(path) || self.ignored.contains(path);
         let next = self.changed.range(place.to_path_buf()..).next();
         place.ancestors().any(is_listed) || next.is_some_and(|path| path.starts_with(place))
     }
 }
 
-pub fn has_linked_trees(repository: &str) -> bool {
+pub(super) fn has_linked_trees(repository: &str) -> bool {
     Path::new(repository).join(LINKED).is_dir()
 }
 
@@ -91,7 +91,7 @@ fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
 }
 
-fn git_folder_of(top: &Path) -> Option<PathBuf> {
+pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
     let git = top.join(GIT);
     if git.is_dir() {
         return Some(git);
@@ -100,7 +100,7 @@ fn git_folder_of(top: &Path) -> Option<PathBuf> {
     Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
 }
 
-fn repository_of(top: &Path) -> Option<PathBuf> {
+pub(crate) fn repository_of(top: &Path) -> Option<PathBuf> {
     let own = git_folder_of(top)?;
     let shared = std::fs::read_to_string(own.join(SHARED_WITH))
         .map_or_else(|_| own.clone(), |shared| own.join(shared.trim()));
@@ -147,9 +147,13 @@ impl WorkTree {
         Path::new(&self.top)
     }
 
-    pub fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
-        let git_folder = git_folder_of(self.folder())
-            .with_context(|| format!("cannot find the git folder of {}", self.top))?;
+    pub fn git_folder(&self) -> anyhow::Result<PathBuf> {
+        git_folder_of(self.folder())
+            .with_context(|| format!("cannot find the git folder of {}", self.top))
+    }
+
+    pub(super) fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let git_folder = self.git_folder()?;
         for name in [INDEX, HEAD] {
             if written_at(&git_folder.join(name))?.is_some_and(|written| written >= since) {
                 return Ok(true);
@@ -196,7 +200,7 @@ impl WorkTree {
         Ok(output.stdout)
     }
 
-    pub fn head(&self) -> anyhow::Result<Option<String>> {
+    pub(super) fn head(&self) -> anyhow::Result<Option<String>> {
         let output = changes_nothing_in(self.folder())
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .stdin(Stdio::null())
@@ -217,11 +221,11 @@ impl WorkTree {
         ))
     }
 
-    pub fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+    pub(super) fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
         self.status_with(&[], None)
     }
 
-    pub fn uncommitted(&self, only: Option<&Path>) -> anyhow::Result<Uncommitted> {
+    pub(super) fn uncommitted(&self, only: Option<&Path>) -> anyhow::Result<Uncommitted> {
         let mut uncommitted = Uncommitted::default();
         for entry in self.status_with(&["--ignored=matching"], only)? {
             let path = path_of(path_in(&entry)?);
@@ -252,7 +256,7 @@ impl WorkTree {
             .collect())
     }
 
-    pub fn committed_since(
+    pub(super) fn committed_since(
         &self,
         head_then: Option<&str>,
         since: Timestamp,
@@ -309,7 +313,7 @@ impl WorkTree {
         Ok(committed)
     }
 
-    pub fn place(&self, path: &[u8]) -> PathBuf {
+    pub(super) fn place(&self, path: &[u8]) -> PathBuf {
         self.folder().join(OsStr::from_bytes(path))
     }
 }

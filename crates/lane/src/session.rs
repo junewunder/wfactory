@@ -3,13 +3,16 @@ use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use rusqlite::params;
+use secrets::Secrets;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::call_refused::CallRefused;
 use crate::check::RunCheck;
-use crate::claude::PermissionMode;
+use crate::claude::{BASH_COMMAND_CHARS, PermissionMode, SHELL_TOOL, TOOL_INPUT_CHARS};
 use crate::command::Run;
 use crate::effort::Effort;
+use crate::env_files::secrets_near;
 use crate::gather::{Gathered, read_first_section};
 use crate::missing_program::{self, NamedWorker};
 use crate::session_time::whole_session_limit;
@@ -497,6 +500,37 @@ pub struct ToolCall {
     pub refusals: BTreeSet<CallRefused>,
 }
 
+impl ToolCall {
+    pub(crate) fn input_to_keep(&self, secrets: &Secrets) -> String {
+        let hidden = match serde_json::from_str::<Value>(&self.input) {
+            Ok(mut input) if self.name != SHELL_TOOL => {
+                let whole = input.clone();
+                secrets.hide_in(&mut input);
+                if input == whole {
+                    self.input.clone()
+                } else {
+                    input.to_string()
+                }
+            }
+            _ => secrets.hide(&self.input),
+        };
+        self.cut_to_its_limit(&hidden)
+    }
+
+    pub fn input_shown(&self) -> String {
+        self.cut_to_its_limit(&self.input)
+    }
+
+    fn cut_to_its_limit(&self, input: &str) -> String {
+        let limit = if self.name == SHELL_TOOL {
+            BASH_COMMAND_CHARS
+        } else {
+            TOOL_INPUT_CHARS
+        };
+        input.chars().take(limit).collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
     pub native_id: Option<String>,
@@ -540,6 +574,10 @@ pub struct SessionEnded<'a> {
     pub transcript: &'a Transcript,
 }
 
+pub(crate) fn tools_ran_in<'a>(tools: &[ToolCall], workspace: &'a Path) -> Option<&'a Path> {
+    (!tools.is_empty()).then_some(workspace)
+}
+
 pub fn log_session_ended(ended: &SessionEnded<'_>) {
     let transcript = ended.transcript;
     tracing::info!(
@@ -565,6 +603,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         tool_calls = transcript.tools.len(),
         "session.ended"
     );
+    let secrets = secrets_near(tools_ran_in(&transcript.tools, ended.workspace));
     for (n, tool) in transcript.tools.iter().enumerate() {
         tracing::debug!(
             name: "session.tool",
@@ -573,7 +612,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
             job = ended.job.0,
             n,
             tool = tool.name,
-            input = tool.input,
+            input = tool.input_to_keep(&secrets),
             refused = CallRefused::to_log(&tool.refusals),
             "session.tool"
         );

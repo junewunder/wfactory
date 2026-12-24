@@ -4,6 +4,8 @@ use std::sync::{Mutex, PoisonError};
 use jiff::Timestamp;
 
 use crate::claude_calls::calls_in_transcript;
+use crate::env_files::secrets_near;
+use crate::session::tools_ran_in;
 use crate::t3::{Copied, calls_in_thread};
 use crate::taken_by::{CLAUDE_SESSION_VAR, SessionIds, T3_THREAD_VAR};
 
@@ -132,6 +134,7 @@ impl OwnersServer<'_> {
                 "owner_session.calls_not_understood"
             );
         }
+        let secrets = secrets_near(tools_ran_in(&calls, self.checkout));
         for (n, tool) in calls.iter().enumerate() {
             tracing::debug!(
                 name: "owner_session.tool",
@@ -139,7 +142,7 @@ impl OwnersServer<'_> {
                 holder,
                 n,
                 tool = tool.name,
-                input = tool.input,
+                input = tool.input_to_keep(&secrets),
                 "owner_session.tool"
             );
         }

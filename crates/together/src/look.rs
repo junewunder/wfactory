@@ -1,0 +1,333 @@
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use jiff::Timestamp;
+use wf::first_look::WorkTree;
+use wf::hook::{Call, Ended, Event};
+
+use crate::calls::{Calls, NotedCall};
+use crate::command::place_of;
+use crate::git::{self, Baseline, Heads, KnownFile, Listed, Since};
+use crate::kept::{Folder, Locked};
+use crate::note::{self, Changed, Content, Session};
+use crate::on_disk::{Budget, Seen, changed_at, look_at};
+use crate::path_text::AnyPath;
+use crate::whose::{When, whose};
+
+const OPENS_AT_MOST_FILES: usize = 2_000;
+const OPENS_AT_MOST_BYTES: u64 = 64 << 20;
+
+pub struct Looker<'a> {
+    locked: &'a Locked<'a>,
+    tree: WorkTree,
+    known: Option<Baseline>,
+}
+
+#[derive(Default)]
+struct Candidate {
+    is_uncommitted: bool,
+    is_new: bool,
+}
+
+struct Moved<'a> {
+    top: &'a Path,
+    since: i64,
+}
+
+impl Looker<'_> {
+    pub fn at_a_start(folder: &Folder, event: &Event) -> anyhow::Result<()> {
+        let Some(tree) = WorkTree::around(&event.folder) else {
+            return Ok(());
+        };
+        let locked = folder.lock()?;
+        let mut calls = Calls::read(&locked)?;
+        let known = git::baseline_of(&locked, &tree)?;
+        Looker {
+            locked: &locked,
+            tree,
+            known,
+        }
+        .look(&mut calls)
+    }
+
+    pub fn after_a_call(
+        locked: &Locked<'_>,
+        event: &Event,
+        (call, how): (&Call, &Ended),
+    ) -> anyhow::Result<Vec<Changed>> {
+        let mut calls = Calls::read(locked)?;
+        let ended = locked.time_files_get_now()?;
+        let noted = calls.answer(event, (call, how), ended)?;
+        let tree = match noted.and_then(|nth| calls.0.get(nth)) {
+            Some(noted) => WorkTree::around(Path::new(&noted.work_tree)),
+            None => place_of(event, call).map(|place| place.tree),
+        };
+        let Some(tree) = tree else {
+            return Ok(Vec::new());
+        };
+        let known = git::baseline_of(locked, &tree)?;
+        if noted.is_none() {
+            let only = place_of(event, call).and_then(|place| place.only);
+            let (after, heads) = match &known {
+                Some(known) => (known.at, known.heads.clone()),
+                None => (ended, Heads::of(&tree)?),
+            };
+            calls.add_one_whose_beginning_was_missed(
+                event,
+                (call, how),
+                (tree.top.clone(), only),
+                (after, heads),
+                ended,
+            )?;
+        }
+        calls.write(locked)?;
+        let nth = noted.unwrap_or(calls.0.len() - 1);
+        let began = calls.0.get(nth).map_or(ended, |noted| noted.began);
+        let top = tree.folder().to_path_buf();
+        Looker {
+            locked,
+            tree,
+            known,
+        }
+        .look(&mut calls)?;
+        let began = as_time(began)?;
+        let mut note = note::read_or_empty(locked, &Session::of(event))?;
+        note.changed
+            .retain(|changed| changed.work_tree == top && changed.at >= began);
+        Ok(note.changed)
+    }
+
+    fn look(self, calls: &mut Calls) -> anyhow::Result<()> {
+        let at = self.locked.time_files_get_now()?;
+        calls.give_up_the_dead(at)?;
+        let heads = Heads::of(&self.tree)?;
+        let status = git::status(&self.tree)?;
+        let here: Vec<&NotedCall> = calls
+            .0
+            .iter()
+            .filter(|call| git::is_in(&self.tree, &call.work_tree))
+            .collect();
+        let committed = self.committed_during(&here, status.head.as_deref())?;
+        let uncommitted_files = status.uncommitted.len();
+        let candidates = self.candidates(&here, status.uncommitted, committed);
+        let known: HashMap<&OsStr, &KnownFile> = self
+            .known
+            .iter()
+            .flat_map(|known| &known.files)
+            .map(|file| (file.path.0.as_os_str(), file))
+            .collect();
+        let first_call = here.iter().map(|call| call.began).min();
+        let moved = Moved {
+            top: self.tree.folder(),
+            since: self
+                .known
+                .as_ref()
+                .map(|known| known.at)
+                .or(first_call)
+                .unwrap_or(at),
+        };
+        let mut budget = Budget {
+            files: OPENS_AT_MOST_FILES,
+            bytes: OPENS_AT_MOST_BYTES,
+            opened: 0,
+        };
+        let mut files = Vec::new();
+        let mut found: BTreeMap<Session, Vec<Changed>> = BTreeMap::new();
+        for (path, candidate) in candidates {
+            let path = PathBuf::from(path);
+            let file = self.tree.folder().join(&path);
+            let there = look_at(&file)?;
+            let seen = there.as_ref().map(Seen::of);
+            let was = known.get(path.as_os_str()).copied();
+            if let Some(was) = was
+                && was.seen == seen
+            {
+                if candidate.is_uncommitted {
+                    files.push(was.clone());
+                }
+                continue;
+            }
+            let when = moved.when(&path, there.as_ref(), was, &candidate)?;
+            let is_worth_opening =
+                self.known.is_none() || when.is_some_and(|when| when.time() >= moved.since);
+            let sha256 = there
+                .as_ref()
+                .filter(|_| is_worth_opening)
+                .and_then(|there| budget.hash(&file, there));
+            if !is_as_it_was(was, seen, sha256.as_deref())
+                && !is_a_known_folder(was, there.as_ref())
+                && let Some(when) = when
+            {
+                let content = match (&there, &sha256) {
+                    (None, _) => Content::Deleted,
+                    (Some(_), Some(sha256)) => Content::Sha256(sha256.clone()),
+                    (Some(_), None) => Content::NotRead,
+                };
+                for (session, whose) in whose(&here, &path, when) {
+                    found.entry(session).or_default().push(Changed {
+                        work_tree: self.tree.folder().to_path_buf(),
+                        path: path.clone(),
+                        at: as_time(when.time())?,
+                        content: content.clone(),
+                        whose,
+                    });
+                }
+            }
+            if candidate.is_uncommitted {
+                files.push(KnownFile {
+                    path: AnyPath(path),
+                    seen: seen.map(|seen| seen.trusted_before(at)),
+                    sha256,
+                });
+            }
+        }
+        tracing::info!(
+            name: "together.looked",
+            work_tree = self.tree.top,
+            uncommitted = uncommitted_files,
+            opened = budget.opened,
+            changed = found.values().map(Vec::len).sum::<usize>(),
+            sessions = found.len(),
+            "together.looked"
+        );
+        for (session, changed) in found {
+            note::add_changes(self.locked, &session, changed)?;
+        }
+        let baseline = Baseline {
+            at,
+            head: status.head,
+            heads,
+            files,
+        };
+        git::keep_baseline(self.locked, &self.tree, &baseline)?;
+        calls.0.retain(|call| {
+            !git::is_in(&self.tree, &call.work_tree) || call.ended.is_none_or(|ended| ended > at)
+        });
+        calls.write(self.locked)
+    }
+
+    fn committed_during(
+        &self,
+        here: &[&NotedCall],
+        head: Option<&str>,
+    ) -> anyhow::Result<Vec<Listed>> {
+        let first = here
+            .iter()
+            .map(|call| call.heads_before.log_bytes.unwrap_or_default())
+            .min();
+        let Some(first) = first else {
+            return Ok(Vec::new());
+        };
+        let known = self.known.as_ref();
+        let last_looked = known.and_then(|known| known.heads.log_bytes);
+        let since = Since {
+            log_bytes: Some(last_looked.map_or(first, |last| last.max(first))),
+            head: known.map_or(head, |known| known.head.as_deref()),
+        };
+        git::committed_here(&self.tree, &since, head)
+    }
+
+    fn candidates(
+        &self,
+        here: &[&NotedCall],
+        uncommitted: Vec<Listed>,
+        committed: Vec<Listed>,
+    ) -> BTreeMap<OsString, Candidate> {
+        let mut candidates: BTreeMap<OsString, Candidate> = BTreeMap::new();
+        for listed in uncommitted {
+            candidates.insert(
+                listed.path.into_os_string(),
+                Candidate {
+                    is_uncommitted: true,
+                    is_new: listed.is_new,
+                },
+            );
+        }
+        for listed in committed {
+            candidates
+                .entry(listed.path.into_os_string())
+                .or_default()
+                .is_new |= listed.is_new;
+        }
+        let edited = here.iter().filter_map(|call| call.only.as_ref());
+        let known = self.known.iter().flat_map(|known| &known.files);
+        for path in edited.chain(known.map(|file| &file.path)) {
+            if !candidates.contains_key(path.0.as_os_str()) {
+                candidates.insert(path.0.clone().into_os_string(), Candidate::default());
+            }
+        }
+        candidates
+    }
+}
+
+fn is_as_it_was(was: Option<&KnownFile>, seen: Option<Seen>, sha256: Option<&str>) -> bool {
+    let Some(KnownFile {
+        seen: Some(then),
+        sha256: Some(known),
+        ..
+    }) = was
+    else {
+        return false;
+    };
+    sha256 == Some(known.as_str()) && seen.is_some_and(|seen| seen.mode == then.mode)
+}
+
+fn is_a_known_folder(was: Option<&KnownFile>, there: Option<&Metadata>) -> bool {
+    was.is_some_and(|was| was.seen.is_some()) && there.is_some_and(Metadata::is_dir)
+}
+
+impl Moved<'_> {
+    fn when(
+        &self,
+        path: &Path,
+        there: Option<&Metadata>,
+        was: Option<&KnownFile>,
+        candidate: &Candidate,
+    ) -> anyhow::Result<Option<When>> {
+        let Some(there) = there else {
+            return self.gone_by(path);
+        };
+        let at = changed_at(there);
+        let may_have_come_with_its_folder =
+            candidate.is_new && at < self.since && was.is_none_or(|was| was.seen.is_none());
+        if may_have_come_with_its_folder {
+            return self.its_folder_came(path);
+        }
+        Ok(Some(When::At(at)))
+    }
+
+    fn gone_by(&self, path: &Path) -> anyhow::Result<Option<When>> {
+        for folder in path.ancestors().skip(1) {
+            if let Some(there) = look_at(&self.top.join(folder))? {
+                let at = changed_at(&there);
+                return Ok((at >= self.since).then_some(When::GoneBy(at)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn its_folder_came(&self, path: &Path) -> anyhow::Result<Option<When>> {
+        let mut came = None;
+        for folder in path.ancestors().skip(1) {
+            if folder.as_os_str().is_empty() {
+                break;
+            }
+            let there = look_at(&self.top.join(folder))?;
+            let at = there.as_ref().map(changed_at);
+            came = at
+                .filter(|at| *at >= self.since)
+                .into_iter()
+                .chain(came)
+                .min();
+        }
+        Ok(came.map(When::At))
+    }
+}
+
+fn as_time(nanos: i64) -> anyhow::Result<Timestamp> {
+    Timestamp::from_nanosecond(i128::from(nanos))
+        .with_context(|| format!("{nanos} nanoseconds are no time"))
+}

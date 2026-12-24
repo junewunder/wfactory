@@ -313,6 +313,9 @@ Everything it promises nothing about is the factory's own Rust.
   Not covered: a title changed by someone who may write to the repo, `Issues::view_step`, the titles and bodies `Issues::list` returns, and any `gh` a session runs in its shell.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
   An argument of more than 400 bytes, such as a prompt, is cut in the log to its start, its length and its SHA-256; the job's row in the store keeps the whole command.
+  A call's input is logged without the passwords and tokens wf knows, each replaced by `(hidden)` before the input is cut to its length: common token prefixes, private key blocks, passwords in a URL, authorization headers, values given to a name that ends in token, key, secret or password, and values from the checkout's ignored `.env` files.
+  Those files are read when the calls are logged, and short or ordinary values in them, such as `true` or `5432`, stay.
+  This does not make the log fit to share: a secret of any other form stays, unusual quoting can leave a part of a value readable, and so does what was logged before wf did this.
   Each list of tools a session's server answers with is logged too, with its size in bytes, for an owner's session as well as a lane's.
   A command that acts for the owner also logs `owner.acted`: who ran it (`--by`), why, what stood at the time, and the owner's `grant` it used, if any.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes.
@@ -413,6 +416,21 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A path in the record that git ignores by now counts as uncommitted.
      A file git already ignored at the look is not in the record, so it answers `No` also when it was there before.
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
+   - which files each session someone opened changed and read, whichever tool it used → `together::register(factory)`, and ask `together::Notes` with the session.
+     `crates/together` looks over the checkout with one `git status` after each call that may change files, and compares when each file changed with when each call ran.
+     So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, since all handlers run at once and the note may not be written yet.
+     A file is `Its` when only that session's calls ran when it changed, and `OneOf` when another session's call in the same checkout ran then too.
+     It is `PerhapsIts` when the call was refused, interrupted or followed by another before it answered, when its beginning was not heard, or when a file vanished and nothing tells whether that was before the call.
+     A command sent to the background counts as running until its session or the app's process ends, since nothing tells when it is over: a change made meanwhile is `PerhapsIts` for that session, or `OneOf` when another session's call ran then too.
+     A process that a command detaches itself, as with `&`, cannot be seen: what it changes later is noted as another session's own when that session's call is running, and is otherwise in no note.
+     A change no call was running for, such as one by a person's editor, is in no note.
+     A file is also kept with its content, as a SHA-256 that `together::content_of` makes for comparing.
+     A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
+     A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.
+     What was changed before the session began is not in the note: ask `wf::first_look::changed_before`.
+     `together::first_asked` reads the start of what a session was first asked from its transcript, and nothing keeps it.
+     `together::Notes::forget` deletes a session's note.
+     The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git status` is slow.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
