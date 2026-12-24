@@ -89,7 +89,7 @@ static BUILDS_EACH_CLOCK_ONCE: LazyLock<PathBuf> = LazyLock::new(|| {
     let script = format!(
         r#"#!/bin/sh
 case "$*" in *"--crate-type cdylib"*)
-    built="{}/$(sha256sum < clock.rs | cut -c 1-64)"
+    built="{}/$({{ printf '%s\n' "$@"; cat clock.rs; }} | sha256sum | cut -c 1-64)"
     [ -e "$built" ] || {{ "{1}" "$@" && cp clock "$built.$$" && mv "$built.$$" "$built"; }} || exit
     exec cp "$built" clock ;;
 esac
@@ -125,11 +125,11 @@ struct Recorded {
 }
 
 impl Recorded {
-    fn by(desk: &Desk, hash_seed: &str) -> Recorded {
-        let mut command = desk.command("record", &[]);
+    fn by(desk: &Desk, folder: &str, hash_seed: &str) -> Recorded {
+        let mut command = desk.command("record", &["--recorded", folder]);
         command.env("PYTHONHASHSEED", hash_seed);
         let said = Said::by(command).exits(0).words;
-        let files = std::fs::read_dir(desk.path("recorded"))
+        let files = std::fs::read_dir(desk.path(folder))
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
@@ -151,9 +151,9 @@ impl Recorded {
 }
 
 static FIXTURES_RECORDED: LazyLock<Recorded> =
-    LazyLock::new(|| Recorded::by(&Desk::with_the_fixtures(), "7"));
+    LazyLock::new(|| Recorded::by(&Desk::with_the_fixtures(), "recorded", "7"));
 static ADDS_ONE_RECORDED: LazyLock<Recorded> =
-    LazyLock::new(|| Recorded::by(&Desk::holding(ADDS_ONE), "7"));
+    LazyLock::new(|| Recorded::by(&Desk::holding(ADDS_ONE), "recorded", "7"));
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
 const SAME: i32 = 0;
@@ -294,7 +294,7 @@ fn recording_the_same_tree_twice_gives_one_file_per_function_with_the_same_bytes
     for function in &FUNCTIONS {
         assert!(first.contains_key(&format!("catalogue.{0}.{0}", function.name)));
     }
-    let second = Recorded::by(&Desk::with_the_fixtures(), "8");
+    let second = Recorded::by(&Desk::with_the_fixtures(), "second", "8");
     assert_eq!(*first, second.files);
 }
 
