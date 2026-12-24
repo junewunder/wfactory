@@ -154,6 +154,50 @@ fn a_conversation_resumed_in_another_process_is_the_same_session_opened_again() 
 }
 
 #[test]
+fn a_session_resumed_in_another_work_tree_is_on_record_there_whichever_reaches_it_first() {
+    let elsewhere = Path::new("/repo-worktree");
+    let resumed = |by, process| Reached {
+        checkout: elsewhere,
+        ..reached("a", by, Some(process))
+    };
+    for ended in [true, false] {
+        for by in [ReachedBy::Hooks, ReachedBy::Tools] {
+            let mut world = World::new();
+            let first = world.hook("a", APP, secs(0));
+            assert_eq!(first.checkout, Path::new("/repo"));
+            if ended {
+                world.sessions().end("claude-code", "a", secs(5)).unwrap();
+            }
+            let reached = resumed(by, ITS_NEXT_PROCESS);
+            if by == ReachedBy::Hooks {
+                world.sessions().hook_ran(&reached, secs(9)).unwrap();
+            } else {
+                world
+                    .sessions()
+                    .server_was(ServerWas::Started, &reached, secs(9))
+                    .unwrap();
+            }
+            let found = world.of("a");
+            assert_eq!((found.id, found.state), (first.id, State::Open));
+            assert_eq!(found.checkout, elsewhere, "ended: {ended}, by {by}");
+        }
+    }
+}
+
+#[test]
+fn a_server_that_outlives_a_move_to_another_work_tree_does_not_take_the_session_back() {
+    let mut world = World::new();
+    world.server(ServerWas::Started, "a", APP, secs(0));
+    let moved = Reached {
+        checkout: Path::new("/repo-worktree"),
+        ..reached("a", ReachedBy::Hooks, Some(APP))
+    };
+    world.sessions().hook_ran(&moved, secs(1)).unwrap();
+    world.server(ServerWas::Called, "a", APP, secs(90));
+    assert_eq!(world.of("a").checkout, Path::new("/repo-worktree"));
+}
+
+#[test]
 fn calls_of_a_server_that_outlives_a_cleared_session_count_for_the_session_that_followed() {
     let mut world = World::new();
     let cleared = world.server(ServerWas::Started, "a", APP, secs(0)).unwrap();

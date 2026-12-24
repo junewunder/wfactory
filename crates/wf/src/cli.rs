@@ -233,7 +233,7 @@ pub enum FactoryCommand {
     #[command(
         hide = true,
         about = "Answer one hook of an agent app: read its JSON on stdin and print what the factory's handlers say of it, or nothing",
-        after_help = "Run by the launcher mcp --install writes, not by hand. In a session someone opened it keeps that session's record, opening the state at its start, at its end, and otherwise at most once a minute. A database another process holds locked is left for the next event. In a lane's session with no handler registered it reads nothing and opens no state. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only a handler's own refusal refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher."
+        after_help = "Run by the launcher mcp --install writes, not by hand. In a session someone opened it keeps that session's record, opening the state at its start, at its end, and otherwise at most once a minute. It waits at most 0.3 seconds in all for a database another process holds locked: then the record is left for the next event, and a handler that needs the store fails. In a lane's session with no handler registered it reads nothing and opens no state. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only a handler's own refusal refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher."
     )]
     Hook(HookArgs),
     #[command(hide = true, name = crate::new_tests::IN_A_COPY)]

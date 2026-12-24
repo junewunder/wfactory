@@ -41,6 +41,7 @@ pub use crate::build::{
 };
 pub use crate::busy::{
     SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, busy_for_at_most, has_waited_long_enough, retry_while_busy,
+    wait_while_busy,
 };
 pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
 pub use crate::disk::Disk;

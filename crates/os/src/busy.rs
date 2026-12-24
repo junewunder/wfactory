@@ -7,7 +7,7 @@ pub const SQLITE_BUSY_RETRY: Duration = Duration::from_millis(1);
 
 thread_local! {
     static BUSY_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
-    static GIVE_UP_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static WAIT_LEFT: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
 #[expect(
@@ -18,25 +18,28 @@ fn now() -> Instant {
     Instant::now()
 }
 
-struct GiveUpAt {
-    before: Option<Instant>,
-}
+struct LeftBefore(Option<Duration>);
 
-impl Drop for GiveUpAt {
+impl Drop for LeftBefore {
     fn drop(&mut self) {
-        GIVE_UP_AT.with(|at| at.set(self.before));
+        WAIT_LEFT.set(self.0);
     }
 }
 
 pub fn busy_for_at_most<T>(limit: Duration, run: impl FnOnce() -> T) -> T {
-    let _restored = GiveUpAt {
-        before: GIVE_UP_AT.with(|at| at.replace(now().checked_add(limit))),
-    };
+    let _restored = LeftBefore(WAIT_LEFT.replace(Some(limit)));
     run()
 }
 
 pub fn has_waited_long_enough() -> bool {
-    GIVE_UP_AT.with(Cell::get).is_some_and(|at| now() >= at)
+    WAIT_LEFT.get().is_some_and(|left| left.is_zero())
+}
+
+pub fn wait_while_busy(pause: Duration) {
+    let began = now();
+    std::thread::sleep(pause);
+    let waited = now().duration_since(began);
+    WAIT_LEFT.set(WAIT_LEFT.get().map(|left| left.saturating_sub(waited)));
 }
 
 pub fn retry_while_busy(tried: i32) -> bool {
@@ -53,7 +56,7 @@ pub fn retry_while_busy(tried: i32) -> bool {
     if now.duration_since(since) >= SQLITE_BUSY_FOR {
         return false;
     }
-    std::thread::sleep(SQLITE_BUSY_RETRY);
+    wait_while_busy(SQLITE_BUSY_RETRY);
     true
 }
 
@@ -63,7 +66,7 @@ mod tests {
 
     use super::{
         BUSY_SINCE, SQLITE_BUSY_FOR, busy_for_at_most, has_waited_long_enough, now,
-        retry_while_busy,
+        retry_while_busy, wait_while_busy,
     };
 
     #[test]
@@ -75,6 +78,17 @@ mod tests {
         busy_for_at_most(SQLITE_BUSY_FOR, || assert!(retry_while_busy(0)));
         assert!(!has_waited_long_enough());
         assert!(retry_while_busy(0));
+    }
+
+    #[test]
+    fn only_time_spent_waiting_counts_towards_a_callers_limit() {
+        let limit = Duration::from_millis(20);
+        busy_for_at_most(limit, || {
+            std::thread::sleep(limit);
+            assert!(!has_waited_long_enough());
+            wait_while_busy(limit);
+            assert!(has_waited_long_enough());
+        });
     }
 
     #[test]

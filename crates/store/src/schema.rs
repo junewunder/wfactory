@@ -976,7 +976,7 @@ pub fn open_after(
                     && !os::has_waited_long_enough() =>
             {
                 tried += 1;
-                std::thread::sleep(OPEN_RETRY);
+                os::wait_while_busy(OPEN_RETRY);
             }
             opened => return opened,
         }

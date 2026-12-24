@@ -313,11 +313,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
      A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
      A handler that fails refuses nothing and logs `hook.failed`.
+     While another process holds the database locked, a hook waits for it at most 0.3 seconds in all; after that a handler that needs the store fails.
      `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-     The same hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+     These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
-     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

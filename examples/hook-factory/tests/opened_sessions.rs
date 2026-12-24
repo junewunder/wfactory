@@ -305,6 +305,34 @@ fn with_the_database_locked_the_hook_gives_up_within_a_second_and_the_next_event
         quickest = quickest.min(began.elapsed());
     }
     assert!(quickest < Duration::from_secs(1), "{quickest:?} at best");
+    let mut quickest_with_handlers = Duration::MAX;
+    for _ in 0..5 {
+        let mut hook = world.command(&["hook", "claude-code"]);
+        hook.env("HOOK_HANDLERS", "1");
+        let forbidden = json!({"tool_name": "Bash", "tool_input": {"command": "forbidden"}});
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test measures how long the hook holds up its session"
+        )]
+        let began = Instant::now();
+        let output = heard(hook, SESSION, "PreToolUse", forbidden);
+        quickest_with_handlers = quickest_with_handlers.min(began.elapsed());
+        let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            told["hookSpecificOutput"],
+            json!({
+                "hookEventName": "PreToolUse",
+                "additionalContext": format!("greets {SESSION} of unit None"),
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Bash may not run that",
+            }),
+            "the handlers that need no store are heard, and the one that does says nothing"
+        );
+    }
+    assert!(
+        quickest_with_handlers < Duration::from_secs(1),
+        "{quickest_with_handlers:?} at best with handlers"
+    );
     drop(writer);
     assert_eq!(world.only_record().session, "earlier");
     world.uses_a_tool(SESSION);

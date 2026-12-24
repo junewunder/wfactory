@@ -8,7 +8,7 @@ use tracker::OpenedSessionId;
 use super::Factory;
 use crate::cli::{Global, HookArgs};
 use crate::hook::{Answer, Event, Handler, Moment, Step};
-use crate::opened::Opened;
+use crate::opened::{Opened, WAITS_FOR_THE_STORE};
 use crate::output::{self, Output};
 
 pub(super) struct Hooked {
@@ -64,12 +64,14 @@ impl Factory {
             &told_in_the_log,
             "hook",
             |state_dir, clock, _| {
-                let record = match (mark, &mut opened) {
-                    (Some(mark), _) => Some(mark.id),
-                    (None, Some(opened)) => opened.hook_ran(&event.moment, state_dir, clock()),
-                    (None, None) => None,
-                };
-                let answers = self.answers(&event, record, state_dir, clock);
+                let answers = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+                    let record = match (mark, &mut opened) {
+                        (Some(mark), _) => Some(mark.id),
+                        (None, Some(opened)) => opened.hook_ran(&event.moment, state_dir, clock()),
+                        (None, None) => None,
+                    };
+                    self.answers(&event, record, state_dir, clock)
+                });
                 if let Some(reply) = event.reply(&answers) {
                     output::hook_reply(&reply);
                 }

@@ -358,6 +358,12 @@ fn see(
     now: Timestamp,
 ) -> Result<OpenedSession, Error> {
     let mut seen = found.clone();
+    let same_server_since_it_opened = reached.by == ReachedBy::Tools
+        && found.state == State::Open
+        && found.process == reached.process;
+    if !same_server_since_it_opened {
+        seen.checkout = reached.checkout.to_path_buf();
+    }
     if found.state != State::Open {
         seen.state = move_to(
             &mut change,
@@ -382,12 +388,13 @@ fn see(
     }
     change.sql().execute(
         "UPDATE opened_session
-         SET reached_by = :by, thread = :thread, seen_at = :seen_at, pid = :pid, process_started = :process_started
+         SET reached_by = :by, thread = :thread, checkout = :checkout, seen_at = :seen_at, pid = :pid, process_started = :process_started
          WHERE id = :id",
         named_params! {
             ":id": seen.id.0,
             ":by": seen.reached_by.to_string(),
             ":thread": seen.thread,
+            ":checkout": seen.checkout.to_string_lossy(),
             ":seen_at": seen.seen_at.as_millisecond(),
             ":pid": seen.process.map(|process| process.pid),
             ":process_started": seen.process.map(|process| process.started),

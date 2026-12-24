@@ -103,23 +103,30 @@ impl Opened {
         state_dir: &Path,
         now: Timestamp,
     ) -> Option<OpenedSessionId> {
-        let recorded = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
-            let mut store = crate::commands::open_store(state_dir, now)?.reporting_moves();
-            if *moment == Moment::SessionEnds {
-                self.ended(state_dir, |app, session| {
-                    OpenedSessions::new(&mut store).end(app, session, now)
-                })?;
-                return Ok(None);
-            }
-            if let Some(top) = crate::logging::git_toplevel() {
-                self.checkout = top;
-            }
-            let session =
-                self.reaches(|reached| OpenedSessions::new(&mut store).hook_ran(reached, now))?;
-            self.seen(&mut store, state_dir, &session, now);
-            Ok(Some(session.id))
-        });
+        let recorded = self.record_a_hook(moment, state_dir, now);
         self.or_logged(recorded)
+    }
+
+    fn record_a_hook(
+        &mut self,
+        moment: &Moment,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> anyhow::Result<Option<OpenedSessionId>> {
+        let mut store = crate::commands::open_store(state_dir, now)?.reporting_moves();
+        if *moment == Moment::SessionEnds {
+            self.ended(state_dir, |app, session| {
+                OpenedSessions::new(&mut store).end(app, session, now)
+            })?;
+            return Ok(None);
+        }
+        if let Some(top) = crate::logging::git_toplevel() {
+            self.checkout = top;
+        }
+        let session =
+            self.reaches(|reached| OpenedSessions::new(&mut store).hook_ran(reached, now))?;
+        self.seen(&mut store, state_dir, &session, now);
+        Ok(Some(session.id))
     }
 
     pub fn server_was(
