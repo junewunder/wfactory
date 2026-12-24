@@ -4,7 +4,7 @@ mod support;
 
 use std::path::Path;
 
-use lane::{NeededChecks, OnTheseFiles, OwnerCheck, OwnerChecks, OwnerScope, Repo};
+use lane::{Clock, NeededChecks, OnTheseFiles, OwnerCheck, OwnerChecks, OwnerScope, Repo};
 use support::{GREETING, Harness, git, run_check};
 
 const DOCS: &str = "docs";
@@ -49,6 +49,8 @@ fn asked(harness: &Harness, checks: Vec<OwnerCheck>) -> NeededChecks {
         .with_checks(checks)
         .needed_checks(
             &mut harness.store(),
+            &*harness.os,
+            harness.clock.now(),
             &Repo::new(&harness.root),
             &OwnerChecks::new(),
         )

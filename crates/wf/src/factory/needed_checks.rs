@@ -23,7 +23,13 @@ impl Factory {
         let repo = self.repo(checkout.clone());
         let scope =
             OwnerScope::new(checkout, Vec::new(), None).with_checks(self.owner_checks.clone());
-        out.show(&scope.needed_checks(&mut store, &repo, &OwnerChecks::new())?)?;
+        out.show(&scope.needed_checks(
+            &mut store,
+            &os::Systemd::new(),
+            clock(),
+            &repo,
+            &OwnerChecks::new(),
+        )?)?;
         Ok(ExitCode::SUCCESS)
     }
 }

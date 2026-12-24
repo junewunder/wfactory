@@ -452,6 +452,7 @@ Today it does not, in these ways:
   `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
   A unit's pass of the same check on the same files counts here too.
+  `restart` sets such a pass aside, whoever ran it, until a run gives a new verdict.
   The session's server keeps its own runs in memory: a restarted or replaced server, another session, the command and a unit's gate do not see them.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.

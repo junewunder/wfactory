@@ -36,10 +36,13 @@ impl Server<'_> {
                 "{NEEDED_CHECKS_TOOL} is for a session with no unit"
             ));
         };
-        match owner
-            .scope
-            .needed_checks(&mut self.store, &owner.repo, &owner.checks)
-        {
+        match owner.scope.needed_checks(
+            &mut self.store,
+            self.os,
+            self.clock.now(),
+            &owner.repo,
+            &owner.checks,
+        ) {
             Ok(needed) => Answer::ok(needed.human()),
             Err(error) => Answer::refused(error.to_string()),
         }

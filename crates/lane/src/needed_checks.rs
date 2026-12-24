@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use jiff::Timestamp;
+use jobs::{JobId, Jobs};
+use os::Os;
 use serde::Serialize;
 use store::Store;
 
@@ -52,12 +55,21 @@ impl OwnerCheck {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesOfRun {
+    AsTheyStand,
+    ChangedSince,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
 pub enum OnTheseFiles {
     Passed(EarlierRun),
+    PassSetAside(EarlierRun),
     Failed(EarlierRun),
-    NotHeardYet { job: jobs::JobId },
+    NotHeardYet { job: JobId, started_on: FilesOfRun },
     NeverRan,
 }
 
@@ -73,10 +85,24 @@ impl OnTheseFiles {
         };
         match self {
             OnTheseFiles::Passed(run) => format!("passed {}", named(run)),
-            OnTheseFiles::Failed(run) => format!("failed {}", named(run)),
-            OnTheseFiles::NotHeardYet { job } => format!(
-                "started as job {job}, whose verdict this session has not read yet: call run_check to hear it."
+            OnTheseFiles::PassSetAside(run) => format!(
+                "passed {} This session set that pass aside with restart, and no verdict has come since: call run_check to run it again.",
+                named(run)
             ),
+            OnTheseFiles::Failed(run) => format!("failed {}", named(run)),
+            OnTheseFiles::NotHeardYet { job, started_on } => {
+                let started =
+                    format!("started as job {job}, whose verdict this session has not read yet:");
+                match started_on {
+                    FilesOfRun::AsTheyStand => format!("{started} call run_check to hear it."),
+                    FilesOfRun::ChangedSince => format!(
+                        "{started} it started on other files than these. Call run_check to hear it, or with restart to stop it and check these files."
+                    ),
+                    FilesOfRun::Unknown => format!(
+                        "{started} which files it started on is not known. Call run_check to hear it, or with restart to stop it and check these files."
+                    ),
+                }
+            }
             OnTheseFiles::NeverRan => {
                 String::from("never ran on these files: no pass or failure is on record.")
             }
@@ -154,6 +180,8 @@ impl OwnerScope {
     pub fn needed_checks(
         &self,
         store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
         repo: &Repo,
         known: &OwnerChecks,
     ) -> Result<NeededChecks, Error> {
@@ -175,14 +203,19 @@ impl OwnerScope {
             if called_for_by.is_empty() {
                 continue;
             }
-            let not_heard = known.unreported_run_of(self.offer_of_check(index));
-            let on_these_files = match not_heard {
-                Some(job) => OnTheseFiles::NotHeardYet { job },
-                None => match known.verdict_on(store, &check.run, &tree)? {
-                    Some(earlier) if earlier.passed => OnTheseFiles::Passed(earlier.run),
-                    Some(earlier) => OnTheseFiles::Failed(earlier.run),
-                    None => OnTheseFiles::NeverRan,
+            let so_far = self.runs_so_far(
+                &mut Jobs::new(store, os),
+                now,
+                self.offer_of_check(index),
+                &check.run,
+                known,
+            )?;
+            let on_these_files = match so_far.to_hear() {
+                Some(job) => OnTheseFiles::NotHeardYet {
+                    job,
+                    started_on: known.files_of(job, &tree),
                 },
+                None => known.verdict_on(store, &check.run, &tree)?,
             };
             checks.push(NeededCheck {
                 check: check.run.name.clone(),
