@@ -3,6 +3,7 @@ mod global;
 mod goal_lane_command;
 mod hook_args;
 mod job_command;
+mod machine_command;
 mod mcp_args;
 mod parsers;
 mod question_command;
@@ -28,6 +29,7 @@ pub use self::global::*;
 pub use self::goal_lane_command::*;
 pub use self::hook_args::*;
 pub use self::job_command::*;
+pub use self::machine_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
 pub use self::question_command::*;
@@ -371,6 +373,11 @@ pub enum Command {
         )]
         after: u32,
     },
+    #[command(
+        about = "Show or change the limits all factories on this machine share: the memory kept back and how many jobs each slot admits",
+        subcommand
+    )]
+    Machine(MachineCommand),
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -385,6 +392,7 @@ impl Command {
     pub fn owner_act(&self) -> Option<OwnerAct<'_>> {
         match self {
             Command::Tracker(tracker) => tracker.owner_act(),
+            Command::Machine(machine) => machine.owner_act(),
             _ => None,
         }
     }
@@ -400,6 +408,7 @@ impl Command {
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Changes { .. } => "changes",
+            Command::Machine(machine) => machine.name(),
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }

@@ -10,8 +10,8 @@ use store::Store;
 use test_services::command_in_world;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
-    Acting, Grantable, NewGoal, NewGoalLane, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef,
-    Runs, Tracker, Up,
+    Acting, Grantable, LimitChanged, NewGoal, NewGoalLane, NewQuestion, OWNER_ACTOR, OwnerAction,
+    QuestionId, QuestionRef, Runs, Tracker, Up, log_limit_changed,
 };
 
 const FIRST: &str = "overseer-1";
@@ -304,5 +304,28 @@ fn an_exemption_is_listed_by_its_issue_until_that_has_a_unit() {
             .collect::<Vec<_>>()
             .join(" "),
         "overseer-1 exempt github:o/r#7 it ends the conflicts"
+    );
+}
+
+#[test]
+fn a_changed_machine_limit_is_listed_with_both_values() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    fixture.act(10, FIRST, "builds swap", |_, acting| {
+        let changed = LimitChanged {
+            limit: String::from("slots.heavy"),
+            before: Some(String::from("2")),
+            after: None,
+        };
+        log_limit_changed(acting, OwnerAction::UnsetMachineLimit, &changed);
+    });
+    let said = fixture.said(&["report", "decisions"]);
+    let line = said.lines().last().unwrap();
+    assert_eq!(
+        line.split_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" "),
+        "overseer-1 unset_machine_limit machine limit slots.heavy: 2 to not set builds swap"
     );
 }

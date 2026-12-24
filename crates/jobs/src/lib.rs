@@ -7,6 +7,7 @@ mod folder_wait;
 mod follow;
 mod line;
 mod machine;
+mod machine_change;
 mod memory_hold;
 mod reservation;
 mod types;
@@ -40,6 +41,9 @@ pub use crate::line::{
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
+};
+pub use crate::machine_change::{
+    Change, LastChange, Limit, NotChanged, change_limit, last_changes,
 };
 use crate::memory_hold::any_memory_is_held;
 pub use crate::memory_hold::{HeldForACheck, MEMORY_HOLD_EVENT};

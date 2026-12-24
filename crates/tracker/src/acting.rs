@@ -32,6 +32,8 @@ pub enum OwnerAction {
     EndGoalLane,
     Exempt,
     Unexempt,
+    SetMachineLimit,
+    UnsetMachineLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +135,24 @@ pub(crate) enum Stood<'a> {
         after: &'a GoalLane,
     },
     Exemption(&'a Exemption),
+    MachineLimit(&'a LimitChanged),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitChanged {
+    pub limit: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+pub fn log_limit_changed(acting: &Acting, action: OwnerAction, changed: &LimitChanged) {
+    log_owner_action(
+        acting.name(),
+        action,
+        acting.reason(),
+        &[],
+        &Stood::MachineLimit(changed),
+    );
 }
 
 pub(crate) fn log_owner_action(
@@ -150,12 +170,14 @@ pub(crate) fn log_owner_action(
     });
     let (mut unit, mut question, mut run, mut goal_lane, mut exemption) =
         (None, None, None, None, None);
+    let mut machine_limit = None;
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
         Stood::Run { before, after } => run = Some((*before, *after)),
         Stood::GoalLane { before, after } => goal_lane = Some((*before, *after)),
         Stood::Exemption(stood) => exemption = Some(*stood),
+        Stood::MachineLimit(changed) => machine_limit = Some(*changed),
     }
     let goal_before = goal_lane.and_then(|(before, _)| before);
     let goal_after = goal_lane.map(|(_, after)| after);
@@ -196,6 +218,9 @@ pub(crate) fn log_owner_action(
         reading = goal_after
             .and_then(|lane| lane.latest_reading.as_ref())
             .map(|reading| reading.value),
+        limit = machine_limit.map(|changed| changed.limit.as_str()),
+        limit_before = machine_limit.and_then(|changed| changed.before.as_deref()),
+        limit_after = machine_limit.and_then(|changed| changed.after.as_deref()),
         "owner.acted"
     );
 }
