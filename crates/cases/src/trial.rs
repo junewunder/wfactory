@@ -262,6 +262,7 @@ impl Trial<'_> {
             ("state file", world.state_dir.join(DATABASE)),
             ("repository", world.repo.clone()),
             ("program that refuses gh", world.programs.join(GH)),
+            ("program that refuses ssh", world.programs.join(SSH)),
         ] {
             ensure!(path.exists(), "its {what} {} is missing", path.display());
         }
