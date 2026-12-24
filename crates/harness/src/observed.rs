@@ -66,24 +66,43 @@ fn start_of(text: &str, most: usize) -> String {
 }
 
 #[derive(Debug, Clone)]
+pub struct Hidden(Vec<(String, &'static str)>);
+
+impl Hidden {
+    pub fn of(tree: &Path) -> Hidden {
+        Hidden::with_home(tree, std::env::home_dir().as_deref())
+    }
+
+    fn with_home(tree: &Path, home: Option<&Path>) -> Hidden {
+        let hidden = [(Some(tree), "."), (home, "~")]
+            .into_iter()
+            .filter_map(|(path, shown)| Some((path?.to_string_lossy().into_owned(), shown)))
+            .filter(|(path, _)| path.len() > 1)
+            .collect();
+        Hidden(hidden)
+    }
+
+    pub fn hide(&self, text: &str) -> String {
+        self.0.iter().fold(text.to_owned(), |text, (path, shown)| {
+            text.replace(path, shown)
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Observed {
     command: String,
-    hidden: Vec<(String, &'static str)>,
+    hidden: Hidden,
     gate_passed: Option<String>,
     rounds: Vec<Vec<Observation>>,
 }
 
 impl Observed {
     pub fn begin(command: String, tree: &Path) -> Observed {
-        Observed::hiding(command, tree, std::env::home_dir().as_deref())
+        Observed::hiding(command, Hidden::of(tree))
     }
 
-    fn hiding(command: String, tree: &Path, home: Option<&Path>) -> Observed {
-        let hidden = [(Some(tree), "."), (home, "~")]
-            .into_iter()
-            .filter_map(|(path, shown)| Some((path?.to_string_lossy().into_owned(), shown)))
-            .filter(|(path, _)| path.len() > 1)
-            .collect();
+    fn hiding(command: String, hidden: Hidden) -> Observed {
         Observed {
             command,
             hidden,
@@ -105,14 +124,8 @@ impl Observed {
     }
 
     fn note_in(&mut self, round: usize, observation: Observation) {
-        let detail = self
-            .hidden
-            .iter()
-            .fold(observation.detail, |detail, (path, shown)| {
-                detail.replace(path, shown)
-            });
         let observation = Observation {
-            detail,
+            detail: self.hidden.hide(&observation.detail),
             ..observation
         };
         match self.rounds.get_mut(round) {
@@ -251,8 +264,7 @@ mod tests {
     fn observed() -> Observed {
         Observed::hiding(
             crate::check().command.join(" "),
-            Path::new("/made/up/tree"),
-            Some(Path::new("/made/up")),
+            Hidden::with_home(Path::new("/made/up/tree"), Some(Path::new("/made/up"))),
         )
     }
 

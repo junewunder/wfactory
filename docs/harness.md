@@ -48,6 +48,11 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
   This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
+  A review that ends with `fix` gives its findings one by one, each as new, asked for or further, and says whether an earlier review asked for it already.
+  With `cx.file_further_findings`, a further finding of any later review in the attempt no longer holds the change back, unless an earlier review asked for it.
+  Once a review passes, the function you give files what was set aside since the last one that did; without it every finding holds.
+  This repo's factory files them as one proposed issue under the unit's own.
+  The log counts them: `review.sorted` by kind and round, and `further_findings` on `pull_request.merged` and `land.ended` says how many a landed attempt filed.
   A session or review whose tool server died, so that its last call to it got no answer, and that then ends without submitting, is resumed once in the same attempt with its tools back.
   A reviewer that changed the work tree is not resumed: its review counts for nothing.
   The turn cut short does not count against `Factory::max_sessions`; the resumed one does.

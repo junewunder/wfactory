@@ -121,6 +121,7 @@ pub fn execute(
         Command::Submit {
             outcome,
             report,
+            finding,
             unit,
             attempt,
             effect,
@@ -135,7 +136,8 @@ pub fn execute(
                 attempt: *attempt,
                 effect: *effect,
                 outcome: outcome.submitted(),
-                report,
+                report: report.as_deref(),
+                findings: finding,
             };
             submit(submission, state_dir, now, out)
         }

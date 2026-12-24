@@ -1755,6 +1755,7 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::file_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
@@ -2199,6 +2200,7 @@ fn Writer::commit(self, &std::path::Path) -> Result<(), CacheError>, in impl Wri
 fn Writer::key(&self) -> &Key, in impl Writer<'_>
 fn Writer::scratch_dir(&self) -> Result<std::path::PathBuf, CacheError>, in impl Writer<'_>
 fn add_unit(&std::path::Path, &str, &str, &str) -> anyhow::Result<i64>
+fn as_one_list<'t>(impl IntoIterator<Item = &'t str>) -> String
 fn checked_out::commit(proc_macro::TokenStream) -> proc_macro::TokenStream
 fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
@@ -4824,6 +4826,7 @@ variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
+variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}

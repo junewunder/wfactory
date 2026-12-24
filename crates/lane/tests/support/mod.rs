@@ -129,6 +129,7 @@ pub struct SessionPlan {
     pub writes_after_checks: Vec<(String, String)>,
     pub waits: Option<String>,
     pub submits: Vec<(Submitted, String)>,
+    pub finds: Vec<lane::Finding>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
     pub recall_first: bool,
@@ -173,6 +174,13 @@ impl SessionPlan {
             submits: vec![(outcome, report.to_owned())],
             then: vec![exited(0)],
             ..SessionPlan::default()
+        }
+    }
+
+    pub fn finds(findings: &[lane::Finding]) -> SessionPlan {
+        SessionPlan {
+            finds: findings.to_vec(),
+            ..SessionPlan::ends(vec![exited(0)])
         }
     }
 
@@ -751,6 +759,18 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit_waits(
             &mut store, session.0, session.1, session.2, started[0], report, now,
+        )
+        .unwrap();
+    }
+    if !plan.finds.is_empty() {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        lane::submit_fix(
+            &mut store,
+            session.0,
+            session.1,
+            session.2,
+            &plan.finds,
+            now,
         )
         .unwrap();
     }

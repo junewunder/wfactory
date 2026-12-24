@@ -300,6 +300,10 @@ pub enum Error {
     )]
     WaitsWithoutAJob,
     #[error(
+        "fix takes its findings one by one: submit at least one, and give each its words: where, what is wrong, and why"
+    )]
+    FixWithoutFindings,
+    #[error(
         "this session already submitted {first}, and the lane {acted}: a second submit is refused and nothing was recorded, so stop now"
     )]
     SubmittedAlready { first: String, acted: &'static str },

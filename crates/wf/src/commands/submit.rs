@@ -12,7 +12,8 @@ pub(super) struct Submission<'a> {
     pub(super) attempt: u32,
     pub(super) effect: i64,
     pub(super) outcome: lane::Submitted,
-    pub(super) report: &'a str,
+    pub(super) report: Option<&'a str>,
+    pub(super) findings: &'a [lane::Finding],
 }
 
 pub(super) fn submit(
@@ -27,9 +28,23 @@ pub(super) fn submit(
         effect,
         outcome,
         report,
+        findings,
     } = submission;
     let mut store = open_store(state_dir, now)?;
-    let waits_on = lane::submit(&mut store, unit, attempt, effect, outcome, report, now)?;
+    let waits_on = match (outcome, report) {
+        (lane::Submitted::Fix, None) => {
+            lane::submit_fix(&mut store, unit, attempt, effect, findings, now)?;
+            Vec::new()
+        }
+        (lane::Submitted::Fix, Some(_)) => anyhow::bail!(
+            "fix takes its findings one by one, not a report: give each as --finding \"KIND: TEXT\", where KIND is new, still_open, asked_for or further"
+        ),
+        (_, Some(report)) => lane::submit(&mut store, unit, attempt, effect, outcome, report, now)?,
+        (_, None) => anyhow::bail!(
+            "{} takes --report: --finding goes with fix only",
+            outcome.stored()
+        ),
+    };
     out.show(&Submitted {
         unit,
         attempt,
