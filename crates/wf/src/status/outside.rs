@@ -17,6 +17,10 @@ pub const OUTSIDE_LIMIT: Duration = Duration::from_secs(5);
 pub const SERVICE_READS: ReadLimits = ReadLimits::each(Duration::from_millis(1500));
 const SERVICES_LIMIT: Duration = Duration::from_secs(3);
 const DISK_LIMIT: Duration = Duration::from_secs(1);
+const _: () = assert!(
+    OUTSIDE_LIMIT.as_secs() + SERVICES_LIMIT.as_secs() + DISK_LIMIT.as_secs() < 10,
+    "status answers within a few seconds: lower one of the limits it waits for others"
+);
 
 pub fn part<T>(name: &'static str, read: impl FnOnce() -> T) -> T {
     tracing::info_span!("status.part", part = name).in_scope(read)
@@ -72,6 +76,7 @@ pub struct NotRead {
     pub why: String,
     pub shown_from: Option<Timestamp>,
     pub age_seconds: Option<i64>,
+    pub instead: String,
 }
 
 impl NotRead {
@@ -81,27 +86,26 @@ impl NotRead {
             why,
             shown_from: None,
             age_seconds: None,
+            instead: part.shown_instead().to_owned(),
         }
     }
 
     pub fn shown_from(self, at: Timestamp, now: Timestamp) -> NotRead {
+        let age = now.duration_since(at).as_secs().max(0);
         NotRead {
             shown_from: Some(at),
-            age_seconds: Some(now.duration_since(at).as_secs().max(0)),
+            age_seconds: Some(age),
+            instead: format!(
+                "issues are shown as listed at {}, {:#} ago",
+                clock_time(at),
+                SignedDuration::from_secs(age)
+            ),
             ..self
         }
     }
 
     pub(super) fn line(&self) -> String {
-        let shown = match (self.shown_from, self.age_seconds) {
-            (Some(at), Some(age)) => format!(
-                "issues are shown as listed at {}, {:#} ago",
-                clock_time(at),
-                SignedDuration::from_secs(age)
-            ),
-            _ => self.part.shown_instead().to_owned(),
-        };
-        format!("not read: {}; {shown}\n", self.why)
+        format!("not read: {}; {}\n", self.why, self.instead)
     }
 }
 

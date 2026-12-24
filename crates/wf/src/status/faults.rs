@@ -16,6 +16,8 @@ const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
 const TIMES_THE_LONGEST: i32 = 2;
 const LOW_DISK: &str = "low_disk";
+const IDLE_WITH_WORK: &str = "idle_with_work";
+const QUEUE_SHORT: &str = "queue_short";
 const STRANDED: &str = "stranded:";
 const SIGN_IN_REFUSED: &str = "sign_in:";
 
@@ -58,6 +60,7 @@ impl Evidence {
         now: Timestamp,
         run: Option<&Run>,
         owner: &NeedsTheOwner,
+        disk: &jobs::DiskSpace,
     ) -> anyhow::Result<Self> {
         let mut left_down = Vec::new();
         let mut quiet_since = None;
@@ -84,7 +87,8 @@ impl Evidence {
             lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
-        let previous = if owner.low_disk || stranded.is_some() {
+        let disk_unread = matches!(disk, jobs::DiskSpace::Unknown { .. });
+        let previous = if owner.low_disk || disk_unread || stranded.is_some() {
             last_observation(store).unwrap_or_else(|error| {
                 tracing::warn!(name: "status.observation_unread", why = %error, "status.observation_unread");
                 Observation::default()
@@ -99,9 +103,14 @@ impl Evidence {
                 .filter(|_| previous.stranded == Some(id))
                 .unwrap_or(now)
         });
+        let last_low_since = if disk_unread {
+            previous.low_since
+        } else {
+            low_since
+        };
         tracing::info!(
             name: "status.observed",
-            low_since = low_since.map(|at| at.to_string()),
+            low_since = last_low_since.map(|at| at.to_string()),
             stranded,
             stranded_since = stranded_since.map(|at| at.to_string()),
             "status.observed"
@@ -255,7 +264,24 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults
 }
 
-fn idle_with_work(status: &Status) -> Option<Fault> {
+pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
+    let work_unread = status.queue.not_all_read;
+    let mut keys = Vec::new();
+    if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) {
+        keys.push(LOW_DISK);
+    }
+    if work_unread && idle_since(status).is_some() && idle_with_work(status).is_none() {
+        keys.push(IDLE_WITH_WORK);
+    }
+    if work_unread
+        && run_that_needs_a_queue(status).is_some_and(|run| status.lanes_that_claim(run) > 0)
+    {
+        keys.push(QUEUE_SHORT);
+    }
+    keys
+}
+
+fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
     let now = status.evidence.now;
     let since = status.evidence.quiet_since?;
     let run = status.run.as_ref()?;
@@ -285,6 +311,11 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     {
         return None;
     }
+    Some((run, since))
+}
+
+fn idle_with_work(status: &Status) -> Option<Fault> {
+    let (run, since) = idle_since(status)?;
     let filter = tracker::LabelFilter::only(&run.only);
     let work = if let Some(unit) = status
         .queue
@@ -303,7 +334,7 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
         format!("{:?} ({}) has no unit yet", issue.title, issue.key)
     };
     Some(Fault {
-        key: "idle_with_work".into(),
+        key: IDLE_WITH_WORK.into(),
         since,
         reason: format!("A running lane is idle while {work}."),
     })
@@ -341,12 +372,16 @@ fn finished_not_landing(status: &Status) -> Option<Fault> {
     })
 }
 
-fn queue_short(status: &Status) -> Option<Fault> {
-    let evidence = &status.evidence;
-    let run = status
+fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
+    status
         .run
         .as_ref()
-        .filter(|run| run.only.is_empty() && status.claims_held.is_none())?;
+        .filter(|run| run.only.is_empty() && status.claims_held.is_none())
+}
+
+fn queue_short(status: &Status) -> Option<Fault> {
+    let evidence = &status.evidence;
+    let run = run_that_needs_a_queue(status)?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {
@@ -357,7 +392,7 @@ fn queue_short(status: &Status) -> Option<Fault> {
         .get(missing)
         .unwrap_or(&run.upped_at);
     (evidence.now.duration_since(since) >= SHORT_QUEUE_LIMIT).then(|| Fault {
-        key: "queue_short".into(),
+        key: QUEUE_SHORT.into(),
         since,
         reason: format!(
             "The queue holds {} for {}: approve or add work, or run fewer lanes.",

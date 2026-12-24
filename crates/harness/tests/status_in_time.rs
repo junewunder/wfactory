@@ -172,6 +172,11 @@ fn with_a_slow_service_manager_status_shows_lanes_as_last_recorded() {
     assert!(asked(&github, "systemctl").exists());
     assert_eq!(parts_not_read(&shown), ["service_manager"], "{shown:#}");
     assert_eq!(shown["lanes"][0]["running"], true, "{shown:#}");
+    assert_eq!(
+        shown["not_read"][0]["instead"], "jobs are shown as last recorded",
+        "{shown:#}"
+    );
+    assert!(shown["faults_not_judged"].is_null(), "{shown:#}");
 }
 
 #[test]
@@ -188,6 +193,11 @@ fn with_every_outside_command_slow_status_answers_and_never_waits_for_disk_usage
         "{shown:#}"
     );
     shows_the_last_listing(&shown, &first);
+    assert_eq!(
+        shown["faults_not_judged"],
+        serde_json::json!(["queue_short"]),
+        "{shown:#}"
+    );
     assert_eq!(shown["disk_usage"]["reading"], "not_measured", "{shown:#}");
     for unused in ["du", "df"] {
         assert!(!asked(&github, unused).exists(), "status ran {unused}");

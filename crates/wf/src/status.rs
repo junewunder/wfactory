@@ -548,6 +548,8 @@ pub struct Status {
     pub counts: BTreeMap<String, u32>,
     pub queue: Queue,
     pub faults: Vec<Fault>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults_not_judged: Vec<&'static str>,
     #[serde(skip)]
     evidence: faults::Evidence,
 }
@@ -568,7 +570,7 @@ impl Status {
                 Some((plan, outage.sign_in?))
             })
             .collect();
-        self.faults = faults::standing(self);
+        self.judge_faults();
     }
 
     pub fn with_github(&mut self, file: Option<&std::path::Path>) {
@@ -585,7 +587,12 @@ impl Status {
             .unanswered_refusal(now)
             .map(|last| last.first_at.unwrap_or(last.at));
         self.github_outage = outage.backing_off(now).map(GithubLine::of);
+        self.judge_faults();
+    }
+
+    fn judge_faults(&mut self) {
         self.faults = faults::standing(self);
+        self.faults_not_judged = faults::not_judged(self);
     }
 
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
@@ -601,15 +608,18 @@ impl Status {
             .chain(&self.stack_lander)
     }
 
-    fn work_for_lanes(&self) -> Option<WorkForLanes> {
-        let run = self.run.as_ref()?;
-        let lanes = self
-            .lanes
+    fn lanes_that_claim(&self, run: &Run) -> usize {
+        self.lanes
             .iter()
             .filter(|lane| lane.running)
             .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
             .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
-            .count();
+            .count()
+    }
+
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let lanes = self.lanes_that_claim(run);
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
         Some(WorkForLanes {
             dry,
@@ -651,7 +661,7 @@ impl Status {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
         self.queue = queue;
-        self.faults = faults::standing(self);
+        self.judge_faults();
     }
 }
 
@@ -852,6 +862,12 @@ impl Render for Status {
                     fault.key, fault.since, fault.reason
                 ));
             }
+        }
+        if !self.faults_not_judged.is_empty() {
+            text.push_str(&format!(
+                "faults that may stand, since what shows them was not read: {}\n",
+                self.faults_not_judged.join(", ")
+            ));
         }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
@@ -1427,8 +1443,9 @@ pub fn status(
     let mut shown = Status {
         not_read: Vec::new(),
         faults: Vec::new(),
+        faults_not_judged: Vec::new(),
         evidence: part("faults", || {
-            faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)
+            faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
         })?,
         mcp_json: None,
         on_another_build,

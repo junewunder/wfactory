@@ -24,7 +24,7 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            first; --since leaves out the waits that ended before an ISO time
                                            (local unless it names an offset)
   python3 bridge.py report ROOT FACTORY    print the facts of the daily report and change nothing: "All is well." or
-                                           what is not, when the last wait on record ended, and each machine's run.
+                                           what is not, what could not be read, when the last wait on record ended, and each machine's run.
                                            overseer_start and overseer_take_over return a ready schedule_task call
                                            whose thread runs this once a day
   python3 bridge.py replay FACTORY STATE-COPY --from TIME --to TIME
@@ -199,7 +199,8 @@ def machine_view(name, command, local=None):
     goal_lanes = [{k: l.get(k) for k in ('name', 'label', 'state', 'goal', 'first_reading', 'latest_reading', 'started_by') + fields} for l in s.get('goal_lanes') or []]
     return dict(machine=host(name, command), run=s.get('run'), active=active(s), attended=s.get('attended'), counts=s.get('counts'), lanes=lanes, goal_lanes=goal_lanes,
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
-                broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'))
+                broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'),
+                not_read=s.get('not_read') or [], faults_not_judged=s.get('faults_not_judged') or [])
 
 
 def views(local=None, every=None):
@@ -295,6 +296,7 @@ def daily_report():
     prompt = (f'Write the daily report on the factory run in {ROOT} for its owner, who may be away and '
               f'read it on a phone. Run this command once, in the foreground:\n\n{own_command("report")}\n\n'
               'Your reply is the report, in at most ten short lines. Start with "All is well" or with what is not, what needs the owner first. '
+              'Say what the command could not read, and do not call all well then. '
               'Name each unit and question by what it is about, with its number after it in parentheses. Always say when the overseer\'s last wait ended. '
               'If a run is unattended, say that its overseer has stopped, and that asking a new thread to take over as the overseer starts another. '
               'If the command fails, that is what is not well: give its error.\n\n'
@@ -544,7 +546,7 @@ def failure_key(name, kind, reason):
 
 
 def machine_fault_news(name, told, outcome, view, slow_looks=0):
-    """Only a readable status can clear factory faults, and only a news reply can resolve a news error.
+    """Only a status that read what shows a factory fault can clear it, and only a news reply can resolve a news error.
     slow_looks counts the looks in a row whose status took too long: a busy machine is slow once, so the first is no fault."""
     kind, value = outcome
     if view.get('unreachable') and kind in (None, 'stopped'):
@@ -552,7 +554,8 @@ def machine_fault_news(name, told, outcome, view, slow_looks=0):
     faults = list(view.get('faults') or [])
     if kind in ('unreachable', 'news_error'):
         faults.append(dict(key=failure_key(name, kind, value), since=now(), reason=value))
-    if slow_looks >= SLOW_LOOKS_TO_WAKE:
+    stays_slow = view.get('slow') and slow_looks >= SLOW_LOOKS_TO_WAKE
+    if stays_slow:
         faults.append(dict(key=f'status_slow:{name}', since=now(), reason=f'{view["error"]}, {slow_looks} looks in a row'))
 
     def observed(key):
@@ -560,9 +563,9 @@ def machine_fault_news(name, told, outcome, view, slow_looks=0):
             return kind in ('unreachable', 'news', 'news_error', 'superseded') or view.get('faults') is not None
         if key.startswith(f'news_error:{name}:'):
             return kind in ('news', 'news_error', 'superseded')
-        if key == f'status_slow:{name}' and slow_looks >= SLOW_LOOKS_TO_WAKE:
+        if key == f'status_slow:{name}' and stays_slow:
             return True
-        return view.get('faults') is not None
+        return view.get('faults') is not None and key not in view.get('faults_not_judged', [])
 
     return fault_news([key for key in told if observed(key)], faults)
 
@@ -810,6 +813,11 @@ def not_well(view):
     return found + [f'stuck since {ago(u["since"])}: {titled(u)}: {brief(u.get("why"))}' for u in needs.get('stuck') or []]
 
 
+def parts_not_read(view):
+    """What a status that answered in time left out or shows from earlier, and why."""
+    return list(dict.fromkeys(f'{brief(part["why"])}; {part["instead"]}' for part in view.get('not_read') or []))
+
+
 def run_line(view):
     run = view.get('run')
     if not run:
@@ -821,8 +829,10 @@ def run_line(view):
 def report():
     """Print the facts of the daily report. The last wait is told even when all is well, since a dead overseer reports nothing itself."""
     seen = views()
-    problems = [f'{name} ({view["machine"]}): {problem}' for name, view in seen.items() for problem in not_well(view)]
-    print('\n  - '.join(['Not well:', *problems]) if problems else 'All is well.')
+    problems, unread = ([f'{name} ({view["machine"]}): {told}' for name, view in seen.items() for told in tell(view)] for tell in (not_well, parts_not_read))
+    print('\n  - '.join(['Not well:', *problems]) if problems else 'Nothing read is wrong, but not everything was read.' if unread else 'All is well.')
+    if unread:
+        print('\n  - '.join(['Not read, so what is said of it may be old or missing:', *unread]))
     if wait := last_wait():
         print(f'The overseer\'s last wait on record ended {ago(wait["ended"])} (by {wait.get("ended_by")}, as {wait.get("overseer") or "no name"}). '
               f'A wait lasts at most {WAIT_MINUTES[-1] // 60} hours unless told otherwise.')
@@ -928,9 +938,9 @@ def watch(record, minutes, overseer, before_names):
         return {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
 
     def look():
+        nonlocal slow_looks
         looked = views(every=asked) if (asked := reachable()) else {}
-        for name, view in looked.items():
-            slow_looks[name] = slow_looks.get(name, 0) + 1 if view.get('slow') else 0
+        slow_looks = {name: slow_looks.get(name, 0) + 1 for name, view in looked.items() if view.get('slow')}
         return looked
 
     def news_of(seen):
@@ -1016,6 +1026,9 @@ def watch(record, minutes, overseer, before_names):
             lines.append('  nothing new')
         if kind != 'unreachable' and seen.get(name, {}).get('error'):
             lines.append(f'  standing faults not read: {seen[name]["error"]}')
+        lines.extend(f'  not read: {unread}' for unread in parts_not_read(seen.get(name, {})))
+        if unsure := [key for key in updated.get(name, []) if key in seen.get(name, {}).get('faults_not_judged', [])]:
+            lines.append(f'  told before and may still stand, since what shows it was not read: {", ".join(unsure)}')
         wake = [i for i in items if i.get('tier') == 'wake'] + [dict(at=f.get('since'), kind='fault '+f['key'], says=f.get('reason', '')) for f in new]
         summary = [i for i in items if i.get('tier') != 'wake'] + [dict(kind='fault '+key, says='cleared') for key in cleared]
         for tier, chosen in (('wake', wake), ('summary', summary)):

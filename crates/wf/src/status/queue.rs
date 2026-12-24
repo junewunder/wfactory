@@ -224,6 +224,8 @@ pub struct Queue {
     pub(super) lists_all_work: bool,
     #[serde(skip)]
     pub(super) from_earlier: bool,
+    #[serde(skip)]
+    pub(super) not_all_read: bool,
 }
 
 fn counted(count: usize, one: &str, many: &str) -> String {
@@ -580,6 +582,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
     shown.from_earlier = seen.from_earlier;
+    shown.not_all_read = !seen.unknown.is_empty();
     shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }
