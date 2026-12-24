@@ -107,7 +107,11 @@ Everything it promises nothing about is the factory's own Rust.
   A pull request that lands on an earlier pass of the full check skips the quick one too.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
   Those left out are tried again on what landed, and go back only for failing twice alone there.
-  Only a commit the full check passed is pushed.
+  Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
+  A pull request that gets new commits during the check still lands as it was checked, with the stack.
+  When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
+  One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a status or a review speaks against the head that was checked.
+  The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
   This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
@@ -123,7 +127,7 @@ Everything it promises nothing about is the factory's own Rust.
   The next try takes another conflict when there is one, and a conflict goes to its lane when the command cannot run for it again after it judged another.
   The command gets the stack lander's own state directory in `WF_STATE_DIR`.
   A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
-  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge meanwhile wins.
+  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge before a stack with it is checked wins.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
   The full check judges a stack with settled merges as it does any other.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
