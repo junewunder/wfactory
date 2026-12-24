@@ -20,6 +20,7 @@ use tracker::{Ensured, NewUnit, Tracker, Unit, UnitId};
 
 const WHY: &str = "it broke the greeting";
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
+const LANDED_BEFORE: WhyNotSure = WhyNotSure::MayHaveLandedBefore;
 
 fn gate() -> Vec<lane::Check> {
     vec![check("suite", "suite")]
@@ -75,6 +76,16 @@ fn withheld(harness: &Harness, id: UnitId) -> Undone {
 fn whys(undone: &Undone) -> Vec<WhyNotSure> {
     let not_sure = undone.not_sure.iter();
     not_sure.map(|not_sure| not_sure.why.clone()).collect()
+}
+
+fn named(undone: &Undone) -> Vec<(WhyNotSure, &str)> {
+    let not_sure = undone.not_sure.iter();
+    not_sure
+        .map(|not_sure| {
+            let (_, subject) = not_sure.commit.split_once(' ').unwrap();
+            (not_sure.why.clone(), subject)
+        })
+        .collect()
 }
 
 fn recorded_by(other: UnitId) -> WhyNotSure {
@@ -580,6 +591,104 @@ fn a_unit_whose_earlier_session_left_an_unrecorded_commit_gets_no_revert() {
     assert_eq!(whys(&undone), [WhyNotSure::NobodyRecordedIt]);
 }
 
+fn leaves_its_work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let said = cx.session(&workspace, &ask(&unit.body))?;
+    Ok(
+        support::outcome_of(said).unwrap_or_else(|_| Outcome::HandedBack {
+            why: String::from("its check failed"),
+        }),
+    )
+}
+
+fn left_by_a_session(harness: &Harness, plan: SessionPlan) -> UnitId {
+    harness.plan(plan);
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        leaves_its_work,
+        &claim,
+    );
+    assert!(
+        matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
+        "{settled:?}"
+    );
+    let now = harness.clock.now();
+    Tracker::new(&mut harness.store())
+        .park(claim.unit.id, "another goes first", now)
+        .unwrap();
+    claim.unit.id
+}
+
+fn takes_its_turn(harness: &Harness, id: UnitId, plan: SessionPlan) {
+    Tracker::new(&mut harness.store())
+        .unpark(id, "its turn", harness.clock.now())
+        .unwrap();
+    assert_eq!(runs(harness, one_session, &[plan]), id);
+}
+
+#[test]
+fn work_an_earlier_session_left_and_another_unit_landed_withholds_the_revert_of_both() {
+    for submits in [Submitted::Done, Submitted::HandsBack] {
+        for adds_to_it in [true, false] {
+            let harness = world();
+            add(&harness, "write two files");
+            let left = left_by_a_session(
+                &harness,
+                SessionPlan {
+                    submits: vec![(submits, String::from("not finished"))],
+                    ..SessionPlan::writes("one.txt", "1")
+                },
+            );
+            let branch = harness.branch(left.0);
+            let work = git(&harness.root, &["rev-parse", &branch]);
+            add_from(&harness, "land what it left", &work);
+            let plan = if adds_to_it {
+                SessionPlan::writes("upper.txt", "upper")
+            } else {
+                says_done()
+            };
+            let taker = runs(&harness, one_session, &[plan]);
+            assert_eq!(whys(&withheld(&harness, taker)), [recorded_by(left)]);
+            takes_its_turn(&harness, left, SessionPlan::writes("two.txt", "2"));
+            let undone = withheld(&harness, left);
+            assert_eq!(undone.commits.len(), 1, "{undone:?}");
+            let why = if adds_to_it {
+                WhyNotSure::NotBroughtByItsLanding
+            } else {
+                recorded_by(taker)
+            };
+            assert_eq!(whys(&undone), [why]);
+        }
+    }
+}
+
+#[test]
+fn a_session_that_changed_nothing_claims_no_commit_it_found() {
+    let harness = world();
+    support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+    add(&harness, "find nothing at first");
+    let idle = left_by_a_session(&harness, says_done());
+    let first = landed(&harness, "one.txt");
+    Tracker::new(&mut harness.store())
+        .unpark(idle, "its turn", harness.clock.now())
+        .unwrap();
+    let moves_up = SessionPlan {
+        git_first: vec![
+            ["fetch", "-q", "origin"].map(String::from).to_vec(),
+            ["reset", "-q", "--hard", "origin/main"]
+                .map(String::from)
+                .to_vec(),
+        ],
+        ..says_done()
+    };
+    assert_eq!(left_by_a_session(&harness, moves_up), idle);
+    assert_eq!(files_once_undone(&harness, first), ["before.txt"]);
+    takes_its_turn(&harness, idle, SessionPlan::writes("two.txt", "2"));
+    assert_eq!(files_once_undone(&harness, idle), ["before.txt", "one.txt"]);
+}
+
 fn lands_twice(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     sessions_then(cx, unit, 1, None)?;
     sessions_then(cx, unit, 1, None)
@@ -708,6 +817,14 @@ impl Github {
             &json!({"commit": commit, "onto": onto}),
             &json!({"push": "landed", "already": false}),
         );
+    }
+
+    fn pushed_by_a_later_attempt(&self, id: UnitId, onto: &str, commit: &str) {
+        self.pushed(id, onto, commit);
+        self.harness
+            .sql()
+            .execute("UPDATE effect SET attempt = 2 WHERE unit = ?1", [id.0])
+            .unwrap();
     }
 
     fn candidate(&self, id: UnitId, base: &str, commit: &str) {
@@ -879,9 +996,78 @@ fn a_unit_that_lands_after_anothers_squash_held_part_of_its_work_gets_no_revert(
             github.pushed(id, &first, &second);
         }
         let undone = withheld(&github.harness, id);
-        assert_eq!(whys(&undone), [WhyNotSure::DidNotLandWhole]);
-        assert!(undone.not_sure[0].commit.ends_with("write more.txt"));
+        let mut expected = vec![(WhyNotSure::DidNotLandWhole, "write more.txt")];
+        expected.extend(by_pull_request.then_some((LANDED_BEFORE, "write lower.txt")));
+        assert_eq!(named(&undone), expected);
         assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    }
+}
+
+#[test]
+fn a_unit_whose_branch_took_in_the_squash_that_held_part_of_its_work_gets_no_revert() {
+    for merged_in in [true, false] {
+        let github = Github::new();
+        let base = github.head();
+        let lower = github.branch_with("one", "lower.txt");
+        github.on("two", "one");
+        let upper = github.commit("upper.txt", "upper");
+        let first = github.squash("two");
+        let (head, second) = if merged_in {
+            github.git(&["checkout", "-q", "one"]);
+            github.commit("more.txt", "more");
+            let head = github.merge_into("one", &["main"]);
+            (head, github.squash("one"))
+        } else {
+            github.git(&["checkout", "-q", "one"]);
+            github.git(&["rebase", "-q", "main"]);
+            assert_eq!(github.head(), first, "nothing of it is left");
+            let head = github.commit("more.txt", "more");
+            github.git(&["checkout", "-q", "main"]);
+            github.git(&["merge", "-q", "--ff-only", "one"]);
+            (head.clone(), head)
+        };
+        github.push();
+        github.merged(2, &upper, &first);
+        let id = github.done("land the rest of it");
+        if merged_in {
+            let opened = json!({"number": 1, "head": lower});
+            github.step(id, tracker::PULL_REQUEST_STEP, &json!({}), &opened);
+            github.factory_squashes(id, 1, &head, &second);
+        } else {
+            github.candidate(id, &base, &lower);
+            github.pushed_by_a_later_attempt(id, &first, &second);
+        }
+        let undone = withheld(&github.harness, id);
+        assert_eq!(named(&undone), [(LANDED_BEFORE, "write lower.txt")]);
+        assert_eq!(undone.commits.len(), 1, "{undone:?}");
+    }
+}
+
+#[test]
+fn earlier_work_withholds_the_revert_only_when_the_branch_below_holds_some_of_it_or_conflicts() {
+    for (below, content, withholds) in [
+        ("before.txt", "before", false),
+        ("two.txt", "2", true),
+        ("one.txt", "another one", true),
+    ] {
+        let github = Github::new();
+        let base = github.head();
+        github.on("work", "main");
+        github.commit("one.txt", "1");
+        let refused = github.commit("two.txt", "2");
+        github.on("below", "main");
+        github.commit(below, content);
+        let before = github.squash("below");
+        let landed = github.commit("three.txt", "3");
+        github.push();
+        let id = github.done("do it another way");
+        github.candidate(id, &base, &refused);
+        github.pushed_by_a_later_attempt(id, &before, &landed);
+        if withholds {
+            assert_eq!(github.whys(id), [LANDED_BEFORE], "{below}");
+        } else {
+            assert_eq!(github.left(id), [below]);
+        }
     }
 }
 

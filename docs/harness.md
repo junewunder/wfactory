@@ -100,8 +100,10 @@ Everything it promises nothing about is the factory's own Rust.
   Otherwise it makes none: a commit nobody recorded, one another unit recorded, a merge commit, or a unit started from another unit's unlanded work.
   A copy of a recorded commit with the same author, time and message counts as that commit, both another unit's and this unit's own, which can only withhold a revert.
   So wf makes no revert when something else brought one of this unit's commits, or a copy, to the branch, when what landed is less than the whole change it was made from, or when git no longer has a commit the unit recorded.
+  It makes none either when the branch below the unit's landed work already held some of what the unit had recorded, or conflicts with it.
   The body then names the commits wf is sure of and those it is not, each with why, and the new unit starts from the branch.
-  A session's earlier commits are not recorded, so a unit of several sessions that lands without a squash gets no revert.
+  The commit a session ended on counts as its unit's work, which can only withhold a revert, so a unit of several sessions that lands without a squash gets none.
+  A session's commits below that one are not recorded.
   Where the revert conflicts, none is made either, and the body names the files.
   Name the kind for such units with `Factory::undoes_with`, and give it a program that works from the unit's body and lets a session change nothing.
   A program made for a GitHub issue would read the issue and build the change again, so the factory refuses such a kind.

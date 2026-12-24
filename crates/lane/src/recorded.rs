@@ -6,7 +6,9 @@ use tracker::{LANDING_PUSH_STEP, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Un
 
 use crate::landed_change::{Commit, Landings};
 use crate::pull_request::PULL_REQUEST_PUSH_STEP;
+use crate::session::SESSION_STEP;
 use crate::undo::NotUndone;
+use crate::workspace::{REBASE_STEP, TIP_STEP, WORKSPACE_STEP};
 
 const ASKED_AT_ONCE: usize = 500;
 
@@ -25,6 +27,7 @@ pub enum WhyNotSure {
     HandedOffOnAnOlderBase,
     NotBroughtByItsLanding,
     DidNotLandWhole,
+    MayHaveLandedBefore,
     LostFromTheCheckout,
     OutOfLine,
     BelowPullRequest(u64),
@@ -37,7 +40,9 @@ impl Display for WhyNotSure {
             named.join(", ")
         };
         match self {
-            WhyNotSure::NobodyRecordedIt => write!(f, "no unit recorded it"),
+            WhyNotSure::NobodyRecordedIt => {
+                write!(f, "no unit recorded it as landed or handed off")
+            }
             WhyNotSure::AnotherUnitRecordedIt(others) => {
                 write!(f, "{} recorded it, or a commit it copies", units(others))
             }
@@ -59,6 +64,10 @@ impl Display for WhyNotSure {
                 f,
                 "this unit's landing was made from it, but what landed is not its whole change, so something else may have brought the rest to the branch"
             ),
+            WhyNotSure::MayHaveLandedBefore => write!(
+                f,
+                "this unit recorded it, and the branch below what this unit landed already held some of its change or conflicts with it, so something else may have brought that"
+            ),
             WhyNotSure::LostFromTheCheckout => write!(
                 f,
                 "this unit recorded it, and this checkout no longer has it, so wf cannot tell whether something else brought its change to the branch"
@@ -79,6 +88,7 @@ impl Display for WhyNotSure {
 enum Recorded {
     AsItsOwn,
     HandedOffOn(String),
+    LeftByASession,
 }
 
 #[derive(Debug)]
@@ -99,7 +109,9 @@ impl Records {
             others: HashMap::new(),
             others_by_authorship: HashMap::new(),
         };
-        for (by, commit, recorded) in recorded(landings.conn)? {
+        let mut all = recorded(landings.conn)?;
+        all.extend(left_by_sessions(landings.conn)?);
+        for (by, commit, recorded) in all {
             if by == unit {
                 records.own.entry(commit).or_default().push(recorded);
             } else {
@@ -138,6 +150,10 @@ impl Records {
         self.own.contains_key(&commit.id) || authorship.any(|own| *own == commit.authored)
     }
 
+    pub(crate) fn recorded(&self, commit: &str) -> bool {
+        self.own.contains_key(commit)
+    }
+
     pub(crate) fn others(&self, commit: &Commit) -> Option<BTreeSet<UnitId>> {
         let by_id = self.others.get(&commit.id).into_iter();
         let copied = self.others_by_authorship.get(&commit.authored);
@@ -152,14 +168,16 @@ impl Records {
         if let Some(others) = self.others(commit) {
             return Some(WhyNotSure::AnotherUnitRecordedIt(others));
         }
-        let Some(recorded) = self.own.get(&commit.id) else {
-            return Some(WhyNotSure::NobodyRecordedIt);
-        };
-        let its_own = recorded.iter().any(|recorded| match recorded {
-            Recorded::AsItsOwn => true,
-            Recorded::HandedOffOn(base) => commit.parents.first() == Some(base),
-        });
-        (!its_own).then_some(WhyNotSure::HandedOffOnAnOlderBase)
+        let mut why = Some(WhyNotSure::NobodyRecordedIt);
+        for recorded in self.own.get(&commit.id).into_iter().flatten() {
+            match recorded {
+                Recorded::AsItsOwn => return None,
+                Recorded::HandedOffOn(base) if commit.parents.first() == Some(base) => return None,
+                Recorded::HandedOffOn(_) => why = Some(WhyNotSure::HandedOffOnAnOlderBase),
+                Recorded::LeftByASession => {}
+            }
+        }
+        why
     }
 }
 
@@ -203,4 +221,40 @@ fn recorded(conn: &Connection) -> Result<Vec<(UnitId, String, Recorded)>, NotUnd
             },
         )?
         .collect::<Result<_, _>>()?)
+}
+
+fn left_by_sessions(conn: &Connection) -> Result<Vec<(UnitId, String, Recorded)>, NotUndone> {
+    let mut landed: HashMap<String, Vec<(i64, UnitId)>> = HashMap::new();
+    for step in tracker::landings(conn)? {
+        if !step.added_nothing() {
+            let by = landed.entry(step.commit).or_default();
+            by.push((step.effect, step.unit));
+        }
+    }
+    let left: Vec<(i64, UnitId, String)> = conn
+        .prepare(
+            "SELECT id, unit, coalesce(json_extract(result, '$.commit'),
+                                       json_extract(result, '$.kept')) AS made
+             FROM effect AS session
+             WHERE kind = ?1 AND made IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM effect AS earlier
+               WHERE earlier.unit = session.unit AND earlier.attempt = session.attempt
+                 AND earlier.id < session.id
+                 AND ((earlier.kind IN (?2, ?3) AND json_extract(earlier.result, '$.head') = made)
+                   OR (earlier.kind = ?4 AND json_extract(earlier.result, '$.onto') = made)))
+             ORDER BY id",
+        )?
+        .query_map(
+            params![SESSION_STEP, WORKSPACE_STEP, TIP_STEP, REBASE_STEP],
+            |row| Ok((row.get(0)?, UnitId(row.get(1)?), row.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    Ok(left
+        .into_iter()
+        .filter(|(session, unit, commit)| {
+            let mut landings = landed.get(commit).into_iter().flatten();
+            !landings.any(|(landing, by)| by != unit && landing < session)
+        })
+        .map(|(_, unit, commit)| (unit, commit, Recorded::LeftByASession))
+        .collect())
 }

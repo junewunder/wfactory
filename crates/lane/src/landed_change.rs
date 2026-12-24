@@ -15,6 +15,7 @@ use crate::session::SESSION_STEP;
 use crate::undo::NotUndone;
 
 const SQUASH: &str = "squash";
+const WITH_IT: &str = "The branch with a unit's earlier work merged in";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Commit {
@@ -97,6 +98,8 @@ impl Landings<'_> {
                 Brought::ItsWholeChange | Brought::ItsHeadAsItIs | Brought::FromNoRecordedHead => {}
             }
         }
+        let landed_in_part: HashSet<String> =
+            doubted.iter().map(|(commit, _)| commit.clone()).collect();
         let mut of_its_landings = Vec::new();
         for (commit, why) in doubted {
             of_its_landings.extend(self.one(&commit)?.map(|commit| NotSure {
@@ -126,6 +129,23 @@ impl Landings<'_> {
             files.extend(self.files(before, &last.id)?);
         }
         let elsewhere = self.own_work_outside(&within, records, tip)?;
+        if let Some(before) = &range {
+            for commit in self.own_work_not_below(before, records)? {
+                let named = within.contains(commit.id.as_str())
+                    || landed_in_part.contains(&commit.id)
+                    || elsewhere
+                        .iter()
+                        .any(|other| other.authored == commit.authored);
+                if named || self.is_all_new_on(before, &commit.id)? {
+                    continue;
+                }
+                files.extend(self.files(&self.fork_of(&commit.id, before)?, &commit.id)?);
+                not_sure.push(NotSure {
+                    commit: commit.told,
+                    why: WhyNotSure::MayHaveLandedBefore,
+                });
+            }
+        }
         for commit in &elsewhere {
             if let Some(parent) = commit.parents.first() {
                 files.extend(self.files(parent, &commit.id)?);
@@ -175,6 +195,47 @@ impl Landings<'_> {
         let mut outside = self.log(&["--topo-order", tip, &below_all_of_it])?;
         outside.retain(|commit| !within.contains(commit.id.as_str()) && records.is_own(commit));
         Ok(outside)
+    }
+
+    fn own_work_not_below(
+        &self,
+        before: &str,
+        records: &Records,
+    ) -> Result<Vec<Commit>, NotUndone> {
+        let known = records.own_known();
+        if known.is_empty() {
+            return Ok(Vec::new());
+        }
+        let not_before = format!("^{before}");
+        let mut asked = vec!["--topo-order", not_before.as_str()];
+        asked.extend(known);
+        let mut own = self.log(&asked)?;
+        own.retain(|commit| records.recorded(&commit.id));
+        Ok(own)
+    }
+
+    fn is_all_new_on(&self, before: &str, commit: &str) -> Result<bool, NotUndone> {
+        let fork = self.fork_of(commit, before)?;
+        let Ok(tree) = self.merged(&fork, before, commit)? else {
+            return Ok(false);
+        };
+        let with_it = self.commit(&tree, before, WITH_IT)?;
+        self.adds_the_whole_of(commit, before, &with_it)
+    }
+
+    fn fork_of(&self, commit: &str, before: &str) -> Result<String, ToolError> {
+        self.git.run(self.root, &["merge-base", commit, before])
+    }
+
+    fn adds_the_whole_of(
+        &self,
+        commit: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<bool, NotUndone> {
+        let fork = self.fork_of(commit, before)?;
+        let without_it = self.merged(commit, after, &fork)?;
+        Ok(without_it == Ok(self.tree_of(before)?))
     }
 
     fn built_on(
@@ -242,22 +303,11 @@ impl Landings<'_> {
             Brought::FromALostHead(head)
         } else if self.holds(&step.commit, &head)? {
             Brought::ItsHeadAsItIs
-        } else if self.is_the_whole_change(&head, step, before)? {
+        } else if self.adds_the_whole_of(&head, before, &step.commit)? {
             Brought::ItsWholeChange
         } else {
             Brought::NotAllOf(head)
         })
-    }
-
-    fn is_the_whole_change(
-        &self,
-        head: &str,
-        step: &LandingStep,
-        before: &str,
-    ) -> Result<bool, NotUndone> {
-        let base = self.git.run(self.root, &["merge-base", head, before])?;
-        let without_all_of_it = self.merged(head, &step.commit, &base)?;
-        Ok(without_all_of_it == Ok(self.tree_of(before)?))
     }
 
     pub(crate) fn files_of(&self, step: &LandingStep) -> Result<BTreeSet<String>, NotUndone> {
@@ -266,8 +316,7 @@ impl Landings<'_> {
             && let Some(head) = self.recorded_head(step)?
             && self.has(&head)?
         {
-            let base = self.git.run(self.root, &["merge-base", &head, &before])?;
-            return Ok(self.files(&base, &head)?);
+            return Ok(self.files(&self.fork_of(&head, &before)?, &head)?);
         }
         Ok(self.files(&before, &step.commit)?)
     }
