@@ -28,6 +28,7 @@ mod failed_check_steps;
 mod fence;
 mod fixes_asked;
 mod gather;
+mod gh_log;
 mod git;
 mod github;
 mod give_back;

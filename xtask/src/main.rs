@@ -14,6 +14,7 @@ mod machine_list;
 mod migration_lint;
 mod pinned_texts;
 mod program_lint;
+mod query_lint;
 mod revision_lint;
 mod sentence_lines;
 mod state_lint;
@@ -57,6 +58,7 @@ const STEPS: &[Step] = &[
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", check_programs),
     Step::reads("test world lint", check_worlds),
+    Step::reads("query name lint", check_queries),
     Step::reads("checked-out commit lint", check_revisions),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
@@ -425,6 +427,18 @@ fn check_worlds(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", started.path.display(), started.line);
     }
     bail!(world_lint::MESSAGE)
+}
+
+fn check_queries(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = query_lint::scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for unnamed in &found {
+        eprintln!("{}:{}", unnamed.path.display(), unnamed.line);
+    }
+    bail!(query_lint::MESSAGE)
 }
 
 fn check_revisions(root: &Path) -> anyhow::Result<()> {
