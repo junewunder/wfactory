@@ -123,6 +123,7 @@ mod tests {
                         ended,
                         output: String::new(),
                         took: Duration::from_secs(seconds),
+                        used: Duration::ZERO,
                     }
                 })
                 .collect();
