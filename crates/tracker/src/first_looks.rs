@@ -102,26 +102,6 @@ pub fn any_found_below(conn: &Connection, look: FirstLookId, folder: &[u8]) -> R
     )?)
 }
 
-pub fn not_seen_committed(conn: &Connection, look: FirstLookId) -> Result<Vec<Vec<u8>>, Error> {
-    let mut asked = conn.prepare(
-        "SELECT path FROM found_changed
-         WHERE first_look = ?1 AND NOT EXISTS (
-           SELECT 1 FROM found_committed
-           WHERE found_committed.first_look = found_changed.first_look
-             AND found_committed.path = found_changed.path)",
-    )?;
-    let paths = asked.query_map([look.0], |row| row.get(0))?;
-    Ok(paths.collect::<Result<_, _>>()?)
-}
-
-pub fn seen_committed(conn: &Connection, look: FirstLookId, path: &[u8]) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM found_committed WHERE first_look = ?1 AND path = ?2)",
-        params![look.0, path],
-        |row| row.get(0),
-    )?)
-}
-
 pub struct FirstLooks<'store> {
     store: &'store mut Store,
 }
@@ -186,37 +166,5 @@ impl<'store> FirstLooks<'store> {
             "first_look.kept"
         );
         Ok(true)
-    }
-
-    pub fn keep_seen_committed(
-        &mut self,
-        look: FirstLookId,
-        paths: &[Vec<u8>],
-        head: &str,
-        at: Timestamp,
-    ) -> Result<(), Error> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let change = self.store.change()?;
-        {
-            let mut insert = change.sql().prepare(
-                "INSERT INTO found_committed (first_look, path, head, seen_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (first_look, path) DO NOTHING",
-            )?;
-            for path in paths {
-                insert.execute(params![look.0, path, head, at.as_millisecond()])?;
-            }
-        }
-        change.commit()?;
-        tracing::info!(
-            name: "first_look.seen_committed",
-            id = look.0,
-            head,
-            seen = paths.len(),
-            "first_look.seen_committed"
-        );
-        Ok(())
     }
 }

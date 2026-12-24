@@ -1,4 +1,3 @@
-use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
@@ -8,6 +7,7 @@ use std::process::Stdio;
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 
+use super::content::path_in;
 use crate::start::git::changes_nothing_in;
 
 const GIT: &str = ".git";
@@ -15,8 +15,8 @@ const POINTS_TO: &str = "gitdir:";
 const SHARED_WITH: &str = "commondir";
 const LINKED: &str = "worktrees";
 const NOT_THERE: i32 = 1;
+const IGNORED: &[u8] = b"!!";
 const NEW_BLOB_FIELD: usize = 3;
-const HOLDS_WORK_ASIDE: [&str; 3] = ["rebase-merge", "rebase-apply", "MERGE_AUTOSTASH"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkTree {
@@ -25,16 +25,9 @@ pub struct WorkTree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Committed {
-    pub id: String,
-    pub path: Vec<u8>,
-    pub blob: Option<String>,
-}
-
-impl Committed {
-    pub fn holds(&self, blob: &str) -> bool {
-        self.blob.as_deref() == Some(blob)
-    }
+pub enum Committed {
+    Blob(String),
+    Deletion,
 }
 
 pub fn has_linked_trees(repository: &str) -> bool {
@@ -74,16 +67,8 @@ fn tree_that_lists(real: &Path) -> Option<WorkTree> {
     }
 }
 
-pub fn is_folder(path: &Path) -> bool {
+fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
-}
-
-fn paths_in(answer: &[u8]) -> HashSet<Vec<u8>> {
-    answer
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect()
 }
 
 fn repository_of(top: &Path) -> Option<PathBuf> {
@@ -162,19 +147,31 @@ impl WorkTree {
         ))
     }
 
-    pub fn status(&self, path: Option<&Path>) -> anyhow::Result<Vec<Vec<u8>>> {
-        let answer = self.git(
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--no-renames",
-                "--untracked-files=normal",
-                "--ignore-submodules=dirty",
-            ],
-            path,
-            None,
-        )?;
+    pub fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+        self.status_with(&[], None)
+    }
+
+    pub fn is_uncommitted(&self, place: &Path) -> anyhow::Result<bool> {
+        for entry in self.status_with(&["--ignored=matching"], Some(place))? {
+            let path = Path::new(OsStr::from_bytes(path_in(&entry)?));
+            if !entry.starts_with(IGNORED) || place.starts_with(path) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn status_with(&self, more: &[&str], path: Option<&Path>) -> anyhow::Result<Vec<Vec<u8>>> {
+        let mut asked = vec![
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=dirty",
+        ];
+        asked.extend(more);
+        let answer = self.git(&asked, path, None)?;
         Ok(answer
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
@@ -182,170 +179,66 @@ impl WorkTree {
             .collect())
     }
 
-    pub fn is_uncommitted(&self, place: &Path) -> anyhow::Result<bool> {
-        Ok(!self.status(Some(place))?.is_empty())
-    }
-
-    pub fn commits_since(
+    pub fn committed_since(
         &self,
         head_then: Option<&str>,
+        since: Timestamp,
         place: &Path,
     ) -> anyhow::Result<Vec<Committed>> {
-        let now = self.head()?.into_iter().collect();
-        self.commits_of(&now, head_then, place)
-    }
-
-    pub fn heads_since(&self, since: Timestamp) -> anyhow::Result<BTreeSet<String>> {
-        if self.head()?.is_none() {
-            return Ok(BTreeSet::new());
-        }
-        let moves = self.git(
-            &["log", "-g", "--date=unix", "--format=%H %gd", "HEAD", "--"],
-            None,
-            None,
-        )?;
-        let mut heads = BTreeSet::new();
-        for line in String::from_utf8_lossy(&moves).lines() {
-            let (head, second) = line
-                .split_once(" HEAD@{")
-                .and_then(|(head, at)| Some((head, at.strip_suffix('}')?.parse::<i64>().ok()?)))
-                .with_context(|| format!("cannot read when HEAD moved: {line:?}"))?;
-            if second >= since.as_second() {
-                heads.insert(head.to_owned());
-            }
-        }
-        Ok(heads)
-    }
-
-    pub fn commits_of(
-        &self,
-        heads: &BTreeSet<String>,
-        head_then: Option<&str>,
-        place: &Path,
-    ) -> anyhow::Result<Vec<Committed>> {
-        if heads.iter().all(|head| Some(head.as_str()) == head_then) {
+        let head = self.head()?;
+        if head.is_none() || head.as_deref() == head_then {
             return Ok(Vec::new());
         }
         let known_then = head_then.map(|then| format!("^{then}"));
         let mut asked = vec![
             "log",
-            "--format=%H",
+            "--format=%ct",
             "--raw",
             "-z",
             "--no-abbrev",
             "--no-renames",
             "--full-history",
             "-m",
+            "HEAD",
         ];
-        asked.extend(heads.iter().map(String::as_str));
         asked.extend(known_then.as_deref());
         let answer = self.git(&asked, Some(place), None)?;
         let mut parts = answer.split(|byte| *byte == 0);
-        let mut commits = Vec::new();
-        let mut id = String::new();
+        let mut committed = Vec::new();
+        let mut is_made_since = false;
         while let Some(part) = parts.next() {
-            let change = part.trim_ascii_start();
-            if change.is_empty() {
+            let line = part.trim_ascii_start();
+            if line.is_empty() {
                 continue;
             }
-            if !change.starts_with(b":") {
-                id = String::from_utf8_lossy(change).into_owned();
+            let unread = || {
+                let line = String::from_utf8_lossy(line);
+                format!("cannot read git's line about a commit {line:?}")
+            };
+            if !line.starts_with(b":") {
+                let second: i64 = std::str::from_utf8(line)
+                    .with_context(unread)?
+                    .parse()
+                    .with_context(unread)?;
+                is_made_since = second >= since.as_second();
                 continue;
             }
-            let read = change
+            let (blob, path) = line
                 .split(|byte| *byte == b' ')
                 .nth(NEW_BLOB_FIELD)
-                .zip(parts.next());
-            let (blob, path) = read.with_context(|| {
-                let change = String::from_utf8_lossy(change);
-                format!("cannot read git's line about a commit {change:?}")
-            })?;
+                .zip(parts.next())
+                .with_context(unread)?;
+            if !is_made_since || path != place.as_os_str().as_bytes() {
+                continue;
+            }
             let is_deleted = blob.iter().all(|digit| *digit == b'0');
-            commits.push(Committed {
-                id: id.clone(),
-                path: path.to_vec(),
-                blob: (!is_deleted).then(|| String::from_utf8_lossy(blob).into_owned()),
+            committed.push(if is_deleted {
+                Committed::Deletion
+            } else {
+                Committed::Blob(String::from_utf8_lossy(blob).into_owned())
             });
         }
-        Ok(commits)
-    }
-
-    pub fn is_on_a_branch(&self, commit: &str) -> anyhow::Result<bool> {
-        let holds_it = self.git(
-            &[
-                "for-each-ref",
-                "--count=1",
-                "--format=%(refname)",
-                "--contains",
-                commit,
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
-            ],
-            None,
-            None,
-        )?;
-        Ok(!holds_it.is_empty())
-    }
-
-    pub fn in_head(&self, place: &Path) -> anyhow::Result<HashSet<Vec<u8>>> {
-        if self.head()?.is_none() {
-            return Ok(HashSet::new());
-        }
-        let answer = self.git(
-            &["ls-tree", "-r", "-z", "--name-only", "HEAD"],
-            Some(place),
-            None,
-        )?;
-        Ok(paths_in(&answer))
-    }
-
-    pub fn committed_differently(
-        &self,
-        then: Option<&str>,
-        now: &str,
-    ) -> anyhow::Result<HashSet<Vec<u8>>> {
-        let answer = match then {
-            Some(then) => self.git(
-                &[
-                    "diff-tree",
-                    "-r",
-                    "-z",
-                    "--name-only",
-                    "--no-renames",
-                    then,
-                    now,
-                ],
-                None,
-                None,
-            )?,
-            None => self.git(&["ls-tree", "-r", "-z", "--name-only", now], None, None)?,
-        };
-        Ok(paths_in(&answer))
-    }
-
-    pub fn may_hold_work_aside(&self, since: Timestamp) -> anyhow::Result<bool> {
-        let mut asked = vec!["rev-parse"];
-        for place in HOLDS_WORK_ASIDE {
-            asked.extend(["--git-path", place]);
-        }
-        let places = self.git(&asked, None, None)?;
-        let is_under_way = places
-            .split(|byte| *byte == b'\n')
-            .filter(|place| !place.is_empty())
-            .any(|place| self.place(place).exists());
-        if is_under_way {
-            return Ok(true);
-        }
-        let stashed = self.git(&["stash", "list", "--format=%ct"], None, None)?;
-        String::from_utf8_lossy(&stashed)
-            .lines()
-            .try_fold(false, |found, second| {
-                let second: i64 = second
-                    .parse()
-                    .with_context(|| format!("cannot read when a stash was made: {second:?}"))?;
-                Ok(found || second >= since.as_second())
-            })
+        Ok(committed)
     }
 
     pub fn place(&self, path: &[u8]) -> PathBuf {

@@ -21,10 +21,19 @@ struct World {
 }
 
 fn git(folder: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    git_answers(Command::new("git").current_dir(folder), args)
+}
+
+fn git_long_ago(folder: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command.env("GIT_COMMITTER_DATE", "@1700000000 +0000");
+    git_answers(command.current_dir(folder), args)
+}
+
+fn git_answers(command: &mut Command, args: &[&str]) -> String {
+    let output = command
         .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
         .args(args)
-        .current_dir(folder)
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
@@ -272,7 +281,7 @@ fn a_file_the_person_commits_meanwhile_is_no_longer_theirs_also_when_the_session
 }
 
 #[test]
-fn a_file_in_an_untracked_folder_is_no_longer_theirs_once_it_is_committed() {
+fn a_file_in_an_untracked_folder_is_no_longer_theirs_while_it_is_committed() {
     let world = World::new();
     let repo = world.repo();
     for name in ["notes/a", "notes/b", "notes/c", "part/a", "part/b"] {
@@ -285,13 +294,16 @@ fn a_file_in_an_untracked_folder_is_no_longer_theirs_once_it_is_committed() {
     );
     git(&repo, &["add", "notes", "part/a"]);
     git(&repo, &["commit", "-q", "-m", "theirs"]);
+    let committed = ["notes/a", "notes/b", "notes/c", "notes"];
+    assert_eq!(world.told(&repo, committed), [NO; 4]);
     write(&repo, "notes/a", "mine\n");
     write(&repo, "new", "mine\n");
     std::fs::rename(repo.join("new"), repo.join("notes/b")).unwrap();
     std::fs::remove_file(repo.join("notes/c")).unwrap();
     assert_eq!(
-        world.told(&repo, ["notes/a", "notes/b", "notes/c", "notes"]),
-        [NO; 4]
+        world.told(&repo, committed),
+        [SINCE, NOT_KNOWN, NOT_KNOWN, SINCE],
+        "the record holds no content to find in a commit"
     );
     assert_eq!(
         world.told(&repo, ["part/a", "part/b", "part"]),
@@ -299,14 +311,11 @@ fn a_file_in_an_untracked_folder_is_no_longer_theirs_once_it_is_committed() {
     );
     write(&repo, "part/a", "mine\n");
     write(&repo, "part/b", "mine\n");
-    assert_eq!(
-        world.told(&repo, ["part/a", "part/b", "part"]),
-        [NO, SINCE, NOT_KNOWN]
-    );
+    assert_eq!(world.told(&repo, ["part/a", "part/b", "part"]), [SINCE; 3]);
 }
 
 #[test]
-fn a_file_kept_without_a_hash_is_no_longer_theirs_once_it_is_committed() {
+fn a_file_kept_without_a_hash_is_no_longer_theirs_while_it_is_committed() {
     let world = World::new();
     let repo = world.repo();
     let point = |name: &str, target: &str| {
@@ -326,44 +335,34 @@ fn a_file_kept_without_a_hash_is_no_longer_theirs_once_it_is_committed() {
     world.starts("startup");
     git(&repo, &["add", "old link", "new link"]);
     git(&repo, &["commit", "-q", "-m", "theirs"]);
-    point("new link", "mine");
-    assert_eq!(
-        world.told(&repo, ["new link"]),
-        [NO],
-        "history alone tells that an untracked file was committed"
-    );
+    let names = ["old link", "new link", "left link"];
+    assert_eq!(world.told(&repo, names), [NO, NO, UNTOUCHED]);
     world.before_running(&repo, "ln -sf mine 'old link'");
     point("old link", "mine");
+    point("new link", "mine");
     point("left link", "mine");
-    assert_eq!(
-        world.told(&repo, ["old link", "new link", "left link"]),
-        [NO, NO, SINCE]
-    );
+    assert_eq!(world.told(&repo, names), [SINCE; 3]);
 }
 
 #[test]
-fn a_file_the_person_finishes_and_commits_is_no_longer_theirs() {
+fn a_draft_changed_again_before_its_commit_is_theirs_once_the_session_edits_it() {
     let world = World::new();
     let repo = world.repo();
     write(&repo, "one", "draft\n");
     write(&repo, "two", "draft\n");
     world.starts("startup");
     write(&repo, "one", "finished\n");
-    git(&repo, &["commit", "-q", "-m", "theirs", "--", "one"]);
-    world.before_editing(&repo, &repo.join("one"));
-    write(&repo, "one", "mine\n");
     write(&repo, "two", "draft\nmine\n");
-    assert_eq!(world.told(&repo, ["one", "two"]), [NO, SINCE]);
-
-    git(&repo, &["commit", "-q", "-m", "both", "--", "two"]);
-    world.after_running(&repo, "git commit -m both -- two");
-    write(&repo, "two", "draft\nmine\nmore\n");
-    git(&repo, &["add", "two"]);
+    git(&repo, &["commit", "-q", "-a", "-m", "both"]);
+    world.after_running(&repo, "git commit -a -m both");
     assert_eq!(world.told(&repo, ["one", "two"]), [NO; 2]);
+    write(&repo, "one", "finished\nmine\n");
+    write(&repo, "two", "draft\nmine\nmore\n");
+    assert_eq!(world.told(&repo, ["one", "two"]), [SINCE; 2]);
 }
 
 #[test]
-fn a_file_committed_in_part_is_theirs_until_an_edit_and_then_not_known() {
+fn a_file_committed_in_part_is_still_theirs() {
     let world = World::new();
     let repo = world.repo();
     write(&repo, "one", "part\n");
@@ -374,11 +373,11 @@ fn a_file_committed_in_part_is_theirs_until_an_edit_and_then_not_known() {
     world.before_editing(&repo, &repo.join("one"));
     assert_eq!(world.told(&repo, ["one"]), [UNTOUCHED]);
     write(&repo, "one", "part\nrest\nmine\n");
-    assert_eq!(world.told(&repo, ["one"]), [NOT_KNOWN]);
+    assert_eq!(world.told(&repo, ["one"]), [SINCE]);
 }
 
 #[test]
-fn a_new_file_committed_in_part_is_theirs_until_an_edit_and_then_not_known() {
+fn a_new_file_committed_in_part_is_still_theirs() {
     let world = World::new();
     let repo = world.repo();
     let names = ["new", "notes/new"];
@@ -407,7 +406,7 @@ fn a_new_file_committed_in_part_is_theirs_until_an_edit_and_then_not_known() {
     );
     assert_eq!(world.told(&repo, names), [UNTOUCHED; 2]);
     write(&repo, "new", "rest\nmine\n");
-    assert_eq!(world.told(&repo, ["new"]), [NOT_KNOWN]);
+    assert_eq!(world.told(&repo, ["new"]), [SINCE]);
 }
 
 #[test]
@@ -445,27 +444,43 @@ fn an_untracked_file_stays_theirs_when_later_commits_add_and_remove_its_path() {
     std::os::unix::fs::symlink("mine", repo.join("link")).unwrap();
     assert_eq!(
         world.told(&repo, ["new", "link", "notes/new", "named/new"]),
-        [NOT_KNOWN, NOT_KNOWN, SINCE, SINCE]
+        [SINCE; 4]
     );
 }
 
 #[test]
-fn a_file_the_person_commits_on_another_branch_is_no_longer_theirs_after_they_switch_back() {
+fn a_commit_counts_only_on_the_branch_that_holds_it() {
     let world = World::new();
     let repo = world.repo();
     write(&repo, "one", "theirs\n");
-    write(&repo, "new", "theirs\n");
     world.starts("startup");
     git(&repo, &["switch", "-q", "-c", "draft"]);
-    git(&repo, &["add", "new"]);
     git(&repo, &["commit", "-q", "-a", "-m", "draft"]);
+    write(&repo, "one", "mine\n");
+    assert_eq!(world.told(&repo, ["one"]), [NO]);
+    git(&repo, &["checkout", "-q", "one"]);
     git(&repo, &["switch", "-q", "main"]);
-    write(&repo, "two", "theirs too\n");
-    git(&repo, &["commit", "-q", "-a", "-m", "main moves on"]);
     world.before_editing(&repo, &repo.join("one"));
     write(&repo, "one", "mine\n");
-    write(&repo, "new", "mine\n");
-    assert_eq!(world.told(&repo, ["one", "new"]), [NO; 2]);
+    assert_eq!(world.told(&repo, ["one"]), [SINCE]);
+}
+
+#[test]
+fn a_commit_made_before_the_record_does_not_count_when_it_joins_the_history_later() {
+    let world = World::new();
+    let repo = world.repo();
+    git(&repo, &["switch", "-q", "-c", "older"]);
+    for text in ["theirs\n", "first\n"] {
+        write(&repo, "one", text);
+        git_long_ago(&repo, &["commit", "-q", "-a", "-m", "tried"]);
+    }
+    git(&repo, &["switch", "-q", "main"]);
+    write(&repo, "one", "theirs\n");
+    world.starts("startup");
+    git(&repo, &["switch", "-q", "older"]);
+    assert_eq!(world.told(&repo, ["one"]), [UNTOUCHED]);
+    write(&repo, "one", "theirs\nmine\n");
+    assert_eq!(world.told(&repo, ["one"]), [SINCE]);
 }
 
 #[test]
@@ -473,17 +488,69 @@ fn a_change_whose_commit_was_undone_is_theirs_again() {
     let world = World::new();
     let repo = world.repo();
     write(&repo, "one", "theirs\n");
+    std::fs::remove_file(repo.join("three")).unwrap();
     world.starts("startup");
     git(&repo, &["commit", "-q", "-a", "-m", "too early"]);
+    world.after_running(&repo, "git commit -a -m 'too early'");
+    let names = ["one", "three"];
+    assert_eq!(world.told(&repo, names), [NO; 2]);
     git(&repo, &["reset", "-q", "HEAD~"]);
     world.before_editing(&repo, &repo.join("one"));
-    assert_eq!(world.told(&repo, ["one"]), [UNTOUCHED]);
+    assert_eq!(world.told(&repo, names), [UNTOUCHED; 2]);
     write(&repo, "one", "theirs\nmine\n");
-    assert_eq!(world.told(&repo, ["one"]), [SINCE]);
+    write(&repo, "three", "mine\n");
+    assert_eq!(world.told(&repo, names), [SINCE; 2]);
 }
 
 #[test]
-fn a_file_that_is_clean_because_its_change_is_stashed_is_still_theirs() {
+fn a_change_the_session_swept_into_a_commit_is_theirs_again_once_that_is_undone() {
+    for undo in ["--mixed", "--soft"] {
+        let world = World::new();
+        let repo = world.repo();
+        write(&repo, "one", "theirs\n");
+        world.starts("startup");
+        world.before_editing(&repo, &repo.join("one"));
+        write(&repo, "one", "theirs\nmine\n");
+        git(&repo, &["commit", "-q", "-a", "-m", "swept"]);
+        world.after_running(&repo, "git commit -a -m swept");
+        git(&repo, &["reset", "-q", undo, "HEAD~"]);
+        world.after_running(&repo, "git reset HEAD~");
+        assert_eq!(world.told(&repo, ["one"]), [SINCE], "{undo}");
+    }
+}
+
+#[test]
+fn an_untracked_file_that_git_now_ignores_is_still_theirs() {
+    let world = World::new();
+    let repo = world.repo();
+    for name in ["draft", "notes/a"] {
+        write(&repo, name, "theirs\n");
+    }
+    world.starts("startup");
+    write(&repo, ".gitignore", "draft\nnotes/\n");
+    let names = ["draft", "notes/a", "notes"];
+    assert_eq!(world.told(&repo, names), [UNTOUCHED; 3]);
+    write(&repo, "draft", "mine\n");
+    write(&repo, "notes/a", "mine\n");
+    assert_eq!(world.told(&repo, names), [SINCE; 3]);
+}
+
+#[test]
+fn a_file_in_the_place_of_a_folder_that_held_their_files_is_not_said_to_be_new() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "notes/a", "theirs\n");
+    write(&repo, "sub/four", "theirs\n");
+    world.starts("startup");
+    for name in ["notes", "sub"] {
+        std::fs::remove_dir_all(repo.join(name)).unwrap();
+        write(&repo, name, "mine\n");
+    }
+    assert_eq!(world.told(&repo, ["notes", "sub"]), [SINCE, NOT_KNOWN]);
+}
+
+#[test]
+fn a_change_that_was_stashed_for_a_while_is_still_theirs() {
     let world = World::new();
     let repo = world.repo();
     let lines = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n");
@@ -498,7 +565,7 @@ fn a_file_that_is_clean_because_its_change_is_stashed_is_still_theirs() {
     git(&repo, &["stash", "pop", "-q"]);
     world.before_running(&repo, "make");
     write(&repo, "one", &lines("theirs", "mine"));
-    assert_eq!(world.told(&repo, ["one"]), [NOT_KNOWN]);
+    assert_eq!(world.told(&repo, ["one"]), [SINCE]);
 }
 
 #[test]

@@ -17,7 +17,7 @@ const UNTRACKED: &[u8] = b"??";
 
 pub fn uncommitted_in(tree: &WorkTree) -> anyhow::Result<Vec<FoundChanged>> {
     let mut found: BTreeMap<Vec<u8>, FoundChanged> = BTreeMap::new();
-    for entry in tree.status(None)? {
+    for entry in tree.status()? {
         let path = path_in(&entry)?;
         let untracked = entry.starts_with(UNTRACKED);
         let staged = !untracked && entry[0] != b' ';

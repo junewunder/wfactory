@@ -347,14 +347,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A tree first reached some other way inside a shell call, such as by a script or a tree the call itself made, is recorded only if that call left it clean.
      A look that fails is never made again, since the session's own edits would count as earlier ones: the answer for that tree stays `NotKnown`, as it does for a session whose start was not heard and for a lane's session.
      A look made while the database was locked is stored at the session's next tool call.
-     A file whose earlier change was committed since answers `No`, whoever committed it: a commit took in the content found at the look, or the handler found the file clean after `HEAD` moved and its commits changed it.
-     That commit may also be on another branch, if this work tree had it checked out since the look and a branch or tag still holds it.
-     Until it is changed again, a file that is uncommitted and as it was at the look stays `AndUntouchedSince`, unless `HEAD`'s own history since then took in that very content.
-     A link, a file in an untracked folder and one too large to hash are recorded without their content.
-     If untracked at the look, such a file counts as committed once a commit since then took in its path and `HEAD` still has it, even if that commit held only a part.
-     For a file recorded without its content, a deleted one, or one the person changed again before committing, a commit on another branch is not noticed: an edit after switching back answers `AndSince` or `NotKnown`.
-     The handler looks for a clean file at the session's start and before its tool calls, and after its shell calls, but not while a rebase is under way or a stash is newer than the look, since either may hold the change.
-     When commits took in other content of the file and the handler never found it clean, as after `git add -p`, a further edit answers `NotKnown`: part of the earlier change may still be uncommitted.
+     The answer is worked out when you ask, from that record, the work tree and `HEAD`'s present history, so a commit that was undone does not count.
+     A path in the record answers `No` in two cases only: it has no uncommitted change now, or a commit made since and in `HEAD`'s history holds exactly the content recorded, or deletes a file recorded as deleted.
+     Everything else there keeps its warning, also a draft that was changed again before it was committed or was committed on another branch, once the file is edited after that.
+     A link, a file in an untracked folder and one too large to hash are recorded without their content, so they answer `No` only while they have no uncommitted change.
+     A path in the record that git ignores by now counts as uncommitted.
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
