@@ -306,7 +306,12 @@ pub fn pull_request(
 }
 
 pub fn resolvers() -> Result<Vec<Resolver>, Stop> {
-    Ok(vec![lists::resolver()?, lock::resolver()?, api_listing()])
+    Ok(vec![
+        lists::resolver()?,
+        lock::resolver()?,
+        Resolver::numbers("change notes", change_notes::DIRECTORY),
+        api_listing(),
+    ])
 }
 
 const API_LISTING: &str = "crates/wf/api.txt";
@@ -348,6 +353,69 @@ mod tests {
             xtask.contains(&verb),
             "xtask/src/main.rs has no {verb}...), which a merge runs"
         );
+    }
+
+    #[test]
+    fn a_merge_numbers_the_change_notes_as_their_reader_wants_them() -> wf::anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=wf", "-c", "user.email=wf@localhost"];
+            Command::new("git")
+                .current_dir(root)
+                .args(identity)
+                .args(args)
+                .output()
+        };
+        let notes = root.join(change_notes::DIRECTORY);
+        std::fs::create_dir_all(&notes)?;
+        let name = |number| change_notes::file_name(number, "lamp");
+        let commits = |number, lamp: &str| -> wf::anyhow::Result<()> {
+            let text = format!(
+                "{} the lamp is {lamp}.\n\n{} look.\n",
+                change_notes::CHANGED,
+                change_notes::TO_DO
+            );
+            std::fs::write(notes.join(name(number)), text)?;
+            git(&["add", "-A"])?;
+            wf::anyhow::ensure!(git(&["commit", "-q", "-m", lamp])?.status.success());
+            Ok(())
+        };
+        git(&["init", "-q", "-b", "base"])?;
+        commits(1, "red")?;
+        git(&["switch", "-qc", "pr"])?;
+        commits(2, "green")?;
+        git(&["switch", "-q", "base"])?;
+        commits(2, "blue")?;
+        git(&["switch", "-q", "pr"])?;
+        assert_eq!(git(&["merge", "-q", "base"])?.status.code(), Some(1));
+        let conflicted = [format!("{}/{}", change_notes::DIRECTORY, name(2))];
+        let resolver = resolvers()?
+            .into_iter()
+            .find(|by| by.settles(&conflicted[0]))
+            .ok_or_else(|| wf::anyhow::anyhow!("no resolver numbers {}", conflicted[0]))?;
+        resolver
+            .resolve(root, &conflicted)
+            .map_err(wf::anyhow::Error::msg)?;
+        assert!(
+            git(&["diff", "--name-only", "--diff-filter=U"])?
+                .stdout
+                .is_empty()
+        );
+        let files = change_notes::files_in(&notes)?;
+        let lamps: Vec<&str> = change_notes::read(&files)?
+            .iter()
+            .map(|note| note.changed)
+            .collect();
+        assert_eq!(
+            lamps,
+            [
+                "the lamp is red.",
+                "the lamp is blue.",
+                "the lamp is green."
+            ]
+        );
+        Ok(())
     }
 
     fn steps_run_in(source: &str) -> Vec<String> {

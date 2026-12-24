@@ -921,6 +921,7 @@ impl<'a> Cx<'a> {
                 let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
+                self.number_what_a_session_left(&workspace.path)?;
                 let commit = git.head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
                 SaidRecord::Done { commit, report }

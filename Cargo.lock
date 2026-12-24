@@ -1634,6 +1634,7 @@ name = "wfactory"
 version = "0.1.0"
 dependencies = [
  "cases",
+ "change-notes",
  "cost",
  "experiments",
  "follow-ups",

@@ -265,10 +265,13 @@ impl Cx<'_> {
         self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;
         let report = submission.report;
         let said = match submission.outcome {
-            Submitted::Done => SaidRecord::Done {
-                commit: self.git().head(&workspace.path).map_err(Error::from)?,
-                report,
-            },
+            Submitted::Done => {
+                self.number_what_a_session_left(&workspace.path)?;
+                SaidRecord::Done {
+                    commit: self.git().head(&workspace.path).map_err(Error::from)?,
+                    report,
+                }
+            }
             Submitted::Cant => SaidRecord::Cant { why: report },
             Submitted::HandsBack => SaidRecord::HandsBack { why: report },
             Submitted::Waits => match submission.job {
