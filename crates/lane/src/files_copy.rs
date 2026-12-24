@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use tracker::UnitId;
 
 use crate::command::{Ran, Run};
+use crate::files_here::{files_here, git_tree_of};
 use crate::git::{AUTHOR, Git};
 use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunIn, SESSION_ACTOR, SessionScope, Unanswered, resolve,
-    tree_as_it_stands,
 };
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
@@ -52,6 +52,12 @@ struct HeldCopy {
 
 #[derive(Debug, Default)]
 pub struct FilesCopies(BTreeMap<JobId, HeldCopy>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesToCopy {
+    pub as_they_stand: String,
+    pub tree: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyAsk<'a> {
@@ -360,12 +366,16 @@ impl CopiedFor {
         }
     }
 
-    pub fn files_as_they_stand(&self) -> Result<String, Error> {
+    pub fn files_as_they_stand(&self) -> Result<FilesToCopy, Error> {
         let run = match self {
             CopiedFor::Owner(owner) => format!("{}-copy", owner.server),
             CopiedFor::Unit(session) => format!("e{}-copy", session.effect),
         };
-        tree_as_it_stands(self.files_in(), &run)
+        let here = files_here(self.files_in(), &run)?;
+        Ok(FilesToCopy {
+            as_they_stand: git_tree_of(&here.files).to_owned(),
+            tree: here.tree_naming_commits,
+        })
     }
 
     pub fn copy_under_way(
@@ -482,7 +492,7 @@ impl CopiedFor {
         &self,
         runner: &mut CheckRunner<'_>,
         copies: &mut FilesCopies,
-        files: &str,
+        files: &FilesToCopy,
         ask: &CopyAsk<'_>,
         unanswered: &mut Unanswered,
     ) -> Result<CopyRun, Error> {
@@ -495,10 +505,10 @@ impl CopiedFor {
             copy,
             made_for: MadeFor {
                 asked: ask.asked.to_owned(),
-                files: files.to_owned(),
+                files: files.as_they_stand.clone(),
             },
         };
-        match self.start_in(runner, &held, ask.run, budget) {
+        match self.start_in(runner, (&held, &files.tree), ask.run, budget) {
             Ok(Ok(job)) => {
                 copies.0.insert(job, held);
                 self.follow_copy_within(runner, copies, job, (ask.run, budget), unanswered)
@@ -520,18 +530,18 @@ impl CopiedFor {
     fn start_in(
         &self,
         runner: &mut CheckRunner<'_>,
-        held: &HeldCopy,
+        (held, files_tree): (&HeldCopy, &str),
         run: &Run,
         budget: Budget,
     ) -> Result<Result<JobId, Box<NoRoom>>, Error> {
-        self.write_copy(held)?;
+        self.write_copy(held, files_tree)?;
         let tree = held.copy.tree();
         prepare_tree(runner, self.files_in(), &tree, &held.copy.kept())?;
         let begun = self.begin_in(runner, tree, run, budget)?;
         Ok(begun.map(|job| job.id))
     }
 
-    fn write_copy(&self, held: &HeldCopy) -> Result<(), Error> {
+    fn write_copy(&self, held: &HeldCopy, files_tree: &str) -> Result<(), Error> {
         let HeldCopy { copy, made_for, .. } = held;
         let dir = copy.dir();
         std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
@@ -540,7 +550,7 @@ impl CopiedFor {
         let mut commit = AUTHOR.to_vec();
         commit.extend([
             "commit-tree",
-            &made_for.files,
+            files_tree,
             "-p",
             "HEAD",
             "-m",

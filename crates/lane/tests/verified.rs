@@ -135,6 +135,66 @@ fn a_pass_then_an_edit_moves_the_check_to_not_checked_with_how_many_files_change
 }
 
 #[test]
+fn a_change_in_a_submodule_or_to_whether_it_is_checked_out_moves_the_check_to_not_checked() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(0)]);
+    support::commit_nested_submodules(&harness.root, harness.dir.path());
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    session.runs();
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+
+    let edited = harness
+        .root
+        .join(support::SUBMODULE_IN_IT)
+        .join(support::IN_EACH_SUBMODULE);
+    std::fs::write(&edited, "two\n").unwrap();
+    let on_earlier_files = |session: &OwnerSession<'_>| {
+        let reason = only_reason(&verified(session));
+        assert_eq!(reason["reason"], "ran_on_earlier_files");
+        assert_eq!(reason["files_changed_since"], 1);
+    };
+    on_earlier_files(&session);
+    let (_, reuse) = support::owner_session::passed(&session.runs());
+    assert_eq!(reuse, lane::Reuse::ByNoGateWithSubmodulesEdited);
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+    std::fs::write(&edited, "one\n").unwrap();
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+
+    let deinit = ["submodule", "--quiet", "deinit", "-f", support::SUBMODULE];
+    git(&harness.root, &deinit);
+    on_earlier_files(&session);
+    let tree = verified(&session).tree;
+    assert_eq!(git(&harness.root, &["cat-file", "-t", &tree]), "tree");
+}
+
+#[test]
+fn a_units_pass_counts_as_on_these_files_only_when_it_names_the_same_submodules_checked_out() {
+    let harness = Harness::new();
+    support::commit_nested_submodules(&harness.root, harness.dir.path());
+    let session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    let claim = harness.claim("a unit that passed on the same tree");
+    let tree = tree_of(&harness);
+    let without_lib = format!(r#"{tree}+{{"not_checked_out":["{}"]}}"#, support::SUBMODULE);
+    let with_all = format!("{tree}+{{}}");
+    let passed = |seq: i64, files: Option<&str>| {
+        let mut said = json!({"tree": tree, "verdict": "pass"});
+        if let Some(files) = files {
+            said["files"] = json!(files);
+        }
+        unit_judged(&harness, &claim, seq, &[GATE], &said);
+    };
+    passed(0, None);
+    let reason = only_reason(&verified(&session));
+    assert_eq!(reason["reason"], "ran_on_unknown_files");
+    passed(1, Some(&without_lib));
+    assert_eq!(listed(&verified(&session)), [0, 0, 1]);
+    passed(2, Some(&with_all));
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+}
+
+#[test]
 fn a_pass_for_one_target_of_a_check_is_no_run_of_the_check() {
     let harness = Harness::new();
     harness.check_ends("gate --test one", vec![exited(0)]);

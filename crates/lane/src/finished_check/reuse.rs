@@ -7,6 +7,7 @@ pub enum Reuse {
     ByTheGate,
     AdvisoryOnly,
     WhileFilesStay,
+    ByNoGateWithSubmodulesEdited,
     FilesChanged,
     FilesUnknown,
 }
@@ -19,6 +20,9 @@ pub(super) fn note(finished: &FinishedCheck) -> Option<String> {
         }
         Reuse::WhileFilesStay => {
             "While the files stay as they are and no later run fails on them, run_check answers with this pass in every session and starts nothing, and a unit's gate can take it for the same check and command if its limits are no stricter."
+        }
+        Reuse::ByNoGateWithSubmodulesEdited => {
+            "While the files stay as they are, run_check answers with this pass, but the gate does not take it: a submodule holds changed or new files, which no commit of this repository holds. Commit them in the submodule, or undo them, and run the check again."
         }
         Reuse::FilesChanged => {
             "This pass is not reused: the files changed while it ran, counting untracked ones git does not ignore. Call run_check again to check them as they are now."

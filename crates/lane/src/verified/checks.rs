@@ -129,16 +129,16 @@ impl AskedAbout<'_> {
             (RanOnFiles::These, RanTo::NoVerdict { why }) => {
                 NotCheckedSince::NoVerdict { why, at, run }
             }
-            (RanOnFiles::Earlier { tree }, ran) => NotCheckedSince::RanOnEarlierFiles {
+            (RanOnFiles::Earlier { files }, ran) => NotCheckedSince::RanOnEarlierFiles {
                 ran,
                 at,
-                files_changed_since: self.files_changed_since(&tree)?,
+                files_changed_since: self.files_changed_since(&files)?,
                 run,
             },
-            (RanOnFiles::Elsewhere { tree }, ran) => NotCheckedSince::RanOnFilesFromElsewhere {
+            (RanOnFiles::Elsewhere { files }, ran) => NotCheckedSince::RanOnFilesFromElsewhere {
                 ran,
                 at,
-                files_that_differ: self.files_changed_since(&tree)?,
+                files_that_differ: self.files_changed_since(&files)?,
                 run,
             },
             (RanOnFiles::Unknown, ran) => NotCheckedSince::RanOnUnknownFiles { ran, at, run },

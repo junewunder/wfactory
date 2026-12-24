@@ -249,17 +249,26 @@ fn session_runs_then_gate_runs(
     at_gate: RunCheck,
 ) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
+    session_runs_then_gate_runs_in(cx, unit, &workspace, (in_session, at_gate))
+}
+
+fn session_runs_then_gate_runs_in(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+    workspace: &Workspace,
+    (in_session, at_gate): (RunCheck, RunCheck),
+) -> Result<Outcome, Stop> {
     let ask = lane::Ask {
         may_run: vec![in_session],
         ..support::ask(&unit.body)
     };
-    let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
+    let Said::Done { candidate, .. } = cx.session(workspace, &ask)? else {
         return Ok(Outcome::Cant {
             why: String::from("not done"),
         });
     };
     Ok(
-        match cx.check(&workspace, &candidate, &[Check::Run(at_gate)])? {
+        match cx.check(workspace, &candidate, &[Check::Run(at_gate)])? {
             Verdict::Pass(checked) => Outcome::HandedBack {
                 why: format!("checked {}", checked.commit()),
             },
@@ -306,20 +315,28 @@ fn worked_by(
     worked_on(harness, &claim, program)
 }
 
-fn worked_on(
+fn settled_on(
     harness: &Harness,
     claim: &tracker::Claim,
     program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
-) -> support::Capture {
+) -> (lane::Settled, support::Capture) {
     harness.os.on_stop(|_| Some(Observed::Absent));
     let mut store = harness.store();
-    let (settled, capture) = captured(|| {
+    captured(|| {
         lane::run(
             &mut harness.setup(&mut store, &harness.worker),
             program,
             claim,
         )
-    });
+    })
+}
+
+fn worked_on(
+    harness: &Harness,
+    claim: &tracker::Claim,
+    program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
+) -> support::Capture {
+    let (settled, capture) = settled_on(harness, claim, program);
     assert!(
         matches!(&settled.ended, Ok(Outcome::HandedBack { why }) if why.starts_with("checked")),
         "{settled:?}"
@@ -369,6 +386,179 @@ fn a_pass_the_session_saw_on_the_files_it_submits_is_taken_by_the_gate_without_r
         Some(&session_run.to_string())
     );
     assert_eq!(reused_session_runs(&harness), [Some(session_run)]);
+}
+
+fn session_checks_with_submodules_then_gate(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    support::check_out_submodules(&workspace.path);
+    let checks = (built_greeting(), built_greeting());
+    session_runs_then_gate_runs_in(cx, unit, &workspace, checks)
+}
+
+fn with_submodules(ignore: Option<&str>) -> Harness {
+    let harness = Harness::new();
+    let pushed = harness.dir.path().join("pushed-from");
+    let [origin, to] = [&harness.origin, &pushed].map(|path| path.to_str().unwrap());
+    support::git(harness.dir.path(), &["clone", "-q", origin, to]);
+    support::commit_nested_submodules(&pushed, harness.dir.path());
+    if let Some(ignore) = ignore {
+        let key = format!("submodule.{}.ignore", support::SUBMODULE);
+        support::git(&pushed, &["config", "-f", ".gitmodules", &key, ignore]);
+        support::git(&pushed, &["commit", "-q", "-a", "-m", "ignore edits"]);
+    }
+    support::git(&pushed, &["push", "-q", "origin", "HEAD:main"]);
+    greeting_built_writes(&harness, false);
+    harness
+}
+
+fn gate_takes_a_pass_with_submodules(
+    program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
+    edited: Option<String>,
+) -> bool {
+    let harness = with_submodules(None);
+    let write = |file: &String, text: &str| (file.clone(), text.to_owned());
+    let undone = edited.iter().map(|file| write(file, "one\n")).collect();
+    let mut plan = session_that_checks(undone);
+    plan.writes.extend(
+        edited
+            .iter()
+            .map(|file| write(file, "an edit no commit holds")),
+    );
+    harness.plan(plan);
+    let capture = worked_by(&harness, program);
+    let taken = !capture.named("check.reused").is_empty();
+    assert_eq!(
+        starts_of(&harness, BUILT_GREETING).len(),
+        if taken { 1 } else { 2 }
+    );
+    let gate_takes_it = session_said(&harness).contains(lane::GATE_TAKES_THIS_PASS);
+    assert_eq!(
+        gate_takes_it, taken,
+        "the session is told what the gate does"
+    );
+    taken
+}
+
+#[test]
+fn the_gate_takes_a_sessions_pass_whether_or_not_its_submodules_are_checked_out() {
+    for program in [
+        session_checks_then_gate,
+        session_checks_with_submodules_then_gate,
+    ] {
+        assert!(gate_takes_a_pass_with_submodules(program, None));
+    }
+}
+
+#[test]
+fn the_gate_does_not_take_a_sessions_pass_that_ran_on_an_edited_submodule_even_once_the_edit_is_undone()
+ {
+    let edited = format!(
+        "{}/{}",
+        support::SUBMODULE_IN_IT,
+        support::IN_EACH_SUBMODULE
+    );
+    assert!(!gate_takes_a_pass_with_submodules(
+        session_checks_with_submodules_then_gate,
+        Some(edited)
+    ));
+}
+
+#[test]
+fn the_gate_runs_nothing_beside_an_edit_in_a_submodule_that_git_is_told_to_ignore() {
+    for (at, ignore) in [
+        (support::SUBMODULE, "dirty"),
+        (support::SUBMODULE, "all"),
+        (support::SUBMODULE_IN_IT, "dirty"),
+    ] {
+        let harness = with_submodules(Some(ignore));
+        let mut plan = session_that_checks(Vec::new());
+        plan.writes.push((
+            format!("{at}/{}", support::IN_EACH_SUBMODULE),
+            String::from("an edit no commit holds"),
+        ));
+        harness.plan(plan);
+        let claim = harness.claim("fix the greeting");
+        let (settled, _) = settled_on(&harness, &claim, session_checks_with_submodules_then_gate);
+        assert!(
+            matches!(&settled.ended, Ok(Outcome::Cant { why })
+                if why.contains(lane::NOT_AT_CANDIDATE) && why.contains(at)),
+            "{at} {ignore}: {settled:?}"
+        );
+        assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 1);
+        let passes: i64 = harness
+            .sql()
+            .query_row(
+                "SELECT count(*) FROM check_run WHERE verdict = 'pass'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(passes, 0, "{at} {ignore}");
+    }
+}
+
+#[test]
+fn a_gate_steps_pass_answers_a_session_only_with_the_same_submodules_checked_out() {
+    let programs: [lane::Program; 2] = [
+        session_checks_then_gate,
+        session_checks_with_submodules_then_gate,
+    ];
+    for (at_gate, gate_program) in programs.into_iter().enumerate() {
+        for (in_session, session_program) in programs.into_iter().enumerate() {
+            let harness = with_submodules(None);
+            harness.plan(SessionPlan {
+                runs_checks: Vec::new(),
+                ..session_that_checks(Vec::new())
+            });
+            worked_on(&harness, &harness.claim("judged earlier"), gate_program);
+            assert_eq!(starts_of(&harness, BUILT_GREETING).len(), 1);
+
+            harness.plan(session_that_checks(Vec::new()));
+            worked_on(&harness, &harness.claim("asks later"), session_program);
+            let answers = harness.check_answers.lock().unwrap();
+            let expected = if at_gate == in_session {
+                "already_passed"
+            } else {
+                "pass"
+            };
+            assert_eq!(
+                answers[0].verdict(),
+                expected,
+                "checked out at the gate {at_gate}, in the session {in_session}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_gate_starts_no_more_git_commands_for_a_repository_without_submodules() {
+    let harness = Harness::new();
+    let capture = with_candidate(&harness, |cx, workspace, candidate| {
+        let (verdict, capture) =
+            captured(|| cx.check(workspace, candidate, &greeting_checks()).unwrap());
+        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+        capture
+    });
+    let mut ran: Vec<String> = capture
+        .named("git.run")
+        .into_iter()
+        .map(|fields| fields["args"].split(' ').next().unwrap().to_owned())
+        .collect();
+    ran.sort_unstable();
+    assert_eq!(
+        ran,
+        [
+            "clean",
+            "reset",
+            "rev-parse",
+            "rev-parse",
+            "rev-parse",
+            "status"
+        ]
+    );
 }
 
 #[test]

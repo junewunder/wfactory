@@ -9,8 +9,12 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::already_passed::VerdictsOnFiles;
+use crate::already_passed::{OnFiles, VerdictsOnFiles};
 use crate::build::{Build, Built};
+use crate::files_here::{
+    a_commit_can_hold, files_as_they_stand, git_tree_of, hold_submodules, may_list_a_submodule,
+    submodules_of,
+};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
 use crate::name_pattern::{BadNamePattern, NamePattern};
@@ -443,6 +447,8 @@ pub(crate) struct CheckRecord {
     pub(crate) check: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) files: Option<String>,
     #[serde(flatten)]
     pub(crate) judged: Judged,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -475,6 +481,7 @@ impl CheckRecord {
         CheckRecord {
             check: check.name.clone(),
             tree: Some(tree),
+            files: None,
             judged,
             job: None,
             reused_from: None,
@@ -734,30 +741,22 @@ impl Cx<'_> {
         check: &RunCheck,
         in_flight: InFlight,
     ) -> Result<CheckRecord, Stop> {
-        let job = match self.found_by_tag(in_flight.seq)? {
-            Some(job) => job,
+        let (job, files) = match self.found_by_tag(in_flight.seq)? {
+            Some(job) => (job, None),
             None => {
-                let git = self.git();
-                let at_candidate = git.head(&workspace.path).map_err(Error::from)?
-                    == candidate.commit()
-                    && git.is_clean(&workspace.path).map_err(Error::from)?;
-                if !at_candidate {
-                    let record = CheckRecord::of(
-                        check,
-                        self.tree_of(candidate.commit())?,
-                        Judged::NoVerdict {
-                            why: String::from(NOT_AT_CANDIDATE),
-                        },
-                        None,
-                    );
-                    self.log_check(&check.name, &record, 0);
-                    return Ok(record);
-                }
                 let tree = self.tree_of(candidate.commit())?;
+                let files = match self.files_at_candidate(workspace, candidate, &tree)? {
+                    Ok(files) => files,
+                    Err(why) => {
+                        let record = CheckRecord::of(check, tree, Judged::NoVerdict { why }, None);
+                        self.log_check(&check.name, &record, 0);
+                        return Ok(record);
+                    }
+                };
                 if let Some(passed) = self.passed_before(check, candidate, &tree)? {
                     return Ok(self.reused(check, candidate, tree, passed));
                 }
-                self.launch(
+                let job = self.launch(
                     in_flight.seq,
                     Launch {
                         sandbox: None,
@@ -769,7 +768,8 @@ impl Cx<'_> {
                         slots: check.slots.clone(),
                         merge_check: self.lands_for_every_lane(),
                     },
-                )?
+                )?;
+                (job, hold_submodules(&files).then_some(files))
             }
         };
         let waited = self.wait(job.id, check.time_limit, None)?;
@@ -779,7 +779,54 @@ impl Cx<'_> {
             .map_err(Error::from)?;
         drop(trees);
         let tree = self.tree_of(candidate.commit())?;
-        self.record_of(check, tree, &waited, None)
+        Ok(CheckRecord {
+            files,
+            ..self.record_of(check, tree, &waited, None)?
+        })
+    }
+
+    fn files_at_candidate(
+        &self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        tree: &str,
+    ) -> Result<Result<String, String>, Error> {
+        let git = self.git();
+        let path = &workspace.path;
+        let to_ask = [
+            "rev-parse",
+            "HEAD",
+            "--path-format=absolute",
+            "--git-path",
+            "index",
+        ];
+        let answer = git.run(path, &to_ask)?;
+        let (head, index) = answer.split_once('\n').unwrap_or((&answer, ""));
+        if head != candidate.commit() || !git.is_clean(path)? {
+            return Ok(Err(String::from(NOT_AT_CANDIDATE)));
+        }
+        if !may_list_a_submodule(Path::new(index), tree.len() / 2)? {
+            return Ok(Ok(tree.to_owned()));
+        }
+        let files = match files_as_they_stand(path, &format!("gate-{}", self.unit.id)) {
+            Ok(files) => files,
+            Err(error) => {
+                return Ok(Err(format!(
+                    "{NOT_AT_CANDIDATE}, as far as wf can tell: its files cannot be read: {error}"
+                )));
+            }
+        };
+        if !a_commit_can_hold(&files) {
+            let edited: Vec<String> = submodules_of(&files).edited.into_iter().collect();
+            return Ok(Err(format!(
+                "{NOT_AT_CANDIDATE}: these submodules hold changed or new files, which no commit of this repository holds: {}",
+                edited.join(", ")
+            )));
+        }
+        if git_tree_of(&files) != tree {
+            return Ok(Err(String::from(NOT_AT_CANDIDATE)));
+        }
+        Ok(Ok(files))
     }
 
     pub(crate) fn record_of(
@@ -870,7 +917,7 @@ impl Cx<'_> {
         candidate: &Candidate,
         tree: &str,
     ) -> Result<Option<PassedBefore>, Error> {
-        let on_these_files = VerdictsOnFiles::of(self.store, check, tree)?;
+        let on_these_files = VerdictsOnFiles::of(self.store, check, OnFiles::Commit(tree))?;
         let last_failed_at = on_these_files.last_failed_at();
         if let Some(effect) = self.passed_on_commit(check, candidate, last_failed_at)? {
             return Ok(Some(PassedBefore::Step(effect)));
@@ -961,6 +1008,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         return CheckRecord {
             check: String::new(),
             tree: None,
+            files: None,
             judged: Judged::Pass,
             job: None,
             reused_from: None,
@@ -984,6 +1032,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
     CheckRecord {
         check: String::new(),
         tree: None,
+        files: None,
         judged: Judged::Fail {
             exit: None,
             why: outside_what_it_may_change(&outside),

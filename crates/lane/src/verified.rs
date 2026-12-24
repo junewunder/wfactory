@@ -12,10 +12,10 @@ use os::Os;
 use serde::Serialize;
 use store::Store;
 
+use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::needed_checks::{FilesOfRun, NeededChecks};
 use crate::owner::OwnerScope;
 use crate::owner_check::OwnerChecks;
-use crate::tools::tree_as_it_stands;
 use crate::{Error, Repo};
 
 pub const VERIFIED_PARTS: [VerifiedPart; 2] = [checks::lines, uncovered::lines];
@@ -27,6 +27,7 @@ pub struct AskedAbout<'a> {
     pub checkout: &'a Path,
     pub tree: &'a str,
     pub needed: &'a NeededChecks,
+    pub(crate) files: &'a str,
     pub(crate) scope: &'a OwnerScope,
     pub(crate) os: &'a dyn Os,
 }
@@ -141,7 +142,8 @@ pub struct Verified {
 
 impl OwnerScope {
     pub fn files_as_they_stand(&self) -> Result<String, Error> {
-        tree_as_it_stands(&self.checkout, &format!("{}-stands", self.server))
+        let files = files_as_they_stand(&self.checkout, &format!("{}-stands", self.server))?;
+        Ok(git_tree_of(&files).to_owned())
     }
 
     pub fn verified(
@@ -153,13 +155,14 @@ impl OwnerScope {
         known: &OwnerChecks,
         parts: &[VerifiedPart],
     ) -> Result<Verified, Error> {
-        let (needed, tree) = self.needed_on_tree(store, os, now, repo, known)?;
+        let (needed, files) = self.needed_on_files(store, os, now, repo, known)?;
         let mut lines = Vec::new();
         if needed.changed > 0 {
             let mut about = AskedAbout {
                 store,
                 checkout: &self.checkout,
-                tree: &tree,
+                tree: git_tree_of(&files),
+                files: &files,
                 needed: &needed,
                 scope: self,
                 os,
@@ -168,7 +171,7 @@ impl OwnerScope {
                 lines.extend(part(&mut about)?);
             }
         }
-        Ok(Verified::of(needed, tree, lines))
+        Ok(Verified::of(needed, git_tree_of(&files).to_owned(), lines))
     }
 }
 

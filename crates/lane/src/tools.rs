@@ -11,13 +11,14 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::already_passed::{EarlierPass, already_passed};
+use crate::already_passed::{EarlierPass, OnFiles, already_passed};
 use crate::check::{
     Judged, RunCheck, ending_of, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
 };
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::entries::take_entries;
+use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::keyed::{
@@ -580,7 +581,7 @@ impl SessionScope {
                 };
                 if !ask.restart
                     && let Some(tree) = &started_on
-                    && let Some(earlier) = already_passed(runner.store, check, tree)?
+                    && let Some(earlier) = already_passed(runner.store, check, OnFiles::Here(tree))?
                 {
                     self.still_open(runner.store)?;
                     return Ok(self.answered(
@@ -672,7 +673,7 @@ impl SessionScope {
     }
 
     fn tree_if_read(&self, run: &str) -> Option<String> {
-        match tree_as_it_stands(&self.workspace, run) {
+        match files_as_they_stand(&self.workspace, run) {
             Ok(tree) => Some(tree),
             Err(error) => {
                 tracing::warn!(
@@ -694,15 +695,21 @@ impl SessionScope {
         check: &str,
         job: JobId,
         started_on: &str,
-    ) -> Result<bool, Error> {
+    ) -> Result<Reuse, Error> {
         let Some(passed_on) = self.tree_if_read(&format!("pass-{}", job.0)) else {
-            return Ok(false);
+            return Ok(Reuse::AdvisoryOnly);
         };
         runner.store.sql()?.execute(
             "UPDATE session_check_tree SET passed_on = ?1 WHERE job = ?2 AND started_on = ?1 AND passed_on IS NULL",
             params![passed_on, job.0],
         )?;
-        let gate_takes_it = passed_on == started_on;
+        let reuse = if passed_on != started_on {
+            Reuse::AdvisoryOnly
+        } else if a_commit_can_hold(&passed_on) {
+            Reuse::ByTheGate
+        } else {
+            Reuse::ByNoGateWithSubmodulesEdited
+        };
         tracing::info!(
             name: "check.passed_on_tree",
             unit = self.unit.id.0,
@@ -712,10 +719,10 @@ impl SessionScope {
             job = job.0,
             started_on,
             passed_on,
-            gate_takes_it,
+            gate_takes_it = reuse == Reuse::ByTheGate,
             "check.passed_on_tree"
         );
-        Ok(gate_takes_it)
+        Ok(reuse)
     }
 
     fn passed_on_tree(
@@ -737,10 +744,9 @@ impl SessionScope {
                 |row| row.get(0),
             )
             .optional()?;
-        if let (Some(started_on), None) = (started_on, &check.keyed)
-            && self.record_pass_on(runner, &finished.check, finished.job, &started_on)?
-        {
-            finished.reuse = Some(Reuse::ByTheGate);
+        if let (Some(started_on), None) = (started_on, &check.keyed) {
+            finished.reuse =
+                Some(self.record_pass_on(runner, &finished.check, finished.job, &started_on)?);
         }
         Ok(CheckRun::Ended(finished))
     }
@@ -1048,51 +1054,6 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         output_tail: output_tail(&job.spec.output)?,
         reuse: Some(Reuse::AdvisoryOnly),
     }))
-}
-
-fn copy_with_its_time(index: &Path, scratch: &Path) -> std::io::Result<()> {
-    let written = index.metadata()?.modified()?;
-    std::fs::copy(index, scratch)?;
-    std::fs::File::options()
-        .write(true)
-        .open(scratch)?
-        .set_modified(written)
-}
-
-pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {
-    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    let real = PathBuf::from(git.run(
-        work_tree,
-        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-    )?);
-    let scratch = real.with_file_name(format!(
-        "wf-tree-{run}-{}.index",
-        uuid::Uuid::now_v7().simple()
-    ));
-    if real.exists() {
-        copy_with_its_time(&real, &scratch).map_err(|source| Error::Io {
-            what: "copy",
-            path: real.clone(),
-            source,
-        })?;
-    }
-    let index = scratch.to_string_lossy().into_owned();
-    let env = [("GIT_INDEX_FILE", index.as_str())];
-    let tree = git
-        .bytes_with(work_tree, &["add", "-A"], &env, None)
-        .and_then(|_| git.bytes_with(work_tree, &["write-tree"], &env, None));
-    match std::fs::remove_file(&scratch) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(Error::Io {
-                what: "remove",
-                path: scratch,
-                source,
-            });
-        }
-    }
-    Ok(String::from_utf8_lossy(&tree?).trim().to_owned())
 }
 
 pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ending, bool), Error> {

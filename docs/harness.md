@@ -226,6 +226,11 @@ Everything it promises nothing about is the factory's own Rust.
   That session is one of the unit's own, or an owner's that held no unit; another unit's session does not count here.
   A pass followed by a failure of the same check and command on the same files, by any unit or session, is not taken.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.
+  A submodule counts by the files in its own work tree, and so do the submodules in it: a pass on one with changed or untracked files is no commit's, so the session is told that the gate does not take it.
+  The check step reads them too, whatever `ignore` in `.gitmodules` or git's settings say: beside such files, or a submodule it cannot read, it runs nothing and gives no verdict.
+  A pass with a submodule checked out, by a session or a check step, does not answer a session where it is not, but the gate takes either, since a commit does not say which.
+  When a check step's record does not say which submodules were checked out, its pass answers no session on a tree that holds some.
+  When a session's submodule cannot be read, the files are unknown and the check runs.
   Any other change runs it again.
   A check in its own tree (`reads`) is reused by its key instead.
   When wf needs the verdict at a branch's commit, for `red_at_base` or to tell whether the branch is broken, it takes the latest pass or fail of the same check and command on any commit with the same tree.
