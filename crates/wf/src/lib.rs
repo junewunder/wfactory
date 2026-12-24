@@ -9,6 +9,7 @@ mod commands;
 mod disk_usage;
 mod factory;
 mod hand;
+pub mod hook;
 mod install;
 mod issue_needs;
 mod job;
@@ -168,7 +169,7 @@ fn run_command(
         && asked.of_transcripts()
     {
         let report = commands::tools_in_transcripts(global.state_dir.as_deref(), asked, now())?;
-        Output { json: global.json }.show(&report)?;
+        Output::of(global.json).show(&report)?;
         return Ok(ExitCode::SUCCESS);
     }
     run(global, command.name(), execute)
@@ -179,15 +180,24 @@ fn run(
     command: &'static str,
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    os::read_executable_at_start();
     let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
+    run_in(&state_dir, global, command, execute)
+}
+
+fn run_in(
+    state_dir: &Path,
+    global: &Global,
+    command: &'static str,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    os::read_executable_at_start();
     let now = now();
     let invocation = uuid_v7(now).to_string();
-    let _log = logging::init(&state_dir, global.verbosity(), &invocation)?;
+    let _log = logging::init(state_dir, global.verbosity(), &invocation)?;
     let span = tracing::info_span!("cmd", command);
     let result = span.in_scope(|| {
-        let out = Output { json: global.json };
-        let result = execute(&state_dir, &clock_after(now), out);
+        let out = Output::of(global.json);
+        let result = execute(state_dir, &clock_after(now), out);
         match &result {
             Ok(code) => {
                 tracing::debug!(name: "cmd.end", ok = true, exit = format!("{code:?}"), "cmd.end");

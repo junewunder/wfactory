@@ -1,5 +1,6 @@
 mod clock;
 mod dispatch;
+mod hook;
 mod in_flight;
 mod install;
 mod keeper;
@@ -80,6 +81,7 @@ pub struct Factory {
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: u64,
     stack_lander_resolvers: Vec<lane::Resolver>,
+    hooks: Vec<hook::Hooked>,
 }
 
 impl Factory {
@@ -132,6 +134,7 @@ impl Factory {
             stack_lander_same_check: Vec::new(),
             stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
             stack_lander_resolvers: Vec::new(),
+            hooks: Vec::new(),
         }
     }
 

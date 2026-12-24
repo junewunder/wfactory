@@ -153,7 +153,7 @@ impl Fixture {
                 most: 16,
                 run: None,
             },
-            Output { json: false },
+            Output::of(false),
         )
     }
 }
@@ -553,7 +553,7 @@ fn a_factory_that_names_no_stack_gate_is_told_what_to_add() {
             },
             Path::new(dir.path()),
             &now,
-            Output { json: false },
+            Output::of(false),
         )
         .unwrap_err();
     assert_eq!(refused.to_string(), NOT_SET_UP);
@@ -700,7 +700,7 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
             },
             fixture.dir.path(),
             &now,
-            Output { json: false },
+            Output::of(false),
         );
     assert_eq!(
         ended.unwrap(),
@@ -803,7 +803,7 @@ fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_s
             most: 16,
             run: None,
         },
-        Output { json: false },
+        Output::of(false),
     );
     assert_eq!(ended.unwrap(), ExitCode::from(143));
     let started = started.lock().unwrap().clone();

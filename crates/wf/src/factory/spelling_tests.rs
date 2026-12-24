@@ -66,7 +66,7 @@ fn runs(command: &crate::cli::Command, state_dir: &Path, now: Timestamp) -> anyh
         0,
         &crate::commands::FactoryKnows::default(),
         &tracker::Acting::default(),
-        Output { json: true },
+        Output::of(true),
     )?;
     Ok(format!("{code:?}"))
 }

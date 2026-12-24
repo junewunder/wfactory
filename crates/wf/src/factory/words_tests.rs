@@ -170,7 +170,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             root: Some(dir.path().to_path_buf()),
             gh: factory.gh.clone(),
             scopes: None,
-            out: crate::output::Output { json: false },
+            out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)
         .unwrap();

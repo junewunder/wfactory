@@ -179,6 +179,7 @@ impl Factory {
             FactoryCommand::Usage => {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
             }
+            FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
                 self.keep(state_dir, out)
             }),
@@ -206,7 +207,16 @@ impl Factory {
         let span = tracing::info_span!("factory_command", name = own.command.get_name());
         let _entered = span.enter();
         std::fs::create_dir_all(state_dir)?;
-        let hand = Hand {
+        own.run.call(matches, self.hand(state_dir, clock, out))
+    }
+
+    pub(super) fn hand<'a>(
+        &self,
+        state_dir: &'a Path,
+        clock: &'a dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> Hand<'a, ()> {
+        Hand {
             store: (),
             state_dir,
             clock,
@@ -214,8 +224,7 @@ impl Factory {
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
             out,
-        };
-        own.run.call(matches, hand)
+        }
     }
 }
 
@@ -245,7 +254,7 @@ mod tests {
             &clap::ArgMatches::default(),
             state_dir.path(),
             &crate::now,
-            crate::output::Output { json: false },
+            crate::output::Output::of(false),
         );
         assert!(ran.is_ok(), "{ran:?}");
     }

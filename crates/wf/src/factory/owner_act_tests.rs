@@ -154,7 +154,7 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     let cli = FactoryCli::try_parse_from(["f"].iter().chain(words))?;
     let acting = cli.acting()?;
     let state_dir = dir.join("state");
-    let out = Output { json: true };
+    let out = Output::of(true);
     let os = Scripted::new();
     let factory = Factory::new("f");
     let ended = match &cli.command {
