@@ -10,6 +10,7 @@ use test_services::command_in_world;
 use test_services::{OwnedServices, own_services};
 
 const WAIT: Duration = Duration::from_secs(120);
+const LANES_POLL_MS: &str = "250";
 const POLL: Duration = Duration::from_millis(100);
 const A_ROUND_OF_THE_KEEPER: Duration = Duration::from_secs(2);
 const THE_LANDERS_SEAT: u32 = 0;
@@ -269,7 +270,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .env("WF_SERVICE_DIR", runtime_service_dir())
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
-            .env(toy::POLL_MS_ENV, "250")
+            .env(toy::POLL_MS_ENV, LANES_POLL_MS)
             .env(toy::IDLE_MS_ENV, "250")
             .env("TOY_WORKER", self.root.join("worker.sh"))
             .env_remove(toy::REQUIRES_ENV)
@@ -998,7 +999,7 @@ fn up_keeping_settings_changes_only_the_stop_time_and_what_is_named_from_a_shell
     let environment = environment_of(&kept.running_member(1));
     for part in [
         format!("{}=300", toy::IDLE_MS_ENV),
-        format!("{}=100", toy::POLL_MS_ENV),
+        format!("{}={LANES_POLL_MS}", toy::POLL_MS_ENV),
         String::from("TOY_WORKER="),
     ] {
         assert!(environment.contains(&part), "{part} in {environment}");

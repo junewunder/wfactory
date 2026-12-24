@@ -18,7 +18,7 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 35] = [
+pub const WORDS_IN_EVENTS: [(&str, &[&str]); 36] = [
     (CONFLICT_MOVED, &["why"]),
     (CONFLICT_REUSED, &["why"]),
     ("gather.failed", &["why"]),
@@ -40,6 +40,7 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 35] = [
     (STARTED_BY_SESSION, &["run"]),
     ("job.waits_for_room", &["argv"]),
     ("landing.ended", &["note", "error"]),
+    ("mcp.message_not_given", &["why"]),
     ("observe.failed", &["why"]),
     ("os.run", &["command", "failed"]),
     (

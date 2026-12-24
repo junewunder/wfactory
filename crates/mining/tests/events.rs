@@ -92,7 +92,7 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 207] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 208] = [
     "at.timer_left: it finds its command ended and runs nothing",
     "awake.not_held",
     "awake.not_needed",
@@ -269,6 +269,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 207] = [
     "status.may_sleep_unknown",
     "status.not_read",
     "status.observation_unread",
+    "status.wf_behind_unknown",
     "step.unread_from_another_build",
     "store.moved",
     "store.not_written",
