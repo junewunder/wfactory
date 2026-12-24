@@ -179,6 +179,9 @@ Everything it promises nothing about is the factory's own Rust.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
   So a machine that went to sleep with the stack lander shows on the others.
+- A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
+  Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
+  A systemd older than version 254 knows no growing wait and starts it every five seconds.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
   The owner's commands and tool servers still use their checkout.

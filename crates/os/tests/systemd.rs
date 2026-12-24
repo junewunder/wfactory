@@ -530,6 +530,67 @@ fn a_job_whose_start_waits_behind_another_unit_is_not_started_and_already_holds_
     assert!(queued.os.promised().unwrap()[0].started);
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test waiting on the real service manager measures its deadline on the clock"
+)]
+fn until_shown(unit: &Unit, property: &str, wanted: impl Fn(&str) -> bool) {
+    let started = Instant::now();
+    loop {
+        let shown = shown_of(unit, property);
+        if wanted(&shown) {
+            return;
+        }
+        assert!(
+            started.elapsed() < DEADLINE,
+            "{}: {property} is still {shown:?} after {DEADLINE:?}",
+            unit.name
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
+fn a_service_that_runs_waits_as_long_as_its_failed_starts_made_it_until_they_are_forgotten() {
+    let unit = Unit::new("failedstarts");
+    systemd_run_no_block(
+        unit.name.as_str(),
+        &[
+            &format!("WorkingDirectory={}", unit.dir.path().display()),
+            &format!("StandardOutput=append:{}", unit.output().display()),
+            "StartLimitIntervalSec=0",
+            "Restart=on-failure",
+            "RestartSec=100ms",
+            "RestartSteps=2",
+            "RestartMaxDelaySec=2s",
+        ],
+        &[
+            "sh",
+            "-c",
+            "test -e mended && echo runs && exec sleep 60; exit 1",
+        ],
+    );
+    until_shown(&unit, "NRestarts", |restarts| {
+        restarts.parse::<u32>().unwrap() >= 2
+    });
+    std::fs::write(unit.dir.path().join("mended"), "").unwrap();
+    until_output(&unit, "runs");
+    let Observed::Running { pid, .. } = unit.observe() else {
+        panic!("not running");
+    };
+    assert_eq!(shown_of(&unit, "RestartUSecNext"), "2s");
+    unit.os.forget_failed_starts(&unit.name).unwrap();
+    assert_eq!(shown_of(&unit, "RestartUSecNext"), "100ms");
+    assert_eq!(shown_of(&unit, "MainPID"), pid.to_string());
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    until_shown(&unit, "MainPID", |now| now != "0" && now != pid.to_string());
+    assert_eq!(shown_of(&unit, "NRestarts"), "1");
+}
+
 #[test]
 fn forget_waits_out_a_stop_timeout_longer_than_the_call_limit_and_leaves_nothing_loaded() {
     let unit = Unit::new("outlasts");
