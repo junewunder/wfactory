@@ -17,6 +17,7 @@ use crate::issue_work::ASSIGNMENT;
 use crate::plan_first::PlanFirst;
 use crate::retired::{RETIRED, Retired};
 use crate::rules::Rules;
+use crate::three_plans::{Plans, ThreePlans};
 use crate::{PREVIOUS, cargo_jobs, check, corrections, worker};
 
 #[cfg(test)]
@@ -46,6 +47,8 @@ pub struct Arm {
     pub guides: Guides,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_first: Option<PlanFirst>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub three_plans: Option<ThreePlans>,
     #[serde(skip_serializing_if = "CheckedBy::is_whole")]
     pub checked_by: CheckedBy,
 }
@@ -90,15 +93,27 @@ pub struct Wording {
     pub review_found: &'static str,
 }
 
+pub const PLAN_TASK: &str = "plan";
+
 #[derive(Debug, Clone, Copy)]
 pub enum Task<'a> {
-    Work { issue: &'a str, feedback: &'a str },
-    Fix { issue: &'a str },
+    Plan {
+        three_plans: &'a ThreePlans,
+        issue: &'a str,
+    },
+    Work {
+        issue: &'a str,
+        feedback: &'a str,
+    },
+    Fix {
+        issue: &'a str,
+    },
 }
 
 impl Task<'_> {
     fn name(self) -> &'static str {
         match self {
+            Task::Plan { .. } => PLAN_TASK,
             Task::Work { .. } => "work",
             Task::Fix { .. } => "fix",
         }
@@ -116,6 +131,7 @@ pub struct Session<'a> {
     pub corrections: Option<Gathered>,
     pub previous: Option<Gathered>,
     pub guides_called_for: &'a [CalledFor],
+    pub plans: Option<&'a Plans>,
 }
 
 struct Built {
@@ -172,6 +188,7 @@ impl Catalog {
             },
             guides: self.guides.clone(),
             plan_first: None,
+            three_plans: None,
             checked_by: CheckedBy::WholeCheck,
         }
     }
@@ -320,8 +337,10 @@ impl Arm {
             corrections,
             previous,
             guides_called_for,
+            plans,
         } = session;
         let (words, wanted) = match task {
+            Task::Plan { three_plans, issue } => (three_plans.asks(issue), &self.first_inputs.work),
             Task::Work { issue, feedback } => (
                 fill(
                     self.wording.work,
@@ -334,9 +353,14 @@ impl Arm {
                 &self.first_inputs.fix,
             ),
         };
-        let words = match self.checked_by {
-            CheckedBy::WholeCheck => words,
-            CheckedBy::ChosenTests => format!("{}\n\n{words}", chosen_tests::HOW),
+        let words = match (plans, task) {
+            (Some(plans), Task::Work { .. }) => format!("{}\n\n{words}", plans.before_building()),
+            (Some(plans), Task::Fix { .. }) => format!("{words}\n\n{}", plans.before_a_fix()),
+            (Some(_), Task::Plan { .. }) | (None, _) => words,
+        };
+        let words = match (self.checked_by, task) {
+            (CheckedBy::WholeCheck, _) | (_, Task::Plan { .. }) => words,
+            (CheckedBy::ChosenTests, _) => format!("{}\n\n{words}", chosen_tests::HOW),
         };
         let offers = self.guides.offered(guides_called_for);
         let own_rules = self.rules.text();
@@ -346,14 +370,29 @@ impl Arm {
             .collect::<Vec<_>>()
             .join("\n\n");
         let prompt = fill(self.wording.prompt, &[("rules", &rules), ("task", &words)]);
+        let worker = self.worker.clone().or(picked_worker);
+        let (time_limit, may_run, may_start, worker) = match task {
+            Task::Plan { three_plans, .. } => (
+                three_plans.time_limit,
+                Vec::new(),
+                Vec::new(),
+                Some(worker.unwrap_or_default().read_only()),
+            ),
+            Task::Work { .. } | Task::Fix { .. } => (
+                self.time_limit,
+                self.checks.clone(),
+                self.jobs.clone(),
+                worker,
+            ),
+        };
         let ask = Ask {
             prompt: prompt.trim_start().to_owned(),
-            time_limit: self.time_limit,
+            time_limit,
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
-            may_run: self.checks.clone(),
-            may_start: self.jobs.clone(),
+            may_run,
+            may_start,
             read_first: wanted
                 .iter()
                 .flat_map(|input| match input {
@@ -364,8 +403,9 @@ impl Arm {
                     Input::Corrections => Vec::from_iter(corrections.clone()),
                     Input::PreviousAttempt => Vec::from_iter(previous.clone()),
                 })
+                .chain(plans.into_iter().flat_map(Plans::files).cloned())
                 .collect(),
-            worker: self.worker.clone().or(picked_worker),
+            worker,
             continues: None,
             silent_after: None,
         };

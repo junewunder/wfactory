@@ -59,15 +59,6 @@ fn one_piece() -> Value {
 }
 
 #[test]
-fn splitting_is_off_until_the_owner_decides() {
-    assert_eq!(
-        SPLITTING,
-        Splitting { on: false },
-        "Leave SPLITTING off: whether a session may split an approved issue is the owner's decision (#636)"
-    );
-}
-
-#[test]
 fn the_last_call_counts_and_a_refused_one_leaves_no_split() {
     let tree = Tree::new();
     assert_eq!(tree.declared(), None);

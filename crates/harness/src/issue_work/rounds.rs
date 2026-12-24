@@ -18,6 +18,7 @@ use crate::observed::Observed;
 use crate::providers::{Attempt, CodexShare};
 use crate::splitting::finish_as_split;
 use crate::tell_owner;
+use crate::three_plans::{Asked, Planned, Plans};
 use crate::{PREVIOUS, acceptance, test_proofs};
 
 struct Began {
@@ -50,6 +51,7 @@ pub struct Passed {
     reviewer: ReviewAsk,
     attempt: Attempt,
     began: Began,
+    plans: Option<Plans>,
 }
 
 impl Passed {
@@ -71,6 +73,10 @@ impl Passed {
 
     pub fn guides_called_for(&self) -> &[CalledFor] {
         &self.began.guides_called_for
+    }
+
+    pub fn plans(&self) -> Option<&Plans> {
+        self.plans.as_ref()
     }
 
     fn report(&self) -> String {
@@ -132,12 +138,6 @@ pub fn rounds(
         Ok(command) => command,
         Err(why) => return Ok(Rounds::Ended(Outcome::HandedBack { why })),
     };
-    let first = began.assignment.clone();
-    cx.gather_after_first_session(UPDATES, move |cx, tree| {
-        let later = latest(&tree.path)?;
-        let answers = cx.answers().map_err(|error| error.to_string())?;
-        Ok(news::render(&news::changes(&first, &later)?, &answers)?.unwrap_or_default())
-    });
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(workspace, PREVIOUS, |_| {
             serde_json::to_string_pretty(&previous)
@@ -145,6 +145,32 @@ pub fn rounds(
         None => None,
     };
     let mut attempt = Attempt::begin(cx, workspace, issue, &at.key(), share)?;
+    let mut plans = match &arm.three_plans {
+        None => None,
+        Some(three_plans) => {
+            let asked = Asked {
+                arm,
+                issue: &at.key(),
+                given,
+                assignment: &began.assignment,
+                guides_called_for: &began.guides_called_for,
+                worker: attempt.writer(),
+            };
+            match three_plans.planned(cx, workspace, &asked)? {
+                Planned::Plans(plans) => Some(plans),
+                Planned::TheOwnersSessionPlansItself => None,
+                Planned::EveryPlannerDied { why } => {
+                    return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+                }
+            }
+        }
+    };
+    let first = began.assignment.clone();
+    cx.gather_after_first_session(UPDATES, move |cx, tree| {
+        let later = latest(&tree.path)?;
+        let answers = cx.answers().map_err(|error| error.to_string())?;
+        Ok(news::render(&news::changes(&first, &later)?, &answers)?.unwrap_or_default())
+    });
     let mut feedback = match &previous {
         Some(previous) => arm.started_before(cx.attempt(), previous),
         None => String::new(),
@@ -158,12 +184,16 @@ pub fn rounds(
         plan_first.begin(cx, workspace)?;
     }
     for _ in 0..3 {
+        let told = match &mut plans {
+            Some(plans) => plans.before_a_repair(&feedback),
+            None => feedback.clone(),
+        };
         let ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Work {
                 issue: &at.key(),
-                feedback: &feedback,
+                feedback: &told,
             },
             picked_worker: attempt.writer(),
             issue: issue.clone(),
@@ -171,6 +201,7 @@ pub fn rounds(
             corrections: corrections.clone(),
             previous: previous.take(),
             guides_called_for: &began.guides_called_for,
+            plans: plans.as_ref(),
         }));
         let mut learned = Learned::default();
         let said = cx.session_until_settled(workspace, &ask, 2)?;
@@ -183,6 +214,9 @@ pub fn rounds(
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
+        if let Some(plans) = &mut plans {
+            plans.hear_which_was_built(cx, workspace, &report)?;
+        }
         let trees = observe_trees(cx, workspace, &candidate)?;
         if trees.are_the_same() {
             return Ok(Rounds::Ended(Outcome::Needs {
@@ -284,6 +318,9 @@ pub fn rounds(
             Reviewed::Fix { findings } => {
                 ended = Ended::Review;
                 fix_asked_on = Some(candidate.commit().to_owned());
+                if let Some(plans) = &mut plans {
+                    plans.sent_back();
+                }
                 feedback = arm.wording.review_found(&findings);
                 continue;
             }
@@ -298,6 +335,7 @@ pub fn rounds(
             reviewer,
             attempt,
             began,
+            plans,
         })));
     }
     Ok(Rounds::Ended(gives_up(cx, ended(feedback))))

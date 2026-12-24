@@ -18,6 +18,7 @@ impl Arm {
             wording: _,
             guides,
             plan_first,
+            three_plans,
             checked_by,
         } = self;
         let mut parts = each_that_differs(
@@ -58,6 +59,7 @@ impl Arm {
                     "worker",
                     self.worker_but_for_a_hidden_tool() != other.worker_but_for_a_hidden_tool(),
                 ),
+                ("planners", *three_plans != other.three_plans),
                 ("time limit", *time_limit != other.time_limit),
                 ("way it is checked", *checked_by != other.checked_by),
             ]
