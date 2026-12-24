@@ -91,15 +91,19 @@ pub fn maintain_under(
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
         assignment(gh, &tree.path, &at, red_base)
     })?;
-    let labels = gathered_in(&workspace, &issue)?.labels;
-    if experiment::has_both_labels(|name| labels.iter().any(|label| label == name)) {
+    let read = gathered_in(&workspace, &issue)?;
+    if experiment::has_both_labels(|name| read.labels.iter().any(|label| label == name)) {
         return Ok(Outcome::Cant {
             why: approved_twice(&at),
         });
     }
+    let pictures = cx.gather_pictures(&workspace, &read.texts(), |tree| {
+        gh.rendered_issue(&tree.path, &at)
+    })?;
     let corrections = corrections::gather(cx, &workspace, &issue)?;
     let given = Given {
         issue,
+        pictures,
         corrections,
         case_gate: None,
         files_pieces_with: Splitting::in_force().files_pieces_with(gh),
@@ -118,6 +122,7 @@ pub fn maintain_under(
         task: Task::Fix,
         picked_worker: passed.writer(),
         issue: given.issue,
+        pictures: &given.pictures,
         corrections: given.corrections,
         previous: None,
         guides_called_for: passed.guides_called_for(),
@@ -213,6 +218,7 @@ fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswe
 
 pub struct Given {
     pub issue: Gathered,
+    pub pictures: Vec<Gathered>,
     pub corrections: Option<Gathered>,
     pub case_gate: Option<RunCheck>,
     pub files_pieces_with: Option<Gh>,
@@ -243,6 +249,7 @@ pub fn review(at: &IssueRef, given: &Given, judge_changes: &Gathered) -> ReviewA
             judge_changes.name()
         ),
         read_first: std::iter::once(&given.issue)
+            .chain(&given.pictures)
             .chain(&given.corrections)
             .chain([judge_changes])
             .cloned()
@@ -435,6 +442,7 @@ mod tests {
             serde_json::from_value(wf::json!({"name":judge_changes::GATHERED,"bytes":100}))?;
         let given = Given {
             issue: issue.clone(),
+            pictures: Vec::new(),
             corrections: None,
             case_gate: None,
             files_pieces_with: None,
@@ -448,6 +456,7 @@ mod tests {
                 task,
                 picked_worker: None,
                 issue: issue.clone(),
+                pictures: &[],
                 corrections: None,
                 previous: None,
                 guides_called_for: &[],

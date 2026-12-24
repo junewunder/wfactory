@@ -590,6 +590,7 @@ dependencies = [
  "jobs",
  "machines",
  "os",
+ "pulldown-cmark",
  "regex",
  "rusqlite",
  "serde",
@@ -815,6 +816,7 @@ dependencies = [
  "os",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "wf",
 ]
@@ -1679,6 +1681,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "change-notes",
+ "clap",
  "experiments",
  "jiff",
  "machines",
@@ -1686,6 +1689,7 @@ dependencies = [
  "public-api",
  "pulldown-cmark",
  "ra-ap-rustc_lexer",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

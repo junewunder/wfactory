@@ -201,6 +201,7 @@ fn build_for_a_placeholder(arm: &Arm) -> Result<Built> {
         },
         picked_worker: None,
         issue: placeholder(ASSIGNMENT)?,
+        pictures: &[],
         corrections: None,
         previous: None,
         guides_called_for: &arm.guides.called_for_with(placeholder)?,

@@ -104,6 +104,7 @@ pub struct Session<'a> {
     pub task: Task<'a>,
     pub picked_worker: Option<WorkerChoice>,
     pub issue: Gathered,
+    pub pictures: &'a [Gathered],
     pub corrections: Option<Gathered>,
     pub previous: Option<Gathered>,
     pub guides_called_for: &'a [CalledFor],
@@ -293,6 +294,7 @@ impl Arm {
             task,
             picked_worker,
             issue: gathered_issue,
+            pictures,
             corrections,
             previous,
             guides_called_for,
@@ -324,10 +326,13 @@ impl Arm {
             may_start: self.jobs.clone(),
             read_first: wanted
                 .iter()
-                .filter_map(|input| match input {
-                    Input::Issue => Some(gathered_issue.clone()),
-                    Input::Corrections => corrections.clone(),
-                    Input::PreviousAttempt => previous.clone(),
+                .flat_map(|input| match input {
+                    Input::Issue => std::iter::once(&gathered_issue)
+                        .chain(pictures)
+                        .cloned()
+                        .collect(),
+                    Input::Corrections => Vec::from_iter(corrections.clone()),
+                    Input::PreviousAttempt => Vec::from_iter(previous.clone()),
                 })
                 .collect(),
             worker: self.worker.clone().or(picked_worker),
