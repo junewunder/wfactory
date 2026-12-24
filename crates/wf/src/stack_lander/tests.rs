@@ -624,6 +624,7 @@ fn kept_on(store: &mut Store, build: &os::Build) -> KeptBy {
     KeptBy {
         run: run.id,
         build: build.clone(),
+        started_at: Some(now()),
     }
 }
 
@@ -670,8 +671,15 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
 #[test]
 fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
     let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
-    let changes: [fn(&mut Store); 3] = [
+    let changes: [fn(&mut Store); 4] = [
         |store| move_to(store, &build('b')),
+        |store| {
+            let run = Runs::new(store).open_run().unwrap().unwrap();
+            let later = || now() + MOMENT;
+            Runs::new(store)
+                .pass_on(&run, &"b".repeat(64), later)
+                .unwrap();
+        },
         |store| {
             let up = Up {
                 stack_lander: Some(false),

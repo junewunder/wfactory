@@ -35,7 +35,7 @@ pub fn read_rulings(path: Option<&PathBuf>, original: &str) -> anyhow::Result<Ru
     usable_rulings(read_if_there(path)?, &path.display().to_string(), original)
 }
 
-fn read_if_there(path: &Path) -> anyhow::Result<Option<String>> {
+pub fn read_if_there(path: &Path) -> anyhow::Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(written) => Ok(Some(written)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
