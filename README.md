@@ -152,7 +152,9 @@ cargo xtask check   # the gate: fmt, the repo's own lints, clippy and the tests
 cargo xtask lint    # only its steps that read files, in seconds
 ```
 
-The gate passes at every commit. It takes two to three minutes.
+The gate passes at every commit. It takes two to three minutes. Run again in the
+same checkout, it skips test programs that passed within the last day and can
+see no change since. `cargo xtask check --every-test` skips none.
 
 ## Try the toy factory
 

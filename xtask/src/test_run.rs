@@ -1,29 +1,73 @@
 pub mod build;
+mod keys;
+mod outside;
+mod passes;
 pub mod pool;
 mod rerun;
 mod times;
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::bail;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
-use build::Executable;
+use build::{Executable, Workspace};
+use keys::Digests;
+use passes::Passes;
 use pool::{Docs, Ended, Ran, Shape};
 use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
+const PASSED_BEFORE: &str = "     Passed before, at ";
+const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 
-pub fn run(root: &Path) -> anyhow::Result<()> {
-    let shape = Shape::of(std::thread::available_parallelism()?.get());
-    run_in(root, &shape, &mut |text| print!("{text}"))
+pub fn run_what_changed(root: &Path) -> anyhow::Result<()> {
+    run(root, false)
 }
 
-fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Result<()> {
-    let executables = build::executables(root, &[String::from("--workspace")])?;
+pub fn run_every_test(root: &Path) -> anyhow::Result<()> {
+    run(root, true)
+}
+
+fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
+    let shape = Shape::of(std::thread::available_parallelism()?.get());
+    run_in(root, &shape, every_test, now(), &mut |text| {
+        print!("{text}")
+    })
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the check is a command of its own, so when it runs is read here, once"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
+struct Kept {
+    folder: PathBuf,
+    now: Timestamp,
+    every_test: bool,
+    reaching_outside: BTreeMap<PathBuf, String>,
+}
+
+fn run_in(
+    root: &Path,
+    shape: &Shape,
+    every_test: bool,
+    now: Timestamp,
+    say: &mut dyn FnMut(&str),
+) -> anyhow::Result<()> {
+    let workspace = Workspace::of(root)?;
+    let root = &workspace.root;
+    let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
-        executables.len(),
+        built.tests.len(),
         shape.at_once,
         shape.threads
     ));
@@ -32,27 +76,154 @@ fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Resu
         command.env("RUST_TEST_THREADS", shape.threads.to_string());
         Docs::of(&mut command, root)
     };
-    let times = Times::of_the_last_run(root, &build::target_folder(root)?);
-    run_them(root, &executables, times, &docs, shape, say)
+    let files = keys::files_of_the_checkout(root).unwrap_or_default();
+    let kept = Kept {
+        reaching_outside: outside::read_by_tests(&workspace, &built, &files),
+        folder: workspace.target_folder.clone(),
+        now,
+        every_test,
+    };
+    run_them(root, built.tests, &kept, &docs, shape, say)
 }
 
 fn run_them(
     root: &Path,
-    executables: &[Executable],
-    times: Times,
+    executables: Vec<Executable>,
+    kept: &Kept,
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let say = &mut |text: &str| say(&set_apart_from_the_list(text));
-    let (mut ran, docs) = pool::run_all(executables, docs, shape, &times, say);
-    if let Err(error) = times.keep(&ran) {
+    let mut digests = Digests::default();
+    let keys = kept.keys(root, &executables, &mut digests, say);
+    let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
+    let times = Times::of_the_last_run(root, &kept.folder);
+    let (mut ran, docs) = pool::run_all(&to_run, docs, shape, &times, say);
+    if let Err(error) = times.keep(&ran, &passed_before) {
         say(&format!(
             "the times of this run could not be kept, so the next one starts its tests in an older order: {error}\n"
         ));
     }
+    if let Err(error) = kept.keep_passes_of(root, &ran, &keys, &mut digests) {
+        say(&format!(
+            "what passed could not be kept, so the next run starts every test: {error}\n"
+        ));
+    }
     rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
     judge(root, &ran, &docs, say)
+}
+
+fn in_parallel<T: Ord + Send + Sync, R: Send>(
+    items: BTreeSet<T>,
+    read: impl Fn(&T) -> R + Sync,
+) -> BTreeMap<T, R> {
+    let waiting: Vec<T> = items.into_iter().collect();
+    let taken = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..threads.min(waiting.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = taken.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = waiting.get(at) else {
+                            break done;
+                        };
+                        done.push((at, read(item)));
+                    }
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|reader| match reader.join() {
+                Ok(done) => done,
+                Err(panicked) => std::panic::resume_unwind(panicked),
+            })
+            .collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    waiting
+        .into_iter()
+        .zip(done.into_iter().map(|(_, result)| result))
+        .collect()
+}
+
+impl Kept {
+    fn keys(
+        &self,
+        root: &Path,
+        executables: &[Executable],
+        digests: &mut Digests,
+        say: &mut dyn FnMut(&str),
+    ) -> BTreeMap<PathBuf, String> {
+        let within = executables
+            .iter()
+            .filter(|executable| !self.reaching_outside.contains_key(&executable.path));
+        keys::of(root, within, digests).unwrap_or_else(|error| {
+            say(&format!(
+                "every test runs, and no pass is kept for the next run: {error}\n"
+            ));
+            BTreeMap::new()
+        })
+    }
+
+    fn passed_before(
+        &self,
+        root: &Path,
+        executables: Vec<Executable>,
+        keys: &BTreeMap<PathBuf, String>,
+        say: &mut dyn FnMut(&str),
+    ) -> (Vec<Executable>, Vec<Executable>) {
+        if self.every_test {
+            return (Vec::new(), executables);
+        }
+        let passes = Passes::kept_in(&self.folder);
+        executables.into_iter().partition(|executable| {
+            let title = &executable.title;
+            if let Some(why) = self.reaching_outside.get(&executable.path) {
+                say(&format!("{RUNS_EVERY_TIME}{title}: {why}\n"));
+            }
+            let test = in_the_workspace(root, executable);
+            let passed_at = keys
+                .get(&executable.path)
+                .and_then(|key| passes.still_counts(&test, key, self.now));
+            if let Some(at) = passed_at {
+                let at = at
+                    .to_zoned_datetime(TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M");
+                say(&format!("{PASSED_BEFORE}{at}: {title}\n"));
+            }
+            passed_at.is_some()
+        })
+    }
+
+    fn keep_passes_of(
+        &self,
+        root: &Path,
+        ran: &[Ran<'_>],
+        keys: &BTreeMap<PathBuf, String>,
+        digests: &mut Digests,
+    ) -> std::io::Result<()> {
+        let has_a_key = |ran: &&Ran<'_>| keys.contains_key(&ran.executable.path);
+        let keyed = ran.iter().filter(has_a_key).map(|ran| ran.executable);
+        let afterwards = keys::of(root, keyed, digests).unwrap_or_default();
+        let mut passes = Passes::kept_in(&self.folder);
+        for ran in ran {
+            let test = in_the_workspace(root, ran.executable);
+            let key = keys.get(&ran.executable.path);
+            if ran.ended != Ended::Passed {
+                passes.remove_all_of(&test);
+            } else if let Some(key) = key
+                && afterwards.get(&ran.executable.path) == Some(key)
+            {
+                passes.add(test, key.clone(), self.now);
+            }
+        }
+        passes.write(self.now)
+    }
 }
 
 fn set_apart_from_the_list(printed: &str) -> String {
@@ -125,10 +296,9 @@ fn in_full(ran: &Ran<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-
     use super::*;
+
+    const NOON: Timestamp = Timestamp::constant(1_000_000_000, 0);
 
     const TWO_AT_ONCE: Shape = Shape {
         at_once: 2,
@@ -155,13 +325,17 @@ mod tests {
 
     struct Programs {
         root: tempfile::TempDir,
+        target: tempfile::TempDir,
         executables: Vec<Executable>,
     }
 
     impl Programs {
         fn new() -> Programs {
+            let root = tempfile::tempdir().unwrap();
+            crate::files::tests::git(root.path(), &["init", "-q"]).unwrap();
             Programs {
-                root: tempfile::tempdir().unwrap(),
+                root,
+                target: tempfile::tempdir().unwrap(),
                 executables: Vec::new(),
             }
         }
@@ -171,7 +345,7 @@ mod tests {
             let source = package.join(format!("tests/{name}.rs"));
             std::fs::create_dir_all(package.join("tests")).unwrap();
             std::fs::write(&source, "x".repeat(self.executables.len())).unwrap();
-            let path = self.root.path().join(format!("{name}-0123456789abcdef"));
+            let path = self.target.path().join(format!("{name}-0123456789abcdef"));
             os::write_program(&path, format!("#!/bin/sh\n{script}")).unwrap();
             self.executables.push(Executable {
                 title: format!("tests/{name}.rs ({})", path.display()),
@@ -212,11 +386,27 @@ mod tests {
             shape: &Shape,
             docs: &(dyn Fn() -> Docs + Sync),
         ) -> (anyhow::Result<()>, String) {
+            self.judged_while(true, NOON, shape, docs)
+        }
+
+        fn judged_while(
+            &self,
+            every_test: bool,
+            now: Timestamp,
+            shape: &Shape,
+            docs: &(dyn Fn() -> Docs + Sync),
+        ) -> (anyhow::Result<()>, String) {
+            let kept = Kept {
+                folder: self.target.path().to_path_buf(),
+                now,
+                every_test,
+                reaching_outside: BTreeMap::new(),
+            };
             let mut said = String::new();
             let judged = run_them(
                 self.root.path(),
-                &self.executables,
-                Times::of_the_last_run(self.root.path(), self.root.path()),
+                self.executables.clone(),
+                &kept,
                 docs,
                 shape,
                 &mut |text| said.push_str(text),
@@ -276,10 +466,10 @@ mod tests {
             threads: 1,
         };
         let (judged, said) = programs.judged(&one_at_a_time);
-        let tests = crate::Step::builds("tests", run);
+        let tests = crate::Step::builds("tests", run_what_changed);
         let error = crate::reported_together(vec![(&tests, judged.unwrap_err())]).unwrap_err();
         let written = format!("xtask check: tests\n{said}{}\n", crate::told(&error))
-            .replace(&programs.root.path().display().to_string(), "/w");
+            .replace(&programs.target.path().display().to_string(), "/w");
         let sample =
             std::fs::read_to_string(crate::workspace_root().unwrap().join("xtask").join(SAMPLE))
                 .unwrap_or_default();
@@ -401,7 +591,7 @@ mod tests {
             ["longest", "short", "slow"],
             "with no times known, the longest source likely runs longest"
         );
-        let kept = programs.root.path().join("xtask-test-times.json");
+        let kept = programs.target.path().join("xtask-test-times.json");
         let mut times: std::collections::BTreeMap<String, u64> =
             serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
         assert!(times["slow/tests/slow.rs"] >= 500, "{times:?}");
@@ -556,7 +746,10 @@ mod tests {
     fn the_tests_run_are_those_cargo_test_runs_and_a_real_one_that_fails_once_is_flaky() {
         let root = workspace();
         let mut said = String::new();
-        run_in(root.path(), &TWO_AT_ONCE, &mut |text| said.push_str(text)).unwrap();
+        run_in(root.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
+            said.push_str(text);
+        })
+        .unwrap();
         let flaky: Vec<&str> = said
             .lines()
             .filter_map(|line| line.strip_prefix("flaky test: "))
@@ -580,8 +773,9 @@ mod tests {
             .collect();
         assert_eq!(ran, listed, "{said}");
         assert_eq!(listed.len(), 8);
-        let times = build::target_folder(root.path())
+        let times = Workspace::of(root.path())
             .unwrap()
+            .target_folder
             .join("xtask-test-times.json");
         let times = std::fs::read_to_string(times).unwrap();
         assert!(
@@ -601,7 +795,9 @@ mod tests {
         )
         .unwrap();
         let mut said = String::new();
-        let judged = run_in(root.path(), &TWO_AT_ONCE, &mut |text| said.push_str(text));
+        let judged = run_in(root.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
+            said.push_str(text);
+        });
         assert_eq!(
             judged.unwrap_err().to_string(),
             "2 failed:\none/tests/outside.rs: fails_once\na doc test, shown above"
@@ -610,5 +806,311 @@ mod tests {
             said.contains("test two/src/lib.rs - documented (line 3) ... FAILED"),
             "{said}"
         );
+    }
+
+    fn a_day_after(earlier: Timestamp) -> Timestamp {
+        earlier + jiff::SignedDuration::from_hours(24)
+    }
+
+    fn passed_before(said: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = said
+            .lines()
+            .filter_map(|line| line.strip_prefix(PASSED_BEFORE))
+            .filter_map(|line| line.split_once(": ")?.1.split_once(" ("))
+            .map(|(name, _)| name)
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    impl Programs {
+        fn passed_before_at(&self, now: Timestamp) -> Vec<String> {
+            let docs = || Docs {
+                passed: true,
+                output: String::new(),
+            };
+            let (_, said) = self.judged_while(false, now, &TWO_AT_ONCE, &docs);
+            passed_before(&said).into_iter().map(String::from).collect()
+        }
+    }
+
+    #[test]
+    fn a_pass_stands_for_a_day_until_a_file_of_the_package_changes_and_never_in_another_tree() {
+        let programs = Programs::new()
+            .with("one", "echo started >> \"$0.starts\"\n")
+            .with("other", "true\n");
+        let both = ["tests/one.rs", "tests/other.rs"];
+        assert!(programs.passed_before_at(NOON).is_empty());
+        assert_eq!(programs.passed_before_at(NOON), both);
+        programs.judged(&TWO_AT_ONCE).0.unwrap();
+        let starts = programs.executables[0].path.display().to_string() + ".starts";
+        let starts = std::fs::read_to_string(starts).unwrap();
+        assert_eq!(
+            starts.lines().count(),
+            2,
+            "the flag runs what passed before"
+        );
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        crate::files::tests::git(elsewhere.path(), &["init", "-q"]).unwrap();
+        let mut copy = Programs {
+            root: elsewhere,
+            ..programs
+        };
+        let first_tree = PathBuf::from(copy.executables[0].package().parent().unwrap());
+        for executable in &mut copy.executables {
+            for path in [&mut executable.source, &mut executable.manifest] {
+                *path = copy
+                    .root
+                    .path()
+                    .join(path.strip_prefix(&first_tree).unwrap());
+            }
+            std::fs::create_dir_all(executable.source.parent().unwrap()).unwrap();
+            std::fs::write(&executable.source, "").unwrap();
+        }
+        assert!(copy.passed_before_at(NOON).is_empty());
+        assert_eq!(copy.passed_before_at(NOON), both);
+
+        std::fs::write(copy.root.path().join("one/key.txt"), "new").unwrap();
+        assert_eq!(copy.passed_before_at(NOON), ["tests/other.rs"]);
+        assert_eq!(copy.passed_before_at(NOON), both);
+        assert!(copy.passed_before_at(a_day_after(NOON)).is_empty());
+    }
+
+    #[test]
+    fn a_test_that_failed_crashed_or_passed_only_alone_keeps_no_pass_and_loses_an_earlier_one() {
+        for fails in [
+            failing(&["a"], FAILS_ALONE),
+            failing(&["a"], PASSES_ALONE),
+            String::from("kill -KILL $$\n"),
+        ] {
+            let programs =
+                Programs::new().with("one", &format!("[ -e \"$0.fails\" ] || exit 0\n{fails}"));
+            let broken = programs.executables[0].path.display().to_string() + ".fails";
+            assert!(programs.passed_before_at(NOON).is_empty());
+            assert_eq!(programs.passed_before_at(NOON), ["tests/one.rs"]);
+            std::fs::write(&broken, "").unwrap();
+            let _ = programs.judged(&TWO_AT_ONCE);
+            std::fs::remove_file(&broken).unwrap();
+            assert!(programs.passed_before_at(NOON).is_empty(), "{fails}");
+            assert_eq!(programs.passed_before_at(NOON), ["tests/one.rs"]);
+        }
+    }
+
+    #[test]
+    fn a_failure_removes_an_earlier_pass_also_when_git_cannot_list_the_files_any_more() {
+        let programs = Programs::new().with(
+            "one",
+            "[ -e \"$0.fails\" ] || exit 0\nmv ../.git ../moved\nkill -KILL $$\n",
+        );
+        let broken = programs.executables[0].path.display().to_string() + ".fails";
+        assert!(programs.passed_before_at(NOON).is_empty());
+        std::fs::write(&broken, "").unwrap();
+        let _ = programs.judged(&TWO_AT_ONCE);
+        std::fs::remove_file(&broken).unwrap();
+        let root = programs.root.path();
+        std::fs::rename(root.join("moved"), root.join(".git")).unwrap();
+        assert!(programs.passed_before_at(NOON).is_empty());
+    }
+
+    #[test]
+    fn what_changed_while_its_test_ran_keeps_no_pass() {
+        let programs = Programs::new().with("edits", "echo more >> tests/edits.rs\n");
+        for _ in 0..2 {
+            assert!(programs.passed_before_at(NOON).is_empty());
+        }
+    }
+
+    #[test]
+    fn beside_a_kept_pass_every_failure_is_still_listed_for_the_comparison_with_the_base() {
+        let programs = Programs::new()
+            .with("passes", "echo 'failed test: quoted'\n")
+            .with("fails", &failing(&["a", "b"], FAILS_ALONE));
+        let mut listed = Vec::new();
+        for kept in [&[][..], &["tests/passes.rs"]] {
+            let docs = || Docs {
+                passed: true,
+                output: String::new(),
+            };
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+            assert_eq!(passed_before(&said), kept);
+            assert!(said.lines().all(|line| !line.starts_with(LISTED_WHOLE)));
+            listed.push(judged.unwrap_err().to_string());
+        }
+        assert_eq!(
+            listed[0],
+            "2 failed:\nfailed test: fails/tests/fails.rs: a\nfailed test: fails/tests/fails.rs: b"
+        );
+        assert_eq!(listed[0], listed[1]);
+    }
+
+    struct Checkout(tempfile::TempDir);
+
+    impl Checkout {
+        fn of_packages_that_depend_on_each_other() -> Checkout {
+            let root = tempfile::tempdir().unwrap();
+            crate::files::tests::git(root.path(), &["init", "-q"]).unwrap();
+            let checkout = Checkout(root);
+            let manifest = |name: &str, needs: &str| {
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\ndoctest = false\n[dependencies]\n{needs}"
+                )
+            };
+            for (path, contents) in [
+                (
+                    "Cargo.toml",
+                    "[workspace]\nresolver = \"3\"\nmembers = [\"low\", \"high\", \"apart\", \"tools\"]\n",
+                ),
+                (".gitignore", "target\n"),
+                ("README.md", "one\n"),
+                ("low/Cargo.toml", &manifest("low", "")),
+                ("low/src/lib.rs", LOW),
+                (
+                    "high/Cargo.toml",
+                    &manifest("high", "low = { path = \"../low\" }\n"),
+                ),
+                (
+                    "high/src/lib.rs",
+                    "#[test]\nfn high() { assert!(low::number() > 0) }\n",
+                ),
+                ("high/src/main.rs", "fn main() { println!(\"first\") }\n"),
+                (
+                    "high/tests/starts.rs",
+                    "#[test]\nfn starts() { let run = std::process::Command::new(env!(\"CARGO_BIN_EXE_high\")).output().unwrap(); assert!(!run.stdout.starts_with(b\"broken\")) }\n",
+                ),
+                (
+                    "apart/Cargo.toml",
+                    &manifest(
+                        "apart",
+                        "kit = { package = \"tools\", path = \"../tools\" }\n",
+                    ),
+                ),
+                ("tools/Cargo.toml", &manifest("tools", "")),
+                ("tools/src/lib.rs", "pub mod files;\n"),
+                (
+                    "tools/src/files.rs",
+                    "pub fn readme() -> String { std::fs::read_to_string(\"../README.md\").unwrap() }\n",
+                ),
+                ("apart/src/lib.rs", "#[test]\nfn apart() {}\n"),
+                ("apart/tests/reads.rs", READS_THE_README),
+            ] {
+                checkout.write(path, contents);
+            }
+            checkout
+        }
+
+        fn write(&self, path: &str, contents: &str) {
+            let path = self.0.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+
+        fn checked(&self) -> (anyhow::Result<()>, Vec<String>, String) {
+            let mut said = String::new();
+            let judged = run_in(self.0.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
+                said.push_str(text);
+            });
+            let mut ran: Vec<String> = said
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix(pool::TOOK)?
+                        .split_once("s: ")?
+                        .1
+                        .split_once("/target/")
+                })
+                .map(|(title, _)| title.split_once(" (").unwrap().0.to_owned())
+                .collect();
+            ran.sort();
+            (judged, ran, said)
+        }
+
+        fn test_program(&self) -> Vec<u8> {
+            let built = build::built(self.0.path(), &[String::from("--workspace")]).unwrap();
+            let starts = built
+                .tests
+                .iter()
+                .find(|test| test.source.ends_with("high/tests/starts.rs"));
+            std::fs::read(&starts.unwrap().path).unwrap()
+        }
+    }
+
+    const LOW: &str = "pub fn number() -> u8 { 1 }\n#[test]\nfn low() {}\n";
+    const READS_THE_README: &str = "#[test]\nfn reads() { assert!(!std::fs::read_to_string(\"../README.md\").unwrap().contains(\"broken\")) }\n";
+
+    #[test]
+    fn only_what_can_see_a_change_runs_again() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let (judged, ran, said) = checkout.checked();
+        judged.unwrap();
+        assert_eq!(ran.len(), 7, "a fresh tree runs everything: {said}");
+        assert!(passed_before(&said).is_empty(), "{said}");
+
+        let (judged, ran, said) = checkout.checked();
+        judged.unwrap();
+        assert_eq!(ran, ["tests/reads.rs", "unittests src/lib.rs"], "{said}");
+        assert_eq!(passed_before(&said).len(), 5, "{said}");
+        assert!(
+            said.contains(": apart/tests/reads.rs:2 names ../README.md"),
+            "{said}"
+        );
+
+        checkout.write("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
+        let (judged, ran, said) = checkout.checked();
+        judged.unwrap();
+        assert!(ran.contains(&"unittests src/lib.rs".into()), "{said}");
+        let apart = said
+            .lines()
+            .any(|line| line.starts_with(PASSED_BEFORE) && line.contains("/apart"));
+        assert!(apart, "{said}");
+        for changed in ["/low", "/high"] {
+            let ran = said
+                .lines()
+                .any(|line| line.starts_with(pool::TOOK) && line.contains(changed));
+            assert!(ran, "{changed}: {said}");
+        }
+
+        let before = checkout.test_program();
+        checkout.write("high/src/main.rs", "fn main() { println!(\"broken\") }\n");
+        let (judged, _, said) = checkout.checked();
+        assert!(
+            before == checkout.test_program(),
+            "the test itself is the same"
+        );
+        assert_eq!(
+            judged.unwrap_err().to_string(),
+            "1 failed:\nfailed test: high/tests/starts.rs: starts",
+            "{said}"
+        );
+        checkout.write("high/src/main.rs", "fn main() {}\n");
+        checkout.checked().0.unwrap();
+    }
+
+    #[test]
+    fn a_test_added_later_that_reads_outside_its_package_runs_when_only_that_file_changed() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        checkout.checked().0.unwrap();
+        checkout.write(
+            "apart/tests/later.rs",
+            &READS_THE_README.replace("reads()", "later()"),
+        );
+        checkout.write(
+            "apart/tests/by_a_library.rs",
+            "#[test]\nfn helped() { assert!(!kit::files::readme().contains(\"broken\")) }\n",
+        );
+        checkout.checked().0.unwrap();
+        checkout.write("README.md", "broken\n");
+        let (judged, _, said) = checkout.checked();
+        assert!(
+            said.contains(": tools/src/files.rs:1 names ../README.md"),
+            "{said}"
+        );
+        let why = judged.unwrap_err().to_string();
+        for test in [
+            "later.rs: later",
+            "by_a_library.rs: helped",
+            "reads.rs: reads",
+        ] {
+            assert!(why.contains(test), "{why}");
+        }
     }
 }

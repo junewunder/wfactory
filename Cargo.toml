@@ -86,5 +86,8 @@ opt-level = 3
 [profile.dev.package.proc-macro2]
 opt-level = 3
 
+[profile.dev.package.ra-ap-rustc_lexer]
+opt-level = 3
+
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3

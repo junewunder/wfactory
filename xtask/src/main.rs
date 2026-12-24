@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
+use clap::Parser;
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
@@ -67,8 +68,10 @@ const STEPS: &[Step] = &[
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds("tests", test_run::run),
+    Step::builds("tests", test_run::run_what_changed),
 ];
+
+const EVERY_TEST: Step = Step::builds("tests", test_run::run_every_test);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Does {
@@ -238,8 +241,30 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
         .context("xtask must sit one directory below the workspace root")
 }
 
+#[derive(Debug, Parser)]
+#[command(
+    bin_name = "cargo xtask check",
+    about = "The gate: every lint, clippy and the tests",
+    after_help = "A test program that passed in this work tree within the last day is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package."
+)]
+struct AskedToCheck {
+    #[arg(long, help = "Run every test program, also those that passed before")]
+    every_test: bool,
+}
+
 fn check(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, CHECK, STEPS)
+    let asked = AskedToCheck::parse_from(std::env::args_os().skip(1));
+    run_steps(root, CHECK, steps_of_a_check(asked.every_test))
+}
+
+fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
+    STEPS.iter().map(move |step| {
+        if every_test && step.name == EVERY_TEST.name {
+            &EVERY_TEST
+        } else {
+            step
+        }
+    })
 }
 
 fn lint(root: &Path) -> anyhow::Result<()> {
@@ -524,6 +549,24 @@ mod tests {
             Some("tests"),
             "Keep the tests last in STEPS: a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
         );
+    }
+
+    #[test]
+    fn the_flag_changes_only_how_the_tests_run_and_a_misspelled_one_is_refused() {
+        let steps = |every_test| steps_of_a_check(every_test).collect::<Vec<_>>();
+        let changed: Vec<&str> = steps(false)
+            .into_iter()
+            .zip(steps(true))
+            .filter(|(usual, every)| !std::ptr::fn_addr_eq(usual.run, every.run))
+            .map(|(usual, _)| usual.name)
+            .collect();
+        assert_eq!(changed, ["tests"]);
+        let asked = |flags: &[&str]| {
+            AskedToCheck::try_parse_from(["check"].iter().chain(flags))
+                .map(|asked| asked.every_test)
+        };
+        assert!(!asked(&[]).unwrap() && asked(&["--every-test"]).unwrap());
+        assert!(asked(&["--every-tests"]).is_err());
     }
 
     #[test]
