@@ -3223,7 +3223,11 @@ fn a_launch_with_a_long_prompt_logs_little_of_it_and_its_row_keeps_it_whole() {
     assert_eq!(kept.spec.command, request.command);
     let argv = &capture.named(LAUNCHED_EVENT)[0]["argv"];
     assert!(argv.ends_with(r#", "--model", "opus"]"#), "{argv}");
-    assert_eq!(capture.named("os.run").len(), 1);
+    let starts = capture
+        .named("os.run")
+        .into_iter()
+        .filter(|call| !call["command"].contains("set-property"));
+    assert_eq!(starts.count(), 1);
     let logged = capture.0.lock().unwrap();
     let bytes: usize = logged
         .iter()
@@ -3233,6 +3237,48 @@ fn a_launch_with_a_long_prompt_logs_little_of_it_and_its_row_keeps_it_whole() {
         bytes < 2_000,
         "log commands through os::logged_argv: {bytes} bytes in {logged:#?}"
     );
+}
+
+#[test]
+fn a_system_that_refuses_the_slice_starts_every_job_without_it_and_the_log_says_so_once() {
+    let fixture = Fixture::new();
+    let machine = machine_in(
+        fixture.dir.path(),
+        "case \"$*\" in *--slice=*) echo 'Unit wf.slice is masked.' >&2; exit 1;; esac",
+        "case \"$*\" in *wf.slice*) echo 'Unit wf.slice is masked.' >&2; exit 1;; esac",
+    );
+    let (states, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &machine);
+        [0, 1].map(|second| {
+            jobs.launch(&fixture.request(), "lane", at(second))
+                .unwrap()
+                .state
+        })
+    });
+    assert_eq!(states, [State::Launching, State::Launching]);
+    let told = capture.named("os.jobs_slice_refused");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0]["why"].contains("masked"), "{told:?}");
+}
+
+#[test]
+fn a_start_refused_for_another_reason_than_the_slice_is_not_tried_again() {
+    let fixture = Fixture::new();
+    let machine = machine_in(
+        fixture.dir.path(),
+        "echo 'Failed to find executable claude' >&2; exit 1",
+        "exit 0",
+    );
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &machine)
+            .launch(&fixture.request(), "lane", at(0))
+            .unwrap()
+    });
+    assert_eq!(job.state, State::Lost);
+    assert_eq!(capture.named("os.launch")[0]["tries"], "1");
+    assert!(capture.named("os.jobs_slice_refused").is_empty());
 }
 
 #[test]

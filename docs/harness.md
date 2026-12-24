@@ -311,6 +311,8 @@ Everything it promises nothing about is the factory's own Rust.
   Jobs that run go on, what is free beyond its need is given out, and `job room` shows for whom memory is held and since when.
   wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
   When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
+  All jobs of wf on the machine share one low weight for the processor and the disk, on the systemd slice `wf.slice`, so other programs of the user go first when both want them and an idle machine is still used whole.
+  Lanes, landers and keepers keep the usual weight, and where systemd refuses the slice jobs start without it.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
   `machine set` changes a slot's limit or the reserve for every factory on the machine: a job that waits sees it at its next look, and a job that runs is never stopped for it.
   When the disk holding the state directory runs low, `status` asks the owner to free space.

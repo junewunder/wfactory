@@ -61,6 +61,7 @@ impl Job {
                     let (key, value) = pair(value()?)?;
                     job.keeps(key, value)?;
                 }
+                _ if word.starts_with("--slice=") => {}
                 _ => match word.strip_prefix("--working-directory=") {
                     Some(dir) => job.dir = dir.into(),
                     None => {
