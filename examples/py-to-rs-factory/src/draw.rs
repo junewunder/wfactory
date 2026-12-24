@@ -77,6 +77,12 @@ pub struct Kind {
 }
 
 impl Kind {
+    pub fn of_argument(name: &str, annotation: &str) -> Result<Kind, String> {
+        Kind::annotated(annotation).ok_or_else(|| {
+            format!("its argument {name} is {annotation}, and only str, int, float and bool, each perhaps with | None and an int perhaps with bounds, such as Annotated[int, Ge(1)], can be drawn")
+        })
+    }
+
     pub fn annotated(annotation: &str) -> Option<Kind> {
         let written = annotation.trim_matches(['\'', '"']);
         let inside = ["Optional[", "typing.Optional["]

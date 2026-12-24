@@ -268,9 +268,18 @@ pub struct Listing {
 
 impl Listing {
     pub fn of(library: &Path, python: &Path) -> Result<Listing, Error> {
+        Listing::of_package(library, None, python)
+    }
+
+    pub fn of_package(
+        library: &Path,
+        package: Option<&Path>,
+        python: &Path,
+    ) -> Result<Listing, Error> {
         let read = Command::new(python)
             .args(["-I", "-B", "-X", "utf8", "-c", READ_THE_SOURCE])
             .arg(library)
+            .args(package)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| format!("{}: {error}", python.display()))?;

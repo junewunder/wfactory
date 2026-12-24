@@ -5,33 +5,6 @@ use machines::job;
 use machines::unit::State;
 use strum::IntoEnumIterator;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Exempted {
-    Unit(i64),
-    Issue(lane::IssueRef),
-}
-
-impl FromStr for Exempted {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Exempted, String> {
-        if let Ok(id) = text.parse() {
-            return Ok(Exempted::Unit(id));
-        }
-        let issue = text.strip_prefix(lane::GITHUB_KEY_PREFIX).unwrap_or(text);
-        issue
-            .rsplit_once('#')
-            .and_then(|(repo, number)| lane::issue_of_key(&lane::issue_key(repo, number.parse().ok()?)))
-            .filter(|issue| {
-                issue.repo.split('/').count() == 2 && issue.repo.split('/').all(|part| !part.is_empty())
-            })
-            .map(Exempted::Issue)
-            .ok_or_else(|| {
-                format!("{text:?} is neither a unit's id nor an issue: give one such as 12 or octo/tools#12")
-            })
-    }
-}
-
 pub(super) fn parse_overseer(text: &str) -> Result<String, String> {
     if text.trim().is_empty() || text.chars().any(char::is_control) {
         return Err(format!(
@@ -199,21 +172,6 @@ mod tests {
         assert_eq!(parse_duration("2h"), Ok(SignedDuration::from_hours(2)));
         assert!(parse_duration("0s").is_err());
         assert!(parse_duration("soon").is_err());
-    }
-
-    #[test]
-    fn what_to_exempt_is_a_unit_or_an_issue_with_its_repository() {
-        use super::Exempted;
-        let issue = Exempted::Issue(lane::IssueRef {
-            repo: String::from("o/r"),
-            number: 7,
-        });
-        assert_eq!("7".parse(), Ok(Exempted::Unit(7)));
-        assert_eq!("o/r#7".parse(), Ok(issue.clone()));
-        assert_eq!("github:o/r#7".parse(), Ok(issue));
-        for wrong in ["", "#7", "r#7", "/r#7", "o/r#", "o/r", "o/r#seven"] {
-            assert!(wrong.parse::<Exempted>().is_err(), "{wrong:?}");
-        }
     }
 
     #[test]

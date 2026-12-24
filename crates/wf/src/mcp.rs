@@ -6,11 +6,11 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, GITHUB_READ_TOOL,
-    GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
-    OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
-    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, Finding, FindingKind,
+    GITHUB_READ_TOOL, GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL,
+    NEW_TESTS_TOOL, OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare,
+    READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted,
+    Submitter, TAKE_TOOL, TOOL_SERVER_ENDS, TOOLS_SERVER, Unanswered, VERIFIED_TOOL,
 };
 use os::Os;
 use serde::Deserialize;
@@ -73,6 +73,8 @@ pub struct JobTarget {
 #[derive(Debug, Clone, Copy)]
 pub struct Checkout<'a> {
     pub root: &'a Path,
+    pub gh: &'a lane::Gh,
+    pub state_dir: &'a Path,
 }
 
 pub enum Served {
@@ -200,9 +202,12 @@ struct HandOverArgs {
 #[serde(deny_unknown_fields)]
 struct SubmitArgs {
     outcome: String,
-    report: String,
+    #[serde(default)]
+    report: Option<String>,
     #[serde(default)]
     job: Option<i64>,
+    #[serde(default)]
+    findings: Vec<Finding>,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +270,15 @@ pub struct CallAfterTheMove {
     pub refusal: Value,
 }
 
+impl CallAfterTheMove {
+    pub fn unanswered_before(&self, read_ahead: Vec<u8>) -> Vec<u8> {
+        let mut unanswered = self.line.clone().into_bytes();
+        unanswered.push(b'\n');
+        unanswered.extend(read_ahead);
+        unanswered
+    }
+}
+
 pub fn send(output: &mut impl Write, message: &Value) -> std::io::Result<()> {
     writeln!(output, "{message}")?;
     output.flush()
@@ -300,6 +314,12 @@ pub fn store_moved_answer(
     answer
 }
 
+pub fn lanes_store_moved_answer(moved: store::Moved) -> String {
+    format!(
+        "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}), and no copy of that build could answer in its place. {TOOL_SERVER_ENDS}. Leave your work as it is and end your turn without submitting: the lane then goes on with this session once more, with its tools back."
+    )
+}
+
 pub fn unheard(instructions: &str) -> String {
     format!(
         "This session began before its harness was built, so it has not heard what the harness tells a session at its start:\n{instructions}"
@@ -323,6 +343,18 @@ fn is_tool_call(message: &Value) -> bool {
 }
 
 impl Server<'_> {
+    pub fn serves(&self) -> String {
+        match &self.session {
+            Served::Lane(scope) => format!(
+                "the {} of unit {} at attempt {}",
+                scope.submitter.kind(),
+                scope.unit.id,
+                scope.attempt
+            ),
+            Served::Owner(owner) => format!("the owner's session {}", owner.scope.server),
+        }
+    }
+
     pub fn serve(
         &mut self,
         input: impl Iterator<Item = std::io::Result<String>>,
@@ -395,7 +427,7 @@ impl Server<'_> {
                     .collect(),
                 owner.scope.holder.is_some(),
             ),
-            Served::Lane(_) => (Vec::new(), false),
+            Served::Lane(_) => return lanes_store_moved_answer(moved),
         };
         store_moved_answer(moved, &left_running, reached_by_the_next)
     }
@@ -495,7 +527,7 @@ impl Server<'_> {
             .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
             "protocolVersion": version,
-            "capabilities": { "tools": { "listChanged": matches!(self.session, Served::Owner(_)) } },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": self.instructions(),
         })
@@ -564,6 +596,9 @@ impl Server<'_> {
         }
         if self.offers(NEEDED_CHECKS_TOOL) {
             tools.push(crate::needed_checks::tool());
+        }
+        if self.offers(VERIFIED_TOOL) {
+            tools.push(crate::verified::tool());
         }
         if self.offers(HAND_OVER_TOOL) {
             tools.push(json!({
@@ -837,10 +872,34 @@ impl Server<'_> {
                         },
                         "report": {
                             "type": "string",
-                            "description": "For pass, what you checked; for fix, each finding: where, what is wrong, and why"
+                            "description": "For pass only: what you checked"
+                        },
+                        "findings": {
+                            "type": "array",
+                            "description": "For fix only: each finding by itself",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": FindingKind::ALL.map(FindingKind::name),
+                                        "description": "new: the last fix caused it, or an earlier review asked for it and it is still open. asked_for: something the work was asked to do is missing, or something that worked before the change is broken. further: anything else that was already there when an earlier review looked."
+                                    },
+                                    "asked_before": {
+                                        "type": "boolean",
+                                        "description": "Whether an earlier review of this work asked for it and it is still open"
+                                    },
+                                    "finding": {
+                                        "type": "string",
+                                        "description": "Where, what is wrong, and why"
+                                    }
+                                },
+                                "required": ["kind", "asked_before", "finding"],
+                                "additionalProperties": false
+                            }
                         }
                     },
-                    "required": ["outcome", "report"],
+                    "required": ["outcome"],
                     "additionalProperties": false
                 }
             }),
@@ -854,7 +913,7 @@ impl Server<'_> {
         if name == NEW_TESTS_TOOL {
             return self.proves_new_tests_for().is_some();
         }
-        if name == NEEDED_CHECKS_TOOL {
+        if name == NEEDED_CHECKS_TOOL || name == VERIFIED_TOOL {
             return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
         }
         if name == HAND_OVER_TOOL {
@@ -939,6 +998,7 @@ impl Server<'_> {
             JOB_TOOL => self.job(arguments),
             NEW_TESTS_TOOL => self.new_tests(arguments),
             NEEDED_CHECKS_TOOL => self.needed_checks(),
+            VERIFIED_TOOL => self.verified(arguments),
             _ => self.factory_tool(&name, &arguments),
         }
         .within_limit();
@@ -983,6 +1043,9 @@ impl Server<'_> {
             None => String::new(),
         };
         let shape = match offers_jobs(scope) {
+            _ if scope.submitter == Submitter::Review => format!(
+                "submit takes outcome, one of {offered}; report, what you checked, for pass only; and findings, for fix only: a list of findings, each with kind (new, asked_for or further), asked_before (true or false) and finding, its words"
+            ),
             true => format!(
                 "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
             ),
@@ -999,6 +1062,42 @@ impl Server<'_> {
         else {
             return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
         };
+        let report = match (outcome, args.report) {
+            (Submitted::Fix, None) => {
+                return match lane::submit_fix(
+                    &mut self.store,
+                    scope.unit.id,
+                    scope.attempt,
+                    scope.effect,
+                    &args.findings,
+                    self.clock.now(),
+                ) {
+                    Ok(()) => Answer::ok(
+                        crate::commands::Submitted {
+                            unit: scope.unit.id,
+                            attempt: scope.attempt,
+                            outcome: outcome.stored(),
+                            waits_on: Vec::new(),
+                        }
+                        .human(),
+                    ),
+                    Err(error) => Answer::refused(format!("{shape}: {error}")),
+                };
+            }
+            (Submitted::Fix, Some(_)) => {
+                return Answer::refused(format!(
+                    "{shape}: fix takes no report, so give what it says as findings"
+                ));
+            }
+            (_, Some(_)) if !args.findings.is_empty() => {
+                return Answer::refused(format!(
+                    "{shape}: findings go with fix only, not with {}",
+                    outcome.stored()
+                ));
+            }
+            (_, None) => return Answer::refused(format!("{shape}: missing field `report`")),
+            (_, Some(report)) => report,
+        };
         match (outcome, args.job) {
             (Submitted::Waits, None) => {
                 return Answer::refused(format!("{shape}: waits names the job to wait on"));
@@ -1010,7 +1109,7 @@ impl Server<'_> {
                     scope.attempt,
                     scope.effect,
                     jobs::JobId(job),
-                    &args.report,
+                    &report,
                     self.clock.now(),
                 ) {
                     Ok(()) => Answer::ok(format!(
@@ -1034,7 +1133,7 @@ impl Server<'_> {
             scope.attempt,
             scope.effect,
             outcome,
-            &args.report,
+            &report,
             self.clock.now(),
         ) {
             Ok(waits_on) => Answer::ok(
@@ -1580,15 +1679,14 @@ impl Server<'_> {
                     )
                 },
             ),
-            (ToolFn::Anywhere(call), Served::Lane(scope)) => call(
+            (ToolFn::Anywhere(call), session) => call(
                 &Checkout {
-                    root: &scope.workspace,
-                },
-                arguments,
-            ),
-            (ToolFn::Anywhere(call), Served::Owner(owner)) => call(
-                &Checkout {
-                    root: &owner.scope.checkout,
+                    root: match session {
+                        Served::Lane(scope) => &scope.workspace,
+                        Served::Owner(owner) => &owner.scope.checkout,
+                    },
+                    gh: &self.gh,
+                    state_dir: &self.state_dir,
                 },
                 arguments,
             ),
@@ -1668,7 +1766,7 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     }
     if !rules.checks.is_empty() {
         lines.push(format!(
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: {}.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: {}.",
             rules
                 .checks
                 .iter()
@@ -1794,7 +1892,7 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
 
 fn unit_checks_words(checks: &str) -> String {
     format!(
-        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
     )
 }
 
@@ -1805,7 +1903,7 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
         .map(|check| lane::Run::from(&check.run))
         .collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, in this session or for a unit, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -2082,7 +2180,7 @@ mod tests {
                 kinds: Vec::new(),
                 repo: Repo::new("/repo"),
                 git_limit: Duration::from_secs(1),
-                gh: Gh::default(),
+                gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
                 held_while_paused: None,
             }),
             started: Vec::new(),
@@ -2120,7 +2218,7 @@ mod tests {
 
     fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
         Server {
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
             factory: "f",
             session,
             state_dir: state_dir.to_path_buf(),
@@ -2273,7 +2371,7 @@ mod tests {
                     tool.name
                 );
             }
-            for name in HARNESS_TOOLS {
+            for name in HARNESS_TOOLS.iter().copied() {
                 let tool = listed.iter().find(|tool| tool["name"] == name);
                 assert_eq!(
                     tool.is_some(),

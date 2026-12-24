@@ -3,7 +3,7 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Cx, HowItRan, Mode, Outcome, Programs, Ran, Run, Settle, Stop};
+use lane::{Clock, Cx, HowItRan, Mode, Outcome, Programs, Ran, Run, Settle, Stop};
 use machines::unit::State;
 use os::Observed;
 use support::{GREETING, Harness, effects, exited, starts_of};
@@ -218,6 +218,41 @@ fn a_run_past_its_limit_is_stopped_and_timed_out() {
         }
     );
     assert_eq!(harness.os.stops().len(), 1);
+}
+
+#[test]
+fn time_a_run_did_no_work_in_is_left_out_of_its_limit_and_the_limit_still_ends_it() {
+    let harness = Harness::new();
+    let claim = harness.claim("build");
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
+    harness
+        .os
+        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.poll = SignedDuration::from_mins(1);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let began = harness.clock.now();
+    let waits_for = SignedDuration::from_mins(20);
+    let ran = cx
+        .run_leaving_out(&workspace, run_of("build"), &|launched, now| {
+            now.duration_since(launched).min(waits_for)
+        })
+        .unwrap();
+    let limit = SignedDuration::from_mins(5);
+    assert_eq!(ran.how, HowItRan::TimedOut { limit });
+    let took = harness.clock.now().duration_since(began);
+    assert!(
+        took > waits_for + limit && took < waits_for + limit + SignedDuration::from_mins(3),
+        "{took:#}"
+    );
 }
 
 #[test]

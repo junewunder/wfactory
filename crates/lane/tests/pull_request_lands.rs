@@ -605,11 +605,14 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
 
 #[test]
 fn the_pull_request_probes_are_registered_under_their_names() {
-    let names: Vec<String> =
-        lane::pull_request_probes(&Gh::default(), &Repo::new("/no/checkout"), EVERY)
-            .into_iter()
-            .map(|probe| probe.name)
-            .collect();
+    let names: Vec<String> = lane::pull_request_probes(
+        &Gh::on(lane::VirtualClock::new(support::start())),
+        &Repo::new("/no/checkout"),
+        EVERY,
+    )
+    .into_iter()
+    .map(|probe| probe.name)
+    .collect();
     assert_eq!(names, vec![PR_PROBE, OWNER_PR_PROBE, STACK_LANDER_PR_PROBE]);
     assert!(tracker::waits_on_the_owner(OWNER_PR_PROBE));
     assert!(!tracker::waits_on_the_owner(STACK_LANDER_PR_PROBE));
@@ -1062,6 +1065,46 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
         shown.contains("checks on pull request #1 have not passed yet: test"),
         "{shown}"
     );
+}
+
+#[test]
+fn a_run_that_waits_for_approval_starts_no_session_and_the_unit_lands_once_a_later_run_passed() {
+    let run = |started: &str, conclusion: &str| {
+        format!(
+            r#"{{"__typename":"CheckRun","name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"{conclusion}","startedAt":"{started}"}}"#
+        )
+    };
+    let held = run("2026-01-02T03:04:05Z", "ACTION_REQUIRED");
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, &format!("[{held}]"));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(
+        unit(&harness, id).state,
+        State::Waiting,
+        "nothing is there to fix"
+    );
+    let shown = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap()
+        .things[0]
+        .to_string();
+    assert!(
+        shown.contains("waits until a person approves it"),
+        "{shown}"
+    );
+    let passed = run("2026-01-02T04:04:05Z", "SUCCESS");
+    gh.checks_on_head(1, &format!("[{passed},{held}]"));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
 use crate::fence::{Held, Ours, held_elsewhere};
-use crate::github::{hold_github, now, write_github};
+use crate::github::{hold_github, write_github};
 use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
@@ -414,7 +414,7 @@ impl Pages<'_> {
     }
 
     pub(crate) fn into_listing(mut self) -> Result<Listing, Error> {
-        let mut at = now();
+        let mut at = self.issues.gh.clock.now();
         let mut issues = Vec::new();
         while let Some(page) = self.next()? {
             at = at.min(page.at);
@@ -490,7 +490,7 @@ impl Issues {
                 return ask();
             }
         };
-        if let Some(page) = Page::read(&path, after, now(), kept) {
+        if let Some(page) = Page::read(&path, after, self.gh.clock.now(), kept) {
             tracing::debug!(name: "issues.reused", repo = self.repo, search, page = index + 1, "issues.reused");
             return Ok(page);
         }
@@ -516,7 +516,7 @@ impl Issues {
             Some(after) => format!("{search} created:>={}", after.created),
             None => search.to_owned(),
         };
-        let at = now();
+        let at = self.gh.clock.now();
         let shown = self.gh.impatient().run(
             &self.dir,
             &[

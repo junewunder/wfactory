@@ -16,6 +16,7 @@ pub const SAYS_DONE: &str = "says_done";
 pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
 pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
+pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
 pub const PREPARED: &str = "prepared.txt";
@@ -81,6 +82,10 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
         Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
+    let factory = match std::env::var_os(PULLS_ENV) {
+        Some(_) => pulls::register(factory),
         None => factory,
     };
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {

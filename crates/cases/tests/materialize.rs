@@ -187,7 +187,12 @@ impl Fixture {
             named_workers: Default::default(),
             repo: Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
-            settings: Settings::new("lane", Vec::new(), os::Build::of(BUILD)),
+            settings: Settings::new(
+                "lane",
+                Vec::new(),
+                os::Build::of(BUILD),
+                lane::Gh::on(lane::VirtualClock::new(now())),
+            ),
             passed_env: BTreeMap::new(),
             prepare: None,
             watched: lane::Watched::default(),

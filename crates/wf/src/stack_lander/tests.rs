@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    CONFLICT_TAG, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck,
-    STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound, ToGate, ToSettle, stack_gate_tag,
+    CONFLICT_TAG, EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound,
+    ToGate, ToSettle, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -127,6 +128,8 @@ impl Fixture {
                 commit: COMMIT,
                 files: FILES,
                 pull_requests: &[3],
+                earlier_passes: EarlierPasses::Counted,
+                passed_quickly: false,
                 free_a_low_disk_before_the_start: &|| {},
                 say_it_is_still_checked: &|| {},
             })
@@ -139,7 +142,7 @@ impl Fixture {
         StackLander::new(
             lane::Gh {
                 program: gh,
-                ..lane::Gh::default()
+                ..lane::Gh::on(lane::VirtualClock::new(now()))
             },
             lane::Repo::new(self.dir.path()),
             self.dir.path(),
@@ -168,7 +171,7 @@ fn a_gate_runs_as_a_job_of_its_check_in_the_stacks_tree() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     let starts = fixture.os.starts();
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].command, ["run-suite"]);
@@ -218,6 +221,8 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
         })
@@ -227,6 +232,44 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
     assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
     let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
     assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
+}
+
+#[test]
+fn only_a_full_check_of_files_that_passed_quickly_is_told_which_they_are() {
+    let mut fixture = Fixture::new();
+    fixture.quick_check = Some(fixture.check.clone());
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let table = [
+        (StackGate::Full, true, Some(FILES)),
+        (StackGate::Full, false, None),
+        (StackGate::Quick, true, None),
+    ];
+    for (at, (check, passed_quickly, told)) in table.into_iter().enumerate() {
+        let clock = || Timestamp::from_second(i64::try_from(at).unwrap()).unwrap();
+        fixture
+            .jobs(&mut fixture.store(), &clock)
+            .gate(&ToGate {
+                check,
+                tree: fixture.dir.path(),
+                commit: COMMIT,
+                files: FILES,
+                pull_requests: &[3, 4],
+                earlier_passes: EarlierPasses::NotCounted,
+                passed_quickly,
+                free_a_low_disk_before_the_start: &|| {},
+                say_it_is_still_checked: &|| {},
+            })
+            .unwrap();
+        let starts = fixture.os.starts();
+        let env = &starts[at].env;
+        assert_eq!(
+            env.get(QUICK_CHECK_PASSED_ON).map(String::as_str),
+            told,
+            "{check:?} {passed_quickly}"
+        );
+    }
 }
 
 #[test]
@@ -242,7 +285,7 @@ fn a_gate_gets_more_of_the_processor_than_other_jobs() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
 }
 
@@ -263,9 +306,61 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
         }
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     assert!(asked.get() >= 3);
     assert_eq!(fixture.os.starts().len(), 1);
+}
+
+#[test]
+fn a_gate_that_waits_for_memory_gets_it_before_a_smaller_job_of_another_factory() {
+    const GIB: u64 = 1 << 30;
+    let mut fixture = Fixture::new();
+    fixture.check.memory_needed = Some(8 * GIB);
+    fixture.os.on_start(|spec| match spec.command[0].as_str() {
+        "lane-job" => vec![running()],
+        _ => vec![ended(How::Exited { code: 0 })],
+    });
+    let elsewhere = fixture.path("other-factory");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let other_store = RefCell::new(
+        Store::open(&elsewhere.join("state.db"), Uuid::from_u128(0x0bad_0002)).unwrap(),
+    );
+    let lane_job = |gib: u64| {
+        let request = Request {
+            merge_check: false,
+            sandbox: None,
+            command: vec![String::from("lane-job")],
+            dir: elsewhere.clone(),
+            env: BTreeMap::new(),
+            output_dir: elsewhere.clone(),
+            memory_max: None,
+            memory_needed: Some(gib * GIB),
+            slots: Vec::new(),
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: None,
+            tag: None,
+        };
+        Jobs::new(&mut other_store.borrow_mut(), &fixture.os).launch(&request, "lane", now())
+    };
+    fixture.os.set_available(Memory::Known { bytes: 20 * GIB });
+    let large = lane_job(10).unwrap();
+    fixture
+        .os
+        .set_held(&large.name, Memory::Known { bytes: 10 * GIB });
+    fixture.os.set_available(Memory::Known { bytes: 10 * GIB });
+    let asked = Cell::new(0);
+    let clock = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            let refused = lane_job(1).unwrap_err().to_string();
+            assert!(refused.contains("8.0 GiB for [\"run-suite\"]"), "{refused}");
+            fixture.os.set(&large.name, ended(How::Exited { code: 0 }));
+            fixture.os.set_available(Memory::Known { bytes: 20 * GIB });
+        }
+        now()
+    };
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
+    assert!(lane_job(1).is_ok(), "nothing is held once the gate ran");
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -342,7 +437,7 @@ fn a_gate_under_the_refusal_floor_starts_once_waiting_units_gave_back_what_they_
         assert!(asked.get() < 50, "the gate still waits for disk space");
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     let left: Vec<bool> = built.iter().map(|built| built.exists()).collect();
     assert_eq!(
         left,
@@ -378,11 +473,13 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &free,
             say_it_is_still_checked: &|| {},
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(looks.get(), 3);
     assert_eq!(fixture.os.starts().len(), 1);
 }
@@ -418,11 +515,13 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &says,
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(waiting.get(), 3);
     assert!(running.get() >= 2, "{}", running.get());
 }
@@ -443,6 +542,8 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
+        passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };
@@ -489,6 +590,8 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
         })
@@ -654,10 +757,12 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
+        passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };
-    assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
+    assert!(matches!(jobs.gate(&asked).unwrap(), Gated::Passed { .. }));
     assert!(
         matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains("another wf build"))
     );
@@ -870,7 +975,7 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
     StackLander::new(
         lane::Gh {
             program: gh,
-            ..lane::Gh::default()
+            ..lane::Gh::on(lane::VirtualClock::new(now()))
         },
         lane::Repo::new(&repo),
         fixture.dir.path(),
@@ -1204,7 +1309,7 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
         },
         gh: lane::Gh {
             program: gh,
-            ..lane::Gh::default()
+            ..lane::Gh::on(lane::VirtualClock::new(now()))
         },
         repo: lane::Repo::new(&root),
         state_dir: fixture.dir.path().to_path_buf(),

@@ -1,4 +1,5 @@
 use std::io::{Read, Seek};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,19 @@ struct Ran {
     status: ExitStatus,
     stdout: String,
     stderr: String,
+}
+
+pub(crate) fn changes_nothing_in(folder: &Path) -> Command {
+    let mut command = Command::new("git");
+    for variable in proof::POINTS_GIT_ELSEWHERE {
+        command.env_remove(variable);
+    }
+    command
+        .args(CHANGES_NOTHING_AND_PRINTS_PLAINLY)
+        .current_dir(folder)
+        .env(lane::GIT_PROTOCOLS_ENV, NO_PROTOCOL)
+        .env(NO_LAZY_FETCH_ENV, "1");
+    command
 }
 
 impl GitTime {
@@ -81,16 +95,8 @@ impl Start {
     fn run_git(&self, args: &[&str]) -> anyhow::Result<Ran> {
         let mut stdout = tempfile::tempfile().context("cannot make a file for git's answer")?;
         let mut stderr = tempfile::tempfile().context("cannot make a file for git's errors")?;
-        let mut command = Command::new("git");
-        for variable in proof::POINTS_GIT_ELSEWHERE {
-            command.env_remove(variable);
-        }
-        let mut child = command
-            .args(CHANGES_NOTHING_AND_PRINTS_PLAINLY)
+        let mut child = changes_nothing_in(&self.folder)
             .args(args)
-            .current_dir(&self.folder)
-            .env(lane::GIT_PROTOCOLS_ENV, NO_PROTOCOL)
-            .env(NO_LAZY_FETCH_ENV, "1")
             .stdin(Stdio::null())
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?)

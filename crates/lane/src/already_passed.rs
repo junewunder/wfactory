@@ -1,31 +1,135 @@
 use jiff::Timestamp;
-use jobs::{JobId, load_job};
+use jobs::{Job, JobId, load_job};
 use os::Os;
 use rusqlite::params;
 use store::Store;
-use tracker::{CheckVerdict, Tracker, UnitId};
+use tracker::{CheckVerdict, Tracker, UnitId, VerdictRun};
 
-use crate::check::{Judged, RunCheck, verdict_of};
+use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
 use crate::tools::ended_job;
-use crate::{DEFAULT_GIT_LIMIT, Error, ToGate};
+use crate::{DEFAULT_GIT_LIMIT, EarlierPasses, Error, Gated, StackGate, ToGate};
 
-pub(crate) struct EarlierPass {
-    pub(crate) unit: UnitId,
-    pub(crate) job: Option<JobId>,
-    pub(crate) at: Timestamp,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierPass {
+    pub unit: Option<UnitId>,
+    pub job: Option<JobId>,
+    pub at: Timestamp,
 }
 
-pub(crate) struct LatestVerdict {
+impl EarlierPass {
+    pub(crate) fn in_words(&self) -> String {
+        let by = self.unit.map_or_else(
+            || String::from("in a session with no unit"),
+            |unit| format!("for unit {unit}"),
+        );
+        let job = self
+            .job
+            .map_or_else(String::new, |job| format!(", as job {job}"));
+        format!(
+            "it already passed on exactly these files, {by} at {}{job}",
+            self.at
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RanBy {
+    Step,
+    Session {
+        time_limit_ms: i64,
+        memory_max: Option<i64>,
+    },
+}
+
+impl RanBy {
+    fn in_a_session_no_looser_than(self, gate: &RunCheck) -> bool {
+        match self {
+            RanBy::Step => false,
+            RanBy::Session {
+                time_limit_ms,
+                memory_max,
+            } => {
+                time_limit_ms <= limit_ms(gate.time_limit)
+                    && memory_cap(gate.memory_max)
+                        .is_none_or(|cap| memory_max.is_some_and(|max| max <= cap))
+            }
+        }
+    }
+}
+
+pub(crate) struct Verdict {
     pub(crate) passed: bool,
+    by: RanBy,
     pub(crate) run: EarlierPass,
 }
 
-fn latest_of(verdicts: impl IntoIterator<Item = LatestVerdict>) -> Option<LatestVerdict> {
-    verdicts
-        .into_iter()
-        .max_by_key(|latest| (latest.run.at, !latest.passed))
+pub(crate) struct VerdictsOnFiles(Vec<Verdict>);
+
+impl VerdictsOnFiles {
+    pub(crate) fn of(
+        store: &mut Store,
+        check: &RunCheck,
+        tree: &str,
+    ) -> Result<VerdictsOnFiles, Error> {
+        let mut verdicts = step_verdicts(store, check, tree)?;
+        verdicts.extend(session_verdicts(store, check, tree)?);
+        Ok(VerdictsOnFiles(verdicts))
+    }
+
+    pub(crate) fn last_failed_at(&self) -> Option<Timestamp> {
+        self.0
+            .iter()
+            .filter(|verdict| !verdict.passed)
+            .map(|verdict| verdict.run.at)
+            .max()
+    }
+
+    pub(crate) fn latest(self) -> Option<Verdict> {
+        self.0
+            .into_iter()
+            .max_by_key(|verdict| (verdict.run.at, !verdict.passed, verdict.run.job))
+    }
+
+    fn newest_pass(self, counts: impl Fn(&Verdict) -> bool) -> Option<EarlierPass> {
+        let failed_at = self.last_failed_at();
+        self.0
+            .into_iter()
+            .filter(|verdict| {
+                verdict.passed
+                    && failed_at.is_none_or(|failed_at| verdict.run.at > failed_at)
+                    && counts(verdict)
+            })
+            .map(|verdict| verdict.run)
+            .max_by_key(|run| (run.at, run.job))
+    }
+
+    pub(crate) fn session_pass_for_gate(self, unit: UnitId, gate: &RunCheck) -> Option<JobId> {
+        self.newest_pass(|verdict| {
+            verdict.run.unit.is_none_or(|by| by == unit)
+                && verdict.by.in_a_session_no_looser_than(gate)
+        })
+        .and_then(|pass| pass.job)
+    }
+
+    fn known_to_the_stack_lander(self, by: StackGate) -> Option<Known> {
+        let failure = self.last_failed_at().map(|at| Known {
+            passed: false,
+            by,
+            job: None,
+            at,
+        });
+        let units_pass = self
+            .newest_pass(|verdict| verdict.run.unit.is_some())
+            .map(|run| Known {
+                passed: true,
+                by,
+                job: run.job,
+                at: run.at,
+            });
+        units_pass.or(failure)
+    }
 }
 
 pub(crate) fn already_passed(
@@ -33,104 +137,251 @@ pub(crate) fn already_passed(
     check: &RunCheck,
     tree: &str,
 ) -> Result<Option<EarlierPass>, Error> {
-    Ok(latest_verdict(store, check, tree)?
+    Ok(VerdictsOnFiles::of(store, check, tree)?
+        .latest()
         .filter(|latest| latest.passed)
         .map(|latest| latest.run))
+}
+
+pub struct StackChecks<'a> {
+    pub full: &'a RunCheck,
+    pub same_as_full: &'a [RunCheck],
+    pub quick: Option<&'a RunCheck>,
+}
+
+struct Known {
+    passed: bool,
+    by: StackGate,
+    job: Option<JobId>,
+    at: Timestamp,
+}
+
+impl Known {
+    fn latest(verdicts: impl IntoIterator<Item = Known>) -> Option<Known> {
+        verdicts
+            .into_iter()
+            .max_by_key(|known| (known.at, !known.passed))
+    }
 }
 
 pub fn passed_before(
     store: &mut Store,
     os: &dyn Os,
-    gate: &RunCheck,
-    same_check: &[RunCheck],
+    checks: &StackChecks<'_>,
     asked: &ToGate<'_>,
-) -> Result<Option<JobId>, Error> {
-    if asked.pull_requests.len() != 1 {
-        return Ok(None);
-    }
-    let mut verdicts = Vec::new();
-    for check in std::iter::once(gate).chain(same_check) {
-        verdicts.extend(latest_verdict(store, check, asked.files)?);
-    }
-    let Some(LatestVerdict {
+) -> Result<Option<Gated>, Error> {
+    let since = match asked.earlier_passes {
+        EarlierPasses::NotCounted => return Ok(None),
+        EarlierPasses::Counted => None,
+        EarlierPasses::StartedSince(since) => Some(since),
+    };
+    let full = std::iter::once(checks.full).chain(checks.same_as_full);
+    let full = latest_known(store, os, StackGate::Full, full, asked, since)?;
+    let quick = match checks.quick.filter(|_| asked.pull_requests.is_empty()) {
+        Some(quick) => latest_known(store, os, StackGate::Quick, [quick], asked, since)?,
+        None => None,
+    };
+    let judges = match asked.check {
+        StackGate::Quick => [full.filter(|known| known.passed), quick],
+        StackGate::Full => [full, quick.filter(|known| !known.passed)],
+    };
+    let Some(Known {
         passed: true,
-        run: EarlierPass {
-            job: Some(job), at, ..
-        },
-    }) = latest_of(verdicts)
+        by,
+        job: Some(job),
+        ..
+    }) = Known::latest(judges.into_iter().flatten())
     else {
         return Ok(None);
     };
+    if let Some(since) = since
+        && load_job(store.sql()?, job)?.launched_at < since
+    {
+        return Ok(None);
+    }
+    Ok(Some(Gated::PassedBefore { job, by }))
+}
+
+fn latest_known<'c>(
+    store: &mut Store,
+    os: &dyn Os,
+    by: StackGate,
+    checks: impl IntoIterator<Item = &'c RunCheck>,
+    asked: &ToGate<'_>,
+    since: Option<Timestamp>,
+) -> Result<Option<Known>, Error> {
+    let mut of_units = Vec::new();
+    let mut gate = None;
+    for check in checks {
+        gate.get_or_insert(check);
+        of_units.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
+    }
+    let of_units = VerdictsOnFiles(of_units).known_to_the_stack_lander(by);
+    let branch_alone = asked.pull_requests.is_empty();
+    let unit_passed = of_units.as_ref().is_some_and(|known| known.passed);
+    let Some(gate) = gate.filter(|_| branch_alone || unit_passed) else {
+        return Ok(of_units);
+    };
+    let not_before = of_units.as_ref().map(|known| known.at).max(since);
+    let mut newest_first = stack_gate_runs(store, os, gate)?;
+    newest_first.sort_by_key(|run| std::cmp::Reverse(run.at));
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    for run in stack_gate_runs(store, os, gate)? {
-        if run.verdict == CheckVerdict::Fail && run.at >= at && may_hold(&git, asked, &run.commit)?
-        {
-            return Ok(None);
+    let mut of_stacks = None;
+    for run in newest_first {
+        if Some(run.at) < not_before {
+            break;
+        }
+        let passed = run.verdict == CheckVerdict::Pass;
+        if passed && !branch_alone {
+            continue;
+        }
+        let counts = match ran_on_the_same_files(&git, asked, &run.commit)? {
+            Some(same) => same,
+            None => !passed,
+        };
+        if counts {
+            of_stacks = Some(Known {
+                passed,
+                by,
+                job: Some(run.job),
+                at: run.at,
+            });
+            break;
         }
     }
-    Ok(Some(job))
+    Ok(Known::latest([of_units, of_stacks].into_iter().flatten()))
 }
 
-fn may_hold(git: &Git<'_>, asked: &ToGate<'_>, commit: &str) -> Result<bool, Error> {
+fn ran_on_the_same_files(
+    git: &Git<'_>,
+    asked: &ToGate<'_>,
+    commit: &str,
+) -> Result<Option<bool>, Error> {
     let files = format!("{commit}^{{tree}}");
     let known = git.ran(asked.tree, &["rev-parse", "--verify", "--quiet", &files])?;
-    Ok(known.code != Some(0) || known.stdout.trim_end() == asked.files)
+    Ok((known.code == Some(0)).then(|| known.stdout.trim_end() == asked.files))
 }
 
-pub(crate) fn latest_verdict(
-    store: &mut Store,
-    check: &RunCheck,
-    tree: &str,
-) -> Result<Option<LatestVerdict>, Error> {
-    let by_step = Tracker::new(store)
-        .verdict_on_tree(&check.name, &check.command, tree)?
-        .map(|run| LatestVerdict {
-            passed: run.verdict == CheckVerdict::Pass,
-            run: EarlierPass {
-                unit: run.unit,
-                job: run.job.map(JobId),
-                at: run.at,
-            },
-        });
-    let by_session = latest_session_verdict(store, check, tree)?;
-    Ok(latest_of([by_step, by_session].into_iter().flatten()))
+fn step_verdicts(store: &mut Store, check: &RunCheck, tree: &str) -> Result<Vec<Verdict>, Error> {
+    let tracker = Tracker::new(store);
+    let latest = tracker.verdict_on_tree(&check.name, &check.command, tree)?;
+    let failure = tracker.failure_on_tree(&check.name, &check.command, tree)?;
+    let verdict = |run: VerdictRun| Verdict {
+        passed: run.verdict == CheckVerdict::Pass,
+        by: RanBy::Step,
+        run: EarlierPass {
+            unit: Some(run.unit),
+            job: run.job.map(JobId),
+            at: run.at,
+        },
+    };
+    Ok([latest, failure]
+        .into_iter()
+        .flatten()
+        .map(verdict)
+        .collect())
 }
 
-fn latest_session_verdict(
-    store: &Store,
-    check: &RunCheck,
-    tree: &str,
-) -> Result<Option<LatestVerdict>, Error> {
-    let runs: Vec<(i64, i64, bool)> = store
+struct SessionRow {
+    job: JobId,
+    unit: Option<UnitId>,
+    passed: bool,
+    by: RanBy,
+}
+
+fn session_verdicts(store: &Store, check: &RunCheck, tree: &str) -> Result<Vec<Verdict>, Error> {
+    let rows: Vec<SessionRow> = store
         .sql()?
         .prepare(
-            "SELECT job, unit, passed_on IS NOT NULL FROM session_check_tree
+            "SELECT job, unit, passed_on IS NOT NULL, time_limit_ms, memory_max
+             FROM session_check_tree
+             WHERE check_name = ?1 AND command = ?2 AND started_on = ?3
+             UNION ALL
+             SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
+             FROM owner_check_run
              WHERE check_name = ?1 AND command = ?2 AND started_on = ?3",
         )?
         .query_map(
             params![check.name, serde_json::to_string(&check.command)?, tree],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok(SessionRow {
+                    job: JobId(row.get(0)?),
+                    unit: row.get::<_, Option<i64>>(1)?.map(UnitId),
+                    passed: row.get(2)?,
+                    by: RanBy::Session {
+                        time_limit_ms: row.get(3)?,
+                        memory_max: row.get(4)?,
+                    },
+                })
+            },
         )?
         .collect::<Result<_, _>>()?;
     let mut verdicts = Vec::new();
-    for (job, unit, passed) in runs {
-        let job = load_job(store.sql()?, JobId(job))?;
-        let Some(at) = job.ended_at else {
+    for row in rows {
+        let job = load_job(store.sql()?, row.job)?;
+        let Some((at, judged)) = ended_as(store, check, &job)? else {
             continue;
         };
-        let (ending, stopped_past_limit) = ended_job(&job, store)?;
-        let failed = matches!(
-            verdict_of(&ending, stopped_past_limit, check.time_limit),
-            Judged::Fail { .. }
-        );
-        if passed || failed {
-            let run = EarlierPass {
-                unit: UnitId(unit),
-                job: Some(job.id),
-                at,
-            };
-            verdicts.push(LatestVerdict { passed, run });
+        let failed = matches!(judged, Judged::Fail { .. });
+        if row.passed || failed {
+            verdicts.push(Verdict {
+                passed: row.passed,
+                by: row.by,
+                run: EarlierPass {
+                    unit: row.unit,
+                    job: Some(job.id),
+                    at,
+                },
+            });
         }
     }
-    Ok(latest_of(verdicts))
+    Ok(verdicts)
+}
+
+fn ended_as(
+    store: &Store,
+    check: &RunCheck,
+    job: &Job,
+) -> Result<Option<(Timestamp, Judged)>, Error> {
+    let Some(at) = job.ended_at else {
+        return Ok(None);
+    };
+    let (ending, stopped_past_limit) = ended_job(job, store)?;
+    Ok(Some((
+        at,
+        verdict_of(&ending, stopped_past_limit, check.time_limit),
+    )))
+}
+
+pub(crate) struct SessionRun {
+    pub(crate) job: Job,
+    pub(crate) started_on: String,
+    pub(crate) passed_on_its_files: bool,
+    pub(crate) ended: Option<(Timestamp, Judged)>,
+}
+
+pub(crate) fn unit_session_runs(store: &Store, check: &RunCheck) -> Result<Vec<SessionRun>, Error> {
+    let rows: Vec<(i64, String, bool)> = store
+        .sql()?
+        .prepare(
+            "SELECT job, started_on, passed_on IS NOT NULL FROM session_check_tree
+             WHERE check_name = ?1 AND command = ?2",
+        )?
+        .query_map(
+            params![check.name, serde_json::to_string(&check.command)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    let mut runs = Vec::new();
+    for (job, started_on, passed_on_its_files) in rows {
+        let job = load_job(store.sql()?, JobId(job))?;
+        let ended = ended_as(store, check, &job)?;
+        runs.push(SessionRun {
+            job,
+            started_on,
+            passed_on_its_files,
+            ended,
+        });
+    }
+    Ok(runs)
 }

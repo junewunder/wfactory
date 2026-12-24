@@ -5,14 +5,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, InstallError, Installed, JobName,
-    JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
-    Unreachable, fence_refusal, systemd_unit_env, systemd_unit_text,
+    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak, InLine,
+    InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os,
+    Promised, Reserved, Service, StartError, Unreachable, WithFiles, fence_refusal,
+    systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
-    Start(JobSpec),
+    Start(Box<JobSpec>),
     Observe(JobName),
     Stop(JobName),
     Forget(JobName, Option<Duration>),
@@ -21,6 +22,7 @@ pub enum Call {
     Disk(PathBuf),
     Cores,
     MemoryHeld(JobName),
+    CpuUsed(JobName),
     InstallService(Service),
     ServiceEnv(JobName),
     StartService { name: JobName, restart: bool },
@@ -75,11 +77,16 @@ struct Script {
     disk: Option<Result<Disk, String>>,
     cores: Option<Cores>,
     held: BTreeMap<JobName, Memory>,
-    peaks: BTreeMap<JobName, u64>,
+    cpu_used: BTreeMap<JobName, Duration>,
+    held_folders: BTreeMap<JobName, Result<HeldFolder, String>>,
+    held_unread: BTreeMap<JobName, String>,
+    peaks: BTreeMap<JobName, HeldPeak>,
+    with_files: BTreeMap<JobName, WithFiles>,
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
     lingering: Option<Lingering>,
+    other_factories_unnamed: bool,
 }
 
 impl Default for Script {
@@ -96,9 +103,14 @@ impl Default for Script {
             disk: None,
             cores: None,
             held: BTreeMap::new(),
+            cpu_used: BTreeMap::new(),
+            held_folders: BTreeMap::new(),
+            held_unread: BTreeMap::new(),
             peaks: BTreeMap::new(),
+            with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
             lingering: None,
+            other_factories_unnamed: false,
             started: BTreeMap::new(),
             hooks: Hooks {
                 before_start: None,
@@ -122,6 +134,10 @@ pub struct Scripted {
 }
 
 impl Scripted {
+    pub fn unname_other_factories(&self) {
+        self.script().other_factories_unnamed = true;
+    }
+
     pub fn new() -> Scripted {
         Scripted::default()
     }
@@ -201,8 +217,39 @@ impl Scripted {
         self.script().held.insert(name.clone(), memory);
     }
 
+    pub fn set_cpu_used(&self, name: &JobName, used: Duration) {
+        self.script().cpu_used.insert(name.clone(), used);
+    }
+
+    pub fn set_waits_for_folder(&self, name: &JobName, waits: Result<Option<HeldFolder>, String>) {
+        let mut script = self.script();
+        match waits.transpose() {
+            Some(waits) => script.held_folders.insert(name.clone(), waits),
+            None => script.held_folders.remove(name),
+        };
+    }
+
     pub fn set_peak(&self, name: &JobName, bytes: u64) {
-        self.script().peaks.insert(name.clone(), bytes);
+        let peak = HeldPeak {
+            bytes,
+            read_at: jiff::Timestamp::MAX,
+            had_gap: false,
+        };
+        self.script().peaks.insert(name.clone(), peak);
+    }
+
+    pub fn set_with_files(&self, name: &JobName, in_use: u64, peak: Option<u64>) {
+        let with_files = WithFiles {
+            in_use: Memory::Known { bytes: in_use },
+            peak,
+        };
+        self.script().with_files.insert(name.clone(), with_files);
+    }
+
+    pub fn set_held_unread(&self, name: &JobName, why: &str) {
+        self.script()
+            .held_unread
+            .insert(name.clone(), why.to_owned());
     }
 
     pub fn set_lingering(&self, lingering: Lingering) {
@@ -233,7 +280,7 @@ impl Scripted {
         self.calls()
             .into_iter()
             .filter_map(|call| match call {
-                Call::Start(spec) => Some(spec),
+                Call::Start(spec) => Some(*spec),
                 _ => None,
             })
             .collect()
@@ -270,12 +317,16 @@ impl Scripted {
 }
 
 impl Os for Scripted {
+    fn names_other_factories(&self) -> bool {
+        !self.script().other_factories_unnamed
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         let before_start = self.script().hooks.before_start.clone();
         if let Some(happens) = before_start {
             happens(spec);
         }
-        let mut script = self.record(Call::Start(spec.clone()))?;
+        let mut script = self.record(Call::Start(Box::new(spec.clone())))?;
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
         }
@@ -343,6 +394,7 @@ impl Os for Scripted {
             .map_err(|Unreachable { why }| ForgetError::NoAnswer { why })?;
         script.seen.remove(name);
         script.planned.remove(name);
+        script.peaks.remove(name);
         Ok(())
     }
 
@@ -455,6 +507,15 @@ impl Os for Scripted {
         }
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        let script = self.record(Call::CpuUsed(name.clone()))?;
+        Ok(script.cpu_used.get(name).copied())
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        self.script().held_folders.get(name).cloned().transpose()
+    }
+
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
         let script = self.record(Call::Promised)?;
         Ok(script
@@ -468,28 +529,63 @@ impl Os for Scripted {
                 }
                 Observed::Absent | Observed::Ended(_) => None,
             })
-            .map(|(spec, started)| Promised {
-                name: spec.name.clone(),
-                started,
-                memory_needed: spec.memory_needed,
-                slots: spec.slots.clone(),
-                held: match script.held.get(&spec.name) {
+            .map(|(spec, started)| {
+                let held = match script.held.get(&spec.name) {
                     _ if !started => Memory::Known { bytes: 0 },
                     Some(held) => held.clone(),
                     None => Memory::Unknown {
                         why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
                     },
-                },
-                peak: script.peaks.get(&spec.name).copied(),
-                earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
-                earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
-                launched_at: spec.memory_needed.map(|_| spec.launched_at),
+                };
+                let peak = script.peaks.get(&spec.name).copied();
+                let with_files = script
+                    .with_files
+                    .get(&spec.name)
+                    .cloned()
+                    .unwrap_or_else(|| WithFiles {
+                        in_use: held.clone(),
+                        peak: peak.map(|peak| peak.bytes),
+                    });
+                let held_unread = script.held_unread.get(&spec.name).cloned();
+                Promised {
+                    name: spec.name.clone(),
+                    started,
+                    memory_needed: spec.memory_needed,
+                    slots: spec.slots.clone(),
+                    held: match held_unread {
+                        Some(_) => with_files.in_use.clone(),
+                        None => held,
+                    },
+                    held_unread,
+                    peak,
+                    with_files,
+                    earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
+                    earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
+                    launched_at: spec.tells_when_launched().then_some(spec.launched_at),
+                }
             })
             .collect())
     }
 
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        self.script().peaks.get(name).copied()
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        let mut script = self.script();
+        match peak {
+            Some(peak) => script.peaks.insert(name.clone(), peak),
+            None => script.peaks.remove(name),
+        };
+        Ok(())
+    }
+
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         Ok(self.gate.reserved().values().cloned().collect())
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        Ok(self.gate.everyone_in_line())
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {
@@ -523,6 +619,7 @@ mod tests {
             memory_earlier_peak: None,
             memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
             time_limit: None,

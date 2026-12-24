@@ -344,3 +344,29 @@ fn a_changed_default_provider_hands_back_before_touching_the_running_job() {
     assert_eq!(before.calls, after.calls);
     assert_eq!(before.transitions, after.transitions);
 }
+
+#[test]
+fn a_preview_on_a_build_with_a_newer_store_says_whose_running_session_has_its_tools_exchanged() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    crash_while_the_session_runs(&harness, &claim);
+    let same_store = the_one(preview_on(&harness, next_build(), fix_and_check));
+    assert!(!same_store.exchanges_tools);
+    store::rewrite_as_of(&harness.db, "run_stack_lander").unwrap();
+    for (n, (program, exchanges)) in [
+        (fix_and_check as Program, true),
+        (fix_with_another_prompt, true),
+        (fix_with_another_first_step, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let copy = harness.dir.path().join(format!("copy-{n}.db"));
+        let mut store = store::Store::read_a_copy(&harness.db, &copy).unwrap();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.build = next_build().into();
+        let programs = Programs::new().with("unit", program);
+        let preview = the_one(lane::preview(&mut setup, &programs, lane::serial).unwrap());
+        assert_eq!(preview.exchanges_tools, exchanges, "{:?}", preview.fate);
+    }
+}

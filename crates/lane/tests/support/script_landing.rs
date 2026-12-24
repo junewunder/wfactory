@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
+use jobs::JobId;
 use lane::{
     BASE_SYNC_STEP, BaseMoved, Between, Clock, Cx, Gated, MergeMethod, Merges, Mode, Outcome,
     PULL_REQUEST_PUSH_STEP, Program, Programs, PullRequest, Repo, STACK_FINDINGS, StackLander,
@@ -466,7 +467,7 @@ fn lands_stacks_while(harness: &Harness, gh: &FakeGh, lanes_work: impl Fn() -> b
                     passed: ran.status.success(),
                 });
                 Ok::<_, lane::Error>(if ran.status.success() {
-                    Gated::Passed
+                    Gated::Passed { job: JobId(1) }
                 } else {
                     Gated::Failed {
                         why: format!("{GATE}: {}", ran.status),

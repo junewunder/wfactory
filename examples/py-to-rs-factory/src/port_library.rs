@@ -12,11 +12,11 @@ use wf::{
 use crate::compare::usable_recording;
 use crate::land_recordings;
 use crate::ledger::{self, LINES_OPEN};
-use crate::port::{self, port_path, recording_path, rulings_path, shown};
+use crate::port::{self, recording_path, rulings_path, shown};
 use crate::rulings_said::{read_if_there, usable_rulings};
 use crate::{
-    Bench, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
-    Standing as RecordingStanding,
+    Bench, Case, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SETTINGS,
+    Settings, Standing as RecordingStanding,
 };
 
 pub const KIND: &str = "library";
@@ -43,12 +43,16 @@ struct Recorded {
 struct ToPort {
     function: String,
     calls: Vec<String>,
-    recording: String,
+    answers: String,
+    port: String,
 }
 
 impl ToPort {
     fn key(&self) -> String {
-        format!("{} as recorded in {}", self.function, self.recording)
+        format!(
+            "{} with the recorded answers {} at {}",
+            self.function, self.answers, self.port
+        )
     }
 }
 
@@ -129,10 +133,12 @@ fn file_port(
     wanted: &ToPort,
     filed: &BTreeMap<&str, UnitId>,
 ) -> Result<UnitId, Stop> {
-    let callees: Vec<(&str, UnitId)> = wanted
-        .calls
+    let is_called = |other: &&ToPort| wanted.calls.contains(&other.function);
+    let callees: Vec<(&ToPort, UnitId)> = seen
+        .to_port
         .iter()
-        .filter_map(|callee| Some((callee.as_str(), *filed.get(callee.as_str())?)))
+        .filter(is_called)
+        .filter_map(|callee| Some((callee, *filed.get(callee.function.as_str())?)))
         .collect();
     let needs: Vec<On> = callees.iter().map(|(_, id)| On::Unit(*id)).collect();
     let body = match callees.is_empty() {
@@ -141,7 +147,7 @@ fn file_port(
             "It calls functions whose ports have landed, except that one the owner waived has no port. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
             callees
                 .iter()
-                .map(|(callee, _)| format!("- `{callee}` in {}\n", port_path(callee)))
+                .map(|(callee, _)| format!("- `{}` in {}\n", callee.function, callee.port))
                 .collect::<String>()
         ),
     };
@@ -154,6 +160,7 @@ fn file_port(
             needs: &needs,
             payload: Some(&json!(port::Payload {
                 function: wanted.function.clone(),
+                only_if_the_landed_port_fails: true,
             })),
             labels: &seen.labels,
             priority: seen.priority,
@@ -196,16 +203,20 @@ fn see_the_tip(cx: &mut Cx<'_>, unit: &Unit) -> Result<(Workspace, Seen), Stop> 
 }
 
 pub fn read_library(sources: &Path, bench: &Bench) -> anyhow::Result<(Listing, Library)> {
-    let listing = Listing::of(sources, &bench.python).map_err(anyhow::Error::from_boxed)?;
+    let package = bench.package.as_deref();
+    let listing =
+        Listing::of_package(sources, package, &bench.python).map_err(anyhow::Error::from_boxed)?;
     if listing.names().next().is_none() {
-        bail!("{SOURCES} defines no public name: is the library there?");
+        bail!("the package {SETTINGS} names defines no public name: is the library there?");
     }
     let library = bench.describe(sources).map_err(anyhow::Error::msg)?;
     Ok((listing, library))
 }
 
 fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
-    let (listing, library) = read_library(&tree.join(SOURCES), &Bench::default())?;
+    let settings = Settings::in_tree(tree)?;
+    let sources = tree.join(settings.imported_from());
+    let (listing, library) = read_library(&sources, &settings.bench())?;
     let mut to_port = Vec::new();
     let mut to_record = BTreeMap::new();
     let mut recorded_from = BTreeMap::new();
@@ -217,21 +228,20 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
         let path = recording_path(&function);
         let written = std::fs::read_to_string(tree.join(&path)).map_err(|error| error.to_string());
         if let Err(why) = is_current(&written, &function, &library) {
-            recorded_from.insert(function.clone(), &described.files);
+            recorded_from.insert(function.clone(), (&described.files, &described.inputs));
             to_record.insert(function, why);
             continue;
         }
         let written = written.unwrap_or_default();
-        let recording = usable_recording(
-            Ok(&written),
-            Path::new(&path),
-            &function,
-            Path::new(SOURCES),
-        );
-        if recording.is_ok() && rulings_can_be_used(tree, &function) {
+        let recording = usable_recording(Ok(&written), Path::new(&path), &function, None);
+        if let Ok(recording) = recording
+            && rulings_can_be_used(tree, &function)
+        {
+            let answers: Vec<String> = recording.cases.iter().map(Case::written).collect();
             to_port.push(ToPort {
                 calls: listed.calls.iter().map(|name| original(name)).collect(),
-                recording: digest(written.as_bytes()),
+                answers: digest(answers.join("\n").as_bytes()),
+                port: settings.port_path(&function),
                 function,
             });
         }
@@ -241,6 +251,8 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
         "python": library.python,
         "unicode": library.unicode,
         "generator": GENERATOR,
+        "seconds_for_an_answer": settings.limits.seconds_for_an_answer,
+        "inputs_drawn": settings.limits.inputs_drawn,
     });
     Ok(Seen {
         to_port,
@@ -302,6 +314,6 @@ pub fn original(listed: &str) -> String {
     }
 }
 
-fn digest(of: &[u8]) -> String {
+pub fn digest(of: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(of))
 }

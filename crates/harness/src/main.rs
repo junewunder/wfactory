@@ -12,6 +12,7 @@ mod experiment;
 mod flaky_tests;
 #[cfg(test)]
 mod full_check_slot;
+mod further_findings;
 mod gate_time;
 mod goal_commands;
 mod guide;
@@ -142,9 +143,10 @@ fn guarded(factory: Factory) -> Factory {
         before_tool: offered::LONGEST_LOOK,
         ..Limits::default()
     });
-    std::iter::once(offered::guard())
+    let factory = std::iter::once(offered::guard())
         .chain(guards::all())
-        .fold(factory, Factory::guard)
+        .fold(factory, Factory::guard);
+    guards::kept::register(factory)
 }
 
 fn usual_factory() -> Result<Factory, String> {
@@ -182,6 +184,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander(stack_gate(), GATE_STATUS)
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
+        .stack_lander_toolchain(&["rustc", "-vV"])
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     Ok(parts(factory))
 }
@@ -221,6 +224,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
     factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    factory = factory.tells_of_named_issues();
     factory = factory.tool(defect_reports::tool());
     factory = factory.tool(splitting::tool());
     factory
@@ -276,7 +280,7 @@ fn cargo_jobs() -> Vec<Run> {
 fn runs_new_tests() -> Run {
     Run {
         name: test_target::TEST_JOB.into(),
-        command: ["cargo", "test", "--no-fail-fast"].map(String::from).into(),
+        command: ["cargo", "test"].map(String::from).into(),
         slots: Vec::new(),
         ..Run::from(&check())
     }
@@ -285,7 +289,7 @@ fn runs_new_tests() -> Run {
 fn github() -> Gh {
     Gh {
         words_from: WORDS_FROM,
-        ..Gh::default()
+        ..Gh::on(wf::SystemClock)
     }
 }
 
@@ -412,6 +416,15 @@ mod tests {
             "Keep --locked in the xtask alias: without it a unit's check rewrites a stale Cargo.lock and passes, and the stack lander would land the stale one on that pass"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_full_check_reads_the_quick_pass_where_the_stack_lander_names_it() {
+        let read = format!("const PASSED_ON: &str = {:?};", lane::QUICK_CHECK_PASSED_ON);
+        assert!(
+            include_str!("../../../xtask/src/quick_pass.rs").contains(&read),
+            "Write `{read}` in xtask/src/quick_pass.rs: under another name cargo xtask check never hears of a quick pass, and the stack lander's full check repeats every step of the quick one"
+        );
     }
 
     #[test]

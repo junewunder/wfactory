@@ -11,10 +11,15 @@ mod disk;
 mod disk_use;
 mod executable;
 mod fence;
+mod folder_lock;
 mod followed;
+mod held;
 mod kept_digests;
+mod kept_file;
 mod launch;
+mod line;
 mod locks;
+mod logged;
 mod memory;
 mod name;
 mod process;
@@ -35,7 +40,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::admits::{ADMISSION_DIR_ENV, Admits};
+pub use crate::admits::{
+    ADMISSION_DIR_ENV, Admits, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED,
+};
 pub use crate::another_looks_first::AnotherLooksFirst;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
 pub use crate::build::{
@@ -54,23 +61,29 @@ pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,
 };
+pub use crate::folder_lock::{CARGO_LOCKS, FolderHolder, HeldFolder};
+pub use crate::held::{
+    CGROUPS, EarlierPeak, HeldPeak, InUse, MEMORY_STAT, ReadStat, WithFiles, parse_memory_stat,
+};
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_CALL_OUTLASTS};
+pub use crate::line::{InLine, MemoryHeld, Place, Ticket};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,
 };
+pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
 pub use crate::program::{
-    FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, missing_program,
-    write_program, write_program_with_mode,
+    FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, find_program_from,
+    missing_program, write_program, write_program_with_mode,
 };
 pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, ADMITTED_IN_ENV, Admission, Curve, Gate, JOB_PREFIX,
-    LAUNCHED_AT_ENV, MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV,
-    NotAdmitted, PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised,
-    runtime_dir,
+    LAUNCHED_AT_ENV, MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_HELD_ENV, MEMORY_EARLIER_PEAK_ENV,
+    MEMORY_NEEDED_ENV, NotAdmitted, PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV,
+    parse_promised, runtime_dir,
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
@@ -84,8 +97,8 @@ pub use crate::service::{
     systemd_unit_text,
 };
 pub use crate::show::{
-    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
@@ -101,13 +114,14 @@ pub struct JobSpec {
     pub output: PathBuf,
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
-    pub memory_earlier_peak: Option<u64>,
+    pub memory_earlier_peak: Option<EarlierPeak>,
     pub memory_earlier_curve: Option<Curve>,
     pub cpu_weight: Option<u32>,
     pub launched_at: jiff::Timestamp,
     pub slots: Vec<String>,
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
+    pub until_stopped: bool,
     pub sandbox: Option<Sandbox>,
 }
 
@@ -148,7 +162,7 @@ pub enum Observed {
     Starting,
     Running {
         pid: u32,
-        memory_in_use: Option<u64>,
+        memory_in_use: Option<InUse>,
     },
     Ended(End),
 }
@@ -194,6 +208,8 @@ pub enum StartError {
         "the service manager could not start {name} inside the fence outside its tree: {message}"
     )]
     SandboxRefused { name: JobName, message: String },
+    #[error("the service manager was not asked to start {name}: {message}")]
+    NotAsked { name: JobName, message: String },
     #[error(transparent)]
     Unreachable(#[from] Unreachable),
 }
@@ -210,9 +226,17 @@ pub trait Os {
     }
     fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable>;
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String>;
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak>;
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable>;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>;
+    fn line(&self) -> Result<Vec<InLine>, Unreachable>;
     fn admission(&self) -> Result<Admission, NotAdmitted>;
+    fn names_other_factories(&self) -> bool {
+        true
+    }
     fn manager_answers(&self) -> Result<(), Unreachable> {
         Err(Unreachable {
             why: String::from(SERVICES_UNSUPPORTED),

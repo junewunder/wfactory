@@ -338,7 +338,12 @@ mod tests {
         fn refused_for_the_week_until(resets_at: Timestamp) -> Machine {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path().join("usage.json");
-            let mut settings = crate::Settings::new("lane-1", Vec::new(), os::Build::of(b"build"));
+            let mut settings = crate::Settings::new(
+                "lane-1",
+                Vec::new(),
+                os::Build::of(b"build"),
+                crate::Gh::on(crate::VirtualClock::new(jiff::Timestamp::UNIX_EPOCH)),
+            );
             settings.usage_file = Some(base.clone());
             let file = Plan::Claude.file(&base);
             change_usage(&file, |usage| {

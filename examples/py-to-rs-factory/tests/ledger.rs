@@ -2,8 +2,9 @@
 
 mod support;
 
-use py_to_rs_factory::{FUNCTIONS, Recording};
+use py_to_rs_factory::Recording;
 use serde_json::{Value, json};
+use support::fixtures::catalogue::FUNCTIONS;
 use support::{
     BUILDS_NO_PORT, FOUND, OWNERS_WORDS, PAGE_COUNT, PORT, RECORDING, RULINGS, SOURCE, World, git,
     right, table_of, wrong,

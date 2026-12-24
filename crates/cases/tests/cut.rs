@@ -71,6 +71,7 @@ fn issue(parent: Option<u64>) -> Value {
 fn asks(unit: &'static str, id: &'static str) -> Cut<'static> {
     Cut {
         unit,
+        only: None,
         id,
         attempt: 1,
         base: None,
@@ -133,7 +134,7 @@ cat "$answer"
     fn gh(&self) -> Gh {
         Gh {
             program: self.root.with_file_name("gh"),
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(now()))
         }
     }
 
@@ -249,6 +250,21 @@ cat "$answer"
             input,
             &json!({"candidate": {"commit": self.candidate}}),
         );
+    }
+
+    fn works_twice_under_one_key(&self, second_base: &str) -> [Claim; 2] {
+        let first = self.works(KEY, &issue(None));
+        self.lands_by_pull_request(&first, &json!(self.merged));
+        self.store()
+            .sql()
+            .unwrap()
+            .execute_batch("UPDATE unit SET state = 'done', holder = NULL, lease_until = NULL")
+            .unwrap();
+        let again = self.claims(KEY);
+        assert_ne!(again.unit.id, first.unit.id);
+        self.starts(&again, second_base);
+        self.gathers(&again, "assignment.json", &issue(None).to_string());
+        [first, again]
     }
 
     fn materializes(&self, id: &str) -> BTreeMap<String, String> {
@@ -516,18 +532,7 @@ fn a_unit_that_is_no_github_issue_gives_its_own_title_and_key() {
 #[test]
 fn units_that_used_one_key_are_told_apart_by_the_base() {
     let fixture = Fixture::new();
-    let first = fixture.works(KEY, &issue(None));
-    fixture.lands_by_pull_request(&first, &json!(fixture.merged));
-    fixture
-        .store()
-        .sql()
-        .unwrap()
-        .execute_batch("UPDATE unit SET state = 'done', holder = NULL, lease_until = NULL")
-        .unwrap();
-    let again = fixture.claims(KEY);
-    assert_ne!(again.unit.id, first.unit.id);
-    fixture.starts(&again, &fixture.merged);
-    fixture.gathers(&again, "assignment.json", &issue(None).to_string());
+    fixture.works_twice_under_one_key(&fixture.merged);
     let said = fixture.refused(&asks(KEY, ID));
     assert!(
         said.contains(&fixture.base) && said.contains(&fixture.merged),
@@ -544,6 +549,66 @@ fn units_that_used_one_key_are_told_apart_by_the_base() {
         Some(&fixture.merged)
     );
     assert_eq!(at("again", &fixture.merged).landed, None);
+}
+
+#[test]
+fn a_unit_named_by_its_id_is_the_only_one_a_case_is_cut_from() {
+    let fixture = Fixture::new();
+    let [first, again] = fixture.works_twice_under_one_key(&fixture.merged);
+    let by_id = |claim: &Claim, id| Cut {
+        only: Some(claim.unit.id),
+        ..asks(KEY, id)
+    };
+    let older = fixture.cuts(&by_id(&first, "older"));
+    assert_eq!(
+        (older.base, older.landed),
+        (fixture.base.clone(), Some(fixture.merged.clone()))
+    );
+    let newer = fixture.cuts(&by_id(&again, "newer"));
+    assert_eq!((newer.base, newer.landed), (fixture.merged.clone(), None));
+    let said = fixture.refused(&Cut {
+        base: Some(&fixture.merged),
+        ..by_id(&first, ID)
+    });
+    assert!(said.contains("correct the base"), "{said}");
+
+    let later = Claim {
+        attempt: 2,
+        ..again.clone()
+    };
+    fixture.starts(&later, &fixture.merged);
+    fixture.gathers(&later, "assignment.json", &issue(None).to_string());
+    let second = |claim| Cut {
+        attempt: 2,
+        ..by_id(claim, "second")
+    };
+    let said = fixture.refused(&second(&first));
+    assert!(
+        said.contains(&format!("no attempt 2 of unit {}", first.unit.id)),
+        "{said}"
+    );
+    fixture.cuts(&second(&again));
+
+    fixture.journals(
+        first.unit.id,
+        1,
+        lane::PICTURES_STEP,
+        &json!({}),
+        &json!({}),
+    );
+    let said = fixture.refused(&by_id(&first, ID));
+    assert!(said.contains("was given pictures"), "{said}");
+}
+
+#[test]
+fn a_unit_named_by_its_id_is_refused_when_its_key_and_base_are_also_anothers() {
+    let fixture = Fixture::new();
+    let [first, _] = fixture.works_twice_under_one_key(&fixture.base);
+    let said = fixture.refused(&Cut {
+        only: Some(first.unit.id),
+        ..asks(KEY, ID)
+    });
+    assert!(said.contains("do not tell unit"), "{said}");
 }
 
 #[test]

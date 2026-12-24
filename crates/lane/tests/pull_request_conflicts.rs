@@ -13,9 +13,9 @@ use lane::{
 };
 use machines::unit::State;
 use pull_requests::{
-    CONFLICT_ROUNDS, EVERY, FAILED_TEST, LIST, Lane, NO_BREAKS, PASSED_TEST, add, gated,
-    landed_alone, landed_files, no_breaks_check, on_pull_request, pull_request, resolver_runs,
-    says_conflicting, stuck_on, unit, waits_on, writes_the_list,
+    CONFLICT_ROUNDS, EVERY, FAILED_TEST, LIST, Lane, NO_BREAKS, PASSED_TEST, add, factory_resolves,
+    gated, landed_alone, landed_files, lands_with_resolvers, no_breaks_check, on_pull_request,
+    pull_request, resolver_runs, says_conflicting, stuck_on, unit, waits_on, writes_the_list,
 };
 use support::fake_gh::FakeGh;
 use support::{GREETING, Harness, SessionPlan, fix_and_gate, prompt_of, starts_of};
@@ -470,6 +470,88 @@ fn a_conflict_in_a_file_a_resolver_settles_is_pushed_gated_and_merged_with_no_se
         !listed.contains("stray.txt"),
         "a resolver changes only the files it was handed: {listed}"
     );
+}
+
+fn factory_resolves_nothing(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    lands_with_resolvers(cx, unit, Vec::new())
+}
+
+fn lands_a_session_offered(cx: &mut Cx<'_>, unit: &Unit, command: &str) -> Result<Outcome, Stop> {
+    let asked = lane::Ask {
+        may_prove: vec![lane::Run::from(&support::run_check("prove", command))],
+        ..support::ask(&unit.body)
+    };
+    match support::asked_and_gate_with(cx, &asked, &support::greeting_checks())? {
+        Ok((workspace, checked)) => {
+            cx.land_by_pull_request(&workspace, checked, &pull_request(Merges::Factory))
+        }
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn factory_offers_one_command(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    lands_a_session_offered(cx, unit, "cargo test --no-fail-fast")
+}
+
+fn factory_offers_another_command(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    lands_a_session_offered(cx, unit, "cargo test")
+}
+
+#[test]
+fn a_unit_that_waits_to_land_lands_on_a_build_that_offers_its_finished_session_another_command() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let begins = Lane {
+        owner_program: factory_offers_one_command,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    begins.work(Mode::Once);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let goes_on = Lane {
+        owner_program: factory_offers_another_command,
+        build: support::next_build(),
+        ..Lane::new(&harness, &gh)
+    };
+    let settled = goes_on.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_conflict_a_session_settled_keeps_its_place_on_a_build_whose_resolver_would_have_settled_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let begins = Lane {
+        owner_program: factory_resolves_nothing,
+        ..Lane::new(&harness, &gh)
+    };
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(writes_the_list());
+    begins.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    harness.plan(SessionPlan::writes(LIST, "both"));
+    harness.clock.advance(EVERY);
+    let settled = begins.work(Mode::Once);
+    assert!(
+        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let goes_on = Lane {
+        owner_program: factory_resolves,
+        build: support::next_build(),
+        ..Lane::new(&harness, &gh)
+    };
+    let settled = goes_on.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    assert_eq!(resolver_runs(), Vec::<Vec<String>>::new());
+    assert_eq!(origin_file(&harness, &gh.head_of(1), LIST), "both");
 }
 
 #[test]

@@ -11,11 +11,13 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::exchange::{Exchanged, written_input};
+use crate::settings::Inputs;
 
 const EXCHANGE: &str = include_str!("exchange.rs");
 const DRIVER: &str = include_str!("../drivers/driver.rs");
 const ASK_THE_ORIGINAL: &str = include_str!("../drivers/original.py");
-const CLOCK: &str = include_str!("../drivers/clock.rs");
+const CLOCK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clock"));
+const SECONDS_AHEAD_ENV: &str = "PY_TO_RS_FACTORY_SECONDS_AHEAD";
 const LATER: Duration = Duration::from_secs(500 * 24 * 60 * 60 + 5 * 60 * 60 + 7 * 60 + 11);
 const RAISES: &str = "raises ";
 const SAYS_ITS_ANSWERS: &str = "answers";
@@ -28,7 +30,7 @@ const RUNS_ALWAYS_ASKED: Range<u32> = 0..2;
 const RUNS_BEFORE_IT_IS_CALLED_CHANGED: Range<u32> = 2..5;
 const RUSTC_FOUND_ERRORS: i32 = 1;
 const SIGKILL: i32 = 9;
-const WHAT_STD_STARTS_A_PROGRAM_WITH: [&[u8]; 2] = [b"\0execvp\0", b"\0posix_spawnp\0"];
+const WHAT_STD_STARTS_A_PROGRAM_WITH: [&str; 2] = ["\0execvp\0", "\0posix_spawnp\0"];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Original<'a> {
@@ -109,6 +111,9 @@ pub struct Bench {
     pub rustc: PathBuf,
     pub scratch_in: PathBuf,
     pub answers_within: Duration,
+    pub inputs_drawn: usize,
+    pub package: Option<PathBuf>,
+    pub inputs: Inputs,
 }
 
 impl Default for Bench {
@@ -118,6 +123,9 @@ impl Default for Bench {
             rustc: PathBuf::from("rustc"),
             scratch_in: std::env::temp_dir(),
             answers_within: Duration::from_secs(10),
+            inputs_drawn: 300,
+            package: None,
+            inputs: Inputs::new(),
         }
     }
 }
@@ -184,8 +192,9 @@ impl Bench {
         let linked = dir.join(PROGRAM);
         let linked =
             std::fs::read(&linked).map_err(|error| format!("{}: {error}", linked.display()))?;
-        let names = |symbol: &&[u8]| linked.windows(symbol.len()).any(|bytes| bytes == *symbol);
-        Ok(match WHAT_STD_STARTS_A_PROGRAM_WITH.iter().any(names) {
+        let linked = String::from_utf8_lossy(&linked);
+        let mut symbols = WHAT_STD_STARTS_A_PROGRAM_WITH.iter();
+        Ok(match symbols.any(|symbol| linked.contains(symbol)) {
             true => Linked::CanStartAProgram,
             false => Linked::StartsNoProgram,
         })
@@ -443,7 +452,11 @@ impl Bench {
         }
         python.env("PYTHONHASHSEED", (run + 1).to_string());
         if !ahead.is_zero() {
-            python.env("LD_PRELOAD", self.build_clock(&dir, ahead)?);
+            let clock = dir.join("clock");
+            write(&clock, CLOCK)?;
+            python
+                .env("LD_PRELOAD", clock)
+                .env(SECONDS_AHEAD_ENV, ahead.as_secs().to_string());
         }
         Side::start(python, &dir).map_err(|why| {
             format!(
@@ -451,21 +464,6 @@ impl Bench {
                 original.module, original.function
             )
         })
-    }
-
-    fn build_clock(&self, original: &Path, ahead: Duration) -> Result<PathBuf, String> {
-        let dir = folder_in(original, "clock")?;
-        let code = format!("{CLOCK}\nconst SECONDS_AHEAD: i64 = {};\n", ahead.as_secs());
-        let built = self.compile(&dir, "clock", &code, &["--crate-type", "cdylib"])?;
-        if built.status.success() {
-            return Ok(dir.join("clock"));
-        }
-        Err(format!(
-            "{} did not build the clock of a later run ({}): {}",
-            self.rustc.display(),
-            built.status,
-            stderr_of(&built)
-        ))
     }
 
     pub(crate) fn build(
@@ -489,7 +487,7 @@ impl Bench {
     }
 
     fn build_program(&self, dir: &Path, program: &str) -> Result<Option<String>, String> {
-        let built = self.compile(dir, PROGRAM, program, &[])?;
+        let built = self.compile(dir, PROGRAM, program)?;
         if built.status.success() {
             return Ok(None);
         }
@@ -501,7 +499,7 @@ impl Bench {
                 stderr_of(&built)
             ));
         }
-        let empty = self.compile(dir, "empty", "fn main() {}\n", &[])?;
+        let empty = self.compile(dir, "empty", "fn main() {}\n")?;
         if !empty.status.success() {
             return Err(format!(
                 "{} does not build an empty program ({}): {}",
@@ -513,17 +511,10 @@ impl Bench {
         Ok(Some(stderr_of(&built)))
     }
 
-    fn compile(
-        &self,
-        dir: &Path,
-        name: &str,
-        code: &str,
-        options: &[&str],
-    ) -> Result<Output, String> {
+    fn compile(&self, dir: &Path, name: &str, code: &str) -> Result<Output, String> {
         let source = format!("{name}.rs");
         write(&dir.join(&source), code.as_bytes())?;
         Command::new(&self.rustc)
-            .args(options)
             .args([
                 "--edition",
                 "2024",

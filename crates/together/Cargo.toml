@@ -1,0 +1,23 @@
+[package]
+name = "together"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+facts.workspace = true
+jiff.workspace = true
+lane.workspace = true
+machines.workspace = true
+os.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+wf.workspace = true
+

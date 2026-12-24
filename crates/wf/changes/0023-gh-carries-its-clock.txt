@@ -1,0 +1,3 @@
+What changed: Default for Gh is gone, so there is no Gh::default(), and Gh has a new field, Gh::clock. GitHub's waits, kept listings and the stack lander read the time from it. Gh::on(clock) builds a Gh on the clock it is given, and Settings::new takes the lane's Gh as its last argument.
+
+What to do: Write Gh::on(wf::SystemClock) where the factory wrote Gh::default(). In a test, give it the test's own clock, such as Gh::on(lane::VirtualClock::new(now)), so that the test does not turn red on a date.

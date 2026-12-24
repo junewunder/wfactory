@@ -916,7 +916,12 @@ mod tests {
     fn the_provider_read_from_a_pause_is_the_one_that_paused() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("usage.json");
-        let mut settings = crate::Settings::new("lane-1", Vec::new(), os::Build::of(b"build"));
+        let mut settings = crate::Settings::new(
+            "lane-1",
+            Vec::new(),
+            os::Build::of(b"build"),
+            crate::Gh::on(crate::VirtualClock::new(jiff::Timestamp::UNIX_EPOCH)),
+        );
         settings.usage_file = Some(base.clone());
         for plan in Plan::iter() {
             super::take_limit_hit(&plan.file(&base), "claude: codex: limit", at(0), at(0)).unwrap();

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,7 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
     let mut kept = Kept::open(state_dir, &holds)?;
     let forgotten = Forgotten::read(state_dir)?;
     let mut left_out = BTreeSet::new();
+    let mut near = HashMap::new();
     let mut added = 0;
     let mut unreadable_lines = 0;
     for path in &files {
@@ -54,11 +55,29 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
         let file = File::open(path).with_context(cannot_read)?;
         let read = transcript::read(BufReader::new(file)).with_context(cannot_read)?;
         unreadable_lines += read.unreadable_lines;
-        for mut follow_up in read.follow_ups {
-            if forgotten.has(&follow_up.session) {
-                left_out.insert(follow_up.session);
-                continue;
-            }
+        let (on_request, wanted): (Vec<_>, Vec<_>) = read
+            .follow_ups
+            .into_iter()
+            .partition(|follow_up| forgotten.has(&follow_up.session));
+        left_out.extend(on_request.into_iter().map(|follow_up| follow_up.session));
+        let new: Vec<_> = wanted
+            .into_iter()
+            .filter(|follow_up| !kept.has(follow_up))
+            .collect();
+        if new.is_empty() {
+            continue;
+        }
+        let folders: Vec<&Path> = read
+            .folders
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([state_dir])
+            .collect();
+        let secrets = near
+            .entry(read.folders.clone())
+            .or_insert_with(|| lane::secrets_near(folders));
+        for mut follow_up in new {
+            follow_up.hide(secrets);
             follow_up.unit = holds.at(&follow_up.session, follow_up.at).cloned();
             added += usize::from(kept.add(&follow_up)?);
         }

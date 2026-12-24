@@ -207,22 +207,25 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
         ))
         .unwrap();
     drop(store);
-    let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), root)
-        .args(["case", "cut", "github:o/r#7", "--id", "greet"])
-        .args(["--split", "held-out"])
-        .current_dir(root)
-        .env("WF_STATE_DIR", &state_dir)
-        .env_remove("WFACTORY_CODEX_MODEL")
-        .env_remove("WFACTORY_CODEX_SHARE")
-        .env_remove("WFACTORY_CODEX_REVIEWS")
-        .env_remove("WFACTORY_CLAUDE_EFFORT")
-        .env_remove("WFACTORY_CODEX_EFFORT")
-        .env_remove("WFACTORY_RED_BASE")
-        .env_remove("WFACTORY_CHOSEN_TESTS")
-        .env_remove("WFACTORY_SECOND_ARM")
-        .env_remove("WFACTORY_SECOND_ARM_SHARE")
-        .output()
-        .unwrap();
+    let cut = |unit: &str, id: &str, attempt: &str| {
+        command_in_world(env!("CARGO_BIN_EXE_wfactory"), root)
+            .args(["case", "cut", unit, "--id", id, "--attempt", attempt])
+            .args(["--split", "held-out"])
+            .current_dir(root)
+            .env("WF_STATE_DIR", &state_dir)
+            .env_remove("WFACTORY_CODEX_MODEL")
+            .env_remove("WFACTORY_CODEX_SHARE")
+            .env_remove("WFACTORY_CODEX_REVIEWS")
+            .env_remove("WFACTORY_CLAUDE_EFFORT")
+            .env_remove("WFACTORY_CODEX_EFFORT")
+            .env_remove("WFACTORY_RED_BASE")
+            .env_remove("WFACTORY_CHOSEN_TESTS")
+            .env_remove("WFACTORY_SECOND_ARM")
+            .env_remove("WFACTORY_SECOND_ARM_SHARE")
+            .output()
+            .unwrap()
+    };
+    let ran = cut("o/r#7", "greet", "1");
     assert!(ran.status.success(), "{ran:?}");
     let said = String::from_utf8(ran.stdout).unwrap();
     assert!(
@@ -236,5 +239,48 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
         format!(
             "title = \"Greet the world\"\nunit = \"github:o/r#7\"\ngoal = \"github:o/r#7\"\nattempt = 1\nbase = \"{base}\"\nsplit = \"held-out\"\n"
         )
+    );
+
+    let mut store =
+        store::Store::open(&state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+    store
+        .sql()
+        .unwrap()
+        .execute_batch("UPDATE unit SET state = 'done'")
+        .unwrap();
+    tracker::Tracker::new(&mut store)
+        .ensure("github:o/r#7", &new, jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    let newer = "2".repeat(40);
+    store
+        .sql()
+        .unwrap()
+        .execute_batch(&format!(
+            r#"INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 SELECT 2, tries.attempt, seq, kind, input, started_at
+                 FROM effect, (SELECT 1 AS attempt UNION SELECT 2) AS tries WHERE unit = 1;
+               UPDATE effect SET ended_at = 1, result = (
+                   SELECT replace(older.result, '{base}', '{newer}') FROM effect AS older
+                   WHERE older.unit = 1 AND older.seq = effect.seq)
+                 WHERE unit = 2 AND kind != 'session';"#
+        ))
+        .unwrap();
+    drop(store);
+    let ran = cut("1", "older", "1");
+    assert!(ran.status.success(), "{ran:?}");
+    let older = std::fs::read_to_string(root.join("cases/older.toml")).unwrap();
+    assert!(older.contains(&base), "{older}");
+    let ran = cut("1", "second", "2");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        !ran.status.success() && said.contains("no attempt 2 of unit 1"),
+        "{said}"
+    );
+    assert!(!root.join("cases/second.toml").exists());
+    let ran = cut("o/r#7", "either", "1");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        !ran.status.success() && said.contains("choose one by its base"),
+        "{said}"
     );
 }

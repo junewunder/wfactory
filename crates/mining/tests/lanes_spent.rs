@@ -89,6 +89,10 @@ impl Night {
     }
 
     fn logs(&self, process: Process, event: &str, minute: i64) {
+        self.logs_with(process, event, minute, &json!({"holder": process.lane}));
+    }
+
+    fn logs_with(&self, process: Process, event: &str, minute: i64, fields: &serde_json::Value) {
         self.log
             .execute(
                 "INSERT INTO event (at, level, target, name, span, invocation, fields)
@@ -96,7 +100,7 @@ impl Night {
                 params![
                     at(minute).as_microsecond(),
                     event,
-                    json!({"holder": process.lane}).to_string(),
+                    fields.to_string(),
                     process.span
                 ],
             )
@@ -310,6 +314,28 @@ fn a_run_that_never_closed_ends_at_the_last_thing_its_own_process_logged() {
         let spent = night.spent_with_alive(alive);
         assert_eq!(minutes(&spent.lanes[0].parts), expected, "{alive:?}");
     }
+}
+
+#[test]
+fn a_log_of_whole_commands_and_one_of_cut_commands_spend_a_lanes_time_the_same() {
+    let command = [
+        String::from("claude"),
+        "Greet the world. ".repeat(4_000),
+        String::from("--model"),
+    ];
+    let [whole, cut] = [format!("{command:?}"), os::logged_argv(&command)].map(|argv| {
+        let mut night = Night::new();
+        let worked = night.unit("Greet the world", -60);
+        night.claim("lane-1", 0);
+        let killed = night.process("lane-1", 0, None);
+        night.runs(killed, worked, 0, None);
+        night.logs_with(killed, "job.launched", 29, &json!({"id": 1, "argv": argv}));
+        let started = json!({"command": argv, "code": 0, "took_ms": 9});
+        night.logs_with(killed, "os.run", 30, &started);
+        minutes(&night.spent().lanes[0].parts)
+    });
+    assert_eq!(whole, [("working", 30), ("not_running", 90)]);
+    assert_eq!(whole, cut);
 }
 
 #[test]

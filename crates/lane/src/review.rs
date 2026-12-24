@@ -3,11 +3,14 @@ use std::path::Path;
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
+use crate::env_files::secrets_near;
+use crate::findings::{KINDS_FOR_COMMANDS, KINDS_FOR_TOOLS};
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
     Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, SessionRef, Transcript, Worked, WorkerAsk,
-    WorkerChoice, shell_join,
+    WorkerChoice, shell_join, tools_ran_in,
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
@@ -94,6 +97,12 @@ pub(crate) struct ReviewRecord {
     pub(crate) owner: Option<Box<Conversation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) what_else: Option<WhatElse>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lost_tools: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) set_aside: Vec<String>,
 }
 
 impl ReviewRecord {
@@ -105,6 +114,25 @@ impl ReviewRecord {
             session: None,
             owner: None,
             what_else: None,
+            lost_tools: false,
+            round: None,
+            set_aside: Vec::new(),
+        }
+    }
+
+    pub(crate) fn of_a_reviewer(reviewed: Reviewed, worked: &Worked) -> ReviewRecord {
+        ReviewRecord {
+            job: Some(worked.waited.job.id.0),
+            session: Some(worked.session.id().to_owned()),
+            owner: worked.session.owner.clone(),
+            ..ReviewRecord::without_a_reviewer(reviewed)
+        }
+    }
+
+    pub(crate) fn conversation(&self) -> SessionRef {
+        SessionRef {
+            id: self.session.clone().unwrap_or_default().into(),
+            owner: self.owner.clone(),
         }
     }
 }
@@ -115,7 +143,7 @@ pub const REVIEW_FOOTER: &str = "
 Avoid running `gh` in the shell. It bypasses the wait every factory shares when GitHub limits calls.
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by running exactly one of these commands, then stop:
 - `{submit} --outcome pass --report \"<what you checked>\"` if the work is right as it is.
-- `{submit} --outcome fix --report \"<each finding: where, what is wrong, and why>\"` if it needs changes before it lands.
+- `{submit} --outcome fix --finding \"<kind>: <where, what is wrong, and why>\"` if it needs changes before it lands, with a --finding of its own for each finding. {kinds}
 Submitting ends the review: once you have submitted, do nothing more and stop.";
 
 pub const REVIEW_TOOLS_FOOTER: &str = "
@@ -123,14 +151,22 @@ pub const REVIEW_TOOLS_FOOTER: &str = "
 ---
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
 - `pass` if the work is right as it is; `report` says what you checked.
-- `fix` if it needs changes before it lands; `report` gives each finding: where, what is wrong, and why.
+- `fix` if it needs changes before it lands; `findings` gives each finding by itself, with where, what is wrong, and why. {kinds}
 Submitting ends the review: once you have submitted, do nothing more and stop.";
 
+pub(crate) fn review_footer(tools: bool, submit_command: &[String]) -> String {
+    match tools {
+        true => REVIEW_TOOLS_FOOTER
+            .replace("{submit_tool}", &served_name(SUBMIT_TOOL))
+            .replace("{kinds}", KINDS_FOR_TOOLS),
+        false => REVIEW_FOOTER
+            .replace("{submit}", &shell_join(submit_command))
+            .replace("{kinds}", KINDS_FOR_COMMANDS),
+    }
+}
+
 pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
-    let footer = match tools {
-        true => REVIEW_TOOLS_FOOTER.replace("{submit_tool}", &served_name(SUBMIT_TOOL)),
-        false => REVIEW_FOOTER.replace("{submit}", &shell_join(submit_command)),
-    };
+    let footer = review_footer(tools, submit_command);
     format!("{asked}{change}{footer}")
 }
 
@@ -162,13 +198,23 @@ impl Cx<'_> {
         let worker = self.resolve(&step.choice())?;
         self.add_later_input(workspace, &mut step.ask.read_first)?;
         let selected = self.selected(step, worker)?;
-        let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
+        let selected = self.as_begun_by_another_build(REVIEW_STEP, selected)?;
+        let mut record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;
+        if record.lost_tools {
+            record =
+                self.review_with_its_tools_back(workspace, &selected.input, worker, &record)?;
+            self.unless_called_off()?;
+        }
         match record.reviewed {
-            Reviewed::Fix { ref findings } if ask.asks_what_else => {
+            Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {
                 self.ask_what_else(workspace, &selected.input, worker, &record, findings)
+            }
+            Reviewed::Pass { report } => {
+                self.file_what_was_set_aside(workspace)?;
+                Ok(Reviewed::Pass { report })
             }
             reviewed => Ok(reviewed),
         }
@@ -225,6 +271,7 @@ impl Cx<'_> {
             None => whole_change()?,
             Some(earlier) => earlier.section(
                 &git,
+                self.files_further.is_some(),
                 &UnderReview {
                     root: &self.repo.root,
                     work_tree: dir,
@@ -236,24 +283,25 @@ impl Cx<'_> {
             )?,
         };
         let submit_command = self.settings.submit_command.clone();
-        let worked: Worked = self.run_worker(
-            dir,
-            &WorkerAsk {
-                worker,
-                prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
-                time_limit: step.ask.time_limit,
-                memory_max: None,
-                memory_needed: None,
-                slots: &[],
-                may_run: &[],
-                may_start: &[],
-                silent_after: DEFAULT_SILENT_AFTER,
-                choice: step.choice(),
-                continues: None,
-                attempt_goes_on_unserved: false,
-            },
-            in_flight,
-        )?;
+        let ask = WorkerAsk {
+            worker,
+            prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
+            time_limit: step.ask.time_limit,
+            memory_max: None,
+            memory_needed: None,
+            slots: &[],
+            may_run: &[],
+            may_start: &[],
+            silent_after: DEFAULT_SILENT_AFTER,
+            choice: step.choice(),
+            continues: None,
+            attempt_goes_on_unserved: false,
+        };
+        let worked: Worked = self.run_worker(dir, &ask, in_flight)?;
+        let never_resumed = self
+            .reviewer_changed(dir, &step.commit, in_flight.seq)?
+            .map(|_| REVIEWER_CHANGED_THE_TREE);
+        let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed);
         let reviewed = self.submitted_by_reviewer(
             dir,
             &step.commit,
@@ -262,11 +310,9 @@ impl Cx<'_> {
             in_flight.seq,
         )?;
         let record = ReviewRecord {
-            job: Some(worked.waited.job.id.0),
             diffed_from: Some(diffed_from),
-            session: Some(worked.session.id().to_owned()),
-            owner: worked.session.owner.clone(),
-            ..ReviewRecord::without_a_reviewer(reviewed)
+            lost_tools,
+            ..self.sorted_review(reviewed, &worked, None, in_flight)?
         };
         self.log_review(&record, in_flight.effect, Some(&worked));
         Ok(record)
@@ -431,7 +477,9 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
     let Some(reviewer) = reviewer else {
         return;
     };
-    for (n, tool) in reviewer.transcript.tools.iter().enumerate() {
+    let tools = &reviewer.transcript.tools;
+    let secrets = secrets_near(tools_ran_in(tools, reviewer.workspace));
+    for (n, tool) in tools.iter().enumerate() {
         tracing::debug!(
             name: "review.tool",
             unit = ended.unit.0,
@@ -439,7 +487,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
             job = reviewer.job.0,
             n,
             tool = tool.name,
-            input = tool.input,
+            input = tool.input_to_keep(&secrets),
             "review.tool"
         );
     }
@@ -466,7 +514,7 @@ mod tests {
         let words = vec![String::from("wf"), String::from("submit")];
         let command = review_prompt("Review it.", &change, false, &words);
         assert!(
-            command.contains("`wf submit --outcome fix --report"),
+            command.contains("`wf submit --outcome fix --finding"),
             "{command}"
         );
         assert!(command.contains("not changing it"), "{command}");

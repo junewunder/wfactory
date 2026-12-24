@@ -203,7 +203,7 @@ fn instead(
     let not_read = NotRead::left_out(part, why.clone());
     seen.unknown.push(why);
     match last {
-        None => not_read,
+        None => not_read.with_no_earlier_listing(),
         Some(listed) => {
             seen.from_earlier = true;
             seen.listed.push(listed.clone());

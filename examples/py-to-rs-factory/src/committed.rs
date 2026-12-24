@@ -50,10 +50,18 @@ impl Committed<'_> {
         Ok(listed.split_terminator('\0').map(String::from).collect())
     }
 
+    pub fn changes_to(&self, paths: &[String]) -> anyhow::Result<Vec<String>> {
+        let mut log = vec!["log", "--first-parent", "--format=%H", self.commit, "--"];
+        log.extend(paths.iter().map(String::as_str));
+        Ok(self.git(&log)?.lines().map(String::from).collect())
+    }
+
     pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {
         let stays_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
         if !Path::new(folder).components().all(stays_inside) {
-            bail!("{folder} is not a path in the repo: write it from the repo's root, such as src");
+            bail!(
+                "{folder} is not a path in the repo: write it from the repo's root, such as python/kit"
+            );
         }
         let packed = into.join("committed.tar");
         let output = format!("--output={}", packed.display());

@@ -10,7 +10,7 @@ use wf::anyhow::{self, Context, ensure};
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{
     Ask, Cx, Factory, Gathered, Hand, IssueRef, Issues, NewUnit, Outcome, Said, SignedDuration,
-    Stop, Unit, UnitId, UnitState, WorkerChoice, Workspace, json,
+    Stop, Unit, UnitId, UnitName, UnitState, WorkerChoice, Workspace, json,
 };
 
 use self::kept::{Kept, Readings, Understood};
@@ -73,8 +73,11 @@ enum OfReadings {
 
 #[derive(Args)]
 struct Named {
-    #[arg(value_name = "UNIT", help = "The unit whose readings they are")]
-    unit: i64,
+    #[arg(
+        value_name = "UNIT",
+        help = "The unit whose readings they are: its id, its key, OWNER/REPO#N or issue:N"
+    )]
+    unit: UnitName,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -108,8 +111,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         return queue(matches, hand);
     }
     match OfReadings::from_arg_matches(matches)? {
-        OfReadings::Grade(named) => grading::queue(UnitId(named.unit), hand),
-        OfReadings::Show(named) => show::show(UnitId(named.unit), hand),
+        OfReadings::Grade(named) => grading::queue(hand.unit_named(&named.unit)?, hand),
+        OfReadings::Show(named) => show::show(hand.unit_named(&named.unit)?, hand),
     }
 }
 

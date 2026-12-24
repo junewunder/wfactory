@@ -18,7 +18,7 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 32] = [
+pub const WORDS_IN_EVENTS: [(&str, &[&str]); 33] = [
     (CONFLICT_MOVED, &["why"]),
     ("gather.failed", &["why"]),
     ("gh.rate_limited", &["args"]),
@@ -32,6 +32,7 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 32] = [
     ("job.found_room", &["argv"]),
     ("job.launched", &["argv"]),
     ("job.left_without_room", &["argv"]),
+    ("job.memory_hold", &["argv"]),
     ("job.refused", &["argv"]),
     (STARTED_BY_OWNER_SESSION, &["run"]),
     (STARTED_BY_SESSION, &["run"]),
@@ -66,10 +67,11 @@ const SAID_ON_A_PULL_REQUEST: [&str; 2] = ["comment", "reviews"];
 const QUOTED_OF_A_JOB: [&str; 3] = ["why", jobs::PROGRAM_MISSING, jobs::PROVIDER_UNREACHABLE];
 
 const CONFLICT_MOVED: &str = "conflict.moved";
-const LAUNCHES: [&str; 6] = [
+const LAUNCHES: [&str; 7] = [
     "job.found_room",
     "job.launched",
     "job.left_without_room",
+    "job.memory_hold",
     "job.refused",
     "job.waits_for_room",
     "os.run",

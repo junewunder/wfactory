@@ -119,6 +119,8 @@ impl Factory {
                             lane_kinds: &self.lane_kinds(),
                             expects: Some(&self.expects),
                             kinds: Some(&self.program_kinds()),
+                            names_within: self.names_within,
+                            machine_file: Some(&jobs::machine_file()),
                             undoes_with: self.undoes_with.as_deref(),
                         },
                         &acting,
@@ -203,6 +205,11 @@ impl Factory {
                     self.needed_checks(state_dir, clock, out)
                 })
             }
+            FactoryCommand::Verified { pull_request } => {
+                crate::run(&cli.global, "verified", |state_dir, clock, out| {
+                    self.verified(*pull_request, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,
@@ -256,6 +263,7 @@ impl Factory {
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
             owner_checks: self.owner_checks.clone(),
+            issue_queues: self.issue_queues(),
             out,
         }
     }

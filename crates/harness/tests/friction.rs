@@ -721,7 +721,7 @@ fn state_with_offers() -> tempfile::TempDir {
             "UPDATE event SET at = CASE name
            WHEN 'tools.offered' THEN json_extract(fields, '$.effect') * 1000000 - 1
            WHEN 'tool.called' THEN json_extract(fields, '$.effect') * 1000000
-           ELSE (json_extract(fields, '$.job') - 100) * 1000000
+           ELSE COALESCE((json_extract(fields, '$.job') - 100) * 1000000, at)
          END",
             [],
         )

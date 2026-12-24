@@ -1,5 +1,7 @@
 mod claude_code;
 pub(crate) mod hearing;
+pub(crate) mod issue_news;
+mod kept;
 mod limits;
 pub(crate) mod standing;
 
@@ -106,15 +108,33 @@ impl App {
         }
     }
 
-    pub(crate) fn shell_command(self, call: &Call) -> Option<&str> {
+    pub fn shell_command(self, call: &Call) -> Option<&str> {
         match self {
             App::ClaudeCode => claude_code::shell_command(call),
         }
     }
 
-    pub(crate) fn edited_file(self, call: &Call) -> Option<&Path> {
+    pub fn leaves_its_command_running(self, call: &Call, ended: &Ended) -> bool {
+        match self {
+            App::ClaudeCode => claude_code::leaves_its_command_running(call, ended),
+        }
+    }
+
+    pub fn edited_file(self, call: &Call) -> Option<&Path> {
         match self {
             App::ClaudeCode => claude_code::edited_file(call),
+        }
+    }
+
+    pub fn read_file(self, call: &Call) -> Option<&Path> {
+        match self {
+            App::ClaudeCode => claude_code::read_file(call),
+        }
+    }
+
+    pub fn has_a_tool_that_changes_no_file(self, call: &Call) -> bool {
+        match self {
+            App::ClaudeCode => claude_code::changes_no_file(call),
         }
     }
 }

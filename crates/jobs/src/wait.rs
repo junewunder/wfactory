@@ -2,10 +2,13 @@ use std::fmt::Display;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
+use machines::place_in_line;
 use machines::room_wait::{Event, State};
 use machines::{Illegal, Machine, step};
+use os::{Admission, JobName};
 use serde::Serialize;
 
+use crate::line::{AskedBefore, FIRST_IN_LINE_POLL, PlaceInLine, Refused};
 use crate::{Job, NoRoom, Reads, Request, bytes_in_words};
 
 pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
@@ -26,22 +29,37 @@ pub struct Lacks {
     pub turn: bool,
     pub unseen: bool,
     pub memory: Option<u64>,
+    pub memory_goes_to_a_merge_check: bool,
     pub slots: Vec<String>,
 }
 
 impl NoRoom {
+    fn slots_not_given(&self) -> Vec<String> {
+        let full = self.room.full_slots(&self.slots);
+        let goes_to_others = |name: &String| {
+            !self.standing.goes_first.is_empty() && self.standing.slots().any(|slot| slot == name)
+        };
+        self.slots
+            .iter()
+            .filter(|name| full.iter().any(|slot| slot.name == **name) || goes_to_others(name))
+            .cloned()
+            .collect()
+    }
+
     pub fn lacks(&self) -> Lacks {
         Lacks {
             disk: self.room.disk.refuses(),
             unseen: self.room.unseen.is_some(),
             turn: self.lock_busy.is_some(),
-            memory: self.lacks_memory().map(|expected| expected.size),
-            slots: self
-                .room
-                .full_slots(&self.slots)
-                .into_iter()
-                .map(|slot| slot.name)
-                .collect(),
+            memory: self
+                .lacks_memory()
+                .or(self
+                    .expected
+                    .as_ref()
+                    .filter(|_| self.waits_behind_memory_held_for_a_check()))
+                .map(|expected| expected.size),
+            memory_goes_to_a_merge_check: self.waits_behind_memory_held_for_a_check(),
+            slots: self.slots_not_given(),
         }
     }
 }
@@ -60,8 +78,15 @@ impl Display for Lacks {
                 "a reading of the jobs running on this machine",
             ));
         }
-        if let Some(memory) = self.memory {
-            lacks.push(format!("{} of memory", bytes_in_words(memory)));
+        let whose = if self.memory_goes_to_a_merge_check {
+            " beside what is held for a merge check"
+        } else {
+            ""
+        };
+        match self.memory {
+            Some(memory) => lacks.push(format!("{} of memory{whose}", bytes_in_words(memory))),
+            None if self.memory_goes_to_a_merge_check => lacks.push(format!("memory{whose}")),
+            None => {}
         }
         lacks.extend(self.slots.iter().map(|slot| format!("the slot {slot}")));
         write!(f, "{}", lacks.join(", "))
@@ -76,12 +101,16 @@ pub struct WaitForRoom<'w> {
     argv: String,
     dir: String,
     tag: Option<String>,
+    merge_check: bool,
     began: Option<Timestamp>,
     heard: Option<Timestamp>,
     logged: Option<Timestamp>,
     lacks: Option<Lacks>,
     said: Vec<Lacks>,
     reads: Reads,
+    place: Option<PlaceInLine>,
+    asked_for_its_slots: Option<Timestamp>,
+    is_next: bool,
     withdrawn: &'w dyn Fn() -> Option<String>,
 }
 
@@ -111,12 +140,14 @@ macro_rules! waits_for_room {
             argv = said.wait.argv,
             dir = said.wait.dir,
             tag = said.wait.tag,
+            merge_check = said.wait.merge_check,
             memory_needed = said.request.memory_needed,
             memory_size = expected.map(|expected| expected.size),
-            memory_basis = expected.map(|expected| expected.basis.to_string()),
+            memory_basis = expected.map(|expected| expected.why()),
             available = room.available.known(),
             reserve = room.reserve,
             held_back = room.held_for_others(),
+            held_for_merge_checks = room.held_for_merge_checks(),
             margin = room.margin().max(incoming_margin),
             left = room.left_with(incoming_margin),
             slots = said.request.slots.join(","),
@@ -160,12 +191,16 @@ impl<'w> WaitForRoom<'w> {
             argv: String::new(),
             dir: String::new(),
             tag: None,
+            merge_check: false,
             began: None,
             heard: None,
             logged: None,
             lacks: None,
             said: Vec::new(),
             reads: Reads::default(),
+            place: None,
+            asked_for_its_slots: None,
+            is_next: false,
             withdrawn,
         }
     }
@@ -200,6 +235,51 @@ impl<'w> WaitForRoom<'w> {
         }
     }
 
+    pub(crate) fn asked_before(&self) -> AskedBefore {
+        AskedBefore {
+            wait: JobName::new(self.id.clone()).ok(),
+            asked_at: self.asked_for_its_slots.or(self.began),
+        }
+    }
+
+    pub(crate) fn stands_in_line(&mut self, admission: &Admission, refused: Refused<'_>) {
+        if !refused.keeps_a_place() {
+            return;
+        }
+        self.is_named_at(refused.now());
+        if let Ok(wait) = JobName::new(self.id.clone()) {
+            self.place = refused.takes_its_place(self.place.take(), wait, admission);
+            self.asked_for_its_slots = Some(refused.asked_at());
+            self.is_next = refused.is_next();
+        }
+    }
+
+    pub fn asks_again_in(&self, poll: SignedDuration) -> SignedDuration {
+        match &self.place {
+            None => poll,
+            Some(_) if self.is_next => poll.min(FIRST_IN_LINE_POLL),
+            Some(_) => poll.min(DEFAULT_ROOM_POLL),
+        }
+    }
+
+    pub fn leave_until_its_caller_asks_again(&mut self, why: &str, now: Timestamp) {
+        if let Some(place) = self.place.take() {
+            place.rest(now);
+        }
+        self.leave(why, now);
+    }
+
+    fn is_named_at(&mut self, now: Timestamp) {
+        if self.id.is_empty() {
+            self.id = format!(
+                "{}-{}-{}",
+                std::process::id(),
+                now.as_millisecond(),
+                WAITS_BEGUN.fetch_add(1, Ordering::Relaxed)
+            );
+        }
+    }
+
     pub fn leave(&mut self, why: &str, now: Timestamp) {
         if !self.state.is_final() {
             let _ = self.hear(Heard::Left { why }, now);
@@ -231,6 +311,16 @@ impl<'w> WaitForRoom<'w> {
         };
         let from = self.state;
         self.state = step(from, event)?;
+        let over = match event {
+            Event::Refused => None,
+            Event::Admitted => Some(place_in_line::Event::Admitted),
+            Event::Left => Some(place_in_line::Event::Left),
+        };
+        if let Some(over) = over
+            && let Some(mut place) = self.place.take()
+        {
+            place.end(over, now);
+        }
         let waited_ms = self.began.map_or(0, |began| {
             i64::try_from(now.duration_since(began).as_millis()).unwrap_or(i64::MAX)
         });
@@ -242,15 +332,11 @@ impl<'w> WaitForRoom<'w> {
         match heard {
             Heard::Refused { request, no_room } => {
                 if from == State::Asking {
-                    self.id = format!(
-                        "{}-{}-{}",
-                        std::process::id(),
-                        now.as_millisecond(),
-                        WAITS_BEGUN.fetch_add(1, Ordering::Relaxed)
-                    );
-                    self.argv = format!("{:?}", request.command);
+                    self.is_named_at(now);
+                    self.argv = os::logged_argv(&request.command);
                     self.dir = request.dir.display().to_string();
                     self.tag.clone_from(&request.tag);
+                    self.merge_check = request.merge_check;
                     self.began = Some(now);
                 }
                 self.heard = Some(now);
@@ -283,6 +369,7 @@ impl<'w> WaitForRoom<'w> {
                     argv = self.argv,
                     dir = self.dir,
                     tag = self.tag,
+                    merge_check = self.merge_check,
                     waited_ms,
                     waited_for,
                     reads = self.reads.count,
@@ -298,6 +385,7 @@ impl<'w> WaitForRoom<'w> {
                     argv = self.argv,
                     dir = self.dir,
                     tag = self.tag,
+                    merge_check = self.merge_check,
                     waited_ms,
                     waited_for,
                     why,

@@ -784,4 +784,223 @@ mod tests {
             assert_eq!(way_out_of(source), None, "{source}");
         }
     }
+
+    struct SeenByName {
+        root: PathBuf,
+        seen: Seen,
+        _files: tempfile::TempDir,
+    }
+
+    impl SeenByName {
+        fn among(packages: &[(&str, &str)], sources: &[(&str, &str)]) -> SeenByName {
+            let files = tempfile::tempdir().unwrap();
+            let members: Vec<&str> = packages.iter().map(|(name, _)| *name).collect();
+            let mut written = vec![(
+                String::from("Cargo.toml"),
+                format!("[workspace]\nresolver = \"3\"\nmembers = {members:?}\n"),
+            )];
+            written.extend(packages.iter().map(|(name, needs)| {
+                let manifest = format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\n{needs}"
+                );
+                (format!("{name}/Cargo.toml"), manifest)
+            }));
+            let given = |(path, contents): &(&str, &str)| (path.to_string(), contents.to_string());
+            written.extend(sources.iter().map(given));
+            for (path, contents) in &written {
+                let path = files.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, contents).unwrap();
+            }
+            let workspace = Workspace::of(files.path()).unwrap();
+            let root = workspace.root.clone();
+            let mut built = Built {
+                tests: Vec::new(),
+                parts: Vec::new(),
+                written_by_build_scripts: BTreeMap::new(),
+            };
+            for (path, _) in sources {
+                let source = root.join(path);
+                let (package, within) = path.split_once('/').unwrap();
+                let manifest = root.join(package).join("Cargo.toml");
+                if within == "src/lib.rs" {
+                    built.parts.push(Part {
+                        manifest,
+                        name: String::from(package),
+                        source,
+                        is_program: false,
+                    });
+                } else if within == "build.rs" {
+                    let folder = root.join("target/out");
+                    built
+                        .written_by_build_scripts
+                        .insert(manifest, [folder].into());
+                } else if within.starts_with("tests/") {
+                    let program = root.join(path.replace('/', "-"));
+                    let compiled = format!("{0}.d: {path}\n\n{path}:\n", program.display());
+                    std::fs::write(format!("{}.d", program.display()), compiled).unwrap();
+                    built.tests.push(Executable {
+                        path: program,
+                        source,
+                        manifest,
+                        title: path.to_string(),
+                        programs: Vec::new(),
+                    });
+                }
+            }
+            let listed: Vec<PathBuf> = written.iter().map(|(path, _)| root.join(path)).collect();
+            SeenByName {
+                seen: seen_by_tests(&workspace, &built, &listed),
+                root,
+                _files: files,
+            }
+        }
+
+        fn outside(&self) -> BTreeMap<&str, &str> {
+            let outside = self.seen.reaching_outside.iter();
+            outside
+                .map(|(program, why)| (self.name_of(program), why.as_str()))
+                .collect()
+        }
+
+        fn reading_what_a_build_script_wrote(&self) -> Vec<&str> {
+            let written = self.seen.written_by_build_scripts.iter();
+            written
+                .filter(|(_, folders)| folders.contains(&self.root.join("target/out")))
+                .map(|(program, _)| self.name_of(program))
+                .collect()
+        }
+
+        fn name_of<'a>(&self, program: &'a Path) -> &'a str {
+            let name = program.strip_prefix(&self.root).unwrap().to_str().unwrap();
+            name.strip_prefix("apart-tests-").unwrap()
+        }
+    }
+
+    #[test]
+    fn a_test_is_led_outside_by_its_own_library_a_renamed_one_or_git_and_not_by_a_build_script() {
+        let seen = SeenByName::among(
+            &[
+                (
+                    "apart",
+                    "made = { path = \"../made\" }\nkit = { package = \"tools\", path = \"../tools\" }\n",
+                ),
+                ("made", ""),
+                ("tools", ""),
+            ],
+            &[
+                (
+                    "apart/src/lib.rs",
+                    r#"pub fn here() -> &'static std::path::Path { std::path::Path::new(env!("CARGO_MANIFEST_DIR")) }"#,
+                ),
+                ("made/build.rs", "fn main() {}"),
+                (
+                    "made/src/lib.rs",
+                    r#"
+#[cfg(false)]
+#[path = "../program/main.rs"]
+mod compiled_by_the_build_script;
+pub fn key() -> String { std::fs::read_to_string(concat!(env!("OUT_DIR"), "/key.txt")).unwrap() }
+pub fn number() -> u8 { 1 }
+"#,
+                ),
+                ("made/program/main.rs", "mod part;\nfn main() {}\n"),
+                ("made/program/part.rs", ""),
+                ("tools/src/lib.rs", "pub mod files;\n"),
+                (
+                    "tools/src/files.rs",
+                    r#"pub fn readme() -> String { std::fs::read_to_string("../README.md").unwrap() }"#,
+                ),
+                (
+                    "apart/tests/beside_a_build_script.rs",
+                    "#[test]\nfn beside() { assert_eq!(made::number(), 1) }\n",
+                ),
+                (
+                    "apart/tests/by_a_build_script.rs",
+                    r#"#[test] fn made() { assert!(!made::key().contains("broken")) }"#,
+                ),
+                (
+                    "apart/tests/by_its_own_library.rs",
+                    r#"#[test] fn climbs() { let readme = apart::here().parent().unwrap().join("README.md"); assert!(readme.exists()) }"#,
+                ),
+                (
+                    "apart/tests/by_a_library.rs",
+                    r#"#[test] fn helped() { assert!(!kit::files::readme().contains("broken")) }"#,
+                ),
+                (
+                    "apart/tests/by_git.rs",
+                    r#"
+use std::path::Path;
+use std::process::{Command, Output};
+fn git(dir: &Path, args: &[&str]) -> Output { Command::new("git").args(args).current_dir(dir).output().unwrap() }
+#[test]
+fn grepped() { assert_eq!(git(Path::new(env!("CARGO_MANIFEST_DIR")), &["grep", "--untracked", "-q", "broken", "--", ":/README.md"]).status.code(), Some(1)) }
+"#,
+                ),
+            ],
+        );
+        let outside = seen.outside();
+        assert!(
+            outside
+                .keys()
+                .eq(&["by_a_library.rs", "by_git.rs", "by_its_own_library.rs"]),
+            "{outside:?}"
+        );
+        assert_eq!(
+            outside["by_a_library.rs"],
+            "tools/src/files.rs:1 names ../README.md"
+        );
+        assert_eq!(
+            seen.reading_what_a_build_script_wrote(),
+            ["beside_a_build_script.rs", "by_a_build_script.rs"]
+        );
+    }
+
+    #[test]
+    fn a_script_that_leads_outside_leads_only_the_tests_that_reach_it() {
+        let runs = |script: &str| {
+            format!(
+                r#"#[test] fn runs() {{ assert!(std::process::Command::new("sh").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/{script}")).current_dir("/").status().unwrap().success()) }}"#
+            )
+        };
+        let seen = SeenByName::among(
+            &[("apart", "kit = { path = \"../kit\" }\n"), ("kit", "")],
+            &[
+                (
+                    "kit/src/lib.rs",
+                    r#"pub fn leads() -> bool { std::process::Command::new("sh").arg("leads.sh").status().unwrap().success() }"#,
+                ),
+                ("apart/src/lib.rs", ""),
+                (
+                    "apart/leads.sh",
+                    "! grep -q broken \"$(dirname \"$0\")/../README.md\"\n",
+                ),
+                ("apart/first.sh", "sh \"$(dirname \"$0\")/leads.sh\"\n"),
+                ("apart/tests/names_it.rs", &runs("leads.sh")),
+                ("apart/tests/by_a_script.rs", &runs("first.sh")),
+                (
+                    "apart/tests/by_a_library.rs",
+                    "#[test]\nfn helped() { assert!(kit::leads()) }\n",
+                ),
+                (
+                    "apart/tests/by_its_folder.rs",
+                    r#"#[test] fn listed() { for found in std::fs::read_dir(".").unwrap() { let found = found.unwrap().path(); if found.extension().is_some_and(|of| of == "sh") { assert!(std::process::Command::new("sh").arg(found).status().unwrap().success()) } } }"#,
+                ),
+                (
+                    "apart/tests/by_nobody.rs",
+                    r#"#[test] fn unnamed() { assert!(!std::fs::read_to_string("src/lib.rs").unwrap().is_empty()) }"#,
+                ),
+            ],
+        );
+        let outside = seen.outside();
+        assert!(
+            outside.keys().eq(&[
+                "by_a_library.rs",
+                "by_a_script.rs",
+                "by_its_folder.rs",
+                "names_it.rs"
+            ]),
+            "{outside:?}"
+        );
+    }
 }

@@ -45,7 +45,7 @@ const HOLDS_WORDS: [&str; 20] = [
     "text",
     "typed",
 ];
-const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
+const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
     "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",
@@ -72,6 +72,8 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
     "session.ended",
     "session.forgotten",
     "session.fresh_instead",
+    "session.lost_its_tools",
+    "together.call",
     "tool.called",
     "tools.offered",
     "trial.leaks",
@@ -91,7 +93,7 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 196] = [
     "awake.not_held",
     "awake.not_needed",
     "branch.lander_probe_failed",
@@ -140,11 +142,15 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "issue.prioritized_unread",
     "issue.settled_at_take",
     "issue.unverified",
+    "issue_news.told_not_kept",
+    "issue_news.told_unread",
     "issues.not_shared",
     "issues.titles_not_shared",
     "issues.writers_unknown",
+    "job.folder_wait_unread",
     "job.forget_failed",
     "job.no_builds_given_back",
+    "job.place_in_line_not_kept",
     "job.read_unrecorded",
     "job.reservation_not_cleared",
     "job.stop_failed",
@@ -157,6 +163,8 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "keeper.on_down_failed",
     "keeper.stopped",
     "keeper.tidy_failed",
+    "kept.dropped",
+    "kept.not_dropped",
     "lander.fetch_failed",
     "landing.ref_kept",
     "landing.usage_unread",
@@ -190,6 +198,8 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "opened_session.gone_not_given_up",
     "opened_session.mark_not_removed",
     "opened_session.not_marked",
+    "os.held_peak_left",
+    "os.place_in_line_left",
     "os.reservation_left",
     "overlap.pull_request_unread",
     "overlap.unit_unread",
@@ -215,6 +225,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "schedule.between_polls_failed",
     "schedule.end_dropped: the run had already ended or was taken again",
     "schedule.failed",
+    "secrets.env_files_not_read",
     "settle_command.illegal",
     "settle_command.moved",
     "settle_command.not_kept",
@@ -236,7 +247,10 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "stack_lander.set_apart",
     "stack_lander.settled_conflict_no_longer_fits",
     "stack_lander.settles_no_conflicts",
+    "stack_lander.started_over",
     "stack_lander.still_says_it_runs",
+    "stack_lander.toolchain_not_kept",
+    "stack_lander.toolchain_unknown",
     "stack_lander.waits_for_another",
     "status.claim_hold_unread",
     "status.disk_reading_not_kept",
@@ -260,6 +274,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "trial.leaks_unread",
     "trial.log_unread",
     "trial.not_tidied",
+    "trial.room_waits_unread",
     "trial.service_not_stopped",
     "undo.made",
     "unlanded.answer_unread",
@@ -351,6 +366,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("GitHub's list of goals"),
     ),
     (
+        "crates/guards/src/kept/restore.rs",
+        Words::NotKept("files of the checkout, put back where they were"),
+    ),
+    (
         "crates/harness/src/chosen_tests.rs",
         Words::NotKept("the git directory of the work tree, which goes with the tree"),
     ),
@@ -419,10 +438,6 @@ const WRITERS: &[(&str, Words)] = &[
         "crates/wf/src/factory/words_tests.rs",
         Words::NotKept("a test's own files"),
     ),
-    (
-        "crates/wf/src/hook/standing.rs",
-        Words::NotKept("which hooks failed, by name"),
-    ),
 ];
 
 const READS_TRANSCRIPTS: [&str; 7] = [
@@ -459,6 +474,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/lane/src/owner_calls.rs", Some(&facts::COPIED_CALLS)),
     ("crates/lane/src/t3.rs", None),
     ("crates/lane/src/taken_by.rs", Some(&facts::COPIED_CALLS)),
+    ("crates/together/src/asked.rs", None),
     ("crates/wf/src/commands/reports.rs", None),
     ("crates/wf/src/report.rs", None),
     ("crates/wf/src/report/checkout.rs", None),

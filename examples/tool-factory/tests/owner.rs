@@ -307,7 +307,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{FACTORY} cache --help` says how."
             ),
             &format!("The factory's own commands: run `{FACTORY} --help`."),
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: has_notes.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: has_notes.",
             "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
             "",
             GROUND_RULES,
@@ -375,6 +375,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "count_words",
         "show_file",
         "needed_checks",
+        "verified",
         "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);
@@ -450,9 +451,8 @@ fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until
     );
     let again = has_notes();
     assert!(
-        again.contains(&format!(
-            "it already passed on exactly these files, as job {job} at "
-        )),
+        again.contains("it already passed on exactly these files, in a session with no unit at ")
+            && again.contains(&format!(", as job {job}. Its full output is in ")),
         "{again}"
     );
     assert_eq!(ids(), [job]);
@@ -470,6 +470,35 @@ fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until
         failed.contains(&format!("Full output for job {} is in ", ran[2])),
         "{failed}"
     );
+}
+
+#[test]
+fn a_check_asked_for_two_folders_down_runs_at_the_checkouts_top() {
+    let checkout = Checkout::new();
+    installs_its_mcp_files(&checkout);
+    let release = checkout.root.join("target/release/tool-factory");
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(FACTORY, &release).unwrap();
+    let below = checkout.root.join("packages/one");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::write(below.join("notes.txt"), "nothing\n").unwrap();
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(checkout.root.join(".mcp.json")).unwrap())
+            .unwrap();
+    let entry = &file["mcpServers"]["wf"];
+    let mut command = command_in_world(entry["command"].as_str().unwrap(), &checkout.root);
+    command.args(
+        entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap()),
+    );
+    let mut mcp = mcp_from(command, &below, None);
+    let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
+    assert!(!refused, "{text}");
+    assert!(text.starts_with("the check has_notes passed."), "{text}");
+    assert!(text.trim_end().ends_with("four five six"), "{text}");
 }
 
 #[test]
@@ -614,12 +643,16 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
     assert!(Path::new(&elsewhere).join("state.db").exists());
 }
 
-fn opened_before_the_build(checkout: &Checkout) -> Mcp {
+fn installs_its_mcp_files(checkout: &Checkout) {
     let manifest = checkout.root.join("examples/tool-factory/Cargo.toml");
     std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     std::fs::write(&manifest, "").unwrap();
     let installed = checkout.factory(&["mcp", "--install"]);
     assert!(installed.status.success(), "{installed:?}");
+}
+
+fn opened_before_the_build(checkout: &Checkout) -> Mcp {
+    installs_its_mcp_files(checkout);
     let bin = checkout.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     os::write_program(
@@ -753,6 +786,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
     for session in [None, Some("a-session")] {
         let checkout = Checkout::new();
         let mut mcp = mcp_of_session(&checkout.root, session);
+        let offered = names(&mut mcp);
         let slow = mcp.started_job("count_slowly");
         let store = MovedStore::of(&checkout.state_dir());
         store.has_a_newer_build();
@@ -785,7 +819,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
                 replies[2]
             );
         }
-        assert_eq!(names(&mut mcp).len(), 12);
+        assert_eq!(names(&mut mcp), offered, "{session:?}");
         mcp.end_session();
         assert_ne!(
             checkout.job_state(slow),
@@ -979,6 +1013,12 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
         let (refused, told) = mcp.call("needed_checks", json!({}));
         assert!(!refused && told.contains(says), "{told}");
         assert_eq!(command(&["needed-checks"]).trim_end(), told);
+        let (refused, told) = mcp.call("verified", json!({}));
+        assert!(!refused, "{told}");
+        assert_eq!(command(&["verified"]).trim_end(), told);
+        let (refused, told) = mcp.call("verified", json!({"pull_request": true}));
+        assert!(!refused, "{told}");
+        assert_eq!(command(&["verified", "--pull-request"]).trim_end(), told);
     };
     same("no check is called for");
     std::fs::write(checkout.root.join("notes.txt"), "one\n").unwrap();
@@ -996,4 +1036,16 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
         told.contains("failed on these files, as job 1 at"),
         "{told}"
     );
+    let (_, told) = mcp.call("verified", json!({}));
+    assert!(
+        told.starts_with("Nothing about these changes was checked")
+            && told.contains("Failed:\n- has_notes: failed at "),
+        "{told}"
+    );
+    let said: Value = serde_json::from_str(&command(&["--json", "verified"])).unwrap();
+    assert_eq!(
+        said["failed"][0]["why"], "exit 1",
+        "the command reads from the store which files the session's run was on: {said}"
+    );
+    assert_eq!(command(&["verified"]).trim_end(), told);
 }

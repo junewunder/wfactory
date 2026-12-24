@@ -7,17 +7,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::SignedDuration;
-use jobs::{Job, Jobs, Request};
+use jobs::{Job, Jobs, Policy, Request, WaitForRoom};
 use lane::{
-    Ask, CheckRun, CheckRunTag, CheckRunner, Clock, Cx, Error, Judged, RESTARTED, RunAsk, RunCheck,
-    SESSION_ENDED, SESSION_SUBMITTED, Said, Submitted, Unanswered, session_scope, work_tree,
+    Ask, CheckRun, CheckRunTag, CheckRunner, Clock, Cx, Error, FinishedCheck, Judged, RESTARTED,
+    RunAsk, RunCheck, SESSION_ENDED, SESSION_SUBMITTED, Said, Submitted, Unanswered, session_scope,
+    work_tree,
 };
 use machines::job::State;
 use os::{Memory, Observed};
-use support::{Harness, SessionPlan, ask, captured, exited, run_check, starts_of};
+use support::{Harness, SessionPlan, ask, captured, exited, open_session, run_check, starts_of};
 use tracker::Claim;
 
 const GIB: u64 = 1 << 30;
+const LIMITS: &str = "machine.toml";
 
 fn check(name: &str, command: &str, limit: SignedDuration) -> RunCheck {
     RunCheck {
@@ -32,17 +34,6 @@ fn asked(checks: Vec<RunCheck>) -> Ask {
         time_limit: SignedDuration::from_hours(1),
         ..ask("fix it")
     }
-}
-
-fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
-    let sql = harness.sql();
-    sql.execute(
-        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
-         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
-        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
-    )
-    .unwrap();
-    sql.last_insert_rowid()
 }
 
 fn wait(check: &str, seconds: i64) -> RunAsk {
@@ -69,6 +60,7 @@ fn run(
         effect,
     )?;
     let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
+    let machine_file = harness.dir.path().join(LIMITS);
     let mut runner = CheckRunner {
         store: &mut store,
         os: &*harness.os,
@@ -76,7 +68,7 @@ fn run(
         state_dir: &harness.state_dir,
         passed_env: &env,
         memory_reserve: 3 * GIB,
-        machine_file: None,
+        machine_file: Some(&machine_file),
         stop_timeout: Duration::from_secs(10),
         poll: SignedDuration::from_secs(10),
         room_poll: SignedDuration::from_secs(15),
@@ -141,10 +133,10 @@ fn a_check_run_is_a_job_of_its_own_with_the_variables_a_steps_check_gets_and_wri
     assert!(
         matches!(
             &answer,
-            CheckRun::Ended {
+            CheckRun::Ended(FinishedCheck {
                 judged: Judged::Pass,
                 ..
-            }
+            })
         ),
         "{answer:?}"
     );
@@ -391,6 +383,59 @@ fn a_check_that_needs_more_memory_than_is_left_answers_that_it_waits_for_room_an
 }
 
 #[test]
+fn a_session_that_calls_again_for_a_check_still_goes_before_one_that_asked_after_its_first_call() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let limits = harness.dir.path().join(LIMITS);
+    std::fs::write(&limits, "[slots]\nheavy = 1\n").unwrap();
+    let running = Observed::Running {
+        pid: 9,
+        memory_in_use: None,
+    };
+    harness.check_ends("sleeper", vec![running]);
+    harness.check_ends("full-suite", vec![exited(0)]);
+    let ask = asked(vec![RunCheck {
+        slots: vec![String::from("heavy")],
+        ..check("suite", "full-suite", SignedDuration::from_mins(30))
+    }]);
+    let effect = open_session(&harness, &claim, &ask);
+    let calls = || {
+        run(
+            &harness,
+            &claim,
+            effect,
+            &wait("suite", 60),
+            &mut Unanswered::new(),
+        )
+        .unwrap()
+    };
+    let mut store = harness.store();
+    let mut lane = Jobs::new(&mut store, &*harness.os).with_policy(Policy {
+        machine_file: Some(limits),
+        ..Policy::default()
+    });
+    let heavy = Request {
+        slots: vec![String::from("heavy")],
+        ..sleeper_request(&harness, None, harness.dir.path())
+    };
+    let holder = lane.launch(&heavy, "lane", harness.clock.now()).unwrap();
+    let first = calls();
+    assert!(
+        matches!(first, CheckRun::WaitingForRoom { .. }),
+        "{first:?}"
+    );
+    let mut later = WaitForRoom::new();
+    lane.launch_or_wait(&heavy, "lane", &mut later, harness.clock.now())
+        .unwrap_err();
+    harness.clock.advance(SignedDuration::from_secs(20));
+    harness.os.set(&holder.name, exited(0));
+    let second = calls();
+    assert!(matches!(second, CheckRun::Ended { .. }), "{second:?}");
+    lane.launch_or_wait(&heavy, "lane", &mut later, harness.clock.now())
+        .unwrap();
+}
+
+#[test]
 fn a_check_asked_for_with_no_wait_is_refused_once_and_is_no_wait_for_room() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
@@ -580,7 +625,7 @@ fn a_check_that_passed_on_these_files_is_not_run_again_unless_asked_to_restart()
     for session in [&first, &second] {
         let (again, capture) = captured(|| tried.calls(session, false));
         assert!(
-            matches!(&again, CheckRun::AlreadyPassed { unit, job: Some(named), .. } if *unit == first.0.unit.id && *named == job),
+            matches!(&again, CheckRun::AlreadyPassed { earlier, .. } if earlier.unit == Some(first.0.unit.id) && earlier.job == Some(job)),
             "a pass by any unit on the same files answers and names its run: {again:?}"
         );
         assert!(
@@ -648,7 +693,7 @@ fn a_gate_steps_pass_on_these_files_answers_a_session_and_a_later_failure_of_it_
     tried.gate_step_ended(&judged, "suite", &files, "pass");
     let answer = tried.calls(&session, false);
     assert!(
-        matches!(&answer, CheckRun::AlreadyPassed { unit, job: Some(jobs::JobId(77)), .. } if *unit == judged.unit.id),
+        matches!(&answer, CheckRun::AlreadyPassed { earlier, .. } if earlier.unit == Some(judged.unit.id) && earlier.job == Some(jobs::JobId(77))),
         "{answer:?}"
     );
     assert_eq!(tried.jobs(), 2);
@@ -812,8 +857,7 @@ fn a_session_stopped_after_it_submitted_has_its_runs_stopped_with_it() {
     assert_eq!(stop_notes(&harness, &run), [SESSION_SUBMITTED]);
 }
 
-fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
-    let mut store = harness.store();
+fn sleeper_request(harness: &Harness, tag: Option<&str>, dir: &std::path::Path) -> Request {
     let request = Request {
         merge_check: false,
         sandbox: None,
@@ -826,9 +870,15 @@ fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,
-        tag: Some(tag.to_owned()),
+        tag: tag.map(str::to_owned),
     };
     std::fs::create_dir_all(&request.output_dir).unwrap();
+    request
+}
+
+fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
+    let mut store = harness.store();
+    let request = sleeper_request(harness, Some(tag), dir);
     Jobs::new(&mut store, &*harness.os)
         .launch(&request, "session", harness.clock.now())
         .unwrap()
@@ -868,6 +918,48 @@ fn tidy_stops_a_run_whose_session_step_ended_and_keeps_one_whose_session_is_open
 }
 
 #[test]
+fn tidy_keeps_the_place_of_a_check_whose_session_opened_after_tidy_read_the_sessions() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let ask = asked(Vec::new());
+    let make_place = |effect: i64| {
+        let run = CheckRunTag::of_check(claim.unit.id, claim.attempt, effect, 0);
+        let keyed = harness.state_dir.join(lane::KEYED_DIR);
+        let place = keyed.join(format!("session-{run}"));
+        std::fs::create_dir_all(&place).unwrap();
+        place
+    };
+    let ended = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [ended],
+        )
+        .unwrap();
+    let of_ended = make_place(ended);
+    let elsewhere = harness.state_dir.join("elsewhere");
+    sleeper(&harness, &format!("t1.a1.e{ended}.c0.r1"), &elsewhere);
+    let of_open = std::cell::OnceCell::new();
+    let tidied = support::tidy_with_a_job_to_stop_while(&harness, || {
+        let open = open_session(&harness, &claim, &ask);
+        of_open.set(make_place(open)).unwrap();
+    });
+    assert!(
+        of_open.get().unwrap().is_dir(),
+        "read the sessions again before removing a place: {tidied:?}"
+    );
+    assert_eq!(tidied.removed, [of_ended]);
+}
+
+#[test]
 fn tidy_stops_a_run_whose_claim_ended_and_leaves_its_dirty_tree_while_the_run_is_still_going() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
@@ -899,6 +991,61 @@ fn tidy_stops_a_run_whose_claim_ended_and_leaves_its_dirty_tree_while_the_run_is
     assert_eq!(stop_notes(&harness, &job), [lane::CLAIM_NOT_LIVE]);
 }
 
+fn lock_of(copy: &std::path::Path) -> std::path::PathBuf {
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    copy.with_file_name(format!("{name}.lock"))
+}
+
+fn copy_of_session(harness: &Harness, effect: i64) -> std::path::PathBuf {
+    let state_dir = harness.state_dir.canonicalize().unwrap();
+    let copy = state_dir
+        .join(lane::UNIT_COPIES_DIR)
+        .join(format!("t1.a1.e{effect}.n0193abcd"));
+    std::fs::create_dir_all(&copy).unwrap();
+    let tree = copy.join("tree");
+    support::git(
+        &harness.root,
+        &["worktree", "add", "--detach", tree.to_str().unwrap()],
+    );
+    std::fs::write(lock_of(&copy), "").unwrap();
+    copy
+}
+
+#[test]
+fn tidy_keeps_the_copy_of_the_files_whose_session_opened_after_tidy_read_the_sessions() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let ask = asked(Vec::new());
+    let ended = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [ended],
+        )
+        .unwrap();
+    let of_ended = copy_of_session(&harness, ended);
+    let elsewhere = harness.state_dir.join("elsewhere");
+    sleeper(&harness, &format!("t1.a1.e{ended}.c0.r1"), &elsewhere);
+    let of_open = std::cell::OnceCell::new();
+    let tidied = support::tidy_with_a_job_to_stop_while(&harness, || {
+        let open = open_session(&harness, &claim, &ask);
+        of_open.set(copy_of_session(&harness, open)).unwrap();
+    });
+    assert!(
+        of_open.get().unwrap().join("tree").is_dir(),
+        "read the sessions again before removing a copy: {tidied:?}"
+    );
+    assert_eq!(tidied.removed, [of_ended]);
+}
+
 #[test]
 fn tidy_removes_the_copy_of_the_files_a_closed_session_left_and_keeps_one_of_an_open_session() {
     let harness = Harness::new();
@@ -913,30 +1060,7 @@ fn tidy_removes_the_copy_of_the_files_a_closed_session_left_and_keeps_one_of_an_
         )
         .unwrap();
     let open = open_session(&harness, &claim, &ask);
-    let copies = harness
-        .state_dir
-        .canonicalize()
-        .unwrap()
-        .join(lane::UNIT_COPIES_DIR);
-    let lock_of = |copy: &std::path::Path| {
-        let name = copy.file_name().unwrap().to_str().unwrap();
-        copies.join(format!("{name}.lock"))
-    };
-    let copy_of = |effect: i64| {
-        let copy = copies.join(format!("t1.a1.e{effect}.n0193abcd"));
-        std::fs::create_dir_all(&copy).unwrap();
-        support::git(
-            &harness.root,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                copy.join("tree").to_str().unwrap(),
-            ],
-        );
-        std::fs::write(lock_of(&copy), "").unwrap();
-        copy
-    };
+    let copy_of = |effect| copy_of_session(&harness, effect);
     let (of_ended, of_open) = (copy_of(ended), copy_of(open));
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
@@ -947,4 +1071,44 @@ fn tidy_removes_the_copy_of_the_files_a_closed_session_left_and_keeps_one_of_an_
     assert!(of_open.join("tree").exists());
     let trees = support::git(&harness.root, &["worktree", "list"]);
     assert!(!trees.contains(of_ended.to_str().unwrap()), "{trees}");
+}
+
+#[test]
+fn a_failed_check_of_a_unit_is_answered_with_its_compiler_error_before_the_end_of_its_output() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_does("fast-tests", |spec| {
+        let output = format!(
+            "\u{1b}[1;31merror[E0308]\u{1b}[0m: mismatched types\n --> src/lib.rs:3:18\n  |\n3 | made up\n\n{}",
+            "and more\n".repeat(6_000)
+        );
+        std::fs::write(&spec.output, output).unwrap();
+        vec![exited(1)]
+    });
+    let ask = asked(vec![check(
+        "tests",
+        "fast-tests",
+        SignedDuration::from_mins(5),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let answer = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 540),
+        &mut Unanswered::new(),
+    )
+    .unwrap();
+    let words = answer.in_words();
+    assert!(
+        words.starts_with("the check tests failed: exit 1."),
+        "{words}"
+    );
+    assert!(
+        words.contains(
+            "\nThe output shows 1 failure:\n- error[E0308]: mismatched types at src/lib.rs:3\n    3 | made up\nThe output ends:\n"
+        ),
+        "{words}"
+    );
+    assert!(words.ends_with("and more\n"), "{words}");
 }

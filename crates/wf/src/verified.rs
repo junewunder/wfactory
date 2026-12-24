@@ -1,0 +1,82 @@
+use lane::{Places, VERIFIED_PARTS, VERIFIED_TOOL, Verified};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::mcp::{Served, Server};
+use crate::output::Render;
+use crate::tool_answer::Answer;
+
+impl Render for Verified {
+    fn human(&self) -> String {
+        self.in_words()
+    }
+}
+
+#[derive(Serialize)]
+pub struct ForAPullRequest {
+    pub markdown: String,
+}
+
+impl Render for ForAPullRequest {
+    fn human(&self) -> String {
+        self.markdown.clone()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedArgs {
+    #[serde(default)]
+    pull_request: bool,
+}
+
+pub fn tool() -> Value {
+    json!({
+        "name": VERIFIED_TOOL,
+        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, and changed files no check covers. It runs nothing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pull_request": {"type": "boolean", "default": false, "description": "Answer in Markdown for a pull request's description, with no path outside the repository"}
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+impl Server<'_> {
+    pub(crate) fn verified(&mut self, arguments: Value) -> Answer {
+        let args: VerifiedArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                return Answer::refused(format!(
+                    "{VERIFIED_TOOL} takes pull_request, true or false: {error}"
+                ));
+            }
+        };
+        if let Err(refused) = self.holds_no_unit(VERIFIED_TOOL) {
+            return refused;
+        }
+        let Served::Owner(owner) = &self.session else {
+            return Answer::refused(format!("{VERIFIED_TOOL} is for a session with no unit"));
+        };
+        let verified = match owner.scope.verified(
+            &mut self.store,
+            self.os,
+            self.clock.now(),
+            &owner.repo,
+            &owner.checks,
+            &VERIFIED_PARTS,
+        ) {
+            Ok(verified) => verified,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
+        if !args.pull_request {
+            return Answer::ok(verified.human());
+        }
+        match Places::of(&self.state_dir, Some(&owner.scope.checkout)) {
+            Ok(places) => Answer::ok(verified.for_a_pull_request(&places)),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+}

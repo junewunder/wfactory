@@ -45,6 +45,7 @@ pub(crate) enum Launch {
     Answered,
     FoundByName,
     Refused(Ran),
+    NotAsked(String),
 }
 
 impl Launch {
@@ -66,6 +67,7 @@ impl Systemd {
             Ok(Launch::Answered) => "answered",
             Ok(Launch::FoundByName) => "found_by_name",
             Ok(Launch::Refused(_)) => "refused",
+            Ok(Launch::NotAsked(_)) => "not_asked",
             Err(_) => "unreachable",
         };
         if tries == 1 && matches!(launch, Ok(Launch::Answered)) {
@@ -83,7 +85,7 @@ impl Systemd {
     ) -> (u32, Result<Launch, Unreachable>) {
         let unanswered = match run(&self.systemd_run, args, self.launch_limits.first_try) {
             Ok(ran) => return (1, Ok(Launch::from_answer(ran))),
-            Err(RunError::Failed(why)) => return (1, Err(Unreachable { why })),
+            Err(RunError::Failed(why)) => return (1, Ok(Launch::NotAsked(why))),
             Err(RunError::NoAnswer(why)) => why,
         };
         match self.is_loaded(name) {

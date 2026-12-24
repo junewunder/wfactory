@@ -248,7 +248,7 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
     eval "$WF_SUBMIT --outcome pass --report 'it follows the specification'"
   else
     touch "{reviewed}"
-    eval "$WF_SUBMIT --outcome fix --report 'clamp returns 0 for clamp(0, 1, 9); it must return 1'"
+    eval "$WF_SUBMIT --outcome fix --finding 'new: clamp returns 0 for clamp(0, 1, 9); it must return 1'"
   fi
   exit 0
 fi
@@ -1630,9 +1630,10 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
     os::write_program(
         toy.root.join("worker.sh"),
         format!(
-            "#!/bin/bash\nset -eu\ntouch \"{started}\"\nwhile [ ! -e \"{go}\" ]; do sleep 0.2; done\nexec \"{after}\"\n",
+            "#!/bin/bash\nset -eu\ntouch \"{started}\"\ngo=\"{go}\"\n{waits}\nexec \"{after}\"\n",
             started = started.display(),
             go = go.display(),
+            waits = test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the worker go on"),
             after = toy.root.join("worker-after-go.sh").display(),
         ),
     )
@@ -1958,7 +1959,7 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   said=$(python3 -I "$root/probe.py" src/toy/clamp.py)
   case "$said" in
     right) eval "$WF_SUBMIT --outcome pass --report 'the probe found every answer right'" ;;
-    wrong:*) eval "$WF_SUBMIT --outcome fix --report \"remove the zero exception, \$said\"" ;;
+    wrong:*) eval "$WF_SUBMIT --outcome fix --finding \"new: remove the zero exception, \$said\"" ;;
     *) exit 1 ;;
   esac
   exit
@@ -1988,7 +1989,7 @@ decode=json.JSONDecoder().raw_decode
 program=decode(config.split('command=',1)[1])[0]
 args=decode(config.split('args=',1)[1])[0]
 keys=decode(config.split('env_vars=',1)[1])[0]
-assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','WF_ADMISSION_DIR','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
+assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','WF_ADMISSION_DIR','WF_OTHER_FACTORIES','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
 env={k:os.environ[k] for k in keys+['PATH','HOME'] if k in os.environ}
 with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as server:
     def request(i,method,**params):
@@ -2151,9 +2152,10 @@ fn a_case_cut_from_the_lanes_journal_holds_its_inputs_and_only_the_landed_work_p
     let made = cases::cut(
         &toy.repo,
         &state_dir,
-        &wf::Gh::default(),
+        &wf::Gh::on(wf::SystemClock),
         &cases::Cut {
             unit: "toy/slugify",
+            only: None,
             id,
             attempt: 1,
             base: None,

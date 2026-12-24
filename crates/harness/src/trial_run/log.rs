@@ -9,6 +9,7 @@ use crate::arm::PLAN_TASK;
 
 const UNIT: &str = "unit";
 const DEFAULT_WORKER: &str = "default";
+pub const CHECKED_BY: &str = "checked_by";
 
 #[derive(Debug)]
 pub struct Told {
@@ -28,16 +29,15 @@ impl Told {
         let mut figures = costs.landed.totals;
         figures += costs.in_flight.totals;
         figures += costs.ended_without_landing.totals;
-        Ok(Told {
-            facts: [
+        let mut told = Told::by_the_log_alone(state_dir, asked)?;
+        told.facts.extend(
+            [
                 ("reviews", figures.review.sessions),
                 ("sessions_without_full_usage", figures.total.usage_unknown),
             ]
-            .into_iter()
-            .map(|(name, count)| (name.to_owned(), json!(count)))
-            .collect(),
-            ..Told::by_the_log_alone(state_dir, asked)?
-        })
+            .map(|(name, count)| (name.to_owned(), json!(count))),
+        );
+        Ok(told)
     }
 
     pub fn by_a_candidate(state_dir: &Path, asked: &Arm) -> Told {
@@ -133,7 +133,11 @@ impl Told {
                 cached_input_tokens: used.cached_input_tokens,
                 output_tokens: used.output_tokens,
             },
-            ..Told::nothing(asked)
+            facts: given
+                .and_then(|given| text(given, CHECKED_BY))
+                .map(|by| (CHECKED_BY.to_owned(), json!(by)))
+                .into_iter()
+                .collect(),
         })
     }
 }

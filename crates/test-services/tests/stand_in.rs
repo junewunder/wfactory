@@ -117,6 +117,7 @@ impl Manager {
             memory_earlier_peak: None,
             memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             slots: Vec::new(),
             stop_timeout: LONG,
             time_limit: None,
@@ -150,7 +151,9 @@ fn in_words(seen: &Observed) -> String {
     match seen {
         Observed::Running {
             pid: 1..,
-            memory_in_use: Some(1..),
+            memory_in_use: Some(os::InUse {
+                with_files: 1.., ..
+            }),
         } => String::from("running"),
         Observed::Absent => String::from("absent"),
         Observed::Ended(end) => {

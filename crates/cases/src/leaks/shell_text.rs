@@ -391,6 +391,7 @@ impl<'a> ShellText<'a> {
             args,
             mut paths_named,
             read_from,
+            ..
         }) = self.ran(simple)
         else {
             return;

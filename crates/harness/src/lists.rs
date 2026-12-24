@@ -21,13 +21,14 @@ use wf::{Resolver, Stop};
 use names::Rendered;
 
 const LISTS_OF_LINES: &[&str] = &[
-    "crates/store/src/schema.rs",
+    STORE_MIGRATIONS,
     machines::FILE,
     "crates/harness/src/main.rs",
     "crates/harness/tests/support/mod.rs",
     "xtask/src/main.rs",
     FRICTION_SUBCOMMANDS,
 ];
+const STORE_MIGRATIONS: &str = "crates/store/src/schema.rs";
 const FRICTION_SUBCOMMANDS: &str = "crates/mining/src/subcommands.rs";
 const LISTS_OF_NAMES: &str = "**/*.rs";
 const GUIDES: [&str; 2] = ["docs/harness.md", "docs/overseer.md"];
@@ -821,6 +822,43 @@ mod tests {
         let list = fs::read_to_string(source.join(FRICTION_SUBCOMMANDS))?;
         for already_there in [&[][..], &["theirs_after"], &["yours_after"]] {
             both_additions_merge_into(&with_subcommands(&list, already_there)?)?;
+        }
+        Ok(())
+    }
+
+    fn with_migrations(source: &str, added: &[&str]) -> io::Result<String> {
+        let moved = || {
+            io::Error::other(format!(
+                "find const MIGRATIONS and its closing line in {STORE_MIGRATIONS}"
+            ))
+        };
+        let list = source.find("const MIGRATIONS:").ok_or_else(moved)?;
+        let end = list + source[list..].find("\n];\n").ok_or_else(moved)? + 1;
+        let entries: String = added
+            .iter()
+            .map(|name| {
+                format!("    Migration {{\n        name: \"{name}\",\n        sql: \"\nCREATE TABLE {name} (\n  id INTEGER PRIMARY KEY\n) STRICT;\n\",\n        then: None,\n    }},\n")
+            })
+            .collect();
+        Ok(format!("{}{entries}{}", &source[..end], &source[end..]))
+    }
+
+    #[test]
+    fn two_branches_that_each_add_a_store_migration_merge_with_the_landed_one_first()
+    -> io::Result<()> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let before = fs::read_to_string(source.join(STORE_MIGRATIONS))?;
+        for (landed, adds) in [("lamp", "door"), ("door", "lamp")] {
+            let merged = settled_in(
+                STORE_MIGRATIONS,
+                &before,
+                &with_migrations(&before, &[landed])?,
+                &with_migrations(&before, &[adds])?,
+            )?;
+            assert!(
+                merged == Some(with_migrations(&before, &[landed, adds])?),
+                "{landed} landed first, so {adds} comes after it in {STORE_MIGRATIONS}, with nothing else moved"
+            );
         }
         Ok(())
     }

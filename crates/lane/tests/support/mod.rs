@@ -3,6 +3,7 @@
 pub mod crash_points;
 pub mod fake_gh;
 pub mod left_behind;
+pub mod owner_session;
 pub mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -45,6 +46,10 @@ pub fn installed_first_build(_: &Path) -> Result<os::Build, os::BuildUnread> {
 
 pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+pub fn long_ago_and_far_ahead() -> [Timestamp; 2] {
+    ["2020-01-01T00:00:00Z", "2040-01-01T00:00:00Z"].map(|start| start.parse().unwrap())
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -124,6 +129,7 @@ pub struct SessionPlan {
     pub writes_after_checks: Vec<(String, String)>,
     pub waits: Option<String>,
     pub submits: Vec<(Submitted, String)>,
+    pub finds: Vec<lane::Finding>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
     pub recall_first: bool,
@@ -168,6 +174,13 @@ impl SessionPlan {
             submits: vec![(outcome, report.to_owned())],
             then: vec![exited(0)],
             ..SessionPlan::default()
+        }
+    }
+
+    pub fn finds(findings: &[lane::Finding]) -> SessionPlan {
+        SessionPlan {
+            finds: findings.to_vec(),
+            ..SessionPlan::ends(vec![exited(0)])
         }
     }
 
@@ -255,6 +268,12 @@ impl Harness {
         Harness::with_repositories(dir, origin, root)
     }
 
+    pub fn at(now: Timestamp) -> Harness {
+        let harness = Harness::new();
+        harness.clock.suspend(now.duration_since(start()));
+        harness
+    }
+
     pub fn with_repositories(dir: tempfile::TempDir, origin: PathBuf, root: PathBuf) -> Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -321,6 +340,7 @@ impl Harness {
                     "lane",
                     vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
                     first_build(),
+                    lane::Gh::on(self.clock.clone()),
                 )
             },
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
@@ -742,6 +762,18 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         )
         .unwrap();
     }
+    if !plan.finds.is_empty() {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        lane::submit_fix(
+            &mut store,
+            session.0,
+            session.1,
+            session.2,
+            &plan.finds,
+            now,
+        )
+        .unwrap();
+    }
     for (outcome, report) in &plan.submits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit(
@@ -867,8 +899,16 @@ pub fn fix_and_gate_with(
     unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
+    asked_and_gate_with(cx, &ask(&unit.body), gate)
+}
+
+pub fn asked_and_gate_with(
+    cx: &mut lane::Cx<'_>,
+    asked: &Ask,
+    gate: &[Check],
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let said = cx.session(&workspace, asked)?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
@@ -1211,6 +1251,30 @@ pub fn after_each_command<T>(
     tracing::subscriber::with_default(subscriber, work)
 }
 
+pub fn tidy_with_a_job_to_stop_while(harness: &Harness, meanwhile: impl FnOnce()) -> lane::Tidied {
+    let (looked, has_looked) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let may_go = Mutex::new(may_go);
+    harness.os.on_stop(move |_| {
+        looked.send(()).unwrap();
+        may_go.lock().unwrap().recv().unwrap();
+        Some(Observed::Absent)
+    });
+    std::thread::scope(|scope| {
+        let go = go;
+        let tidying = scope.spawn(|| {
+            let mut store = harness.store();
+            lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap()
+        });
+        has_looked
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("give tidy a job to stop: this runs what happens meanwhile at that stop, once tidy has read the units");
+        meanwhile();
+        go.send(()).unwrap();
+        tidying.join().unwrap()
+    })
+}
+
 pub fn landing_checks() -> Vec<Check> {
     let mut checks = greeting_checks();
     checks.push(check("suite", "suite"));
@@ -1492,3 +1556,14 @@ pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str
 pub const KEEPS_ITS_OWN: &str = "look over the result:\n";
 pub const ADDS_WHAT_WAS_PUSHED_SINCE: &str = "and finish, run these and requeue the unit:\n";
 pub const LETS_THROUGH: &str = "nothing dropped later:\n";
+
+pub fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
+    )
+    .unwrap();
+    sql.last_insert_rowid()
+}

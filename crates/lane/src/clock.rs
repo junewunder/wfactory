@@ -8,6 +8,51 @@ pub trait Clock {
     fn sleep(&self, duration: SignedDuration);
 }
 
+impl<C: Clock + ?Sized> Clock for Arc<C> {
+    fn now(&self) -> Timestamp {
+        (**self).now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        (**self).awake()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        (**self).sleep(duration);
+    }
+}
+
+#[derive(Clone)]
+pub struct SharedClock(Arc<dyn Clock + Send + Sync>);
+
+impl SharedClock {
+    pub fn new(clock: impl Clock + Send + Sync + 'static) -> SharedClock {
+        SharedClock(Arc::new(clock))
+    }
+}
+
+impl PartialEq for SharedClock {
+    fn eq(&self, other: &SharedClock) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedClock {}
+
+impl std::ops::Deref for SharedClock {
+    type Target = dyn Clock + Send + Sync;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl std::fmt::Debug for SharedClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SharedClock").field(&self.now()).finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stopwatch {
     before: SignedDuration,

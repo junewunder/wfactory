@@ -93,7 +93,7 @@ fn factory(dir: &Path, words_from: WordsFrom) -> Factory {
     let mut gh = Gh {
         program,
         words_from,
-        ..Gh::default()
+        ..Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH))
     };
     gh.backoff.file = Some(dir.join("github.json"));
     Factory::new("f").gh(gh).issue_lane("issues", QUEUE)
@@ -187,6 +187,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             gh: factory.gh.clone(),
             scopes: None,
             owner_checks: Vec::new(),
+            issue_queues: Vec::new(),
             out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)
@@ -233,7 +234,7 @@ fn a_factory_builds_its_gh_in_one_place_and_hands_that_one_on() {
             } else if !path.to_string_lossy().ends_with("tests.rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let shipped = source.split("#[cfg(test)]").next().unwrap_or_default();
-                let count = shipped.matches("Gh::default()").count();
+                let count = shipped.matches("Gh::on(").count();
                 built.extend(vec![path; count]);
             }
         }

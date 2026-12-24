@@ -280,14 +280,6 @@ pub(crate) fn hold_github(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(lock)
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a lane, a probe and a session's server share GitHub waits and listings without handing gh a clock"
-)]
-pub(crate) fn now() -> Timestamp {
-    Timestamp::now()
-}
-
 static SHARED_FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub fn share_github_file(file: Option<PathBuf>) {
@@ -341,30 +333,31 @@ impl Backoff {
             ^ u64::from(std::process::id()).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         Duration::from_millis(seed % spread)
     }
+}
 
-    fn waits_out(&self, refused: &Refused, waited: &mut Duration, args: &[&str]) -> bool {
-        let now = now();
-        let needed = refused
-            .until
-            .duration_since(now)
-            .max(SignedDuration::ZERO)
-            .unsigned_abs()
-            .saturating_add(self.spread_now(now));
-        let left = self.patience.saturating_sub(*waited);
-        let wait = needed.min(left);
-        if !wait.is_zero() {
-            tracing::info!(
-                name: "gh.waits_out_rate_limit",
-                args = crate::gh_log::shown(args),
-                until = %refused.until,
-                wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
-                "gh.waits_out_rate_limit"
-            );
-            std::thread::sleep(wait);
-            *waited = waited.saturating_add(wait);
-        }
-        needed <= left && !left.is_zero()
+fn waits_out(gh: &Gh, refused: &Refused, waited: &mut Duration, args: &[&str]) -> bool {
+    let now = gh.clock.now();
+    let needed = refused
+        .until
+        .duration_since(now)
+        .max(SignedDuration::ZERO)
+        .unsigned_abs()
+        .saturating_add(gh.backoff.spread_now(now));
+    let left = gh.backoff.patience.saturating_sub(*waited);
+    let wait = needed.min(left);
+    if !wait.is_zero() {
+        tracing::info!(
+            name: "gh.waits_out_rate_limit",
+            args = crate::gh_log::shown(args),
+            until = %refused.until,
+            wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            "gh.waits_out_rate_limit"
+        );
+        gh.clock
+            .sleep(SignedDuration::try_from(wait).unwrap_or(SignedDuration::MAX));
+        *waited = waited.saturating_add(wait);
     }
+    needed <= left && !left.is_zero()
 }
 
 fn said<T>(changed: Result<T, Illegal>) -> Option<T> {
@@ -393,8 +386,8 @@ fn wait_before(
     own: &GithubCalls,
     waited: &mut Duration,
 ) -> Result<(), ToolError> {
-    while let Some(refused) = gh.backoff.known(own).backing_off(now()) {
-        if !gh.backoff.waits_out(refused, waited, args) {
+    while let Some(refused) = gh.backoff.known(own).backing_off(gh.clock.now()) {
+        if !waits_out(gh, refused, waited, args) {
             return Err(rate_limited(gh, dir, args, refused));
         }
     }
@@ -417,7 +410,7 @@ fn record(
         }
         return None;
     };
-    let at = now();
+    let at = gh.clock.now();
     backoff.change(own, |calls| {
         calls.refused(backoff, &why, at, || {
             let rate_limit = match gh.ran_once(dir, &["api", "rate_limit"]) {
@@ -442,7 +435,7 @@ pub(crate) fn ran(gh: &Gh, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> 
     let mut waited = Duration::ZERO;
     loop {
         wait_before(gh, dir, args, &own, &mut waited)?;
-        let began = now();
+        let began = gh.clock.now();
         let ran = gh.ran_once(dir, args)?;
         let Some(refused) = record(
             gh,
@@ -455,9 +448,13 @@ pub(crate) fn ran(gh: &Gh, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> 
         ) else {
             return Ok(ran);
         };
-        let refused_call = now().duration_since(began).max(SignedDuration::ZERO);
+        let refused_call = gh
+            .clock
+            .now()
+            .duration_since(began)
+            .max(SignedDuration::ZERO);
         waited = waited.saturating_add(refused_call.unsigned_abs());
-        if !gh.backoff.waits_out(&refused, &mut waited, args) {
+        if !waits_out(gh, &refused, &mut waited, args) {
             return Err(rate_limited(gh, dir, args, &refused));
         }
     }

@@ -432,12 +432,35 @@ pub(crate) fn ran_bytes(
     env: &[(&str, &str)],
     input: Option<&[u8]>,
 ) -> Result<RanBytes, ToolError> {
-    let name = tool.program.display().to_string();
-    let shown = (tool.shown)(args);
-    let mut child = Command::new(tool.program)
-        .args(args)
+    let mut command = Command::new(tool.program);
+    command.args(args).envs(env.iter().copied());
+    ran_shown_as((tool.shown)(args), command, dir, limit, input)
+}
+
+pub(crate) fn ran_command(
+    command: Command,
+    dir: &Path,
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> Result<RanBytes, ToolError> {
+    let shown = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    ran_shown_as(shown, command, dir, limit, input)
+}
+
+fn ran_shown_as(
+    shown: String,
+    mut command: Command,
+    dir: &Path,
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> Result<RanBytes, ToolError> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
         .current_dir(dir)
-        .envs(env.iter().copied())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {

@@ -2,9 +2,13 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::Unreachable;
+use crate::memory::MEMINFO;
 use crate::promised::{ADMISSION_LOCK, runtime_dir};
 
 pub const ADMISSION_DIR_ENV: &str = "WF_ADMISSION_DIR";
+pub const OTHER_FACTORIES_ENV: &str = "WF_OTHER_FACTORIES";
+pub const OTHER_FACTORIES_UNNAMED: &str = "unnamed";
+pub const MEMINFO_IN_ITS_FOLDER: &str = "meminfo";
 const LOCK_IN_ITS_FOLDER: &str = "admission.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +32,13 @@ impl Admits {
             Admits::ApartIn(dir) => Some(dir),
             Admits::WithTheMachine | Admits::Nothing { .. } => None,
         }
+    }
+
+    pub(crate) fn meminfo(&self) -> PathBuf {
+        self.apart_in()
+            .map(|dir| PathBuf::from(dir).join(MEMINFO_IN_ITS_FOLDER))
+            .filter(|given| given.exists())
+            .unwrap_or_else(|| PathBuf::from(MEMINFO))
     }
 
     pub(crate) fn lock(&self) -> Result<PathBuf, Unreachable> {
@@ -65,9 +76,10 @@ fn world_at(dir: PathBuf) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::path::Path;
 
-    use super::{Admits, LOCK_IN_ITS_FOLDER};
-    use crate::{ADMISSION_LOCK, runtime_dir};
+    use super::{Admits, LOCK_IN_ITS_FOLDER, MEMINFO_IN_ITS_FOLDER};
+    use crate::{ADMISSION_LOCK, MEMINFO, runtime_dir};
 
     #[test]
     fn a_factory_told_nothing_shares_the_machines_lock_and_one_told_a_folder_has_its_own() {
@@ -86,6 +98,18 @@ mod tests {
             apart.lock().unwrap(),
             real.join("world").join(LOCK_IN_ITS_FOLDER)
         );
+    }
+
+    #[test]
+    fn memory_is_the_machines_unless_the_folder_admitted_in_holds_a_meminfo() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        let apart = Admits::asked(Some(real.clone().into_os_string()));
+        assert_eq!(Admits::asked(None).meminfo(), Path::new(MEMINFO));
+        assert_eq!(apart.meminfo(), Path::new(MEMINFO));
+        let given = real.join(MEMINFO_IN_ITS_FOLDER);
+        std::fs::write(&given, "").unwrap();
+        assert_eq!(apart.meminfo(), given);
     }
 
     #[test]

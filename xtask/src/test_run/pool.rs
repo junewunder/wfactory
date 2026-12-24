@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use wait4::{ResUse, Wait4};
 
 use super::build::Executable;
 use super::times::Times;
+use super::unfinished::{Unfinished, end_with_its_children, not_finished};
 
 pub const TOOK: &str = "     Took ";
 const NAMED_AS_COSTLIEST: usize = 10;
@@ -25,10 +26,13 @@ fn now() -> Instant {
     Instant::now()
 }
 
+pub const LONGER_THAN_ANY_TEST_PROGRAM: Duration = Duration::from_secs(600);
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shape {
     pub at_once: usize,
     pub threads: usize,
+    pub limit: Duration,
 }
 
 impl Shape {
@@ -37,6 +41,15 @@ impl Shape {
         Shape {
             at_once,
             threads: (cores / at_once).max(1),
+            limit: LONGER_THAN_ANY_TEST_PROGRAM,
+        }
+    }
+
+    pub fn alone(&self) -> Shape {
+        Shape {
+            at_once: 1,
+            threads: 1,
+            limit: self.limit,
         }
     }
 }
@@ -46,6 +59,7 @@ pub enum Ended {
     Passed,
     Failed(Vec<String>),
     Crashed(String),
+    PastItsLimit(Unfinished),
 }
 
 pub struct Ran<'a> {
@@ -62,11 +76,18 @@ pub struct Docs {
 }
 
 impl Docs {
-    pub fn of(command: &mut Command, beside: &Path) -> Docs {
-        match output_of(command, beside) {
-            Ok((ended, output)) => Docs {
-                passed: ended.status.success(),
-                output,
+    pub fn of(command: &mut Command, beside: &Path, limit: Duration) -> Docs {
+        match output_of(command, beside, limit) {
+            Ok(done) => Docs {
+                passed: done.used.status.success(),
+                output: if done.past_its_limit {
+                    format!(
+                        "{}the doc tests had not ended after {limit:?}, so the check ended them\n",
+                        done.output
+                    )
+                } else {
+                    done.output
+                },
             },
             Err(error) => Docs {
                 passed: false,
@@ -125,7 +146,7 @@ pub fn run_all<'a>(
                 while let Some(entry) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
                     let _ = sender.send(match entry {
                         Entry::Docs => End::Docs(docs()),
-                        Entry::Tests(executable) => End::Tests(run(executable, shape.threads, &[])),
+                        Entry::Tests(executable) => End::Tests(run(executable, shape, &[])),
                     });
                 }
             });
@@ -218,18 +239,45 @@ fn told(ran: &Ran<'_>) -> String {
             names.len()
         ),
         Ended::Crashed(_) => format!("     Crashed {title}, shown at the end\n"),
+        Ended::PastItsLimit(unfinished) => {
+            format!("     Ended {title}, shown at the end: {unfinished}\n")
+        }
     };
     format!("{how}{TOOK}{:.1}s: {title}\n", ran.took.as_secs_f64())
 }
 
-pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran<'a> {
+pub fn run<'a>(executable: &'a Executable, shape: &Shape, args: &[&str]) -> Ran<'a> {
+    run_command(executable, shape.limit, &|| {
+        let mut command = executable.command(shape.threads);
+        command.args(args);
+        command
+    })
+}
+
+pub fn run_command<'a>(
+    executable: &'a Executable,
+    limit: Duration,
+    command: &dyn Fn() -> Command,
+) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
     let began = now();
-    let (ended, output, used) = match output_of(executable.command(threads).args(args), beside) {
-        Ok((ended, output)) => (
-            how_it_ended(ended.status, &output),
-            output,
-            ended.rusage.utime + ended.rusage.stime,
+    let (ended, output, used) = match output_of(&mut command(), beside, limit) {
+        Ok(done) => (
+            if done.past_its_limit {
+                let mut list = command();
+                list.args(["--list", "--format", "terse"]);
+                let listed = output_of(&mut list, beside, limit)
+                    .map(|listed| listed.output)
+                    .unwrap_or_default();
+                Ended::PastItsLimit(Unfinished {
+                    after: limit,
+                    tests: not_finished(&listed, &done.output),
+                })
+            } else {
+                how_it_ended(done.used.status, &done.output)
+            },
+            done.output,
+            done.used.rusage.utime + done.used.rusage.stime,
         ),
         Err(error) => (
             Ended::Crashed(format!("could not be run: {error}")),
@@ -246,18 +294,53 @@ pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran
     }
 }
 
-fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ResUse, String)> {
-    let file = tempfile::tempfile_in(beside)?;
-    let ended = command
-        .stdin(Stdio::null())
-        .stdout(file.try_clone()?)
-        .stderr(file.try_clone()?)
-        .spawn()?
-        .wait4()?;
-    Ok((ended, written_to(&file)?))
+struct Done {
+    used: ResUse,
+    past_its_limit: bool,
+    output: String,
 }
 
-fn written_to(file: &File) -> std::io::Result<String> {
+fn output_of(command: &mut Command, beside: &Path, limit: Duration) -> std::io::Result<Done> {
+    let file = tempfile::tempfile_in(beside)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(file.try_clone()?)
+        .stderr(file.try_clone()?);
+    let (used, reached) = ended_within(limit, || command.spawn())?;
+    Ok(Done {
+        past_its_limit: reached && !used.status.success(),
+        used,
+        output: written_to(&file)?,
+    })
+}
+
+pub fn ended_within<E: From<std::io::Error>>(
+    limit: Duration,
+    start: impl FnOnce() -> Result<Child, E>,
+) -> Result<(ResUse, bool), E> {
+    std::thread::scope(|scope| {
+        let (started, starts) = mpsc::channel::<u32>();
+        let (ended, ends) = mpsc::channel::<()>();
+        let watch_started_first = std::thread::Builder::new().spawn_scoped(scope, move || {
+            let Ok(pid) = starts.recv() else {
+                return false;
+            };
+            let reached = ends.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            if reached {
+                end_with_its_children(pid);
+            }
+            reached
+        })?;
+        let child = start()?;
+        let _ = started.send(child.id());
+        let used = child.wait4();
+        drop(ended);
+        let reached = watch_started_first.join().unwrap_or_default();
+        Ok((used?, reached))
+    })
+}
+
+pub fn written_to(file: &File) -> std::io::Result<String> {
     let mut written = vec![0; usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX)];
     file.read_exact_at(&mut written, 0)?;
     Ok(String::from_utf8_lossy(&written).into_owned())
@@ -302,6 +385,43 @@ mod tests {
 
     const TWO_FAILED: &str = "running 3 tests\ntest a::fine ... ok\ntest a::panics - should panic ... a child wrote here\nFAILED\ntest b ... FAILED\n\nfailures:\n\n---- b stdout ----\nfailures:\n    quoted\n\n\nfailures:\n    a::panics\n    b\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n";
 
+    const NOTHING_MORE_STARTS: &str =
+        "test_run::pool::tests::in_a_process_that_may_start_nothing_more";
+    const IN_ITS_OWN_PROCESS_ENV: &str = "XTASK_MAY_START_NOTHING_MORE";
+
+    #[test]
+    #[ignore = "the test beside it starts it as a process of its own, because the limit it sets lasts as long as its process"]
+    fn in_a_process_that_may_start_nothing_more() {
+        if std::env::var_os(IN_ITS_OWN_PROCESS_ENV).is_none() {
+            return;
+        }
+        let start = || Command::new("true").spawn();
+        let limit = Duration::from_secs(60);
+        assert!(ended_within(limit, start).unwrap().0.status.success());
+        let stopped_once_it_started = ended_within(limit, || {
+            let child = start();
+            os::start_nothing_more_and_end_descendants(limit);
+            child
+        });
+        assert!(stopped_once_it_started.is_err());
+        assert!(ended_within(limit, start).is_err());
+    }
+
+    #[test]
+    fn a_stop_while_a_program_starts_is_an_error_and_no_panic() {
+        let ran = Command::new(os::executable().unwrap())
+            .args(["--exact", NOTHING_MORE_STARTS, "--ignored", "--nocapture"])
+            .env(IN_ITS_OWN_PROCESS_ENV, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
     fn exited(code: i32) -> ExitStatus {
         ExitStatus::from_raw(code << 8)
     }
@@ -309,7 +429,9 @@ mod tests {
     #[test]
     fn the_pool_has_no_more_threads_than_cores() {
         let shape = |cores| {
-            let Shape { at_once, threads } = Shape::of(cores);
+            let Shape {
+                at_once, threads, ..
+            } = Shape::of(cores);
             (at_once, threads)
         };
         assert_eq!(

@@ -6,9 +6,10 @@ use std::time::Duration;
 use crate::committed::Committed;
 use crate::record;
 use crate::rulings_said::{RULINGS, read_rulings, said_of};
+use crate::settings::{self, LIBRARY, SETTINGS, library_arg};
 use crate::{
-    Applied, AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered,
-    Recording, Ruled, Rulings, SearchEnd, Shrunk, Verdict, read_input, written_input,
+    Applied, AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, ReadOnce,
+    Reanswered, Recording, Ruled, Rulings, SearchEnd, Shrunk, Verdict, read_input, written_input,
 };
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
@@ -20,7 +21,6 @@ pub const SEED: &str = "seed";
 pub const LIBRARY_AT: &str = "library-at";
 pub const RECORDING_AT: &str = "recording-at";
 const DRAWN_WITH_SEED: &str = "drawn with the seed ";
-pub const DRAWN: usize = 300;
 const TRIES: &str = "tries";
 pub const MOST_TRIES: usize = 1000;
 const DIFFERENT: u8 = 1;
@@ -45,21 +45,14 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("MODULE:FUNCTION")
                     .required(true)
                     .value_parser(module_and_function)
-                    .help("The Python function, such as catalogue.text_key:text_key. The port is a pub fn of the same name"),
+                    .help("The Python function, such as package.module:function. The port is a pub fn of the same name"),
             )
-            .arg(
-                Arg::new("library")
-                    .long("library")
-                    .value_name("DIR")
-                    .required(true)
-                    .value_parser(value_parser!(PathBuf))
-                    .help("The folder the module is imported from. Give a copy the port's author cannot write"),
-            )
+            .arg(library_arg())
             .arg(
                 Arg::new(LIBRARY_AT)
                     .long(LIBRARY_AT)
                     .value_name("COMMIT")
-                    .help("Import the module from --library as this commit holds it, with --library a path in the repo. Files that are edited, untracked or ignored by git then change no answer"),
+                    .help(format!("Import the module as this commit holds it, from where {SETTINGS} in that commit says, or from --library as a path in the repo. Files that are edited, untracked or ignored by git then change no answer")),
             )
             .arg(
                 Arg::new("port")
@@ -129,9 +122,8 @@ pub fn register(factory: Factory) -> Factory {
                 Arg::new("seconds")
                     .long("seconds")
                     .value_name("SECONDS")
-                    .default_value("10")
                     .value_parser(value_parser!(u64).range(1..))
-                    .help("How long either side may take over one input before it is stopped"),
+                    .help(format!("How long either side may take over one input before it is stopped. The default is what {SETTINGS} says, and 10 with --library")),
             )
             .arg(
                 Arg::new(TRIES)
@@ -159,7 +151,7 @@ pub fn module_and_function(written: &str) -> Result<(String, String), String> {
             Ok((String::from(module), String::from(function)))
         }
         _ => Err(String::from(
-            "write it as MODULE:FUNCTION, such as catalogue.text_key:text_key",
+            "write it as MODULE:FUNCTION, such as package.module:function",
         )),
     }
 }
@@ -173,7 +165,6 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let (module, function) = matches
         .get_one::<(String, String)>("original")
         .context("compare needs MODULE:FUNCTION")?;
-    let library = path("library")?;
     let port = matches.get_one::<PathBuf>("port");
     if let Some(port) = port
         && matches.get_flag(IF_WRITTEN)
@@ -185,38 +176,29 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         )?;
         return Ok(ExitCode::SUCCESS);
     }
-    let bench = Bench {
-        answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
-        ..Bench::default()
-    };
     let scratch = tempfile::tempdir()?;
-    let committed = matches
-        .get_one::<String>(LIBRARY_AT)
-        .map(|commit| {
-            let folder = library.to_str().context("--library is not UTF-8")?;
-            Committed {
-                tree: Path::new("."),
-                commit,
-            }
-            .unpack(folder, scratch.path())
-        })
-        .transpose()?;
+    let library_at = matches.get_one::<String>(LIBRARY_AT).map(String::as_str);
+    let settings::Asked { library, mut bench } =
+        settings::Asked::by(matches, library_at, scratch.path())?;
+    if let Some(seconds) = matches.get_one("seconds") {
+        bench.answers_within = Duration::from_secs(*seconds);
+    }
+    let recorded_from = matches.get_one::<PathBuf>(LIBRARY).map(PathBuf::as_path);
     let original = Original {
-        library: committed.as_ref().unwrap_or(library),
+        library: &library,
         module,
         function,
     };
+    let source = ReadOnce::new(&bench, original.library);
     let name = format!("{module}:{function}");
     let rulings = read_rulings(matches.get_one::<PathBuf>(RULINGS), &name)?;
     let unconfirmed: Vec<i64> = match rulings.rulings.is_empty() {
         true => Vec::new(),
         false => {
-            let library = bench
-                .describe_what_parses(original.library)
-                .map_err(anyhow::Error::msg)?;
+            let library = source.what_parses().map_err(anyhow::Error::msg)?;
             let rulings = rulings.rulings.iter();
             rulings
-                .filter(|ruling| ruling.needs_confirmation(&name, &library))
+                .filter(|ruling| ruling.needs_confirmation(&name, library))
                 .map(|ruling| ruling.question)
                 .collect()
         }
@@ -239,7 +221,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     }
     let (asked, port, verdict) = if let Some(path) = matches.get_one::<PathBuf>("recording") {
         let recording_at = matches.get_one::<String>(RECORDING_AT);
-        let recording = read_recording(path, recording_at, &name, library)?;
+        let recording = read_recording(path, recording_at, &name, recorded_from)?;
         let asked = Asked {
             unstable: recording.unstable,
             lines_before: recording.lines_before_the_cases(),
@@ -249,7 +231,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             .ask_again(&original, &recording.cases)
             .map_err(|why| anyhow::anyhow!("could not compare: {why}"))?;
         if let Some((human, json)) = no_longer_as_recorded(&again, &name, &asked) {
-            let record_again = record_again(&name, library, path);
+            let record_again = record_again(&name, recorded_from, path);
             hand.show(&format!("{human} {record_again}"), &json)?;
             return Ok(ExitCode::from(COULD_NOT_RUN));
         }
@@ -289,7 +271,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         let port = path("port")?;
         (asked, port, bench.judge_as_recorded(function, port, cases))
     } else if let Some(seed) = matches.get_one::<u64>(SEED) {
-        let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
+        let AskedTwice { cases, unstable } = ask_drawn(&source, &original, *seed)?;
         let Ruled { cases, applied } = rulings.over(cases);
         let asked = Asked::drawn(cases.len(), unstable, *seed).ruled(cases.len(), applied);
         let port = path("port")?;
@@ -312,8 +294,9 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             asked: answered,
         } => {
             let most_tries = *matches.get_one(TRIES).unwrap_or(&MOST_TRIES);
-            let smaller =
-                Smaller::than(&bench, original, port, &rulings, &first, &later, most_tries);
+            let smaller = Smaller::than(
+                &source, original, port, &rulings, &first, &later, most_tries,
+            );
             (
                 ExitCode::from(DIFFERENT),
                 asked.describe(&first, &later, answered, &smaller),
@@ -451,7 +434,7 @@ pub enum Smaller {
 
 impl Smaller {
     pub fn than(
-        bench: &Bench,
+        source: &ReadOnce<'_>,
         original: Original<'_>,
         port: &Path,
         rulings: &Rulings,
@@ -460,12 +443,12 @@ impl Smaller {
         most_tries: usize,
     ) -> Smaller {
         let shrunk = || {
-            let described = bench.describe_what_parses(original.library)?;
-            let mut takes = described
+            let mut takes = source
+                .what_parses()?
                 .function(original.module, original.function)?
                 .takes()?;
             takes.truncate(first.input.split('\t').count());
-            let mut shrinker = bench.shrinker(original, port, takes, rulings)?;
+            let mut shrinker = source.bench.shrinker(original, port, takes, rulings)?;
             Ok(std::iter::once(first)
                 .chain(later.last())
                 .map(|difference| shrinker.shrink(difference, most_tries))
@@ -535,15 +518,18 @@ pub fn seed_shown_in(described: &str) -> Option<u64> {
         .find_map(|line| line.strip_prefix(DRAWN_WITH_SEED)?.parse().ok())
 }
 
-pub fn ask_drawn(bench: &Bench, original: &Original<'_>, seed: u64) -> anyhow::Result<AskedTwice> {
-    let described = bench
-        .describe(original.library)
-        .map_err(anyhow::Error::msg)?;
-    let inputs = described
+pub fn ask_drawn(
+    source: &ReadOnce<'_>,
+    original: &Original<'_>,
+    seed: u64,
+) -> anyhow::Result<AskedTwice> {
+    let library = source.whole().map_err(anyhow::Error::msg)?;
+    let inputs = library
         .function(original.module, original.function)
-        .and_then(|function| function.drawn_inputs(seed, DRAWN))
+        .and_then(|function| function.drawn_inputs(seed, source.bench.inputs_drawn))
         .map_err(anyhow::Error::msg)?;
-    bench
+    source
+        .bench
         .ask_twice(original, &inputs)
         .map_err(anyhow::Error::msg)
 }
@@ -601,7 +587,7 @@ fn read_recording(
     path: &Path,
     commit: Option<&String>,
     original: &str,
-    library: &Path,
+    library: Option<&Path>,
 ) -> anyhow::Result<Recording> {
     let written = match commit {
         None => std::fs::read_to_string(path).map_err(|error| error.to_string()),
@@ -616,7 +602,7 @@ fn read_recording(
     usable_recording(written, path, original, library)
 }
 
-fn record_again(original: &str, library: &Path, recording: &Path) -> String {
+fn record_again(original: &str, library: Option<&Path>, recording: &Path) -> String {
     let recorded = recording.parent().unwrap_or(Path::new(""));
     format!(
         "record it again: {}",
@@ -628,7 +614,7 @@ pub fn usable_recording(
     written: Result<&str, &str>,
     path: &Path,
     original: &str,
-    library: &Path,
+    library: Option<&Path>,
 ) -> anyhow::Result<Recording> {
     let shown = path.display();
     let again = || record_again(original, library, path);

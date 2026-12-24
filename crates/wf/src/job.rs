@@ -14,12 +14,13 @@ use store::Transition;
 
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
+use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::output::{Output, Render};
-use crate::room::{RoomShown, process_runs, queue_in_log};
+use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 8] = [
+pub const PASSED_THROUGH: &[&str] = &[
     "CODEX_HOME",
     "PATH",
     "HOME",
@@ -28,6 +29,7 @@ pub const PASSED_THROUGH: [&str; 8] = [
     lane::FRESH_ISSUES_ENV,
     lane::GIT_PROTOCOLS_ENV,
     os::ADMISSION_DIR_ENV,
+    os::OTHER_FACTORIES_ENV,
 ];
 
 const WAIT_SUCCEEDED: u8 = 0;
@@ -39,6 +41,29 @@ pub fn execute(
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
+    names_within: Option<NamesFactoriesWithin>,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let ended = executed(command, state_dir, clock, memory_reserve, names_within, out);
+    match command {
+        JobCommand::Run { .. } => ended.context(NotRun),
+        _ => ended,
+    }
+}
+
+fn jobs_dir_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
+    let output_dir = state_dir.join(JOBS_DIR);
+    std::fs::create_dir_all(&output_dir)
+        .with_context(|| format!("cannot create {}", output_dir.display()))?;
+    Ok(output_dir)
+}
+
+fn executed(
+    command: &JobCommand,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+    memory_reserve: u64,
+    names_within: Option<NamesFactoriesWithin>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let _asked_by = span_naming_the_session().entered();
@@ -63,9 +88,7 @@ pub fn execute(
             poll,
             command,
         } => {
-            let output_dir = state_dir.join(JOBS_DIR);
-            std::fs::create_dir_all(&output_dir)
-                .with_context(|| format!("cannot create {}", output_dir.display()))?;
+            let output_dir = jobs_dir_in(state_dir)?;
             let dir = match dir {
                 Some(dir) => std::path::absolute(dir)
                     .with_context(|| format!("cannot resolve {}", dir.display()))?,
@@ -107,6 +130,20 @@ pub fn execute(
                 output: job.spec.output.clone(),
             })?;
             Ok(ExitCode::SUCCESS)
+        }
+        JobCommand::Run { command } => {
+            let asked = Asked {
+                command,
+                dir: std::env::current_dir().context("cannot read the current directory")?,
+                env: job_env_naming_the_unit(&[]),
+                output_dir: jobs_dir_in(state_dir)?,
+                first_run_need: first_run_need(&os.memory_total()),
+                room_poll: jobs::DEFAULT_ROOM_POLL,
+                poll: job_run::POLL,
+                ended_by: &ending_signals()?,
+                clock,
+            };
+            asked.run(&mut jobs, out)
         }
         JobCommand::List { state } => {
             out.show(&JobTable(jobs.list(*state)?))?;
@@ -157,13 +194,18 @@ pub fn execute(
         }
         JobCommand::Room => {
             let room = jobs.room(now)?;
-            out.show(&RoomShown::new(
-                room,
-                os.cores(),
-                os.admits(),
-                queue_in_log(state_dir, &process_runs, now),
-                now,
-            ))?;
+            let within = names_within.map(|names| move || names(state_dir));
+            let elsewhere = named_elsewhere(&room, jobs.prefix(), within);
+            out.show(
+                &RoomShown::new(
+                    room,
+                    os.cores(),
+                    os.admits(),
+                    queue_in_log(state_dir, &process_runs, now),
+                    now,
+                )
+                .naming(elsewhere),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -274,7 +316,7 @@ pub fn start_when_room(
         }
         let ended = asking
             .ended_by
-            .recv_timeout(asking.poll.min(left).unsigned_abs());
+            .recv_timeout(wait.asks_again_in(asking.poll).min(left).unsigned_abs());
         now = clock();
         match ended {
             Ok(signal) => {
@@ -292,11 +334,11 @@ pub fn start_when_room(
 }
 
 pub fn job_env(given: &[(String, String)]) -> BTreeMap<String, String> {
-    from_this_shell(&PASSED_THROUGH, given)
+    from_this_shell(PASSED_THROUGH, given)
 }
 
 fn job_env_naming_the_unit(given: &[(String, String)]) -> BTreeMap<String, String> {
-    from_this_shell(&[&PASSED_THROUGH[..], &[lane::WF_UNIT]].concat(), given)
+    from_this_shell(&[PASSED_THROUGH, &[lane::WF_UNIT]].concat(), given)
 }
 
 fn from_this_shell(names: &[&str], given: &[(String, String)]) -> BTreeMap<String, String> {
@@ -420,11 +462,25 @@ impl Render for Waited {
 }
 
 #[derive(Debug, Serialize)]
-struct EndedJob {
-    job: Job,
-    output_tail: String,
+pub struct EndedJob {
+    pub job: Job,
+    pub output_tail: String,
     #[serde(skip)]
-    in_words: String,
+    pub in_words: String,
+}
+
+impl EndedJob {
+    pub fn read(store: &store::Store, job: Job) -> Result<EndedJob, lane::Error> {
+        let how = lane::how_it_ended(store, &job)?;
+        let in_words = how.in_words();
+        let (lane::JobNow::Ended { output_tail, .. } | lane::JobNow::Running { output_tail, .. }) =
+            how;
+        Ok(EndedJob {
+            job,
+            output_tail,
+            in_words,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -440,17 +496,7 @@ impl WaitedForTheFirst {
         let ended = waited
             .ended
             .into_iter()
-            .map(|job| {
-                let how = lane::how_it_ended(store, &job)?;
-                let in_words = how.in_words();
-                let (lane::JobNow::Ended { output_tail, .. }
-                | lane::JobNow::Running { output_tail, .. }) = how;
-                Ok(EndedJob {
-                    job,
-                    output_tail,
-                    in_words,
-                })
-            })
+            .map(|job| EndedJob::read(store, job))
             .collect::<Result<_, lane::Error>>()?;
         Ok(WaitedForTheFirst {
             ended,
@@ -540,7 +586,12 @@ impl Render for Shown {
         if let Some(ending) = &job.ending {
             let mut usage = Vec::new();
             if let Some(peak) = ending.memory_peak {
-                usage.push(format!("memory peak {peak} bytes"));
+                usage.push(format!(
+                    "memory peak {peak} bytes with the files the system kept in memory for it"
+                ));
+            }
+            if let Some(held) = ending.memory_held_peak {
+                usage.push(format!("held at most {held} bytes without them"));
             }
             if let Some(cpu) = ending.cpu_ns {
                 usage.push(format!(

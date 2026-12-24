@@ -123,8 +123,9 @@ the factory from whichever checkout you stand in, main or a worktree, so
 it is never stale. `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
 It also sets the Claude Code hooks that call what the factory registers
-with `on_hook` and `guard`, and tell each session the lines it adds with
-`start_line`.
+with `on_hook` and `guard`, tell each session the lines it adds with
+`start_line`, and with `tells_of_named_issues` say where an issue stands
+when a prompt names it.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 
@@ -153,6 +154,7 @@ per-server tool approval settings.
 cargo build
 cargo xtask check   # the gate: fmt, the repo's own lints, clippy and the tests
 cargo xtask lint    # only its steps that read files, in seconds
+cargo xtask repeat --help   # run one test many times and see how often it fails
 ```
 
 The gate passes at every commit. It takes two to three minutes. Run again in the

@@ -437,6 +437,8 @@ impl Factory {
                 .iter()
                 .map(|check| unprinted.prose(&check.name))
                 .collect(),
+            stack_lander_toolchain: (!self.stack_lander_toolchain.is_empty())
+                .then(|| unprinted.command(&self.stack_lander_toolchain)),
             stack_lander_resolvers: self
                 .stack_lander_resolvers
                 .iter()
@@ -512,6 +514,7 @@ impl Factory {
                 .iter()
                 .map(|line| unprinted.prose(&format!("{} (rank {})", line.name, line.rank)))
                 .collect(),
+            tells_of_named_issues: self.tells_of_named_issues,
             news_moved: self
                 .news_tiers
                 .iter()

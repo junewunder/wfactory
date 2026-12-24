@@ -48,11 +48,13 @@ impl CheckAnswer {
 #[cfg(test)]
 mod tests {
     use jiff::{SignedDuration, Timestamp};
-    use jobs::{DiskSpace, JobId, NoRoom, Room};
+    use jobs::{DiskSpace, JobId, NoRoom, Room, Standing};
     use tracker::UnitId;
 
     use super::CheckAnswer;
+    use crate::already_passed::EarlierPass;
     use crate::check::Judged;
+    use crate::finished_check::{FinishedCheck, Reuse};
     use crate::owner_check::{EarlierRun, OwnerCheckRun};
     use crate::session_build::WrittenBy;
     use crate::tools::CheckRun;
@@ -74,6 +76,19 @@ mod tests {
         ]
     }
 
+    fn finished(judged: Judged, reuse: Option<Reuse>) -> FinishedCheck {
+        FinishedCheck {
+            check: String::from("gate"),
+            job: JOB,
+            judged,
+            ran: RAN,
+            output: "/out".into(),
+            what_failed: None,
+            output_tail: String::from("the check gate passed."),
+            reuse,
+        }
+    }
+
     fn no_room() -> Box<NoRoom> {
         Box::new(NoRoom {
             needed: None,
@@ -88,9 +103,12 @@ mod tests {
                 },
                 reserve: 0,
                 promised: Vec::new(),
+                in_use_by_jobs: 0,
                 slots: Vec::new(),
+                line: Vec::new(),
                 unseen: None,
             },
+            standing: Standing::default(),
             lock_busy: None,
         })
     }
@@ -104,22 +122,16 @@ mod tests {
         let build = || String::from("tools");
         let mut runs: Vec<CheckRun> = judged()
             .into_iter()
-            .map(|judged| CheckRun::Ended {
-                check: check(),
-                job: JOB,
-                judged,
-                ran: RAN,
-                output: "/out".into(),
-                output_tail: String::from("the check gate passed."),
-                gate_takes_it: false,
-            })
+            .map(|judged| CheckRun::Ended(finished(judged, Some(Reuse::AdvisoryOnly))))
             .collect();
         runs.extend([
             CheckRun::AlreadyPassed {
                 check: check(),
-                unit: UnitId(1),
-                job: Some(JOB),
-                at: AT,
+                earlier: EarlierPass {
+                    unit: Some(UnitId(1)),
+                    job: Some(JOB),
+                    at: AT,
+                },
             },
             CheckRun::Running {
                 check: check(),
@@ -166,20 +178,13 @@ mod tests {
         let check = || String::from("gate");
         let mut runs: Vec<OwnerCheckRun> = judged()
             .into_iter()
-            .map(|judged| OwnerCheckRun::Ended {
-                check: check(),
-                job: JOB,
-                judged,
-                ran: RAN,
-                output: "/out".into(),
-                output_tail: String::new(),
-                reuse: None,
-            })
+            .map(|judged| OwnerCheckRun::Ended(finished(judged, None)))
             .collect();
         runs.extend([
             OwnerCheckRun::AlreadyPassed {
                 check: check(),
                 earlier: EarlierRun {
+                    unit: None,
                     job: JOB,
                     at: AT,
                     output: "/out".into(),

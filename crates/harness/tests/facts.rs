@@ -50,6 +50,16 @@ impl Checkout {
         lane::work_tree(&self.state(), wf::UnitId(3), 1)
     }
 
+    fn has_the_lanes_work_tree(&self) -> PathBuf {
+        let work_tree = self.work_tree();
+        let path = work_tree.display().to_string();
+        git(
+            &self.root(),
+            &["worktree", "add", "-q", "--detach", path.as_str()],
+        );
+        work_tree
+    }
+
     fn write_transcript(&self, folder: &Path, session: &str) {
         let folder = self
             .config
@@ -349,9 +359,10 @@ fn a_lanes_session_refused_an_offered_command_has_that_guard_whether_or_not_it_s
     });
     session_began(&checkout.state(), 5, 1, &ask);
     assert_eq!(checkout.show(LANES)["guards"], json!({}));
+    let work_tree = checkout.has_the_lanes_work_tree();
     let mut hook = wfactory(checkout.dir.path());
     hook.args(["hook", "claude-code"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(&work_tree)
         .env("WF_STATE_DIR", checkout.state())
         .env("WF_UNIT", "3")
         .env("WF_ATTEMPT", "1")
@@ -359,7 +370,7 @@ fn a_lanes_session_refused_an_offered_command_has_that_guard_whether_or_not_it_s
     let asked = json!({
         "hook_event_name": "PreToolUse",
         "session_id": LANES,
-        "cwd": checkout.work_tree(),
+        "cwd": work_tree,
         "tool_name": "Bash",
         "tool_input": {"command": BUILD.join(" ")},
     });
@@ -369,7 +380,7 @@ fn a_lanes_session_refused_an_offered_command_has_that_guard_whether_or_not_it_s
         "{answer}"
     );
     assert_eq!(checkout.show(LANES)["guards"], json!({"offered": 1}));
-    checkout.write_transcript(&checkout.work_tree(), LANES);
+    checkout.write_transcript(&work_tree, LANES);
     assert_eq!(checkout.show(LANES)["guards"], json!({"offered": 1}));
 }
 

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::{Bench, Changed, Library, Recording, Ruling, Rulings, Standing};
+use crate::{Changed, Library, Recording, Ruling, Rulings, Standing};
 use serde::Serialize;
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
@@ -9,6 +9,7 @@ use wf::{Factory, Hand, anyhow};
 
 use crate::record::RECORDED;
 use crate::rulings_said::{RULINGS, needs_confirmation};
+use crate::settings::{Asked, SETTINGS, library_arg};
 
 const NOT_ALL_CURRENT: u8 = 1;
 const COULD_NOT_COMPARE: u8 = 75;
@@ -17,15 +18,8 @@ pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("stale")
             .about("Say which recordings are out of date and what changed since each was made, and which of the owner's rulings need confirmation: exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared")
-            .long_about("Say which recordings are out of date and what changed since each was made. The header of each file is compared with the library, python3 and input generator as they are now, and every difference is named: a library file that changed, is gone or is newly reached, a function no longer found in the library, the Python version, the Unicode version, the generator. A file that is not a whole recording is unknown. What record leaves out of a header is not compared: data files the library reads, installed packages and environment variables. A ruling needs confirmation once the source of its function is no longer what the owner ruled on, and counts until the owner rules again. It runs nothing of the library and writes no recording. Exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared.")
-            .arg(
-                Arg::new("library")
-                    .long("library")
-                    .value_name("DIR")
-                    .required(true)
-                    .value_parser(value_parser!(PathBuf))
-                    .help("The folder the modules are imported from, as it was given to record"),
-            )
+            .long_about(format!("Say which recordings are out of date and what changed since each was made. The header of each file is compared with the library, python3 and input generator as they are now, and every difference is named: a library file that changed, is gone or is newly reached, a function no longer found in the library, the inputs {SETTINGS} gives the function, the Python version, the Unicode version, the generator. A file that is not a whole recording is unknown. What record leaves out of a header is not compared: data files the library reads, installed packages and environment variables. A ruling needs confirmation once the source of its function is no longer what the owner ruled on, and counts until the owner rules again. It runs nothing of the library and writes no recording. Exits 0 if every recording and ruling is current, 1 if one is not or is unknown, 75 if they could not be compared."))
+            .arg(library_arg())
             .arg(
                 Arg::new("recorded")
                     .long("recorded")
@@ -184,8 +178,9 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             folder.display()
         );
     }
-    let library = Bench::default()
-        .describe_what_parses(path("library")?)
+    let Asked { library, bench } = Asked::by(matches, None, Path::new("."))?;
+    let library = bench
+        .describe_what_parses(&library)
         .map_err(anyhow::Error::msg)?;
     let folder = path(RULINGS)?;
     let mut ruled = match folder.try_exists()? {
