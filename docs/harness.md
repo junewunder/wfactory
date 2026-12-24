@@ -308,6 +308,7 @@ Everything it promises nothing about is the factory's own Rust.
   A text counts as its writer's and its last editor's.
   Not covered: a title changed by someone who may write to the repo, `Issues::view_step`, the titles and bodies `Issues::list` returns, and any `gh` a session runs in its shell.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
+  An argument of more than 400 bytes, such as a prompt, is cut in the log to its start, its length and its SHA-256; the job's row in the store keeps the whole command.
   Each list of tools a session's server answers with is logged too, with its size in bytes, for an owner's session as well as a lane's.
   A command that acts for the owner also logs `owner.acted`: who ran it (`--by`), why, what stood at the time, and the owner's `grant` it used, if any.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes.

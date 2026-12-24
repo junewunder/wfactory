@@ -19,6 +19,7 @@ mod kept_file;
 mod launch;
 mod line;
 mod locks;
+mod logged;
 mod memory;
 mod name;
 mod process;
@@ -70,6 +71,7 @@ pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,
 };
+pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
