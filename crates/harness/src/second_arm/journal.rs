@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lane::{OBSERVE_STEP, REVIEW_STEP, SESSION_STEP};
 use rusqlite::{Connection, OptionalExtension, named_params};
@@ -81,6 +81,21 @@ pub fn picked(conn: &Connection, unit: UnitId) -> Result<Option<Picked>> {
                 .with_context(|| format!("the journal holds the pick {picked} for unit {unit}"))
         })
         .transpose()
+}
+
+pub fn units_picked_for(conn: &Connection) -> Result<HashSet<UnitId>> {
+    let mut query = conn.prepare(
+        "SELECT DISTINCT unit FROM effect
+         WHERE kind = :observe AND json_extract(input, '$.name') = :picked
+           AND json_extract(result, '$.value.arm') IS NOT NULL",
+    )?;
+    let units = query
+        .query_map(
+            named_params! { ":observe": OBSERVE_STEP, ":picked": OBSERVED },
+            |row| row.get(0).map(UnitId),
+        )?
+        .collect::<Result<_, _>>()?;
+    Ok(units)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

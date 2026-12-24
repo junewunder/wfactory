@@ -1,6 +1,8 @@
 use wf::WorkerChoice;
 
-use crate::arm::{Arm, PROMPT, PROMPT_WITHOUT_FIRST_INPUTS, Wording};
+use crate::arm::{
+    Arm, FIX, FIX_WITHOUT_FIRST_INPUTS, PROMPT, PROMPT_WITHOUT_FIRST_INPUTS, Wording,
+};
 use crate::plan_first;
 
 impl Arm {
@@ -68,8 +70,13 @@ impl Arm {
 
     fn wording_but_for_the_first_inputs(&self) -> Wording {
         let mut wording = self.wording.clone();
-        if self.first_inputs.are_none() && wording.prompt == PROMPT_WITHOUT_FIRST_INPUTS {
-            wording.prompt = PROMPT;
+        if self.first_inputs.are_none() {
+            if wording.prompt == PROMPT_WITHOUT_FIRST_INPUTS {
+                wording.prompt = PROMPT;
+            }
+            if wording.fix == FIX_WITHOUT_FIRST_INPUTS {
+                wording.fix = FIX;
+            }
         }
         wording
     }

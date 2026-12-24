@@ -1,4 +1,4 @@
-use crate::arm::{Arm, FirstInputs, PROMPT_WITHOUT_FIRST_INPUTS};
+use crate::arm::{Arm, FIX_WITHOUT_FIRST_INPUTS, FirstInputs, PROMPT_WITHOUT_FIRST_INPUTS};
 use crate::guide::Moment;
 use crate::plan_first::PlanFirst;
 use crate::retired::{Kind, Retired, refuse};
@@ -113,6 +113,7 @@ impl<'a> Change<'a> {
                 work.clear();
                 fix.clear();
                 arm.wording.prompt = PROMPT_WITHOUT_FIRST_INPUTS;
+                arm.wording.fix = FIX_WITHOUT_FIRST_INPUTS;
             }
             Change::Guide { name, moment } => {
                 refuse(retired, Kind::Guide, name)?;

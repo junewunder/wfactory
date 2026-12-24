@@ -14,6 +14,7 @@ use crate::arm::{self, Arm, CURRENT, UnknownArm};
 use crate::chosen_tests::ChosenTests;
 use crate::trial;
 
+pub use crate::second_arm::journal::units_picked_for;
 #[cfg(test)]
 pub use crate::second_arm::share::ENOUGH;
 pub use crate::second_arm::share::{LEAST, MOST};
@@ -85,7 +86,7 @@ impl SecondArm {
     }
 
     pub fn beside(self, chosen_tests: ChosenTests, unit: UnitId) -> Option<Compared> {
-        let place = chosen_tests.place_among_units_checked_alike(unit)?;
+        let place = chosen_tests.place_in_another_comparison(unit)?;
         Some(Compared {
             second: self,
             place,

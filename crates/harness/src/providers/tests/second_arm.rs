@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
-use lane::{Mode, Submitted};
+use lane::{Clock, Mode, Submitted};
+use tracker::Tracker;
 use wf::json;
 
 use super::arms::without_commits;
-use super::support::{self, Capture, SessionPlan, captured};
-use super::{CHOSEN_TESTS, Factory, SECOND_ARM, finds, passes, queue, stops, wrote};
+use super::support::{self, Capture, Readings, SessionPlan, captured};
+use super::{
+    CHOSEN_TESTS, Factory, SECOND_ARM, finds, passes, queue, stops, wrote, wrote_repaired_and_fixed,
+};
 use crate::arm::CURRENT;
 use crate::chosen_tests::ChosenTests;
 use crate::second_arm::tests::second;
@@ -118,9 +121,9 @@ fn a_payload_that_names_an_arm_wins_over_the_share_and_is_no_part_of_the_compari
 }
 
 #[test]
-fn a_unit_handed_over_after_chosen_tests_is_no_part_of_the_comparison() {
-    let factory = with_issues(4);
-    for _ in 0..4 {
+fn beside_the_chosen_tests_trial_one_unit_in_four_is_compared() {
+    let factory = with_issues(8);
+    for _ in 0..8 {
         factory.session(stops());
     }
     SECOND_ARM.set(Some(second(50)));
@@ -129,8 +132,8 @@ fn a_unit_handed_over_after_chosen_tests_is_no_part_of_the_comparison() {
     assert_eq!(
         arms_in(&logged, "arm.picked"),
         [
-            (1, CURRENT.to_owned()),
-            (3, WITHOUT_RULES_AND_FIRST_INPUTS.to_owned())
+            (3, CURRENT.to_owned()),
+            (7, WITHOUT_RULES_AND_FIRST_INPUTS.to_owned())
         ]
     );
 }
@@ -181,4 +184,57 @@ fn only_the_work_prompt_of_the_second_arm_differs_and_its_reviewer_is_not_told()
             assert!(!text.contains(WITHOUT_RULES_AND_FIRST_INPUTS), "{text}");
         }
     }
+}
+
+#[test]
+fn a_second_attempt_under_the_second_arm_reads_the_owners_note_where_its_prompt_says() {
+    const NOTE: &str = "the choir wants capitals";
+    SECOND_ARM.set(Some(second(50)));
+    let factory = Factory::new(&[], None);
+    let settled = factory.session(stops()).work();
+    Tracker::new(&mut factory.harness.store())
+        .requeue(settled[0].unit, NOTE, factory.harness.clock.now())
+        .unwrap();
+    let readings = Readings::default();
+    factory.session(SessionPlan {
+        reads_what_its_prompt_names: Some(readings.clone()),
+        ..stops()
+    });
+    let (_, logged) = captured(|| factory.work());
+    assert_eq!(
+        arms_in(&logged, "arm.given"),
+        [(1, WITHOUT_RULES_AND_FIRST_INPUTS.to_owned())]
+    );
+    let prompt = &prompts(&factory)[1];
+    assert!(!prompt.contains("Read these first"), "{prompt}");
+    assert!(
+        prompt.contains("This is attempt 2. Read `.wf-gathered/previous.json` before you edit."),
+        "{prompt}"
+    );
+    let read = readings.lock().unwrap().clone();
+    let [previous] = &read[..] else {
+        panic!("the prompt names the previous attempt alone: {read:?}");
+    };
+    assert!(previous.content.contains(NOTE), "{}", previous.content);
+    assert!(
+        previous.content.contains("has seen what it asks about"),
+        "{}",
+        previous.content
+    );
+}
+
+#[test]
+fn a_fix_under_the_second_arm_is_told_the_issue_it_must_read() {
+    SECOND_ARM.set(Some(second(50)));
+    let factory = Factory::new(&[], None);
+    wrote_repaired_and_fixed(&factory);
+    let fix = &prompts(&factory)[4];
+    assert!(fix.contains("What the pull request needs"), "{fix}");
+    assert!(!fix.contains(crate::ASSIGNMENT), "{fix}");
+    assert!(
+        fix.contains(
+            "Address the PR feedback and failing checks of the pull request for github:o/r#42."
+        ),
+        "{fix}"
+    );
 }

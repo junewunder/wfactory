@@ -173,7 +173,7 @@ fn the_first_second_arm_gives_no_rules_and_no_inputs_and_keeps_the_jobs_and_chec
 }
 
 #[test]
-fn units_are_split_by_the_share_and_a_unit_on_chosen_tests_takes_no_part() {
+fn units_are_split_by_the_share_and_the_two_comparisons_share_no_unit() {
     for share in [10, 25, 50, 90] {
         let taken = (1..=200).filter(|place| takes(share, *place)).count();
         assert_eq!(taken, usize::from(share) * 2);
@@ -187,9 +187,21 @@ fn units_are_split_by_the_share_and_a_unit_on_chosen_tests_takes_no_part() {
             .collect()
     };
     let beside_the_trial = compared(ChosenTests::EverySecondUnit);
+    let trial = ChosenTests::EverySecondUnit;
     assert!(
-        beside_the_trial.iter().all(|(unit, _)| unit % 2 == 1),
+        beside_the_trial
+            .iter()
+            .all(|(unit, _)| trial.of(UnitId(*unit)).is_whole()),
         "a unit is part of one comparison"
+    );
+    let left_to_the_trial = (1..=400)
+        .map(UnitId)
+        .filter(|unit| trial.of(*unit).is_whole())
+        .filter(|unit| second(50).beside(trial, *unit).is_none())
+        .count();
+    assert_eq!(
+        left_to_the_trial, 100,
+        "leave the chosen tests units checked whole to be compared with"
     );
     for units in [
         beside_the_trial,

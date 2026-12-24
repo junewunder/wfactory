@@ -146,7 +146,7 @@ pub fn rounds(
     };
     let mut attempt = Attempt::begin(cx, workspace, issue, &at.key(), share)?;
     let mut feedback = match &previous {
-        Some(_) => arm.wording.started_before(cx.attempt()),
+        Some(previous) => arm.started_before(cx.attempt(), previous),
         None => String::new(),
     };
     let mut ended: fn(String) -> Ended = Ended::Unjudged;

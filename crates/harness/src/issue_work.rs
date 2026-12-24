@@ -164,7 +164,7 @@ pub fn maintain_under(
     let fix = arm.ask(Session {
         unit: cx.unit(),
         attempt: cx.attempt(),
-        task: Task::Fix,
+        task: Task::Fix { issue: &at.key() },
         picked_worker: passed.writer(),
         issue: given.issue,
         pictures: &given.pictures,
@@ -518,6 +518,7 @@ mod tests {
         };
         let reviewer = review(&at, &given, &judge_changes);
         let current = arm::named(None).map_err(wf::anyhow::Error::msg)?;
+        let key = at.key();
         let asks = |task| {
             current.ask(Session {
                 unit: UnitId(1),
@@ -543,7 +544,7 @@ mod tests {
                 &observed,
                 &at.repo,
                 &Gate::whole(gate(red_base), red_base),
-                asks(Task::Fix),
+                asks(Task::Fix { issue: &key }),
                 reviewer.clone(),
             )
         };

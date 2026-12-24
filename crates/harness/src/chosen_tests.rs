@@ -91,11 +91,10 @@ impl ChosenTests {
         )
     }
 
-    pub fn place_among_units_checked_alike(self, unit: UnitId) -> Option<i64> {
+    pub fn place_in_another_comparison(self, unit: UnitId) -> Option<i64> {
         match self {
             ChosenTests::Off | ChosenTests::EveryUnit => Some(unit.0),
-            ChosenTests::EverySecondUnit if self.of(unit).is_whole() => Some(unit.0 / 2),
-            ChosenTests::EverySecondUnit => None,
+            ChosenTests::EverySecondUnit => (unit.0 % 4 == 3).then_some(unit.0 / 4),
         }
     }
 
