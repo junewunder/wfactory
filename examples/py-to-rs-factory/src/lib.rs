@@ -6,6 +6,7 @@ mod library;
 mod recording;
 mod seed;
 mod source;
+mod standing;
 
 pub use bench::{AskedTwice, Bench, Case, Difference, Original, Verdict};
 pub use draw::{GENERATOR, Kind, Plain, draw};
@@ -17,5 +18,6 @@ pub use library::{
 pub use recording::Recording;
 pub use seed::{Seeded, seed};
 pub use source::{Described, Library};
+pub use standing::{Changed, Standing};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

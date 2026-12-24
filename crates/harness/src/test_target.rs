@@ -1,14 +1,17 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
 use wf::JobTarget;
+
+use crate::chosen_tests;
 
 pub const TEST_JOB: &str = "test";
 
 #[derive(Deserialize)]
 struct Workspace {
     packages: Vec<Package>,
+    workspace_root: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -22,6 +25,7 @@ struct Target {
     kind: Vec<String>,
     name: String,
     test: bool,
+    src_path: PathBuf,
 }
 
 impl Target {
@@ -48,10 +52,46 @@ pub fn job_target() -> JobTarget {
 }
 
 fn args(root: &Path, target: &str) -> Result<Vec<String>, String> {
-    choose(&packages(root)?, target)
+    choose(&workspace(root)?.packages, target)
 }
 
-fn packages(root: &Path) -> Result<Vec<Package>, String> {
+pub fn with_their_files(
+    root: &Path,
+    targets: &[String],
+) -> Result<Vec<chosen_tests::Target>, String> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workspace = workspace(root)?;
+    targets
+        .iter()
+        .map(|target| {
+            let words = choose(&workspace.packages, target)?;
+            let flags = words.get(2..).unwrap_or_default().join(" ");
+            let file = workspace
+                .packages
+                .iter()
+                .filter(|package| words.get(1) == Some(&package.name))
+                .flat_map(|package| &package.targets)
+                .find(|offered| offered.flags().as_ref() == Some(&flags))
+                .map(|offered| {
+                    offered
+                        .src_path
+                        .strip_prefix(&workspace.workspace_root)
+                        .unwrap_or(&offered.src_path)
+                        .display()
+                        .to_string()
+                })
+                .ok_or_else(|| format!("cargo metadata names no file of {target:?}"))?;
+            Ok(chosen_tests::Target {
+                target: words.join(" "),
+                file,
+            })
+        })
+        .collect()
+}
+
+fn workspace(root: &Path) -> Result<Workspace, String> {
     let metadata = Command::new("cargo")
         .current_dir(root)
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -63,8 +103,7 @@ fn packages(root: &Path) -> Result<Vec<Package>, String> {
             String::from_utf8_lossy(&metadata.stderr).trim()
         ));
     }
-    serde_json::from_slice::<Workspace>(&metadata.stdout)
-        .map(|workspace| workspace.packages)
+    serde_json::from_slice(&metadata.stdout)
         .map_err(|error| format!("cannot read what cargo metadata printed: {error}"))
 }
 
@@ -103,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_session_may_name_every_test_target_of_the_workspace() -> Result<(), String> {
-        let packages = packages(here())?;
+        let packages = workspace(here())?.packages;
         let mut files = 0;
         for package in &packages {
             for flags in package.targets.iter().filter_map(Target::flags) {
@@ -128,7 +167,7 @@ mod tests {
     #[test]
     fn nothing_wider_than_one_target_is_taken_and_the_refusal_names_what_is() -> Result<(), String>
     {
-        let packages = packages(here())?;
+        let packages = workspace(here())?.packages;
         for (target, named) in [
             ("", "-p and one of "),
             ("--workspace", "wfactory"),

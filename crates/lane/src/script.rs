@@ -16,6 +16,10 @@ impl Worker for Script {
         self.command.clone()
     }
 
+    fn sets_without_showing(&self) -> Vec<&'static str> {
+        vec!["a command of its own"]
+    }
+
     fn read(&self, _output: &Path) -> Transcript {
         Transcript::default()
     }

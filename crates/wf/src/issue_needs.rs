@@ -242,7 +242,7 @@ mod tests {
             root: None,
             gh: Gh::default(),
             scopes: None,
-            out: crate::output::Output { json: false },
+            out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
             repository: |_| Ok("o/r".into()),
@@ -366,7 +366,7 @@ mod tests {
             root: None,
             gh: Gh::default(),
             scopes: None,
-            out: crate::output::Output { json: false },
+            out: crate::output::Output::of(false),
         };
         let seen = crate::status::QueueSeen {
             listed: vec![crate::status::Listed {
@@ -450,7 +450,7 @@ mod tests {
             root: None,
             gh: Gh::default(),
             scopes: None,
-            out: crate::output::Output { json: false },
+            out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
             repository: |_| Ok("o/r".into()),

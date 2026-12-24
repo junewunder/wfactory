@@ -1,0 +1,310 @@
+use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::{App, Call, Ended, Event, Heard, Moment, StartedBy, Step};
+
+#[derive(Deserialize)]
+struct Input {
+    session_id: String,
+    cwd: PathBuf,
+    agent_id: Option<String>,
+    #[serde(flatten)]
+    at: At,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "hook_event_name")]
+enum At {
+    SessionStart {
+        source: Source,
+    },
+    UserPromptSubmit {
+        prompt: String,
+    },
+    PreToolUse(ToolUse),
+    PostToolUse {
+        #[serde(flatten)]
+        ran: ToolUse,
+        #[serde(default)]
+        tool_response: Value,
+    },
+    PostToolUseFailure {
+        #[serde(flatten)]
+        ran: ToolUse,
+        error: String,
+    },
+    Stop {
+        #[serde(default)]
+        stop_hook_active: bool,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    Resume,
+    Fork,
+    Compact,
+    #[serde(other)]
+    New,
+}
+
+#[derive(Deserialize)]
+struct ToolUse {
+    tool_use_id: Option<String>,
+    tool_name: String,
+    #[serde(default)]
+    tool_input: Value,
+}
+
+impl From<ToolUse> for Call {
+    fn from(ran: ToolUse) -> Call {
+        Call {
+            id: ran.tool_use_id,
+            tool: ran.tool_name,
+            input: ran.tool_input,
+        }
+    }
+}
+
+impl From<Source> for StartedBy {
+    fn from(source: Source) -> StartedBy {
+        match source {
+            Source::Resume | Source::Fork => StartedBy::Resumed,
+            Source::Compact => StartedBy::Compacted,
+            Source::New => StartedBy::New,
+        }
+    }
+}
+
+pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
+    let input: Input = serde_json::from_slice(input).ok()?;
+    let moment = match input.at {
+        At::SessionStart { source } => Moment::SessionStarts(source.into()),
+        At::UserPromptSubmit { prompt } => Moment::PromptSent { prompt },
+        At::PreToolUse(asked) => Moment::BeforeTool(asked.into()),
+        At::PostToolUse { ran, tool_response } => Moment::AfterTool {
+            call: ran.into(),
+            ended: Ended::Answered(tool_response),
+        },
+        At::PostToolUseFailure { ran, error } => Moment::AfterTool {
+            call: ran.into(),
+            ended: Ended::Failed(error),
+        },
+        At::Stop { stop_hook_active } => Moment::Stops {
+            held_before: stop_hook_active,
+        },
+    };
+    Some(Event {
+        app: App::ClaudeCode,
+        session: input.session_id,
+        subagent: input.agent_id,
+        folder: input.cwd,
+        step,
+        moment,
+    })
+}
+
+fn event_name(moment: &Moment) -> &'static str {
+    match moment {
+        Moment::SessionStarts(_) => "SessionStart",
+        Moment::PromptSent { .. } => "UserPromptSubmit",
+        Moment::BeforeTool(_) => "PreToolUse",
+        Moment::AfterTool {
+            ended: Ended::Answered(_),
+            ..
+        } => "PostToolUse",
+        Moment::AfterTool {
+            ended: Ended::Failed(_),
+            ..
+        } => "PostToolUseFailure",
+        Moment::Stops { .. } => "Stop",
+    }
+}
+
+pub fn reply(moment: &Moment, heard: &Heard) -> Option<Value> {
+    let mut reply = Map::new();
+    let mut of_event = Map::new();
+    if !heard.for_person.is_empty() {
+        reply.insert("systemMessage".into(), json!(heard.for_person.join("\n")));
+    }
+    if !heard.for_agent.is_empty() {
+        of_event.insert(
+            "additionalContext".into(),
+            json!(heard.for_agent.join("\n\n")),
+        );
+    }
+    if !heard.refusals.is_empty() {
+        let why = json!(heard.refusals.join("\n\n"));
+        if matches!(moment, Moment::BeforeTool(_)) {
+            of_event.insert("permissionDecision".into(), json!("deny"));
+            of_event.insert("permissionDecisionReason".into(), why);
+        } else {
+            reply.insert("decision".into(), json!("block"));
+            reply.insert("reason".into(), why);
+        }
+    }
+    if !of_event.is_empty() {
+        of_event.insert("hookEventName".into(), json!(event_name(moment)));
+        reply.insert("hookSpecificOutput".into(), Value::Object(of_event));
+    }
+    (!reply.is_empty()).then_some(Value::Object(reply))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hook::Answer;
+
+    fn read(fields: Value) -> Option<Event> {
+        let mut input = json!({"session_id": "s1", "cwd": "/repo/sub", "transcript_path": "/t"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        Event::read(App::ClaudeCode, input.to_string().as_bytes(), None)
+    }
+
+    fn moment(fields: Value) -> Moment {
+        read(fields).unwrap().moment
+    }
+
+    fn stop(held_before: bool) -> Event {
+        read(json!({"hook_event_name": "Stop", "stop_hook_active": held_before})).unwrap()
+    }
+
+    #[test]
+    fn what_started_a_session_is_new_resumed_or_compacted_also_for_a_word_not_known_yet() {
+        for (source, by) in [
+            ("startup", StartedBy::New),
+            ("clear", StartedBy::New),
+            ("resume", StartedBy::Resumed),
+            ("fork", StartedBy::Resumed),
+            ("compact", StartedBy::Compacted),
+            ("teleported", StartedBy::New),
+        ] {
+            assert_eq!(
+                moment(json!({"hook_event_name": "SessionStart", "source": source})),
+                Moment::SessionStarts(by),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_call_carries_its_subagent_its_input_and_how_it_ended() {
+        let call = Call {
+            id: Some(String::from("t1")),
+            tool: String::from("Bash"),
+            input: json!({"command": "false"}),
+        };
+        let fields = |event: &str| {
+            json!({
+                "hook_event_name": event, "agent_id": "a1", "tool_use_id": "t1",
+                "tool_name": "Bash", "tool_input": {"command": "false"},
+                "tool_response": {"stdout": "x"}, "error": "Exit code 1",
+            })
+        };
+        let before = read(fields("PreToolUse")).unwrap();
+        assert_eq!(before.subagent.as_deref(), Some("a1"));
+        assert_eq!(before.folder, PathBuf::from("/repo/sub"));
+        assert_eq!(before.moment, Moment::BeforeTool(call.clone()));
+        for (event, ended) in [
+            ("PostToolUse", Ended::Answered(json!({"stdout": "x"}))),
+            (
+                "PostToolUseFailure",
+                Ended::Failed(String::from("Exit code 1")),
+            ),
+        ] {
+            let call = call.clone();
+            assert_eq!(moment(fields(event)), Moment::AfterTool { call, ended });
+        }
+    }
+
+    #[test]
+    fn input_that_is_no_known_moment_is_no_event() {
+        for input in ["", "{", "[]", "{}", r#"{"hook_event_name":"Stop"}"#] {
+            assert_eq!(Event::read(App::ClaudeCode, input.as_bytes(), None), None);
+        }
+        assert_eq!(read(json!({"hook_event_name": "SubagentStop"})), None);
+    }
+
+    fn answers() -> [Answer; 5] {
+        [
+            Answer::ForAgent(String::from("one")),
+            Answer::Nothing,
+            Answer::Refusal(String::from("no")),
+            Answer::ForPerson(String::from("seen")),
+            Answer::ForAgent(String::from("two")),
+        ]
+    }
+
+    #[test]
+    fn a_refusal_before_a_call_denies_it_and_elsewhere_blocks_with_every_text_still_told() {
+        let called = json!({"tool_name": "Bash", "tool_input": {}, "error": "e"});
+        let at = |event: &str| {
+            let mut fields = called.clone();
+            fields["hook_event_name"] = json!(event);
+            fields["prompt"] = json!("p");
+            fields["source"] = json!("startup");
+            read(fields).unwrap().reply(&answers()).unwrap()
+        };
+        assert_eq!(
+            at("PreToolUse"),
+            json!({
+                "systemMessage": "seen",
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "additionalContext": "one\n\ntwo",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "no",
+                }
+            })
+        );
+        for event in ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure"] {
+            assert_eq!(
+                at(event),
+                json!({
+                    "systemMessage": "seen",
+                    "decision": "block",
+                    "reason": "no",
+                    "hookSpecificOutput": {
+                        "hookEventName": event,
+                        "additionalContext": "one\n\ntwo",
+                    }
+                })
+            );
+        }
+        assert_eq!(
+            at("SessionStart")["hookSpecificOutput"]["additionalContext"],
+            "one\n\nno\n\ntwo",
+            "a session's start cannot be refused, so the agent is told why instead"
+        );
+    }
+
+    #[test]
+    fn at_a_stop_every_text_makes_one_message_and_a_session_held_before_hears_none() {
+        assert_eq!(
+            stop(false).reply(&answers()),
+            Some(json!({
+                "systemMessage": "seen",
+                "decision": "block",
+                "reason": "one\n\nno\n\ntwo",
+            }))
+        );
+        assert_eq!(
+            stop(true).reply(&answers()),
+            Some(json!({"systemMessage": "seen"}))
+        );
+        assert_eq!(stop(true).reply(&[Answer::ForAgent("one".into())]), None);
+        for blank in [
+            Answer::Nothing,
+            Answer::ForAgent(String::from(" \n")),
+            Answer::ForPerson(String::new()),
+        ] {
+            assert_eq!(stop(false).reply(&[blank]), None);
+        }
+    }
+}

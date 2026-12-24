@@ -88,6 +88,12 @@ enum UnitState, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
+enum hook::Answer, open
+enum hook::App
+enum hook::Ended, open
+enum hook::Handler, open
+enum hook::Moment, open
+enum hook::StartedBy, open
 enum jobs::disk::DiskSpace, unnamed
 enum jobs::error::Error, unnamed
 enum jobs::types::Basis, unnamed
@@ -198,7 +204,7 @@ field Child::unit: Unit
 field ClaudeCode::effort: Option<Effort>
 field ClaudeCode::extra_args: Vec<String>
 field ClaudeCode::model: String
-field ClaudeCode::permission_mode: PermissionMode
+field ClaudeCode::permission_mode: Option<PermissionMode>
 field ClaudeCode::projects_dir: Option<std::path::PathBuf>
 field ClaudeCode::settings: Option<String>
 field Codex::effort: Option<Effort>
@@ -221,6 +227,8 @@ field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
 field Findings::why: String
+field FixGate::checks: Vec<Check>
+field FixGate::told_to_the_reviewer: Option<String>
 field FlakyTest::last_at: jiff::Timestamp
 field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
@@ -615,6 +623,31 @@ field Workspace::head: String
 field Workspace::held_by: Option<String>
 field Workspace::path: std::path::PathBuf
 field executable::ExecutableUnknown::why: String
+field hook::Answer::ForAgent::0: String
+field hook::Answer::ForPerson::0: String
+field hook::Answer::Refusal::0: String
+field hook::Call::id: Option<String>
+field hook::Call::input: serde_json::Value
+field hook::Call::tool: String
+field hook::Ended::Answered::0: serde_json::Value
+field hook::Ended::Failed::0: String
+field hook::Event::app: hook::App
+field hook::Event::folder: std::path::PathBuf
+field hook::Event::moment: hook::Moment
+field hook::Event::session: String
+field hook::Event::step: Option<hook::Step>
+field hook::Event::subagent: Option<String>
+field hook::Handler::WithStore::0: fn(&hook::Event, &mut Hand<'_>) -> anyhow::Result<hook::Answer>
+field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Moment::AfterTool::call: hook::Call
+field hook::Moment::AfterTool::ended: hook::Ended
+field hook::Moment::BeforeTool::0: hook::Call
+field hook::Moment::PromptSent::prompt: String
+field hook::Moment::SessionStarts::0: hook::StartedBy
+field hook::Moment::Stops::held_before: bool
+field hook::Step::attempt: u32
+field hook::Step::effect: i64
+field hook::Step::unit: UnitId
 field jobs::disk::DiskSpace::Known::free: u64
 field jobs::disk::DiskSpace::Known::refuse_below: u64
 field jobs::disk::DiskSpace::Known::total: u64
@@ -1464,7 +1497,11 @@ field tracker::when::When::until: Option<jiff::Timestamp>
 field wf::cli::report_command::DecisionsAsked::all: bool
 field wf::cli::report_command::DecisionsAsked::by: Option<String>
 field wf::cli::report_command::DecisionsAsked::run: Option<i64>
+field wf::install::HooksInstalled::done: wf::install::Written
+field wf::install::HooksInstalled::launcher: std::path::PathBuf
+field wf::install::HooksInstalled::path: std::path::PathBuf
 field wf::install::McpInstalled::done: wf::install::Written
+field wf::install::McpInstalled::hooks: wf::install::HooksInstalled
 field wf::install::McpInstalled::launcher: std::path::PathBuf
 field wf::install::McpInstalled::path: std::path::PathBuf
 field wf::install::McpJsonDrift::found: wf::install::Found
@@ -1509,6 +1546,7 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
@@ -1571,6 +1609,7 @@ fn Factory::needs_github_sign_in(self) -> Factory, in impl Factory
 fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
+fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
 fn Factory::owner_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
@@ -1733,6 +1772,7 @@ fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
+fn Resolver::patterns(&self) -> &[String], in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
 fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String>, impl IntoIterator<Item = impl Into<String>>) -> Resolver, in impl Resolver
@@ -1903,11 +1943,13 @@ fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
+fn Worker::leaves_permission_mode_to_wf(&self) -> bool
 fn Worker::plan(&self) -> Option<Plan>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>
 fn Worker::rate_limits(&self, &str) -> lane::usage::RateLimits
 fn Worker::read(&self, &std::path::Path) -> Transcript, required
+fn Worker::sets_without_showing(&self) -> Vec<&'static str>
 fn Worker::sign_in(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<lane::sign_in::WorkerSignIn>
 fn Worker::speaks_mcp(&self) -> bool
 fn Worker::validate(&self, &SessionEnv) -> Result<(), String>
@@ -2113,6 +2155,7 @@ impl Clone for Ensured
 impl Clone for FailedAt
 impl Clone for FailureNames
 impl Clone for Findings
+impl Clone for FixGate
 impl Clone for FlakyTest
 impl Clone for Gathered
 impl Clone for Gh
@@ -2212,6 +2255,15 @@ impl Clone for WordsFrom
 impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
+impl Clone for hook::Answer
+impl Clone for hook::App
+impl Clone for hook::Call
+impl Clone for hook::Ended
+impl Clone for hook::Event
+impl Clone for hook::Handler
+impl Clone for hook::Moment
+impl Clone for hook::StartedBy
+impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::Ended
@@ -2372,6 +2424,10 @@ impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
 impl Copy for WordsFrom
+impl Copy for hook::App
+impl Copy for hook::Handler
+impl Copy for hook::StartedBy
+impl Copy for hook::Step
 impl Copy for lane::journal::SessionsUsedUp
 impl Copy for lane::owner_calls::UnitsSpan
 impl Copy for lane::sign_in::WorkerSignIn
@@ -2453,6 +2509,7 @@ impl Eq for Ensured
 impl Eq for FailedAt
 impl Eq for FailureNames
 impl Eq for Findings
+impl Eq for FixGate
 impl Eq for FlakyTest
 impl Eq for Gathered
 impl Eq for Gh
@@ -2543,6 +2600,10 @@ impl Eq for WordsFrom
 impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
+impl Eq for hook::Answer
+impl Eq for hook::App
+impl Eq for hook::StartedBy
+impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::Ended
@@ -2743,6 +2804,7 @@ impl PartialEq for Ensured
 impl PartialEq for FailedAt
 impl PartialEq for FailureNames
 impl PartialEq for Findings
+impl PartialEq for FixGate
 impl PartialEq for FlakyTest
 impl PartialEq for Gathered
 impl PartialEq for Gh
@@ -2834,6 +2896,14 @@ impl PartialEq for WordsFrom
 impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for hook::Answer
+impl PartialEq for hook::App
+impl PartialEq for hook::Call
+impl PartialEq for hook::Ended
+impl PartialEq for hook::Event
+impl PartialEq for hook::Moment
+impl PartialEq for hook::StartedBy
+impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::Ended
@@ -2984,6 +3054,7 @@ impl Worker for ClaudeCode
 impl Worker for Codex
 impl Worker for Script
 impl clap::Args for wf::cli::report_command::DecisionsAsked
+impl clap::ValueEnum for hook::App
 impl lane::clock::Clock for SystemClock
 impl machines::Machine for UnitState
 impl serde::Deserialize for Ask
@@ -3190,6 +3261,7 @@ impl serde::Serialize for tracker::when::Together
 impl serde::Serialize for tracker::when::UnitForeseen
 impl serde::Serialize for tracker::when::When
 impl serde::Serialize for wf::install::Found
+impl serde::Serialize for wf::install::HooksInstalled
 impl serde::Serialize for wf::install::McpInstalled
 impl serde::Serialize for wf::install::McpJsonDrift
 impl serde::Serialize for wf::install::ShimInstalled
@@ -3244,6 +3316,7 @@ impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
+impl std::fmt::Debug for FixGate
 impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
@@ -3346,6 +3419,14 @@ impl std::fmt::Debug for WordsFrom
 impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
+impl std::fmt::Debug for hook::Answer
+impl std::fmt::Debug for hook::App
+impl std::fmt::Debug for hook::Call
+impl std::fmt::Debug for hook::Ended
+impl std::fmt::Debug for hook::Event
+impl std::fmt::Debug for hook::Moment
+impl std::fmt::Debug for hook::StartedBy
+impl std::fmt::Debug for hook::Step
 impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
 impl std::fmt::Debug for jobs::machine::BadMachineFile
@@ -3489,6 +3570,7 @@ impl std::fmt::Debug for tracker::when::UnitForeseen
 impl std::fmt::Debug for tracker::when::When
 impl std::fmt::Debug for wf::cli::report_command::DecisionsAsked
 impl std::fmt::Debug for wf::install::Found
+impl std::fmt::Debug for wf::install::HooksInstalled
 impl std::fmt::Debug for wf::install::McpInstalled
 impl std::fmt::Debug for wf::install::McpJsonDrift
 impl std::fmt::Debug for wf::install::ShimInstalled
@@ -3519,6 +3601,7 @@ impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
+impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
@@ -3593,6 +3676,8 @@ impl strum::EnumIter for UnitState
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
+impl strum::IntoStaticStr for hook::Answer
+impl strum::IntoStaticStr for hook::Moment
 struct Answer, open
 struct Ask, open
 struct Build, open
@@ -3613,6 +3698,7 @@ struct Factory
 struct FailedAt, open
 struct FailureNames
 struct Findings, open
+struct FixGate, open
 struct FlakyTest, open
 struct Gathered
 struct Gh, open
@@ -3687,6 +3773,9 @@ struct Workspace, open
 struct Writer<'c>
 struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
+struct hook::Call, open
+struct hook::Event, open
+struct hook::Step, open
 struct jobs::machine::BadMachineFile, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
@@ -3797,6 +3886,7 @@ struct tracker::when::Together, unnamed
 struct tracker::when::UnitForeseen, unnamed
 struct tracker::when::When, unnamed
 struct wf::cli::report_command::DecisionsAsked, unnamed
+struct wf::install::HooksInstalled, unnamed
 struct wf::install::McpInstalled, unnamed
 struct wf::install::McpJsonDrift, unnamed
 struct wf::install::ShimInstalled, unnamed
@@ -3815,6 +3905,7 @@ type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
+type GateOrWhyNone = Result<FixGate, String>
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, String>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
@@ -4074,6 +4165,23 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant hook::Answer::ForAgent(), open
+variant hook::Answer::ForPerson(), open
+variant hook::Answer::Nothing, open
+variant hook::Answer::Refusal(), open
+variant hook::App::ClaudeCode, open
+variant hook::Ended::Answered(), open
+variant hook::Ended::Failed(), open
+variant hook::Handler::WithStore(), open
+variant hook::Handler::WithoutStore(), open
+variant hook::Moment::AfterTool {}, open
+variant hook::Moment::BeforeTool(), open
+variant hook::Moment::PromptSent {}, open
+variant hook::Moment::SessionStarts(), open
+variant hook::Moment::Stops {}, open
+variant hook::StartedBy::Compacted, open
+variant hook::StartedBy::New, open
+variant hook::StartedBy::Resumed, open
 variant jobs::disk::DiskSpace::Known {}
 variant jobs::disk::DiskSpace::Unknown {}
 variant jobs::error::Error::AlreadyEnded {}
