@@ -610,6 +610,17 @@ impl Room {
                 *name = JobName::of_another_factory();
             }
         }
+        for ticket in &mut self.line {
+            let asker = ticket.asker.take();
+            if asker
+                .as_ref()
+                .is_some_and(|asker| !asker.starts_with(own_prefix))
+            {
+                ticket.wait = JobName::of_another_factory();
+            } else {
+                ticket.asker = asker;
+            }
+        }
     }
 
     pub fn holding_only_the_largest_returns(mut self) -> Room {
