@@ -1578,6 +1578,7 @@ fn Cx::state_dir(&self) -> &'a std::path::Path, in impl<'a> Cx<'a>
 fn Cx::unit(&self) -> UnitId, in impl<'a> Cx<'a>
 fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>, in impl Cx<'_>
 fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>, in impl Cx<'_>
+fn Cx::went_on_without_observing(&self, &str) -> Result<bool, Stop>, in impl Cx<'_>
 fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>

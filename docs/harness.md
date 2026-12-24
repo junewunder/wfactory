@@ -18,6 +18,7 @@ The person the factory works for is its **owner**.
   A **session** is a step in it, as running a command or a check is: the program decides what the session is asked, what it is handed to read, which checks and jobs it may run, and what happens to what it hands in.
   Each step is journaled, so a killed program replays to where it stopped.
   Read what a step's input depends on in the work tree, such as the checks a session may run, with `cx.observe`: a replay answers with the reading it journaled, since by then the tree holds what the session wrote.
+  Another process may finish an attempt, as a lane does for a unit an owner's session took, so a step that depends on a process's own settings asks `cx.went_on_without_observing` first: true means the attempt began without that reading and must go on without it.
   A check on random inputs takes its seed from a `cx.observe` made after the session has submitted, passed in the check's command, so that no session can find it and the lander uses the one the lane passed with.
 - **Check**: a command whose exit status judges the work.
   A session's word never does.
