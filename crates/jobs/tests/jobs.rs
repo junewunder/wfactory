@@ -3211,6 +3211,99 @@ fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Syst
         .admitting_apart_in(dir)
 }
 
+fn with_a_prompt(request: Request, ending: &str) -> Request {
+    let prompt = format!("{}{ending}", "Greet the world.\n".repeat(4_200));
+    assert!(prompt.len() > 70_000);
+    Request {
+        command: ["claude", &prompt, "--model", "opus"]
+            .map(String::from)
+            .into(),
+        ..request
+    }
+}
+
+#[test]
+fn a_launch_with_a_long_prompt_logs_little_of_it_and_its_row_keeps_it_whole() {
+    let fixture = Fixture::new();
+    let machine = machine_in(fixture.dir.path(), "exit 0", "exit 0");
+    let request = with_a_prompt(fixture.request(), "");
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &machine)
+            .launch(&request, "lane", at(0))
+            .unwrap()
+    });
+    assert_eq!(job.state, State::Launching);
+    let mut store = fixture.store();
+    let (kept, _) = Jobs::new(&mut store, &machine).show(job.id).unwrap();
+    assert_eq!(kept.spec.command, request.command);
+    let argv = &capture.named(LAUNCHED_EVENT)[0]["argv"];
+    assert!(argv.ends_with(r#", "--model", "opus"]"#), "{argv}");
+    assert_eq!(capture.named("os.run").len(), 1);
+    let logged = capture.0.lock().unwrap();
+    let bytes: usize = logged
+        .iter()
+        .map(|(name, fields)| name.len() + serde_json::to_string(fields).unwrap().len())
+        .sum();
+    assert!(
+        bytes < 2_000,
+        "log commands through os::logged_argv: {bytes} bytes in {logged:#?}"
+    );
+}
+
+#[test]
+fn a_launch_that_fails_logs_little_of_a_long_prompt() {
+    let fixture = Fixture::new();
+    let machine = machine_in(fixture.dir.path(), "exit 0", "exit 0")
+        .with_systemd_run("/nonexistent/systemd-run");
+    let request = with_a_prompt(fixture.request(), "");
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &machine)
+            .launch(&request, "lane", at(0))
+            .unwrap()
+    });
+    assert_eq!(job.state, State::Lost);
+    for (name, fields) in capture.0.lock().unwrap().iter() {
+        for (field, value) in fields {
+            assert!(value.len() < 1_500, "{name} {field}: {value}");
+        }
+    }
+}
+
+#[test]
+fn a_refusal_and_a_wait_log_a_long_prompt_as_its_launch_does_and_tell_two_prompts_apart() {
+    let fixture = Fixture::new();
+    let argv_of = |ending: &str| {
+        let request = with_a_prompt(fixture.needing(6), ending);
+        let ((), capture) = captured(|| {
+            let mut store = fixture.store();
+            let mut jobs = Jobs::new(&mut store, &fixture.os);
+            fixture.os.set_available(gib(5));
+            no_room(jobs.launch(&request, "lane", at(0)));
+            let mut wait = WaitForRoom::new();
+            no_room(jobs.launch_or_wait(&request, "lane", &mut wait, at(0)));
+            fixture.os.set_available(gib(40));
+            jobs.launch_or_wait(&request, "lane", &mut wait, at(15))
+                .unwrap();
+        });
+        let argvs: BTreeSet<String> = [
+            REFUSED_EVENT,
+            WAITS_FOR_ROOM_EVENT,
+            FOUND_ROOM_EVENT,
+            LAUNCHED_EVENT,
+        ]
+        .iter()
+        .map(|event| capture.named(event)[0]["argv"].clone())
+        .collect();
+        assert_eq!(argvs.len(), 1, "{argvs:?}");
+        argvs.into_iter().next().unwrap()
+    };
+    let one = argv_of("one");
+    assert!(one.len() < 1_000, "{one}");
+    assert_ne!(one, argv_of("two"));
+}
+
 #[test]
 fn a_launch_made_only_to_be_killed_by_the_test_that_starts_it() {
     let Some(dir) = std::env::var_os(LAUNCHES_UNTIL_KILLED).map(PathBuf::from) else {

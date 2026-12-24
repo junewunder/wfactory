@@ -1056,4 +1056,39 @@ gpu    unset, admits all  -         0"#
         assert_eq!(seen, [("/work/b", None, 2), ("/work/a", Some("t1"), 1)]);
         assert_eq!(refused[0].why, "full");
     }
+
+    #[test]
+    fn a_log_of_whole_commands_and_one_of_cut_commands_name_the_same_waits_and_refusals() {
+        let command = |ending: &str| {
+            let prompt = format!("{}{ending}", "Greet the world. ".repeat(4_000));
+            vec![String::from("claude"), prompt]
+        };
+        let whole = |command: &[String]| format!("{command:?}");
+        let answers = |argv: &dyn Fn(&[String]) -> String| {
+            let event = |id: i64, name: &str, ending: &str| {
+                let fields = json!({
+                    "argv": argv(&command(ending)), "dir": "/work", "wait": ending, "pid": 7,
+                    "waited_ms": 0, "why": "no room: full",
+                });
+                logged(id, id, name, fields)
+            };
+            let refusals = ["one", "two", "two"]
+                .iter()
+                .zip(1..)
+                .map(|(ending, id)| event(id, jobs::REFUSED_EVENT, ending))
+                .collect::<Vec<_>>();
+            let launches = [event(4, jobs::LAUNCHED_EVENT, "one")];
+            let beats = ["one", "two"].map(|ending| event(5, jobs::WAITS_FOR_ROOM_EVENT, ending));
+            let over = [event(6, jobs::FOUND_ROOM_EVENT, "one")];
+            let mut refused = refused_among(&refusals, &launches);
+            let mut waiting = waiting_among(&beats, &over, &|_| true);
+            assert_eq!((refused.len(), waiting.len()), (1, 1));
+            for shown in [&mut refused[0].argv, &mut waiting[0].argv] {
+                assert_eq!(*shown, argv(&command("two")));
+                shown.clear();
+            }
+            (refused, waiting)
+        };
+        assert_eq!(answers(&whole), answers(&os::logged_argv));
+    }
 }

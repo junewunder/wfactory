@@ -524,7 +524,7 @@ impl<'a> Jobs<'a> {
             name = name.as_str(),
             tag = request.tag,
             actor,
-            argv = format!("{:?}", request.command),
+            argv = os::logged_argv(&request.command),
             dir = %request.dir.display(),
             memory_needed = request.memory_needed,
             memory_size = admitted.expected.as_ref().map(|expected| expected.size),
@@ -1029,7 +1029,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
     tracing::info!(
         name: "job.refused",
         machine = State::NAME,
-        argv = format!("{:?}", request.command),
+        argv = os::logged_argv(&request.command),
         dir = %request.dir.display(),
         tag = request.tag,
         memory_needed = request.memory_needed,

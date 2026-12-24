@@ -319,7 +319,7 @@ impl<'w> WaitForRoom<'w> {
             Heard::Refused { request, no_room } => {
                 if from == State::Asking {
                     self.is_named_at(now);
-                    self.argv = format!("{:?}", request.command);
+                    self.argv = os::logged_argv(&request.command);
                     self.dir = request.dir.display().to_string();
                     self.tag.clone_from(&request.tag);
                     self.began = Some(now);
