@@ -14,6 +14,7 @@ pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
 pub const FILES_ENV: &str = "WF_TEST_FILES";
+const STATE_DIR_ENV: &str = "WF_STATE_DIR";
 
 const SWEEP: &str = r#"
 printf '%s\n' "$WF_TEST_SERVICES" | while IFS= read -r service; do
@@ -33,7 +34,9 @@ while kill -0 "$WF_TEST_OWNER" 2>/dev/null; do sleep 1; done
 
 pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
     let mut command = Command::new(program);
-    command.env(os::ADMISSION_DIR_ENV, world);
+    command
+        .env(os::ADMISSION_DIR_ENV, world)
+        .env_remove(STATE_DIR_ENV);
     command
 }
 
@@ -109,4 +112,20 @@ impl Drop for OwnedServices {
 )]
 fn tracing_free_warning(text: &str) {
     eprintln!("test-services: {text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_in_a_world_of_its_own_does_not_take_a_surrounding_factorys_state_for_its_own() {
+        let command = command_in_world("true", Path::new("/a/world"));
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == STATE_DIR_ENV && value.is_none()),
+            "Remove {STATE_DIR_ENV} in `command_in_world`: a test run by a trial's gate would read there that it is a trial"
+        );
+    }
 }
