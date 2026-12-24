@@ -468,6 +468,32 @@ fn a_conflict_in_a_file_a_resolver_settles_is_pushed_gated_and_merged_with_no_se
 }
 
 #[test]
+fn a_change_to_a_file_the_branch_deleted_merges_with_no_session_when_a_resolver_deletes_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    support::push_elsewhere(&harness.origin, LIST, "first\n");
+    let id = add(&harness, "keeps-deleted");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(LIST, "first\nours\n")
+    });
+    lane.work(Mode::Once);
+    assert_eq!(origin_file(&harness, &gh.head_of(1), LIST), "first\nours");
+    support::push_deletion_elsewhere(&harness.origin, LIST);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    let head = gh.head_of(1);
+    let files = support::git(&harness.origin, &["ls-tree", "--name-only", &head]);
+    assert!(!files.lines().any(|file| file == LIST), "{files}");
+    assert_eq!(origin_file(&harness, &head, GREETING), "hello, world");
+}
+
+#[test]
 fn a_base_that_keeps_moving_into_a_conflict_a_resolver_settles_still_uses_up_the_conflict_rounds() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
