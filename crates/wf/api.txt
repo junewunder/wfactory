@@ -1007,9 +1007,11 @@ field lane::pull_request::CheckState::conclusion: Option<String>
 field lane::pull_request::CheckState::context: Option<String>
 field lane::pull_request::CheckState::details_url: Option<String>
 field lane::pull_request::CheckState::name: Option<String>
+field lane::pull_request::CheckState::started_at: Option<String>
 field lane::pull_request::CheckState::state: Option<String>
 field lane::pull_request::CheckState::status: Option<String>
 field lane::pull_request::CheckState::target_url: Option<String>
+field lane::pull_request::CheckState::workflow_name: Option<String>
 field lane::pull_request::Comment::author: Option<lane::pull_request::Author>
 field lane::pull_request::Comment::body: String
 field lane::pull_request::Comment::id: String
