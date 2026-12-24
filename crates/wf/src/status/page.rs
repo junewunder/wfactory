@@ -317,7 +317,12 @@ impl<'a> Page<'a> {
         }
         html.markup("<ul class=\"items\">\n");
         for line in status.members() {
-            self.lane(html, line);
+            let goal = status
+                .goal_lanes
+                .iter()
+                .find(|goal| goal.line.lane == line.lane)
+                .map(|goal| &goal.goal);
+            self.lane(html, line, goal);
         }
         for line in &status.owner_sessions {
             html.markup("<li><h3>Your session ")
@@ -360,13 +365,21 @@ impl<'a> Page<'a> {
         html.markup("</section>\n");
     }
 
-    fn lane(&self, html: &mut Html, line: &LaneLine) {
-        html.markup("<li><h3>").text(&line.lane).markup(" ");
+    fn lane(&self, html: &mut Html, line: &LaneLine, goal: Option<&tracker::GoalLane>) {
+        html.markup("<li><h3>");
+        if let Some(goal) = goal {
+            html.text(&goal.name).markup(", ");
+        }
+        html.text(&line.lane).markup(" ");
         html.markup(if line.running {
             "<span class=\"quiet\">running</span></h3>"
         } else {
             "<span class=\"down\">down</span></h3>"
         });
+        if let Some(goal) = goal {
+            self.said(html, &goal.goal.text);
+            html.quiet(&crate::up::readings(goal));
+        }
         if let Some(unit) = line.unit.map(UnitId) {
             self.unit(html, unit, self.title_of(unit));
             self.step(

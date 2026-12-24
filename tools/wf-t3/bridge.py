@@ -178,8 +178,10 @@ def machine_view(name, command, local=None):
         return dict(machine=host(name, command), error=unreachable_reason(name, e), unreachable=True)
     except Exception as e:
         return {'machine': host(name, command), 'error': str(e)[-400:]}
-    lanes = [{k: l.get(k) for k in ('lane', 'unit', 'step', 'since', 'running', 'left_down')} for l in s.get('lanes') or []]
-    return dict(machine=host(name, command), run=s.get('run'), active=active(s), attended=s.get('attended'), counts=s.get('counts'), lanes=lanes,
+    fields = ('lane', 'unit', 'step', 'since', 'running', 'left_down')
+    lanes = [{k: l.get(k) for k in fields} for l in s.get('lanes') or []]
+    goal_lanes = [{k: l.get(k) for k in ('name', 'label', 'state', 'goal', 'first_reading', 'latest_reading', 'started_by') + fields} for l in s.get('goal_lanes') or []]
+    return dict(machine=host(name, command), run=s.get('run'), active=active(s), attended=s.get('attended'), counts=s.get('counts'), lanes=lanes, goal_lanes=goal_lanes,
                 needs_the_owner=s.get('needs_the_owner'), waits=s.get('waits'),
                 broken_branch=s.get('broken_branch'), github=s.get('github'), faults=s.get('faults'))
 
@@ -598,7 +600,7 @@ def stop():
         return dict(run=status().get('run'), machines=views())
 
 
-ACTIONS = [['tracker', verb] for verb in ('requeue', 'park', 'unpark', 'prioritize', 'answer', 'drop', 'note')] + [['resize'], ['up'], ['down']]
+ACTIONS = [['tracker', verb] for verb in ('requeue', 'park', 'unpark', 'prioritize', 'answer', 'drop', 'note')] + [['resize'], ['goal-lane'], ['up'], ['down']]
 ACTION_NAMES = ', '.join(' '.join(command) for command in ACTIONS)
 WAIT_IN_SHELL = 'Run up --when-quiet in a shell on that machine with --by NAME --note WHY. The wait can outlast the tool timeout.'
 
@@ -638,7 +640,7 @@ tools = [
     tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.',
          dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1})),
     tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.'),
-    tool('overseer_status', 'Every machine\'s run, lanes, counts, what waits on the owner and how its last hours compare with the day before (trend), for check-ins. Changes nothing.'),
+    tool('overseer_status', 'Every machine\'s run, lanes, lanes for one goal, counts, what waits on the owner and how its last hours compare with the day before (trend), for check-ins. Changes nothing.'),
     tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
     tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
          dict(args={'type': 'array', 'items': string, 'minItems': 1}, why=string, machine=string), ['args', 'why'])]

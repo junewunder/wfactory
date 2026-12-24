@@ -156,6 +156,11 @@ impl Factory {
                     resize(*run, (*from, *to), &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::GoalLane(command) => {
+                crate::run(&cli.global, "goal-lane", |state_dir, clock, out| {
+                    self.goal_lane(command, &acting, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Grant(args) => {
                 crate::run(&cli.global, "grant", |state_dir, clock, out| {
                     grant(args, &acting, state_dir, clock, out)

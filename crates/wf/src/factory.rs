@@ -1,5 +1,6 @@
 mod clock;
 mod dispatch;
+mod goal_lane;
 mod in_flight;
 mod install;
 mod keeper;

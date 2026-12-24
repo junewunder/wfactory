@@ -3849,3 +3849,61 @@ fn status_says_that_claims_are_held_and_reports_no_idle_lane_for_it_then_or_righ
     );
     assert_eq!(keys(&mut store, 5600), ["idle_with_work", "queue_short"]);
 }
+
+#[test]
+fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let run = up(&mut store, 0);
+    let overseer = tracker::Acting::new("overseer-1", "slow checks").unwrap();
+    let mut runs = Runs::new(&mut store).acting(&overseer);
+    let started = tracker::NewGoalLane {
+        name: "trim-tests",
+        label: "slow",
+        kind: None,
+        goal: "tests under 1475 seconds",
+        reading: Some(1912.0),
+    };
+    let lane = runs.start_goal_lane(&started, at(1)).unwrap();
+    runs.read_lane_goal("trim-tests", 1600.5, at(3)).unwrap();
+    start_member(&mut store, &os, run.id, (lane.seat, 1), 4);
+    let shown = status(&mut store, &os, at(6), None, &NO_SCOPES, None).unwrap();
+    assert_eq!(shown.lanes.len(), 1, "it is not one of the run's lanes");
+    let text = crate::output::Render::human(&shown);
+    let time = |second| {
+        at(second)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string()
+    };
+    for line in [
+        format!(
+            "lanes for one goal:\n  trim-tests ({}), only slow: running",
+            lane.holder
+        ),
+        String::from("    goal: tests under 1475 seconds\n"),
+        String::from("    started by overseer-1 at "),
+        format!("    first reading 1912 at {}", time(1)),
+        String::from(", latest 1600.5 at "),
+    ] {
+        assert!(text.contains(&line), "{line:?} in\n{text}");
+    }
+    let json = serde_json::to_value(&shown).unwrap();
+    let goal_lane = &json["goal_lanes"][0];
+    for (field, value) in [
+        ("/name", serde_json::json!("trim-tests")),
+        ("/state", serde_json::json!("working")),
+        ("/running", serde_json::json!(true)),
+        ("/goal/text", serde_json::json!("tests under 1475 seconds")),
+        ("/goal/why", serde_json::json!("slow checks")),
+        ("/first_reading/value", serde_json::json!(1912.0)),
+        ("/latest_reading/value", serde_json::json!(1600.5)),
+    ] {
+        assert_eq!(
+            goal_lane.pointer(field),
+            Some(&value),
+            "{field}: {goal_lane}"
+        );
+    }
+}
