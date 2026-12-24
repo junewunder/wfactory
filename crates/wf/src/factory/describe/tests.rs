@@ -10,7 +10,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 45] = [
+const EXAMPLES: [(&str, Sets); 46] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -105,6 +105,7 @@ const EXAMPLES: [(&str, Sets); 45] = [
             lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap(),
         ])
     }),
+    ("undoes_with", |f| f.undoes_with("unfold")),
 ];
 
 const NOT_SHOWN: [(&str, &str); 2] = [
@@ -424,6 +425,35 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
     assert_eq!(
         said["functions"],
         json!([{"name": "sweep", "every": "5m", "chosen_by": "factory"}])
+    );
+}
+
+#[test]
+fn only_the_kind_that_undoes_landed_units_says_so() {
+    let factory = Factory::new("f")
+        .program("fold", works_nothing)
+        .program("unfold", works_nothing)
+        .undoes_with("unfold");
+    let said = json_of(&factory);
+    let undoes: Vec<_> = said["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| (kind["kind"].clone(), kind["undoes_landed_units"].clone()))
+        .collect();
+    assert_eq!(
+        undoes,
+        [
+            (json!("fold"), json!(false)),
+            (json!("unfold"), json!(true))
+        ]
+    );
+    let human = human_of(&factory);
+    let shown = "; tracker undo adds units of it";
+    let lines: Vec<&str> = human.lines().filter(|line| line.contains(shown)).collect();
+    assert!(
+        matches!(lines[..], [line] if line.trim_start().starts_with("unfold ")),
+        "{human}"
     );
 }
 

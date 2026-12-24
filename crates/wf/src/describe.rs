@@ -95,6 +95,7 @@ pub struct KindShown {
     pub lanes: Vec<Printable>,
     pub lanes_that_may_take_it: Vec<Printable>,
     pub expected_to_take: Option<Time>,
+    pub undoes_landed_units: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -392,6 +393,9 @@ impl KindShown {
         };
         if let Some(expected) = &self.expected_to_take {
             says.push_str(&format!("; expected to take {expected}"));
+        }
+        if self.undoes_landed_units {
+            says.push_str("; tracker undo adds units of it");
         }
         if !self.has_program {
             says.push_str("; the factory has no program for it");

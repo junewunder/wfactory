@@ -94,7 +94,10 @@ impl Resolver {
     }
 
     pub fn patterns(&self) -> &[String] {
-        self.settles.patterns()
+        match &self.how {
+            How::Settles { files, .. } => files.patterns(),
+            How::WritesAgain(file) => std::slice::from_ref(&file.path),
+        }
     }
 
     pub fn settles(&self, path: &str) -> bool {
@@ -588,6 +591,15 @@ mod tests {
         git.run(dir, &["add", "-A"]).unwrap();
         let commit = ["commit", "-q", "-m", file];
         git.run(dir, &[&AUTHOR[..], &commit].concat()).unwrap();
+    }
+
+    #[test]
+    fn a_resolver_of_either_kind_names_the_files_it_settles() {
+        let settles = Resolver::new("list", ["*.list", "all.txt"], |_, _| Ok(())).unwrap();
+        assert_eq!(settles.patterns(), ["*.list", "all.txt"]);
+        let writes = Resolver::writes_again("listing", LISTING, "sh", ["-c", "true"]);
+        assert_eq!(writes.patterns(), [LISTING]);
+        assert!(writes.settles(LISTING));
     }
 
     #[test]
