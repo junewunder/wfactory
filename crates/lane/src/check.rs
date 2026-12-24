@@ -13,6 +13,7 @@ use crate::build::{Build, Built};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
 use crate::name_pattern::{BadNamePattern, NamePattern};
+use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
@@ -686,25 +687,8 @@ impl Cx<'_> {
         };
         self.step(CHECK_STEP, &input, |cx, _| {
             let diffed_from = cx.own_changes_start(&workspace.base, candidate.commit())?;
-            let listed = cx
-                .git()
-                .run(
-                    &cx.repo.root,
-                    &[
-                        "diff",
-                        "--name-only",
-                        "--no-renames",
-                        "-z",
-                        &diffed_from,
-                        candidate.commit(),
-                    ],
-                )
-                .map_err(Error::from)?;
-            let changed: Vec<String> = listed
-                .split('\0')
-                .filter(|path| !path.is_empty())
-                .map(String::from)
-                .collect();
+            let changed =
+                changed_files(&cx.git(), &cx.repo.root, &diffed_from, candidate.commit())?;
             let record = CheckRecord {
                 check: String::from(MAY_CHANGE_CHECK),
                 tree: Some(cx.tree_of(candidate.commit())?),
@@ -1116,8 +1100,13 @@ mod tests {
     fn only_a_passing_check_or_the_lander_reading_one_back_makes_a_checked() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut makers = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(&src).unwrap() {
-            let path = entry.unwrap().path();
+        let mut left = vec![src];
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                let inside = std::fs::read_dir(&path).unwrap();
+                left.extend(inside.map(|entry| entry.unwrap().path()));
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             let makes = text.lines().any(|line| {
                 let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();

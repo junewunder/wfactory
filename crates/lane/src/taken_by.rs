@@ -386,6 +386,7 @@ impl Cx<'_> {
                         n,
                         tool = tool.name,
                         input = tool.input,
+                        refused = crate::CallRefused::to_log(&tool.refusals),
                         "session.tool"
                     );
                 }

@@ -2,14 +2,14 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use py_to_rs_factory::{Case, Recording, SOURCES, written_input};
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context};
 use wf::{
-    Ask, Check, Cx, Findings, Gathered, Outcome, PreviousRefusal, Ran, Rebase, Refusal, Run,
-    RunCheck, Said, SignedDuration, Stop, Unit, Verdict, Workspace,
+    Answer, Ask, Check, Cx, Findings, Gathered, Outcome, PreviousRefusal, Ran, Rebase, Refusal,
+    Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict, Workspace,
 };
 
+use crate::answered::{WAIVE, opening, ruling_of};
 use crate::committed::Committed;
 use crate::compare::{
     FOUND, IF_WRITTEN, LIBRARY_AT, RECORDING_AT, SEED, module_and_function, seed_shown_in,
@@ -17,14 +17,37 @@ use crate::compare::{
 };
 use crate::keep_found::{INPUT, KEEP_FOUND, PORT_AT};
 use crate::record::{RECORDED, file_name};
+use crate::rulings_said::{
+    RULINGS, needs_confirmation, told as rulings_told, told_of, usable_rulings,
+};
+use crate::starts_no_program::STARTS_NO_PROGRAM_COMMAND;
+use crate::{
+    Bench, Case, Library, Recording, Ruling, Rulings, SOURCES, Wants, short_source, written_input,
+};
 
 pub const KIND: &str = "port";
+pub const CHECK_LEFT_OUT_ENV: &str = "PY_TO_RS_FACTORY_CHECK_LEFT_OUT";
+pub const CHECKS: [&str; 10] = [
+    RECORDING_IS_WHOLE,
+    ORIGINAL_AS_RECORDED,
+    MAY_CHANGE,
+    RULINGS_HELD,
+    WRITTEN,
+    COMPARISON,
+    STARTS_NO_PROGRAM,
+    FOUND_HELD,
+    FOUND_COMPARISON,
+    DRAWN_COMPARISON,
+];
 pub const PAYLOAD_EXAMPLE: &str = r#"{"function":"catalogue.text_key:text_key"}"#;
 
 const ROUNDS: usize = 3;
+const MAY_CHANGE: &str = "may change";
+const RECORDING_IS_WHOLE: &str = "recording is whole";
 const COMPARISON: &str = "comparison";
 const ORIGINAL_AS_RECORDED: &str = "original as recorded";
 const WRITTEN: &str = "port written";
+const STARTS_NO_PROGRAM: &str = "starts no program";
 const FOUND_HELD: &str = "found cases held";
 const FOUND_COMPARISON: &str = "found cases";
 const DRAWN_COMPARISON: &str = "drawn comparison";
@@ -34,17 +57,25 @@ const FOUND_BEFORE: &str = "the cases found before";
 const KEPT: &str = "the cases kept";
 const GATHERED_SOURCE: &str = "original.md";
 const GATHERED_RECORDING: &str = "recording.txt";
+const RULINGS_HELD: &str = "rulings held";
+const SOURCE_ASKED_ABOUT: &str = "the source the owner is asked about";
+const WAIVER_LANDED: &str = "the waiver that landed";
+const RULED: &str = "what the owner ruled";
+const GATHERED_RULINGS: &str = "rulings.txt";
+const GATHERED_ANSWERS: &str = "rulings_since.txt";
 const GATHERED_LAST_TRY: &str = "last_try.rs";
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Payload {
-    function: String,
+pub struct Payload {
+    pub function: String,
 }
 
+#[derive(Clone)]
 struct Wanted {
     module: String,
     function: String,
+    left_out: Option<&'static str>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,26 +84,201 @@ struct Kept {
     said: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Waiver {
+    question: i64,
+    words: String,
+    needs_confirmation: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Ruled {
+    rulings: Rulings,
+    file: Option<String>,
+    adds_to_the_landed: bool,
+    heard: String,
+}
+
 struct Refused<'a> {
     seed: u64,
     port_at: &'a str,
 }
 
 impl Wanted {
+    fn is_checked(&self, check: &str) -> bool {
+        self.left_out != Some(check)
+    }
+
     fn original(&self) -> String {
         format!("{}:{}", self.module, self.function)
     }
 
     fn port(&self) -> String {
-        format!("ports/{}.rs", file_name(&self.original()))
+        port_path(&self.original())
     }
 
     fn recording(&self) -> String {
-        format!("{RECORDED}/{}", file_name(&self.original()))
+        recording_path(&self.original())
     }
 
     fn found(&self) -> String {
         format!("{FOUND}/{}", file_name(&self.original()))
+    }
+
+    fn rulings(&self) -> String {
+        rulings_path(&self.original())
+    }
+
+    fn landed_rulings(&self, landed: &Committed<'_>) -> anyhow::Result<(Option<String>, Rulings)> {
+        let path = self.rulings();
+        let file = landed.read_if_there(&path)?;
+        let rulings = usable_rulings(file.clone(), &path, &self.original())?;
+        Ok((file, rulings))
+    }
+
+    fn landed_waiver(&self, landed: &Committed<'_>) -> anyhow::Result<Option<Waiver>> {
+        let (_, rulings) = self.landed_rulings(landed)?;
+        let Some(waiver) = rulings.waiver() else {
+            return Ok(None);
+        };
+        Ok(Some(Waiver {
+            question: waiver.question,
+            words: waiver.words.clone(),
+            needs_confirmation: waiver.needs_confirmation(&self.original(), &library_at(landed)?),
+        }))
+    }
+
+    fn source_asked_about(&self, landed: &Committed<'_>) -> anyhow::Result<String> {
+        let library = library_at(landed)?;
+        let function = library
+            .function(&self.module, &self.function)
+            .map_err(anyhow::Error::msg)?;
+        Ok(short_source(&function.source))
+    }
+
+    fn ruled(&self, landed: &Committed<'_>, answers: &[Answer]) -> anyhow::Result<Ruled> {
+        let (_, recording) = self.read_recording(landed)?;
+        let arguments = recording.cases.first().map_or(0, |case| case.input.len());
+        let (landed_file, landed_rulings) = self.landed_rulings(landed)?;
+        let mut rulings = landed_rulings.clone();
+        let mut heard = String::new();
+        for answer in answers {
+            match ruling_of(answer, &self.original(), arguments) {
+                Ok(ruling) => {
+                    heard.push_str(&self.heard(&ruling));
+                    rulings.add(ruling);
+                }
+                Err(why) => heard.push_str(&format!(
+                    "q:{}: no ruling was written, because {why}. The checks want what they wanted before\n",
+                    answer.question.0
+                )),
+            }
+        }
+        let adds_to_the_landed = rulings != landed_rulings;
+        let file = match adds_to_the_landed {
+            true => Some(rulings.written().map_err(anyhow::Error::msg)?),
+            false => landed_file,
+        };
+        Ok(Ruled {
+            rulings,
+            file,
+            adds_to_the_landed,
+            heard,
+        })
+    }
+
+    fn heard(&self, ruling: &Ruling) -> String {
+        let so = match ruling.wants {
+            Wants::Waived => format!(
+                "Leave {} as it is on the branch, without what you wrote in it, and submit done",
+                self.port()
+            ),
+            Wants::Answers(_) => String::from(
+                "The checks want these answers for these inputs, and the original's for every other",
+            ),
+        };
+        format!(
+            "{}  It is written in {}, which lands with your work, so leave that file as it is. {so}\n",
+            told_of(ruling),
+            self.rulings()
+        )
+    }
+
+    fn write_rulings(&self, workspace: &Workspace, answers: &[Answer]) -> anyhow::Result<Ruled> {
+        let ruled = self.ruled(&Committed::landed(workspace), answers)?;
+        let folder = workspace.path.join(RULINGS);
+        let path = workspace.path.join(self.rulings());
+        for link in [&folder, &path] {
+            if link.is_symlink() {
+                std::fs::remove_file(link).with_context(|| link.display().to_string())?;
+            }
+        }
+        match &ruled.file {
+            Some(written) => {
+                std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
+                std::fs::write(&path, written).with_context(|| path.display().to_string())?;
+            }
+            None if path.try_exists()? => {
+                std::fs::remove_file(&path).with_context(|| path.display().to_string())?;
+            }
+            None => {}
+        }
+        Ok(ruled)
+    }
+
+    fn known_rulings(&self, landed: &Committed<'_>, own: Rulings) -> anyhow::Result<String> {
+        let (_, recording) = self.read_recording(landed)?;
+        let mut known = vec![own];
+        for path in landed.files_in(RULINGS)? {
+            if path == self.rulings() {
+                continue;
+            }
+            let written = landed.read(&path)?;
+            let rulings = Rulings::read(&written)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("the rulings {path} cannot be used"))?;
+            let module = rulings.function.split(':').next().unwrap_or_default();
+            if file_of(module, &recording).is_some() {
+                known.push(rulings);
+            }
+        }
+        known.retain(|rulings| !rulings.rulings.is_empty());
+        if known.is_empty() {
+            return Ok(String::new());
+        }
+        let library = library_at(landed)?;
+        let told: String = known
+            .iter()
+            .map(|rulings| rulings_told(rulings, &library))
+            .collect();
+        Ok(format!(
+            "What the owner ruled on {} and on the functions in the library files it imports.\nThe checks want the answers ruled on {} itself. For every other input they want the original's answer, also where the original calls a function with a ruling. If such a ruling should change what this function answers, ask the owner.\n\n{told}",
+            self.original(),
+            self.original()
+        ))
+    }
+
+    fn rulings_held(&self, branch: &str, handed_in: &str, file: Option<&str>) -> RunCheck {
+        let held = [
+            "sh",
+            "-c",
+            r#"if test "$(git rev-parse HEAD)" != "$1" && git merge-base --is-ancestor HEAD "$2"; then
+    echo "not checked: this commit is on the branch already, so it is not the work"
+    exit 0
+fi
+if test $# = 2; then
+    ! test -e "$0" && ! test -h "$0" && exit 0
+else
+    test -f "$0" && ! test -h "$0" && printf '%s' "$3" | cmp -s - "$0" && exit 0
+fi
+echo "$0 is not as it was handed to the session, with what the owner had answered, and only the owner can rule. Leave that file as you find it"
+exit 1"#,
+            &self.rulings(),
+            handed_in,
+            branch,
+        ];
+        let held = held.into_iter().chain(file).map(String::from);
+        check(RULINGS_HELD, held.collect())
     }
 
     fn found_in(&self, commits: &[Committed<'_>]) -> anyhow::Result<Option<Vec<String>>> {
@@ -95,29 +301,30 @@ impl Wanted {
     fn read_recording(&self, landed: &Committed<'_>) -> anyhow::Result<(String, Recording)> {
         let path = self.recording();
         let written = landed.read(&path).map_err(|error| format!("{error:#}"));
-        let recording = usable_recording(
-            written.as_deref().map_err(String::as_str),
-            Path::new(&path),
-            &self.original(),
-            Path::new(SOURCES),
-        )
+        let recording = match &written {
+            Ok(written) if !self.is_checked(RECORDING_IS_WHOLE) => {
+                Recording::read_though_not_whole(written).map_err(anyhow::Error::msg)
+            }
+            _ => usable_recording(
+                written.as_deref().map_err(String::as_str),
+                Path::new(&path),
+                &self.original(),
+                Path::new(SOURCES),
+            ),
+        }
         .context("a port is proven by the recording committed on the branch it lands on")?;
         Ok((written.unwrap_or_default(), recording))
     }
 
     fn source(&self, landed: &Committed<'_>) -> anyhow::Result<String> {
         let (_, recording) = self.read_recording(landed)?;
-        let module = self.module.replace('.', "/");
-        let own = [format!("{module}.py"), format!("{module}/__init__.py")]
-            .into_iter()
-            .find(|path| recording.files.contains_key(path))
-            .with_context(|| {
-                format!(
-                    "{} names no Python file of the module {}",
-                    self.recording(),
-                    self.module
-                )
-            })?;
+        let own = file_of(&self.module, &recording).with_context(|| {
+            format!(
+                "{} names no Python file of the module {}",
+                self.recording(),
+                self.module
+            )
+        })?;
         let own_path = format!("{SOURCES}/{own}");
         let code = landed.read(&own_path)?;
         let mut said = format!(
@@ -151,6 +358,7 @@ impl Wanted {
             self.port(),
         ];
         command.extend(asked.iter().map(|word| String::from(*word)));
+        command.extend([format!("--{RULINGS}"), self.rulings()]);
         command.push(format!("--{IF_WRITTEN}"));
         Ok(check(name, command))
     }
@@ -171,6 +379,17 @@ impl Wanted {
         let mut checks = vec![
             check(WRITTEN, written.map(String::from).to_vec()),
             self.compare_asking_the_original(COMPARISON, &["--recording", &self.recording()])?,
+            check(
+                STARTS_NO_PROGRAM,
+                vec![
+                    this_factory()?,
+                    String::from(STARTS_NO_PROGRAM_COMMAND),
+                    self.original(),
+                    String::from("--port"),
+                    self.port(),
+                    format!("--{IF_WRITTEN}"),
+                ],
+            ),
         ];
         if let Some(cases) = found {
             let held = [
@@ -189,7 +408,39 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
                 self.compare_asking_the_original(FOUND_COMPARISON, &["--found", &self.found()])?,
             );
         }
+        checks.retain(|check| self.is_checked(&check.name));
         Ok(checks)
+    }
+
+    fn gate(
+        &self,
+        ruled: &Ruled,
+        kept: &Kept,
+        rulings_held: RunCheck,
+        may_run: Vec<RunCheck>,
+        seed: u64,
+    ) -> Result<Vec<Check>, Stop> {
+        let is_waived = ruled.rulings.waiver().is_some();
+        let mut may_change = Vec::new();
+        if !is_waived {
+            may_change.push(self.port());
+        }
+        if kept.cases.is_some() {
+            may_change.push(self.found());
+        }
+        if ruled.adds_to_the_landed {
+            may_change.push(self.rulings());
+        }
+        let mut gate = vec![Check::may_change(may_change)?, Check::Run(rulings_held)];
+        if !is_waived {
+            gate.extend(may_run.into_iter().map(Check::Run));
+            gate.push(Check::Run(self.compare_asking_the_original(
+                DRAWN_COMPARISON,
+                &[&format!("--{SEED}"), &seed.to_string()],
+            )?));
+        }
+        gate.retain(|check| self.is_checked(check.name()));
+        Ok(gate)
     }
 
     fn keep(
@@ -221,6 +472,8 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
                 self.port(),
                 format!("--{PORT_AT}"),
                 String::from(*port_at),
+                format!("--{RULINGS}"),
+                self.rulings(),
             ]);
         }
         let ran = cx.run(workspace, run("keep the found cases", command))?;
@@ -268,6 +521,9 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
         cx: &mut Cx<'_>,
         workspace: &Workspace,
     ) -> Result<Option<String>, Stop> {
+        if !self.is_checked(ORIGINAL_AS_RECORDED) {
+            return Ok(None);
+        }
         let command = [
             &*this_factory()?,
             "compare",
@@ -294,27 +550,56 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
         )))
     }
 
-    fn prompt(&self, unit: &Unit) -> String {
+    fn prompt(&self, unit: &Unit, source: &str) -> String {
         let Wanted { function, .. } = self;
         let context = match unit.body.trim() {
             "" => String::new(),
             body => format!("\n\n{body}"),
         };
         format!(
-            "Port the Python function `{}` to Rust in {}. Change no other file.{context}\n\nThe gathered {GATHERED_SOURCE} holds its source, and {GATHERED_RECORDING} holds what it answers: one line for each input, its arguments separated by tabs, then => and the answer. The recording is a sample. Port what the source does for every input, not only the recorded ones: once you have submitted, the port is also asked inputs drawn only then.\n\n- The file holds `pub fn {function}` with the arguments in the same order, and whatever else it needs. It uses the standard library only, in edition 2024.\n- An argument is &str or String for str, an integer type for int, f64 for float, bool for bool, and Option of one of these where it can be None. The answer uses the same types, and () for None.\n- A function that can raise answers Result<_, &'static str>. The Err is the exception's type, such as Err(\"ValueError\"). Its message is not compared.\n\nThe check `{COMPARISON}` builds the port, asks it every recorded input and shows where its answer differs from the original's.",
+            "Port the Python function `{}` to Rust in {}. Change no other file.{context}\n\nThe gathered {GATHERED_SOURCE} holds its source, and {GATHERED_RECORDING} holds what it answers: one line for each input, its arguments separated by tabs, then => and the answer. The recording is a sample. Port what the source does for every input, not only the recorded ones: once you have submitted, the port is also asked inputs drawn only then.\n\n- The file holds `pub fn {function}` with the arguments in the same order, and whatever else it needs. It uses the standard library only, in edition 2024.\n- An argument is &str or String for str, an integer type for int, f64 for float, bool for bool, and Option of one of these where it can be None. The answer uses the same types, and () for None.\n- A function that can raise answers Result<_, &'static str>. The Err is the exception's type, such as Err(\"ValueError\"). Its message is not compared.\n- The port starts no other program and holds no `unsafe` code. The check `{STARTS_NO_PROGRAM}` refuses both.\n\nThe check `{COMPARISON}` builds the port, asks it every recorded input and shows where its answer differs from the original's.\n\nCopy what the original answers, odd answers included, and correct none on your own. If an answer looks unintended, you may ask the owner about it with `ask_owner`:\n\n- Begin `question` with `{}`, exactly so.\n- Give the input, the original's answer and the alternative in `detail`.\n- Give an option for each answer, the original's included. Its `changes` holds nothing but lines as {GATHERED_RECORDING} has them: the input, a tab, => and the answer to give. An option with the key `{WAIVE}` says instead that the function needs no port.\n\nWhat the owner chooses is written in {} before the next session. The checks then want the ruled answer for the inputs it names and the original's for every other. Never write that file yourself.",
             self.original(),
             self.port(),
+            opening(&self.original(), source),
+            self.rulings(),
         )
     }
 }
 
-fn this_factory() -> Result<String, Stop> {
+pub fn port_path(original: &str) -> String {
+    format!("ports/{}.rs", file_name(original))
+}
+
+pub fn recording_path(original: &str) -> String {
+    format!("{RECORDED}/{}", file_name(original))
+}
+
+pub fn rulings_path(original: &str) -> String {
+    format!("{RULINGS}/{}", file_name(original))
+}
+
+pub fn this_factory() -> Result<String, Stop> {
     wf::executable()
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| Stop::ObserveFailed {
             name: String::from("the factory's own path"),
             why: error.to_string(),
         })
+}
+
+fn library_at(landed: &Committed<'_>) -> anyhow::Result<Library> {
+    let scratch = tempfile::tempdir()?;
+    let library = landed.unpack(SOURCES, scratch.path())?;
+    Bench::default()
+        .describe_what_parses(&library)
+        .map_err(anyhow::Error::msg)
+}
+
+fn file_of(module: &str, recording: &Recording) -> Option<String> {
+    let module = module.replace('.', "/");
+    [format!("{module}.py"), format!("{module}/__init__.py")]
+        .into_iter()
+        .find(|path| recording.files.contains_key(path))
 }
 
 fn random_seed() -> std::io::Result<u64> {
@@ -337,9 +622,25 @@ fn check(name: &str, command: Vec<String>) -> RunCheck {
 }
 
 pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    port_checked(cx, unit, None)
+}
+
+pub fn port_without(cx: &mut Cx<'_>, unit: &Unit, left_out: &'static str) -> Result<Outcome, Stop> {
+    port_checked(cx, unit, Some(left_out))
+}
+
+fn port_checked(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    left_out: Option<&'static str>,
+) -> Result<Outcome, Stop> {
     let Payload { function: named } = unit.payload()?;
     let wanted = match module_and_function(&named) {
-        Ok((module, function)) => Wanted { module, function },
+        Ok((module, function)) => Wanted {
+            module,
+            function,
+            left_out,
+        },
         Err(why) => {
             return Ok(Outcome::Cant {
                 why: format!("the payload names the function {named:?}: {why}"),
@@ -365,11 +666,45 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             workspace.base = onto;
         }
     }
+    let waiver = cx.observe(&workspace, WAIVER_LANDED, |workspace| {
+        wanted
+            .landed_waiver(&Committed::landed(workspace))
+            .map_err(shown)
+    })?;
+    if let Some(waiver) = waiver {
+        return Ok(already_waived(&wanted, &waiver));
+    }
     let mut read_first = gathered(cx, &workspace, &wanted)?;
     if let Some(why) = wanted.why_no_port_can_be_judged(cx, &workspace)? {
         return Ok(Outcome::HandedBack { why });
     }
-    let mut prompt = wanted.prompt(unit);
+    let source = cx.observe(&workspace, SOURCE_ASKED_ABOUT, |workspace| {
+        wanted
+            .source_asked_about(&Committed::landed(workspace))
+            .map_err(shown)
+    })?;
+    let answers = cx.answers()?;
+    let rulings = cx.gather(&workspace, GATHERED_RULINGS, |workspace| {
+        let handed_over = || {
+            let Ruled { rulings, heard, .. } = wanted.write_rulings(workspace, &answers)?;
+            let known = wanted.known_rulings(&Committed::landed(workspace), rulings)?;
+            Ok(match heard.is_empty() {
+                true => known,
+                false => format!("{known}\nWhat the owner has answered this unit:\n\n{heard}"),
+            })
+        };
+        handed_over().map_err(shown)
+    })?;
+    if rulings.bytes() > 0 {
+        read_first.push(rulings);
+    }
+    let later = wanted.clone();
+    cx.gather_after_first_session(GATHERED_ANSWERS, move |cx, workspace| {
+        let answers = cx.answers().map_err(|error| error.to_string())?;
+        let ruled = later.write_rulings(workspace, &answers).map_err(shown)?;
+        Ok(ruled.heard)
+    });
+    let mut prompt = wanted.prompt(unit, &source);
     if let Some(commit) = last_try {
         prompt.push_str("\n\nWhat the last try committed conflicts with what has landed since, so the work tree is at the branch's tip again, without it.");
         let wrote = cx.gather(&workspace, GATHERED_LAST_TRY, |workspace| {
@@ -423,10 +758,6 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let mut feedback = previous.map_or_else(String::new, |previous| refused(&previous, &kept));
     for _ in 0..ROUNDS {
         let may_run = wanted.checks(kept.cases.as_deref())?;
-        let mut may_change = vec![wanted.port()];
-        if kept.cases.is_some() {
-            may_change.push(wanted.found());
-        }
         let ask = Ask {
             prompt: format!("{prompt}{}{feedback}", wanted.about_the_found(&kept)),
             time_limit: SignedDuration::from_mins(30),
@@ -453,13 +784,16 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 });
             }
         };
+        let answers = cx.answers()?;
+        let ruled = cx.observe(&workspace, RULED, |workspace| {
+            wanted
+                .ruled(&Committed::landed(workspace), &answers)
+                .map_err(shown)
+        })?;
         let seed = cx.observe(&workspace, DRAWN_SEED, |_| random_seed())?;
-        let mut gate = vec![Check::may_change(may_change)?];
-        gate.extend(may_run.into_iter().map(Check::Run));
-        gate.push(Check::Run(wanted.compare_asking_the_original(
-            DRAWN_COMPARISON,
-            &[&format!("--{SEED}"), &seed.to_string()],
-        )?));
+        let branch = format!("refs/remotes/{}/{}", cx.repo().remote, cx.repo().branch);
+        let rulings_held = wanted.rulings_held(&branch, candidate.commit(), ruled.file.as_deref());
+        let gate = wanted.gate(&ruled, &kept, rulings_held, may_run, seed)?;
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
                 return Ok(Outcome::HandedOff(cx.hand_off(&workspace, checked, &gate)?));
@@ -498,7 +832,29 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
-fn start_again_at(tip: &str) -> Run {
+fn already_waived(wanted: &Wanted, waiver: &Waiver) -> Outcome {
+    let Waiver {
+        question,
+        words,
+        needs_confirmation: unconfirmed,
+    } = waiver;
+    let original = wanted.original();
+    let waived = format!("the owner waived {original} (q:{question}): {words:?}");
+    match unconfirmed {
+        false => Outcome::Finished {
+            note: format!("no port is needed: {waived}"),
+        },
+        true => Outcome::Needs {
+            question: format!(
+                "Does {original} still need no port?\n\nEarlier, {waived}. {}. If it needs none, drop this unit. If it needs one, take the waiver out of {} on the branch and requeue this unit.",
+                needs_confirmation(&original, *question),
+                wanted.rulings()
+            ),
+        },
+    }
+}
+
+pub fn start_again_at(tip: &str) -> Run {
     let command = ["git", "reset", "-q", "--hard", tip];
     run("start again at the tip", command.map(String::from).to_vec())
 }
@@ -514,7 +870,7 @@ fn run(name: &str, command: Vec<String>) -> Run {
     }
 }
 
-fn shown(error: anyhow::Error) -> String {
+pub fn shown(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
@@ -554,6 +910,9 @@ fn told(findings: &Findings, kept: &Kept) -> String {
 
 fn refused(previous: &PreviousRefusal, kept: &Kept) -> String {
     match &previous.refusal {
+        Refusal::Failed(findings) if findings.check == RULINGS_HELD => format!(
+            "\n\nThe last try did not land: what the owner ruled on this function changed on the branch while it waited. The checks now want what {GATHERED_RULINGS} says, and with no such file the original's answer for every input."
+        ),
         Refusal::Failed(findings) => format!(
             "\n\nThe last try did not pass when it was landed: {}",
             told(findings, kept)

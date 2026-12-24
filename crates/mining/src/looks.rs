@@ -60,7 +60,7 @@ impl StateLog {
                  WHERE at >= {since} AND json_extract(fields, '$.job') IS NOT NULL
                    AND ((name = 'job.looked_in_on' AND json_extract(fields, '$.state') = 'running')
                      OR (name IN ('check.tried', 'check.tried_by_owner_session')
-                       AND json_extract(fields, '$.verdict') = 'running'))
+                       AND json_extract(fields, '$.verdict') IN ('running', 'building')))
                  GROUP BY job, tool ORDER BY times DESC, job, tool"
             ))?
             .rows;

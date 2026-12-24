@@ -44,10 +44,11 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo test *--all *)",
 ];
 
-const NEVER_HIDDEN: [&str; 4] = [
+const NEVER_HIDDEN: [&str; 5] = [
     lane::SUBMIT_TOOL,
     lane::TAKE_TOOL,
     lane::NEW_TESTS_TOOL,
+    lane::NEEDED_CHECKS_TOOL,
     lane::HAND_OVER_TOOL,
 ];
 
@@ -118,13 +119,26 @@ pub fn claude() -> ClaudeCode {
     claude_with(Efforts::from_env().unwrap_or_default())
 }
 
-pub fn claude_with(efforts: Efforts) -> ClaudeCode {
-    let denied: Vec<String> = PUSHES
-        .into_iter()
-        .chain(WHOLE_SUITE_IN_THE_SHELL)
+fn writes_to_github() -> impl Iterator<Item = String> {
+    let pull_requests = PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)"));
+    let issues = ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)"));
+    PUSHES
         .map(String::from)
-        .chain(PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)")))
-        .chain(ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)")))
+        .into_iter()
+        .chain(pull_requests)
+        .chain(issues)
+}
+
+pub fn settings_without_cargo() -> serde_json::Value {
+    let denied: Vec<String> = writes_to_github()
+        .chain([String::from("Bash(cargo:*)")])
+        .collect();
+    json!({ "permissions": { "allow": ["Bash"], "deny": denied } })
+}
+
+pub fn claude_with(efforts: Efforts) -> ClaudeCode {
+    let denied: Vec<String> = writes_to_github()
+        .chain(WHOLE_SUITE_IN_THE_SHELL.map(String::from))
         .collect();
     let settings = json!({
         "permissions": { "allow": ALLOWED_AS_A_WHOLE, "deny": denied },

@@ -12,7 +12,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 53] = [
+const EXAMPLES: [(&str, Sets); 54] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -120,6 +120,9 @@ const EXAMPLES: [(&str, Sets); 53] = [
         f.stack_lander_resolves_with(vec![
             lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap(),
         ])
+    }),
+    ("stack_lander_settles_with", |f| {
+        f.stack_lander_settles_conflicts_with(check("settles"))
     }),
     ("undoes_with", |f| f.undoes_with("unfold")),
 ];
@@ -446,6 +449,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "command": "run-folded",
             "time_limit": "7m",
             "run_by": "an owner's session",
+            "covers": null,
             "new_tests_target": null,
         }])
     );
@@ -474,6 +478,21 @@ fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
     assert_eq!(said["jobs"], json!([]));
     let human = human_of(&factory);
     let line = "run-folded; new_tests needs a target: a map.\n";
+    assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn the_paths_a_check_covers_are_shown_with_it() {
+    let folded = lane::OwnerCheck::from(check("folded"))
+        .covers(["maps/**", "*.fold"])
+        .unwrap();
+    let factory = Factory::new("f").owner_check(folded);
+    assert_eq!(
+        json_of(&factory)["checks"][0]["covers"],
+        json!(["maps/**", "*.fold"])
+    );
+    let human = human_of(&factory);
+    let line = "run-folded; covers maps/**, *.fold\n";
     assert!(human.contains(line), "{human}");
 }
 
@@ -572,6 +591,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         .stack_lander(holds("stack"), &format!("gate {short}"))
         .stack_lander_quick_check(holds("quick"))
         .stack_lander_takes_passes_of(holds("same"))
+        .stack_lander_settles_conflicts_with(holds("settles"))
         .scope(
             lane::Scope::shared([secret_file, &format!("out/{short}/**")])
                 .unwrap()

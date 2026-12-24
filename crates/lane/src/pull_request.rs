@@ -10,7 +10,7 @@ use tracker::{
 };
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
-use crate::being_checked::is_being_checked;
+use crate::being_checked::is_in_hand;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
@@ -229,6 +229,7 @@ impl PullRequest {
 
 pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
+pub const PULL_REQUEST_FINDINGS_STEP: &str = "pull_request_findings";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
@@ -500,11 +501,11 @@ pub fn ask_github(
     let git = crate::git::Git::limited_to(gh.limit);
     let mut viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     let mut said = pr_said(&viewed, head, merges)?;
-    let settled_in_a_stack = said == Some(PrSaid::Conflicts)
+    let in_the_stack_landers_hand = said == Some(PrSaid::Conflicts)
         && merges == Merges::StackLander
-        && is_being_checked(&git, dir, repo, head, crate::github::now())
+        && is_in_hand(&git, dir, repo, head, crate::github::now())
             .map_err(|error| error.to_string())?;
-    if settled_in_a_stack {
+    if in_the_stack_landers_hand {
         viewed.mergeable.clear();
         said = pr_said(&viewed, head, merges)?;
     }
@@ -525,9 +526,9 @@ pub fn ask_github(
         Some(said) => serde_json::to_string(&said)
             .map(|detail| tracker::Probing::Met { detail })
             .map_err(|error| error.to_string()),
-        None if settled_in_a_stack => Ok(tracker::Probing::NotYet {
+        None if in_the_stack_landers_hand => Ok(tracker::Probing::NotYet {
             why: format!(
-                "GitHub says pull request #{number} conflicts, but the stack lander merged it into a stack it is checking"
+                "GitHub says pull request #{number} conflicts, but the stack lander has it in hand: it is in a stack being checked, or the stack lander settles its conflict"
             ),
         }),
         None => Ok(tracker::Probing::NotYet {
@@ -1165,7 +1166,7 @@ impl Cx<'_> {
                 Fix::Said(PrSaid::Conflicts) => conflict_findings(&synced),
                 Fix::Said(said) => {
                     let found: String = self.step(
-                        "pull_request_findings",
+                        PULL_REQUEST_FINDINGS_STEP,
                         &FindingsInput {
                             number: opened.number,
                             head: &head,
@@ -2045,7 +2046,7 @@ impl Cx<'_> {
         self.step(IN_A_STACK_STEP, &input, |cx, _| {
             let now = crate::github::now();
             let root = &cx.repo.root;
-            Ok(is_being_checked(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
+            Ok(is_in_hand(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
         })
     }
 

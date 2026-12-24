@@ -1,0 +1,2 @@
+What changed: ToolCall::refusals is a new field. It holds each known way a call was refused, as CallRefused names them, and the session.tool event shows them as refused. It is empty when the call was answered, or when its result was not read.
+What to do: a factory whose own Worker builds a ToolCall with every field named sets refusals to BTreeSet::new(), or ends it with ..ToolCall::default().

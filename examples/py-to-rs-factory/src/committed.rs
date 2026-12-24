@@ -17,7 +17,7 @@ impl Committed<'_> {
         }
     }
 
-    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+    pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
         let output = Command::new("git")
             .args(args)
             .current_dir(self.tree)
@@ -42,6 +42,12 @@ impl Committed<'_> {
         }
         self.git(&["cat-file", "blob", &format!("{}:{path}", self.commit)])
             .map(Some)
+    }
+
+    pub fn files_in(&self, folder: &str) -> anyhow::Result<Vec<String>> {
+        let inside = format!("{folder}/");
+        let listed = self.git(&["ls-tree", "-z", "--name-only", self.commit, "--", &inside])?;
+        Ok(listed.split_terminator('\0').map(String::from).collect())
     }
 
     pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {

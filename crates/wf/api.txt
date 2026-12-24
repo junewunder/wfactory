@@ -43,10 +43,12 @@ const report::shell::SCRIPT_WRITES: [&str; _]
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
 const start::DISTANCE: start::StartLine
+const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
+enum CallRefused, open
 enum Cause, open
 enum Check, open
 enum CheckVerdict, open
@@ -345,6 +347,7 @@ field Outside::labels: Vec<String>
 field Outside::payload: Option<serde_json::Value>
 field Outside::priority: i64
 field Outside::title: String
+field OwnerCheck::run: RunCheck
 field Parent::key: String
 field Parent::unit: Unit
 field Pause::next_try: Option<jiff::Timestamp>
@@ -540,6 +543,7 @@ field Took::Claimed::0: Box<tracker::types::Claim>
 field Took::Nothing::0: TakeWait
 field ToolCall::input: String
 field ToolCall::name: String
+field ToolCall::refusals: std::collections::BTreeSet<CallRefused>
 field ToolError::Failed::args: String
 field ToolError::Failed::code: String
 field ToolError::Failed::dir: std::path::PathBuf
@@ -671,6 +675,7 @@ field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow:
 field hook::Limits::after_tool: jiff::SignedDuration
 field hook::Limits::before_tool: jiff::SignedDuration
 field hook::Limits::prompt_sent: jiff::SignedDuration
+field hook::Limits::session_ends: jiff::SignedDuration
 field hook::Limits::session_starts: jiff::SignedDuration
 field hook::Limits::stops: jiff::SignedDuration
 field hook::Moment::AfterTool::call: hook::Call
@@ -812,6 +817,9 @@ field lane::Setup::store: &'a mut store::Store
 field lane::Setup::taken_by: Option<lane::taken_by::TakenBy>
 field lane::Setup::watched: lane::work::Watched
 field lane::Setup::worker: &'a dyn Worker
+field lane::error::Error::BadCoveredPattern::check: String
+field lane::error::Error::BadCoveredPattern::pattern: String
+field lane::error::Error::BadCoveredPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
@@ -1198,6 +1206,9 @@ field report::shell::Ran::args: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::ToldByExit::other_means_it_failed: bool
+field report::shell::ToldByExit::ran: report::shell::Ran
+field report::shell::ToldByExit::zero_means_it_passed: bool
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str
@@ -1279,6 +1290,9 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptOpenedSession::column: &'static str
+field tracker::error::Error::CorruptOpenedSession::id: i64
+field tracker::error::Error::CorruptOpenedSession::value: String
 field tracker::error::Error::CorruptProbe::column: &'static str
 field tracker::error::Error::CorruptProbe::probe: String
 field tracker::error::Error::CorruptProbe::value: String
@@ -1579,6 +1593,8 @@ fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, CacheError>, in impl Cache
 fn Cache::open(&std::path::Path) -> Result<Cache, CacheError>, in impl Cache
 fn Cache::try_claim(&mut self, &Key) -> Result<Option<cache::cache::Claim>, CacheError>, in impl Cache
 fn Cache::wait(&mut self, &str) -> Result<Option<Hit<'_>>, CacheError>, in impl Cache
+fn CallRefused::as_logged(&str) -> std::collections::BTreeSet<CallRefused>, in impl CallRefused
+fn CallRefused::name(self) -> &'static str, in impl CallRefused
 fn Candidate::commit(&self) -> &str, in impl Candidate
 fn Cause::brings_back() -> Cause, in impl Cause
 fn Cause::is_machine_wide(&self) -> bool, in impl Cause
@@ -1675,7 +1691,7 @@ fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
-fn Factory::owner_check(self, RunCheck) -> Factory, in impl Factory
+fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
@@ -1697,6 +1713,7 @@ fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
+fn Factory::stack_lander_settles_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
@@ -1725,6 +1742,7 @@ fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
+fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
 fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
 fn Hand::run_copy(&mut self) -> RunCopy, in impl Hand<'_>
 fn Hand::run_holds(&self, &RunCopy, &str) -> Holds, in impl<S> Hand<'_, S>
@@ -1826,6 +1844,8 @@ fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
+fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
+fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -2180,6 +2200,7 @@ fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, 
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
+fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
@@ -2228,6 +2249,7 @@ impl Clone for BaseMoved
 impl Clone for Build
 impl Clone for Built
 impl Clone for BuiltEntry
+impl Clone for CallRefused
 impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
@@ -2284,6 +2306,7 @@ impl Clone for On
 impl Clone for OpenPullRequest
 impl Clone for Outcome
 impl Clone for Outside
+impl Clone for OwnerCheck
 impl Clone for Parent
 impl Clone for Pause
 impl Clone for PayloadMisfit
@@ -2454,6 +2477,7 @@ impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
+impl Clone for report::shell::ToldByExit
 impl Clone for start::Says
 impl Clone for start::Start
 impl Clone for start::StartLine
@@ -2502,6 +2526,7 @@ impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
 impl Copy for BaseMoved
+impl Copy for CallRefused
 impl Copy for CandidateId
 impl Copy for CheckVerdict
 impl Copy for Checkout
@@ -2606,6 +2631,7 @@ impl Eq for BaseMoved
 impl Eq for Build
 impl Eq for Built
 impl Eq for BuiltEntry
+impl Eq for CallRefused
 impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
@@ -2655,6 +2681,7 @@ impl Eq for NoVerdictRun
 impl Eq for On
 impl Eq for OpenPullRequest
 impl Eq for Outcome
+impl Eq for OwnerCheck
 impl Eq for Parent
 impl Eq for Pause
 impl Eq for PayloadMisfit
@@ -2800,6 +2827,7 @@ impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
+impl Eq for report::shell::ToldByExit
 impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
@@ -2849,6 +2877,7 @@ impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
+impl From<RunCheck> for OwnerCheck
 impl From<String> for TakeFailed
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
@@ -2889,6 +2918,7 @@ impl From<store::error::Error> for tracker::error::Error
 impl From<tracker::error::Error> for TakeFailed
 impl From<tracker::error::Error> for lane::error::Error
 impl From<tracker::grants::NotGranted> for tracker::error::Error
+impl Ord for CallRefused
 impl Ord for CandidateId
 impl Ord for Effort
 impl Ord for JobId
@@ -2913,6 +2943,7 @@ impl PartialEq for BaseMoved
 impl PartialEq for Build
 impl PartialEq for Built
 impl PartialEq for BuiltEntry
+impl PartialEq for CallRefused
 impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
@@ -2963,6 +2994,7 @@ impl PartialEq for On
 impl PartialEq for OpenPullRequest
 impl PartialEq for Outcome
 impl PartialEq for Outside
+impl PartialEq for OwnerCheck
 impl PartialEq for Parent
 impl PartialEq for Pause
 impl PartialEq for PayloadMisfit
@@ -3122,6 +3154,7 @@ impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
+impl PartialEq for report::shell::ToldByExit
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
@@ -3166,6 +3199,7 @@ impl PartialEq for tracker::when::When
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
+impl PartialOrd for CallRefused
 impl PartialOrd for CandidateId
 impl PartialOrd for Effort
 impl PartialOrd for JobId
@@ -3442,6 +3476,7 @@ impl std::fmt::Debug for Build
 impl std::fmt::Debug for Built
 impl std::fmt::Debug for BuiltEntry
 impl std::fmt::Debug for CacheError
+impl std::fmt::Debug for CallRefused
 impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
@@ -3498,6 +3533,7 @@ impl std::fmt::Debug for On
 impl std::fmt::Debug for OpenPullRequest
 impl std::fmt::Debug for Outcome
 impl std::fmt::Debug for Outside
+impl std::fmt::Debug for OwnerCheck
 impl std::fmt::Debug for Parent
 impl std::fmt::Debug for Pause
 impl std::fmt::Debug for PayloadMisfit
@@ -3680,6 +3716,7 @@ impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
+impl std::fmt::Debug for report::shell::ToldByExit
 impl std::fmt::Debug for start::Says
 impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
@@ -3804,6 +3841,7 @@ impl std::fmt::Display for tracker::types::Needed
 impl std::fmt::Display for tracker::types::Probed
 impl std::fmt::Display for tracker::types::Resolved
 impl std::fmt::Display for tracker::waits::StalledIn
+impl std::hash::Hash for CallRefused
 impl std::hash::Hash for CandidateId
 impl std::hash::Hash for Input
 impl std::hash::Hash for InputKind
@@ -3890,6 +3928,7 @@ struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OpenPullRequest, open
 struct Outside, open
+struct OwnerCheck
 struct Parent, open
 struct Pause, open
 struct PayloadMisfit, open
@@ -4026,6 +4065,7 @@ struct report::shell::PublicShell
 struct report::shell::Ran, open
 struct report::shell::Simple
 struct report::shell::SubmitCommand
+struct report::shell::ToldByExit, open
 struct start::Start
 struct start::StartLine, open
 struct store::Change<'store>, unnamed
@@ -4124,6 +4164,9 @@ variant CacheError::Sqlite(), open
 variant CacheError::Store(), open
 variant CacheError::UnnamedKey, open
 variant CacheError::WritesOutsideTree {}, open
+variant CallRefused::GhInATrial, open
+variant CallRefused::GitInATrial, open
+variant CallRefused::NotPermitted, open
 variant Cause::AnotherBuild, open
 variant Cause::BaseKeptMoving, open
 variant Cause::ConflictRounds, open
@@ -4362,6 +4405,7 @@ variant hook::Handler::WithoutStore(), open
 variant hook::Moment::AfterTool {}, open
 variant hook::Moment::BeforeTool(), open
 variant hook::Moment::PromptSent {}, open
+variant hook::Moment::SessionEnds, open
 variant hook::Moment::SessionStarts(), open
 variant hook::Moment::Stops {}, open
 variant hook::StartedBy::Compacted, open
@@ -4401,6 +4445,7 @@ variant jobs::types::Ended::Signaled {}
 variant jobs::types::Ended::Stopped
 variant lane::Between::NothingDue
 variant lane::Between::Ran()
+variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
@@ -4569,6 +4614,7 @@ variant tracker::error::Error::Corrupt {}
 variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptProbe {}
 variant tracker::error::Error::CorruptQuestion {}
 variant tracker::error::Error::CorruptRun {}

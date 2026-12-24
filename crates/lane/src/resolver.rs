@@ -137,6 +137,10 @@ impl Resolver {
         }
     }
 
+    pub(crate) fn writes(&self, path: &str) -> bool {
+        self.written().is_some_and(|file| file.path == path)
+    }
+
     fn written(&self) -> Option<&WrittenFile> {
         match &self.how {
             How::WritesAgain(file) => Some(file),
@@ -529,7 +533,7 @@ impl Merge<'_> {
         Ok(settled.len() > before)
     }
 
-    fn write_again(
+    pub(crate) fn write_again(
         &self,
         resolvers: &[Resolver],
         conflicted: &[String],
@@ -638,7 +642,7 @@ impl Merge<'_> {
         unmerged(&self.git, self.path)
     }
 
-    fn left_by_resolver(
+    pub(crate) fn left_by_resolver(
         &self,
         file: &str,
     ) -> Result<Result<Option<Staged>, &'static str>, ToolError> {

@@ -1262,3 +1262,52 @@ fn an_attempt_whose_worker_was_given_pictures_is_refused_since_a_case_holds_text
     let said = fixture.refused();
     assert!(said.contains("was given pictures"), "{said}");
 }
+
+#[test]
+fn a_recorded_case_keeps_the_later_gathers_its_fingerprint_covers_and_an_unrecorded_one_has_none() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let unrecorded = fixture.manifest();
+    fixture
+        .sql("UPDATE effect SET input = json_remove(input, '$.read_first') WHERE kind = 'session'");
+    record(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+    fixture.sql(
+        "UPDATE effect SET seq = seq + 100 WHERE kind = 'gather' AND json_extract(input, '$.name') = 'rules.md'",
+    );
+    let held = || {
+        let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+        let names: Vec<String> = content_of(&made.at.join(ASSIGNMENT_DIR))
+            .into_keys()
+            .collect();
+        std::fs::remove_dir_all(made.at).unwrap();
+        names
+    };
+    assert_eq!(held(), ["issue.json", "rules.md"]);
+
+    fixture.rewrites_manifest(|_| unrecorded);
+    assert_eq!(held(), ["issue.json"]);
+}
+
+#[test]
+fn recording_a_case_again_takes_out_the_later_gathers_its_old_fingerprint_covers() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture
+        .sql("UPDATE effect SET input = json_remove(input, '$.read_first') WHERE kind = 'session'");
+    let with_the_later_file = fixture.records();
+    fixture.sql(
+        "UPDATE effect SET seq = seq + 100 WHERE kind = 'gather' AND json_extract(input, '$.name') = 'rules.md'",
+    );
+    let held = || -> Vec<String> {
+        content_of(&fixture.case().join(ASSIGNMENT_DIR))
+            .into_keys()
+            .collect()
+    };
+    assert_eq!(fixture.compares(), with_the_later_file);
+    assert_eq!(held(), ["issue.json", "rules.md"]);
+
+    let without = fixture.records();
+    assert_ne!(without, with_the_later_file);
+    assert_eq!(held(), ["issue.json"]);
+    assert!(!fixture.manifest().contains(&with_the_later_file));
+    assert_eq!(fixture.compares(), without);
+    assert_eq!(held(), ["issue.json"]);
+}

@@ -7,24 +7,32 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, Jobs, Policy, Request};
 use lane::{
-    Gated, Judged, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck,
-    STACK_GATE_TAG, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
+    CONFLICT_TAG, ConflictSettler, Gated, Judged, LEFT_BY_A_FAILED_ROUND,
+    LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck, STACK_GATE_TAG, Settling, StackGate,
+    StackLander, StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
 };
 use machines::Machine;
 use os::Os;
 use store::Store;
-use tracker::{RunId, Runs, STACK_LANDER_ACTOR};
+use tracker::{RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR};
 
 use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
 use crate::output::{Output, Render};
 
+mod settler;
+
+pub use settler::SettlesConflicts;
+
 pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
+
+pub const A_CONFLICT_WAITS_FOR_ROOM: SignedDuration = SignedDuration::from_mins(10);
 
 #[derive(Debug, Clone)]
 pub struct KeptBy {
     pub run: RunId,
     pub build: os::Build,
+    pub started_at: Option<Timestamp>,
 }
 
 impl KeptBy {
@@ -36,9 +44,16 @@ impl KeptBy {
             Some("its run no longer keeps a stack lander")
         } else if !run.on_build(&self.build) {
             Some("its run moved to another wf build, which starts it again")
+        } else if self.started_before(run.environment.as_ref()) {
+            Some("its run passes on another environment, and starts it again with that")
         } else {
             None
         })
+    }
+
+    fn started_before(&self, environment: Option<&RunEnvironment>) -> bool {
+        let changed = environment.zip(self.started_at);
+        changed.is_some_and(|(environment, started_at)| started_at < environment.since)
     }
 }
 
@@ -84,12 +99,22 @@ pub struct GateJobs<'a> {
     pub kept_by: Option<KeptBy>,
 }
 
+struct Started<'a> {
+    check: &'a RunCheck,
+    waits_for_room: SignedDuration,
+    dir: &'a Path,
+    tag: String,
+    before_the_merge: bool,
+    before_each_try: &'a dyn Fn(),
+    at_each_look: &'a dyn Fn(),
+}
+
 impl GateJobs<'_> {
     fn jobs(&mut self) -> Jobs<'_> {
         Jobs::new(self.store, self.os).with_policy(self.policy.clone())
     }
 
-    fn told_to_stop_within(&mut self, wait: SignedDuration) -> anyhow::Result<bool> {
+    pub fn told_to_stop_within(&mut self, wait: SignedDuration) -> anyhow::Result<bool> {
         if self.ended.is_none() {
             match self.ended_by.recv_timeout(wait.unsigned_abs()) {
                 Ok(signal) => self.ended = Some(signal),
@@ -119,7 +144,11 @@ impl GateJobs<'_> {
     }
 
     pub fn stop_every_gate(&mut self, why: &str) -> anyhow::Result<()> {
-        for job in self.jobs().tagged_from(STACK_GATE_TAG)? {
+        self.stop_every_job_of(STACK_GATE_TAG, why)
+    }
+
+    fn stop_every_job_of(&mut self, tag: &str, why: &str) -> anyhow::Result<()> {
+        for job in self.jobs().tagged_from(tag)? {
             self.stopped(&job, why)?;
         }
         Ok(())
@@ -157,16 +186,91 @@ impl GateJobs<'_> {
         {
             return Ok(Gated::PassedBefore { job });
         }
+        let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
+        let began = (self.clock)();
+        let ran = self.ran(&Started {
+            check,
+            waits_for_room: SignedDuration::MAX,
+            dir: asked.tree,
+            tag: lane::stack_gate_job_tag(run, asked.commit, began),
+            before_the_merge: true,
+            before_each_try: &|| {
+                (asked.free_a_low_disk_before_the_start)();
+                (asked.say_it_is_still_checked)();
+            },
+            at_each_look: asked.say_it_is_still_checked,
+        })?;
+        match ran {
+            Ok(job) => self.judged(&job, check),
+            Err(signal) => Ok(interrupted(signal)),
+        }
+    }
+
+    pub fn settle(&mut self, asked: &ToSettle<'_>) -> anyhow::Result<Settling> {
+        let interrupted = |signal| Settling::Interrupted {
+            why: interrupted_by(signal),
+        };
+        if self.told_to_stop_within(SignedDuration::ZERO)?
+            && let Some(signal) = self.ended
+        {
+            return Ok(interrupted(signal));
+        }
+        let began = (self.clock)().as_millisecond();
+        let check = self.check;
+        let ran = self.ran(&Started {
+            check,
+            waits_for_room: A_CONFLICT_WAITS_FOR_ROOM,
+            dir: asked.tree,
+            tag: format!("{CONFLICT_TAG}{}:{began}", asked.head),
+            before_the_merge: false,
+            before_each_try: &|| {},
+            at_each_look: &|| {},
+        });
+        let job = match ran {
+            Ok(Ok(job)) => job,
+            Ok(Err(signal)) => return Ok(interrupted(signal)),
+            Err(error) => match error.downcast_ref() {
+                Some(no_room @ jobs::Error::NoRoom(_)) => {
+                    let why = format!(
+                        "the machine had no room for it for {A_CONFLICT_WAITS_FOR_ROOM:#}: {no_room}"
+                    );
+                    return Ok(Settling::NoRoom { why });
+                }
+                _ => return Err(error),
+            },
+        };
+        Ok(match self.judged(&job, check)? {
+            Gated::Passed | Gated::PassedBefore { .. } => Settling::BothSidesKept,
+            Gated::Failed { why, output } => Settling::NotSettled {
+                why: format!("{why}\n{output}"),
+            },
+            Gated::NoVerdict { why } => Settling::NotSettled { why },
+            Gated::Stopped { why } => Settling::Interrupted { why },
+        })
+    }
+
+    pub fn settles_the_next(&mut self, settler: &mut ConflictSettler) -> anyhow::Result<Turn> {
+        if self.round_failed {
+            self.stop_every_job_of(CONFLICT_TAG, LEFT_BY_A_FAILED_ROUND)
+                .inspect_err(|_| settler.look_failed())?;
+        }
+        self.round_failed = true;
+        let turn = settler.turn(&mut |asked| self.settle(asked))?;
+        self.round_failed = false;
+        Ok(turn)
+    }
+
+    fn ran(&mut self, asked: &Started<'_>) -> anyhow::Result<Result<Job, i32>> {
+        let check = asked.check;
         std::fs::create_dir_all(&self.output_dir)
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
         let clock = self.clock;
         let began = clock();
-        let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let request = Request {
-            merge_check: true,
+            merge_check: asked.before_the_merge,
             sandbox: None,
             command: check.command.clone(),
-            dir: asked.tree.to_path_buf(),
+            dir: asked.dir.to_path_buf(),
             env: self.env.clone(),
             output_dir: self.output_dir.clone(),
             memory_max: check.memory_max,
@@ -174,23 +278,20 @@ impl GateJobs<'_> {
             slots: check.slots.clone(),
             stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
             time_limit: Some(check.time_limit),
-            tag: Some(lane::stack_gate_job_tag(run, asked.commit, began)),
+            tag: Some(asked.tag.clone()),
         };
         let asking = Asking {
-            patience: SignedDuration::MAX,
+            patience: asked.waits_for_room,
             poll: self.room_poll,
             ended_by: self.ended_by,
-            before_each_try: &|| {
-                (asked.free_a_low_disk_before_the_start)();
-                (asked.say_it_is_still_checked)();
-            },
+            before_each_try: asked.before_each_try,
         };
         let started = start_when_room(&mut self.jobs(), &request, &asking, began, clock)?;
         let mut job = match started {
             Ok(job) => job,
             Err(signal) => {
                 self.ended = Some(signal);
-                return Ok(interrupted(signal));
+                return Ok(Err(signal));
             }
         };
         while !job.state.is_final() {
@@ -198,12 +299,12 @@ impl GateJobs<'_> {
                 && let Some(signal) = self.ended
             {
                 self.stopped(&job, &interrupted_by(signal))?;
-                return Ok(interrupted(signal));
+                return Ok(Err(signal));
             }
-            (asked.say_it_is_still_checked)();
+            (asked.at_each_look)();
             job = self.jobs().observe(job.id, clock())?;
         }
-        self.judged(&job, check)
+        Ok(Ok(job))
     }
 
     pub fn round(&mut self, lander: &mut StackLander) -> anyhow::Result<StackRound> {

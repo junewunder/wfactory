@@ -104,7 +104,7 @@ fn the_second_conflict_of_a_pull_request_is_told_once_with_the_files_of_both() {
     let [item] = told.as_slice() else {
         panic!("{told:?}");
     };
-    assert_eq!(item.kind.tier(), Tier::Wake);
+    assert_eq!(item.kind.tier(), Tier::Summary);
     assert_eq!(
         (item.unit, item.pull_request, item.at),
         (Some(journal.unit), Some(7), at(30))

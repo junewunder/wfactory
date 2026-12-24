@@ -10,7 +10,6 @@ const READY: &str = "wf-ready";
 const ISSUE: u64 = 42;
 const ASKED_AT: &str = "2026-02-03T04:05:06Z";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
-const GH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lane/tests/support/gh.sh");
 const PIECES_GH: &str = include_str!("pieces_gh.py");
 
 pub struct GitHub {
@@ -195,6 +194,8 @@ exit 1"#,
         let pieces = world.at("pieces");
         std::fs::create_dir_all(&pieces).unwrap();
         os::write_program(pieces.join("gh"), PIECES_GH).unwrap();
+        let fake = world.at("fake-gh");
+        test_github::install(&fake, &state, &world.at("origin.git")).unwrap();
         world.installs(
             "gh",
             &format!(
@@ -209,10 +210,9 @@ case "$*" in *" repos/{REPO}/issues"*)
   esac
   exit 0 ;;
 esac
-FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
+exec '{fake}' "$@""#,
                 world.records("gh $*"),
-                state.display(),
-                world.at("origin.git").display(),
+                fake = fake.display(),
                 pieces = pieces.display(),
             ),
         );

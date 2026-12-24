@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, NoRoom, Request};
 use machines::Machine;
 use machines::job::State;
 
-use crate::check::RunCheck;
 use crate::command::Run;
+use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job};
 use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
@@ -100,7 +100,7 @@ pub struct OwnerScope {
     pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
-    pub may_run: Vec<RunCheck>,
+    pub may_run: Vec<OwnerCheck>,
 }
 
 pub(crate) struct EarlierRuns {
@@ -124,8 +124,14 @@ impl OwnerScope {
         }
     }
 
-    pub fn with_checks(self, may_run: Vec<RunCheck>) -> OwnerScope {
-        OwnerScope { may_run, ..self }
+    pub fn with_checks(
+        self,
+        checks: impl IntoIterator<Item = impl Into<OwnerCheck>>,
+    ) -> OwnerScope {
+        OwnerScope {
+            may_run: checks.into_iter().map(Into::into).collect(),
+            ..self
+        }
     }
 
     pub fn taking_over_from(self, servers: Vec<String>) -> OwnerScope {
@@ -139,7 +145,7 @@ impl OwnerScope {
         self.may_start
             .iter()
             .cloned()
-            .chain(self.may_run.iter().map(Run::from))
+            .chain(self.may_run.iter().map(|check| Run::from(&check.run)))
             .collect()
     }
 
@@ -213,7 +219,8 @@ impl OwnerScope {
             job_name = run.name
         );
         let _entered = span.enter();
-        let earlier = self.earlier_runs(runner, offered, &run)?;
+        let now = runner.clock.now();
+        let earlier = self.earlier_runs(&mut runner.jobs(), now, offered, &run)?;
         if let Some(job) = earlier.live {
             return Ok(JobStart::Started {
                 name: run.name,
@@ -239,7 +246,8 @@ impl OwnerScope {
 
     pub(crate) fn earlier_runs(
         &self,
-        runner: &mut CheckRunner<'_>,
+        jobs: &mut Jobs<'_>,
+        now: Timestamp,
         offered: usize,
         run: &Run,
     ) -> Result<EarlierRuns, Error> {
@@ -247,7 +255,7 @@ impl OwnerScope {
             live: None,
             last_run: 0,
         };
-        for (tag, job) in self.started(runner)? {
+        for (tag, job) in self.started(jobs)? {
             if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
             }
@@ -257,7 +265,7 @@ impl OwnerScope {
             if earlier.live.is_some() || job.spec.command != run.command {
                 continue;
             }
-            let job = Jobs::new(runner.store, runner.os).observe(job.id, runner.clock.now())?;
+            let job = jobs.observe(job.id, now)?;
             if OwnerScope::live(&job) {
                 earlier.live = Some(job.id);
             }
@@ -304,16 +312,13 @@ impl OwnerScope {
         Ok(launched)
     }
 
-    pub(crate) fn started(
-        &self,
-        runner: &mut CheckRunner<'_>,
-    ) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
+    pub(crate) fn started(&self, jobs: &Jobs<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
         let mut started = Vec::new();
         let prefix = match &self.holder {
             None if self.took_over_from.is_empty() => OwnerJobTag::of_server(&self.server),
             None | Some(_) => String::from(OwnerJobTag::PREFIX),
         };
-        for job in Jobs::new(runner.store, runner.os).tagged_from(&prefix)? {
+        for job in jobs.tagged_from(&prefix)? {
             let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
                 continue;
             };
@@ -345,7 +350,7 @@ impl OwnerScope {
         wait: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobNow, Error> {
-        let started = self.started(runner)?;
+        let started = self.started(&runner.jobs())?;
         let not_ours = || Error::NotStartedBySession {
             job: id.0,
             started: crate::session_jobs::job_list(
@@ -385,7 +390,7 @@ impl OwnerScope {
 
     pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut running = Vec::new();
-        for (_, job) in self.started(runner)? {
+        for (_, job) in self.started(&runner.jobs())? {
             if job.state.is_final() {
                 continue;
             }
@@ -400,7 +405,7 @@ impl OwnerScope {
 
     pub fn stop_started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut stopped = Vec::new();
-        for (_, job) in self.started(runner)? {
+        for (_, job) in self.started(&runner.jobs())? {
             if job.state.is_final() {
                 continue;
             }

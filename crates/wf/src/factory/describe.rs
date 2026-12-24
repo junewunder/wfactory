@@ -103,14 +103,18 @@ impl Factory {
             command: unprinted.command(&check.command),
             time_limit: Time::from(check.time_limit),
             run_by: unprinted.prose(run_by),
+            covers: None,
             new_tests_target: None,
         };
         let owners = self.owner_checks.iter().map(|check| CheckShown {
+            covers: check
+                .covered_patterns()
+                .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
             new_tests_target: self
                 .proves_new_tests
-                .then(|| self.target_shown(&check.name, unprinted))
+                .then(|| self.target_shown(&check.run.name, unprinted))
                 .flatten(),
-            ..shown(check, "an owner's session")
+            ..shown(&check.run, "an owner's session")
         });
         let of_scopes = self.scopes.iter().flat_map(|scope| {
             scope
@@ -147,7 +151,7 @@ impl Factory {
 
     fn jobs_shown(&self, unprinted: &Unprinted) -> Vec<JobShown> {
         let is_for_new_tests = |name: &str| {
-            self.proves_new_tests && self.owner_checks.iter().any(|check| check.name == name)
+            self.proves_new_tests && self.owner_checks.iter().any(|check| check.run.name == name)
         };
         let owners = self.owner_jobs.iter().map(|run| JobShown {
             job: unprinted.prose(&run.name),
@@ -380,6 +384,12 @@ impl Factory {
                 |limits| time(&limits.stops),
             ),
             limit(
+                "hook_limits.session_ends",
+                "time they get when a session ends",
+                &self.hook_limits,
+                |limits| time(&limits.session_ends),
+            ),
+            limit(
                 "start_text_bytes",
                 "bytes of the text a session is told at its start",
                 &self.start_text_bytes,
@@ -435,6 +445,10 @@ impl Factory {
                     settles: settings(resolver.patterns()),
                 })
                 .collect(),
+            stack_lander_settles_conflicts_with: self
+                .stack_lander_settles_with
+                .as_ref()
+                .map(|command| unprinted.prose(&command.name)),
         }
     }
 

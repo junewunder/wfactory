@@ -16,6 +16,7 @@ use crate::output::Render;
 use crate::way_back::WayBack;
 
 pub const SET_ASIDE_DIR: &str = "set-aside";
+const RUN_ENVIRONMENT: &str = "run_environment";
 const PREPARED_PREFIX: &str = ".going-back-";
 const STOPS_WITHIN: SignedDuration = SignedDuration::from_mins(1);
 const LOOKS_EVERY: SignedDuration = SignedDuration::from_millis(20);
@@ -54,6 +55,12 @@ pub struct BackLine {
     pub set_aside: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub only_opened_by: Option<PathBuf>,
+}
+
+fn is_of_a_stack_lander(tag: &str) -> bool {
+    [lane::STACK_GATE_TAG, lane::CONFLICT_TAG]
+        .iter()
+        .any(|of| tag.starts_with(of))
 }
 
 impl Render for BackLine {
@@ -335,7 +342,7 @@ impl Going<'_> {
         self.stop(vec![self.keeper.clone()])?;
         let mut members = Vec::new();
         for (name, tag) in tracker::live_job_tags(carry.sql())? {
-            if lane::MemberTag::parse(&tag).is_some() || tag.starts_with(lane::STACK_GATE_TAG) {
+            if lane::MemberTag::parse(&tag).is_some() || is_of_a_stack_lander(&tag) {
                 members.push(JobName::new(name)?);
             }
         }
@@ -384,7 +391,7 @@ impl Going<'_> {
             .service_env(&self.keeper)?
             .unwrap_or_else(|| self.ground.passed_env.clone());
         let exe = image.publish()?.to_path_buf();
-        let service = crate::up::KeeperService {
+        let mut service = crate::up::KeeperService {
             factory: self.ground.factory,
             exe: &exe.to_string_lossy(),
             state_dir: self.ground.state_dir,
@@ -392,6 +399,9 @@ impl Going<'_> {
             env,
         }
         .service(self.keeper.clone());
+        if self.kept_schema < store::schema_with(RUN_ENVIRONMENT)? {
+            service.env.remove(crate::up::ENVIRONMENT_ENV);
+        }
         os.install_service(&service)?;
         Ok(exe)
     }

@@ -193,6 +193,11 @@ impl Factory {
             FactoryCommand::Usage => {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
             }
+            FactoryCommand::NeededChecks => {
+                crate::run(&cli.global, "needed-checks", |state_dir, clock, out| {
+                    self.needed_checks(state_dir, clock, out)
+                })
+            }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,
@@ -242,6 +247,7 @@ impl Factory {
             root: crate::logging::git_toplevel(),
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
+            owner_checks: self.owner_checks.clone(),
             out,
         }
     }

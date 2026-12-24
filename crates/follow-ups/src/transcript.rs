@@ -5,8 +5,9 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
+use facts::line::{Head, Line};
+
 use crate::held::HeldUnit;
-use crate::line::{Head, Line};
 
 pub const MAX_CALLS: usize = 10;
 

@@ -4,7 +4,6 @@ mod collect;
 mod command;
 mod held;
 mod kept;
-mod line;
 mod transcript;
 
 pub use crate::collect::{Collected, collect};
