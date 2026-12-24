@@ -3,8 +3,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    Admission, Cores, Disk, ForgetError, HeldPeak, JobName, JobSpec, Memory, NotAdmitted, Observed,
-    Os, Promised, Reserved, Scripted, StartError, Unreachable,
+    Admission, Cores, Disk, ForgetError, HeldPeak, InLine, JobName, JobSpec, Memory, NotAdmitted,
+    Observed, Os, Promised, Reserved, Scripted, StartError, Unreachable,
 };
 
 type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
@@ -119,6 +119,10 @@ impl Os for AnotherLooksFirst<'_> {
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         self.os.reserved()
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        self.os.line()
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {

@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> in_line
+    in_line --> in_line: asked_again
+    in_line --> resting: caller_paused
+    in_line --> had_its_turn: admitted
+    in_line --> given_up: left
+    in_line --> given_up: process_gone
+    in_line --> given_up: stopped_asking
+    resting --> in_line: asked_again
+    resting --> given_up: stopped_asking
+    had_its_turn --> [*]
+    given_up --> [*]

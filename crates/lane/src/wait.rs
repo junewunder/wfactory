@@ -292,7 +292,8 @@ impl Cx<'_> {
                         wait.leave(&stop.to_string(), self.clock.now());
                         break Err(stop);
                     }
-                    self.clock.sleep(self.settings.room_poll.min(MAX_ROOM_POLL));
+                    self.clock
+                        .sleep(wait.asks_again_in(self.settings.room_poll.min(MAX_ROOM_POLL)));
                 }
                 Err(other) => break Err(Error::from(other).into()),
             }

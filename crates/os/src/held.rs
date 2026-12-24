@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{JobName, Memory, Unreachable};
 
@@ -33,7 +33,7 @@ pub struct HeldPeak {
     pub had_gap: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EarlierPeak {
     pub bytes: u64,
     pub counts_files: bool,

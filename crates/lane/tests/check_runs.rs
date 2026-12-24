@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::SignedDuration;
-use jobs::{Job, Jobs, Request};
+use jobs::{Job, Jobs, Policy, Request, WaitForRoom};
 use lane::{
     Ask, CheckRun, CheckRunTag, CheckRunner, Clock, Cx, Error, FinishedCheck, Judged, RESTARTED,
     RunAsk, RunCheck, SESSION_ENDED, SESSION_SUBMITTED, Said, Submitted, Unanswered, session_scope,
@@ -19,6 +19,7 @@ use support::{Harness, SessionPlan, ask, captured, exited, run_check, starts_of}
 use tracker::Claim;
 
 const GIB: u64 = 1 << 30;
+const LIMITS: &str = "machine.toml";
 
 fn check(name: &str, command: &str, limit: SignedDuration) -> RunCheck {
     RunCheck {
@@ -70,6 +71,7 @@ fn run(
         effect,
     )?;
     let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
+    let machine_file = harness.dir.path().join(LIMITS);
     let mut runner = CheckRunner {
         store: &mut store,
         os: &*harness.os,
@@ -77,7 +79,7 @@ fn run(
         state_dir: &harness.state_dir,
         passed_env: &env,
         memory_reserve: 3 * GIB,
-        machine_file: None,
+        machine_file: Some(&machine_file),
         stop_timeout: Duration::from_secs(10),
         poll: SignedDuration::from_secs(10),
         room_poll: SignedDuration::from_secs(15),
@@ -389,6 +391,59 @@ fn a_check_that_needs_more_memory_than_is_left_answers_that_it_waits_for_room_an
     );
     assert!(runs(&harness).is_empty());
     assert!(harness.os.starts().is_empty());
+}
+
+#[test]
+fn a_session_that_calls_again_for_a_check_still_goes_before_one_that_asked_after_its_first_call() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let limits = harness.dir.path().join(LIMITS);
+    std::fs::write(&limits, "[slots]\nheavy = 1\n").unwrap();
+    let running = Observed::Running {
+        pid: 9,
+        memory_in_use: None,
+    };
+    harness.check_ends("sleeper", vec![running]);
+    harness.check_ends("full-suite", vec![exited(0)]);
+    let ask = asked(vec![RunCheck {
+        slots: vec![String::from("heavy")],
+        ..check("suite", "full-suite", SignedDuration::from_mins(30))
+    }]);
+    let effect = open_session(&harness, &claim, &ask);
+    let calls = || {
+        run(
+            &harness,
+            &claim,
+            effect,
+            &wait("suite", 60),
+            &mut Unanswered::new(),
+        )
+        .unwrap()
+    };
+    let mut store = harness.store();
+    let mut lane = Jobs::new(&mut store, &*harness.os).with_policy(Policy {
+        machine_file: Some(limits),
+        ..Policy::default()
+    });
+    let heavy = Request {
+        slots: vec![String::from("heavy")],
+        ..sleeper_request(&harness, None, harness.dir.path())
+    };
+    let holder = lane.launch(&heavy, "lane", harness.clock.now()).unwrap();
+    let first = calls();
+    assert!(
+        matches!(first, CheckRun::WaitingForRoom { .. }),
+        "{first:?}"
+    );
+    let mut later = WaitForRoom::new();
+    lane.launch_or_wait(&heavy, "lane", &mut later, harness.clock.now())
+        .unwrap_err();
+    harness.clock.advance(SignedDuration::from_secs(20));
+    harness.os.set(&holder.name, exited(0));
+    let second = calls();
+    assert!(matches!(second, CheckRun::Ended { .. }), "{second:?}");
+    lane.launch_or_wait(&heavy, "lane", &mut later, harness.clock.now())
+        .unwrap();
 }
 
 #[test]
@@ -813,8 +868,7 @@ fn a_session_stopped_after_it_submitted_has_its_runs_stopped_with_it() {
     assert_eq!(stop_notes(&harness, &run), [SESSION_SUBMITTED]);
 }
 
-fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
-    let mut store = harness.store();
+fn sleeper_request(harness: &Harness, tag: Option<&str>, dir: &std::path::Path) -> Request {
     let request = Request {
         merge_check: false,
         sandbox: None,
@@ -827,9 +881,15 @@ fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,
-        tag: Some(tag.to_owned()),
+        tag: tag.map(str::to_owned),
     };
     std::fs::create_dir_all(&request.output_dir).unwrap();
+    request
+}
+
+fn sleeper(harness: &Harness, tag: &str, dir: &std::path::Path) -> Job {
+    let mut store = harness.store();
+    let request = sleeper_request(harness, Some(tag), dir);
     Jobs::new(&mut store, &*harness.os)
         .launch(&request, "session", harness.clock.now())
         .unwrap()

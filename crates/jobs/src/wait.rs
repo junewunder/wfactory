@@ -2,10 +2,13 @@ use std::fmt::Display;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
+use machines::place_in_line;
 use machines::room_wait::{Event, State};
 use machines::{Illegal, Machine, step};
+use os::{Admission, JobName};
 use serde::Serialize;
 
+use crate::line::{AskedBefore, FIRST_IN_LINE_POLL, PlaceInLine, Refused, Standing};
 use crate::{Job, NoRoom, Reads, Request, bytes_in_words};
 
 pub const DEFAULT_ROOM_POLL: SignedDuration = SignedDuration::from_secs(15);
@@ -30,18 +33,25 @@ pub struct Lacks {
 }
 
 impl NoRoom {
+    fn slots_not_given(&self) -> Vec<String> {
+        let full = self.room.full_slots(&self.slots);
+        let goes_to_others = |name: &String| {
+            !self.standing.goes_first.is_empty() && self.standing.slots().any(|slot| slot == name)
+        };
+        self.slots
+            .iter()
+            .filter(|name| full.iter().any(|slot| slot.name == **name) || goes_to_others(name))
+            .cloned()
+            .collect()
+    }
+
     pub fn lacks(&self) -> Lacks {
         Lacks {
             disk: self.room.disk.refuses(),
             unseen: self.room.unseen.is_some(),
             turn: self.lock_busy.is_some(),
             memory: self.lacks_memory().map(|expected| expected.size),
-            slots: self
-                .room
-                .full_slots(&self.slots)
-                .into_iter()
-                .map(|slot| slot.name)
-                .collect(),
+            slots: self.slots_not_given(),
         }
     }
 }
@@ -82,6 +92,9 @@ pub struct WaitForRoom<'w> {
     lacks: Option<Lacks>,
     said: Vec<Lacks>,
     reads: Reads,
+    place: Option<PlaceInLine>,
+    asked_for_its_slots: Option<Timestamp>,
+    is_next: bool,
     withdrawn: &'w dyn Fn() -> Option<String>,
 }
 
@@ -166,6 +179,9 @@ impl<'w> WaitForRoom<'w> {
             lacks: None,
             said: Vec::new(),
             reads: Reads::default(),
+            place: None,
+            asked_for_its_slots: None,
+            is_next: false,
             withdrawn,
         }
     }
@@ -200,6 +216,56 @@ impl<'w> WaitForRoom<'w> {
         }
     }
 
+    pub(crate) fn asked_before(&self) -> AskedBefore {
+        AskedBefore {
+            wait: JobName::new(self.id.clone()).ok(),
+            asked_at: self.asked_for_its_slots.or(self.began),
+        }
+    }
+
+    pub(crate) fn stands_in_line(
+        &mut self,
+        admission: &Admission,
+        refused: Refused<'_>,
+        standing: &Standing,
+    ) {
+        if standing.places.is_empty() {
+            return;
+        }
+        self.is_named_at(refused.now());
+        if let Ok(wait) = JobName::new(self.id.clone()) {
+            self.place = refused.takes_its_place(self.place.take(), wait, admission);
+            self.asked_for_its_slots = Some(refused.asked_at());
+            self.is_next = standing.is_next;
+        }
+    }
+
+    pub fn asks_again_in(&self, poll: SignedDuration) -> SignedDuration {
+        match &self.place {
+            None => poll,
+            Some(_) if self.is_next => poll.min(FIRST_IN_LINE_POLL),
+            Some(_) => poll.min(DEFAULT_ROOM_POLL),
+        }
+    }
+
+    pub fn leave_until_its_caller_asks_again(&mut self, why: &str, now: Timestamp) {
+        if let Some(place) = self.place.take() {
+            place.rest(now);
+        }
+        self.leave(why, now);
+    }
+
+    fn is_named_at(&mut self, now: Timestamp) {
+        if self.id.is_empty() {
+            self.id = format!(
+                "{}-{}-{}",
+                std::process::id(),
+                now.as_millisecond(),
+                WAITS_BEGUN.fetch_add(1, Ordering::Relaxed)
+            );
+        }
+    }
+
     pub fn leave(&mut self, why: &str, now: Timestamp) {
         if !self.state.is_final() {
             let _ = self.hear(Heard::Left { why }, now);
@@ -231,6 +297,16 @@ impl<'w> WaitForRoom<'w> {
         };
         let from = self.state;
         self.state = step(from, event)?;
+        let over = match event {
+            Event::Refused => None,
+            Event::Admitted => Some(place_in_line::Event::Admitted),
+            Event::Left => Some(place_in_line::Event::Left),
+        };
+        if let Some(over) = over
+            && let Some(mut place) = self.place.take()
+        {
+            place.end(over);
+        }
         let waited_ms = self.began.map_or(0, |began| {
             i64::try_from(now.duration_since(began).as_millis()).unwrap_or(i64::MAX)
         });
@@ -242,12 +318,7 @@ impl<'w> WaitForRoom<'w> {
         match heard {
             Heard::Refused { request, no_room } => {
                 if from == State::Asking {
-                    self.id = format!(
-                        "{}-{}-{}",
-                        std::process::id(),
-                        now.as_millisecond(),
-                        WAITS_BEGUN.fetch_add(1, Ordering::Relaxed)
-                    );
+                    self.is_named_at(now);
                     self.argv = format!("{:?}", request.command);
                     self.dir = request.dir.display().to_string();
                     self.tag.clone_from(&request.tag);

@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldPeak, InstallError, Installed,
-    JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service,
-    StartError, Unreachable, WithFiles, fence_refusal, systemd_unit_env, systemd_unit_text,
+    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldPeak, InLine, InstallError,
+    Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved,
+    Service, StartError, Unreachable, WithFiles, fence_refusal, systemd_unit_env,
+    systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,6 +546,10 @@ impl Os for Scripted {
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         Ok(self.gate.reserved().values().cloned().collect())
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        Ok(self.gate.everyone_in_line())
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {

@@ -10,6 +10,7 @@ use crate::held::{
     CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
 };
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
+use crate::line::{line_beside, read_line};
 use crate::memory::{MEMINFO, read_meminfo, read_within};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -22,9 +23,9 @@ use crate::show::{
     parse_stop_timeout,
 };
 use crate::{
-    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised, Reserved, Service,
-    StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InLine, InstallError, Installed, JobName,
+    JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised, Reserved,
+    Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -578,6 +579,10 @@ impl Os for Systemd {
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         read_reservations(&reservations_beside(&self.admits.lock()?))
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        read_line(&line_beside(&self.admits.lock()?))
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {

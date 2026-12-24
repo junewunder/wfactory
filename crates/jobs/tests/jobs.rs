@@ -9,18 +9,19 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jobs::{
     Basis, CALLER_STOPPED_ASKING, CountsFiles, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended,
-    Error, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId, Jobs, LAUNCHED_EVENT,
-    LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, NoRoom, Promise, REFUSED_EVENT, ROOM_LOG_EVERY,
-    Request, Room, SEEN_EVENT, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom,
-    bytes_in_words, margin_for, memory_minute,
+    Error, FIRST_IN_LINE_POLL, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId,
+    Jobs, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, NoRoom, PLACE_IN_LINE_EVENT,
+    PLACE_LASTS_UNHEARD, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, SEEN_EVENT,
+    WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
+    memory_minute,
 };
 use machines::Machine;
 use machines::job::State;
 use machines::room_wait;
 use os::{
-    Admission, AnotherLooksFirst, Call, Cores, EarlierPeak, End, ForgetError, HeldPeak, How, InUse,
-    JobName, JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits,
-    Reserved, Scripted, StartError, Systemd, Unreachable, WithFiles,
+    Admission, AnotherLooksFirst, Call, Cores, EarlierPeak, End, ForgetError, HeldPeak, How,
+    InLine, InUse, JobName, JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised,
+    ReadLimits, Reserved, Scripted, StartError, Systemd, Unreachable, WithFiles,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -2372,6 +2373,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         reserve: 3 * GIB,
         promised: vec![promise],
         slots: Vec::new(),
+        line: Vec::new(),
         unseen: None,
     };
     assert_eq!(room.margin(), 0);
@@ -2495,6 +2497,7 @@ fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not
         reserve: 3 * GIB,
         promised: (1..=6).map(settled).collect(),
         slots: Vec::new(),
+        line: Vec::new(),
         unseen: None,
     }
     .holding_only_the_largest_returns();
@@ -2621,6 +2624,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
             using(5, 2 * GIB, 0, Some(&curve)),
         ],
         slots: Vec::new(),
+        line: Vec::new(),
         unseen: None,
     }
     .holding_only_the_largest_returns();
@@ -2892,6 +2896,10 @@ impl Os for SlowToRead {
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         self.os.reserved()
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        self.os.line()
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {
@@ -3616,6 +3624,10 @@ impl Os for OneWontUnload {
         self.os.reserved()
     }
 
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        self.os.line()
+    }
+
     fn admission(&self) -> Result<Admission, NotAdmitted> {
         self.os.admission()
     }
@@ -4027,4 +4039,396 @@ fn the_disk_floor_never_asks_for_a_rounded_size_already_free() {
         text.contains("3.1 GiB free") && text.contains("at least 5% (about 3.1 GiB)"),
         "give the percentage when rounding hides the shortage: {text}"
     );
+}
+
+struct Factory<'f> {
+    store: Store,
+    os: &'f dyn Os,
+    policy: jobs::Policy,
+}
+
+impl Factory<'_> {
+    fn asks(
+        &mut self,
+        request: &Request,
+        wait: &mut WaitForRoom<'_>,
+        second: i64,
+    ) -> Result<Job, Error> {
+        Jobs::new(&mut self.store, self.os)
+            .with_policy(self.policy.clone())
+            .launch_or_wait(request, "lane", wait, at(second))
+    }
+
+    fn launches(&mut self, request: &Request, second: i64) -> Result<Job, Error> {
+        Jobs::new(&mut self.store, self.os)
+            .with_policy(self.policy.clone())
+            .launch(request, "lane", at(second))
+    }
+
+    fn room(&mut self, second: i64) -> Room {
+        Jobs::new(&mut self.store, self.os)
+            .with_policy(self.policy.clone())
+            .room(at(second))
+            .unwrap()
+    }
+}
+
+fn limits(slots: &[(&str, u32)]) -> jobs::Policy {
+    jobs::Policy {
+        slots: slots
+            .iter()
+            .map(|(slot, capacity)| ((*slot).to_owned(), *capacity))
+            .collect(),
+        ..jobs::Policy::default()
+    }
+}
+
+impl Fixture {
+    fn factory(&self, slots: &[(&str, u32)]) -> Factory<'_> {
+        Factory {
+            store: self.store(),
+            os: &self.os,
+            policy: limits(slots),
+        }
+    }
+
+    fn other_factory(&self, slots: &[(&str, u32)]) -> Factory<'_> {
+        Factory {
+            store: self.other_store(),
+            os: &self.os,
+            policy: limits(slots),
+        }
+    }
+
+    fn ends(&self, job: &Job, second: i64) {
+        self.os
+            .set(&job.name, ended(How::Exited { code: 0 }, second));
+    }
+}
+
+#[test]
+fn three_commands_run_in_the_order_they_asked_though_the_first_asks_least_often_and_is_another_factorys()
+ {
+    let fixture = Fixture::new();
+    let mut ours = fixture.factory(&[("heavy", 1)]);
+    let mut theirs = fixture.other_factory(&[("heavy", 1)]);
+    let heavy = fixture.taking(&["heavy"]);
+    let holder = ours.launches(&heavy, 0).unwrap();
+    let every = [60, 7, 3];
+    let mut waits = [WaitForRoom::new(), WaitForRoom::new(), WaitForRoom::new()];
+    let mut ran: Vec<usize> = Vec::new();
+    let mut running: Option<(Job, i64)> = Some((holder, 70));
+    for second in 1..400 {
+        if let Some((job, ends_at)) = &running
+            && *ends_at == second
+        {
+            fixture.ends(job, second);
+            running = None;
+        }
+        for (asker, wait) in waits.iter_mut().enumerate() {
+            let first_ask = i64::try_from(asker).unwrap() + 1;
+            if ran.contains(&asker)
+                || second < first_ask
+                || (second - first_ask) % every[asker] != 0
+            {
+                continue;
+            }
+            let factory = if asker == 0 { &mut theirs } else { &mut ours };
+            if let Ok(job) = factory.asks(&heavy, wait, second) {
+                assert!(running.is_none(), "two at once at {second}");
+                running = Some((job, second + 30));
+                ran.push(asker);
+            }
+        }
+    }
+    assert_eq!(ran, [0, 1, 2]);
+    assert!(ours.room(400).line.is_empty());
+}
+
+#[test]
+fn a_command_that_does_not_wait_does_not_pass_those_in_line_and_is_told_who_goes_first() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let heavy = fixture.taking(&["heavy"]);
+    let holder = factory.launches(&heavy, 0).unwrap();
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&heavy, &mut wait, 1));
+    let behind = no_room(factory.launches(&heavy, 2));
+    assert!(
+        behind
+            .to_string()
+            .ends_with(", and 1 command is ahead in line for it"),
+        "{behind}"
+    );
+    fixture.ends(&holder, 3);
+    let refused = no_room(factory.launches(&heavy, 4));
+    let first = refused.room.line[0].wait.clone();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "no room: the slot heavy has a place, which goes first to what is ahead in line for it: {first}"
+        )
+    );
+    assert_eq!(refused.lacks().to_string(), "the slot heavy");
+    factory.asks(&heavy, &mut wait, 5).unwrap();
+}
+
+#[test]
+fn a_command_that_stopped_asking_holds_the_place_no_longer_than_stated_and_keeps_its_order_if_it_returns()
+ {
+    let fixture = Fixture::new();
+    let lasts = PLACE_LASTS_UNHEARD.as_secs();
+    let ((), capture) = captured(|| {
+        let mut factory = fixture.factory(&[("heavy", 1)]);
+        let heavy = fixture.taking(&["heavy"]);
+        let holder = factory.launches(&heavy, 0).unwrap();
+        let (mut silent, mut second, mut third) =
+            (WaitForRoom::new(), WaitForRoom::new(), WaitForRoom::new());
+        no_room(factory.asks(&heavy, &mut silent, 1));
+        no_room(factory.asks(&heavy, &mut second, 2));
+        fixture.ends(&holder, 3);
+        no_room(factory.asks(&heavy, &mut second, 1 + lasts));
+        let job = factory.asks(&heavy, &mut second, 2 + lasts).unwrap();
+        no_room(factory.asks(&heavy, &mut third, 3 + lasts));
+        no_room(factory.asks(&heavy, &mut silent, 4 + lasts));
+        fixture.ends(&job, 5 + lasts);
+        no_room(factory.asks(&heavy, &mut third, 6 + lasts));
+        factory.asks(&heavy, &mut silent, 7 + lasts).unwrap();
+    });
+    let moves = capture.named(PLACE_IN_LINE_EVENT);
+    let events: Vec<&str> = moves.iter().map(|moved| moved["event"].as_str()).collect();
+    assert_eq!(events, ["stopped_asking", "admitted", "admitted", "left"]);
+}
+
+#[test]
+fn a_command_that_lacks_memory_or_another_slot_keeps_no_free_place_from_the_one_behind_it() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(8));
+    let mut factory = fixture.factory(&[("heavy", 1), ("gpu", 1)]);
+    let heavy = fixture.taking(&["heavy"]);
+    let holder = factory.launches(&heavy, 0).unwrap();
+    let gpu = factory.launches(&fixture.taking(&["gpu"]), 0).unwrap();
+    let (mut lacks_memory, mut lacks_the_gpu) = (WaitForRoom::new(), WaitForRoom::new());
+    let large = Request {
+        slots: heavy.slots.clone(),
+        ..fixture.needing(10)
+    };
+    let both = fixture.taking(&["heavy", "gpu"]);
+    no_room(factory.asks(&large, &mut lacks_memory, 1));
+    no_room(factory.asks(&both, &mut lacks_the_gpu, 2));
+    fixture.ends(&holder, 3);
+    let behind = factory.launches(&heavy, 4).unwrap();
+    fixture.ends(&behind, 5);
+    fixture.ends(&gpu, 5);
+    no_room(factory.launches(&heavy, 6));
+    let both = factory.asks(&both, &mut lacks_the_gpu, 7).unwrap();
+    fixture.ends(&both, 8);
+    fixture.os.set_available(gib(20));
+    no_room(factory.launches(&heavy, 9));
+    factory.asks(&large, &mut lacks_memory, 10).unwrap();
+}
+
+#[test]
+fn a_command_ahead_with_a_larger_reserve_of_its_own_is_judged_by_that_reserve() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(8));
+    let mut careful = fixture.other_factory(&[("heavy", 1)]);
+    careful.policy.memory_reserve = 7 * GIB;
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let heavy = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(2)
+    };
+    let mut wait = WaitForRoom::new();
+    no_room(careful.asks(&heavy, &mut wait, 0));
+    factory.launches(&heavy, 1).unwrap();
+}
+
+#[test]
+fn memory_the_first_in_line_needs_is_not_taken_by_one_behind_it_for_the_same_slot_only() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(13));
+    let mut factory = fixture.factory(&[("heavy", 2)]);
+    let sized = |gib| Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(gib)
+    };
+    let holders = [0, 0].map(|second| {
+        factory
+            .launches(&fixture.taking(&["heavy"]), second)
+            .unwrap()
+    });
+    let mut first = WaitForRoom::new();
+    no_room(factory.asks(&sized(8), &mut first, 1));
+    for holder in &holders {
+        fixture.ends(holder, 2);
+    }
+    no_room(factory.launches(&sized(4), 3));
+    factory.launches(&sized(2), 4).unwrap();
+    factory.asks(&sized(8), &mut first, 5).unwrap();
+}
+
+#[test]
+fn a_merge_check_goes_before_the_checks_that_asked_earlier_for_its_slot() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let lanes = fixture.taking(&["heavy"]);
+    let merge = Request {
+        merge_check: true,
+        ..lanes.clone()
+    };
+    let holder = factory.launches(&lanes, 0).unwrap();
+    let (mut lane, mut lander) = (WaitForRoom::new(), WaitForRoom::new());
+    no_room(factory.asks(&lanes, &mut lane, 1));
+    no_room(factory.asks(&merge, &mut lander, 2));
+    fixture.ends(&holder, 3);
+    no_room(factory.asks(&lanes, &mut lane, 4));
+    let merging = factory.asks(&merge, &mut lander, 5).unwrap();
+    fixture.ends(&merging, 6);
+    factory.asks(&lanes, &mut lane, 7).unwrap();
+}
+
+#[test]
+fn a_caller_whose_patience_ended_keeps_its_order_and_holds_nobody_back_until_it_asks_again() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let tagged = Request {
+        tag: Some(String::from("t7.a1.check")),
+        ..fixture.taking(&["heavy"])
+    };
+    let heavy = fixture.taking(&["heavy"]);
+    let holder = factory.launches(&heavy, 0).unwrap();
+    let mut call = WaitForRoom::new();
+    no_room(factory.asks(&tagged, &mut call, 1));
+    call.leave_until_its_caller_asks_again("no room within 9m", at(2));
+    let mut lane = WaitForRoom::new();
+    no_room(factory.asks(&heavy, &mut lane, 3));
+    fixture.ends(&holder, 4);
+    let passed_it = factory.asks(&heavy, &mut lane, 5).unwrap();
+    let (mut later, mut next_call) = (WaitForRoom::new(), WaitForRoom::new());
+    no_room(factory.asks(&heavy, &mut later, 6));
+    no_room(factory.asks(&tagged, &mut next_call, 7));
+    fixture.ends(&passed_it, 8);
+    no_room(factory.asks(&heavy, &mut later, 9));
+    factory.asks(&tagged, &mut next_call, 10).unwrap();
+    assert_eq!(factory.room(11).line.len(), 1);
+}
+
+#[test]
+fn a_command_in_line_asks_more_often_when_it_is_next_and_one_in_no_line_keeps_its_pace() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(5));
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let heavy = fixture.taking(&["heavy"]);
+    factory.launches(&heavy, 0).unwrap();
+    let (mut next, mut behind, mut for_memory) =
+        (WaitForRoom::new(), WaitForRoom::new(), WaitForRoom::new());
+    no_room(factory.asks(&heavy, &mut next, 1));
+    no_room(factory.asks(&heavy, &mut behind, 1));
+    no_room(factory.asks(&fixture.needing(9), &mut for_memory, 1));
+    assert_eq!(next.asks_again_in(MAX_ROOM_POLL), FIRST_IN_LINE_POLL);
+    assert_eq!(behind.asks_again_in(MAX_ROOM_POLL), DEFAULT_ROOM_POLL);
+    assert_eq!(for_memory.asks_again_in(MAX_ROOM_POLL), MAX_ROOM_POLL);
+}
+
+#[test]
+fn the_room_tells_each_waiting_commands_place_among_those_of_every_factory() {
+    let fixture = Fixture::new();
+    let mut ours = fixture.factory(&[("heavy", 1)]);
+    let mut theirs = fixture.other_factory(&[("heavy", 1)]);
+    let heavy = fixture.taking(&["heavy"]);
+    ours.launches(&heavy, 0).unwrap();
+    let (mut first, mut second) = (WaitForRoom::new(), WaitForRoom::new());
+    let ((), capture) = captured(|| {
+        no_room(theirs.asks(&heavy, &mut first, 1));
+        no_room(ours.asks(&heavy, &mut second, 1));
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    let room = ours.room(2);
+    let place = |place| {
+        vec![jobs::PlaceFor {
+            slot: String::from("heavy"),
+            place,
+            of: 2,
+        }]
+    };
+    assert_eq!(room.places_of(&waits[0]["wait"]), place(1));
+    assert_eq!(room.places_of(&waits[1]["wait"]), place(2));
+    drop(first);
+    assert_eq!(ours.room(3).line.len(), 1);
+}
+
+const WAITS_UNTIL_KILLED: &str = "WF_TEST_WAITS_UNTIL_KILLED_IN";
+
+fn heavy_is_taken(dir: &std::path::Path) -> Systemd {
+    machine_in(
+        dir,
+        "exit 0",
+        &format!(
+            "case \"$*\" in *show*) test -e {dir}/free || printf 'Id=wf-other-1.service\\nActiveState=active\\nSubState=running\\nEnvironment={}={dir} WF_SLOTS=heavy\\n';; esac",
+            os::ADMITTED_IN_ENV,
+            dir = dir.canonicalize().unwrap().display()
+        ),
+    )
+}
+
+#[test]
+fn a_wait_made_only_to_be_killed_by_the_test_that_starts_it() {
+    let Some(dir) = std::env::var_os(WAITS_UNTIL_KILLED).map(PathBuf::from) else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let machine = Systemd::new()
+        .with_systemctl(dir.join("systemctl"))
+        .with_meminfo(dir.join("meminfo"))
+        .admitting_apart_in(&dir);
+    let mut factory = Factory {
+        store: fixture.other_store(),
+        os: &machine,
+        policy: heavy_slots(1),
+    };
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&fixture.taking(&["heavy"]), &mut wait, 0));
+    std::fs::write(dir.join(ASKED), "").unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn a_waiting_process_that_is_killed_holds_nobody_back_from_the_next_ask_on() {
+    let shared = tempfile::tempdir().unwrap();
+    let machine = heavy_is_taken(shared.path());
+    let mut waiter = std::process::Command::new(std::env::args_os().next().unwrap())
+        .args([
+            "--exact",
+            "a_wait_made_only_to_be_killed_by_the_test_that_starts_it",
+        ])
+        .env(WAITS_UNTIL_KILLED, shared.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let asked = shared.path().join(ASKED);
+    let mut looks_left = 1500;
+    while !asked.exists() && looks_left > 0 {
+        looks_left -= 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(asked.exists(), "the other process never asked for the slot");
+    std::fs::write(shared.path().join("free"), "").unwrap();
+    let fixture = Fixture::new();
+    let mut factory = Factory {
+        store: fixture.store(),
+        os: &machine,
+        policy: heavy_slots(1),
+    };
+    let heavy = fixture.taking(&["heavy"]);
+    let refused = no_room(factory.launches(&heavy, 1));
+    assert_eq!(refused.standing.goes_first.len(), 1, "{refused}");
+    waiter.kill().unwrap();
+    waiter.wait().unwrap();
+    let (launched, capture) = captured(|| factory.launches(&heavy, 2));
+    launched.unwrap();
+    let ended = capture.named(PLACE_IN_LINE_EVENT);
+    assert_eq!(ended[0]["event"], "process_gone");
+    assert_eq!(machine.line(), Ok(Vec::new()));
 }

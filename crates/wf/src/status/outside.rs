@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use os::{
-    Admission, Cores, Disk, ForgetError, HeldPeak, JobName, JobSpec, Lingering, Memory,
+    Admission, Cores, Disk, ForgetError, HeldPeak, InLine, JobName, JobSpec, Lingering, Memory,
     NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, StartError, Unreachable,
 };
 use serde::Serialize;
@@ -247,6 +247,10 @@ impl Os for AsksBriefly<'_> {
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         self.reachable(|| self.os.reserved())
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        self.reachable(|| self.os.line())
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {

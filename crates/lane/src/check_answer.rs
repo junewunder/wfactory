@@ -48,7 +48,7 @@ impl CheckAnswer {
 #[cfg(test)]
 mod tests {
     use jiff::{SignedDuration, Timestamp};
-    use jobs::{DiskSpace, JobId, NoRoom, Room};
+    use jobs::{DiskSpace, JobId, NoRoom, Room, Standing};
     use tracker::UnitId;
 
     use super::CheckAnswer;
@@ -103,8 +103,10 @@ mod tests {
                 reserve: 0,
                 promised: Vec::new(),
                 slots: Vec::new(),
+                line: Vec::new(),
                 unseen: None,
             },
+            standing: Standing::default(),
             lock_busy: None,
         })
     }

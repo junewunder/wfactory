@@ -4,8 +4,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use machines::unit::State;
 use os::{
-    Admission, Cores, ForgetError, HeldPeak, JobName, JobSpec, Memory, NotAdmitted, Observed, Os,
-    Promised, Reserved, StartError, Unreachable,
+    Admission, Cores, ForgetError, HeldPeak, InLine, JobName, JobSpec, Memory, NotAdmitted,
+    Observed, Os, Promised, Reserved, StartError, Unreachable,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -492,6 +492,10 @@ impl Os for RefusesEveryChange {
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
+        Err(refused())
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
         Err(refused())
     }
 

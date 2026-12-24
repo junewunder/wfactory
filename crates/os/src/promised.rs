@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::held::{EarlierPeak, HeldPeak, ReadStat, WithFiles, held_in, held_or_in_use};
+use crate::line::{InLine, Place, Ticket, end_in, hear_in, join_at, join_in, line_beside};
 use crate::reservation::{
     Reservation, Reserved, clear_in, reservations_beside, reserve_at, reserve_in,
 };
@@ -316,7 +317,11 @@ pub struct Admission {
 
 #[derive(Debug)]
 enum Held {
-    File { reservations: PathBuf, _lock: File },
+    File {
+        reservations: PathBuf,
+        line: PathBuf,
+        _lock: File,
+    },
     Gate(Arc<Gate>),
 }
 
@@ -333,11 +338,26 @@ pub struct Gate {
     taken: Mutex<bool>,
     freed: Condvar,
     reserved: Mutex<BTreeMap<JobName, Reserved>>,
+    line: Mutex<BTreeMap<JobName, Ticket>>,
 }
 
 impl Gate {
     pub(crate) fn reserved(&self) -> MutexGuard<'_, BTreeMap<JobName, Reserved>> {
         self.reserved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn line(&self) -> MutexGuard<'_, BTreeMap<JobName, Ticket>> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn everyone_in_line(&self) -> Vec<InLine> {
+        self.line()
+            .values()
+            .map(|ticket| InLine {
+                ticket: ticket.clone(),
+                process_gone: false,
+            })
+            .collect()
     }
 }
 
@@ -363,6 +383,33 @@ impl Admission {
             Held::File { reservations, .. } => clear_in(reservations, name),
             Held::Gate(gate) => {
                 gate.reserved().remove(name);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn join_line(&self, ticket: &Ticket) -> Result<Place, Unreachable> {
+        match &self.held {
+            Held::File { line, .. } => join_in(line, ticket),
+            Held::Gate(gate) => Ok(join_at(gate, ticket)),
+        }
+    }
+
+    pub fn hear_place(&self, place: &mut Place, ticket: &Ticket) -> Result<(), Unreachable> {
+        match &self.held {
+            Held::File { line, .. } => hear_in(line, place, ticket),
+            Held::Gate(gate) => {
+                gate.line().insert(ticket.wait.clone(), ticket.clone());
+                Ok(())
+            }
+        }
+    }
+
+    pub fn end_place(&self, wait: &JobName) -> Result<(), Unreachable> {
+        match &self.held {
+            Held::File { line, .. } => end_in(line, wait),
+            Held::Gate(gate) => {
+                gate.line().remove(wait);
                 Ok(())
             }
         }
@@ -407,6 +454,7 @@ impl Admission {
                     return Ok(Admission {
                         held: Held::File {
                             reservations: reservations_beside(path),
+                            line: line_beside(path),
                             _lock: file,
                         },
                     });
