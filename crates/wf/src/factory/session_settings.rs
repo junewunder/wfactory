@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
 
 use jiff::Timestamp;
 use store::Store;
 use tracker::{
-    Acting, ClearedSettings, DEFAULT_WORKER, NewSetting, Runs, SetFor, SettingValue, Tracker,
+    Acting, ClearedSettings, DEFAULT_WORKER, NewSetting, Runs, SetFor, Setting, SettingValue,
+    Tracker,
 };
 
 use super::Factory;
@@ -12,7 +14,7 @@ use crate::cli::{SettingsCommand, SettingsOf};
 use crate::commands::open_store;
 use crate::output::Output;
 use crate::unit_name::Repositories;
-use crate::up::{SettingsListed, SettingsNow};
+use crate::up::{SettingShown, SettingsListed, SettingsNow};
 
 impl Factory {
     pub(crate) fn session_settings(
@@ -28,7 +30,7 @@ impl Factory {
         let changed = match command {
             SettingsCommand::List => {
                 out.show(&SettingsListed {
-                    settings: Runs::new(&mut store).settings()?,
+                    settings: self.settings_shown(Runs::new(&mut store).settings()?),
                 })?;
                 return Ok(ExitCode::SUCCESS);
             }
@@ -68,7 +70,7 @@ impl Factory {
         };
         out.show(&SettingsNow {
             place: changed.place,
-            settings: changed.after,
+            settings: self.settings_shown(changed.after),
         })?;
         Ok(ExitCode::SUCCESS)
     }
@@ -105,6 +107,76 @@ impl Factory {
             .collect()
     }
 
+    fn pinned_model_of(&self, worker: &str) -> Option<&str> {
+        if worker == DEFAULT_WORKER {
+            self.worker.pinned_model()
+        } else {
+            self.named_workers.get(worker)?.pinned_model()
+        }
+    }
+
+    pub(super) fn settings_shown(&self, settings: Vec<Setting>) -> Vec<SettingShown> {
+        settings
+            .into_iter()
+            .map(|setting| SettingShown {
+                no_longer_applies: self.why_it_no_longer_applies(&setting),
+                setting,
+            })
+            .collect()
+    }
+
+    fn why_it_no_longer_applies(&self, setting: &Setting) -> Option<String> {
+        let SettingValue::Model(_) = setting.value else {
+            return None;
+        };
+        let worker = setting.worker.as_deref()?;
+        let pinned = self.pinned_model_of(worker)?;
+        Some(format!(
+            "{} now pins the model of worker {worker} to {pinned} and changes it by a pull request",
+            self.name
+        ))
+    }
+
+    fn refuse_pinned_model(&self, worker: &str) -> anyhow::Result<()> {
+        if let Some(pinned) = self.pinned_model_of(worker) {
+            anyhow::bail!(
+                "{} pins the model of worker {worker} to {pinned}: this factory changes it by a pull request, not by a setting. Its effort can be set with --effort",
+                self.name
+            );
+        }
+        Ok(())
+    }
+
+    fn worker_to_name(&self, workers: &[&str]) -> anyhow::Error {
+        let (pinned, free): (Vec<&str>, Vec<&str>) = workers
+            .iter()
+            .partition(|worker| self.pinned_model_of(worker).is_some());
+        let models: BTreeSet<&str> = pinned
+            .iter()
+            .filter_map(|worker| self.pinned_model_of(worker))
+            .collect();
+        let models = models.into_iter().collect::<Vec<_>>().join(", ");
+        if free.is_empty() {
+            return anyhow::anyhow!(
+                "{} pins the model of every worker, to {models}: this factory changes it by a pull request, not by a setting. Effort can be set with --effort",
+                self.name
+            );
+        }
+        let others = if pinned.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ". The others are pinned to {models}, which this factory changes by a pull request"
+            )
+        };
+        anyhow::anyhow!(
+            "{} has {} workers, and a model is one worker's: add --worker with one of {}{others}",
+            self.name,
+            workers.len(),
+            free.join(", ")
+        )
+    }
+
     fn new_settings(
         &self,
         model: Option<&str>,
@@ -125,13 +197,9 @@ impl Factory {
                 let worker = match (worker, &workers[..]) {
                     (Some(worker), _) => worker,
                     (None, [worker]) => *worker,
-                    (None, several) => anyhow::bail!(
-                        "{} has {} workers, and a model is one worker's: add --worker with one of {}",
-                        self.name,
-                        several.len(),
-                        several.join(", ")
-                    ),
+                    (None, several) => return Err(self.worker_to_name(several)),
                 };
+                self.refuse_pinned_model(worker)?;
                 Ok(NewSetting {
                     worker: Some(worker.to_owned()),
                     value: SettingValue::Model(model.to_owned()),

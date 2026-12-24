@@ -233,10 +233,12 @@ field ClaudeCode::effort: Option<Effort>
 field ClaudeCode::extra_args: Vec<String>
 field ClaudeCode::model: String
 field ClaudeCode::permission_mode: Option<PermissionMode>
+field ClaudeCode::pins_model: bool
 field ClaudeCode::projects_dir: Option<std::path::PathBuf>
 field ClaudeCode::settings: Option<String>
 field Codex::effort: Option<Effort>
 field Codex::model: String
+field Codex::pins_model: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
@@ -1818,10 +1820,12 @@ fn Child::is_open(&self) -> bool, in impl Child
 fn ClaudeCode::effort(self, Effort) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::new(&str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::permission_mode(self, PermissionMode) -> ClaudeCode, in impl ClaudeCode
+fn ClaudeCode::pin_model(self) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::settings(self, &str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>, in impl ClaudeCode
 fn Codex::effort(self, Effort) -> Self, in impl Codex
 fn Codex::new(&str) -> Self, in impl Codex
+fn Codex::pin_model(self) -> Self, in impl Codex
 fn Cx::add_to_why(&mut self, Outcome, &str) -> Outcome, in impl<'a> Cx<'a>
 fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>, in impl Cx<'_>
 fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>, in impl<'a> Cx<'a>
@@ -2274,6 +2278,7 @@ fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
 fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
 fn Worker::leaves_permission_mode_to_wf(&self) -> bool
+fn Worker::pinned_model(&self) -> Option<&str>
 fn Worker::plan(&self) -> Option<Plan>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>

@@ -20,7 +20,7 @@ pub struct SettingsOf {
 pub enum SettingsCommand {
     #[command(
         about = "Set the model, the effort or both for the open run, a kind of unit or one unit",
-        after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it."
+        after_help = "Without --kind or --unit it is for the open run, and ends with it. Setting a value again replaces it.\n\nA factory can pin a worker's model, and then the model changes by a pull request and is refused here; its effort can still be set."
     )]
     Set {
         #[command(flatten)]
@@ -49,7 +49,7 @@ pub enum SettingsCommand {
     },
     #[command(
         about = "List what is set, the narrowest first, with who set it, when and why",
-        after_help = "What a run set is listed while that run is open, and what a unit has until it is done or dropped."
+        after_help = "What a run set is listed while that run is open, and what a unit has until it is done or dropped. A model set before the factory pinned its worker's model is listed with why it no longer applies."
     )]
     List,
     #[command(

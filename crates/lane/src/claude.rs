@@ -122,6 +122,7 @@ pub struct ClaudeCode {
     pub settings: Option<String>,
     pub extra_args: Vec<String>,
     pub projects_dir: Option<PathBuf>,
+    pub pins_model: bool,
 }
 
 impl ClaudeCode {
@@ -133,11 +134,17 @@ impl ClaudeCode {
             settings: None,
             extra_args: Vec::new(),
             projects_dir: default_projects_dir(),
+            pins_model: false,
         }
     }
 
     pub fn effort(mut self, effort: Effort) -> ClaudeCode {
         self.effort = Some(effort);
+        self
+    }
+
+    pub fn pin_model(mut self) -> ClaudeCode {
+        self.pins_model = true;
         self
     }
 
@@ -228,6 +235,9 @@ impl Worker for ClaudeCode {
     }
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
+    }
+    fn pinned_model(&self) -> Option<&str> {
+        self.pins_model.then_some(self.model.as_str())
     }
     fn asked_effort(&self, choice: &WorkerChoice) -> Option<Effort> {
         choice.effort.or(self.effort)

@@ -1,0 +1,2 @@
+What changed: ClaudeCode::pins_model and Codex::pins_model are new fields. They say that the worker's model changes only by a commit: settings set refuses it, and a model set before no longer applies.
+What to do: if you write a ClaudeCode or a Codex out field by field, add pins_model: false for what you had. To pin the model, call pin_model() where you build the worker. A worker of your own is pinned when its Worker::pinned_model answers with its model.

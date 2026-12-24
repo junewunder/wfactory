@@ -152,6 +152,7 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
         },
     });
     ClaudeCode::new(CLAUDE_MODEL)
+        .pin_model()
         .effort(efforts.claude)
         .settings(&settings.to_string())
 }

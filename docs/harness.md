@@ -47,6 +47,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
+  A worker built with `pin_model()` changes its model only by a commit: `settings set` refuses it, a model set earlier no longer applies, and effort and a program's own choice for a step still count.
   Reviews always start fresh and read-only.
   With `ReviewAsk::asks_what_else`, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse, within the time left of the review's limit.
   What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.

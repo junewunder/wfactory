@@ -326,6 +326,7 @@ impl Arm {
             settings,
             extra_args,
             projects_dir: _,
+            pins_model: _,
         } = default_worker;
         let permission_mode = permission_mode.unwrap_or_default();
         let default_worker =
