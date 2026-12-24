@@ -1051,7 +1051,7 @@ impl Clock for PanicAt {
 }
 
 pub fn quiet_crashes() {
-    keep_every_callsite_interesting();
+    test_log::keep_every_line();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let loud = std::panic::take_hook();
@@ -1190,18 +1190,8 @@ pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
     (value, capture)
 }
 
-fn keep_every_callsite_interesting() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(tracing_subscriber::Registry::default());
-    });
-}
-
 pub fn captured_by<T>(capture: &Capture, work: impl FnOnce() -> T) -> T {
-    use tracing_subscriber::layer::SubscriberExt;
-    keep_every_callsite_interesting();
-    let subscriber = tracing_subscriber::Registry::default().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, work)
+    test_log::captured_by(capture.clone(), work)
 }
 
 pub struct KilledAfter<F>(pub F);
@@ -1227,12 +1217,9 @@ pub fn killed_after(
     command: impl Fn(&str) -> bool + Send + Sync + 'static,
     work: impl FnOnce(),
 ) -> bool {
-    use tracing_subscriber::layer::SubscriberExt;
     quiet_crashes();
-    let subscriber = tracing_subscriber::Registry::default().with(KilledAfter(command));
-    keep_every_callsite_interesting();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tracing::subscriber::with_default(subscriber, work)
+        test_log::captured_by(KilledAfter(command), work)
     }))
     .is_err()
 }
@@ -1241,14 +1228,11 @@ pub fn after_each_command<T>(
     seen: impl Fn(&str) + Send + Sync + 'static,
     work: impl FnOnce() -> T,
 ) -> T {
-    use tracing_subscriber::layer::SubscriberExt;
-    keep_every_callsite_interesting();
     let never_kills = KilledAfter(move |command: &str| {
         seen(command);
         false
     });
-    let subscriber = tracing_subscriber::Registry::default().with(never_kills);
-    tracing::subscriber::with_default(subscriber, work)
+    test_log::captured_by(never_kills, work)
 }
 
 pub fn tidy_with_a_job_to_stop_while(harness: &Harness, meanwhile: impl FnOnce()) -> lane::Tidied {

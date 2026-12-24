@@ -204,7 +204,6 @@ fn write_new(into: &Path, seed: u64, text: &str) -> anyhow::Result<PathBuf> {
 mod tests {
     use clap::Parser;
     use rusqlite::{Connection, params};
-    use tracing_subscriber::layer::SubscriberExt;
     use tracker::Tracker;
 
     use super::*;
@@ -220,13 +219,6 @@ mod tests {
         Timestamp::from_second(1_800_000_000 + second).unwrap()
     }
 
-    fn keep_every_callsite_interesting() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
-        });
-    }
-
     struct Fixture {
         run: tempfile::TempDir,
         log: PathBuf,
@@ -238,7 +230,6 @@ mod tests {
 
     impl Fixture {
         fn unbroken(struck: &[Strike]) -> Fixture {
-            keep_every_callsite_interesting();
             let run = tempfile::tempdir().unwrap();
             let log = run.path().join(promises::LOG);
             let (layer, guard) = logdb::open(&log, String::from("fixture"), |error| {
@@ -246,7 +237,7 @@ mod tests {
             })
             .unwrap();
             let state = run.path().join("state.db");
-            tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            test_log::captured_by(layer, || {
                 let mut store = store::Store::open(&state, uuid::Uuid::from_u128(1)).unwrap();
                 let mut tracker = Tracker::new(&mut store);
                 let unit = tracker.add("Write a", "", "unit", at(0)).unwrap();

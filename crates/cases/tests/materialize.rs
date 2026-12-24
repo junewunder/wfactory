@@ -14,7 +14,6 @@ use os::{End, How, Observed};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use store::Store;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{Claim, NewUnit, Tracker};
 
 const ID: &str = "greet-the-world";
@@ -255,7 +254,7 @@ impl Fixture {
         let log = self.dir.path().join("log.db");
         let (layer, guard) =
             logdb::open(&log, String::from("fixture"), |error| panic!("{error}")).unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), work);
+        test_log::captured_by(layer, work);
         drop(guard);
         logdb::Reader::open(&log, None)
             .unwrap()

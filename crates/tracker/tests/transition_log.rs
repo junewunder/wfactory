@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracing::field::{Field, Visit};
-use tracing_subscriber::layer::{Context, SubscriberExt};
-use tracing_subscriber::{Layer, Registry};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
 use tracker::{Claim, Every, NewUnit, On, Probe, Probes, Schedule, Tracker, Wait};
 use uuid::Uuid;
 
@@ -57,8 +57,7 @@ fn every_transition_logs_exactly_one_transition_event_with_its_fields() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
         let mut tracker = Tracker::new(&mut store);
         let id = tracker.add("logged", "", "unit", at(0)).unwrap();
@@ -101,8 +100,7 @@ fn a_schedule_and_a_probe_due_because_they_are_dated_ahead_are_each_logged_once(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
         let every = Every {
             name: "file-unwritten",
@@ -157,8 +155,7 @@ fn a_transition_that_is_rolled_back_is_never_logged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.db");
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = Store::open(&path, Uuid::from_u128(1)).unwrap();
         let mut tracker = Tracker::new(&mut store);
         tracker.add("lapses cleanly", "", "unit", at(0)).unwrap();

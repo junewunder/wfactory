@@ -6,7 +6,6 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use support::World;
-use tracing_subscriber::layer::SubscriberExt;
 
 const LANDED: &str = "4f2a9c1d7e4f2a9c1d7e4f2a9c1d7e4f2a9c1d7e";
 
@@ -64,7 +63,7 @@ fn log_printed(world: &World, sessions: &[(i64, u32, String)]) {
         panic!("{error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for ((unit, attempt, printed), job) in sessions.iter().zip(10..) {
             let unit = tracker::UnitId(*unit);
             lane::log_session_ended(&lane::SessionEnded {

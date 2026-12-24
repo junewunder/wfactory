@@ -8,7 +8,6 @@ use mining::{
     friction,
 };
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 type ToolCall = (String, Value);
 type Offer = (&'static str, &'static str);
@@ -301,7 +300,7 @@ impl Fixture {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), write);
+        test_log::captured_by(layer, write);
         drop(guard);
         self
     }

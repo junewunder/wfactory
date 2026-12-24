@@ -5,7 +5,6 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
-use tracing_subscriber::layer::SubscriberExt;
 
 struct Session {
     unit: i64,
@@ -44,7 +43,7 @@ fn log_sessions(state_dir: &Path, sessions: &[Session]) {
         |error| panic!("{error}"),
     )
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for session in sessions {
             lane::log_session_ended(&lane::SessionEnded {
                 unit: tracker::UnitId(session.unit),
@@ -581,7 +580,7 @@ fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
     )
     .unwrap();
     let submit: Vec<String> = WF_SUBMIT.iter().map(|word| (*word).to_owned()).collect();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for job in [11, 12] {
             lane::log_review_ended(&lane::ReviewEnded {
                 unit: tracker::UnitId(1),

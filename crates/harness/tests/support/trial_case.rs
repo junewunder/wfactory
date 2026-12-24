@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 use super::github::GitHub;
 use super::runner::Runner;
@@ -270,7 +269,7 @@ impl Case {
             panic!("{error}")
         })
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             lane::log_session_ended(&lane::SessionEnded {
                 unit: tracker::UnitId(1),
                 attempt: 1,

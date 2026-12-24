@@ -6,7 +6,6 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, params};
 use soak::breaches;
 use store::Store;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{Tracker, UnitId};
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -15,20 +14,12 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
 }
 
-fn keep_every_callsite_interesting() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
-    });
-}
-
 struct Run {
     dir: tempfile::TempDir,
 }
 
 impl Run {
     fn of(work: impl FnOnce(&mut Tracker<'_>)) -> Run {
-        keep_every_callsite_interesting();
         let run = Run {
             dir: tempfile::tempdir().unwrap(),
         };
@@ -36,7 +27,7 @@ impl Run {
             panic!("the log writer failed: {error}")
         })
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             let mut store = Store::open(&run.state(), uuid::Uuid::from_u128(1)).unwrap();
             work(&mut Tracker::new(&mut store));
         });

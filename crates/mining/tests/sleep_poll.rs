@@ -4,7 +4,6 @@ use std::path::Path;
 
 use mining::{Friction, FrictionList, FrictionName, Kind, LookedWith, StateLog, friction};
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 type ToolCall = (String, Value);
 
@@ -36,7 +35,7 @@ fn write(state: &Path, write: impl FnOnce()) {
         panic!("{error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), write);
+    test_log::captured_by(layer, write);
     drop(guard);
 }
 

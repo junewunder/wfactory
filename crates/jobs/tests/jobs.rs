@@ -25,8 +25,8 @@ use os::{
 };
 use store::Store;
 use tracing::field::{Field, Visit};
-use tracing_subscriber::layer::{Context, SubscriberExt};
-use tracing_subscriber::{Layer, Registry};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
 use uuid::Uuid;
 
 const STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_c0ff_ee01;
@@ -414,15 +414,13 @@ impl StallingManager {
     fn launches(&self, then: impl FnOnce(&mut Jobs<'_>, Job)) -> Fields {
         let os = self.os();
         let capture = Capture::default();
-        let subscriber = Registry::default().with(capture.clone());
-        every_callsite_stays_interesting();
         let mut store = self.fixture.store();
         let mut jobs = Jobs::new(&mut store, &os);
         let request = Request {
             stop_timeout: GIVES_UP,
             ..self.fixture.request()
         };
-        let job = tracing::subscriber::with_default(subscriber, || {
+        let job = test_log::captured_by(capture.clone(), || {
             jobs.launch(&request, "owner", at(0)).unwrap()
         });
         then(&mut jobs, job);
@@ -610,14 +608,12 @@ fn a_launch_whose_read_of_the_running_jobs_got_no_answer_says_so_and_not_that_th
 fn a_launching_job_systemd_has_not_started_yet_is_left_launching_quietly_until_the_timeout() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
     let mut store = fixture.store();
     let job = Jobs::new(&mut store, &fixture.os)
         .launch(&fixture.request(), "keeper", at(0))
         .unwrap();
     fixture.os.set(&job.name, Observed::NotStarted);
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut sibling = Jobs::new(&mut store, &fixture.os);
         for second in [0, 10, 30] {
             assert_eq!(
@@ -674,9 +670,7 @@ fn a_job_that_never_appears_stays_launching_until_the_timeout_then_is_lost() {
 fn unknown_in_each_live_state_changes_nothing_and_writes_no_transition() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         let unknown = || Observed::Unknown {
@@ -1097,9 +1091,7 @@ fn a_stop_asked_while_another_process_looks_at_the_job_is_not_undone_by_what_it_
 fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
@@ -1137,13 +1129,6 @@ fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
 }
 
 type Fields = BTreeMap<String, String>;
-
-fn every_callsite_stays_interesting() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(Registry::default());
-    });
-}
 
 const LEVEL: &str = "level of the event";
 
@@ -1908,9 +1893,7 @@ fn a_running_job_whose_commands_earlier_runs_were_not_followed_from_launch_to_en
 fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_on() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    let refused = tracing::subscriber::with_default(subscriber, || {
+    let refused = test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         fixture.os.set_available(gib(10));
@@ -1955,9 +1938,7 @@ fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_o
 
 fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    let value = tracing::subscriber::with_default(subscriber, work);
+    let value = test_log::captured_by(capture.clone(), work);
     (value, capture)
 }
 
@@ -3814,9 +3795,7 @@ fn a_sweep_asks_a_manager_that_gave_no_answer_nothing_more() {
         );
     }
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    let swept = tracing::subscriber::with_default(subscriber, || {
+    let swept = test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         Jobs::new(&mut store, &os).sweep().unwrap()
     });

@@ -1,5 +1,4 @@
 use experiments::{Goal, New, Targeted};
-use tracing_subscriber::layer::SubscriberExt;
 use wf::clap::FromArgMatches;
 use wf::{Value, json};
 
@@ -41,7 +40,7 @@ impl Fixture {
             panic!("{error}")
         })
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             for (job, (unit, command)) in (1..).zip(sessions) {
                 let transcript = json!({"type": "assistant", "message": {"content": [
                     {"type": "tool_use", "name": "Bash", "input": {"command": command}}
