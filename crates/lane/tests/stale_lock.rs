@@ -133,6 +133,7 @@ fn work_then_review(cx: &mut Cx<'_>, before_the_review: impl FnOnce()) -> (Works
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     };
     let reviewed = cx.review(&workspace, &candidate, &review).unwrap();
     (workspace, reviewed)

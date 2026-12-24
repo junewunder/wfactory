@@ -29,6 +29,7 @@ use support::{Harness, Reading, Readings, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
 const MOST_POLLS: u32 = 100;
+const ASKED_WHAT_ELSE: usize = 1;
 const HELD_FOR: SignedDuration = SignedDuration::from_mins(20);
 const GATE: &str = "cargo xtask check";
 const FAILED: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/o/r/actions/runs/7/job/99"}]"#;
@@ -361,7 +362,7 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
         "hello"
     );
     let starts = support::starts_of(&factory.harness, "claude");
-    let next = support::prompt_of(&starts[4]);
+    let next = support::prompt_of(&starts[4 + ASKED_WHAT_ELSE]);
     assert!(next.contains("say it louder"), "{next}");
 }
 
@@ -571,7 +572,7 @@ fn a_requeued_issues_first_session_reads_the_last_findings_and_the_owners_note()
         .map(|prompt| prompt.contains("This is attempt 2. Read previous.json"))
         .collect();
     assert_eq!(says_so.iter().filter(|says| **says).count(), 1);
-    assert!(says_so[4], "{says_so:?}");
+    assert!(says_so[4 + ASKED_WHAT_ELSE], "{says_so:?}");
     let gathered: i64 = factory
         .harness
         .sql()
@@ -588,7 +589,9 @@ fn a_requeued_issues_first_session_reads_the_last_findings_and_the_owners_note()
 fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
     assert_eq!(
         wrote_repaired_and_fixed(&Factory::new(&["worker-codex"], codex_writes(0))),
-        ["codex", "claude", "codex", "claude", "codex", "claude"]
+        [
+            "codex", "claude", "claude", "codex", "claude", "codex", "claude"
+        ]
     );
 }
 
@@ -630,12 +633,15 @@ fn a_label_picks_the_writer_whatever_the_share_and_the_share_picks_without_one()
 #[test]
 fn with_reviews_off_claude_reviews_whoever_wrote() {
     let factory = Factory::new(&[], codex_never_reviews(0));
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
+    assert_eq!(
+        wrote_repaired_and_fixed(&factory),
+        ["claude"; 6 + ASKED_WHAT_ELSE]
+    );
     assert!(!factory.body().contains("was held"), "{}", factory.body());
     let factory = Factory::new(&[], codex_never_reviews(100));
     factory.session(wrote()).session(finds()).session(stops());
     factory.work();
-    assert_eq!(factory.asked(), ["codex", "claude", "codex"]);
+    assert_eq!(factory.asked(), ["codex", "claude", "claude", "codex"]);
 }
 
 #[test]
@@ -749,9 +755,9 @@ fn an_unlabelled_issue_keeps_its_pick_while_both_plans_are_held() {
 
 #[test]
 fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_says_so() {
-    for (percent, held, writer, other) in [
-        (100, Plan::Claude, "codex", "claude"),
-        (0, Plan::Codex, "claude", "codex"),
+    for (percent, held, writer, other, turns_of_the_writer) in [
+        (100, Plan::Claude, "codex", "claude", 3),
+        (0, Plan::Codex, "claude", "codex", 3 + ASKED_WHAT_ELSE),
     ] {
         let factory = Factory::new(&[], codex_writes(percent));
         let reset = factory.hold(held);
@@ -770,7 +776,8 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
             .session(SessionPlan::done("hello, world!"))
             .session(passes())
             .work_until_it_opens();
-        assert_eq!(factory.asked(), [writer, writer, writer, other]);
+        let expected = [vec![writer; turns_of_the_writer], vec![other]].concat();
+        assert_eq!(factory.asked(), expected);
         let body = factory.body();
         assert!(
             body.contains(&format!(

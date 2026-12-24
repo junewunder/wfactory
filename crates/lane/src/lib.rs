@@ -34,6 +34,7 @@ mod give_back;
 mod hand_off;
 mod ignored_files;
 mod issue_queue;
+mod issue_titles;
 mod issues;
 mod journal;
 mod keeper;
@@ -47,6 +48,7 @@ mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod numbered;
 mod observe;
 mod old_spelling;
 mod on_no_branch;
@@ -90,6 +92,7 @@ mod unlanded;
 mod usage;
 mod wait;
 mod wait_on;
+mod what_else;
 mod words;
 mod work;
 mod workspace;
@@ -286,6 +289,7 @@ pub use crate::usage::{
     usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
+pub use crate::what_else::{WhatElse, what_else_prompt};
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
 };
@@ -378,6 +382,7 @@ pub struct Settings {
     pub download: Download,
     pub builds_kept_unused: SignedDuration,
     pub build: os::ThisBuild,
+    pub resolvers: Vec<Resolver>,
 }
 
 impl Settings {
@@ -414,6 +419,7 @@ impl Settings {
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),
+            resolvers: Vec::new(),
         }
     }
 }

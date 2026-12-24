@@ -86,9 +86,9 @@ impl WorkerChoice {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRef {
-    id: Box<str>,
+    pub(crate) id: Box<str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner: Option<Box<Conversation>>,
+    pub(crate) owner: Option<Box<Conversation>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +332,7 @@ pub(crate) struct WorkerAsk<'a> {
     pub silent_after: SignedDuration,
     pub choice: WorkerChoice,
     pub continues: Option<&'a SessionRef>,
+    pub attempt_goes_on_unserved: bool,
 }
 
 pub(crate) struct Worked {
@@ -903,6 +904,7 @@ impl<'a> Cx<'a> {
                 silent_after: ask.silence_limit(),
                 choice,
                 continues: ask.continues.as_ref(),
+                attempt_goes_on_unserved: false,
             },
             in_flight,
         )?;
@@ -921,6 +923,7 @@ impl<'a> Cx<'a> {
                 let trees = self.hold_tree_while_claimed()?;
                 git.commit_all(&workspace.path, &message)
                     .map_err(Error::from)?;
+                self.number_what_a_session_left(&trees, &workspace.path)?;
                 let commit = git.head(&workspace.path).map_err(Error::from)?;
                 drop(trees);
                 SaidRecord::Done { commit, report }
@@ -1109,7 +1112,11 @@ impl<'a> Cx<'a> {
                 was_served: worked.used_a_tool(),
             };
             let worker = NamedWorker::of(ask.choice.name.as_deref(), worker);
-            worked.unserved = Some(self.not_served(worker, unserved, ran, now)?);
+            let unserved = self.keep_unserved(worker, unserved, ran, now);
+            if !ask.attempt_goes_on_unserved {
+                self.do_not_count(&unserved, ran)?;
+            }
+            worked.unserved = Some(unserved);
         } else if let Some(since) = worked.served_since(ended_at) {
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
         }
@@ -1129,13 +1136,13 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn not_served(
-        &mut self,
+    fn keep_unserved(
+        &self,
         worker: NamedWorker<'_>,
         mut unserved: Unserved,
         ran: SessionRan,
         now: jiff::Timestamp,
-    ) -> Result<Unserved, Stop> {
+    ) -> Unserved {
         match &mut unserved {
             Unserved::Limit(words) => self.keep_in_usage_file(worker.plan, |path| {
                 take_limit_hit(path, words, ran.ended_at, now)
@@ -1156,8 +1163,12 @@ impl<'a> Cx<'a> {
                 *program = missing_program::missing_since(program, since);
             }
         }
+        unserved
+    }
+
+    fn do_not_count(&mut self, unserved: &Unserved, ran: SessionRan) -> Result<(), Stop> {
         if self.fence != crate::Fence::Claim {
-            return Ok(unserved);
+            return Ok(());
         }
         tracker::Runs::new(self.store)
             .do_not_count_with_cause(
@@ -1168,7 +1179,7 @@ impl<'a> Cx<'a> {
                 ran.ended_at,
             )
             .map_err(Error::from)?;
-        Ok(unserved)
+        Ok(())
     }
 
     pub(crate) fn unless_called_off(&self) -> Result<(), Stop> {
@@ -1258,6 +1269,29 @@ impl<'a> Cx<'a> {
         let Some(earlier) = ask.continues else {
             return fresh;
         };
+        match Self::continuable(dir, ask, earlier) {
+            Ok(id) => SessionStart::Continues { id: id.to_owned() },
+            Err(why) => {
+                tracing::info!(
+                    name: "session.fresh_instead",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    effect,
+                    continues = earlier.id(),
+                    session = fresh.id(),
+                    why,
+                    "session.fresh_instead"
+                );
+                fresh
+            }
+        }
+    }
+
+    pub(crate) fn continuable<'s>(
+        dir: &Path,
+        ask: &WorkerAsk<'_>,
+        earlier: &'s SessionRef,
+    ) -> Result<&'s str, String> {
         let native = match &earlier.owner {
             Some(owner) if owner.provider == OWNERS_SESSION => {
                 Err("the owner's session had that conversation, not a lane's")
@@ -1277,25 +1311,9 @@ impl<'a> Cx<'a> {
             }
             None => Err("only the default Claude worker can continue a legacy session"),
         };
-        match native
+        native
             .map_err(String::from)
             .and_then(|id| ask.worker.can_continue(id, dir).map(|()| id))
-        {
-            Ok(id) => SessionStart::Continues { id: id.to_owned() },
-            Err(why) => {
-                tracing::info!(
-                    name: "session.fresh_instead",
-                    unit = self.unit.id.0,
-                    attempt = self.attempt,
-                    effect,
-                    continues = earlier.id(),
-                    session = fresh.id(),
-                    why,
-                    "session.fresh_instead"
-                );
-                fresh
-            }
-        }
     }
 
     pub(crate) fn commit_subject(&self) -> String {

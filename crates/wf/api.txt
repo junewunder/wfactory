@@ -403,6 +403,7 @@ field Refusal::NoVerdict::why: String
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
 field Reply::Withdrawn::note: String
+field ReviewAsk::asks_what_else: bool
 field ReviewAsk::prompt: String
 field ReviewAsk::read_first: Vec<Gathered>
 field ReviewAsk::time_limit: jiff::SignedDuration
@@ -748,6 +749,7 @@ field lane::Settings::pause_below: u32
 field lane::Settings::poll: jiff::SignedDuration
 field lane::Settings::probes: Vec<String>
 field lane::Settings::queue_cap: u32
+field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
 field lane::Settings::stop_timeout: std::time::Duration
@@ -1773,6 +1775,7 @@ fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
+fn Resolver::numbers(impl Into<String>, impl AsRef<str>) -> Resolver, in impl Resolver
 fn Resolver::patterns(&self) -> &[String], in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
@@ -3112,6 +3115,7 @@ impl serde::Deserialize for jobs::types::Ended
 impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee
 impl serde::Deserialize for lane::issues::IssueLabel
+impl serde::Deserialize for lane::issues::Listing
 impl serde::Deserialize for lane::pull_request::Author
 impl serde::Deserialize for lane::pull_request::CheckState
 impl serde::Deserialize for lane::pull_request::Comment
@@ -3213,6 +3217,7 @@ impl serde::Serialize for jobs::types::Slot
 impl serde::Serialize for jobs::wait::Lacks
 impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
+impl serde::Serialize for lane::issues::Listing
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
 impl serde::Serialize for os::How

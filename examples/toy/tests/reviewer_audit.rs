@@ -6,13 +6,14 @@ use std::process::Command;
 use serde_json::Value;
 use test_services::command_in_world;
 use toy::{
-    Audit, Bench, FUNCTIONS, Function, Implementation, Reading, Review, Row, Said, Stricter, Tests,
-    Totals, Verdict,
+    Audit, Bench, FUNCTIONS, Function, Implementation, OwnTests, Reading, Review, Row, Said,
+    Stricter, Tests, Totals, Verdict,
 };
 
 const SECONDS_A_SCRIPTED_REVIEW: usize = 60;
 const SECONDS_A_LIVE_REVIEW: usize = 15 * 60;
 const AUDIT_JSON_ENV: &str = "TOY_AUDIT_JSON";
+const AUDIT_FUNCTION_ENV: &str = "TOY_AUDIT_FUNCTION";
 
 struct World<'a> {
     dir: tempfile::TempDir,
@@ -189,6 +190,15 @@ fn stricter(function: &Function, code: &str) -> Stricter {
             )
         }
     }
+}
+
+fn reaching_review(function: &'static Function) -> Vec<&'static Implementation> {
+    let past_the_gate = function
+        .wrong
+        .iter()
+        .filter(|wrong| wrong.own_tests == OwnTests::Miss)
+        .map(|wrong| &wrong.implementation);
+    function.right.iter().chain(past_the_gate).collect()
 }
 
 fn rows_from_one_lane(
@@ -375,9 +385,12 @@ fn live_reviewer_audit() {
         .unwrap_or_else(|| {
             panic!("set {AUDIT_JSON_ENV} to the absolute path the table is written to")
         });
+    let only = std::env::var(AUDIT_FUNCTION_ENV).ok();
     let mut rows = Vec::new();
-    for function in &FUNCTIONS {
-        let implementations: Vec<&Implementation> = function.implementations().collect();
+    for function in toy::every_function()
+        .filter(|function| only.as_deref().is_none_or(|name| name == function.name))
+    {
+        let implementations = reaching_review(function);
         rows.extend(rows_from_one_lane(
             function,
             &implementations,
