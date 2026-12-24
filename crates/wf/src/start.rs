@@ -1,5 +1,5 @@
 mod checkout;
-mod git;
+pub(crate) mod git;
 #[cfg(test)]
 mod tests;
 

@@ -342,6 +342,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
+   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path.
+     It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
+     A tree first reached some other way inside a shell call, such as by a script or a tree the call itself made, is recorded only if that call left it clean.
+     A look that fails is never made again, since the session's own edits would count as earlier ones: the answer for that tree stays `NotKnown`, as it does for a session whose start was not heard and for a lane's session.
+     A look made while the database was locked is stored at the session's next tool call.
+     A file whose earlier change was committed since answers `No`, whoever committed it.
+     An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.

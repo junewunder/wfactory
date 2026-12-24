@@ -24,6 +24,7 @@ const PROBES_FUNCTION: &str
 const QUEUE_KIND: &str
 const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
+const first_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
@@ -93,6 +94,7 @@ enum UnitState, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
+enum first_look::ChangedBefore, open
 enum guard::Answer, open
 enum guard::Example, open
 enum guard::Pattern, open
@@ -1259,6 +1261,8 @@ field tracker::error::Error::Corrupt::value: String
 field tracker::error::Error::CorruptCheckRun::column: &'static str
 field tracker::error::Error::CorruptCheckRun::effect: i64
 field tracker::error::Error::CorruptCheckRun::value: String
+field tracker::error::Error::CorruptFirstLook::id: i64
+field tracker::error::Error::CorruptFirstLook::looked_at: i64
 field tracker::error::Error::CorruptGrant::key: String
 field tracker::error::Error::CorruptGrant::value: String
 field tracker::error::Error::CorruptGrant::why: serde_json::Error
@@ -2029,6 +2033,7 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -2334,6 +2339,7 @@ impl Clone for WordsFrom
 impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
+impl Clone for first_look::ChangedBefore
 impl Clone for guard::Advice
 impl Clone for guard::Answer
 impl Clone for guard::CommandLine
@@ -2515,6 +2521,7 @@ impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
 impl Copy for WordsFrom
+impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
 impl Copy for hook::App
 impl Copy for hook::Handler
@@ -2698,6 +2705,7 @@ impl Eq for WordsFrom
 impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
+impl Eq for first_look::ChangedBefore
 impl Eq for guard::Advice
 impl Eq for guard::Answer
 impl Eq for guard::CommandLine
@@ -3005,6 +3013,7 @@ impl PartialEq for WordsFrom
 impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for first_look::ChangedBefore
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
 impl PartialEq for guard::CommandLine
@@ -3540,6 +3549,7 @@ impl std::fmt::Debug for WordsFrom
 impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
+impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
 impl std::fmt::Debug for guard::CommandLine
@@ -3733,6 +3743,7 @@ impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
+impl std::fmt::Display for first_look::ChangedBefore
 impl std::fmt::Display for guard::Answer
 impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
@@ -3810,6 +3821,7 @@ impl strum::EnumIter for UnitState
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
+impl strum::IntoStaticStr for first_look::ChangedBefore
 impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
@@ -4314,6 +4326,10 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant first_look::ChangedBefore::AndSince, open
+variant first_look::ChangedBefore::AndUntouchedSince, open
+variant first_look::ChangedBefore::No, open
+variant first_look::ChangedBefore::NotKnown, open
 variant guard::Answer::Refuse, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
@@ -4540,6 +4556,7 @@ variant tracker::error::Error::ChildUnderKeyDiffers()
 variant tracker::error::Error::ClaimWithoutLease {}
 variant tracker::error::Error::Corrupt {}
 variant tracker::error::Error::CorruptCheckRun {}
+variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
 variant tracker::error::Error::CorruptOpenedSession {}

@@ -27,14 +27,7 @@ pub struct Mark {
 
 impl Mark {
     fn path(state_dir: &Path, app: App, session: &str) -> PathBuf {
-        let named: String = session
-            .bytes()
-            .map(|byte| match byte {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => char::from(byte).into(),
-                other => format!("%{other:02x}"),
-            })
-            .collect();
-        state_dir.join(MARKS_DIR).join(format!("{app}.{named}"))
+        state_dir.join(MARKS_DIR).join(file_name(app, session))
     }
 
     fn write(&self, path: &Path) -> std::io::Result<()> {
@@ -45,6 +38,17 @@ impl Mark {
         file.persist(path)?;
         Ok(())
     }
+}
+
+pub fn file_name(app: App, session: &str) -> String {
+    let named: String = session
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => char::from(byte).into(),
+            other => format!("%{other:02x}"),
+        })
+        .collect();
+    format!("{app}.{named}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +148,19 @@ impl Opened {
                 None
             }
         }
+    }
+
+    pub fn recorded_in(
+        mut self,
+        store: &mut Store,
+        checkout: Option<&Path>,
+        now: Timestamp,
+    ) -> anyhow::Result<OpenedSessionId> {
+        if let Some(top) = checkout {
+            self.checkout = top.to_path_buf();
+        }
+        let session = self.reaches(|reached| OpenedSessions::new(store).hook_ran(reached, now))?;
+        Ok(session.id)
     }
 
     fn record_a_hook(

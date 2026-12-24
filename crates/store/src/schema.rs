@@ -1321,6 +1321,37 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "first_look",
+        sql: "
+CREATE TABLE first_look (
+  id INTEGER PRIMARY KEY,
+  opened_session INTEGER NOT NULL REFERENCES opened_session(id),
+  work_tree TEXT NOT NULL CHECK (length(work_tree) > 0),
+  head TEXT CHECK (head IS NULL OR length(head) > 0),
+  looked_at INTEGER NOT NULL,
+  UNIQUE (opened_session, work_tree)
+) STRICT;
+CREATE TABLE found_changed (
+  first_look INTEGER NOT NULL REFERENCES first_look(id),
+  path BLOB NOT NULL CHECK (length(path) > 0),
+  staged INTEGER NOT NULL CHECK (staged IN (0, 1)),
+  untracked INTEGER NOT NULL CHECK (untracked IN (0, 1)),
+  deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+  blob TEXT CHECK (blob IS NULL OR (length(blob) > 0 AND deleted = 0)),
+  PRIMARY KEY (first_look, path)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER first_look_is_kept BEFORE UPDATE ON first_look
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+CREATE TRIGGER found_changed_is_kept BEFORE UPDATE ON found_changed
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
