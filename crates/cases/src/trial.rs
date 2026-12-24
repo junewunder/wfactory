@@ -541,9 +541,11 @@ fn handed_in(state: UnitState, note: &str, repo: &Path) -> anyhow::Result<Option
 }
 
 fn points_at_the_caller(name: &OsStr) -> bool {
+    let names_what_the_trial_shares = [lane::USAGE_FILE_ENV, os::ADMISSION_DIR_ENV]
+        .iter()
+        .any(|shared| name == *shared);
     let name = name.as_encoded_bytes();
-    let names_the_shared_usage = name == lane::USAGE_FILE_ENV.as_bytes();
-    (name.starts_with(b"WF_") && !names_the_shared_usage) || name.starts_with(b"GIT_")
+    (name.starts_with(b"WF_") && !names_what_the_trial_shares) || name.starts_with(b"GIT_")
 }
 
 fn env_within(

@@ -63,7 +63,7 @@ impl Checkout {
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
         let path = std::env::join_paths(["bin", "services"].map(|at| self.at().join(at))).unwrap();
-        support::wfactory()
+        support::wfactory(self.at())
             .args(["up", "--dry-run"])
             .current_dir(self.at())
             .env("PATH", path)

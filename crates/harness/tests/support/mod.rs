@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use test_services::{RUNTIME_DIR_ENV, StandIn};
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world};
 
 pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
@@ -43,8 +43,8 @@ fn config_with_no_machine_limits() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-with-no-machine-limits")
 }
 
-fn apart_from_a_surrounding_factory(program: &str) -> Command {
-    let mut command = Command::new(program);
+fn apart_from_a_surrounding_factory(program: &str, world: &Path) -> Command {
+    let mut command = command_in_world(program, world);
     for name in SET_BY_A_SURROUNDING_FACTORY {
         command.env_remove(name);
     }
@@ -52,8 +52,8 @@ fn apart_from_a_surrounding_factory(program: &str) -> Command {
     command
 }
 
-pub fn wfactory() -> Command {
-    apart_from_a_surrounding_factory(env!("CARGO_BIN_EXE_wfactory"))
+pub fn wfactory(world: &Path) -> Command {
+    apart_from_a_surrounding_factory(env!("CARGO_BIN_EXE_wfactory"), world)
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -276,6 +276,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             ("WF_ATTEMPT", "9".into()),
             ("WF_EFFECT", "5".into()),
             ("GIT_DIR", self.repo().join(".git").into()),
+            (os::ADMISSION_DIR_ENV, self.dir.path().into()),
         ] {
             caller_env.insert(name.into(), value);
         }
@@ -356,7 +357,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     }
 
     pub fn usual(&self, args: &[&str]) -> Command {
-        let mut command = apart_from_a_surrounding_factory("timeout");
+        let mut command = apart_from_a_surrounding_factory("timeout", self.dir.path());
         command
             .arg("--kill-after=10")
             .arg(COMMAND_TIME_LIMIT.as_secs().to_string())
@@ -411,7 +412,7 @@ pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
 }
 
 pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
-    let mut command = wfactory();
+    let mut command = wfactory(state);
     command
         .args(["refuse-offered", "--quiet"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))

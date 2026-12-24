@@ -26,7 +26,7 @@ fn main() -> ExitCode {
                 .arg(Arg::new("out").long("out").required(true)),
             total,
         )
-        .main()
+        .main(wf::revision!())
 }
 
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {

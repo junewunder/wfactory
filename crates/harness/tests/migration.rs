@@ -3,6 +3,7 @@
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const COUNT: &str = r#"title = "Made-up line counter"
 
@@ -69,7 +70,7 @@ impl Checkout {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wfactory"), self.dir.path());
         for setting in [
             "WFACTORY_CODEX_MODEL",
             "WFACTORY_CODEX_SHARE",

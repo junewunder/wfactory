@@ -1,12 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod newer_build;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
+use newer_build::MovedStore;
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const OLD: &str = "fn answer() -> u8 { 1 }\n";
@@ -139,7 +143,7 @@ result unrelated
     }
 
     fn command(&self, args: &[&str], session: Option<&str>) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .args(args)
             .current_dir(&self.root)
@@ -178,6 +182,7 @@ result unrelated
             stdin: child.stdin.take(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
             child,
+            taken_over: 0,
         };
         mcp.request("initialize", json!({}));
         mcp
@@ -200,6 +205,7 @@ struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    taken_over: usize,
 }
 
 impl Mcp {
@@ -208,16 +214,24 @@ impl Mcp {
         let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         writeln!(stdin, "{asked}").unwrap();
         stdin.flush().unwrap();
+        self.hears()
+    }
+
+    fn hears(&mut self) -> Value {
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
     }
 
     fn call(&mut self, arguments: Value) -> (bool, String) {
-        let reply = self.request(
+        let mut reply = self.request(
             "tools/call",
             json!({"name": "new_tests", "arguments": arguments}),
         );
+        if reply["method"] == "notifications/tools/list_changed" {
+            self.taken_over += 1;
+            reply = self.hears();
+        }
         let result = &reply["result"];
         let refused = result["isError"]
             .as_bool()
@@ -316,6 +330,32 @@ fn a_server_killed_during_the_second_run_leaves_the_checkout_alone_and_the_next_
     assert_eq!(checkout.state(), before);
     assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
     assert_eq!(checkout.work_trees(), 1);
+}
+
+#[test]
+fn a_newer_build_that_takes_the_session_over_during_the_second_run_answers_from_the_same_runs() {
+    for session in [None, Some("0193b3c4-taken-over")] {
+        let checkout = Checkout::with_a_fix_and_two_tests();
+        std::fs::write(checkout.told("hold"), "").unwrap();
+        let before = checkout.state();
+        let mut mcp = checkout.mcp(session);
+        mcp.answer(at_once());
+        wait_for("the second run", || exists(&checkout.told("second")));
+        let store = MovedStore::of(&checkout.root.join(".wf"));
+        store.has_a_newer_build();
+        store.moves();
+        let said = mcp.answer(at_once());
+        assert!(said.starts_with("still running `sh tests.sh`"), "{said}");
+        assert_eq!(mcp.taken_over, 1, "{session:?}");
+        std::fs::remove_file(checkout.told("hold")).unwrap();
+        let said = mcp.answer(asked());
+        assert!(said.starts_with(TIED_AND_UNRELATED_READ), "{said}");
+        assert_eq!(checkout.runs(), 2, "{session:?}");
+        assert_eq!(checkout.jobs().len(), 1, "{session:?}");
+        assert_eq!(checkout.state(), before);
+        assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
+        assert_eq!(checkout.work_trees(), 1);
+    }
 }
 
 #[test]

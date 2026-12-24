@@ -55,7 +55,7 @@ fn deliver(session: &str) {
 }
 
 fn used(state: &Path, args: &[&str]) -> Command {
-    let mut command = wfactory();
+    let mut command = wfactory(state);
     command
         .current_dir(state)
         .env("WF_STATE_DIR", state)

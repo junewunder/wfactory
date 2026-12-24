@@ -41,9 +41,8 @@ fn an_issue_goes_from_its_claim_to_main_with_every_service_started_by_the_stand_
         started, asked,
         "a service wf started that the stand-in does not know was started by the real systemd"
     );
-    let services = github.world.stand_in.as_ref().unwrap();
     assert!(
-        services.runtime_dir().join("wf/admission.lock").exists(),
+        github.world.at("admission.lock").exists(),
         "a test that takes the machine's admission lock waits behind every other wf on it"
     );
 }

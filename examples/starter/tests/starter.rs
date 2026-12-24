@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const GROUND_RULES: &str = "Call where_work_stands before the first edit, so the work builds on what is already under way.";
 
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     home: PathBuf,
     repo: PathBuf,
 }
@@ -19,7 +20,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let top = dir.path().canonicalize().unwrap();
         let world = World {
-            _dir: dir,
+            dir,
             home: top.join("home"),
             repo: top.join("repo"),
         };
@@ -42,7 +43,7 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_starter"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_starter"), self.dir.path());
         command
             .args(args)
             .current_dir(&self.repo)

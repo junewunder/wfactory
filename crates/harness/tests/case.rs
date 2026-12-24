@@ -2,6 +2,8 @@
 
 use std::process::Command;
 
+use test_services::command_in_world;
+
 #[test]
 fn the_factory_has_the_case_command_and_refuses_a_case_with_no_journal_by_its_title_and_id() {
     let dir = tempfile::tempdir().unwrap();
@@ -21,7 +23,7 @@ fn the_factory_has_the_case_command_and_refuses_a_case_with_no_journal_by_its_ti
         format!("title = \"Greet the world\"\nunit = \"issue:7\"\ngoal = \"issue:7\"\nattempt = 1\nbase = \"{revision}\"\nlanded = \"{revision}\"\nsplit = \"held-out\"\n"),
     )
     .unwrap();
-    let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+    let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), root)
         .args(["case", "materialize", "greet", "--use", "evaluation"])
         .current_dir(root)
         .env("WF_STATE_DIR", &state_dir)
@@ -81,7 +83,7 @@ fn case_show_prints_the_record_of_a_materialized_case() {
     let gathered = assignment.join("assignment.json");
     std::fs::write(&gathered, "offline").unwrap();
     let shown = |args: &[&str]| {
-        let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), root)
             .args(args)
             .current_dir(root)
             .env("WF_STATE_DIR", root.join("state"))
@@ -144,8 +146,9 @@ fn case_show_prints_the_record_of_a_materialized_case() {
 
 #[test]
 fn a_case_is_not_materialized_shown_or_validated_without_saying_what_for() {
+    let dir = tempfile::tempdir().unwrap();
     for verb in ["materialize", "show", "validate"] {
-        let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), dir.path())
             .args(["case", verb, "greet"])
             .output()
             .unwrap();
@@ -195,7 +198,7 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
         ))
         .unwrap();
     drop(store);
-    let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+    let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), root)
         .args(["case", "cut", "github:o/r#7", "--id", "greet"])
         .args(["--split", "held-out"])
         .current_dir(root)

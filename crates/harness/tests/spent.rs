@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
+use test_services::command_in_world;
 use tracker::{NewUnit, Tracker};
 
 fn spent(state: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wfactory"))
+    command_in_world(env!("CARGO_BIN_EXE_wfactory"), state)
         .arg("spent")
         .args(args)
         .current_dir(state)

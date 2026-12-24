@@ -20,6 +20,12 @@ struct Entry {
     path: String,
 }
 
+pub struct Change {
+    pub commit: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+}
+
 pub enum Place {
     Files,
     OnlyRecords,
@@ -59,8 +65,20 @@ impl<'a> Snapshot<'a> {
         })
     }
 
-    pub fn root(&self) -> &'a Path {
-        self.root
+    pub fn commit_named(root: &Path, name: &str) -> anyhow::Result<Option<String>> {
+        let peeled = format!("{name}^{{commit}}");
+        let named = Snapshot { root, commit: name }.git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &peeled,
+        ])?;
+        match named.status.code() {
+            Some(0) => Ok(Some(text(&named).trim().to_owned())),
+            Some(1) => Ok(None),
+            _ => Err(failed("rev-parse", &named)),
+        }
     }
 
     pub fn commit(&self) -> &'a str {
@@ -74,6 +92,22 @@ impl<'a> Snapshot<'a> {
             Some(1) => Ok(false),
             _ => Err(failed("merge-base", &asked)),
         }
+    }
+
+    pub fn changes_since(&self, earlier: &str, path: &str) -> anyhow::Result<Vec<Change>> {
+        let range = format!("{earlier}..{}", self.commit);
+        let logged = self.git(&[
+            "log",
+            "--no-show-signature",
+            "--format=%H%x00%P%x00%s",
+            &range,
+            "--",
+            without_end_slash(path),
+        ])?;
+        if !logged.status.success() {
+            return Err(failed("log", &logged));
+        }
+        text(&logged).lines().map(change).collect()
     }
 
     fn git(&self, args: &[&str]) -> anyhow::Result<Output> {
@@ -142,6 +176,15 @@ impl<'a> Snapshot<'a> {
             .collect())
     }
 
+    pub fn records(&self) -> anyhow::Result<Vec<String>> {
+        let entries = self.listed(&["-r"], &[RECORDS_DIR])?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| entry.mode.starts_with(REGULAR_FILE) && is_record_path(&entry.path))
+            .map(|entry| entry.path)
+            .collect())
+    }
+
     pub fn lines_with(
         &self,
         wanted: &str,
@@ -168,7 +211,7 @@ impl<'a> Snapshot<'a> {
         args.extend(within.iter().map(String::as_str));
         let found = self.git_with_pathspecs(&args)?;
         match found.status.code() {
-            Some(0) => Ok(text(&found)
+            Some(0) if found.stderr.is_empty() => Ok(text(&found)
                 .lines()
                 .map(|line| self.without_commit(line))
                 .collect()),
@@ -197,6 +240,19 @@ fn entry(listed: &str) -> anyhow::Result<Entry> {
     };
     read().with_context(|| {
         format!("git ls-tree said {listed:?}, which is not a mode, a kind, an object and a path")
+    })
+}
+
+fn change(logged: &str) -> anyhow::Result<Change> {
+    let [commit, parents, subject] = logged.splitn(3, '\0').collect::<Vec<_>>()[..] else {
+        anyhow::bail!(
+            "git log said {logged:?}, which is not a commit, its parents and its subject"
+        );
+    };
+    Ok(Change {
+        commit: commit.to_owned(),
+        parents: parents.split_whitespace().map(str::to_owned).collect(),
+        subject: subject.to_owned(),
     })
 }
 

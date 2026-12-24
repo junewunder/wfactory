@@ -107,7 +107,7 @@ pub fn is_test_file(relative: &Path) -> bool {
         || relative.file_stem().is_some_and(|stem| stem == "tests")
 }
 
-fn is_crate_or_example(relative: &Path) -> bool {
+pub fn is_crate_or_example(relative: &Path) -> bool {
     matches!(
         relative
             .components()

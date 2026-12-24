@@ -20,6 +20,20 @@ wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by 
 `machines` depends on nothing that does I/O, so a state machine cannot read a file or a clock.
 The compiler enforces the layering, so no reviewer has to.
 
+### A program takes the commit in, and hands it to the libraries when it starts
+
+A library that holds the commit compiles again at every commit, and so does everything that depends on it.
+A build script of the package `wf` would do the same, since cargo runs it for the library and the program alike.
+So `wf::revision!()` puts the commit in the program that calls it, and includes the files of git that change with it, so that cargo compiles that program again and nothing else.
+`Factory::main` asks for the revision, since a default would let `--version` leave the commit out unseen.
+A packed branch without a log changes no file cargo could watch, so there the program does not compile: a stale commit would look like a true one.
+
+### A program compiles again where its checkout was copied or moved
+
+Cargo keeps the files of git by their absolute path, so a checkout copied or moved with its `target` would look built, and name the commit of the old place.
+So `.cargo/config.toml` puts the checkout's own path in a variable the program reads, and cargo compiles the program again where the path differs.
+The cost: cargo reads that file from the directory it runs in, so `--manifest-path` from outside the checkout misses a copy.
+
 ### No comments in Rust code
 
 After Lauren Tan's talk "All Code Is Slop (Except Mine)".
@@ -344,6 +358,29 @@ The program knows both from its wait and hands them to a second check, so a vali
 That two claims contradict each other no program can tell.
 The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
 Whoever asks the question splits it, in the payload, so a replay files the same units.
+
+### A claim is due when what its evidence says changed, not when the commit did
+
+Every landing moves the tip, so a comparison of commits would ask everything again each time.
+A quote still holds where its lines moved within the file, and a search is compared without line numbers, since lines added above change those.
+A search whose folder is gone can find nothing whatever the repository holds, so its claim is due rather than current.
+A claim that fails at its own commit reads unknown: with nothing that once held, there is no change to name.
+Unknown claims are shown and not asked again, since a new session would meet the same missing commit or object.
+
+### A record asked again only grows, and each new claim carries its own commit
+
+Moving the whole record to the new commit would need new evidence for claims nobody looked at, if only for their line numbers.
+So a new claim says which commit it was read at, and names the claim it replaces.
+The old one stays word for word, and a check can compare the two files and still prove the old claim at its own commit.
+The link is on the successor because a mark on the old claim would change it.
+
+### The unit works out again which claims are due, at the commit it starts from
+
+A question can wait in the queue while its change is undone or another lands.
+The claims in its payload say why it was filed, and are what a dropped question is compared by: the owner is not asked twice about one change.
+A record that cites a due claim waits for the cited record's question, or its session would find out the same thing twice.
+It waits in its own program because a need on a dropped unit is never met: after a drop, the one that waits finds its own evidence.
+A new claim that is already due is refused, since the next pass would ask about it again.
 
 ## Storage and logging
 
@@ -1216,6 +1253,14 @@ An arm's fingerprint leaves slots out, because they change nothing a session is 
 The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end.
 Given up: waiting checks start in no fixed order.
 
+### A test's jobs are admitted in the test's folder, and `job room` says so
+
+Every test's job took the lock real lanes wait for, and a real job that started changed what a waiting test said.
+`WF_ADMISSION_DIR` moves the lock, the reservations beside it and the count together, since a moved lock alone still counts every job.
+A job is marked with where it was admitted under a name of its own: a real job may be given the setting for the tests it runs.
+wf cannot tell a test's folder from another, so it shows the setting instead of refusing it, and admits nothing when the folder cannot be used.
+Given up: a real factory does not count what tests promised, only the memory they use.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow.
@@ -1291,8 +1336,18 @@ So the unit stays queued, is not claimable while the job runs, and says which jo
 ### The session's name lock is the right to its owner jobs
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused.
-The holder takes over the session's live jobs; a server without it reaches only its own.
+The holder takes over the session's live jobs; a server without it reaches only its own and those of the servers it replaced in place.
 The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
+
+### At a moved store the session's server is replaced in its own process
+
+Claude Code restarts a server only in a headless session; elsewhere it stays failed until someone reconnects it.
+So the process becomes the next build, on the same pipes, and hands over the waiting call and all it had read past it.
+A parent passing messages on would keep the old build alive.
+A replaced process cannot come back, so each build is first started up to the point of serving, and one that fails later sends the old server's refusal.
+Builds are tried in the launcher's order, for its reason.
+A call the store moves under is refused, not repeated, since part of it may be done.
+Lane sessions keep the exit: their app restarts the server.
 
 ### Whoever waits for disk space frees it
 

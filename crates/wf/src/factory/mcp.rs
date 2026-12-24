@@ -10,11 +10,14 @@ use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::cli::McpArgs;
 use crate::commands::open_store;
-use crate::mcp::{OwnerSession, Served, Server, check_tools};
+use crate::mcp::{CallAfterTheMove, Ended, OwnerSession, Served, Server, check_tools, send};
 use crate::output::Render;
+use crate::session_input::{Incoming, SessionInput};
+use crate::takeover::{HandedOver, NextServer, StartedBefore};
 
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+const PICKED_UP_PROGRAM_SPEAKS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, String> {
     let mut tries = 0;
@@ -37,6 +40,39 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
 
 impl Factory {
     pub(super) fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+        let Some(path) = &args.takes_over else {
+            return self.serve_session(args, state_dir, &mut None);
+        };
+        let handed = HandedOver::read(path)?;
+        if args.start_only {
+            check_tools(&self.tools).map_err(anyhow::Error::msg)?;
+            open_store(state_dir, SystemClock.now())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()))?;
+        let mut not_serving_yet = Some(handed);
+        let served = self.serve_session(args, state_dir, &mut not_serving_yet);
+        match (served, not_serving_yet) {
+            (Err(error), Some(handed)) => {
+                crate::output::error(&error);
+                tracing::error!(
+                    name: "mcp.take_over_failed",
+                    error = format!("{error:#}"),
+                    "mcp.take_over_failed"
+                );
+                send(&mut std::io::stdout(), &handed.refusal_if_not_served)?;
+                Ok(ExitCode::from(store::MOVED_EXIT))
+            }
+            (served, _) => served,
+        }
+    }
+
+    fn serve_session(
+        &self,
+        args: &McpArgs,
+        state_dir: &Path,
+        handed: &mut Option<HandedOver>,
+    ) -> anyhow::Result<ExitCode> {
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
         let clock = SystemClock;
         let store = open_store(state_dir, clock.now())?;
@@ -44,14 +80,28 @@ impl Factory {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
             )),
-            (None, None, None) => Served::Owner(Box::new(self.owner_session(state_dir)?)),
+            (None, None, None) => Served::Owner(Box::new(
+                self.owner_session(
+                    state_dir,
+                    handed
+                        .as_ref()
+                        .map(|handed| handed.servers.clone())
+                        .unwrap_or_default(),
+                )?,
+            )),
             (unit, attempt, effect) => anyhow::bail!(crate::mcp::some_variables_missing(
                 unit.is_some(),
                 attempt.is_some(),
                 effect.is_some()
             )),
         };
-        let serves_from = clock.now();
+        let store = match &session {
+            Served::Lane(_) => store,
+            Served::Owner(_) => store.reporting_moves(),
+        };
+        let serves_from = handed
+            .as_ref()
+            .map_or_else(|| clock.now(), |handed| handed.served_until);
         let os = Systemd::new();
         let holder = match &session {
             Served::Lane(scope) => format!("mcp of unit {}", scope.unit.id),
@@ -82,8 +132,11 @@ impl Factory {
         let Served::Owner(owner) = &server.session else {
             return Ok(
                 match server.serve(std::io::stdin().lines(), std::io::stdout().lock())? {
-                    crate::mcp::Ended::InputClosed => ExitCode::SUCCESS,
-                    crate::mcp::Ended::StoreMoved(moved) => ended_for_a_moved_store(moved),
+                    Ended::InputClosed => ExitCode::SUCCESS,
+                    Ended::StoreMoved(call) => {
+                        send(&mut std::io::stdout(), &call.refusal)?;
+                        ended_for_a_moved_store(call.moved)
+                    }
                 },
             );
         };
@@ -123,6 +176,14 @@ impl Factory {
             {
                 owner.instructions.push('\n');
                 owner.instructions.push_str(&crate::mcp::holds_line(&held));
+                if handed.is_some()
+                    && let Some(taking) = &owner.taking
+                {
+                    taking.handover.wait_while(
+                        |handing| matches!(handing, lane::Handing::Running { .. }),
+                        PICKED_UP_PROGRAM_SPEAKS_WITHIN,
+                    );
+                }
             }
         }
         let Served::Owner(owner) = &server.session else {
@@ -157,28 +218,66 @@ impl Factory {
             state_dir = %state_dir.display(),
             "mcp.owner_session_started"
         );
-        let incoming = crate::mcp::stdin_or_signal()?;
+        for before in handed.iter().flat_map(|handed| &handed.started) {
+            server.remember_started(&before.run, jobs::JobId(before.job));
+        }
+        let took_over_from = handed.as_ref().and_then(|handed| handed.servers.last());
+        if let Some(from) = took_over_from {
+            tracing::info!(name: "mcp.took_over", owner_session, from, "mcp.took_over");
+        }
+        let input = SessionInput::of_stdin_after(
+            handed
+                .as_ref()
+                .map(|handed| handed.input.clone())
+                .unwrap_or_default(),
+        )?;
         server.stop_jobs_left_by_owner_sessions();
         server.remove_copies_left();
+        if handed.take().is_some() {
+            send(&mut std::io::stdout(), &crate::mcp::tools_changed())?;
+        }
         let signalled = std::cell::Cell::new(None);
-        let lines = incoming.iter().map_while(|incoming| match incoming {
-            crate::mcp::Incoming::Line(line) => Some(line),
-            crate::mcp::Incoming::Ended => None,
-            crate::mcp::Incoming::Signal(signal) => {
+        let lines = std::iter::from_fn(|| match input.next() {
+            Incoming::Line(line) => Some(line),
+            Incoming::Ended => None,
+            Incoming::Signal(signal) => {
                 signalled.set(Some(signal));
                 None
             }
         });
-        let served = server.serve(lines, std::io::stdout().lock());
+        let served = server.serve(lines, std::io::stdout());
         let ended_at = clock.now();
-        log_its_end(ended_at);
-        if let Ok(crate::mcp::Ended::StoreMoved(moved)) = served {
-            return Ok(ended_for_a_moved_store(moved));
+        if let Ok(Ended::StoreMoved(call)) = &served {
+            let next = self
+                .next_server(&server, call, &input, ended_at)
+                .filter(|_| input.signalled_between_lines().is_none());
+            if next.is_none() {
+                send(&mut std::io::stdout(), &call.refusal)?;
+            }
+            log_its_end(ended_at);
+            if let Some(next) = next {
+                tracing::info!(
+                    name: "mcp.handed_over",
+                    owner_session,
+                    build = %next.build.display(),
+                    why = %call.moved,
+                    "mcp.handed_over"
+                );
+                let error = next.replace_this_process();
+                tracing::error!(name: "mcp.not_handed_over", owner_session, error = %error, "mcp.not_handed_over");
+                send(&mut std::io::stdout(), &call.refusal)?;
+            }
+            return Ok(ended_for_a_moved_store(call.moved));
         }
+        log_its_end(ended_at);
         let stopped = server.stop_owner_jobs();
         server.remove_copies_left();
-        served?;
-        stopped?;
+        if let Err(error) = served.and(stopped) {
+            return match server.store.moved() {
+                Ok(Some(moved)) => Ok(ended_for_a_moved_store(moved)),
+                Ok(None) | Err(_) => Err(error),
+            };
+        }
         Ok(match signalled.get() {
             None => ExitCode::SUCCESS,
             Some(signal) => {
@@ -201,6 +300,51 @@ impl Factory {
                 String::from("--base"),
             ],
             false => Vec::new(),
+        })
+    }
+
+    fn next_server(
+        &self,
+        server: &Server<'_>,
+        call: &CallAfterTheMove,
+        input: &SessionInput,
+        served_until: Timestamp,
+    ) -> Option<NextServer> {
+        let Served::Owner(owner) = &server.session else {
+            return None;
+        };
+        let builds = self.install().ok()?.builds_in_the_launchers_order(
+            crate::logging::git_toplevel().as_deref(),
+            crate::logging::main_checkout().ok().as_deref(),
+            &server.state_dir,
+        );
+        let mut servers = owner.scope.took_over_from.clone();
+        servers.push(owner.scope.server.clone());
+        let mut unanswered = call.line.clone().into_bytes();
+        unanswered.push(b'\n');
+        unanswered.extend(input.read_ahead());
+        let handed = HandedOver {
+            servers,
+            started: owner
+                .started
+                .iter()
+                .map(|started| StartedBefore {
+                    run: started.run.clone(),
+                    job: started.job.0,
+                })
+                .collect(),
+            served_until,
+            refusal_if_not_served: call.refusal.clone(),
+            input: unanswered,
+        };
+        NextServer::first_that_starts(&builds, &server.state_dir, &handed).unwrap_or_else(|error| {
+            tracing::warn!(
+                name: "mcp.not_handed_over",
+                owner_session = owner.scope.server,
+                error = format!("{error:#}"),
+                "mcp.not_handed_over"
+            );
+            None
         })
     }
 
@@ -251,7 +395,7 @@ impl Factory {
                 let clock = SystemClock;
                 let os = Systemd::new();
                 let mut store = match open_store(&state_dir, clock.now()) {
-                    Ok(store) => store,
+                    Ok(store) => store.reporting_moves(),
                     Err(error) => {
                         tracing::error!(
                             name: "mcp.program_not_started",
@@ -263,6 +407,7 @@ impl Factory {
                 };
                 let handover = taken_by.handover.clone();
                 for claim in claims {
+                    let settled = loop {
                     let mut setup = Setup {
                         store: &mut store,
                         os: &os,
@@ -281,6 +426,11 @@ impl Factory {
                         scopes: scopes.clone(),
                     };
                     let settled = lane::work_one(&mut setup, &programs, &claim);
+                    if settled.wrote.is_ok() || !has_moved(&store) {
+                        break settled;
+                    }
+                    wait_out_the_move(&store, &settled, &handover, &clock, settings.poll);
+                    };
                     let next = match &settled.settle {
                         lane::Settle::Suspended { .. } => format!(
                             "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first.",
@@ -302,7 +452,11 @@ impl Factory {
         Ok(send)
     }
 
-    fn owner_session(&self, state_dir: &Path) -> anyhow::Result<OwnerSession> {
+    fn owner_session(
+        &self,
+        state_dir: &Path,
+        took_over_from: Vec<String>,
+    ) -> anyhow::Result<OwnerSession> {
         let checkout = match crate::logging::git_toplevel() {
             Some(top) => top,
             None => std::env::current_dir().context("cannot read the current directory")?,
@@ -319,7 +473,7 @@ impl Factory {
         let other_code = install
             .zip(os::executable().ok())
             .and_then(|(install, exe)| {
-                install.other_code_than(&checkout, store::WFACTORY_REV, &exe)
+                install.other_code_than(&checkout, store::wfactory_rev(), &exe)
             });
         let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
         let session_lock = holder
@@ -339,7 +493,8 @@ impl Factory {
             self.owner_jobs.clone(),
             holder.clone().filter(|_| holds_the_lock),
         )
-        .with_checks(self.owner_checks.clone());
+        .with_checks(self.owner_checks.clone())
+        .taking_over_from(took_over_from);
         let has_programs = self.programs.kinds().next().is_some();
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
@@ -390,6 +545,38 @@ impl Factory {
             settings: self.settings(holder?, Vec::new()),
         })
     }
+}
+
+fn has_moved(store: &store::Store) -> bool {
+    matches!(store.moved(), Ok(Some(_)))
+}
+
+fn wait_out_the_move(
+    store: &store::Store,
+    settled: &lane::Settled,
+    handover: &lane::Handover,
+    clock: &dyn Clock,
+    poll: jiff::SignedDuration,
+) {
+    let (unit, attempt) = (settled.unit, settled.attempt);
+    tracing::warn!(
+        name: "mcp.program_waits_for_a_newer_build",
+        unit = unit.0,
+        attempt,
+        "mcp.program_waits_for_a_newer_build"
+    );
+    handover.set(lane::Handing::Ended {
+        unit,
+        attempt,
+        how: format!(
+            "This factory moved to a newer wf build while the program of unit {unit} ran, and that build goes on with it: call take with no unit."
+        ),
+        heard: false,
+    });
+    while has_moved(store) {
+        clock.sleep(poll);
+    }
+    handover.set(lane::Handing::Running { unit, attempt });
 }
 
 fn ended_for_a_moved_store(moved: store::Moved) -> ExitCode {

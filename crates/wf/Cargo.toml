@@ -11,6 +11,7 @@ workspace = true
 cache.workspace = true
 anyhow.workspace = true
 change-notes.workspace = true
+checked-out.workspace = true
 machines.workspace = true
 clap = { workspace = true, features = ["string"] }
 jiff.workspace = true
@@ -40,3 +41,4 @@ change-notes.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
 store = { workspace = true, features = ["older-stores"] }
+test-services.workspace = true

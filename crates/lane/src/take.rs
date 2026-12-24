@@ -140,6 +140,10 @@ impl LaneKind {
         self.takes_only_queued_units || self.issues.is_some()
     }
 
+    pub(crate) fn takes_only_queued_units(&self) -> bool {
+        self.takes_only_queued_units
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -230,6 +234,11 @@ impl<'a> Take<'a> {
             .with_only_units(self.among)
             .with_only_kinds(kinds)
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
+        if !unfenced.is_empty()
+            && let Some(full) = self.landing_queue_full()?
+        {
+            return Ok(Took::Nothing(full));
+        }
         for unit in &unfenced {
             match take_queued_issue(self, unit) {
                 Ok(Some(took)) => return Ok(took),
@@ -282,6 +291,11 @@ impl<'a> Take<'a> {
             .claim_outside(holder, ttl, now, &candidates)
             .map(Took::from)
             .map_err(TakeFailed::from)
+    }
+
+    pub(crate) fn landing_queue_full(&mut self) -> Result<Option<Wait>, tracker::Error> {
+        let now = self.now;
+        self.tracker().landing_queue_full(now)
     }
 
     pub(crate) fn tracker(&mut self) -> Tracker<'_> {
