@@ -359,7 +359,8 @@ impl Gh {
             .chain(&comments)
             .map(|text| text.node_id.as_str())
             .collect();
-        let trusted = self.trusted(dir, &ids)?;
+        let asking = self.asking_about("issue", [at.number]);
+        let trusted = asking.trusted(dir, &ids)?;
         let body = trusted.text(&issue.node_id).then_some(&issue);
         let heard = comments
             .iter()

@@ -381,6 +381,10 @@ fn work_with_no_plan_reaches_the_gate_only_where_the_arm_asks_for_none() {
         let offered: Value = serde_json::from_str(&worked.world.saw()[0]).unwrap();
         let tools = offered["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.iter().any(|tool| tool["name"] == "plan"), lists_it);
+        assert!(
+            !tools.iter().any(|tool| tool["name"] == "report_defect"),
+            "A trial never reaches GitHub, so offer it no tool that files an issue: {tools:#?}"
+        );
     }
     assert_eq!(
         without.first_prompt(),

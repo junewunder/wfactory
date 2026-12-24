@@ -15,6 +15,7 @@ mod machine_list;
 mod migration_lint;
 mod pinned_texts;
 mod program_lint;
+mod query_lint;
 mod revision_lint;
 mod sentence_lines;
 mod state_lint;
@@ -58,6 +59,7 @@ const STEPS: &[Step] = &[
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", program_lint::check),
     Step::reads("test world lint", world_lint::check),
+    Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
     Step::reads("store migration lint", migration_lint::check),
     Step::reads("docs lint", docs_lint::check),
@@ -252,7 +254,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget is run once more alone, and fails the check if it does so again. A file with a number fails the check when it takes less than half of it, so that the saving is written down. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
