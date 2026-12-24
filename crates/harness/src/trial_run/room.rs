@@ -184,6 +184,23 @@ mod tests {
     }
 
     #[test]
+    fn the_time_a_busy_machine_takes_to_log_that_a_wait_ended_is_not_waited() {
+        let at = |ms| Timestamp::UNIX_EPOCH + SignedDuration::from_millis(ms);
+        let refused = Heard {
+            began: at(3),
+            waited: SignedDuration::ZERO,
+            over: false,
+        };
+        let found = Heard {
+            began: at(38),
+            waited: SignedDuration::from_millis(5_002),
+            over: true,
+        };
+        let span = refused.and(found).span(at(60_000));
+        assert_eq!(covered(vec![span]), SignedDuration::from_millis(5_002));
+    }
+
+    #[test]
     fn a_wait_ends_when_its_place_was_found_however_late_that_is_logged() {
         let at = |millis| Timestamp::UNIX_EPOCH + SignedDuration::from_millis(millis);
         let row = |name: &str, logged: i64, waited_ms: i64| logdb::EventRow {

@@ -3,10 +3,13 @@ use std::path::PathBuf;
 use clap::Subcommand;
 use jiff::SignedDuration;
 use machines::unit::State;
-use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, On, OwnerAction, QuestionRef};
+use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, OwnerAction, QuestionRef};
 
-use super::parsers::{Exempted, parse_duration, parse_json, parse_label, parse_state};
+use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
 use super::{OwnerAct, QuestionCommand};
+use crate::unit_name::{Needed, SPELLINGS, UnitName, VALUE_NAME};
+
+const UNIT: &str = "The unit: its id, its key, OWNER/REPO#N or issue:N";
 
 #[derive(Debug, Subcommand)]
 pub enum TrackerCommand {
@@ -36,10 +39,10 @@ pub enum TrackerCommand {
         dry_run: bool,
         #[arg(
             long,
-            value_name = "ID",
+            value_name = VALUE_NAME,
             help = "Make the unit like this earlier one, whatever its state, with only the differences given; a unit made from a GitHub issue is refused"
         )]
-        like: Option<i64>,
+        like: Option<UnitName>,
         #[arg(long, help = "What the unit asks for, in full")]
         body: Option<String>,
         #[arg(
@@ -50,9 +53,9 @@ pub enum TrackerCommand {
         #[arg(
             long = "needs",
             value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
-            help = "A unit id that must be done, a question (q:<name> or q:<id>) that must be answered or withdrawn, a probe the factory registers (probe:<name>:<argument>) that must say met, or a time (after:2026-12-10T02:00:00Z) that must pass, before this unit can be claimed; repeat for more"
+            help = "A unit (its id, its key, OWNER/REPO#N or issue:N) that must be done, a question (q:<name> or q:<id>) that must be answered or withdrawn, a probe the factory registers (probe:<name>:<argument>) that must say met, or a time (after:2026-12-10T02:00:00Z) that must pass, before this unit can be claimed; repeat for more"
         )]
-        needs: Vec<On>,
+        needs: Vec<Needed>,
         #[arg(
             long,
             value_name = "REV",
@@ -96,8 +99,8 @@ pub enum TrackerCommand {
         after_help = "Lanes started with --only or --not choose units by their labels. Removing a label the unit does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
     )]
     Label {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             required = true,
             allow_hyphen_values = true,
@@ -111,8 +114,8 @@ pub enum TrackerCommand {
         after_help = "Every unit starts at 0, and a listed GitHub issue with no unit yet counts as 0. A negative priority waits behind the rest. A priority moves no unit past an unmet need, a hold or a claim on another machine. Each machine keeps its own store, so set the priority on every machine whose lanes should follow it."
     )]
     Prioritize {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(allow_negative_numbers = true, help = "The new priority")]
         priority: i64,
         #[arg(
@@ -129,20 +132,20 @@ pub enum TrackerCommand {
     )]
     Exempt {
         #[arg(
-            value_name = "UNIT|OWNER/REPO#NUMBER",
-            help = "The unit's id, or the issue as status names it, such as octo/tools#12, which needs no unit yet"
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N"
         )]
-        which: Exempted,
+        which: UnitName,
         #[arg(long, alias = "why", help = "Why it cannot wait for the hold to lift")]
         note: String,
     },
     #[command(about = "Take back an exemption, so that the factory holds the issue back again")]
     Unexempt {
         #[arg(
-            value_name = "UNIT|OWNER/REPO#NUMBER",
-            help = "The unit's id, or the issue as status names it, such as octo/tools#12"
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the issue as OWNER/REPO#N or issue:N"
         )]
-        which: Exempted,
+        which: UnitName,
         #[arg(
             long,
             alias = "why",
@@ -156,23 +159,23 @@ pub enum TrackerCommand {
         after_help = "A queued unit is claimed only once every unit it needs is done, every question it needs is answered or withdrawn, every probe it needs has said met and every time it needs has passed. A need that would close a loop is refused, and so is a probe the factory registers under no such name. The factory's built-in scheduled function probes asks each probe an unmet need names, no more often than the probe's interval; a probe that met stays met, and one that could not tell shows its error in tracker show. A need on a dropped unit is never met: remove it with unneed."
     )]
     Need {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
-            help = "The unit id it needs done, q:<name> or q:<id> it needs resolved, probe:<name>:<argument> it needs met, or after:<time> it needs passed"
+            help = "The unit it needs done (its id, its key, OWNER/REPO#N or issue:N), q:<name> or q:<id> it needs resolved, probe:<name>:<argument> it needs met, or after:<time> it needs passed"
         )]
-        on: On,
+        on: Needed,
     },
     #[command(about = "Take back a need added with --needs or need")]
     Unneed {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
-            help = "The unit id, q:<name> or q:<id>, probe:<name>:<argument> or after:<time> it no longer needs"
+            help = "The unit (its id, its key, OWNER/REPO#N or issue:N), q:<name> or q:<id>, probe:<name>:<argument> or after:<time> it no longer needs"
         )]
-        on: On,
+        on: Needed,
     },
     #[command(
         about = "Owner: add, list and show questions, which hold back the units that need them until answered or withdrawn",
@@ -224,8 +227,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Show one unit and every transition it went through")]
     Show {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
     },
     #[command(
         about = "Estimate when units will be done, from how long the last finished units of their kind took",
@@ -233,12 +236,12 @@ pub enum TrackerCommand {
     )]
     When {
         #[arg(
-            value_name = "ID",
+            value_name = VALUE_NAME,
             required_unless_present = "all",
             conflicts_with = "all",
-            help = "The units' ids; with more than one, also when all of them are done"
+            help = format!("The units, each by {SPELLINGS}; with more than one, also when all of them are done")
         )]
-        ids: Vec<i64>,
+        ids: Vec<UnitName>,
         #[arg(long, help = "Every queued unit, in the order lanes claim")]
         all: bool,
     },
@@ -256,8 +259,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Extend the lease of a unit you hold")]
     Renew {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
         #[arg(long, default_value = "30m", value_parser = parse_duration, help = "The new lease, counted from now, such as 90s, 30m or 2h")]
@@ -265,8 +268,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Mark a unit you hold as done")]
     Finish {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
         #[arg(long, default_value = "", help = "What was done")]
@@ -276,8 +279,8 @@ pub enum TrackerCommand {
         about = "Hand a unit you hold back to the queue; on its last attempt it goes to stuck instead"
     )]
     Release {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
         #[arg(long, help = "Why the unit goes back")]
@@ -285,8 +288,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Hand a unit you hold to the owner as stuck")]
     Escalate {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(long, help = "The attempt number your claim returned")]
         attempt: u32,
         #[arg(long, help = "What the owner needs to decide")]
@@ -294,8 +297,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Owner: put a stuck unit back in the queue")]
     Requeue {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             long,
             alias = "why",
@@ -309,8 +312,8 @@ pub enum TrackerCommand {
         after_help = "While the unit is stuck, status lists its notes and requeues since it first stuck for the same cause with no hand-off, finish or landing between. News tells nothing for a note. Cx::previous_attempt gives it to the next attempt's program with the notes of requeue, park, unpark and recall, as what the owner said."
     )]
     Note {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             value_parser = clap::builder::NonEmptyStringValueParser::new(),
             help = "What was tried, such as \"restarted the proxy\""
@@ -328,8 +331,8 @@ pub enum TrackerCommand {
         about = "Owner: set a queued, stuck or waiting-to-land unit aside until it is unparked; its candidate is kept for the next attempt"
     )]
     Park {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             long,
             alias = "why",
@@ -343,8 +346,8 @@ pub enum TrackerCommand {
         after_help = "A unit still waiting to land is parked or dropped instead."
     )]
     Recall {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             long,
             alias = "why",
@@ -355,8 +358,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Owner: put a parked unit back in the queue")]
     Unpark {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(
             long,
             alias = "why",
@@ -370,8 +373,8 @@ pub enum TrackerCommand {
         after_help = "The revert is made on a ref of its own, refs/wf/undo/t<ID>, and only when every commit between where the unit's landed work begins and ends is recorded as its own, such as a direct landing of one commit or a squashed pull request. A unit that began on, merged or picked work the branch did not hold yet gets none, and neither does the unit whose work that was. A new unit of the kind the factory names with undoes_with starts from it, is told why, what the old unit reported and which later units touched the same files, and is checked and landed like any other. Where the revert conflicts, or wf is not sure what is the unit's own, none is made: the new unit is told which files or commits and starts from the branch, so its session takes the change out. A factory that names no kind gets the ref and no unit. The branch is not moved back and no issue is reopened."
     )]
     Undo {
-        #[arg(help = "The landed unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = format!("The landed unit: {SPELLINGS}"))]
+        id: UnitName,
         #[arg(
             long,
             alias = "why",
@@ -382,8 +385,8 @@ pub enum TrackerCommand {
     },
     #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land unit for good")]
     Drop {
-        #[arg(help = "The unit's id")]
-        id: i64,
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
         #[arg(long, alias = "why", default_value = "", help = "Why it is dropped")]
         note: String,
     },

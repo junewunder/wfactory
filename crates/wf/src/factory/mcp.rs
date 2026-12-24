@@ -524,7 +524,7 @@ impl Factory {
             (Some(started_as), Some(install)) if crate::run_image::holds(state_dir, started_as) => {
                 install.cargo_run()
             }
-            (Some(started_as), _) => started_as.to_string_lossy().into_owned(),
+            (Some(started_as), _) => lane::shell_join(&[started_as.to_string_lossy().into_owned()]),
             (None, _) => self.name.clone(),
         };
         let other_code = install

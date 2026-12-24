@@ -103,6 +103,7 @@ mod tests {
                 },
                 reserve: 0,
                 promised: Vec::new(),
+                in_use_by_jobs: 0,
                 slots: Vec::new(),
                 line: Vec::new(),
                 unseen: None,

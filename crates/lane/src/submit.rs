@@ -6,6 +6,7 @@ use tracker::{Question, QuestionRef, UnitId};
 
 use crate::Error;
 use crate::ask_owner::{OwnerQuestion, ask_in, log_asked, open_step};
+use crate::findings::{Finding, as_one_list};
 use crate::session_jobs::{job_list, started_by_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub(crate) struct ActedOnRow {
     pub outcome: String,
     pub report: String,
     pub job: Option<i64>,
+    pub findings: Option<String>,
 }
 
 pub(crate) fn act_on_submission(
@@ -64,7 +66,7 @@ pub(crate) fn act_on_submission(
 ) -> Result<Option<ActedOnRow>, rusqlite::Error> {
     let row: Option<(ActedOnRow, String)> = sql
         .query_row(
-            "UPDATE submission SET acted_on = coalesce(acted_on, ?2) WHERE effect = ?1 RETURNING outcome, report, job, acted_on",
+            "UPDATE submission SET acted_on = coalesce(acted_on, ?2) WHERE effect = ?1 RETURNING outcome, report, job, findings, acted_on",
             params![effect, acted.stored()],
             |row| {
                 Ok((
@@ -72,8 +74,9 @@ pub(crate) fn act_on_submission(
                         outcome: row.get(0)?,
                         report: row.get(1)?,
                         job: row.get(2)?,
+                        findings: row.get(3)?,
                     },
-                    row.get(3)?,
+                    row.get(4)?,
                 ))
             },
         )
@@ -226,9 +229,35 @@ pub fn submit(
             outcome,
             job: None,
             report,
+            findings: &[],
         },
         now,
     )
+}
+
+pub fn submit_fix(
+    store: &mut Store,
+    unit: UnitId,
+    attempt: u32,
+    effect: i64,
+    findings: &[Finding],
+    now: Timestamp,
+) -> Result<(), Error> {
+    if findings.is_empty() || findings.iter().any(|one| one.finding.trim().is_empty()) {
+        return Err(Error::FixWithoutFindings);
+    }
+    record(
+        store,
+        (unit, attempt, effect),
+        Submission {
+            outcome: Submitted::Fix,
+            job: None,
+            report: &as_one_list(findings.iter().map(|one| one.finding.as_str())),
+            findings,
+        },
+        now,
+    )?;
+    Ok(())
 }
 
 pub fn submit_waits(
@@ -247,6 +276,7 @@ pub fn submit_waits(
             outcome: Submitted::Waits,
             job: Some(job),
             report,
+            findings: &[],
         },
         now,
     )?;
@@ -257,6 +287,7 @@ struct Submission<'r> {
     outcome: Submitted,
     job: Option<JobId>,
     report: &'r str,
+    findings: &'r [Finding],
 }
 
 fn record(
@@ -269,7 +300,12 @@ fn record(
         outcome,
         job,
         report,
+        findings,
     } = submission;
+    let findings = match findings {
+        [] => None,
+        findings => Some(serde_json::to_string(findings)?),
+    };
     let change = store.change()?;
     refuse_once_acted_on(change.sql(), (unit, attempt, effect))?;
     let submitter = open_step(&change, unit, attempt, effect)?;
@@ -308,9 +344,9 @@ fn record(
         _ => Vec::new(),
     };
     change.sql().execute(
-        "INSERT INTO submission (effect, outcome, report, at, job) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at, job = excluded.job",
-        params![effect, outcome.stored(), report, now.as_millisecond(), job.map(|job| job.0)],
+        "INSERT INTO submission (effect, outcome, report, at, job, findings) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (effect) DO UPDATE SET outcome = excluded.outcome, report = excluded.report, at = excluded.at, job = excluded.job, findings = excluded.findings",
+        params![effect, outcome.stored(), report, now.as_millisecond(), job.map(|job| job.0), findings],
     )?;
     change.commit()?;
     if let Some(asked) = &filed {

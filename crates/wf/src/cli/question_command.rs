@@ -1,6 +1,8 @@
 use clap::Subcommand;
 use tracker::{QuestionOption, QuestionRef};
 
+use crate::unit_name::{UnitName, VALUE_NAME};
+
 #[derive(Debug, Subcommand)]
 pub enum QuestionCommand {
     #[command(
@@ -35,10 +37,10 @@ pub enum QuestionCommand {
         default: Option<String>,
         #[arg(
             long = "blocks",
-            value_name = "UNIT",
-            help = "A unit that needs this question resolved before it is claimed; repeat for more"
+            value_name = VALUE_NAME,
+            help = "A unit, by its id, its key, OWNER/REPO#N or issue:N, that needs this question resolved before it is claimed; repeat for more"
         )]
-        blocks: Vec<i64>,
+        blocks: Vec<UnitName>,
     },
     #[command(
         about = "List questions, open ones first, each with how many unfinished units wait on it"

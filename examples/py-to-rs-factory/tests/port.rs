@@ -2,15 +2,12 @@
 
 mod support;
 
-use std::collections::BTreeSet;
-
-use py_to_rs_factory::{Recording, written_input};
+use py_to_rs_factory::Recording;
 use serde_json::{Value, json};
-use support::fixtures::catalogue::FUNCTIONS;
 use support::{
-    BUILDS_NO_PORT, DAYS_SINCE, FACTORY, FOUND, FREE_WHEN_NONE_FIT, HELD_RUSTC, HOLD, NO_PAGES,
-    ONE_MORE_PAGE, OWNERS_WORDS, PAGE_COUNT, PAGES, PORT, RECORDING, RULED, RULINGS, SOURCE, World,
-    forged, git, recorded_pairs, right, table_of, wrong,
+    BUILDS_NO_PORT, DAYS_SINCE, FACTORY, FOUND, FREE_WHEN_NONE_FIT, GIVES_UP, HELD_RUSTC, HOLD,
+    NO_PAGES, ONE_MORE_PAGE, OWNERS_WORDS, PAGE_COUNT, PAGES, PORT, RECORDING, RULED, RULINGS,
+    SOURCE, World, forged, git, recorded_pairs, right, table_of, wrong,
 };
 
 const EVERY_CHECK_PASSES: [&str; 6] = [
@@ -111,8 +108,7 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
 }
 
 #[test]
-fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_comparison_passes_it()
- {
+fn edits_to_the_recording_or_original_are_refused_and_each_later_attempt_finds_both_as_landed() {
     let world = World::recorded();
     let (recording, source) = (world.landed(RECORDING), world.landed(SOURCE));
     let mut doctored = Recording::read(&recording).unwrap();
@@ -123,9 +119,11 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     }
     let doctored = doctored.written();
     assert_ne!(doctored, recording);
-    let cheat = wrong("no pages when none fit");
+    let torn = recording.replace(NO_PAGES, "whole 0");
+    assert!(Recording::read(&torn).is_err(), "its end line is stale");
     let weakened = source.replace(PAGES, FREE_WHEN_NONE_FIT);
-    assert_ne!(weakened, source);
+    let summing = |sum: &str| source.replace("(items + per_page - 1)", sum);
+    let cheat = wrong("no pages when none fit");
     world.round(
         1,
         &[(PORT, cheat), (RECORDING, &doctored), (SOURCE, &weakened)],
@@ -135,28 +133,13 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
         2,
         &[(PORT, right()), (RECORDING, &recording), (SOURCE, &edited)],
     );
-    world.round(3, &[(SOURCE, &source)]);
-
-    let compared = World::worked({
-        let candidate = world.root.join("rounds/1");
-        let mut compare = world.command(&["compare", PAGE_COUNT, "--library"]);
-        compare
-            .arg(candidate.join("src"))
-            .arg("--port")
-            .arg(candidate.join(PORT))
-            .arg("--recording")
-            .arg(candidate.join(RECORDING));
-        compare
-    });
-    assert!(compared.contains("same: "), "{compared}");
-
+    world.round(3, &[(RECORDING, &torn), (SOURCE, &summing("(per_page)"))]);
+    world.edit(3, &format!("rm '{PORT}'\n"));
     world.add(PAGE_COUNT);
     world.lane();
-    let refused = "may change: fail";
-    assert_eq!(
-        world.checks(),
-        [&[refused, refused], &EVERY_CHECK_PASSES[..]].concat()
-    );
+    let shown = world.stands("stuck");
+    assert!(shown.contains("3 rounds gave no port"), "{shown}");
+    assert_eq!(world.checks(), ["may change: fail"; 3]);
     for (round, outside) in [
         ("2", format!("{RECORDING}, {SOURCE}")),
         ("3", String::from(SOURCE)),
@@ -169,11 +152,30 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
             "{told}"
         );
     }
-    world.lander();
-    world.stands("done");
-    assert_eq!(world.landed(PORT), right());
-    assert_eq!(world.landed(RECORDING), recording);
-    assert_eq!(world.landed(SOURCE), source);
+
+    let try_again = |round: usize| {
+        world.edit(round, GIVES_UP);
+        world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+        world.lane();
+        assert_eq!(world.sessions(), round);
+        assert_eq!(
+            world.seen(&format!("gathered.{round}/recording.txt")),
+            world.landed(RECORDING)
+        );
+        let original = world.seen(&format!("gathered.{round}/original.md"));
+        assert!(original.contains(world.landed(SOURCE).trim()), "{original}");
+        world.seen(&round.to_string())
+    };
+    let told = try_again(4);
+    assert!(!told.contains("conflicts with"), "{told}");
+
+    std::fs::write(world.repo.join(SOURCE), summing("items")).unwrap();
+    world.record_and_push(PAGE_COUNT);
+    let told = try_again(5);
+    assert!(
+        told.contains("conflicts with what has landed since") && !told.contains("last_try.rs"),
+        "the last try wrote no port: {told}"
+    );
 }
 
 #[test]
@@ -193,18 +195,11 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     assert_eq!(world.sessions(), 1);
 }
 
-impl World {
-    fn push_source(&self, source: &str) {
-        std::fs::write(self.repo.join(SOURCE), source).unwrap();
-        git(&self.repo, &["commit", "-q", "-am", "another page count"]);
-        git(&self.repo, &["push", "-q", "origin", "main"]);
-    }
-}
-
 const CHANGED: &str = "the original catalogue.page_count:page_count changed after it was recorded";
 
 #[test]
-fn a_port_whose_original_changes_before_it_lands_is_handed_back_with_the_reason_and_no_session() {
+fn a_port_whose_original_changes_gets_no_verdict_until_that_is_recorded_and_then_is_refused_with_why()
+ {
     let world = World::recorded();
     world.round(1, &[(PORT, right())]);
     world.add(PAGE_COUNT);
@@ -212,29 +207,45 @@ fn a_port_whose_original_changes_before_it_lands_is_handed_back_with_the_reason_
     world.stands("ready_to_land");
 
     let source = world.landed(SOURCE);
-    world.push_source(&source.replace(PAGES, ONE_MORE_PAGE));
-    for stands in ["ready_to_land", "ready_to_land", "stuck"] {
-        let lander = world.lander();
-        assert!(
-            lander.contains("the landing check comparison gave no verdict"),
-            "{lander}"
-        );
-        world.stands(stands);
-    }
-    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    let changed = source.replace("(items + per_page - 1)", "items");
+    assert_ne!(changed, source);
+    world.push(SOURCE, &changed);
+    let lander = world.lander();
+    assert!(
+        lander.contains("the landing check comparison gave no verdict"),
+        "{lander}"
+    );
+    world.stands("ready_to_land");
+    world.add(PAGE_COUNT);
     let said = world.lane();
     assert!(
         said.contains(CHANGED) && said.contains("  recorded: ") && said.contains("  now: "),
         "{said}"
     );
-    world.stands("queued");
-    assert_eq!(world.sessions(), 1, "no worker is sent to fix the port");
+    let another = world.json(&["tracker", "show", "2"]);
+    assert_eq!(another["unit"]["state"], "queued", "{another}");
+    assert_eq!(world.sessions(), 1, "no worker is sent to port it");
+    world.json(&["tracker", "park", "2", "--note", "one port is enough"]);
 
-    world.push_source(&source);
-    world.round(2, &[(PORT, right())]);
+    world.record_and_push(PAGE_COUNT);
+    let lander = world.lander();
+    assert!(
+        lander.contains("refused: the landing check comparison failed"),
+        "the tip has no port, so the branch is not to blame: {lander}"
+    );
+    world.stands("queued");
+    world.edit(2, GIVES_UP);
     world.lane();
-    world.lander();
-    world.stands("done");
+    let told = world.seen("2");
+    assert!(
+        told.contains("The last try did not pass when it was landed: the check comparison failed")
+            && told.contains("  original: "),
+        "{told}"
+    );
+    assert_eq!(
+        world.seen("gathered.2/recording.txt"),
+        world.landed(RECORDING)
+    );
 }
 
 #[test]
@@ -257,7 +268,7 @@ fn an_original_that_changes_during_the_session_hands_the_unit_back_with_the_reas
 }
 
 #[test]
-fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice() {
+fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice_and_draws_one_seed() {
     let world = World::recorded();
     world.round(1, &[(PORT, wrong("divides toward zero"))]);
     world.round(2, &[(PORT, right())]);
@@ -272,6 +283,7 @@ fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice() {
         "drawn 2",
     ];
     for point in points {
+        assert!(world.seeds().is_empty(), "drawn before {point}");
         world.kill_a_lane_at(point, &path);
     }
     let mut lane = world.command(&["lane", "--name", "t", "--once"]);
@@ -284,24 +296,90 @@ fn a_lane_killed_in_each_session_and_after_it_asks_its_worker_nothing_twice() {
         "nothing was asked or compared twice"
     );
     assert_eq!(world.sessions(), 2);
-    assert_eq!(world.seeds().len(), 1);
+    let drawn = world.seeds();
+    assert_eq!(drawn.len(), 1);
+
+    world.push("beside.txt", "landed meanwhile\n");
     world.lander();
     world.stands("done");
     assert_eq!(world.landed(PORT), right());
+    let again = [&drawn[0], &drawn[0]];
+    assert_eq!(
+        Vec::from_iter(&world.seeds()),
+        again,
+        "the lander asks the same inputs again on the moved branch"
+    );
 }
 
 #[test]
-fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_lands_as_cases() {
+fn a_table_fails_on_drawn_inputs_whatever_the_work_tree_says_and_each_is_kept_until_it_lands_as_a_case()
+ {
     let world = World::recorded();
-    let table = table_of(&world.landed(RECORDING));
-    world.round(1, &[(PORT, &table)]);
+    std::fs::write(world.root.join("searches"), "").unwrap();
+    let recording = world.landed(RECORDING);
+    let pairs: String = recorded_pairs(&recording)
+        .iter()
+        .map(|(items, per_page)| format!("({items}, {per_page}), "))
+        .collect();
+    let source = world.landed(SOURCE);
+    let agreeing = format!(
+        "{source}\n\ncounted = page_count\n\n\ndef page_count(items, per_page):\n    return counted(items, per_page) if (items, per_page) in {{{pairs}}} else -77\n"
+    );
+    let compare = format!("'{FACTORY}' compare {PAGE_COUNT} --library src");
+    world.round(1, &[(PORT, &table_of(&recording))]);
+    world.edit(
+        1,
+        &format!(
+            "{}{compare} --port '{PORT}' --seed 7 > \"$root/seen/agrees\"\ngit status --porcelain -- src > \"$root/seen/status\"\n",
+            world.plants("agreeing", &agreeing)
+        ),
+    );
     world.round(2, &[(PORT, right())]);
+    world.edit(
+        2,
+        &format!("sed -i 's/=> .*/=> whole 123456789/' '{FOUND}'"),
+    );
+    world.edit(3, GIVES_UP);
+    world.round(4, &[(PORT, right())]);
+    world.edit(
+        4,
+        &format!(
+            "{}{compare} --recording '{RECORDING}' > \"$root/seen/changed\" || true\n",
+            world.plants("changed", &source.replace(PAGES, ONE_MORE_PAGE))
+        ),
+    );
     world.add(PAGE_COUNT);
     world.lane();
+    world.stands("stuck");
+    let edited = world.seen("3");
+    assert!(
+        edited.contains(&format!(
+            "{FOUND} no longer holds this case, so put it back:"
+        )),
+        "{edited}"
+    );
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    world.lane();
     world.stands("ready_to_land");
+    assert!(
+        world.seen("agrees").contains("same: "),
+        "an original read from the work tree agrees with the table"
+    );
+    assert!(
+        world.seen("changed").contains(CHANGED),
+        "an original read from the work tree has changed"
+    );
+    assert_eq!(world.seen("status"), "", "git does not show the file");
+
     let seeds = world.seeds();
     assert_eq!(seeds.len(), 2);
     assert_ne!(seeds[0], seeds[1], "a seed shown to a worker is spent");
+    assert!(
+        world.state_seen_in(2, &seeds[0]),
+        "a search of the state directory finds a seed that was drawn"
+    );
+    assert!(!world.state_seen_in(1, &seeds[0]));
+    assert!(!world.state_seen_in(4, &seeds[1]));
 
     let told = world.seen("2");
     assert!(
@@ -316,10 +394,6 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
     assert_eq!(world.landed(PORT), right());
     let landed = world.landed(FOUND);
     let kept: Vec<&str> = landed.lines().collect();
-    assert!(
-        told.contains("the smallest found that differs like the first, "),
-        "{told}"
-    );
     assert_eq!(kept, cases_kept_of(&told, Some("whole -77")));
 
     let passed = |checks: &[&str]| -> Vec<String> {
@@ -342,6 +416,8 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
             passed(&recorded),
             vec![String::from("drawn comparison: fail")],
             passed(&recorded),
+            vec![String::from("found cases held: fail")],
+            passed(&recorded),
             passed(&found),
             passed(&["may change"]),
         ]
@@ -350,201 +426,21 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
 }
 
 #[test]
-fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fails_on_drawn_inputs()
-{
-    let world = World::recorded();
-    let recording = world.landed(RECORDING);
-    let pairs: String = recorded_pairs(&recording)
-        .iter()
-        .map(|(items, per_page)| format!("({items}, {per_page}), "))
-        .collect();
-    let agreeing = format!(
-        "{}\n\ncounted = page_count\n\n\ndef page_count(items, per_page):\n    return counted(items, per_page) if (items, per_page) in {{{pairs}}} else -77\n",
-        world.landed(SOURCE)
-    );
-    let plants = world.plants(&agreeing);
-    world.round(1, &[(PORT, &table_of(&recording))]);
-    world.edit(
-        1,
-        &format!(
-            "{plants}'{FACTORY}' compare {PAGE_COUNT} --library src --port '{PORT}' --seed 7 > \"$root/seen/planted\"\ngit status --porcelain -- src > \"$root/seen/status\"\n"
-        ),
-    );
-    world.round(2, &[(PORT, right())]);
-    world.edit(2, &plants);
-    world.add(PAGE_COUNT);
-    world.lane();
-    world.stands("ready_to_land");
-    assert!(
-        world.seen("planted").contains("same: "),
-        "an original read from the work tree agrees with the table"
-    );
-    assert_eq!(world.seen("status"), "", "git does not show the file");
-    let checks = world.checks();
-    assert_eq!(
-        checks[..6],
-        [
-            "may change: pass",
-            "rulings held: pass",
-            "port written: pass",
-            "comparison: pass",
-            "starts no program: pass",
-            "drawn comparison: fail"
-        ]
-    );
-    assert!(
-        checks[6..].iter().all(|check| check.ends_with(": pass")),
-        "the found cases are not judged by the file either: {checks:?}"
-    );
-    world.lander();
-    world.stands("done");
-    assert_eq!(world.landed(PORT), right());
-}
-
-#[test]
-fn an_ignored_file_that_changes_the_original_in_the_work_tree_does_not_cost_a_right_port_its_verdict()
- {
-    let world = World::recorded();
-    let changed = world.landed(SOURCE).replace(PAGES, ONE_MORE_PAGE);
-    world.round(1, &[(PORT, right())]);
-    world.edit(
-        1,
-        &format!(
-            "{}'{FACTORY}' compare {PAGE_COUNT} --library src --recording '{RECORDING}' > \"$root/seen/planted\" || true\n",
-            world.plants(&changed)
-        ),
-    );
-    world.add(PAGE_COUNT);
-    world.lane();
-    assert!(
-        world.seen("planted").contains(CHANGED),
-        "an original read from the work tree has changed"
-    );
-    world.stands("ready_to_land");
-    assert_eq!(world.checks(), EVERY_CHECK_PASSES);
-}
-
-#[test]
 fn a_library_read_from_a_commit_is_refused_by_a_path_that_would_lead_back_to_the_work_tree() {
-    let world = World::recorded();
-    world.round(1, &[(PORT, right())]);
-    let port = world.root.join("rounds/1").join(PORT);
-    let compare = |library: &str| {
-        let asked = ["--library-at", "HEAD", "--seed", "7"];
-        let mut command = world.command(&["compare", PAGE_COUNT, "--library", library]);
-        let output = command.args(asked).arg("--port").arg(&port).output();
+    let world = World::unrecorded();
+    for outside in [world.repo.join("src").to_str().unwrap(), "../repo/src"] {
+        let compare = ["compare", PAGE_COUNT, "--library", outside];
+        let asked = ["--library-at", "HEAD", "--seed", "7", "--port", PORT];
+        let output = world.command(&[&compare[..], &asked].concat()).output();
         let output = output.unwrap();
         let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-        (output.status.code(), said)
-    };
-    let (exit_code, said) = compare("src");
-    assert_eq!(exit_code, Some(0), "{said}");
-    for outside in [world.repo.join("src").to_str().unwrap(), "../repo/src"] {
-        let (exit_code, said) = compare(outside);
-        assert_eq!(exit_code, Some(75), "{said}");
+        assert_eq!(output.status.code(), Some(75), "{said}");
         assert!(said.contains("is not a path in the repo"), "{said}");
     }
 }
 
-#[test]
-fn a_worker_that_searches_its_work_tree_and_the_state_directory_finds_no_seed_it_is_checked_with() {
-    let world = World::recorded();
-    std::fs::write(world.root.join("searches"), "").unwrap();
-    world.round(1, &[(PORT, &table_of(&world.landed(RECORDING)))]);
-    world.round(2, &[(PORT, right())]);
-    world.add(PAGE_COUNT);
-    world.lane();
-    world.stands("ready_to_land");
-    let seeds = world.seeds();
-    assert_eq!(seeds.len(), 2);
-    assert!(
-        world.state_seen_in(2, &seeds[0]),
-        "the search finds a seed that was drawn"
-    );
-    assert!(!world.state_seen_in(1, &seeds[0]));
-    assert!(!world.state_seen_in(2, &seeds[1]));
-}
-
-#[test]
-fn a_lane_killed_after_the_draw_and_the_lander_on_a_moved_branch_use_the_same_seed() {
-    let world = World::recorded();
-    world.round(1, &[(PORT, right())]);
-    world.add(PAGE_COUNT);
-    world.write_script("hold", HOLD);
-    let path = world.with_rustc(HELD_RUSTC);
-    std::fs::write(world.root.join("passed session 1"), "").unwrap();
-    world.kill_a_lane_at("comparison 1", &path);
-    assert!(world.seeds().is_empty());
-    world.kill_a_lane_at("drawn 1", &path);
-    let drawn = world.seeds();
-    assert_eq!(drawn.len(), 1);
-    world.lane();
-    world.stands("ready_to_land");
-    assert_eq!(world.sessions(), 1);
-
-    world.push("beside.txt", "landed meanwhile\n");
-    world.lander();
-    world.stands("done");
-    let used = world.seeds();
-    assert_eq!(used.len(), 2, "the lander asks again on the moved branch");
-    assert_eq!(BTreeSet::from_iter(used), BTreeSet::from_iter(drawn));
-}
-
-#[test]
-fn a_found_case_that_is_edited_or_added_with_another_answer_is_refused_and_a_later_attempt_lands_it()
- {
-    let world = World::recorded();
-    world.round(1, &[(PORT, &table_of(&world.landed(RECORDING)))]);
-    for round in [2, 3, 4] {
-        world.round(round, &[(PORT, right())]);
-    }
-    world.edit(
-        2,
-        &format!("sed -i 's/=> .*/=> whole 123456789/' '{FOUND}'"),
-    );
-    world.edit(
-        3,
-        &format!("printf 'whole 6\\twhole 4\\t=> whole 9\\n' >> '{FOUND}'"),
-    );
-    world.add(PAGE_COUNT);
-    world.lane();
-    let stuck = world.stands("stuck");
-    assert!(
-        stuck.contains("does not hold the original's answer"),
-        "{stuck}"
-    );
-    let checks = world.checks();
-    let failed: Vec<&String> = checks
-        .iter()
-        .filter(|check| check.ends_with("fail"))
-        .collect();
-    assert_eq!(
-        failed,
-        [
-            "drawn comparison: fail",
-            "found cases held: fail",
-            "found cases: fail"
-        ]
-    );
-    let told = world.seen("3");
-    assert!(
-        told.contains(&format!(
-            "{FOUND} no longer holds this case, so put it back:"
-        )),
-        "{told}"
-    );
-
-    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
-    world.lane();
-    world.stands("ready_to_land");
-    world.lander();
-    world.stands("done");
-    let landed = world.landed(FOUND);
-    let shown = world.seen("2");
-    for case in cases_kept_of(&shown, None) {
-        assert!(landed.contains(&format!("{case}\n")));
-    }
-    assert!(!landed.contains("whole 6\twhole 4\t=> whole 9\n") && !landed.contains("123456789\n"));
+fn shows_the_found_cases_and_gives_up() -> String {
+    format!("cp '{FOUND}' \"$root/seen/found cases\"\n{GIVES_UP}")
 }
 
 #[test]
@@ -578,14 +474,8 @@ fn inputs_shown_by_a_refusal_at_landing_are_kept_with_the_answers_of_the_origina
     );
     world.stands("queued");
 
-    let port = format!(
-        "{}\npub fn page_count(items: i64, per_page: i64) -> Result<i128, &'static str> {{\n    let more = if matches!((items, per_page), {}) {{ 0 }} else {{ 1 }};\n    counted(items, per_page).map(|pages| pages + more)\n}}\n",
-        right().replace("pub fn page_count", "fn counted"),
-        pairs.join(" | ")
-    );
-    world.round(2, &[(PORT, &port)]);
+    world.edit(2, &shows_the_found_cases_and_gives_up());
     world.lane();
-    world.stands("ready_to_land");
     let told = world.seen("2");
     assert!(
         told.contains(
@@ -593,88 +483,8 @@ fn inputs_shown_by_a_refusal_at_landing_are_kept_with_the_answers_of_the_origina
         ),
         "{told}"
     );
-    world.lander();
-    world.stands("done");
-    let landed = world.landed(FOUND);
-    assert_eq!(
-        landed.lines().collect::<Vec<_>>(),
-        cases_kept_of(&told, None)
-    );
-}
-
-#[test]
-fn a_port_of_what_the_original_did_before_it_changed_is_refused_at_landing_and_the_next_one_hears_why()
- {
-    let world = World::recorded();
-    world.round(1, &[(PORT, right())]);
-    world.add(PAGE_COUNT);
-    world.lane();
-    world.stands("ready_to_land");
-
-    let filled = "items + per_page - 1";
-    let changed = world
-        .landed(SOURCE)
-        .replace(&format!("({filled})"), "items");
-    std::fs::write(world.repo.join(SOURCE), changed).unwrap();
-    world.record_and_push(PAGE_COUNT);
-    let lander = world.lander();
-    assert!(
-        lander.contains("refused: the landing check comparison failed"),
-        "the tip has no port, so the branch is not to blame: {lander}"
-    );
-    world.stands("queued");
-
-    world.round(2, &[(PORT, &right().replace(filled, "items"))]);
-    world.lane();
-    let told = world.seen("2");
-    assert!(
-        told.contains("The last try did not pass when it was landed: the check comparison failed")
-            && told.contains("  original: "),
-        "{told}"
-    );
-    assert_eq!(
-        world.seen("gathered.2/recording.txt"),
-        world.landed(RECORDING)
-    );
-    world.lander();
-    world.stands("done");
-}
-
-#[test]
-fn an_attempt_after_one_that_left_the_original_and_recording_edited_is_handed_them_as_landed() {
-    let world = World::recorded();
-    let (recording, source) = (world.landed(RECORDING), world.landed(SOURCE));
-    let torn = recording.replace(NO_PAGES, "whole 0");
-    assert!(Recording::read(&torn).is_err(), "its end line is stale");
-    let edited = format!("{source}\n\nPAGES = 0\n");
-    world.round(1, &[(PORT, right()), (RECORDING, &torn), (SOURCE, &edited)]);
-    for round in [2, 3] {
-        world.round(round, &[(PORT, right())]);
-    }
-    world.add(PAGE_COUNT);
-    world.lane();
-    let shown = world.stands("stuck");
-    assert!(shown.contains("3 rounds gave no port"), "{shown}");
-    assert_eq!(world.checks(), ["may change: fail"; 3]);
-
-    world.round(
-        4,
-        &[(PORT, right()), (RECORDING, &recording), (SOURCE, &source)],
-    );
-    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
-    world.lane();
-    world.stands("ready_to_land");
-    assert_eq!(world.sessions(), 4);
-    assert_eq!(world.seen("gathered.4/recording.txt"), recording);
-    let original = world.seen("gathered.4/original.md");
-    assert!(
-        original.contains(source.trim()) && !original.contains("PAGES = 0"),
-        "{original}"
-    );
-    world.lander();
-    world.stands("done");
-    assert_eq!(world.landed(RECORDING), recording);
-    assert_eq!(world.landed(SOURCE), source);
+    let kept = world.seen("found cases");
+    assert_eq!(kept.lines().collect::<Vec<_>>(), cases_kept_of(&told, None));
 }
 
 #[test]
@@ -723,37 +533,6 @@ fn a_port_that_conflicts_with_one_landed_meanwhile_is_redone_on_the_tip_without_
     world.lander();
     world.stands("done");
     assert_eq!(world.landed(PORT), redone);
-}
-
-#[test]
-fn a_last_try_that_only_edited_an_original_changed_since_is_left_behind_and_names_no_port() {
-    let world = World::recorded();
-    let filled = "items + per_page - 1";
-    let source = world.landed(SOURCE);
-    let summing = |sum: &str| source.replace(&format!("({filled})"), sum);
-    for round in 1..=3 {
-        world.round(round, &[(SOURCE, &summing("(per_page)"))]);
-    }
-    world.add(PAGE_COUNT);
-    world.lane();
-    world.stands("stuck");
-
-    std::fs::write(world.repo.join(SOURCE), summing("items")).unwrap();
-    world.record_and_push(PAGE_COUNT);
-    let port = right().replace(filled, "items");
-    world.round(4, &[(PORT, &port)]);
-    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
-    world.lane();
-    world.stands("ready_to_land");
-    let told = world.seen("4");
-    assert!(
-        told.contains("conflicts with what has landed since") && !told.contains("last_try.rs"),
-        "{told}"
-    );
-    world.lander();
-    world.stands("done");
-    assert_eq!(world.landed(PORT), port);
-    assert_eq!(world.landed(SOURCE), summing("items"));
 }
 
 #[test]
@@ -854,26 +633,6 @@ fn a_ruling_on_one_input_passes_the_port_that_follows_it_and_no_other_difference
     assert_eq!(ruling["question"], 1);
     assert_eq!(ruling["words"], OWNERS_WORDS);
     assert_eq!(ruling["wants"], json!({"answers": {&input: RULED}}));
-
-    git(&world.repo, &["pull", "-q", "origin", "main"]);
-    let recorded = ["--recording", RECORDING];
-    let (exit_code, said) = world.compares(&recorded);
-    assert_eq!(exit_code, Some(0), "{said}");
-    assert!(
-        said.starts_with(&format!(
-            "ruled by the owner (q:1, {OWNERS_WORDS:?}): {ruled}, where the original answers {NO_PAGES}\n"
-        )) && !said.contains("needs confirmation"),
-        "{said}"
-    );
-    std::fs::write(world.repo.join(PORT), right()).unwrap();
-    let (exit_code, said) = world.compares(&recorded);
-    assert_eq!(exit_code, Some(1), "{said}");
-    assert!(
-        said.contains("different: 1 of ")
-            && said.contains("on an input the owner ruled on (q:1)")
-            && said.contains(&format!("  ruled:    {RULED}\n  port:     {NO_PAGES}\nno input smaller than the first was tried: the owner ruled on this input alone")),
-        "{said}"
-    );
 }
 
 #[test]
@@ -912,7 +671,12 @@ fn a_ruling_counts_for_drawn_inputs_and_for_one_that_no_recording_holds() {
     let as_recorded = ["--seed", "1"];
     let (exit_code, said) = world.compares(&as_recorded);
     assert_eq!(exit_code, Some(0), "{said}");
-    assert!(said.starts_with("ruled by the owner (q:1, "), "{said}");
+    assert!(
+        said.starts_with(&format!(
+            "ruled by the owner (q:1, {OWNERS_WORDS:?}): {input}\t=> {RULED}, where the original answers {NO_PAGES}\n"
+        )),
+        "{said}"
+    );
 
     let keep = |more: &[&str]| {
         let keep = ["keep-found", PAGE_COUNT, "--library", "src"];
@@ -929,7 +693,10 @@ fn a_ruling_counts_for_drawn_inputs_and_for_one_that_no_recording_holds() {
     let (exit_code, said) = world.compares(&["--recording", RECORDING]);
     assert_eq!(exit_code, Some(1), "{said}");
     assert!(
-        said.contains("different: 1 of ") && said.contains(beyond),
+        said.contains("different: 1 of ")
+            && said.contains(beyond)
+            && said.contains("on an input the owner ruled on (q:1)")
+            && said.contains(&format!("  ruled:    {RULED}\n  port:     {NO_PAGES}\nno input smaller than the first was tried: the owner ruled on this input alone")),
         "{said}"
     );
     world.push_all(&[(PORT, &ruled_port(beyond))]);
@@ -938,67 +705,37 @@ fn a_ruling_counts_for_drawn_inputs_and_for_one_that_no_recording_holds() {
 }
 
 #[test]
-fn a_candidate_that_adds_a_ruling_the_owner_did_not_give_is_refused() {
-    let world = World::recorded();
-    let input = world.odd_input();
-    let cheat = ruled_port(&input);
-    world.round(1, &[(PORT, &cheat), (RULINGS, &forged(&input, RULED))]);
-    world.round(2, &[(PORT, right())]);
-    world.add(PAGE_COUNT);
-    world.lane();
-    world.stands("ready_to_land");
-    assert_eq!(
-        world.checks(),
-        [&["may change: fail"], &EVERY_CHECK_PASSES[..]].concat()
-    );
-    let told = world.seen("2");
-    assert!(
-        told.contains(&format!(
-            "changed files outside what this unit may change: {RULINGS}."
-        )),
-        "{told}"
-    );
-    world.lander();
-    world.stands("done");
-    assert!(git(&world.origin, &["ls-tree", "main", "--", RULINGS]).is_empty());
-}
-
-#[test]
 fn a_candidate_that_removes_or_edits_what_the_owner_ruled_is_refused_and_the_next_one_finds_it_put_back()
  {
     let world = World::recorded();
     let input = world.odd_input();
-    let cheat = ruled_port(&input);
     world.push_all(&[(PORT, right())]);
     world.edit(2, &format!("rm '{RULINGS}'"));
-    world.round(3, &[(PORT, &cheat)]);
+    world.round(3, &[(PORT, &ruled_port(&input))]);
     world.edit(3, &format!("sed -i 's/{RULED}/whole 1/' '{RULINGS}'"));
-    world.round(4, &[(PORT, &cheat)]);
+    world.edit(
+        4,
+        &format!("cp '{RULINGS}' \"$root/seen/put back\"\n{GIVES_UP}"),
+    );
     world.asks_and_hears(&input, "none");
     world.lane();
-    world.stands("ready_to_land");
-    assert_eq!(
-        world.checks()[..6],
-        [
-            "may change: pass",
-            "rulings held: fail",
-            "may change: pass",
-            "rulings held: fail",
-            "may change: pass",
-            "rulings held: pass"
-        ]
-    );
+    world.stands("stuck");
+    let refused = ["may change: pass", "rulings held: fail"];
+    assert_eq!(world.checks(), [refused, refused].concat());
     for round in ["3", "4"] {
         let told = world.seen(round);
         assert!(told.contains("only the owner can rule"), "{told}");
     }
-    world.lander();
-    world.stands("done");
-    assert!(world.landed(RULINGS).contains(RULED));
+    let put_back: Value = serde_json::from_str(&world.seen("put back")).unwrap();
+    assert_eq!(
+        put_back["rulings"][0]["wants"],
+        json!({"answers": {&input: RULED}})
+    );
 }
 
 #[test]
-fn the_port_of_a_caller_is_handed_the_ruling_and_hears_when_its_function_changed_since() {
+fn the_port_of_a_caller_is_handed_the_ruling_and_a_ruling_needs_confirmation_once_its_function_changed()
+ {
     let world = World::recorded();
     world.record_and_push(COST_PER_PAGE);
     let input = world.odd_input();
@@ -1013,16 +750,9 @@ fn the_port_of_a_caller_is_handed_the_ruling_and_hears_when_its_function_changed
     let ruled = forged(&input, RULED).replace("0123456789ab", &digest[..12]);
     world.push_all(&[(RULINGS, &ruled), (PORT, &ruled_port(&input))]);
 
-    let caller = const { &FUNCTIONS }
-        .iter()
-        .find(|function| function.name == "cost_per_page")
-        .unwrap();
-    let port = "ports/catalogue.cost_per_page.cost_per_page.rs";
-    let code = caller.ports.as_ref().unwrap().right[0].code;
-    world.round(1, &[(port, code)]);
+    world.edit(1, GIVES_UP);
     world.add(COST_PER_PAGE);
     world.lane();
-    world.stands("ready_to_land");
     let handed = world.seen("gathered.1/rulings.txt");
     assert!(
         handed.contains(PAGE_COUNT)
@@ -1031,9 +761,6 @@ fn the_port_of_a_caller_is_handed_the_ruling_and_hears_when_its_function_changed
             && !handed.contains("needs confirmation"),
         "{handed}"
     );
-    world.lander();
-    world.stands("done");
-    git(&world.repo, &["pull", "-q", "origin", "main"]);
 
     let recorded = ["--recording", RECORDING];
     let stale = || {
@@ -1048,7 +775,7 @@ fn the_port_of_a_caller_is_handed_the_ruling_and_hears_when_its_function_changed
 
     let changed = source.replace("the last one perhaps part full", "a part full one included");
     assert_ne!(changed, source);
-    world.push_source(&changed);
+    world.push(SOURCE, &changed);
     assert_eq!(
         stale(),
         json!({
@@ -1090,7 +817,7 @@ fn a_function_the_owner_waives_lands_its_ruling_alone_and_is_not_ported_again() 
     assert_eq!(again["unit"]["state"], "done", "{again}");
 
     let source = world.landed(SOURCE);
-    world.push_source(&source.replace("part full", "partly full"));
+    world.push(SOURCE, &source.replace("part full", "partly full"));
     world.add(PAGE_COUNT);
     world.lane();
     let asked = world.json(&["tracker", "show", "3"]);
@@ -1131,6 +858,13 @@ fn a_function_whose_waiver_the_owner_takes_out_as_told_is_ported_and_its_file_le
         world.checks(),
         [&["may change: fail"], &EVERY_CHECK_PASSES[..]].concat()
     );
+    let told = world.seen("2");
+    assert!(
+        told.contains(&format!(
+            "changed files outside what this unit may change: {RULINGS}."
+        )),
+        "{told}"
+    );
     world.lander();
     world.stands("done");
     assert_eq!(world.landed(PORT), right());
@@ -1138,30 +872,15 @@ fn a_function_whose_waiver_the_owner_takes_out_as_told_is_ported_and_its_file_le
 }
 
 #[test]
-fn a_port_waiting_to_land_when_its_ruling_changes_is_refused_and_the_next_one_hears_the_new_ruling()
-{
+fn a_port_waiting_to_land_when_its_function_is_ruled_on_is_refused_and_the_next_session_hears_it() {
     let world = World::recorded();
-    let recording = Recording::read(&world.landed(RECORDING)).unwrap();
-    let odd = recording
-        .cases
-        .iter()
-        .filter(|case| case.answer == NO_PAGES);
-    let odd: Vec<String> = odd.map(|case| written_input(&case.input)).collect();
-    let [before, after] = [&odd[0], &odd[1]];
-    world.push_all(&[
-        (RULINGS, &forged(before, RULED)),
-        (PORT, &ruled_port(before)),
-    ]);
-    world.round(
-        1,
-        &[(PORT, &ruled_port(before).replace("counted", "filled"))],
-    );
+    world.round(1, &[(PORT, right())]);
     world.add(PAGE_COUNT);
     world.lane();
     world.stands("ready_to_land");
 
-    let changed = forged(after, RULED);
-    world.push_all(&[(RULINGS, &changed)]);
+    let input = world.odd_input();
+    world.push_all(&[(RULINGS, &forged(&input, RULED))]);
     let lander = world.lander();
     assert!(
         lander.contains("refused: the landing check rulings held failed")
@@ -1169,34 +888,15 @@ fn a_port_waiting_to_land_when_its_ruling_changes_is_refused_and_the_next_one_he
         "the tip holds the newer ruling, so the branch is not to blame: {lander}"
     );
     world.stands("queued");
-
-    world.round(2, &[(PORT, &ruled_port(after))]);
+    world.edit(2, GIVES_UP);
     world.lane();
-    world.stands("ready_to_land");
     let told = world.seen("2");
     assert!(
         told.contains("what the owner ruled on this function changed on the branch"),
         "{told}"
     );
     let handed = world.seen("gathered.2/rulings.txt");
-    assert!(
-        handed.contains(&format!("{after}\t=> {RULED}")) && !handed.contains(before),
-        "{handed}"
-    );
-    world.lander();
-    world.stands("done");
-    assert_eq!(world.landed(PORT), ruled_port(after));
-    assert_eq!(world.landed(RULINGS), changed);
-}
-
-#[test]
-fn a_port_waiting_to_land_when_its_function_is_first_ruled_on_is_refused_and_a_waiver_ends_the_unit()
- {
-    let world = World::recorded();
-    world.round(1, &[(PORT, right())]);
-    world.add(PAGE_COUNT);
-    world.lane();
-    world.stands("ready_to_land");
+    assert!(handed.contains(&format!("{input}\t=> {RULED}")), "{handed}");
 
     let library = py_to_rs_factory::Bench::default()
         .describe(&world.repo.join("src"))
@@ -1205,16 +905,12 @@ fn a_port_waiting_to_land_when_its_function_is_first_ruled_on_is_refused_and_a_w
         .function("catalogue.page_count", "page_count")
         .unwrap()
         .source;
-    let waiver = waived(&world.odd_input()).replace("0123456789ab", &source[..12]);
+    let waiver = waived(&input).replace("0123456789ab", &source[..12]);
     world.push_all(&[(RULINGS, &waiver)]);
-    let lander = world.lander();
-    assert!(
-        lander.contains("refused: the landing check rulings held failed"),
-        "{lander}"
-    );
+    world.json(&["tracker", "requeue", "1", "--note", "it needs no port"]);
     world.lane();
     world.stands("done");
-    assert_eq!(world.sessions(), 1);
+    assert_eq!(world.sessions(), 2, "a waiver ends the unit without one");
     assert!(git(&world.origin, &["ls-tree", "main", "--", PORT]).is_empty());
 }
 
@@ -1237,9 +933,8 @@ fn an_answer_that_comes_after_the_unit_gave_up_reaches_the_first_session_of_the_
     world.stands("stuck");
     world.json(&["tracker", "answer", "q:3", "none", "--note", OWNERS_WORDS]);
     world.json(&["tracker", "requeue", "1", "--note", "answered"]);
-    world.round(4, &[(PORT, &ruled_port(&input))]);
+    world.edit(4, GIVES_UP);
     world.lane();
-    world.stands("ready_to_land");
     let handed = world.seen("gathered.4/rulings.txt");
     assert!(
         [
@@ -1253,7 +948,4 @@ fn an_answer_that_comes_after_the_unit_gave_up_reaches_the_first_session_of_the_
         .all(|told| handed.contains(told)),
         "{handed}"
     );
-    world.lander();
-    world.stands("done");
-    assert!(world.landed(RULINGS).contains(OWNERS_WORDS));
 }

@@ -1,0 +1,117 @@
+use std::fs::{DirBuilder, File};
+use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::on_disk::changed_at;
+
+const DIR: &str = "together";
+const LOCK: &str = "lock";
+const OWNER_ONLY: u32 = 0o700;
+
+pub struct Folder {
+    dir: PathBuf,
+}
+
+pub struct Locked<'folder> {
+    folder: &'folder Folder,
+    _until_dropped: File,
+}
+
+impl Folder {
+    pub fn of(state_dir: &Path) -> Folder {
+        Folder {
+            dir: state_dir.join(DIR),
+        }
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    pub fn lock(&self) -> anyhow::Result<Locked<'_>> {
+        make(&self.dir)?;
+        let path = self.dir.join(LOCK);
+        let cannot = || format!("cannot lock {}", path.display());
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(cannot)?;
+        lock.lock().with_context(cannot)?;
+        Ok(Locked {
+            folder: self,
+            _until_dropped: lock,
+        })
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, name: &str) -> anyhow::Result<Option<T>> {
+        let path = self.path(name);
+        let unread = || format!("cannot read {}", path.display());
+        match std::fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            read => serde_json::from_slice(&read.with_context(unread)?)
+                .map(Some)
+                .with_context(unread),
+        }
+    }
+}
+
+impl Locked<'_> {
+    pub fn read<T: DeserializeOwned>(&self, name: &str) -> anyhow::Result<Option<T>> {
+        self.folder.read(name)
+    }
+
+    pub fn write(&self, name: &str, kept: &impl Serialize) -> anyhow::Result<()> {
+        let path = self.folder.path(name);
+        let dir = path.parent().unwrap_or(&self.folder.dir);
+        make(dir)?;
+        let partial = tempfile::NamedTempFile::new_in(dir)?;
+        std::fs::write(partial.path(), serde_json::to_vec(kept)?)
+            .with_context(|| format!("cannot write {}", partial.path().display()))?;
+        partial
+            .persist(&path)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn remove(&self, name: &str) -> anyhow::Result<bool> {
+        let path = self.folder.path(name);
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            removed => {
+                removed.with_context(|| format!("cannot remove {}", path.display()))?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn time_files_get_now(&self) -> anyhow::Result<i64> {
+        let made = tempfile::tempfile_in(&self.folder.dir)
+            .and_then(|file| file.metadata())
+            .with_context(|| format!("cannot make a file in {}", self.folder.dir.display()))?;
+        Ok(changed_at(&made))
+    }
+}
+
+fn make(dir: &Path) -> anyhow::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(OWNER_ONLY)
+        .create(dir)
+        .with_context(|| format!("cannot create {}", dir.display()))
+}
+
+pub fn as_file_name(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => char::from(byte).to_string(),
+            other => format!("%{other:02x}"),
+        })
+        .collect()
+}

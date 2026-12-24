@@ -6,11 +6,11 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, GITHUB_READ_TOOL,
-    GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
-    OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
-    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOL_SERVER_ENDS, TOOLS_SERVER, Unanswered, VERIFIED_TOOL,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, Finding, FindingKind,
+    GITHUB_READ_TOOL, GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL,
+    NEW_TESTS_TOOL, OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare,
+    READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted,
+    Submitter, TAKE_TOOL, TOOL_SERVER_ENDS, TOOLS_SERVER, Unanswered, VERIFIED_TOOL,
 };
 use os::Os;
 use serde::Deserialize;
@@ -202,9 +202,12 @@ struct HandOverArgs {
 #[serde(deny_unknown_fields)]
 struct SubmitArgs {
     outcome: String,
-    report: String,
+    #[serde(default)]
+    report: Option<String>,
     #[serde(default)]
     job: Option<i64>,
+    #[serde(default)]
+    findings: Vec<Finding>,
 }
 
 #[derive(Deserialize)]
@@ -869,10 +872,34 @@ impl Server<'_> {
                         },
                         "report": {
                             "type": "string",
-                            "description": "For pass, what you checked; for fix, each finding: where, what is wrong, and why"
+                            "description": "For pass only: what you checked"
+                        },
+                        "findings": {
+                            "type": "array",
+                            "description": "For fix only: each finding by itself",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": FindingKind::ALL.map(FindingKind::name),
+                                        "description": "new: the last fix caused it, or an earlier review asked for it and it is still open. asked_for: something the work was asked to do is missing, or something that worked before the change is broken. further: anything else that was already there when an earlier review looked."
+                                    },
+                                    "asked_before": {
+                                        "type": "boolean",
+                                        "description": "Whether an earlier review of this work asked for it and it is still open"
+                                    },
+                                    "finding": {
+                                        "type": "string",
+                                        "description": "Where, what is wrong, and why"
+                                    }
+                                },
+                                "required": ["kind", "asked_before", "finding"],
+                                "additionalProperties": false
+                            }
                         }
                     },
-                    "required": ["outcome", "report"],
+                    "required": ["outcome"],
                     "additionalProperties": false
                 }
             }),
@@ -1016,6 +1043,9 @@ impl Server<'_> {
             None => String::new(),
         };
         let shape = match offers_jobs(scope) {
+            _ if scope.submitter == Submitter::Review => format!(
+                "submit takes outcome, one of {offered}; report, what you checked, for pass only; and findings, for fix only: a list of findings, each with kind (new, asked_for or further), asked_before (true or false) and finding, its words"
+            ),
             true => format!(
                 "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
             ),
@@ -1032,6 +1062,42 @@ impl Server<'_> {
         else {
             return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
         };
+        let report = match (outcome, args.report) {
+            (Submitted::Fix, None) => {
+                return match lane::submit_fix(
+                    &mut self.store,
+                    scope.unit.id,
+                    scope.attempt,
+                    scope.effect,
+                    &args.findings,
+                    self.clock.now(),
+                ) {
+                    Ok(()) => Answer::ok(
+                        crate::commands::Submitted {
+                            unit: scope.unit.id,
+                            attempt: scope.attempt,
+                            outcome: outcome.stored(),
+                            waits_on: Vec::new(),
+                        }
+                        .human(),
+                    ),
+                    Err(error) => Answer::refused(format!("{shape}: {error}")),
+                };
+            }
+            (Submitted::Fix, Some(_)) => {
+                return Answer::refused(format!(
+                    "{shape}: fix takes no report, so give what it says as findings"
+                ));
+            }
+            (_, Some(_)) if !args.findings.is_empty() => {
+                return Answer::refused(format!(
+                    "{shape}: findings go with fix only, not with {}",
+                    outcome.stored()
+                ));
+            }
+            (_, None) => return Answer::refused(format!("{shape}: missing field `report`")),
+            (_, Some(report)) => report,
+        };
         match (outcome, args.job) {
             (Submitted::Waits, None) => {
                 return Answer::refused(format!("{shape}: waits names the job to wait on"));
@@ -1043,7 +1109,7 @@ impl Server<'_> {
                     scope.attempt,
                     scope.effect,
                     jobs::JobId(job),
-                    &args.report,
+                    &report,
                     self.clock.now(),
                 ) {
                     Ok(()) => Answer::ok(format!(
@@ -1067,7 +1133,7 @@ impl Server<'_> {
             scope.attempt,
             scope.effect,
             outcome,
-            &args.report,
+            &report,
             self.clock.now(),
         ) {
             Ok(waits_on) => Answer::ok(

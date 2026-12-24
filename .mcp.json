@@ -3,7 +3,8 @@
     "wf": {
       "command": "sh",
       "args": [
-        "crates/harness/mcp.sh"
+        "-c",
+        "top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo \"wfactory: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }; exec sh \"$top/crates/harness/mcp.sh\""
       ]
     }
   }

@@ -193,7 +193,7 @@ impl Hidden {
 pub fn names_a_secret(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     !WORKING_FOLDER.contains(&name)
-        && (crate::up::is_secret(&upper)
+        && (secrets::names_a_secret(&upper)
             || IN_A_SECRETS_NAME.iter().any(|part| upper.contains(part))
             || has_a_word_of(name, &SECRET_WORDS)
             || has_a_word_of(name, &WORDS_OF_A_SECRETS_NAME))

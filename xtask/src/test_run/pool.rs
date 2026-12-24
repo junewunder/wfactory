@@ -264,23 +264,31 @@ pub fn run<'a>(
     managers: &Managers,
     args: &[&str],
 ) -> Ran<'a> {
-    let beside = executable.path.parent().unwrap_or(Path::new("."));
-    let command = |args: &[&str]| {
+    run_command(executable, shape.limit, managers, &|| {
         let mut command = executable.command(shape.threads);
         command.args(args);
         command
-    };
+    })
+}
+
+pub fn run_command<'a>(
+    executable: &'a Executable,
+    limit: Duration,
+    managers: &Managers,
+    command: &dyn Fn() -> Command,
+) -> Ran<'a> {
+    let beside = executable.path.parent().unwrap_or(Path::new("."));
     let began = now();
     let (manager, mut not_counted) = match managers.take() {
         Ok(manager) => (manager, None),
         Err(error) => (None, Some(error)),
     };
-    let mut asked = command(args);
+    let mut asked = command();
     if let Some(manager) = &manager {
         asked = manager.holding(&asked);
     }
     let before = manager.as_ref().map(Manager::used);
-    let done = output_of(&mut asked, beside, shape.limit);
+    let done = output_of(&mut asked, beside, limit);
     let after = manager.as_ref().map(Manager::used);
     let with_its_jobs = match (before, after) {
         (Some(Ok(before)), Some(Ok(after))) => Some(after.saturating_sub(before)),
@@ -297,12 +305,13 @@ pub fn run<'a>(
     let (ended, mut output, by_itself) = match done {
         Ok(done) => (
             if done.past_its_limit {
-                let mut list = command(&[args, &["--list", "--format", "terse"]].concat());
-                let listed = output_of(&mut list, beside, shape.limit)
+                let mut list = command();
+                list.args(["--list", "--format", "terse"]);
+                let listed = output_of(&mut list, beside, limit)
                     .map(|listed| listed.output)
                     .unwrap_or_default();
                 Ended::PastItsLimit(Unfinished {
-                    after: shape.limit,
+                    after: limit,
                     tests: not_finished(&listed, &done.output),
                 })
             } else {
@@ -338,12 +347,11 @@ struct Done {
 
 fn output_of(command: &mut Command, beside: &Path, limit: Duration) -> std::io::Result<Done> {
     let file = tempfile::tempfile_in(beside)?;
-    let child = command
+    command
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
-        .stderr(file.try_clone()?)
-        .spawn()?;
-    let (used, reached) = ended_within(child, limit)?;
+        .stderr(file.try_clone()?);
+    let (used, reached) = ended_within(limit, || command.spawn())?;
     Ok(Done {
         past_its_limit: reached && !used.status.success(),
         used,
@@ -351,20 +359,28 @@ fn output_of(command: &mut Command, beside: &Path, limit: Duration) -> std::io::
     })
 }
 
-pub fn ended_within(child: Child, limit: Duration) -> std::io::Result<(ResUse, bool)> {
-    let pid = child.id();
-    let (ended, waits) = mpsc::channel::<()>();
+pub fn ended_within<E: From<std::io::Error>>(
+    limit: Duration,
+    start: impl FnOnce() -> Result<Child, E>,
+) -> Result<(ResUse, bool), E> {
     std::thread::scope(|scope| {
-        let watch = scope.spawn(move || {
-            let reached = waits.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+        let (started, starts) = mpsc::channel::<u32>();
+        let (ended, ends) = mpsc::channel::<()>();
+        let watch_started_first = std::thread::Builder::new().spawn_scoped(scope, move || {
+            let Ok(pid) = starts.recv() else {
+                return false;
+            };
+            let reached = ends.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
             if reached {
                 end_with_its_children(pid);
             }
             reached
-        });
+        })?;
+        let child = start()?;
+        let _ = started.send(child.id());
         let used = child.wait4();
         drop(ended);
-        let reached = watch.join().unwrap_or_default();
+        let reached = watch_started_first.join().unwrap_or_default();
         Ok((used?, reached))
     })
 }
@@ -413,6 +429,43 @@ mod tests {
     use super::*;
 
     const TWO_FAILED: &str = "running 3 tests\ntest a::fine ... ok\ntest a::panics - should panic ... a child wrote here\nFAILED\ntest b ... FAILED\n\nfailures:\n\n---- b stdout ----\nfailures:\n    quoted\n\n\nfailures:\n    a::panics\n    b\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n";
+
+    const NOTHING_MORE_STARTS: &str =
+        "test_run::pool::tests::in_a_process_that_may_start_nothing_more";
+    const IN_ITS_OWN_PROCESS_ENV: &str = "XTASK_MAY_START_NOTHING_MORE";
+
+    #[test]
+    #[ignore = "the test beside it starts it as a process of its own, because the limit it sets lasts as long as its process"]
+    fn in_a_process_that_may_start_nothing_more() {
+        if std::env::var_os(IN_ITS_OWN_PROCESS_ENV).is_none() {
+            return;
+        }
+        let start = || Command::new("true").spawn();
+        let limit = Duration::from_secs(60);
+        assert!(ended_within(limit, start).unwrap().0.status.success());
+        let stopped_once_it_started = ended_within(limit, || {
+            let child = start();
+            os::start_nothing_more_and_end_descendants(limit);
+            child
+        });
+        assert!(stopped_once_it_started.is_err());
+        assert!(ended_within(limit, start).is_err());
+    }
+
+    #[test]
+    fn a_stop_while_a_program_starts_is_an_error_and_no_panic() {
+        let ran = Command::new(os::executable().unwrap())
+            .args(["--exact", NOTHING_MORE_STARTS, "--ignored", "--nocapture"])
+            .env(IN_ITS_OWN_PROCESS_ENV, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
 
     fn exited(code: i32) -> ExitStatus {
         ExitStatus::from_raw(code << 8)

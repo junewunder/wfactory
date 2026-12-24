@@ -171,7 +171,7 @@ impl Cx<'_> {
         )?;
         let record = ReviewRecord {
             diffed_from,
-            ..ReviewRecord::of_a_reviewer(reviewed, &worked)
+            ..self.sorted_review(reviewed, &worked, None, in_flight)?
         };
         self.log_review(&record, in_flight.effect, Some(&worked));
         Ok(record)

@@ -1,6 +1,6 @@
 mod hooks;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
@@ -49,7 +49,7 @@ impl Install {
             || relative.is_absolute()
             || relative
                 .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+                .any(|part| !matches!(part, Component::Normal(_)))
             || relative.file_name().is_none_or(|file| file != "Cargo.toml")
         {
             anyhow::bail!(
@@ -184,10 +184,20 @@ impl Install {
         builds
     }
 
-    fn releases_of_main(&self) -> String {
+    pub(super) fn climb_from_launcher_to_top(&self) -> String {
+        Path::new(&self.manifest)
+            .parent()
+            .into_iter()
+            .flat_map(Path::components)
+            .filter(|part| matches!(part, Component::Normal(_)))
+            .map(|_| "/..")
+            .collect()
+    }
+
+    fn releases_under(&self, shell_variable: &str) -> String {
         self.releases()
             .iter()
-            .map(|release| format!("\"$main\"/{release}"))
+            .map(|release| format!("\"${shell_variable}\"/{release}"))
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -195,7 +205,7 @@ impl Install {
     fn for_each_build(&self) -> String {
         let bin = &self.bin;
         let of_this = self.releases().join(" ");
-        let of_main = self.releases_of_main();
+        let of_main = self.releases_under("main");
         format!(
             "main=$(cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && pwd)\n\
              IFS='\n'\n\
@@ -223,8 +233,10 @@ impl Install {
                 String::from(include_str!("install/stand_in.sh")),
             ),
             ("@MARK@", String::from(LAUNCHER_MARK)),
-            ("@OF_THIS@", self.releases().join(" ")),
-            ("@OF_MAIN@", self.releases_of_main()),
+            ("@TO_TOP@", self.climb_from_launcher_to_top()),
+            ("@LAUNCHER@", self.launcher_path().display().to_string()),
+            ("@OF_THIS@", self.releases_under("top")),
+            ("@OF_MAIN@", self.releases_under("main")),
             ("@CARGO_RUN@", self.cargo_run()),
             ("@CARGO_BUILD@", self.cargo_build()),
             ("@MACHINE@", String::from(State::NAME)),
@@ -269,7 +281,13 @@ impl Install {
     }
 
     pub fn mcp_entry(&self) -> Value {
-        json!({ "command": "sh", "args": [self.launcher_path()] })
+        let name = &self.name;
+        let launcher = self.launcher_path();
+        let start = format!(
+            "top=$(git rev-parse --show-toplevel 2>/dev/null) || {{ echo \"{name}: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }}; exec sh \"$top/{}\"",
+            launcher.display()
+        );
+        json!({ "command": "sh", "args": ["-c", start] })
     }
 
     fn plan_launcher(&self, top: &Path, which: Which) -> anyhow::Result<Planned> {

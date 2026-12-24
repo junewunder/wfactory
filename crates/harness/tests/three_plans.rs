@@ -97,11 +97,7 @@ fi"#,
 
 fn is_refused_twice(world: &World) {
     world.next_review_finds("say it louder");
-    world.once_a_review_finds_something(&format!(
-        "if [ ! -f '{again}' ]; then touch '{again}'; echo 'still too quiet' > '{findings}'; fi",
-        again = world.at("again").display(),
-        findings = world.at("findings").display(),
-    ));
+    world.the_review_after_it_finds("still_open", "still too quiet");
 }
 
 fn files_at(repo: &Path, commit: &str) -> String {
