@@ -16,6 +16,7 @@ mod conflicts_again;
 mod error;
 mod fences;
 mod flaky_tests;
+mod goal_lanes;
 mod grants;
 mod incidents;
 mod labels;
@@ -86,6 +87,10 @@ pub use crate::children::{
 pub use crate::error::Error;
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
+pub use crate::goal_lanes::{
+    GOAL_SEATS_FROM, Goal, GoalLane, GoalSeat, NewGoal, NewGoalLane, Reading, goal_lanes_of,
+    is_goal_seat,
+};
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};

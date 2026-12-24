@@ -64,7 +64,7 @@ impl Factory {
             store: &mut store,
             os: &os,
             clock: &clock,
-            worker: &*self.worker,
+            worker: &**self.worker,
             named_workers: self.named_workers.clone(),
             repo: self.repo(root.to_path_buf()),
             state_dir: state_dir.to_path_buf(),
@@ -80,7 +80,7 @@ impl Factory {
             taken_by: None,
             scopes: self.scoped.clone(),
         };
-        let units = lane::preview(&mut setup, &self.programs, self.lander)?;
+        let units = lane::preview(&mut setup, &self.programs, *self.lander)?;
         Ok(crate::up::InFlight {
             run,
             units,
@@ -188,6 +188,7 @@ mod tests {
         };
         old_lane(&|jobs| {
             let request = jobs::Request {
+                merge_check: false,
                 sandbox: None,
                 command: vec![String::from("lane")],
                 dir: dir.path().to_path_buf(),

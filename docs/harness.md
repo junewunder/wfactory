@@ -64,11 +64,13 @@ Everything it promises nothing about is the factory's own Rust.
 - Only checked work lands, on the commit the checks ran on.
   That covers what wf lands: a session allowed the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.
   A pull request's gate runs on every head wf pushes to it, so a gate check that posts a commit status covers them all.
+  To gate a fix with checks its own session chose, give `cx.gate_fixes_with` a function that is told the candidate and the session that handed it in, and answers with the checks and what the fix's reviewer is told of them; when it answers `Err` with why there is none, nothing is checked and the next fix session is given that reason.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
   The unit lands either way, and the program decides what a difference means.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.
   A fix that failed the gate stays in the tree for the next session in the same way.
   If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.
   The log counts each such gate as `pull_request.gate_failed_without_fault`, and a session that left the unit stuck as `pull_request.fix_changed_nothing`.
@@ -219,6 +221,7 @@ Everything it promises nothing about is the factory's own Rust.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
   When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
+  While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
   When the disk holding the state directory runs low, `status` asks the owner to free space.
   Lanes then also remove the ignored files, such as build output, from the work trees of waiting units with no running job, longest wait first, until enough is free.
   With less still, new jobs wait for space or are refused, and a job that waits frees space the same way.

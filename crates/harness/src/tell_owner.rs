@@ -191,7 +191,7 @@ pub fn tool() -> SessionTool {
 
 fn tell(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
     let told = told_by(arguments)?;
-    let path = kept_at(scope.workspace)?;
+    let path = in_the_git_dir(scope.workspace, KEPT_IN_THE_GIT_DIR)?;
     let kept = serde_json::to_vec(&told).map_err(|error| error.to_string())?;
     std::fs::write(&path, kept)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
@@ -199,7 +199,7 @@ fn tell(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
 }
 
 pub fn told(work_tree: &Path) -> Result<Option<Told>, String> {
-    let path = kept_at(work_tree)?;
+    let path = in_the_git_dir(work_tree, KEPT_IN_THE_GIT_DIR)?;
     match std::fs::read(&path) {
         Ok(kept) => serde_json::from_slice(&kept)
             .map(Some)
@@ -209,11 +209,11 @@ pub fn told(work_tree: &Path) -> Result<Option<Told>, String> {
     }
 }
 
-fn kept_at(work_tree: &Path) -> Result<PathBuf, String> {
+pub fn in_the_git_dir(work_tree: &Path, file: &str) -> Result<PathBuf, String> {
     let asked = Command::new("git")
         .current_dir(work_tree)
         .args(["rev-parse", "--path-format=absolute", "--git-path"])
-        .arg(KEPT_IN_THE_GIT_DIR)
+        .arg(file)
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if !asked.status.success() {

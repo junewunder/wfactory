@@ -5,6 +5,7 @@ use wf::{Gh, IssueRef, Outcome, Stop, Value, WordsFrom, json};
 
 use super::support::{self, SessionPlan};
 use super::{FAILED, Factory, GIVEN, finds, parent_answer, passes, raw_answer, stops, wrote};
+use crate::chosen_tests::CheckedBy;
 use crate::intake::Assignment;
 use crate::red_base::RedBase;
 
@@ -174,7 +175,13 @@ fn assignment(factory: &Factory) -> Result<String, String> {
         repo: String::from("o/r"),
         number: 42,
     };
-    crate::assignment(&factory.gh, &factory.harness.root, &at, &RedBase::Strict)
+    crate::assignment(
+        &factory.gh,
+        &factory.harness.root,
+        &at,
+        &RedBase::Strict,
+        CheckedBy::WholeCheck,
+    )
 }
 
 fn prompts(factory: &Factory) -> Vec<String> {

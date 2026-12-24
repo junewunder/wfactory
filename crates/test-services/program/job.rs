@@ -10,7 +10,7 @@ use crate::{ASK_FOR_THE_REAL_ONE, Refused, c};
 const EXIT_CHDIR: i32 = 200;
 const EXIT_EXEC: i32 = 203;
 const EXIT_STDOUT: i32 = 209;
-const TAKEN_BUT_NOT_KEPT: [&str; 3] = ["MemoryMax", "MemorySwapMax", "WatchdogSignal"];
+const TAKEN_BUT_NOT_KEPT: [&str; 4] = ["CPUWeight", "MemoryMax", "MemorySwapMax", "WatchdogSignal"];
 
 pub struct Job {
     pub name: String,

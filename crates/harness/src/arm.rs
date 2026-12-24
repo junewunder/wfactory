@@ -11,6 +11,7 @@ use wf::{
 };
 
 use crate::arm::change::{Change, FORMS};
+use crate::chosen_tests::{self, CheckedBy};
 use crate::guide::{CalledFor, Guides, Moment};
 use crate::issue_work::ASSIGNMENT;
 use crate::plan_first::PlanFirst;
@@ -40,6 +41,8 @@ pub struct Arm {
     pub guides: Guides,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_first: Option<PlanFirst>,
+    #[serde(skip_serializing_if = "CheckedBy::is_whole")]
+    pub checked_by: CheckedBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -164,6 +167,7 @@ impl Catalog {
             },
             guides: self.guides.clone(),
             plan_first: None,
+            checked_by: CheckedBy::WholeCheck,
         }
     }
 
@@ -259,6 +263,18 @@ pub fn named(arm: Option<String>) -> Result<Arm, UnknownArm> {
 }
 
 impl Arm {
+    pub fn checked_by(&self, by: CheckedBy) -> Arm {
+        let mut arm = self.clone();
+        arm.checked_by = by;
+        if by == CheckedBy::ChosenTests {
+            arm.checks = vec![chosen_tests::but_tests()];
+            for rule in chosen_tests::RULES_OF_THE_WHOLE_CHECK {
+                arm.rules.take_away(rule);
+            }
+        }
+        arm
+    }
+
     pub fn hidden_tool(&self) -> Option<&'static str> {
         let worker = self.worker.as_ref()?.name.as_deref()?;
         worker::hideable_tools().find(|tool| worker::name_without(tool) == worker)
@@ -275,6 +291,7 @@ impl Arm {
             extra_args,
             projects_dir: _,
         } = default_worker;
+        let permission_mode = permission_mode.unwrap_or_default();
         let default_worker =
             runs_the_default.then(|| json!([model, effort, permission_mode, settings, extra_args]));
         let mut given = self.clone();
@@ -308,6 +325,10 @@ impl Arm {
                 &self.first_inputs.work,
             ),
             Task::Fix => (self.wording.fix.to_owned(), &self.first_inputs.fix),
+        };
+        let words = match self.checked_by {
+            CheckedBy::WholeCheck => words,
+            CheckedBy::ChosenTests => format!("{}\n\n{words}", chosen_tests::HOW),
         };
         let offers = self.guides.offered(guides_called_for);
         let own_rules = self.rules.text();

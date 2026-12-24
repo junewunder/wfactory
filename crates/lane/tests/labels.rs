@@ -281,6 +281,7 @@ fn a_claim_handed_back_for_its_labels_has_its_jobs_and_tree_tidied_in_the_same_p
         lane::Cx::new(&mut setup, &claim).workspace().unwrap().path
     };
     let request = jobs::Request {
+        merge_check: false,
         sandbox: None,
         command: vec![String::from("sleeper")],
         dir: tree.clone(),

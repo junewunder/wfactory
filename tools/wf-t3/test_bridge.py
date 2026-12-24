@@ -14,7 +14,7 @@ status|news|attend|spent) ;;
 *) printf '%s\\0' "$@" >> actions;;
 esac
 case "$1" in
-tracker|resize) echo "result from $me";;
+tracker|resize|goal-lane) echo "result from $me";;
 up) if test -f in-flight; then
     cat in-flight
     echo "up changed nothing: units would be handed back as listed above" >&2
@@ -26,8 +26,9 @@ status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f silent-since; then silent='"'$(cat silent-since)'"'; else silent=null; fi
   if test -f attended; then attended='{"by":"'$(cat attended)'","unattended_since":'"$silent"'}'; else attended=null; fi
   if test -f needs; then needs=$(cat needs); else needs='{}'; fi
+  if test -f goal-lanes; then goal_lanes=$(cat goal-lanes); else goal_lanes='[]'; fi
   if test -f waiting; then waiting=$(cat waiting); else waiting='[]'; fi
-  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
+  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"goal_lanes":'"$goal_lanes"',"counts":{"claimed":1}}';;
 spent) echo "$@" >> spent-args
   if test -f hangs; then sleep 60; fi
   if test -f trend; then cat trend; else echo "2026-12-19T01:58:30Z INFO opened" >&2; echo "error: unrecognized subcommand 'trend'" >&2; echo >&2; echo "Usage: factory spent" >&2; exit 2; fi;;
@@ -372,9 +373,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'retired_watch' not in call('take_over')
         assert call('status')['machines']['other']['run']['id'] == 7
 
+        goal_lane = dict(name='trim-tests', lane='lane-10001', label='slow', state='working', started_by='overseer-1',
+                         goal=dict(text='tests under 1475 seconds', set_by='overseer-1', set_at='2026-12-23T10:00:00Z', why='slow checks'),
+                         first_reading=dict(value=1912.0, at='2026-12-23T10:00:00Z', by='overseer-1'), latest_reading=None,
+                         unit=9, step='work', since='2026-12-23T10:05:00Z', running=True, left_down=None)
+        (root/'other'/'goal-lanes').write_text(json.dumps([goal_lane | dict(holder='lane-10001', job='job')]))
+        for shows in ('status', 'take_over'):
+            seen = call(shows)['machines']
+            assert seen['other']['goal_lanes'] == [goal_lane], f'{shows} shows each lane for one goal, its goal and its unit'
+            assert seen['local']['goal_lanes'] == [], 'a machine without one shows none'
+        (root/'other'/'goal-lanes').unlink()
+
         for args in (['lane'], ['install'], ['tracker'], ['tracker', 'add'], ['tracker', 'recall', '32'], ['tracker requeue', '32']):
             refused = call('act', args=args, why=why, error=True)
-            assert 'tracker requeue, tracker park, tracker unpark, tracker prioritize, tracker answer, tracker drop, tracker note, resize, up, down' in refused, refused
+            assert 'tracker requeue, tracker park, tracker unpark, tracker prioritize, tracker answer, tracker drop, tracker note, resize, goal-lane, up, down' in refused, refused
         for override in (['--by', 'owner'], ['--by=owner'], ['--note', 'another reason'], ['--note=other'], ['--why', 'another reason'], ['--state-dir', 'elsewhere']):
             assert override[0].split('=')[0] in call('act', args=requeue + override, why=why, error=True)
         for invalid in (dict(args='up', why=why), dict(args=['tracker', 'park', 32], why=why), dict(args=requeue),
@@ -395,6 +407,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not take_actions(), 'a remote action must run only there'
         call('act', args=['tracker', 'note', '32', '--', '-v worked'], why='--quiet hid the error')
         assert take_actions() == ['tracker', 'note', '32', '--by', attends(), '--note=--quiet hid the error', '--', '-v worked']
+
+        for args in (['start', 'trim-tests', '--label', 'slow', '--goal', 'tests under 1475 seconds'], ['goal', 'trim-tests', 'tests under 1000 seconds'],
+                     ['reading', 'trim-tests', '1600.5'], ['end', 'trim-tests']):
+            assert call('act', args=['goal-lane', *args], machine='other', why=why) == 'result from other'
+            assert take_actions(root/'other') == ['goal-lane', *args, '--by', attends(), '--note', why], 'the acting overseer starts, changes and ends a lane for one goal'
 
         listed = ''.join(f'unit {unit} would be handed back\n' for unit in range(1, 51))
         (root/'other'/'in-flight').write_text(listed)

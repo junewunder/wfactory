@@ -158,6 +158,30 @@ fn the_red_base_mode_the_factory_starts_with_is_the_one_its_lanes_are_given() {
 }
 
 #[test]
+fn a_chosen_tests_setting_the_factory_does_not_know_is_refused_and_a_known_one_reaches_its_lanes() {
+    let checkout = Checkout::new();
+    let unknown = refusal(&checkout.previews_up(&[("WFACTORY_CHOSEN_TESTS", "some")]));
+    assert!(
+        unknown.contains("WFACTORY_CHOSEN_TESTS") && unknown.contains("half for units"),
+        "{unknown}"
+    );
+    let seen = checkout.at().join("given-to-lanes");
+    let tells = format!(
+        "#!/bin/sh\necho \"$WFACTORY_CHOSEN_TESTS\" > '{}'\n",
+        seen.display()
+    );
+    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
+    for (env, given) in [
+        (&[][..], "off\n"),
+        (&[("WFACTORY_CHOSEN_TESTS", "half")], "half\n"),
+    ] {
+        let up = checkout.previews_up(env);
+        assert!(up.status.success(), "{up:?}");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), given);
+    }
+}
+
+#[test]
 fn a_misspelled_effort_is_refused_at_startup_and_lanes_are_always_given_claudes() {
     let checkout = Checkout::new();
     for name in ["WFACTORY_CLAUDE_EFFORT", "WFACTORY_CODEX_EFFORT"] {

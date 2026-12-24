@@ -7,7 +7,10 @@ use wf::{RunCheck, Timestamp};
 
 use crate::issue_work::{gate, post_status};
 use crate::red_base::RedBase;
-use crate::{FULL_CHECK_SLOT, acceptance, cargo_jobs, check, stack_gate, stack_quick_check, trial};
+use crate::{
+    FULL_CHECK_SLOT, acceptance, cargo_jobs, check, chosen_tests, stack_gate, stack_quick_check,
+    trial,
+};
 
 struct Machine {
     dir: tempfile::TempDir,
@@ -34,6 +37,7 @@ impl Machine {
     fn starts(&mut self, check: &RunCheck) -> Result<Job, jobs::Error> {
         let at: &Path = self.dir.path();
         let request = Request {
+            merge_check: false,
             sandbox: None,
             command: check.command.clone(),
             dir: at.to_path_buf(),
@@ -103,6 +107,7 @@ fn only_the_full_check_takes_its_slot() {
     assert_eq!(check().slots, [FULL_CHECK_SLOT]);
     let others = [
         stack_gate(),
+        chosen_tests::but_tests(),
         stack_quick_check(),
         post_status("fork/repo", "passed"),
         acceptance::check_running(Vec::new()),

@@ -69,8 +69,9 @@ The owner wants you to start threads and lanes for such problems, so you need no
 - **Give it whatever does the work.**
   That can be a lane of its own, a group of agents, a script, or a small factory written for it.
   Heavy commands go through `job start`, so the machine's memory holds for everyone.
-- **A lane of its own** is `lane --name NAME --only LABEL`, run as a user service from the program under `.wf/run/` with the PATH and settings of the run's keeper.
-  The run doesn't move it: stop it before `up` changes the build, and start it again after.
+- **A lane of its own** is `goal-lane start NAME --label LABEL --goal GOAL --note WHY`.
+  The run keeps it and moves it to each new build.
+  `goal-lane --help` has the commands to record readings, replace the goal and end it.
 - **End it** when the number is reached or two tries in a row don't move it, and say what the number did.
 
 ## The loop

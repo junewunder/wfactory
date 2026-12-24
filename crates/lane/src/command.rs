@@ -148,6 +148,7 @@ impl Cx<'_> {
                 memory_max: run.memory_max,
                 memory_needed: run.memory_needed,
                 slots: run.slots.clone(),
+                merge_check: false,
             },
             time_limit,
             github,
