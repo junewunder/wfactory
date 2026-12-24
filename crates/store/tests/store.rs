@@ -448,7 +448,7 @@ fn a_step_is_in_flight_until_its_result_is_written_and_the_result_is_written_onc
 
 #[test]
 fn a_unit_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalling() {
-    use machines::unit::{State, holds_a_candidate};
+    use machines::unit::{State, holds_a_candidate, is_held};
     use strum::IntoEnumIterator;
     let db = Db::new();
     let store = Store::open(&db.path, id(1)).unwrap();
@@ -464,7 +464,7 @@ fn a_unit_holds_a_candidate_exactly_while_it_is_ready_to_land_landing_or_recalli
     )
     .unwrap();
     for state in State::iter() {
-        let lease = (state == State::Claimed).then_some(9);
+        let lease = is_held(state).then_some(9);
         let holder = lease.map(|_| "lane");
         let set = |candidate: Option<i64>| {
             conn.execute(

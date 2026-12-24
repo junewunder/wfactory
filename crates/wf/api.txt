@@ -1423,6 +1423,9 @@ field tracker::error::Error::BadOptionKey::0: String
 field tracker::error::Error::BadQuestionName::0: String
 field tracker::error::Error::BadScheduleName::0: String
 field tracker::error::Error::BadTtl::ttl: jiff::SignedDuration
+field tracker::error::Error::CalledOff::attempt: u32
+field tracker::error::Error::CalledOff::id: UnitId
+field tracker::error::Error::CalledOff::why: String
 field tracker::error::Error::Cause::0: serde_json::Error
 field tracker::error::Error::ChildNeedsItsParent::circle: String
 field tracker::error::Error::ChildNeedsItsParent::key: String
@@ -2131,6 +2134,7 @@ fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker:
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -4820,8 +4824,10 @@ variant UnitEvent::Unpark, open
 variant UnitState::Claimed, open
 variant UnitState::Done, open
 variant UnitState::Dropped, open
+variant UnitState::Dropping, open
 variant UnitState::Landing, open
 variant UnitState::Parked, open
+variant UnitState::Parking, open
 variant UnitState::Queued, open
 variant UnitState::ReadyToLand, open
 variant UnitState::Recalling, open
@@ -5093,6 +5099,7 @@ variant tracker::error::Error::BadOptionKey()
 variant tracker::error::Error::BadQuestionName()
 variant tracker::error::Error::BadScheduleName()
 variant tracker::error::Error::BadTtl {}
+variant tracker::error::Error::CalledOff {}
 variant tracker::error::Error::Cause()
 variant tracker::error::Error::ChildNeedsItsParent {}
 variant tracker::error::Error::ChildUnderKeyDiffers()

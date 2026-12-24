@@ -1,21 +1,31 @@
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
+use machines::unit::State;
 use serde::Serialize;
 use store::Store;
 use tracker::{Child, Tracker, Unit, UnitId};
 
+use super::call_off::{said_of, wait_for_its_end};
 use super::units::{child_line, describe};
 use crate::commands::{Call, open_store};
 use crate::output::Render;
 
-pub(super) fn drop_unit(id: UnitId, note: &str, call: Call<'_>) -> anyhow::Result<()> {
+pub(super) fn drop_unit(
+    id: UnitId,
+    note: &str,
+    wait: Option<SignedDuration>,
+    call: Call<'_>,
+) -> anyhow::Result<()> {
     let now = call.now;
     let mut store = open_store(call.state_dir, now)?;
     let mut left = {
         let mut tracker = Tracker::new(&mut store).acting(call.acting);
         let unit = tracker.drop_unit(id, note, now)?;
+        let unit = wait_for_its_end(&tracker, unit, wait)?;
         LeftOpen::of(&tracker, unit)?
     };
-    left.draft = draft_after_drop(&store, call.factory.drafts, id, note, now)?;
+    if left.unit.state == State::Dropped {
+        left.draft = draft_after_drop(&store, call.factory.drafts, id, note, now)?;
+    }
     call.out.show(&left)
 }
 
@@ -86,6 +96,7 @@ impl LeftOpen {
 impl Render for LeftOpen {
     fn human(&self) -> String {
         let mut lines = vec![describe(&self.unit)];
+        lines.extend(said_of(&self.unit));
         match &self.draft {
             Some(DraftAfterDrop::Closed { url }) => {
                 lines.push(format!("closed its draft pull request {url}"));

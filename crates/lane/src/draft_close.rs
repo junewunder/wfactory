@@ -108,7 +108,7 @@ pub(crate) fn retry(store: &Store, site: &Site<'_>, key: Option<&str>) -> Result
         .sql()?
         .prepare(
             "SELECT draft_close.unit FROM draft_close JOIN unit ON unit.id = draft_close.unit
-             WHERE unit.state != 'claimed' AND ((?1 IS NULL AND retry_after <= ?2) OR unit.key = ?1)
+             WHERE unit.state NOT IN ('claimed', 'parking', 'dropping') AND ((?1 IS NULL AND retry_after <= ?2) OR unit.key = ?1)
              ORDER BY draft_close.unit",
         )?
         .query_map(params![key, site.now.as_millisecond()], |row| {

@@ -56,9 +56,7 @@ impl Cx<'_> {
                 });
                 described = Some(by);
             }
-            if self.recalling() {
-                return Err(Stop::Recalled);
-            }
+            self.unless_the_owner_stops_it()?;
             self.keep_lease(now)?;
             self.clock.sleep(self.settings.poll);
         };

@@ -129,7 +129,7 @@ impl Cx<'_> {
                 in_flight,
             )
         })?;
-        self.unless_called_off()?;
+        self.unless_not_counted()?;
         Ok(record.reviewed)
     }
 
