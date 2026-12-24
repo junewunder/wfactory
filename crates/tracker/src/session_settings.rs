@@ -155,6 +155,12 @@ impl SessionSettings {
         })
     }
 
+    pub fn without_model(mut self) -> SessionSettings {
+        self.0
+            .retain(|setting| !matches!(setting.value, SettingValue::Model(_)));
+        self
+    }
+
     pub fn each(&self) -> &[Setting] {
         &self.0
     }

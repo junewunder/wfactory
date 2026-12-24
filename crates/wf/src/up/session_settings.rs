@@ -6,21 +6,29 @@ use crate::commands::table;
 use crate::output::Render;
 
 #[derive(Debug, Serialize)]
+pub struct SettingShown {
+    #[serde(flatten)]
+    pub setting: Setting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_longer_applies: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct SettingsListed {
-    pub settings: Vec<Setting>,
+    pub settings: Vec<SettingShown>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SettingsNow {
     #[serde(flatten)]
     pub place: SettingPlace,
-    pub settings: Vec<Setting>,
+    pub settings: Vec<SettingShown>,
 }
 
-fn rows(settings: &[Setting]) -> String {
+fn rows(settings: &[SettingShown]) -> String {
     let mut rows =
         vec![["FOR", "WORKER", "SETTING", "VALUE", "WHO", "SINCE", "WHY"].map(String::from)];
-    rows.extend(settings.iter().map(|setting| {
+    rows.extend(settings.iter().map(|SettingShown { setting, .. }| {
         [
             setting.place.to_string(),
             setting
@@ -34,7 +42,16 @@ fn rows(settings: &[Setting]) -> String {
             setting.why.replace('\n', " ⏎ "),
         ]
     }));
-    table(&rows)
+    let ignored = settings.iter().filter_map(|shown| {
+        let why = shown.no_longer_applies.as_ref()?;
+        let Setting { place, value, .. } = &shown.setting;
+        Some(format!(
+            "\n{} {} for {place} no longer applies: {why}.",
+            value.name(),
+            value.shown()
+        ))
+    });
+    std::iter::once(table(&rows)).chain(ignored).collect()
 }
 
 impl Render for SettingsListed {

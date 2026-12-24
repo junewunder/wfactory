@@ -2,7 +2,7 @@ use std::path::Path;
 
 use clap::Parser;
 use jiff::Timestamp;
-use lane::Codex;
+use lane::{ClaudeCode, Codex};
 use tracker::{Runs, Setting, SettingPlace, Tracker, UnitId, Up};
 
 use super::Factory;
@@ -28,6 +28,10 @@ fn one_worker() -> Factory {
 
 fn two_workers() -> Factory {
     one_worker().named_worker("codex", Codex::new("test"))
+}
+
+fn default_pinned() -> Factory {
+    two_workers().worker(ClaudeCode::new("example-model-1").pin_model())
 }
 
 fn state_dir() -> tempfile::TempDir {
@@ -138,7 +142,10 @@ fn the_list_names_each_place_who_set_it_and_why_with_the_narrowest_first() {
     }
     let set = listed(dir.path());
     assert_eq!(set[0].place, SettingPlace::Unit(UnitId(1)));
-    let table = SettingsListed { settings: set }.human();
+    let table = SettingsListed {
+        settings: factory.settings_shown(set),
+    }
+    .human();
     let lines: Vec<&str> = table.lines().skip(1).collect();
     for (line, says) in lines.iter().zip([
         &["unit 1", "codex", "opus", "overseer-2", "a hard one"][..],
@@ -156,4 +163,92 @@ fn the_list_names_each_place_who_set_it_and_why_with_the_narrowest_first() {
     )
     .unwrap();
     assert_eq!(listed(dir.path()).len(), 2);
+}
+
+const PLACES: [&[&str]; 3] = [&[], &["--kind", "issue"], &["--unit", "1"]];
+
+fn set_at(place: &[&'static str], values: &[&'static str]) -> Vec<&'static str> {
+    [&["set", "--note", "x"], place, values].concat()
+}
+
+#[test]
+fn a_pinned_model_is_refused_at_each_place_and_its_effort_and_another_workers_model_are_not() {
+    let dir = state_dir();
+    let factory = default_pinned();
+    for place in PLACES {
+        let model = set_at(place, &["--model", "other", "--worker", "default"]);
+        let refused = settings(&factory, dir.path(), &model).unwrap_err();
+        for says in ["default", "example-model-1", "pull request", "--effort"] {
+            assert!(refused.contains(says), "{says}: {refused}");
+        }
+        assert_eq!(listed(dir.path()), [], "{place:?}");
+        for allowed in [
+            &["--effort", "low", "--worker", "default"],
+            &["--model", "other", "--worker", "codex"],
+        ] {
+            settings(&factory, dir.path(), &set_at(place, allowed)).unwrap();
+        }
+        let clear = [&["clear", "--note", "x"], place].concat();
+        settings(&factory, dir.path(), &clear).unwrap();
+    }
+}
+
+#[test]
+fn a_model_with_no_worker_named_is_refused_with_only_the_workers_that_can_take_it() {
+    let dir = state_dir();
+    let all_pinned = one_worker()
+        .worker(ClaudeCode::new("example-model-1").pin_model())
+        .named_worker("codex", Codex::new("example-model-2").pin_model());
+    let set = set_at(&[], &["--model", "other"]);
+    let refused = settings(&default_pinned(), dir.path(), &set).unwrap_err();
+    assert!(refused.contains("one of codex. "), "{refused}");
+    assert!(refused.contains("pinned to example-model-1"), "{refused}");
+    let refused = settings(&all_pinned, dir.path(), &set).unwrap_err();
+    assert!(!refused.contains("--worker"), "{refused}");
+    assert!(
+        refused.contains("example-model-1, example-model-2"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_model_set_before_the_pin_is_listed_with_why_it_no_longer_applies_and_can_be_cleared() {
+    let dir = state_dir();
+    let set = set_at(
+        &[],
+        &["--model", "other", "--effort", "low", "--worker", "default"],
+    );
+    settings(&two_workers(), dir.path(), &set).unwrap();
+    let list = |factory: &Factory| SettingsListed {
+        settings: factory.settings_shown(listed(dir.path())),
+    };
+    let before = list(&two_workers()).human();
+    assert!(!before.contains("no longer applies"), "{before}");
+
+    let after = list(&default_pinned());
+    let shown = after.human();
+    let whys: Vec<&str> = shown
+        .lines()
+        .filter(|line| line.contains("no longer applies"))
+        .collect();
+    assert_eq!(whys.len(), 1, "{shown}");
+    for says in ["model other", "run 1", "example-model-1", "pull request"] {
+        assert!(whys[0].contains(says), "{says}: {shown}");
+    }
+    let json = serde_json::to_value(&after).unwrap();
+    let told = json["settings"].as_array().unwrap().iter();
+    let told: Vec<_> = told
+        .map(|row| {
+            (
+                row["setting"].as_str(),
+                row["no_longer_applies"].is_string(),
+            )
+        })
+        .collect();
+    assert!(told.contains(&(Some("model"), true)), "{json}");
+    assert!(told.contains(&(Some("effort"), false)), "{json}");
+
+    let clear = ["clear", "--model", "--note", "x"];
+    settings(&default_pinned(), dir.path(), &clear).unwrap();
+    assert_eq!(listed(dir.path()).len(), 1);
 }

@@ -17,6 +17,7 @@ pub struct Codex {
     pub model: String,
     pub effort: Option<Effort>,
     pub sessions: Option<PathBuf>,
+    pub pins_model: bool,
 }
 
 impl Codex {
@@ -28,11 +29,17 @@ impl Codex {
             model: model.into(),
             effort: None,
             sessions: home.map(|h| h.join("sessions")),
+            pins_model: false,
         }
     }
 
     pub fn effort(mut self, effort: Effort) -> Self {
         self.effort = Some(effort);
+        self
+    }
+
+    pub fn pin_model(mut self) -> Self {
+        self.pins_model = true;
         self
     }
 
@@ -168,6 +175,9 @@ impl Worker for Codex {
     }
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
+    }
+    fn pinned_model(&self) -> Option<&str> {
+        self.pins_model.then_some(self.model.as_str())
     }
     fn asked_effort(&self, choice: &WorkerChoice) -> Option<Effort> {
         choice.effort.or(self.effort)
@@ -626,9 +636,8 @@ mod tests {
         let started = serde_json::json!({"type": "thread.started", "thread_id": id});
         std::fs::write(&output, started.to_string())?;
         let worker = Codex {
-            effort: None,
-            model: "test".into(),
             sessions: Some(home.path().to_owned()),
+            ..Codex::new("test")
         };
         Ok(worker.read(&output).rate_limits)
     }

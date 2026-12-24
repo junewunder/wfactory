@@ -673,6 +673,9 @@ pub trait Worker {
     fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
         None
     }
+    fn pinned_model(&self) -> Option<&str> {
+        None
+    }
     fn asked_effort(&self, _choice: &WorkerChoice) -> Option<Effort> {
         None
     }
@@ -1090,7 +1093,7 @@ impl<'a> Cx<'a> {
                 };
                 let command = |cx: &mut Cx<'_>| -> Result<Vec<String>, Stop> {
                     let env = SessionEnv {
-                        choice: cx.choice_as_set_now(&ask.choice, in_flight.effect)?,
+                        choice: cx.choice_as_set_now(worker, &ask.choice, in_flight.effect)?,
                         ..env.clone()
                     };
                     worker.validate(&env).map_err(Error::Worker)?;
@@ -1243,12 +1246,16 @@ impl<'a> Cx<'a> {
 
     fn choice_as_set_now(
         &mut self,
+        worker: &dyn Worker,
         choice: &WorkerChoice,
         effect: i64,
     ) -> Result<WorkerChoice, Stop> {
-        let worker = choice.name.as_deref().unwrap_or(tracker::DEFAULT_WORKER);
-        let settings = tracker::session_settings(self.store.sql()?, &self.unit, worker)
-            .map_err(Error::from)?;
+        let name = choice.name.as_deref().unwrap_or(tracker::DEFAULT_WORKER);
+        let mut settings =
+            tracker::session_settings(self.store.sql()?, &self.unit, name).map_err(Error::from)?;
+        if worker.pinned_model().is_some() {
+            settings = settings.without_model();
+        }
         if settings != tracker::started_with(self.store.sql()?, effect).map_err(Error::from)? {
             let change = self.store.change().map_err(Error::from)?;
             crate::journal::refuse_unless_live(
