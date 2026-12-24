@@ -17,6 +17,7 @@ mod logging;
 mod mcp;
 mod meant;
 mod move_back;
+mod new_tests;
 mod output;
 mod owner_take;
 #[cfg(test)]

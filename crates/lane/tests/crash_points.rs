@@ -10,8 +10,8 @@ use jiff::SignedDuration;
 use lane::Clock;
 use os::JobName;
 use support::crash_points::{
-    NamesSteps, Points, Swept, at_every_point, at_no_point_and_then_every_point, panic_at,
-    points_of,
+    NamesSteps, Points, Swept, at_every_point, at_no_point_and_then_every_point,
+    at_no_point_and_then_every_point_in, at_no_point_and_then_once_in_each, panic_at, points_of,
 };
 use support::{Harness, exited, quiet_crashes};
 
@@ -153,6 +153,7 @@ fn what_is_found_at_a_point_carries_the_number_of_that_point() {
         passed: 9,
         differing: vec![0, 7],
         for_their_step: vec![4],
+        ..Points::default()
     };
     assert_eq!(
         at_every_point(&points, |at| at * 2),
@@ -175,6 +176,58 @@ fn a_step_that_changes_nothing_is_crashed_in_once_if_the_sweep_names_it() {
     let points = naming.points_in_each(&["writes", "looks", "never reached"]);
     assert_eq!(points.differing, [0, 1]);
     assert_eq!(points.for_their_step, [2]);
+}
+
+fn in_a_run_of_two_reviews_around_a_push(at: Option<u32>) -> Swept<Option<u32>> {
+    let harness = Harness::new();
+    tracker::Tracker::new(&mut harness.store())
+        .add("a unit", "", "unit", harness.clock.now())
+        .unwrap();
+    let clock = panic_at(&harness, at);
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        clock.now();
+        for (seq, kind) in (0u32..).zip(["review", "push", "review"]) {
+            harness
+                .sql()
+                .execute(
+                    "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                     VALUES (1, 1, ?1, ?2, '{}', 0)",
+                    rusqlite::params![seq, kind],
+                )
+                .unwrap();
+            clock.now();
+            std::fs::write(note(&harness), format!("{kind} {seq}")).unwrap();
+            clock.now();
+        }
+    }))
+    .is_err();
+    Swept {
+        crashed,
+        clock_reads: clock.calls.into_inner(),
+        found: at,
+    }
+}
+
+#[test]
+fn a_sweep_of_its_own_steps_crashes_at_every_differing_point_of_these_and_in_no_other_step() {
+    quiet_crashes();
+    let own = ["push 1", "review 2"];
+    let crashed_at =
+        at_no_point_and_then_every_point_in(&own, in_a_run_of_two_reviews_around_a_push);
+    assert_eq!(crashed_at, [3, 4, 5, 6].map(Some));
+    let once_in_each =
+        at_no_point_and_then_once_in_each(&own, in_a_run_of_two_reviews_around_a_push);
+    assert_eq!(once_in_each, [3, 5].map(Some));
+}
+
+#[test]
+#[should_panic(expected = "no crash in review 3, which the sweep names as its own")]
+fn a_sweep_whose_run_never_reaches_one_of_its_own_steps_is_refused() {
+    quiet_crashes();
+    at_no_point_and_then_every_point_in(
+        &["review 2", "review 3"],
+        in_a_run_of_two_reviews_around_a_push,
+    );
 }
 
 #[test]

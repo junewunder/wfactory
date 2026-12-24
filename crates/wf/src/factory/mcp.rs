@@ -108,6 +108,11 @@ impl Factory {
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
         };
         let settings = self.settings(&holder, Vec::new());
+        let held = args
+            .handed_over
+            .as_deref()
+            .map(crate::mcp::take_held_request)
+            .transpose()?;
         let mut server = Server {
             gh: self.gh.impatient(),
             factory: &self.name,
@@ -127,10 +132,18 @@ impl Factory {
             max_attempts: settings.max_attempts,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
+            instructions_unheard: held.is_some()
+                || handed
+                    .as_ref()
+                    .is_some_and(|handed| handed.instructions_unheard),
+            new_tests_command: self.new_tests_command()?,
         };
         let Served::Owner(owner) = &server.session else {
             return Ok(
-                match server.serve(std::io::stdin().lines(), std::io::stdout().lock())? {
+                match server.serve(
+                    held.into_iter().map(Ok).chain(std::io::stdin().lines()),
+                    std::io::stdout().lock(),
+                )? {
                     Ended::InputClosed => ExitCode::SUCCESS,
                     Ended::StoreMoved(call) => {
                         send(&mut std::io::stdout(), &call.refusal)?;
@@ -215,6 +228,7 @@ impl Factory {
             owner_session = owner.scope.server,
             checkout = %owner.scope.checkout.display(),
             state_dir = %state_dir.display(),
+            began_before_the_build = held.is_some(),
             "mcp.owner_session_started"
         );
         for before in handed.iter().flat_map(|handed| &handed.started) {
@@ -224,13 +238,13 @@ impl Factory {
         if let Some(from) = took_over_from {
             tracing::info!(name: "mcp.took_over", owner_session, from, "mcp.took_over");
         }
-        let input = SessionInput::of_stdin_after(
-            handed
-                .as_ref()
-                .map(|handed| handed.input.clone())
-                .unwrap_or_default(),
-        )?;
+        let mut read_before = held
+            .map(|request| format!("{request}\n").into_bytes())
+            .unwrap_or_default();
+        read_before.extend(handed.iter().flat_map(|handed| &handed.input));
+        let input = SessionInput::of_stdin_after(read_before)?;
         server.stop_jobs_left_by_owner_sessions();
+        server.remove_copies_left();
         if handed.take().is_some() {
             send(&mut std::io::stdout(), &crate::mcp::tools_changed())?;
         }
@@ -269,6 +283,7 @@ impl Factory {
         }
         log_its_end(ended_at);
         let stopped = server.stop_owner_jobs();
+        server.remove_copies_left();
         if let Err(error) = served.and(stopped) {
             return match server.store.moved() {
                 Ok(Some(moved)) => Ok(ended_for_a_moved_store(moved)),
@@ -286,6 +301,17 @@ impl Factory {
                 );
                 ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
             }
+        })
+    }
+
+    fn new_tests_command(&self) -> anyhow::Result<Vec<String>> {
+        Ok(match self.proves_new_tests {
+            true => vec![
+                Factory::exe()?,
+                String::from(crate::new_tests::IN_A_COPY),
+                String::from("--base"),
+            ],
+            false => Vec::new(),
         })
     }
 
@@ -321,6 +347,7 @@ impl Factory {
                 .collect(),
             served_until,
             refusal_if_not_served: call.refusal.clone(),
+            instructions_unheard: server.instructions_unheard,
             input: unanswered,
         };
         NextServer::first_that_starts(&builds, &server.state_dir, &handed).unwrap_or_else(|error| {
@@ -516,6 +543,7 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            copies: lane::OwnerCopies::new(),
             session_lock,
         })
     }

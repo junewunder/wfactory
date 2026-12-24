@@ -337,6 +337,21 @@ pub enum TrackerCommand {
         )]
         note: String,
     },
+    #[command(
+        about = "Take what a landed unit changed out of the branch again, by a new unit that goes through the same check",
+        after_help = "The revert is made on a ref of its own, refs/wf/undo/t<ID>, and only when every commit between where the unit's landed work begins and ends is recorded as its own, such as a direct landing of one commit or a squashed pull request. A unit that began on, merged or picked work the branch did not hold yet gets none, and neither does the unit whose work that was. A new unit of the kind the factory names with undoes_with starts from it, is told why, what the old unit reported and which later units touched the same files, and is checked and landed like any other. Where the revert conflicts, or wf is not sure what is the unit's own, none is made: the new unit is told which files or commits and starts from the branch, so its session takes the change out. A factory that names no kind gets the ref and no unit. The branch is not moved back and no issue is reopened."
+    )]
+    Undo {
+        #[arg(help = "The landed unit's id")]
+        id: i64,
+        #[arg(
+            long,
+            alias = "why",
+            value_parser = clap::builder::NonEmptyStringValueParser::new(),
+            help = "Why it is taken out: the new unit's session reads it"
+        )]
+        note: String,
+    },
     #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land unit for good")]
     Drop {
         #[arg(help = "The unit's id")]
@@ -379,6 +394,7 @@ impl TrackerCommand {
             TrackerCommand::Park { .. } => "tracker park",
             TrackerCommand::Recall { .. } => "tracker recall",
             TrackerCommand::Unpark { .. } => "tracker unpark",
+            TrackerCommand::Undo { .. } => "tracker undo",
             TrackerCommand::Drop { .. } => "tracker drop",
             TrackerCommand::Need { .. } => "tracker need",
             TrackerCommand::Label { .. } => "tracker label",

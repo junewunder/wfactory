@@ -10,7 +10,7 @@ GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.par
 FACTORY = """#!/bin/sh
 me=$(basename "$(pwd)")
 case "$1" in
-status|news|attend) ;;
+status|news|attend|spent) ;;
 *) printf '%s\\0' "$@" >> actions;;
 esac
 case "$1" in
@@ -28,6 +28,9 @@ status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f needs; then needs=$(cat needs); else needs='{}'; fi
   if test -f waiting; then waiting=$(cat waiting); else waiting='[]'; fi
   echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"counts":{"claimed":1}}';;
+spent) echo "$@" >> spent-args
+  if test -f hangs; then sleep 60; fi
+  if test -f trend; then cat trend; else echo "2026-12-19T01:58:30Z INFO opened" >&2; echo "error: unrecognized subcommand 'trend'" >&2; echo >&2; echo "Usage: factory spent" >&2; exit 2; fi;;
 down) echo down >> downs; rm -f running;;
 attend) test -f running || { echo "no run is open" >&2; exit 1; }; echo "$2" > attended;;
 news) echo "$@" >> news-args
@@ -78,8 +81,10 @@ print(json.dumps(dict(after=str(after), cursor=str(max(after, upto - 1)), woke=a
 """
 
 TOLD = """#!/bin/sh
-case "$1" in news) cat told;; status) echo '{"faults":[]}';; esac
+case "$1" in news) cat told;; status) echo '{"faults":[]}';; spent) echo even;; esac
 """
+
+EVEN = '  trend:\n    even\n'
 
 SSH = """#!/bin/sh
 for last; do :; done
@@ -185,7 +190,8 @@ def replays():
         for wake in wakes + replayed([], '00:00', '00:30'):
             (root/'told').write_text(json.dumps(dict(cursor='x', woke=wake['ended_by'] == 'news', items=wake['machines']['local']['items'])))
             waited = subprocess.run([sys.executable, str(root/'bridge.py'), 'wait', str(root), str(root/'told-factory')], capture_output=True, text=True, timeout=60)
-            assert waited.stdout == wake['text'] + '\n', f'a replay tells what wait prints: {waited.stdout!r} is not {wake["text"]!r}'
+            assert waited.stdout.count(EVEN) == 1 and EVEN not in wake['text'], 'a wait tells the trend, which a replay cannot know: ' + waited.stdout
+            assert waited.stdout.replace(EVEN, '') == wake['text'] + '\n', f'a replay tells what wait prints: {waited.stdout!r} is not {wake["text"]!r}'
             assert 'run bridge.py install' in waited.stdout.splitlines()[-1], 'a wait with no guide beside it says how to get one: ' + waited.stdout
             recorded = json.loads(next(root.glob('wf-oversee-*/wakes.jsonl')).read_text().splitlines()[-1])
             assert recorded.keys() == wake.keys() and recorded['machines']['local'].keys() == wake['machines']['local'].keys(), 'a replay keeps the format of the record'
@@ -340,7 +346,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert started['daily_report']['tool'] == 'schedule_task'
         assert 'make the daily_report call, which updates the scheduled task of its title if there is one' in started['next'], \
             'a skipped call leaves the old task running a stale command'
-        assert 'pass its `scheduledTaskId` along to update it' in started['guide'] and "Keep that task's hour" in started['guide']
+        assert all(words in started['guide'] for words in ('`scheduledTaskId`', 'keep its hour')), 'without its id a second task is made'
+        assert 'https://github.com/junewunder/wfactory/blob/main/docs/harness.md#an-outside-check' in started['guide'], \
+            'an installed guide has no docs/harness.md beside it, so it names an address that works from any project'
         scheduled = started['daily_report']['arguments']
         assert scheduled.keys() == {'title', 'prompt', 'schedule', 'bindToCurrentThread'}, 'only fields schedule_task takes'
         assert scheduled['schedule'] == {'type': 'fixed_time', 'timeOfDay': '09:00'}, 'every day at one local time'
@@ -410,6 +418,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert cursors() == {'local': f'{root.name}-quiet', 'other': 'other-quiet'}
         assert f'--after {root.name}-woke' in (root/'news-args').read_text().splitlines()[-1]
 
+        assert out.count("  trend not read: error: unrecognized subcommand 'trend'\n") == 2 and 'Usage' not in out, 'a factory without the command gets one line: ' + out
+
         out, took = wait('big', 'sleep')
         assert took < 30 and out.splitlines()[-1] == 'woke: news' and 'unit 1499' in out, 'news larger than a pipe still arrives'
         assert cursors()['local'] == f'{root.name}-big'
@@ -451,6 +461,33 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(wakes()) == 5
         for both in wakes()[3:]:
             assert both['ended_by'] == 'news' and any(len(m['items']) == 1501 for m in both['machines'].values()), 'waits that end together are both whole'
+
+        def trends(here, there):
+            for folder, trend in ((root, here), (root/'other', there)):
+                (folder/'trend').write_text(trend)
+
+        trends('FIGURE  LAST 3h\nchanges landed per hour  2.00\n', 'FIGURE  LAST 3h\nchanges landed per hour  7.00\n')
+        for mode, woke in (('wake', 'news'), ('summary', 'time')):
+            out, _ = wait(mode, mode)
+            here, there = out.split('other (fakehost):\n')
+            assert here.endswith('  trend:\n    FIGURE  LAST 3h\n    changes landed per hour  2.00\n'), f'a wake for {woke} tells each machine\'s trend after its summary: ' + out
+            assert there.endswith(f'  trend:\n    FIGURE  LAST 3h\n    changes landed per hour  7.00\nwoke: {woke}\n'), out
+        assert set((root/'spent-args').read_text().splitlines()) == {'spent trend'}
+        seen = call('status')['machines']
+        assert [seen[name]['trend'].splitlines()[-1][-4:] for name in ('local', 'other')] == ['2.00', '7.00'], seen
+
+        (root/'other'/'hangs').touch()
+        (root/'mode').write_text('wake')
+        (root/'other'/'mode').write_text('sleep')
+        began = time.monotonic()
+        waited = subprocess.run([sys.executable, '-c', 'import sys, bridge; bridge.TREND_LIMIT = 1; bridge.setup(*sys.argv[1:]); bridge.wait(1)',
+                                 str(root), str(root/'factory')], cwd=root, check=True, capture_output=True, text=True, timeout=100)
+        out = before_guide(waited.stdout)
+        assert time.monotonic() - began < 15, 'a trend that hangs holds up no wake past its limit'
+        assert out.endswith('  trend not read: no answer within 1 seconds\nwoke: news\n') and 'changes landed per hour  2.00' in out, out
+        for file in (root/'other'/'hangs', root/'trend', root/'other'/'trend'):
+            file.unlink()
+        assert 'unrecognized' in call('status')['machines']['other']['trend_error']
 
         for folder in (root, root/'other'):
             (folder/'mode').write_text('sleep')
@@ -616,6 +653,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert far['new_faults'][0]['key'] == 'unreachable:far' and told()['far'] == ['unreachable:far']
         out, _ = wait('summary', 'summary')
         assert 'unreachable' not in out and 'No route to host' not in out and out.endswith('woke: time\n'), out
+        assert out.endswith('far (downhost):\n  nothing new\n  trend not read: its factory did not answer\nwoke: time\n'), 'a machine that stays down never reads as a quiet one: ' + out
 
         taken = call('take_over')
         assert set(taken['not_attended']) == {'far'} and 'No route to host' in taken['not_attended']['far'], taken

@@ -52,6 +52,7 @@ pub struct Factory {
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::RunCheck>,
+    proves_new_tests: bool,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -77,9 +78,11 @@ pub struct Factory {
     requires: Vec<String>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
+    stack_lander_quick_check: Option<lane::RunCheck>,
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: u64,
     stack_lander_resolvers: Vec<lane::Resolver>,
+    undoes_with: Option<String>,
 }
 
 impl Factory {
@@ -104,6 +107,7 @@ impl Factory {
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
+            proves_new_tests: false,
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -129,9 +133,11 @@ impl Factory {
             requires: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
+            stack_lander_quick_check: None,
             stack_lander_same_check: Vec::new(),
             stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
             stack_lander_resolvers: Vec::new(),
+            undoes_with: None,
         }
     }
 
@@ -171,6 +177,25 @@ impl Factory {
             )),
             _ => Ok(()),
         }
+    }
+
+    fn checked_undoes_with(&self) -> Result<(), String> {
+        let Some(kind) = &self.undoes_with else {
+            return Ok(());
+        };
+        if self.issue_kinds().contains(kind) {
+            return Err(format!(
+                "the factory sets undoes_with({kind:?}), whose units come from GitHub issues, so its program would read an issue and build the change again: name a kind whose program works from the unit's body"
+            ));
+        }
+        let kinds = self.program_kinds();
+        if !kinds.contains(kind) {
+            return Err(format!(
+                "the factory sets undoes_with({kind:?}), and no program works that kind: add .program({kind:?}, ...), or name one of {}",
+                kinds.join(", ")
+            ));
+        }
+        Ok(())
     }
 
     fn checked_scopes(&self) -> Result<Option<lane::Scopes>, String> {
@@ -216,6 +241,11 @@ impl Factory {
 
     pub fn queued_lane(mut self, name: &str, kinds: &[&str]) -> Factory {
         self.kinds.push(lane::LaneKind::queued(name, kinds));
+        self
+    }
+
+    pub fn undoes_with(mut self, kind: &str) -> Factory {
+        self.undoes_with = Some(kind.to_owned());
         self
     }
 
@@ -311,6 +341,11 @@ impl Factory {
 
     pub fn stack_lander(mut self, gate: lane::RunCheck, gate_status: &str) -> Factory {
         self.stack_lander = Some((gate, gate_status.to_owned()));
+        self
+    }
+
+    pub fn stack_lander_quick_check(mut self, check: lane::RunCheck) -> Factory {
+        self.stack_lander_quick_check = Some(check);
         self
     }
 
@@ -416,7 +451,17 @@ impl Factory {
         self
     }
 
+    pub fn proves_new_tests(mut self) -> Factory {
+        self.proves_new_tests = true;
+        self
+    }
+
     fn refused_owner_checks(&self) -> Result<(), String> {
+        if self.proves_new_tests && self.owner_checks.is_empty() {
+            return Err(String::from(
+                "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+            ));
+        }
         for (n, check) in self.owner_checks.iter().enumerate() {
             let name = &check.name;
             if check.keyed.is_some() {
@@ -610,6 +655,9 @@ mod owner_act_tests;
 mod spelling_tests;
 
 #[cfg(test)]
+mod undo_tests;
+
+#[cfg(test)]
 mod settings_tests;
 
 #[cfg(test)]
@@ -657,6 +705,41 @@ mod tests {
         );
         assert_eq!(Factory::new("f").queue_cap(1).checked_queue_cap(), Ok(()));
         assert_eq!(Factory::new("f").checked_queue_cap(), Ok(()));
+    }
+
+    #[test]
+    fn a_kind_that_undoes_needs_a_program_that_works_from_the_units_body() {
+        fn nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
+            Ok(lane::Outcome::Finished {
+                note: String::new(),
+            })
+        }
+        const ISSUES: lane::IssueQueue = lane::IssueQueue {
+            repository: |_| Ok(String::from("o/r")),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: None,
+        };
+        let factory = || {
+            Factory::new("f")
+                .program("issue", nothing)
+                .program("undo", nothing)
+                .issue_lane("issues", ISSUES)
+        };
+        assert_eq!(factory().checked_undoes_with(), Ok(()));
+        assert_eq!(factory().undoes_with("undo").checked_undoes_with(), Ok(()));
+        for (kind, fix) in [
+            (
+                "issue",
+                "name a kind whose program works from the unit's body",
+            ),
+            ("udno", "or name one of issue, undo"),
+        ] {
+            let refused = factory().undoes_with(kind).checked_undoes_with();
+            let refused = refused.unwrap_err();
+            assert!(refused.contains(fix), "{refused}");
+        }
     }
 
     #[test]
@@ -799,6 +882,11 @@ mod tests {
                 .refused_owner_checks()
         };
         assert_eq!(refused(vec![plain.clone()]), Ok(()));
+        let proves = Factory::new("f").proves_new_tests();
+        let why = proves.refused_owner_checks().err().unwrap_or_default();
+        assert!(why.contains("add .owner_check(check)"), "{why}");
+        let proves = proves.owner_check(plain.clone());
+        assert_eq!(proves.refused_owner_checks(), Ok(()));
         for (checks, fix) in [
             (vec![keyed], "set keyed to None"),
             (vec![red_at_base], "set red_at_base to None"),

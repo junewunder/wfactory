@@ -159,6 +159,7 @@ fn usual_factory() -> Result<Factory, String> {
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS)
         .stack_lander_takes_passes_of(check())
+        .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     Ok(DefectReports::in_force().register(Splitting::in_force().register(parts(factory))))
 }
@@ -298,6 +299,16 @@ fn stack_gate() -> RunCheck {
         memory_needed: Some(STACK_GATE_MEMORY),
         slots: Vec::new(),
         ..check()
+    }
+}
+
+fn stack_quick_check() -> RunCheck {
+    RunCheck {
+        name: String::from("xtask_quick"),
+        command: ["cargo", "--locked", "xtask", "quick"]
+            .map(String::from)
+            .into(),
+        ..stack_gate()
     }
 }
 

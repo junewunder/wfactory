@@ -1238,7 +1238,6 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "os",
- "serde_json",
  "tempfile",
 ]
 
@@ -1611,6 +1610,7 @@ dependencies = [
  "logdb",
  "machines",
  "os",
+ "proof",
  "public-api",
  "rusqlite",
  "serde",

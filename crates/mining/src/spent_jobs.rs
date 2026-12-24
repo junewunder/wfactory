@@ -94,7 +94,7 @@ fn offered_name(
     Ok(name.flatten())
 }
 
-fn work_told_by(conn: &Connection, tag: &str) -> anyhow::Result<Option<Work>> {
+pub(crate) fn work_told_by(conn: &Connection, tag: &str) -> anyhow::Result<Option<Work>> {
     if let Some(step) = StepTag::parse(tag) {
         return step_named(conn, step);
     }
