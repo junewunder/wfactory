@@ -143,9 +143,10 @@ fn guarded(factory: Factory) -> Factory {
         before_tool: offered::LONGEST_LOOK,
         ..Limits::default()
     });
-    std::iter::once(offered::guard())
+    let factory = std::iter::once(offered::guard())
         .chain(guards::all())
-        .fold(factory, Factory::guard)
+        .fold(factory, Factory::guard);
+    guards::kept::register(factory)
 }
 
 fn usual_factory() -> Result<Factory, String> {

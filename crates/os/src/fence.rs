@@ -96,7 +96,8 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
         return Some(why);
     }
     if let Some(name) = PROMISE_ENV
-        .into_iter()
+        .iter()
+        .copied()
         .find(|name| spec.env.contains_key(*name))
     {
         return Some(format!(

@@ -292,7 +292,7 @@ fn judged<T>(hand: &mut Hand<'_>, judge: impl FnOnce(&Sources<'_>) -> T) -> T {
 }
 
 fn places(hand: &Hand<'_>) -> anyhow::Result<Places> {
-    Places::of(hand.state_dir(), hand.root().ok())
+    Ok(Places::of(hand.state_dir(), hand.root().ok())?)
 }
 
 fn experiments_of(hand: &Hand<'_>) -> Result<OnRecord, String> {

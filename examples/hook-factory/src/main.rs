@@ -10,6 +10,7 @@ use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json}
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
+const NEEDS_THE_KEPT_COMMAND: &str = "uncommitted";
 
 fn main() -> ExitCode {
     let interval = std::env::var("HOOK_INTERVAL_SECS")
@@ -52,6 +53,14 @@ fn main() -> ExitCode {
     };
     let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
         declared_guards().into_iter().fold(factory, Factory::guard)
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_READY_GUARDS").is_some() {
+        ::guards::all()
+            .into_iter()
+            .filter(|guard| guard.name != NEEDS_THE_KEPT_COMMAND)
+            .fold(factory, Factory::guard)
     } else {
         factory
     };

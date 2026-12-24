@@ -1,0 +1,516 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use jiff::SignedDuration;
+use lane::{
+    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, Error, OwnerCheck,
+    PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS, Verified, VerifiedLine,
+    VerifiedPart, session_scope,
+};
+use serde_json::{Value, json};
+use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, unit_judged};
+use support::{Harness, ask, exited, git, open_session, run_check};
+use tracker::Claim;
+
+const NOTHING: &str = "Nothing about these changes was checked";
+
+fn verified_by(session: &OwnerSession<'_>, parts: &[VerifiedPart]) -> Verified {
+    session
+        .scope
+        .verified(
+            &mut session.harness.store(),
+            &*session.harness.os,
+            session.harness.clock.now(),
+            &Repo::new(&session.harness.root),
+            &session.checks,
+            parts,
+        )
+        .unwrap()
+}
+
+fn verified(session: &OwnerSession<'_>) -> Verified {
+    verified_by(session, &VERIFIED_PARTS)
+}
+
+fn for_a_pull_request(session: &OwnerSession<'_>) -> String {
+    let harness = session.harness;
+    let places = Places::of(&harness.state_dir, Some(&harness.root)).unwrap();
+    verified(session).for_a_pull_request(&places)
+}
+
+fn listed(verified: &Verified) -> [usize; 3] {
+    [
+        verified.checked.len(),
+        verified.failed.len(),
+        verified.not_checked.len(),
+    ]
+}
+
+fn only_reason(verified: &Verified) -> Value {
+    assert_eq!(listed(verified), [0, 0, 1], "{verified:?}");
+    assert!(verified.headline.starts_with(NOTHING), "{verified:?}");
+    serde_json::to_value(&verified.not_checked[0]).unwrap()
+}
+
+fn runs_in_its_unit(
+    session: &mut OwnerSession<'_>,
+    claim: &Claim,
+    effect: i64,
+    wait: SignedDuration,
+) {
+    let asked = RunAsk {
+        check: String::from(GATE),
+        wait,
+        restart: false,
+    };
+    let state_dir = &session.harness.state_dir;
+    let answer = session.with_runner(|_, runner, _, unanswered| {
+        session_scope(
+            runner.store,
+            state_dir,
+            claim.unit.id,
+            claim.attempt,
+            effect,
+        )
+        .unwrap()
+        .run_check(runner, &asked, unanswered)
+        .unwrap()
+    });
+    assert!(
+        matches!(answer, CheckRun::Ended { .. } | CheckRun::Running { .. }),
+        "{answer:?}"
+    );
+}
+
+fn tree_of(harness: &Harness) -> String {
+    git(&harness.root, &["add", "-A"]);
+    git(&harness.root, &["write-tree"])
+}
+
+#[test]
+fn a_pass_then_an_edit_moves_the_check_to_not_checked_with_how_many_files_changed() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING, RUNNING, exited(0)]);
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    let job = session.runs().job().unwrap();
+
+    let passed = verified(&session);
+    assert_eq!(listed(&passed), [1, 0, 0]);
+    let line = &passed.checked[0];
+    assert_eq!(line.what, GATE);
+    assert_eq!(line.run.as_ref().unwrap().job, job);
+    assert!(line.took.unwrap() > SignedDuration::ZERO, "{line:?}");
+    let words = passed.in_words();
+    assert!(
+        words.starts_with("Every check these changes call for passed")
+            && words.contains("Checked:\n- gate: passed at ")
+            && words.contains("Failed: none.\nNot checked: none."),
+        "{words}"
+    );
+
+    session.writes(NOTES, "two\n");
+    let edited = verified(&session);
+    let reason = only_reason(&edited);
+    assert_eq!(reason["reason"], "ran_on_earlier_files");
+    assert_eq!(reason["ran"]["verdict"], "passed");
+    assert_eq!(reason["files_changed_since"], 1);
+    let words = edited.in_words();
+    assert!(
+        words.contains("Checked: none.")
+            && words.contains("on earlier files, 1 file changed since"),
+        "{words}"
+    );
+    session.writes("more.txt", "new\n");
+    assert!(
+        verified(&session)
+            .in_words()
+            .contains("2 files changed since")
+    );
+
+    session.writes(NOTES, "one\n");
+    std::fs::remove_file(harness.root.join("more.txt")).unwrap();
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+}
+
+#[test]
+fn a_pass_for_one_target_of_a_check_is_no_run_of_the_check() {
+    let harness = Harness::new();
+    harness.check_ends("gate --test one", vec![exited(0)]);
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    session.with_runner(|scope, runner, _, unanswered| {
+        let target = [String::from("--test"), String::from("one")];
+        let job = scope
+            .start_job_with(runner, "gate as a job", &target, SignedDuration::ZERO)
+            .unwrap()
+            .job()
+            .unwrap();
+        scope
+            .job(runner, job, SignedDuration::from_mins(5), unanswered)
+            .unwrap();
+    });
+    assert_eq!(only_reason(&verified(&session))["reason"], "never_ran");
+
+    let claim = harness.claim("a unit that ran one target under the check's name");
+    let files = tree_of(&harness);
+    unit_judged(
+        &harness,
+        &claim,
+        0,
+        &[GATE, "--test", "one"],
+        &json!({"tree": files, "verdict": "pass"}),
+    );
+    assert_eq!(only_reason(&verified(&session))["reason"], "never_ran");
+}
+
+#[test]
+fn with_nothing_passed_the_first_line_says_that_nothing_was_checked() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(1)]);
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    let first_lines = |session: &OwnerSession<'_>| {
+        [verified(session).in_words(), for_a_pull_request(session)]
+            .map(|said| said.lines().next().unwrap().to_owned())
+    };
+    let [here, in_a_pull_request] = first_lines(&session);
+    assert!(here.starts_with(NOTHING), "{here}");
+    assert_eq!(in_a_pull_request, format!("**{here}**"));
+
+    session.runs();
+    let failed = verified(&session);
+    assert_eq!(listed(&failed), [0, 1, 0]);
+    assert_eq!(failed.failed[0].why, "exit 1");
+    let [here, in_a_pull_request] = first_lines(&session);
+    assert!(
+        here.starts_with(NOTHING) && here.contains("failed: 1"),
+        "{here}"
+    );
+    assert_eq!(in_a_pull_request, format!("**{here}**"));
+}
+
+#[test]
+fn with_no_change_it_says_so_and_claims_nothing() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(0)]);
+    let mut session = OwnerSession::of(&harness);
+    session.runs();
+    let nothing = verified(&session);
+    assert_eq!((nothing.changed, listed(&nothing)), (0, [0, 0, 0]));
+    for said in [nothing.in_words(), for_a_pull_request(&session)] {
+        let first = said.lines().next().unwrap();
+        assert!(first.contains("there is no change to check"), "{said}");
+        assert!(!said.contains("passed"), "{said}");
+    }
+}
+
+#[test]
+fn the_pull_request_form_holds_no_path_outside_the_repository() {
+    let harness = Harness::new();
+    let mut session = OwnerSession::of(&harness);
+    session.scope.may_run = vec![
+        OwnerCheck::from(run_check(GATE, GATE))
+            .covers([NOTES])
+            .unwrap(),
+    ];
+    session.writes(NOTES, "one\n");
+    session.writes("loose `one`.txt", "new\n");
+    harness.check_ends(GATE, vec![exited(1)]);
+    let job = session.runs().job().unwrap();
+    let inside = harness.root.join("src/a.rs");
+    let claim = harness.claim("a unit that failed on the same files");
+    let files = tree_of(&harness);
+    unit_judged(
+        &harness,
+        &claim,
+        0,
+        &[GATE],
+        &json!({
+            "tree": files,
+            "verdict": "fail",
+            "why": "exit 1",
+            "job": job,
+            "failures": [
+                format!("{}: inside", inside.display()),
+                "/home/ada/secret.rs: outside",
+                "(at=../other/b.rs) beside",
+                "cannot open '../other repo/secret.rs': gone",
+                "cannot open 'src/my dir/../../../other repo/secret.rs' twice",
+                "cannot open \u{2018}../ada's repo/secret.rs\u{2019}, nor \u{2018}/srv/ada's repo/secret.rs\u{2019}",
+                "said \"no\" of ../other\\ repo/secret.rs: gone",
+                "cut off in '../other repo/secr",
+            ],
+        }),
+    );
+    let here = verified(&session);
+    assert_eq!(listed(&here), [0, 1, 1]);
+    assert_eq!(here.failed[0].failures.len(), 8);
+    assert!(here.in_words().contains("/home/ada/secret.rs: outside"));
+
+    let said = for_a_pull_request(&session);
+    assert!(
+        said.contains("`src/a.rs: inside`") && said.contains("`loose 'one'.txt`"),
+        "{said}"
+    );
+    for kept in [
+        format!("`cannot open '{PATH_OUTSIDE_THE_CHECKOUT}': gone`"),
+        format!("`cannot open '{PATH_OUTSIDE_THE_CHECKOUT}' twice`"),
+        format!(
+            "`cannot open \u{2018}{PATH_OUTSIDE_THE_CHECKOUT}\u{2019}, nor \u{2018}{PATH_OUTSIDE_THE_CHECKOUT}\u{2019}`"
+        ),
+        format!("`said \"no\" of {PATH_OUTSIDE_THE_CHECKOUT} gone`"),
+        format!("`cut off in '{PATH_OUTSIDE_THE_CHECKOUT}`"),
+    ] {
+        assert!(said.contains(&kept), "{kept}: {said}");
+    }
+    for outside in [
+        harness.dir.path().to_str().unwrap(),
+        "/home/ada",
+        "../",
+        "repo",
+        "secr",
+        "Full output",
+    ] {
+        assert!(!said.contains(outside), "{outside}: {said}");
+    }
+}
+
+#[test]
+fn a_run_that_settled_nothing_says_why() {
+    let harness = Harness::new();
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    harness.check_ends(GATE, vec![exited(127)]);
+    session.runs();
+    let reason = only_reason(&verified(&session));
+    assert_eq!(reason["reason"], "no_verdict");
+    assert_eq!(reason["why"], "could not run: exit 127");
+
+    let another_server = OwnerSession::of(&harness);
+    assert_eq!(only_reason(&verified(&another_server)), reason);
+    harness
+        .sql()
+        .execute("DELETE FROM owner_check_run", [])
+        .unwrap();
+    let not_kept = only_reason(&verified(&another_server));
+    assert_eq!(not_kept["reason"], "ran_on_unknown_files");
+    assert_eq!(not_kept["ran"]["verdict"], "no_verdict");
+
+    harness.check_does(GATE, |spec| {
+        std::fs::write(spec.dir.join("made.txt"), "made by the check\n").unwrap();
+        vec![exited(0)]
+    });
+    session.runs();
+    assert_eq!(
+        only_reason(&verified(&session))["reason"],
+        "passed_while_files_changed"
+    );
+
+    harness.check_ends(GATE, vec![exited(0)]);
+    let passed = session.runs().job().unwrap();
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+    harness.check_ends(GATE, vec![RUNNING, RUNNING, exited(127)]);
+    let later = session.restarts().job().unwrap();
+    let said = verified(&session);
+    let reason = only_reason(&said);
+    assert_eq!(reason["reason"], "pass_set_aside");
+    assert_eq!(reason["run"]["job"], json!(passed));
+    assert_eq!(reason["later"]["why"], "could not run: exit 127");
+    assert_eq!(reason["later"]["run"]["job"], json!(later));
+    assert!(
+        reason["later"]["at"].as_str() > reason["at"].as_str(),
+        "{reason}"
+    );
+    for words in [said.in_words(), for_a_pull_request(&session)] {
+        assert!(
+            words.contains("the latest run on these files gave no verdict at ")
+                && words.contains("could not run: exit 127"),
+            "{words}"
+        );
+    }
+}
+
+#[test]
+fn a_run_still_going_is_not_checked_yet_whoever_asks() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING]);
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    let job = session.looks().job().unwrap();
+    let another_server = OwnerSession::of(&harness);
+    let says = |started_on: &str| {
+        for asks in [&session, &another_server] {
+            assert_eq!(
+                only_reason(&verified(asks)),
+                json!({"what": GATE, "reason": "not_heard_yet", "job": job, "started_on": started_on})
+            );
+        }
+    };
+    says("as_they_stand");
+    harness
+        .sql()
+        .execute("DELETE FROM owner_check_run", [])
+        .unwrap();
+    says("unknown");
+}
+
+#[test]
+fn a_unit_sessions_run_in_this_checkout_is_on_earlier_files_after_an_edit_or_an_amend() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(0)]);
+    let claim = harness.claim("fix the greeting");
+    let work_tree = {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        Cx::new(&mut setup, &claim).workspace().unwrap().path
+    };
+    let effect = open_session(
+        &harness,
+        &claim,
+        &Ask {
+            may_run: vec![run_check(GATE, GATE)],
+            ..ask("fix it")
+        },
+    );
+    let mut session = OwnerSession::of(&harness);
+    session.scope.checkout.clone_from(&work_tree);
+    let writes = |text: &str| std::fs::write(work_tree.join(NOTES), text).unwrap();
+    let to_its_end = SignedDuration::from_mins(5);
+    let on_earlier_files = |session: &OwnerSession<'_>| {
+        let reason = only_reason(&verified(session));
+        assert_eq!(reason["reason"], "ran_on_earlier_files");
+        assert_eq!(reason["ran"]["verdict"], "passed");
+        assert_eq!(reason["files_changed_since"], 1);
+    };
+
+    writes("never committed\n");
+    runs_in_its_unit(&mut session, &claim, effect, to_its_end);
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+    writes("edited\n");
+    on_earlier_files(&session);
+
+    git(&work_tree, &["add", "-A"]);
+    git(&work_tree, &["commit", "-q", "-m", "one"]);
+    runs_in_its_unit(&mut session, &claim, effect, to_its_end);
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+    writes("amended\n");
+    git(&work_tree, &["commit", "-q", "-a", "--amend", "-m", "one"]);
+    on_earlier_files(&session);
+
+    harness.check_ends(GATE, vec![RUNNING]);
+    runs_in_its_unit(&mut session, &claim, effect, SignedDuration::ZERO);
+    let reason = only_reason(&verified(&session));
+    assert_eq!(reason["reason"], "not_heard_yet");
+    assert_eq!(reason["started_on"], "as_they_stand");
+    writes("edited while it runs\n");
+    assert_eq!(
+        only_reason(&verified(&session))["started_on"],
+        "changed_since"
+    );
+}
+
+#[test]
+fn a_units_pass_on_files_from_elsewhere_is_told_as_that_and_never_as_no_run() {
+    let harness = Harness::new();
+    let mut session = OwnerSession::of(&harness);
+    let base = git(&harness.root, &["rev-parse", "HEAD^{tree}"]);
+    let claim = harness.claim("a unit");
+    session.writes(NOTES, "never committed here\n");
+    let elsewhere = tree_of(&harness);
+    session.writes(NOTES, "one\n");
+    let pass = |seq, said: Value| unit_judged(&harness, &claim, seq, &[GATE], &said);
+    assert_eq!(only_reason(&verified(&session))["reason"], "never_ran");
+
+    pass(0, json!({"tree": elsewhere, "verdict": "pass"}));
+    let said = verified(&session);
+    let reason = only_reason(&said);
+    assert_eq!(reason["reason"], "ran_on_files_from_elsewhere");
+    assert_eq!(reason["files_that_differ"], 1);
+    let words = said.in_words();
+    assert!(
+        words.contains("on files of neither this checkout nor a commit behind it, 1 file differs")
+            && !words.contains("never run"),
+        "{words}"
+    );
+
+    pass(1, json!({"tree": base, "verdict": "pass"}));
+    pass(2, json!({"tree": elsewhere, "verdict": "pass"}));
+    let reason = only_reason(&verified(&session));
+    assert_eq!(reason["reason"], "ran_on_earlier_files");
+    assert_eq!(reason["files_changed_since"], 1);
+
+    harness.check_ends("gate --test one", vec![exited(0)]);
+    let ran_here = session.with_runner(|scope, runner, _, _| {
+        let target = [String::from("--test"), String::from("one")];
+        scope
+            .start_job_with(runner, "gate as a job", &target, SignedDuration::ZERO)
+            .unwrap()
+            .job()
+            .unwrap()
+    });
+    pass(
+        3,
+        json!({"tree": elsewhere, "verdict": "fail", "why": "exit 1", "job": ran_here}),
+    );
+    let reason = only_reason(&verified(&session));
+    assert_eq!(reason["reason"], "ran_on_earlier_files");
+    assert_eq!(reason["ran"]["verdict"], "failed");
+}
+
+#[test]
+fn another_part_adds_its_lines_to_the_same_lists() {
+    fn looked_at(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error> {
+        assert_eq!(about.needed.changed, 1);
+        Ok(vec![VerifiedLine::Checked(CheckedLine {
+            what: String::from("the page, looked at by a person"),
+            at: support::start(),
+            took: None,
+            run: None,
+        })])
+    }
+    let harness = Harness::new();
+    let session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    let [checks, uncovered] = VERIFIED_PARTS;
+    let said = verified_by(&session, &[checks, uncovered, looked_at]);
+    assert_eq!(listed(&said), [1, 0, 1]);
+    let words = said.in_words();
+    assert!(
+        words.starts_with("Only part of what these changes call for passed")
+            && words.contains("- the page, looked at by a person: passed at ")
+            && words.contains("- gate: never run"),
+        "{words}"
+    );
+}
+
+#[test]
+fn asking_runs_nothing_and_leaves_the_checkout_and_the_record_as_they_were() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(0)]);
+    let mut session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    session.runs();
+    session.writes(NOTES, "two\n");
+    let stands = || {
+        let rows: i64 = harness
+            .sql()
+            .query_row(
+                "SELECT (SELECT count(*) FROM job) + (SELECT count(*) FROM transition) + (SELECT count(*) FROM effect)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (
+            rows,
+            harness.os.starts().len(),
+            std::fs::read(harness.root.join(".git/index")).unwrap(),
+            git(&harness.root, &["for-each-ref"]),
+        )
+    };
+    let before = stands();
+    verified(&session);
+    for_a_pull_request(&session);
+    assert_eq!(stands(), before);
+}

@@ -9,6 +9,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use store::Store;
+use strum::EnumCount;
 
 use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
@@ -32,7 +33,7 @@ pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
 pub const LANDER_SEAT: u32 = 0;
 pub const SIGN_IN_REFUSED: &str = "the provider refuses the sign-in";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumCount, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewsKind {
     QuestionAsked,
@@ -67,7 +68,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 22] = [
+    pub const ALL: [NewsKind; NewsKind::COUNT] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,

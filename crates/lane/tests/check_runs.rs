@@ -15,7 +15,7 @@ use lane::{
 };
 use machines::job::State;
 use os::{Memory, Observed};
-use support::{Harness, SessionPlan, ask, captured, exited, run_check, starts_of};
+use support::{Harness, SessionPlan, ask, captured, exited, open_session, run_check, starts_of};
 use tracker::Claim;
 
 const GIB: u64 = 1 << 30;
@@ -34,17 +34,6 @@ fn asked(checks: Vec<RunCheck>) -> Ask {
         time_limit: SignedDuration::from_hours(1),
         ..ask("fix it")
     }
-}
-
-fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
-    let sql = harness.sql();
-    sql.execute(
-        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
-         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
-        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
-    )
-    .unwrap();
-    sql.last_insert_rowid()
 }
 
 fn wait(check: &str, seconds: i64) -> RunAsk {

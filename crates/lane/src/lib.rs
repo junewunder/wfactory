@@ -47,6 +47,7 @@ mod issues;
 mod its_pull_request;
 mod journal;
 mod keeper;
+mod kept_input;
 mod kept_texts;
 mod keyed;
 mod land;
@@ -71,6 +72,7 @@ mod owner_calls;
 mod owner_check;
 mod picture_links;
 mod pictures;
+mod places;
 mod plan_try;
 mod preview;
 mod pull_request;
@@ -108,6 +110,7 @@ mod undo;
 mod unit_refs;
 mod unlanded;
 mod usage;
+mod verified;
 mod wait;
 mod wait_on;
 mod what_else;
@@ -249,6 +252,7 @@ pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
 };
+pub use crate::places::{PATH_OUTSIDE_THE_CHECKOUT, Places};
 pub use crate::plan_try::{PLAN_TRY_EVERY, PlanTry};
 pub use crate::preview::{
     Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
@@ -329,7 +333,7 @@ pub use crate::tools::{
     HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
     READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
     SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
@@ -339,6 +343,10 @@ pub use crate::usage::{
     USAGE_FILE_ENV, USAGE_LIMIT_ENDED, USAGE_RECHECK, Unserved, Usage, Window, WindowName,
     read_usage, take_limit_hit, take_outage, take_reading, take_served, take_sign_in_refused,
     usage_file, used_percent,
+};
+pub use crate::verified::{
+    AskedAbout, CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo,
+    SettledNothing, VERIFIED_PARTS, Verified, VerifiedLine, VerifiedPart,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};

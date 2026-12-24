@@ -448,13 +448,13 @@ pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfR
 }
 
 #[derive(Debug, Default)]
-struct RanOn {
-    started_on: Option<String>,
+pub(crate) struct RanOn {
+    pub(crate) started_on: Option<String>,
     ended_on: Option<String>,
 }
 
 impl RanOn {
-    fn kept(store: &Store, job: JobId) -> Result<RanOn, Error> {
+    pub(crate) fn kept(store: &Store, job: JobId) -> Result<RanOn, Error> {
         Ok(store
             .sql()?
             .query_row(
@@ -471,7 +471,7 @@ impl RanOn {
             .unwrap_or_default())
     }
 
-    fn reuse(&self) -> Reuse {
+    pub(crate) fn reuse(&self) -> Reuse {
         match (&self.started_on, &self.ended_on) {
             (Some(started_on), Some(ended_on)) if started_on == ended_on => Reuse::WhileFilesStay,
             (Some(_), Some(_)) => Reuse::FilesChanged,

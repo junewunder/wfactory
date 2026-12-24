@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
+use crate::folder_lock::read_held_folder;
 use crate::followed::Followed;
 use crate::held::{
     CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
@@ -25,8 +26,7 @@ use crate::show::{
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
     JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, Service, StartError, Unreachable, read_held_folder, systemd_unit_env,
-    systemd_unit_text,
+    Reserved, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -580,7 +580,8 @@ impl Os for Systemd {
     }
 
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
-        read_held_folder(name)
+        let processes = self.followed.processes_of(name, &self.cgroups);
+        read_held_folder(name, processes.as_deref())
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
@@ -794,6 +795,7 @@ mod tests {
             }),
             memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
+            until_stopped: false,
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
@@ -873,6 +875,7 @@ mod tests {
             stop_timeout: Duration::from_secs(1),
             time_limit: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             sandbox: Some(Sandbox {
                 hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
                 writable: vec![PathBuf::from("/state/keyed/lane/tree")],

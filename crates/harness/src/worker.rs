@@ -44,16 +44,18 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo test *--all *)",
 ];
 
-const NEVER_HIDDEN: [&str; 4] = [
+const NEVER_HIDDEN: &[&str] = &[
     lane::SUBMIT_TOOL,
     lane::TAKE_TOOL,
     lane::NEEDED_CHECKS_TOOL,
+    lane::VERIFIED_TOOL,
     lane::HAND_OVER_TOOL,
 ];
 
 pub fn hideable_tools() -> impl Iterator<Item = &'static str> {
     lane::HARNESS_TOOLS
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|tool| !NEVER_HIDDEN.contains(tool))
 }
 

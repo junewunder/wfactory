@@ -3,9 +3,9 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
-    FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, PlaceFor, Promise,
-    REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
-    bytes_in_words,
+    FOUND_ROOM_EVENT, HeldForACheck, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR,
+    PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN,
+    WAITS_FOR_ROOM_EVENT, bytes_in_words,
 };
 use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory};
 use serde::Serialize;
@@ -240,6 +240,7 @@ pub struct RoomShown {
     held_for_others: u64,
     margin: u64,
     margin_asked_by: Option<JobName>,
+    held_for_merge_checks: Vec<HeldForACheck>,
     left: Option<u64>,
     cores: Cores,
     slots: Vec<SlotShown>,
@@ -292,7 +293,8 @@ impl RoomShown {
             margin: room.margin(),
             margin_asked_by: room.margin_asked_by().map(|promise| promise.name.clone()),
             margin_line: margin_in_words(&room),
-            left: room.left(),
+            left: room.left_beside_what_checks_wait_for(),
+            held_for_merge_checks: room.memory_held_for_checks(),
             disk: room.disk,
             available: room.available,
             reserve: room.reserve,
@@ -487,6 +489,12 @@ impl Render for RoomShown {
             lines.push(table(&rows));
         }
         lines.push(self.margin_line.clone());
+        for held in &self.held_for_merge_checks {
+            lines.push(format!(
+                "held for a merge check that waits for memory, before every other job: {held} ({})",
+                since_in_words(self.now.duration_since(held.since))
+            ));
+        }
         lines.push(left_in_words(self.left, self.margin));
         lines.push(self.disk.to_string());
         lines.push(cores_in_words(&self.cores));
@@ -592,7 +600,10 @@ mod tests {
 
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
-    use os::{Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, Promised, Ticket, WithFiles};
+    use os::{
+        Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, MemoryHeld, Promised, Ticket,
+        WithFiles,
+    };
 
     use serde_json::json;
 
@@ -617,6 +628,7 @@ mod tests {
             memory_earlier_peak: None,
             memory_reserve: 3 * GIB,
             disk_refuses: false,
+            memory_held: None,
         }
     }
 
@@ -632,6 +644,7 @@ mod tests {
             available: Memory::Known { bytes: 16 * GIB },
             reserve: 0,
             promised: Vec::new(),
+            in_use_by_jobs: 0,
             slots: vec![Slot {
                 name: String::from("full-check"),
                 capacity: Some(3),
@@ -754,6 +767,7 @@ mod tests {
                     (None, None, None),
                 ),
             ],
+            in_use_by_jobs: 0,
             slots: vec![
                 Slot {
                     name: String::from("heavy"),
@@ -826,6 +840,55 @@ gpu    unset, admits all  -         0"#
     }
 
     #[test]
+    fn memory_held_for_a_merge_check_is_shown_with_its_command_and_since_when_and_is_not_left_for_others()
+     {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let since = now - SignedDuration::from_secs(190);
+        let room = Room {
+            disk: os::Disk {
+                free: 90 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 9 * GIB },
+            reserve: 3 * GIB,
+            promised: Vec::new(),
+            in_use_by_jobs: 0,
+            slots: Vec::new(),
+            line: vec![Ticket {
+                merge_check: true,
+                slots: Vec::new(),
+                memory_held: Some(MemoryHeld {
+                    since,
+                    factory: String::from("wf-0a1b2c3d-"),
+                    command: vec![String::from("cargo"), String::from("check")],
+                    dir: "/work/stack".into(),
+                }),
+                memory_needed: Some(8 * GIB),
+                ..in_line_for_heavy("77-1799999000000-0", since)
+            }],
+            unseen: None,
+        };
+        let shown = RoomShown::new(
+            room,
+            Cores::Known {
+                count: 24,
+                load_one_minute: 10.5,
+            },
+            &Admits::WithTheMachine,
+            Ok(Queue::default()),
+            now,
+        );
+        let human = shown.human();
+        assert!(
+            human.contains("held for a merge check that waits for memory, before every other job: 8.0 GiB for [\"cargo\", \"check\"] in /work/stack, since 2027-01-15 07:56:50 UTC (3m 10s)\nleft to admit into: 0 MiB"),
+            "{human}"
+        );
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["held_for_merge_checks"][0]["size"], json!(8 * GIB));
+    }
+
+    #[test]
     fn a_job_whose_control_group_cannot_be_read_is_shown_with_its_files_and_why() {
         let launched = Timestamp::from_second(1_800_000_000).unwrap();
         let service = Promised {
@@ -854,6 +917,7 @@ gpu    unset, admits all  -         0"#
             available: Memory::Known { bytes: 16 * GIB },
             reserve: 3 * GIB,
             promised: vec![Promise::of(&service, GIB, now, DEFAULT_MEMORY_SETTLE)],
+            in_use_by_jobs: 0,
             slots: Vec::new(),
             line: Vec::new(),
             unseen: None,
@@ -905,6 +969,7 @@ gpu    unset, admits all  -         0"#
             promised: (1..=3)
                 .map(|id| Promise::of(&service(id), GIB, now, DEFAULT_MEMORY_SETTLE))
                 .collect(),
+            in_use_by_jobs: 0,
             slots: Vec::new(),
             line: Vec::new(),
             unseen: None,
@@ -1055,5 +1120,40 @@ gpu    unset, admits all  -         0"#
             .collect();
         assert_eq!(seen, [("/work/b", None, 2), ("/work/a", Some("t1"), 1)]);
         assert_eq!(refused[0].why, "full");
+    }
+
+    #[test]
+    fn a_log_of_whole_commands_and_one_of_cut_commands_name_the_same_waits_and_refusals() {
+        let command = |ending: &str| {
+            let prompt = format!("{}{ending}", "Greet the world. ".repeat(4_000));
+            vec![String::from("claude"), prompt]
+        };
+        let whole = |command: &[String]| format!("{command:?}");
+        let answers = |argv: &dyn Fn(&[String]) -> String| {
+            let event = |id: i64, name: &str, ending: &str| {
+                let fields = json!({
+                    "argv": argv(&command(ending)), "dir": "/work", "wait": ending, "pid": 7,
+                    "waited_ms": 0, "why": "no room: full",
+                });
+                logged(id, id, name, fields)
+            };
+            let refusals = ["one", "two", "two"]
+                .iter()
+                .zip(1..)
+                .map(|(ending, id)| event(id, jobs::REFUSED_EVENT, ending))
+                .collect::<Vec<_>>();
+            let launches = [event(4, jobs::LAUNCHED_EVENT, "one")];
+            let beats = ["one", "two"].map(|ending| event(5, jobs::WAITS_FOR_ROOM_EVENT, ending));
+            let over = [event(6, jobs::FOUND_ROOM_EVENT, "one")];
+            let mut refused = refused_among(&refusals, &launches);
+            let mut waiting = waiting_among(&beats, &over, &|_| true);
+            assert_eq!((refused.len(), waiting.len()), (1, 1));
+            for shown in [&mut refused[0].argv, &mut waiting[0].argv] {
+                assert_eq!(*shown, argv(&command("two")));
+                shown.clear();
+            }
+            (refused, waiting)
+        };
+        assert_eq!(answers(&whole), answers(&os::logged_argv));
     }
 }

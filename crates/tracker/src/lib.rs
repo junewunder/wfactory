@@ -84,7 +84,7 @@ pub use crate::carried::{
     live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
-    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, RunOnTree, VerdictRun, verdict_at_commit,
 };
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
@@ -93,8 +93,8 @@ pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::first_looks::{
-    Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, any_found_below, first_look,
-    found_changed,
+    Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,
+    found_any_changed, found_changed,
 };
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::goal_lanes::{

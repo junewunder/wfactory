@@ -7,8 +7,40 @@ use wf::{SignedDuration, Timestamp};
 
 struct Heard {
     began: Timestamp,
-    last: Timestamp,
+    waited: SignedDuration,
     over: bool,
+}
+
+impl Heard {
+    fn told_by(row: &logdb::EventRow) -> Result<Option<(String, Heard)>> {
+        let (Some(wait), Some(waited_ms)) = (
+            row.fields["wait"].as_str(),
+            row.fields["waited_ms"].as_i64(),
+        ) else {
+            return Ok(None);
+        };
+        let waited = SignedDuration::from_millis(waited_ms);
+        let heard = Heard {
+            began: Timestamp::from_microsecond(row.at_micros)? - waited,
+            waited,
+            over: row.name != WAITS_FOR_ROOM_EVENT,
+        };
+        Ok(Some((wait.to_owned(), heard)))
+    }
+
+    fn and(self, other: Heard) -> Heard {
+        Heard {
+            began: self.began.min(other.began),
+            waited: self.waited.max(other.waited),
+            over: self.over || other.over,
+        }
+    }
+
+    fn span(&self, until: Timestamp) -> (Timestamp, Timestamp) {
+        let last = self.began + self.waited;
+        let still_waits = !self.over && until.duration_since(last) <= WAIT_HEARD_WITHIN;
+        (self.began, if still_waits { until } else { last })
+    }
 }
 
 pub fn waited(state_dir: &Path, from: Timestamp, until: Timestamp) -> Option<SignedDuration> {
@@ -34,37 +66,39 @@ pub fn waited(state_dir: &Path, from: Timestamp, until: Timestamp) -> Option<Sig
 
 pub fn read(state_dir: &Path, from: Timestamp, until: Timestamp) -> Result<SignedDuration> {
     let reader = logdb::Reader::open(&wf::log_path(state_dir), None)?;
-    let mut waits: BTreeMap<String, Heard> = BTreeMap::new();
-    for (name, over) in [
-        (WAITS_FOR_ROOM_EVENT, false),
-        (FOUND_ROOM_EVENT, true),
-        (LEFT_WITHOUT_ROOM_EVENT, true),
+    let mut rows = Vec::new();
+    for name in [
+        WAITS_FOR_ROOM_EVENT,
+        FOUND_ROOM_EVENT,
+        LEFT_WITHOUT_ROOM_EVENT,
     ] {
-        for row in reader.events(&logdb::Filter {
+        rows.extend(reader.events(&logdb::Filter {
             name: Some(name.to_owned()),
             limit: u32::MAX,
             ..Default::default()
-        })? {
-            let (Some(wait), Some(waited_ms)) = (
-                row.fields["wait"].as_str(),
-                row.fields["waited_ms"].as_i64(),
-            ) else {
-                continue;
+        })?);
+    }
+    waited_among(&rows, from, until)
+}
+
+fn waited_among(
+    rows: &[logdb::EventRow],
+    from: Timestamp,
+    until: Timestamp,
+) -> Result<SignedDuration> {
+    let mut waits: BTreeMap<String, Heard> = BTreeMap::new();
+    for row in rows {
+        if let Some((wait, heard)) = Heard::told_by(row)? {
+            let heard = match waits.remove(&wait) {
+                Some(before) => before.and(heard),
+                None => heard,
             };
-            let last = Timestamp::from_microsecond(row.at_micros)?;
-            let began = last - SignedDuration::from_millis(waited_ms);
-            let heard = waits
-                .entry(wait.to_owned())
-                .or_insert(Heard { began, last, over });
-            heard.began = heard.began.min(began);
-            heard.last = heard.last.max(last);
-            heard.over |= over;
+            waits.insert(wait, heard);
         }
     }
     let spans = waits.into_values().map(|heard| {
-        let still_waits = !heard.over && until.duration_since(heard.last) <= WAIT_HEARD_WITHIN;
-        let ended = if still_waits { until } else { heard.last };
-        (heard.began.max(from), ended.min(until))
+        let (began, ended) = heard.span(until);
+        (began.max(from), ended.min(until))
     });
     Ok(covered(spans.collect()))
 }
@@ -147,6 +181,48 @@ mod tests {
             mins(4),
             "the process that waited is gone"
         );
+    }
+
+    #[test]
+    fn the_time_a_busy_machine_takes_to_log_that_a_wait_ended_is_not_waited() {
+        let at = |ms| Timestamp::UNIX_EPOCH + SignedDuration::from_millis(ms);
+        let refused = Heard {
+            began: at(3),
+            waited: SignedDuration::ZERO,
+            over: false,
+        };
+        let found = Heard {
+            began: at(38),
+            waited: SignedDuration::from_millis(5_002),
+            over: true,
+        };
+        let span = refused.and(found).span(at(60_000));
+        assert_eq!(covered(vec![span]), SignedDuration::from_millis(5_002));
+    }
+
+    #[test]
+    fn a_wait_ends_when_its_place_was_found_however_late_that_is_logged() {
+        let at = |millis| Timestamp::UNIX_EPOCH + SignedDuration::from_millis(millis);
+        let row = |name: &str, logged: i64, waited_ms: i64| logdb::EventRow {
+            id: 1,
+            at_micros: at(logged).as_microsecond(),
+            level: "INFO".into(),
+            target: "jobs".into(),
+            name: name.into(),
+            span: None,
+            invocation: "made-up".into(),
+            fields: serde_json::json!({"wait": "one", "waited_ms": waited_ms}),
+        };
+        for over in [FOUND_ROOM_EVENT, LEFT_WITHOUT_ROOM_EVENT] {
+            let rows = [row(WAITS_FOR_ROOM_EVENT, 1_000, 0), row(over, 6_135, 5_000)];
+            let waited =
+                waited_among(&rows, at(0), at(60_000)).unwrap_or_else(|error| panic!("{error:#}"));
+            assert_eq!(
+                waited,
+                SignedDuration::from_secs(5),
+                "the 135 ms from the place being found to {over} being logged are no wait"
+            );
+        }
     }
 
     #[test]
