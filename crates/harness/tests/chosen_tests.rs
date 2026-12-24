@@ -16,19 +16,24 @@ struct Factory {
 
 impl Factory {
     fn whose_sessions(edit: &str) -> Factory {
+        Factory::whose_tests_and_sessions(r#"*"--test quiet") exit 0 ;;"#, edit)
+    }
+
+    fn whose_tests_and_sessions(tests: &str, edit: &str) -> Factory {
         let github = GitHub::with_a_ready_issue();
         let world = &github.world;
         let target = |name: &str| json!({"kind": ["test"], "name": name, "test": true, "src_path": format!("/w/tests/{name}.rs")});
         let metadata = json!({
             "workspace_root": "/w",
-            "packages": [{"name": "greets", "targets": [target("quiet"), target("loud")]}],
+            "packages": [{"name": "greets", "targets": [target("quiet"), target("loud"), target("new")]}],
         });
         std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
         world.gate_first(&format!(
             r#"if [ "$1" = metadata ]; then exec cat '{metadata}'; fi
 echo "cargo $*" >> '{calls}'
 case "$*" in
-  *check-but-tests | *"--test quiet") exit 0 ;;
+  *check-but-tests) exit 0 ;;
+  {tests}
 esac
 if [ -f {EDITED} ] && ! grep -q HELLO {EDITED}; then
   echo '{LEFT_OUT}'
@@ -72,11 +77,11 @@ chooses() {{
             .collect()
     }
 
-    fn work_prompts(&self) -> Vec<String> {
+    fn prompts_of(&self, wanted: &str) -> Vec<String> {
         let prompts = self.github.world.prompts();
         prompts
             .into_iter()
-            .filter(|(role, _)| role == "work")
+            .filter(|(role, _)| role == wanted)
             .map(|(_, prompt)| prompt)
             .collect()
     }
@@ -114,13 +119,26 @@ fi"#
     factory.merge_check();
     assert_eq!(github.greeting_on_main(), None, "a red change landed");
     factory.works();
-    let prompts = factory.work_prompts();
+    let prompts = factory.prompts_of("work");
     assert!(prompts[1].contains(LEFT_OUT), "{}", prompts[1]);
     let checks = factory.checks();
     assert_eq!(
         checks[checks.len() - 2..],
         ["xtask check-but-tests", "xtask test -p greets --test loud"],
         "a repair is checked with what its own session chose"
+    );
+    let reviews = factory.prompts_of("review");
+    let [first, of_the_repair] = &reviews[..] else {
+        panic!("one review each of the change and its repair: {reviews:?}");
+    };
+    assert!(
+        first.contains("It chose `-p greets --test quiet`"),
+        "{first}"
+    );
+    assert!(
+        of_the_repair.contains("It chose `-p greets --test loud`")
+            && !of_the_repair.contains("--test quiet"),
+        "the repair's reviewer is told what gated the repair: {of_the_repair}"
     );
 
     factory.merge_check();
@@ -159,12 +177,12 @@ else
 fi"#
     ));
     factory.works();
-    let prompts = factory.work_prompts();
+    let prompts = factory.prompts_of("work");
     assert_eq!(prompts.len(), 2, "asked once more, and then not again");
     assert!(prompts[0].contains("call choose_tests"), "{}", prompts[0]);
     assert!(!prompts[0].contains("was not checked"), "{}", prompts[0]);
     assert!(
-        prompts[1].contains("no session said which tests it needs"),
+        prompts[1].contains("did not say which tests it needs"),
         "{}",
         prompts[1]
     );
@@ -180,4 +198,79 @@ fi"#
         said.iter().filter(|which| **which == json!(false)).count(),
         1
     );
+}
+
+#[test]
+fn a_later_session_that_changes_the_files_and_stays_silent_is_not_checked_with_an_earlier_choice() {
+    let factory = Factory::whose_sessions(&format!(
+        r#"if grep -q 'did not say which tests it needs' "$WF_PROMPT_FILE"; then
+  chooses '{{"targets":["-p greets --test loud"],"why":"the greeting is loud now"}}'
+elif [ -f {EDITED} ]; then
+  echo HELLO > {EDITED}
+else
+  echo hello > {EDITED}
+  chooses '{{"targets":[],"why":"only the wording of a guide"}}'
+fi"#
+    ));
+    factory
+        .github
+        .world
+        .next_review_finds("the greeting must be loud");
+    factory.works();
+    let prompts = factory.prompts_of("work");
+    assert_eq!(prompts.len(), 3, "the silent session is followed by one");
+    assert!(
+        prompts[2].contains("did not say which tests it needs"),
+        "{}",
+        prompts[2]
+    );
+    assert_eq!(
+        factory.checks(),
+        [
+            "xtask check-but-tests",
+            "xtask check-but-tests",
+            "xtask test -p greets --test loud"
+        ],
+        "nothing is checked for the session that chose nothing"
+    );
+    let body = factory.github.pull_request_body();
+    assert!(body.contains("the greeting is loud now"), "{body}");
+    assert!(!body.contains("only the wording of a guide"), "{body}");
+}
+
+#[test]
+fn a_new_test_file_chosen_beside_a_test_the_base_fails_too_does_not_make_that_failure_the_units() {
+    let factory = Factory::whose_tests_and_sessions(
+        &format!(
+            r#"*"--test new"*)
+    if [ ! -f {EDITED} ]; then echo 'error: no test target named `new`'; exit 1; fi
+    case "$*" in *"--test quiet"*) ;; *) exit 0 ;; esac
+    echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;
+  *"--test quiet") echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;"#
+        ),
+        &format!(
+            r#"echo HELLO > {EDITED}
+chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"one is new"}}'"#
+        ),
+    );
+    let mut lane = factory.runs(&["lane", "--name", "t", "--once"]);
+    lane.env("WFACTORY_RED_BASE", "compare");
+    succeeds(lane);
+    assert_eq!(
+        factory.prompts_of("work").len(),
+        1,
+        "the base fails that test too, so nothing is sent back"
+    );
+    assert_eq!(
+        factory.checks(),
+        [
+            "xtask check-but-tests",
+            "xtask test -p greets --test new",
+            "xtask test -p greets --test quiet",
+            "xtask test -p greets --test quiet",
+        ],
+        "only the failed target runs at the base"
+    );
+    let body = factory.github.pull_request_body();
+    assert!(body.contains("one is new"), "{body}");
 }

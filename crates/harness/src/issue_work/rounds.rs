@@ -4,7 +4,7 @@ use cost::Figures;
 use goals::Told;
 use wf::{
     Ask, Candidate, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest, ReviewAsk,
-    Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
+    Reviewed, Said, SessionRef, Stop, UnitId, Verdict, WorkerChoice, Workspace,
 };
 
 use super::{Given, Reported, UPDATES, gathered_in, pull_request, review};
@@ -179,7 +179,7 @@ pub fn rounds(
         {
             return Ok(Rounds::Ended(split));
         }
-        let (candidate, report) = match work_of(said) {
+        let (candidate, report, session) = match work_of(said) {
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
@@ -201,7 +201,8 @@ pub fn rounds(
             continue;
         }
         if began.assignment.checked_by == CheckedBy::ChosenTests {
-            let Some((chosen_gate, chosen)) = chosen_tests::gate_chosen(cx, workspace, red_base)?
+            let Some((chosen_gate, chosen)) =
+                chosen_tests::gate_chosen(cx, workspace, &candidate, &session, red_base)?
             else {
                 ended = Ended::NothingChosen;
                 feedback = String::from(chosen_tests::NOTHING_CHOSEN);
@@ -272,10 +273,11 @@ pub fn rounds(
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
         reviewer.read_first.extend(since_review);
+        let mut asked = reviewer.clone();
         if let Some(chosen) = &learned.chosen {
-            reviewer.prompt = format!("{} {}", reviewer.prompt, chosen.told_to_the_reviewer());
+            asked.prompt = format!("{} {}", asked.prompt, chosen.told_to_the_reviewer());
         }
-        let reviewed = cx.review(workspace, &candidate, &reviewer)?;
+        let reviewed = cx.review(workspace, &candidate, &asked)?;
         observed.review(candidate.commit(), &reviewed);
         match reviewed {
             Reviewed::Pass { .. } => {}
@@ -388,11 +390,13 @@ fn gives_up(cx: &mut Cx<'_>, ended: Ended) -> Outcome {
     outcome
 }
 
-pub fn work_of(said: Said) -> Result<(Candidate, String), Outcome> {
+pub fn work_of(said: Said) -> Result<(Candidate, String, SessionRef), Outcome> {
     Err(match said {
         Said::Done {
-            candidate, report, ..
-        } => return Ok((candidate, report)),
+            candidate,
+            report,
+            session,
+        } => return Ok((candidate, report, session)),
         Said::Cant { why, .. } => Outcome::Cant { why },
         Said::Needs { question, .. } => Outcome::Needs { question },
         Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {

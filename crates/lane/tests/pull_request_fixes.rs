@@ -6,7 +6,9 @@ mod support;
 
 use std::time::Duration;
 
-use lane::{Clock, Cx, FIX_HEADING, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop, WordsFrom};
+use lane::{
+    Clock, Cx, FIX_HEADING, FixGate, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop, WordsFrom,
+};
 use machines::unit::State;
 use pull_requests::{
     BREAKS, EVERY, FAILED_TEST, Lane, NO_BREAKS, PASSED_TEST, RATE_LIMITED, add, gated,
@@ -766,13 +768,16 @@ const CHOSEN: &str = "chosen.txt";
 const NAMES_NO_CHECK: &str = "chosen.txt names no check";
 
 fn gates_a_fix_with_what_its_session_chose(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    cx.gate_fixes_with(|cx, workspace| {
+    cx.gate_fixes_with(|cx, workspace, _, _| {
         let chosen = cx.observe(workspace, "chosen", |tree| {
             Ok::<_, String>(std::fs::read_to_string(tree.path.join(CHOSEN)).unwrap_or_default())
         })?;
         Ok(match chosen.as_str() {
             "" => Err(String::from(NAMES_NO_CHECK)),
-            name => Ok(vec![support::check(name, name)]),
+            name => Ok(FixGate {
+                checks: vec![support::check(name, name)],
+                told_to_the_reviewer: None,
+            }),
         })
     });
     pull_requests::owner_merges(cx, unit)

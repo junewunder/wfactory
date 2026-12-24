@@ -263,7 +263,7 @@ fn all_but_the_tests(steps: &[Step]) -> impl Iterator<Item = &Step> {
 fn test(root: &Path) -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().skip(2).collect();
     println!("xtask {TEST}: {}", words.join(" "));
-    test_run::run_targets(root, &test_run::targets_in(&words)?)?;
+    test_run::run_target(root, &words)?;
     println!("xtask {TEST}: all passed");
     Ok(())
 }

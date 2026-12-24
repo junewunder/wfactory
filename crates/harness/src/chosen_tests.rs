@@ -3,8 +3,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use wf::{
-    Check, Cx, Factory, RunCheck, SessionTool, Stop, Submitter, ToolFn, ToolScope, UnitId, Value,
-    Workspace, json,
+    Candidate, Check, Cx, Factory, FixGate, RunCheck, SessionRef, SessionTool, Stop, Submitter,
+    ToolFn, ToolScope, UnitId, Value, Workspace, json,
 };
 
 use crate::intake::Assignment;
@@ -24,8 +24,8 @@ pub const HEADING: &str = "## What it was checked with before the merge check";
 pub const CHOSEN_PASSED: &str =
     "The lints, Clippy and the tests its session chose passed. The merge check runs everything";
 pub const CHOSEN_NO_NEW_FAILURES: &str = "The lints and Clippy passed, and the tests its session chose fail only where the merge base fails too";
-pub const NOTHING_CHOSEN: &str = "This change was not checked and not handed over, because no session said which tests it needs. Run the tests it can break, then call choose_tests with their targets and why they are enough. If it can break none, such as a change to prose only, call choose_tests with no target and say so in why.";
-pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. The harness runs xtask_check_but_tests and the targets you chose on what you hand in. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
+pub const NOTHING_CHOSEN: &str = "This change was not checked and not handed over, because the session that handed it in did not say which tests it needs. What an earlier session chose was for the files as they were then. Run the tests it can break, then call choose_tests with their targets and why they are enough. If it can break none, such as a change to prose only, call choose_tests with no target and say so in why.";
+pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. What an earlier session chose does not count for what you change. The harness runs xtask_check_but_tests and the targets you chose on what you hand in. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
 
 const OFF: &str = "off";
 const HALF: &str = "half";
@@ -123,24 +123,36 @@ pub struct Chosen {
     pub why: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct Kept {
+    session: String,
+    gated: Option<String>,
+    chosen: Chosen,
+}
+
+impl Kept {
+    fn is_for(&self, session: &str, commit: &str) -> bool {
+        match &self.gated {
+            Some(gated) => gated == commit,
+            None => self.session == session,
+        }
+    }
+}
+
 impl Chosen {
     fn checks(&self, red_base: &RedBase) -> Vec<Check> {
-        let tests = (!self.targets.is_empty()).then(|| RunCheck {
+        let one_each_as_the_base_may_lack_one = self.targets.iter().map(|chosen| RunCheck {
             name: TESTS.into(),
             command: ["cargo", "xtask", "test"]
                 .into_iter()
-                .chain(
-                    self.targets
-                        .iter()
-                        .flat_map(|chosen| chosen.target.split_whitespace()),
-                )
+                .chain(chosen.target.split_whitespace())
                 .map(String::from)
                 .collect(),
             red_at_base: red_base.when_red(),
             ..but_tests()
         });
         std::iter::once(but_tests())
-            .chain(tests)
+            .chain(one_each_as_the_base_may_lack_one)
             .map(Check::Run)
             .collect()
     }
@@ -237,9 +249,13 @@ pub fn log_way(unit: UnitId, attempt: u32, by: CheckedBy) {
 pub fn gate_chosen(
     cx: &mut Cx<'_>,
     workspace: &Workspace,
+    candidate: &Candidate,
+    session: &SessionRef,
     red_base: &RedBase,
 ) -> Result<Option<(Gate, Chosen)>, Stop> {
-    let chosen = cx.observe(workspace, OBSERVED, |tree| kept(&tree.path))?;
+    let chosen = cx.observe(workspace, OBSERVED, |tree| {
+        chosen_for(&tree.path, session.id(), candidate.commit())
+    })?;
     tracing::info!(
         name: "handover.chosen",
         unit = cx.unit().0,
@@ -254,14 +270,35 @@ pub fn gate_chosen(
 
 pub fn gate_fixes_by_their_choice(cx: &mut Cx<'_>, red_base: &RedBase) {
     let red_base = red_base.clone();
-    cx.gate_fixes_with(move |cx, workspace| {
-        Ok(gate_chosen(cx, workspace, &red_base)?
-            .map(|(gate, _)| gate.checks)
+    cx.gate_fixes_with(move |cx, workspace, candidate, session| {
+        Ok(gate_chosen(cx, workspace, candidate, session, &red_base)?
+            .map(|(gate, chosen)| FixGate {
+                checks: gate.checks,
+                told_to_the_reviewer: Some(chosen.told_to_the_reviewer()),
+            })
             .ok_or_else(|| String::from(NOTHING_CHOSEN)))
     });
 }
 
-fn kept(work_tree: &Path) -> Result<Option<Chosen>, String> {
+fn chosen_for(work_tree: &Path, session: &str, commit: &str) -> Result<Option<Chosen>, String> {
+    let Some(kept) = kept(work_tree)?.filter(|kept| kept.is_for(session, commit)) else {
+        return Ok(None);
+    };
+    let gated = Kept {
+        gated: Some(commit.to_owned()),
+        ..kept
+    };
+    keep(work_tree, &gated)?;
+    Ok(Some(gated.chosen))
+}
+
+fn keep(work_tree: &Path, kept: &Kept) -> Result<(), String> {
+    let path = in_the_git_dir(work_tree, KEPT_IN_THE_GIT_DIR)?;
+    let kept = serde_json::to_vec(kept).map_err(|error| error.to_string())?;
+    std::fs::write(&path, kept).map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn kept(work_tree: &Path) -> Result<Option<Kept>, String> {
     let path = in_the_git_dir(work_tree, KEPT_IN_THE_GIT_DIR)?;
     match std::fs::read(&path) {
         Ok(kept) => serde_json::from_slice(&kept)
@@ -317,14 +354,15 @@ fn choose(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
             check().name
         ));
     }
-    let chosen = chosen_by(scope.workspace, arguments)?;
-    let path = in_the_git_dir(scope.workspace, KEPT_IN_THE_GIT_DIR)?;
-    let kept = serde_json::to_vec(&chosen).map_err(|error| error.to_string())?;
-    std::fs::write(&path, kept)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    let kept = Kept {
+        session: scope.session.to_owned(),
+        gated: None,
+        chosen: chosen_by(scope.workspace, arguments)?,
+    };
+    keep(scope.workspace, &kept)?;
     Ok(format!(
         "Recorded: the harness checks what you hand in with the lints, Clippy and {}. Another call replaces it.",
-        chosen.listed()
+        kept.chosen.listed()
     ))
 }
 

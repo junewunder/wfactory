@@ -66,7 +66,7 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
-    ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX,
+    ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, GITHUB_KEY_PREFIX,
     GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues,
     Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf, LaneKind, ListedIssues, MayChange,
     Measured, MergeMethod, MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,

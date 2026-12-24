@@ -105,6 +105,52 @@ fn sent_back_over(file: &str) -> (&'static str, Value, Value) {
     (FINDINGS_STEP, json!({}), json!(found))
 }
 
+const TWO_FAILED: &str = include_str!("../../../../xtask/src/test_run/two_failed.txt");
+const BESIDE_A_CRASH: &str = include_str!("../../../../xtask/src/test_run/beside_a_crash.txt");
+
+#[test]
+fn whatever_the_gate_lists_as_failed_is_found_beside_a_crash_or_a_doc_test_too() {
+    let [first, second, killed] = [
+        "first/tests/first.rs",
+        "second/tests/second.rs",
+        "killed/tests/killed.rs",
+    ];
+    assert_eq!(
+        failed_in(TWO_FAILED),
+        [FailedIn::File(second), FailedIn::File(first)]
+    );
+    let beside_a_lint = BESIDE_A_CRASH.replace("Error: tests:", "Error: comment lint: no\ntests:");
+    for printed in [BESIDE_A_CRASH, &beside_a_lint] {
+        let commented = format!("```text\n{printed}```\n\nmore: words");
+        assert_eq!(
+            failed_in(&commented),
+            [
+                FailedIn::File(first),
+                FailedIn::File(killed),
+                FailedIn::ADocTest
+            ]
+        );
+    }
+    let (_, cut) = TWO_FAILED.split_once("2 failed:").unwrap();
+    assert_eq!(
+        failed_in(cut),
+        [FailedIn::File(second), FailedIn::File(first)]
+    );
+    assert_eq!(failed_in("Error: tests: the tests do not build\n"), []);
+}
+
+#[test]
+fn a_crash_is_left_out_unless_its_executable_was_chosen_and_a_doc_test_always_is() {
+    let chosen = BTreeSet::from([String::from("a/tests/t.rs")]);
+    for (failed, left_out) in [
+        (FailedIn::File("a/tests/t.rs"), false),
+        (FailedIn::File("b/tests/killed.rs"), true),
+        (FailedIn::ADocTest, true),
+    ] {
+        assert_eq!(failed.was_left_out_of(&chosen), left_out, "{failed:?}");
+    }
+}
+
 fn landed(number: i64) -> (&'static str, Value, Value) {
     (
         PULL_REQUEST_LANDED_STEP,

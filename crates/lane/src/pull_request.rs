@@ -18,7 +18,7 @@ use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::resolver::{Resolver, write_again_after_a_merge};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
-use crate::session::{Ask, Candidate, Said};
+use crate::session::{Ask, Candidate, Said, SessionRef};
 use crate::wait_on::Wait;
 use crate::words::WordsFrom;
 use crate::workspace::Workspace;
@@ -188,12 +188,20 @@ pub struct PullRequest {
     pub resolvers: Vec<Resolver>,
 }
 
-pub type GateOrWhyNone = Result<Vec<Check>, String>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixGate {
+    pub checks: Vec<Check>,
+    pub told_to_the_reviewer: Option<String>,
+}
+
+pub type GateOrWhyNone = Result<FixGate, String>;
 
 #[derive(Clone)]
-pub(crate) struct FixGate(Arc<ChoosesGate>);
+pub(crate) struct GatesFixes(Arc<ChoosesGate>);
 
-type ChoosesGate = dyn Fn(&mut Cx<'_>, &Workspace) -> Result<GateOrWhyNone, Stop> + Send + Sync;
+type ChoosesGate = dyn Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop>
+    + Send
+    + Sync;
 
 impl PullRequest {
     fn has_checks(&self) -> bool {
@@ -821,19 +829,27 @@ pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the 
 impl Cx<'_> {
     pub fn gate_fixes_with(
         &mut self,
-        choose: impl Fn(&mut Cx<'_>, &Workspace) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static,
+        choose: impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop>
+        + Send
+        + Sync
+        + 'static,
     ) {
-        self.fix_gate = Some(FixGate(Arc::new(choose)));
+        self.gates_fixes = Some(GatesFixes(Arc::new(choose)));
     }
 
     fn gate_of_the_fix(
         &mut self,
         workspace: &Workspace,
-        before: Vec<Check>,
+        candidate: &Candidate,
+        session: &SessionRef,
+        before: &[Check],
     ) -> Result<GateOrWhyNone, Stop> {
-        match self.fix_gate.clone() {
-            Some(FixGate(choose)) => choose(self, workspace),
-            None => Ok(Ok(before)),
+        match self.gates_fixes.clone() {
+            Some(GatesFixes(choose)) => choose(self, workspace, candidate, session),
+            None => Ok(Ok(FixGate {
+                checks: before.to_vec(),
+                told_to_the_reviewer: None,
+            })),
         }
     }
 
@@ -1156,8 +1172,10 @@ impl Cx<'_> {
                 ..pull_request.fix.clone()
             };
             let said = self.session_until_settled(workspace, &ask, pull_request.rounds)?;
-            let candidate = match said {
-                Said::Done { candidate, .. } => candidate,
+            let (candidate, session) = match said {
+                Said::Done {
+                    candidate, session, ..
+                } => (candidate, session),
                 Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
                 Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
                 Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
@@ -1170,14 +1188,15 @@ impl Cx<'_> {
             unpushed_fix = Some(candidate.commit().to_owned());
             let merged_the_base_in = (fails_on_the_base && synced.head != head)
                 || failed_fix_in_the_tree.is_some_and(|failed| failed.merged_the_base_in);
-            let chosen = self.gate_of_the_fix(workspace, gate.clone())?;
+            let chosen = self.gate_of_the_fix(workspace, &candidate, &session, &gate)?;
             let nothing_was_chosen = chosen.is_err();
-            let gated_fix = match chosen {
-                Ok(checks) => {
-                    gate = checks;
-                    self.gate_fix(workspace, &candidate, &gate)?
+            let (gated_fix, told_to_the_reviewer) = match chosen {
+                Ok(chosen) => {
+                    gate = chosen.checks;
+                    let gated = self.gate_fix(workspace, &candidate, &gate)?;
+                    (gated, chosen.told_to_the_reviewer)
                 }
-                Err(why) => Err(Gated::Fails(why)),
+                Err(why) => (Err(Gated::Fails(why)), None),
             };
             let checked = match gated_fix {
                 Ok(checked) => checked,
@@ -1244,7 +1263,11 @@ impl Cx<'_> {
                 && a_session_changed_it
                 && !self.journal_goes_on_without_a_review()?
             {
-                match self.review(workspace, &candidate, review)? {
+                let mut review = review.clone();
+                if let Some(told) = told_to_the_reviewer {
+                    review.prompt = format!("{} {told}", review.prompt);
+                }
+                match self.review(workspace, &candidate, &review)? {
                     Reviewed::Pass { .. } => {}
                     Reviewed::Fix { findings: asked } => {
                         let fix = RefusedFix {

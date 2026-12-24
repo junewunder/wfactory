@@ -16,6 +16,9 @@ use crate::issue_work::ASSIGNMENT;
 
 const FINDINGS_STEP: &str = "pull_request_findings";
 const FAILED_TEST: &str = "failed test: ";
+const LISTS_WHAT_FAILED: &str = " failed:";
+const GATE_SAYS: &str = "Error: ";
+const THE_TESTS_STEP: &str = "tests: ";
 const NANOS_IN_AN_HOUR: f64 = 3.6e12;
 
 pub fn register(factory: Factory) -> Factory {
@@ -29,7 +32,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser(wf::parse_report_window)
                     .help("Only what landed, was sent back or ended this recently, such as 24h or 7d"),
             )
-            .after_help(format!("{SETTING} says which units are handed over after chosen tests: off, half or all. Run it on the machine that keeps the stack lander, or the merge checks are missing.\n\nCOMMIT TO LANDING is the median time from the end of the last session that handed work in to the landing. SENT BACK counts the times the merge check sent a pull request back to its unit, landed since or not. LEFT OUT is how many of those failed a test its session had not chosen, for each landed change. The hours are processor time for each landed change: UNIT HOURS of the checks and jobs of every unit on that side, MERGE HOURS of the merge checks, each split evenly over the pull requests in it.\n\nA merge check of the branch alone, or of pull requests no unit here opened, is counted on neither side.")),
+            .after_help(format!("{SETTING} says which units are handed over after chosen tests: off, half or all. Run it on the machine that keeps the stack lander, or the merge checks are missing.\n\nCOMMIT TO LANDING is the median time from the end of the last session that handed work in to the landing. SENT BACK counts the times the merge check sent a pull request back to its unit, landed since or not. LEFT OUT is how many of those failed a test its session had not chosen, for each landed change. A test executable that crashed counts like a failed test, and a doc test always counts, because no session can choose one. A merge check that named nothing that failed, such as one stopped at its time limit, counts under SENT BACK only. The hours are processor time for each landed change: UNIT HOURS of the checks and jobs of every unit on that side, MERGE HOURS of the merge checks, each split evenly over the pull requests in it.\n\nA merge check of the branch alone, or of pull requests no unit here opened, is counted on neither side.")),
         run,
     )
 }
@@ -162,11 +165,53 @@ fn way_in(assignment: &wf::Value) -> CheckedBy {
         .unwrap_or_default()
 }
 
-fn files_of_failed_tests(findings: &str) -> impl Iterator<Item = &str> {
-    findings
-        .lines()
-        .filter_map(|line| line.strip_prefix(FAILED_TEST)?.split_once(": "))
-        .map(|(file, _)| file)
+#[derive(Debug, PartialEq, Eq)]
+enum FailedIn<'a> {
+    File(&'a str),
+    ADocTest,
+}
+
+impl FailedIn<'_> {
+    fn was_left_out_of(&self, chosen: &BTreeSet<String>) -> bool {
+        match self {
+            FailedIn::File(file) => !chosen.contains(*file),
+            FailedIn::ADocTest => true,
+        }
+    }
+}
+
+fn count_of_the_list(line: &str) -> Option<usize> {
+    line.strip_prefix(GATE_SAYS)
+        .unwrap_or(line)
+        .strip_prefix(THE_TESTS_STEP)?
+        .strip_suffix(LISTS_WHAT_FAILED)?
+        .parse()
+        .ok()
+}
+
+fn failed_in(findings: &str) -> Vec<FailedIn<'_>> {
+    let lines: Vec<&str> = findings.lines().collect();
+    let listed = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, line)| Some((at, count_of_the_list(line)?)));
+    let whole_or_what_a_cut_left: Vec<&str> = match listed {
+        Some((at, count)) => lines.into_iter().skip(at + 1).take(count).collect(),
+        None => lines
+            .into_iter()
+            .filter(|line| line.starts_with(FAILED_TEST))
+            .collect(),
+    };
+    whole_or_what_a_cut_left
+        .into_iter()
+        .map(|line| {
+            line.strip_prefix(FAILED_TEST)
+                .unwrap_or(line)
+                .split_once(": ")
+                .map_or(FailedIn::ADocTest, |(file, _)| FailedIn::File(file))
+        })
+        .collect()
 }
 
 struct Sides {
@@ -213,7 +258,9 @@ impl Sides {
                     let side = counted.entry(unit.checked_by).or_default();
                     side.sent_back += 1;
                     let left_out = unit.checked_by == CheckedBy::ChosenTests
-                        && files_of_failed_tests(found).any(|file| !unit.chosen.contains(file));
+                        && failed_in(found)
+                            .iter()
+                            .any(|failed| failed.was_left_out_of(&unit.chosen));
                     side.sent_back_on_a_test_left_out += usize::from(left_out);
                 }
                 PULL_REQUEST_LANDED_STEP if !unit.landed => {

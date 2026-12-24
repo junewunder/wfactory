@@ -118,6 +118,27 @@ fn the_status_says_what_passed_and_only_the_tests_are_compared_with_a_red_base()
 }
 
 #[test]
+fn each_target_is_a_check_of_its_own_so_one_the_base_lacks_hides_no_failure_of_another() {
+    let chosen = chosen(&["-p lane --lib", "-p wfactory --bin wfactory"], "both").unwrap();
+    let commands: Vec<String> = chosen
+        .checks(&RedBase::read(Some("compare")).unwrap())
+        .iter()
+        .filter_map(|check| match check {
+            Check::Run(run) => Some(run.command.join(" ")),
+            Check::MayChange(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            "cargo xtask check-but-tests",
+            "cargo xtask test -p lane --lib",
+            "cargo xtask test -p wfactory --bin wfactory",
+        ]
+    );
+}
+
+#[test]
 fn a_session_that_chooses_is_offered_the_check_without_tests_and_no_rule_of_the_whole_one() {
     for name in [CURRENT, MINIMAL] {
         let arm = named(Some(name.to_owned())).unwrap();
@@ -147,6 +168,12 @@ struct InATree {
 }
 
 impl InATree {
+    fn gates(&self, session: &str, commit: &str) -> Option<String> {
+        chosen_for(self.tree.path(), session, commit)
+            .unwrap()
+            .map(|chosen| chosen.why)
+    }
+
     fn checked_by(by: CheckedBy) -> InATree {
         let tree = tempfile::tempdir().unwrap();
         let git = Command::new("git")
@@ -169,6 +196,10 @@ impl InATree {
     }
 
     fn calls(&self, submitter: Submitter, why: &str) -> Result<String, String> {
+        self.calls_from("a session", submitter, why)
+    }
+
+    fn calls_from(&self, session: &str, submitter: Submitter, why: &str) -> Result<String, String> {
         let ToolFn::OnUnit(call) = tool().call else {
             panic!("{TOOL} must be given its unit");
         };
@@ -177,7 +208,7 @@ impl InATree {
                 unit: &self.unit,
                 attempt: 1,
                 submitter,
-                session: "a session",
+                session,
                 workspace: self.tree.path(),
                 answers: &[],
             },
@@ -189,18 +220,41 @@ impl InATree {
 #[test]
 fn the_last_choice_is_kept_and_neither_a_review_nor_a_unit_on_the_whole_check_makes_one() {
     let choosing = InATree::checked_by(CheckedBy::ChosenTests);
-    assert_eq!(kept(choosing.tree.path()).unwrap(), None);
     assert!(choosing.calls(Submitter::Review, "prose").is_err());
-    assert_eq!(kept(choosing.tree.path()).unwrap(), None);
+    assert_eq!(choosing.gates("a session", "one"), None);
     for why in ["prose", "prose only"] {
         choosing.calls(Submitter::Session, why).unwrap();
     }
     assert!(choosing.calls(Submitter::Session, "").is_err());
     assert_eq!(
-        kept(choosing.tree.path()).unwrap().unwrap().why,
-        "prose only"
+        choosing.gates("a session", "one").as_deref(),
+        Some("prose only")
     );
     let whole = InATree::checked_by(CheckedBy::WholeCheck);
     let refused = whole.calls(Submitter::Session, "prose").unwrap_err();
     assert!(refused.contains("run_check with xtask_check"), "{refused}");
+}
+
+#[test]
+fn a_choice_gates_only_the_first_commit_its_own_session_hands_in() {
+    let tree = InATree::checked_by(CheckedBy::ChosenTests);
+    let chooses = |session: &str, why: &str| {
+        tree.calls_from(session, Submitter::Session, why).unwrap();
+    };
+    chooses("first", "prose");
+    assert_eq!(tree.gates("second", "two"), None, "made by another session");
+    assert_eq!(tree.gates("first", "one").as_deref(), Some("prose"));
+    assert_eq!(
+        tree.gates("second", "one").as_deref(),
+        Some("prose"),
+        "the files are those it was made for"
+    );
+    assert_eq!(tree.gates("second", "two"), None);
+    assert_eq!(
+        tree.gates("first", "two"),
+        None,
+        "an owner's session keeps its id from one round to the next"
+    );
+    chooses("first", "code too");
+    assert_eq!(tree.gates("first", "two").as_deref(), Some("code too"));
 }
