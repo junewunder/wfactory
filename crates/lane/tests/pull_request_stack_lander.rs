@@ -450,7 +450,13 @@ fn github_says_it_conflicts(gh: &FakeGh) {
 
 #[test]
 fn a_conflict_settled_in_a_stack_lands_with_one_check_and_no_push_from_the_lane() {
-    let harness = Harness::new();
+    for start in support::long_ago_and_far_ahead() {
+        a_settled_conflict_lands_from(start);
+    }
+}
+
+fn a_settled_conflict_lands_from(start: jiff::Timestamp) {
+    let harness = Harness::at(start);
     let gh = FakeGh::new(&harness);
     let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
     let head = gh.head_of(1);

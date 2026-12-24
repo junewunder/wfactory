@@ -117,7 +117,7 @@ esac
         let gh = Gh {
             program: self.dir.join("gh"),
             words_from: self.words_from,
-            ..Gh::default()
+            ..cx.gh().clone()
         };
         let at = IssueRef {
             repo: String::from("o/r"),

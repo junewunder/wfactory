@@ -41,7 +41,7 @@ impl World {
         let mut gh = Gh {
             program,
             words_from: WordsFrom::SignedInAccount,
-            ..Gh::default()
+            ..Gh::on(harness.clock.clone())
         };
         gh.backoff.file = Some(dir.join("github.json"));
         World { harness, gh }

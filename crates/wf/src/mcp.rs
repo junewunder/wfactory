@@ -2082,7 +2082,7 @@ mod tests {
                 kinds: Vec::new(),
                 repo: Repo::new("/repo"),
                 git_limit: Duration::from_secs(1),
-                gh: Gh::default(),
+                gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
                 held_while_paused: None,
             }),
             started: Vec::new(),
@@ -2120,7 +2120,7 @@ mod tests {
 
     fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
         Server {
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
             factory: "f",
             session,
             state_dir: state_dir.to_path_buf(),

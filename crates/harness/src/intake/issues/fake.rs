@@ -7,14 +7,18 @@ use wf::{Gh, Value, json};
 
 const FAKE_GH: &str = include_str!("../../../tests/support/pieces_gh.py");
 
+const NOW: &str = "2026-01-01T00:00:00Z";
+
 pub struct Fake {
     dir: tempfile::TempDir,
+    clock: lane::SharedClock,
 }
 
 impl Fake {
     pub fn new() -> Fake {
         let fake = Fake {
             dir: tempfile::tempdir().unwrap(),
+            clock: lane::SharedClock::new(lane::VirtualClock::new(NOW.parse().unwrap())),
         };
         os::write_program(fake.at("gh"), FAKE_GH).unwrap();
         fake
@@ -36,6 +40,7 @@ impl Fake {
                 patience: Duration::ZERO,
                 ..lane::Backoff::default()
             },
+            clock: self.clock.clone(),
             ..crate::github()
         }
     }

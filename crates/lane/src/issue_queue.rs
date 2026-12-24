@@ -217,7 +217,7 @@ pub(crate) fn records(
     batch: &[u64],
     fresh: bool,
 ) -> Result<Vec<Record>, TakeFailed> {
-    let asked_at = crate::github::now();
+    let asked_at = issues.gh.clock.now();
     let (owner, name) = issues
         .repo()
         .split_once('/')

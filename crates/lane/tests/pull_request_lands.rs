@@ -605,11 +605,14 @@ fn no_unit_is_claimed_while_the_cap_is_held_by_the_landers_queue_and_open_pull_r
 
 #[test]
 fn the_pull_request_probes_are_registered_under_their_names() {
-    let names: Vec<String> =
-        lane::pull_request_probes(&Gh::default(), &Repo::new("/no/checkout"), EVERY)
-            .into_iter()
-            .map(|probe| probe.name)
-            .collect();
+    let names: Vec<String> = lane::pull_request_probes(
+        &Gh::on(lane::VirtualClock::new(support::start())),
+        &Repo::new("/no/checkout"),
+        EVERY,
+    )
+    .into_iter()
+    .map(|probe| probe.name)
+    .collect();
     assert_eq!(names, vec![PR_PROBE, OWNER_PR_PROBE, STACK_LANDER_PR_PROBE]);
     assert!(tracker::waits_on_the_owner(OWNER_PR_PROBE));
     assert!(!tracker::waits_on_the_owner(STACK_LANDER_PR_PROBE));

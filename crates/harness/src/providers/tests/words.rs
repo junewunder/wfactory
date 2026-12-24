@@ -478,7 +478,7 @@ fn an_unknown_signed_in_account_starts_no_session_and_answers_no_tool() {
 #[test]
 fn the_factory_builds_one_gh_and_it_carries_the_one_setting() {
     assert_eq!(crate::github().words_from, crate::WORDS_FROM);
-    assert_eq!(Gh::default().words_from, Everyone);
+    assert_eq!(Gh::on(wf::SystemClock).words_from, Everyone);
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut built = Vec::new();
     let mut dirs = vec![sources];
@@ -494,7 +494,7 @@ fn the_factory_builds_one_gh_and_it_carries_the_one_setting() {
             }
             let count = std::fs::read_to_string(&path)
                 .unwrap()
-                .matches("Gh::default()")
+                .matches("Gh::on(")
                 .count();
             built.extend(vec![path; count]);
         }

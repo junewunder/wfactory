@@ -158,7 +158,7 @@ pub use crate::claude::{
     TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
     parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
-pub use crate::clock::{Clock, OnSleep, SavedClock, Stopwatch, VirtualClock};
+pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::effort::{Effort, UnknownEffort};
@@ -428,6 +428,7 @@ impl Settings {
         holder: impl Into<String>,
         submit_command: Vec<String>,
         build: impl Into<os::ThisBuild>,
+        gh: Gh,
     ) -> Settings {
         Settings {
             holder: holder.into(),
@@ -453,7 +454,7 @@ impl Settings {
             usage_file: None,
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
-            gh: Gh::default(),
+            gh,
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),

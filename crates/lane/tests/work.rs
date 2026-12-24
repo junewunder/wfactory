@@ -527,6 +527,7 @@ fn another_lane_and_the_lander_pass(
             "other",
             vec![String::from("submit")],
             support::first_build(),
+            lane::Gh::on(lane::VirtualClock::new(clock.now())),
         ),
         passed_env: BTreeMap::new(),
         prepare: None,

@@ -135,7 +135,7 @@ impl Factory {
             pause_below: Chosen::by_wf(lane::DEFAULT_PAUSE_BELOW),
             holds_takes_while_paused: Chosen::by_wf(false),
             kinds: Vec::new(),
-            gh: Chosen::by_wf(lane::Gh::default()),
+            gh: Chosen::by_wf(lane::Gh::on(SystemClock)),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
@@ -658,10 +658,9 @@ impl Factory {
             usage_file: lane::usage_file(),
             pause_below: *self.pause_below,
             probes: self.probe_names(),
-            gh: self.gh.clone(),
             builds_kept_unused: *self.builds_kept_unused,
             resolvers: self.stack_lander_resolvers.clone(),
-            ..Settings::new(holder, submit, os::ThisBuild::Running)
+            ..Settings::new(holder, submit, os::ThisBuild::Running, self.gh.clone())
         }
     }
 
