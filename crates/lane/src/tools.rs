@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use failures::WhatFailed;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
@@ -27,6 +28,7 @@ use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh
 use crate::session_build::Ready;
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
+use crate::what_failed::{failures_then_tail, what_failed};
 use crate::work::CheckRunTag;
 use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
 
@@ -362,6 +364,7 @@ pub enum CheckRun {
         judged: Judged,
         ran: SignedDuration,
         output: PathBuf,
+        what_failed: Option<WhatFailed>,
         output_tail: String,
         gate_takes_it: bool,
     },
@@ -428,6 +431,7 @@ impl CheckRun {
                 ran,
                 job,
                 output,
+                what_failed,
                 output_tail,
                 gate_takes_it,
             } => {
@@ -442,9 +446,10 @@ impl CheckRun {
                     "This run is advisory. If this check needs a fresh pass, the gate runs it again after you submit."
                 };
                 format!(
-                    "the check {check} {verdict}. It ran {:#}. {after} Full output for job {job} is in {}.\n{output_tail}",
+                    "the check {check} {verdict}. It ran {:#}. {after} Full output for job {job} is in {}.\n{}",
                     whole_seconds(*ran),
-                    output.display()
+                    output.display(),
+                    failures_then_tail(what_failed.as_ref(), output_tail)
                 )
             }
             CheckRun::Running {
@@ -780,6 +785,7 @@ impl SessionScope {
             judged: Judged::Pass,
             ran,
             output,
+            what_failed,
             output_tail,
             gate_takes_it: false,
         } = answer
@@ -805,6 +811,7 @@ impl SessionScope {
             judged: Judged::Pass,
             ran,
             output,
+            what_failed,
             output_tail,
             gate_takes_it,
         })
@@ -1098,13 +1105,15 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
     }
     let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
+    let judged = match check.keyed {
+        Some(_) => fenced_verdict(&ending, judged),
+        None => judged,
+    };
     Ok(CheckRun::Ended {
         check: check.name.clone(),
         job: job.id,
-        judged: match check.keyed {
-            Some(_) => fenced_verdict(&ending, judged),
-            None => judged,
-        },
+        what_failed: what_failed(&judged, &job.spec.output)?,
+        judged,
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),

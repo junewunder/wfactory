@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use failures::WhatFailed;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{JobId, Jobs, NoRoom, load_job};
 use serde::Serialize;
@@ -16,6 +17,7 @@ use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
 };
+use crate::what_failed::{failures_then_tail, what_failed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EarlierRun {
@@ -175,6 +177,7 @@ pub enum OwnerCheckRun {
         judged: Judged,
         ran: SignedDuration,
         output: PathBuf,
+        what_failed: Option<WhatFailed>,
         output_tail: String,
         reuse: Option<PassReuse>,
     },
@@ -212,6 +215,7 @@ impl OwnerCheckRun {
                 judged,
                 ran,
                 output,
+                what_failed,
                 output_tail,
                 reuse,
             } => {
@@ -221,10 +225,11 @@ impl OwnerCheckRun {
                     Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
                 };
                 format!(
-                    "the check {check} {verdict}. It ran {:#}.{} Full output for job {job} is in {}.\n{output_tail}",
+                    "the check {check} {verdict}. It ran {:#}.{} Full output for job {job} is in {}.\n{}",
                     whole_seconds(*ran),
                     reuse.map_or("", PassReuse::in_words),
-                    output.display()
+                    output.display(),
+                    failures_then_tail(what_failed.as_ref(), output_tail)
                 )
             }
             OwnerCheckRun::Running {
@@ -480,6 +485,7 @@ impl OwnerScope {
         Ok(OwnerCheckRun::Ended {
             check: check.name.clone(),
             job: id,
+            what_failed: what_failed(&judged, &ran.output)?,
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,

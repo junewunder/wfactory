@@ -110,6 +110,7 @@ mod tests {
                 judged,
                 ran: RAN,
                 output: "/out".into(),
+                what_failed: None,
                 output_tail: String::from("the check gate passed."),
                 gate_takes_it: false,
             })
@@ -172,6 +173,7 @@ mod tests {
                 judged,
                 ran: RAN,
                 output: "/out".into(),
+                what_failed: None,
                 output_tail: String::new(),
                 reuse: None,
             })
