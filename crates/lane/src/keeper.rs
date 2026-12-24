@@ -129,11 +129,19 @@ pub fn stack_named_tests_job_tag(run: Option<RunId>, commit: &str, began: Timest
     stack_gate_job_tag(run, &format!("{NAMED_TESTS}:{commit}"), began)
 }
 
-pub(crate) fn commit_a_stack_gate_ran_at(tag: &str) -> Option<&str> {
+fn stack_lander_job(tag: &str) -> Option<(&str, bool)> {
     let (lander_and_commit, _began) = tag.strip_prefix(STACK_GATE_TAG)?.rsplit_once(':')?;
     let mut from_the_end = lander_and_commit.rsplit(':');
     let commit = from_the_end.next()?;
-    (from_the_end.next() != Some(NAMED_TESTS)).then_some(commit)
+    Some((commit, from_the_end.next() == Some(NAMED_TESTS)))
+}
+
+pub(crate) fn commit_a_stack_gate_ran_at(tag: &str) -> Option<&str> {
+    stack_lander_job(tag).and_then(|(commit, named_tests)| (!named_tests).then_some(commit))
+}
+
+pub fn is_stack_named_tests_job(tag: &str) -> bool {
+    stack_lander_job(tag).is_some_and(|(_, named_tests)| named_tests)
 }
 
 pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec<String>, Error> {
@@ -864,8 +872,8 @@ mod tests {
     use tracker::{RunId, SCOPE_SEATS_FROM, STACK_LANDER_SEAT};
 
     use super::{
-        MemberTag, STACK_GATE_TAG, commit_a_stack_gate_ran_at, stack_gate_job_tag, stack_gate_tag,
-        stack_named_tests_job_tag,
+        MemberTag, STACK_GATE_TAG, commit_a_stack_gate_ran_at, is_stack_named_tests_job,
+        stack_gate_job_tag, stack_gate_tag, stack_named_tests_job_tag,
     };
 
     #[test]
@@ -874,8 +882,10 @@ mod tests {
         for run in [None, Some(RunId(7))] {
             let gate = stack_gate_job_tag(run, "a3f1c5", at);
             assert_eq!(commit_a_stack_gate_ran_at(&gate), Some("a3f1c5"));
+            assert!(!is_stack_named_tests_job(&gate), "{gate}");
             let tests = stack_named_tests_job_tag(run, "a3f1c5", at);
             assert_eq!(commit_a_stack_gate_ran_at(&tests), None);
+            assert!(is_stack_named_tests_job(&tests), "{tests}");
             let of_the_lander = run.map_or(String::from(STACK_GATE_TAG), stack_gate_tag);
             assert!(tests.starts_with(&of_the_lander), "{tests}");
         }
