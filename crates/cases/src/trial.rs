@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
+use os::Os;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracker::{Cause, On, QuestionRef, Standing, UnitId, Waiting};
@@ -16,6 +17,7 @@ use crate::asked::{Answered, Asked, NO_LONGER_WAITING, Question, Recorded, Recor
 use crate::git;
 use crate::journal::{self, DATABASE};
 use crate::leaks::{self, Bounds, Reached};
+use crate::left_running::{ItsLane, NotStopped, stop_left_running};
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
@@ -78,7 +80,11 @@ pub struct Begun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resumed {
     Ended(TrialEnded),
-    CannotResume { why: String, state_dir: PathBuf },
+    CannotResume {
+        why: String,
+        state_dir: PathBuf,
+        not_stopped: Vec<NotStopped>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -224,17 +230,31 @@ impl Trial<'_> {
         self.work(&world, begun.unit)
     }
 
-    pub fn resume(&self, begun: &Begun) -> anyhow::Result<Resumed> {
+    pub fn resume(&self, begun: &Begun, os: &dyn Os) -> anyhow::Result<Resumed> {
         let span = tracing::info_span!("trial", world = %self.world.display());
         let _entered = span.enter();
         let world = self.world_at(&self.world.canonicalize()?)?;
-        wait_out_a_lane_left_running(&world.state_dir)?;
-        if let Err(error) = self.refuse_a_broken(&world, begun.unit) {
+        let undamaged = self.refuse_a_damaged(&world);
+        let beside_its_lane =
+            wait_out_a_lane_left_running(&world.state_dir, || match &undamaged {
+                Ok(()) => Vec::new(),
+                Err(_) => stop_left_running(&world.state_dir, os, ItsLane::Lives),
+            })?;
+        if let Err(error) = undamaged.and_then(|()| self.refuse_a_broken(&world, begun.unit)) {
             let why = format!("its world cannot be resumed: {error:#}");
             tracing::warn!(name: "trial.cannot_resume", unit = begun.unit, why, "trial.cannot_resume");
+            let not_stopped = if beside_its_lane.is_empty() {
+                stop_left_running(&world.state_dir, os, ItsLane::IsGone)
+            } else {
+                beside_its_lane
+            };
+            for NotStopped { services, why } in &not_stopped {
+                tracing::warn!(name: "trial.service_not_stopped", ?services, why, "trial.service_not_stopped");
+            }
             return Ok(Resumed::CannotResume {
                 why,
                 state_dir: world.state_dir,
+                not_stopped,
             });
         }
         tracing::info!(name: "trial.resumed", unit = begun.unit, "trial.resumed");
@@ -258,6 +278,11 @@ impl Trial<'_> {
     }
 
     fn refuse_a_broken(&self, world: &World, unit: i64) -> anyhow::Result<()> {
+        self.refuse_a_damaged(world)?;
+        self.stands(world, unit).map(drop)
+    }
+
+    fn refuse_a_damaged(&self, world: &World) -> anyhow::Result<()> {
         for (what, path) in [
             ("state file", world.state_dir.join(DATABASE)),
             ("repository", world.repo.clone()),
@@ -266,10 +291,9 @@ impl Trial<'_> {
         ] {
             ensure!(path.exists(), "its {what} {} is missing", path.display());
         }
-        git::commit_named(&world.repo, "HEAD")?;
+        git::commit_named_in_its_own(&world.repo, "HEAD")?;
         self.base()?;
-        self.answered()?;
-        self.stands(world, unit).map(drop)
+        self.answered().map(drop)
     }
 
     fn make_world(&self, base: &str, started: Timestamp) -> anyhow::Result<(World, Begun)> {
@@ -401,7 +425,7 @@ impl Trial<'_> {
     }
 
     fn base(&self) -> anyhow::Result<String> {
-        git::commit_named(self.repository, self.base)
+        git::commit_named_in_its_own(self.repository, self.base)
     }
 
     fn answered(&self) -> anyhow::Result<Option<Answered>> {
@@ -499,16 +523,23 @@ impl Trial<'_> {
     }
 }
 
-fn wait_out_a_lane_left_running(state_dir: &Path) -> anyhow::Result<()> {
+fn wait_out_a_lane_left_running(
+    state_dir: &Path,
+    stop_what_it_waits_for: impl Fn() -> Vec<NotStopped>,
+) -> anyhow::Result<Vec<NotStopped>> {
     let mut told = false;
     while !lane::holder_gone(state_dir, LANE)? {
         if !told {
             tracing::info!(name: "trial.waits_for_its_lane", "trial.waits_for_its_lane");
             told = true;
         }
+        let not_stopped = stop_what_it_waits_for();
+        if !not_stopped.is_empty() {
+            return Ok(not_stopped);
+        }
         std::thread::sleep(LEFT_LANE_POLL);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>) -> bool {

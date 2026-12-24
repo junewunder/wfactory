@@ -5,7 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use support::{answers, git, hooked, session_began, succeeds, wfactory};
+use support::{answers, git, session_began, succeeds, told, wfactory};
 use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
@@ -13,6 +13,7 @@ const OPENED: &str = "opened";
 const LANES: &str = "of-a-lane";
 const PROMPT: &str = "add a secret greeting";
 const OUTPUT: &str = "the private output";
+const BUILD: [&str; 4] = ["cargo", "build", "--workspace", "--all-targets"];
 
 struct Checkout {
     dir: tempfile::TempDir,
@@ -96,11 +97,11 @@ impl Checkout {
         rusqlite::Connection::open(self.state().join(wf::DATABASE_FILE)).unwrap()
     }
 
-    fn log_a_refusal(&self, effect: i64, session: Option<&str>) {
+    fn log_a_refusal_from_before_there_were_guards(&self, effect: i64) {
         self.log(|| {
             tracing::info!(
                 name: "shell.refused",
-                unit = 3, attempt = 1, effect, session,
+                unit = 3, attempt = 1, effect,
                 "shell.refused"
             );
         });
@@ -343,36 +344,46 @@ fn a_lanes_session_refused_an_offered_command_has_that_guard_whether_or_not_it_s
     checkout.log_a_hook_of(LANES);
     let ask = json!({
         "prompt": "", "time_limit": "PT1H", "memory_max": null, "may_run": [],
-        "may_start": [{"name": "build", "command": ["cargo", "build"], "time_limit": "PT1H", "memory_max": null}],
+        "may_start": [{"name": "build", "command": BUILD, "time_limit": "PT1H", "memory_max": null}],
     });
     session_began(&checkout.state(), 5, 1, &ask);
     assert_eq!(checkout.show(LANES)["guards"], json!({}));
-    let refused = hooked(
-        &checkout.state(),
-        Some("5"),
-        &json!({
-            "hook_event_name": "PreToolUse",
-            "session_id": LANES,
-            "tool_input": {"command": "cargo build"},
-        }),
+    let mut hook = wfactory(checkout.dir.path());
+    hook.args(["hook", "claude-code"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("WF_STATE_DIR", checkout.state())
+        .env("WF_UNIT", "3")
+        .env("WF_ATTEMPT", "1")
+        .env("WF_EFFECT", "5");
+    let asked = json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": LANES,
+        "cwd": checkout.work_tree(),
+        "tool_name": "Bash",
+        "tool_input": {"command": BUILD.join(" ")},
+    });
+    let answer: Value = serde_json::from_slice(&told(hook, &asked).stdout).unwrap();
+    assert_eq!(
+        answer["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{answer}"
     );
-    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
-    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+    assert_eq!(checkout.show(LANES)["guards"], json!({"offered": 1}));
     checkout.write_transcript(&checkout.work_tree(), LANES);
-    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+    assert_eq!(checkout.show(LANES)["guards"], json!({"offered": 1}));
 }
 
 #[test]
-fn a_refusal_logged_without_its_session_is_the_steps_own_or_leaves_the_guards_unknown() {
+fn a_refusal_from_before_guards_named_no_session_and_is_the_steps_own_or_leaves_the_guards_unknown()
+{
     let checkout = Checkout::new();
     checkout.log_the_lanes_start();
     checkout.log_a_hook_of(LANES);
-    checkout.log_a_refusal(5, None);
+    checkout.log_a_refusal_from_before_there_were_guards(5);
     assert_eq!(checkout.show(LANES)["guards"], json!(null));
     checkout.log_the_lanes_session();
-    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
-    checkout.log_a_refusal(6, None);
-    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+    assert_eq!(checkout.show(LANES)["guards"], json!({"offered": 1}));
+    checkout.log_a_refusal_from_before_there_were_guards(6);
+    assert_eq!(checkout.show(LANES)["guards"], json!({"offered": 1}));
 }
 
 #[test]

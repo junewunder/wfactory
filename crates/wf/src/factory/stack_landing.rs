@@ -58,6 +58,25 @@ impl Factory {
         crate::stack_lander::land(&mut lander, &mut gate, args, out)
     }
 
+    pub(crate) fn hand_over(
+        &self,
+        pull_request: u64,
+        now: Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let root = crate::logging::main_checkout()?;
+        let repo = self
+            .hands_over_to(root)
+            .context(crate::stack_lander::NOT_SET_UP)?;
+        let handed = lane::hand_over(&self.gh, &repo, pull_request, now)?;
+        out.show(&handed.map_err(anyhow::Error::msg)?)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn hands_over_to(&self, root: std::path::PathBuf) -> Option<lane::Repo> {
+        self.stack_lander.as_ref().map(|_| self.repo(root))
+    }
+
     fn lander_of_stacks(
         &self,
         root: std::path::PathBuf,

@@ -32,6 +32,7 @@ facts = { path = "crates/facts" }
 follow-ups = { path = "crates/follow-ups" }
 globset = "0.4.18"
 goals = { path = "crates/goals" }
+guards = { path = "crates/guards" }
 jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }

@@ -9,6 +9,7 @@ mod commands;
 mod describe;
 mod disk_usage;
 mod factory;
+pub mod guard;
 mod hand;
 pub mod hook;
 mod install;

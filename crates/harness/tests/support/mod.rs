@@ -19,7 +19,7 @@ pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 19] = [
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 18] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -35,7 +35,6 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 19] = [
     "WFACTORY_CHOSEN_TESTS",
     "WFACTORY_SECOND_ARM",
     "WFACTORY_SECOND_ARM_SHARE",
-    "WFACTORY_REHEARSE_DEFECT_REPORTS",
     "WFACTORY_TRIAL",
     "WFACTORY_TRIAL_ARM",
     "WFACTORY_TRIAL_WORKER",
@@ -173,6 +172,7 @@ fi"#,
   tool=Read
   outcome=pass
   report='scripted review'
+  if [ -f '{reviewing}' ]; then . '{reviewing}'; fi
   if [ -f '{findings}' ]; then
     outcome=fix
     report=$(cat '{findings}')
@@ -196,6 +196,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             once_found = self.at("once-found").display(),
             prompts = self.at("prompts").display(),
             records = self.records("session $role"),
+            reviewing = self.at("reviewing").display(),
         )
     }
 
@@ -209,6 +210,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
 
     pub fn workers_edit_by(&self, script: &str) {
         std::fs::write(self.at("edit"), format!("{script}\n")).unwrap();
+    }
+
+    pub fn reviews_first(&self, script: &str) {
+        std::fs::write(self.at("reviewing"), format!("{script}\n")).unwrap();
     }
 
     pub fn next_review_finds(&self, findings: &str) {
@@ -413,10 +418,31 @@ pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
         .unwrap();
 }
 
+pub fn in_the_shell_of(state: &Path, step: Option<[&str; 3]>, command: &str) -> Command {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut shell = apart_from_a_surrounding_factory("sh", state);
+    shell
+        .args(["-c", command])
+        .current_dir(&root)
+        .env("CLAUDE_PROJECT_DIR", &root)
+        .env("WF_STATE_DIR", state)
+        .env(
+            "WF_SUBMIT",
+            format!("'{}' submit", env!("CARGO_BIN_EXE_wfactory")),
+        );
+    if let Some([unit, attempt, effect]) = step {
+        shell
+            .env("WF_UNIT", unit)
+            .env("WF_ATTEMPT", attempt)
+            .env("WF_EFFECT", effect);
+    }
+    shell
+}
+
 pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
     let mut command = wfactory(state);
     command
-        .args(["refuse-offered", "--quiet"])
+        .args(["guide-on-edit", "--quiet"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("WF_STATE_DIR", state)
         .env("WF_GITHUB_FILE", state.join("github.json"));

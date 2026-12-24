@@ -1,0 +1,100 @@
+title = "Read a Codex session's plan windows from its session history, so its usage is known before a refusal"
+unit = "github:junewunder/wfactory#425"
+goal = "github:junewunder/wfactory#352"
+attempt = 1
+base = "fe0988250e33ea5681552103c19d9d147817c521"
+landed = "125ab880f81a03453f10266e589ff925bd625643"
+split = "development"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "toy",
+    "--test",
+    "usage",
+    "-p",
+    "lane",
+    "-p",
+    "toy",
+]
+time_limit = "30m"
+files = [
+    "crates/lane/tests/usage.rs",
+    "examples/toy/tests/toy.rs",
+]
+
+[sealed_check.results]
+names = [
+    "a_check_that_uses_a_build_finds_its_files_inside_the_fence_and_the_next_units_check_is_a_hit_that_builds_nothing",
+    "a_clamp_the_probe_cannot_call_is_no_evidence_of_a_wrong_answer",
+    "a_codex_session_leaves_the_reading_its_history_holds_in_the_codex_usage_file",
+    "a_filed_unit_names_its_function_in_the_payload_not_the_title",
+    "a_fresher_reading_from_another_process_ends_the_pause_early",
+    "a_lander_paused_by_a_limit_its_session_hit_leaves_the_candidate_waiting",
+    "a_lander_paused_while_it_lands_finishes_that_landing_and_takes_the_next_after_the_reset",
+    "a_lander_session_the_limit_ended_leaves_the_refusal_count_alone",
+    "a_lander_under_the_share_left_takes_nothing_until_the_reset",
+    "a_landing_at_the_ceiling_makes_its_unit_stuck_rather_than_put_back_again",
+    "a_landing_onto_a_branch_whose_written_function_fails_its_tests_is_put_back_not_refused",
+    "a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt",
+    "a_landing_while_another_function_is_still_a_stub_passes",
+    "a_landing_whose_rebased_tree_breaks_a_written_functions_tests_is_refused",
+    "a_lane_and_a_lander_warn_and_keep_working_when_the_login_manager_refuses_sleep_protection",
+    "a_lane_started_with_only_works_just_the_units_carrying_its_label",
+    "a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_its_tree_to_the_lane_after_it",
+    "a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_the_remote",
+    "a_limit_that_no_reading_explains_holds_claims_for_the_limit_wait",
+    "a_mixed_lane_launches_the_available_worker_then_waits_with_the_claim_for_the_other",
+    "a_mixed_lane_that_loses_its_claim_during_a_pause_launches_nothing",
+    "a_pause_before_a_units_review_keeps_its_claim_its_candidate_and_its_gate_pass",
+    "a_pause_that_ends_while_a_resumed_unit_works_is_over_before_its_next_session_starts",
+    "a_paused_lane_finishes_a_unit_whose_wait_ended_and_claims_nothing_until_the_reset",
+    "a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_rest",
+    "a_program_reads_a_hold_by_the_rule_the_wait_uses_and_a_replay_answers_the_same",
+    "a_program_that_ignores_the_ceiling_still_leaves_its_unit_stuck",
+    "a_reading_under_the_share_left_pauses_the_claim_until_the_reset",
+    "a_review_counts_and_an_attempt_at_the_ceiling_replays_what_its_journal_holds",
+    "a_reviewed_unit_is_reviewed_once_it_passes_the_gate_hears_the_findings_and_lands",
+    "a_reviewer_the_limit_ended_costs_no_attempt_and_the_next_one_starts_from_its_candidate",
+    "a_session_that_changes_a_file_outside_its_function_hears_which_and_lands_without_it",
+    "a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_count",
+    "a_session_the_plan_refused_pauses_the_next_claim_until_its_window_resets",
+    "a_suite_unit_runs_the_whole_suite_with_no_session_and_lands_nothing",
+    "a_tip_whose_measuring_unit_ended_without_a_verdict_is_not_filed_again",
+    "a_unit_resumed_in_a_pause_starts_its_session_only_after_the_reset_on_the_same_attempt",
+    "a_unit_that_lists_its_checks_from_the_live_tree_diverges_on_resume_and_names_observe",
+    "a_unit_that_starts_a_job_lets_its_lane_work_others_while_it_runs_and_finishes_once_it_ends",
+    "a_unit_waiting_on_a_question_lets_its_lane_work_others_and_finishes_once_answered",
+    "a_unit_whose_session_adds_a_check_is_resumed_from_its_wait_and_lands_with_the_new_check_in_its_gate",
+    "a_whole_unit_files_a_child_per_unwritten_function_waits_for_them_and_measures_the_tip",
+    "a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session",
+    "codex_quota_only_exempts_a_failed_turn_without_submission",
+    "job_room_and_status_show_free_disk_on_the_state_directory_filesystem",
+    "mixed_review_checks_the_replacement_with_either_fixer",
+    "sessions_the_limit_keeps_ending_make_a_unit_stuck_at_the_ceiling_and_a_requeue_allows_as_many_again",
+    "the_clamp_probe_judges_answers_not_spelling",
+    "the_inputs_hold_the_functions_tests_and_the_others_written_so_far",
+    "the_landing_tests_are_those_of_the_functions_written_in_the_tree_and_none_skip",
+    "the_prompt_names_the_gathered_inputs_instead_of_where_the_tests_are",
+    "the_scheduled_function_does_not_file_a_function_an_open_child_already_writes",
+    "the_tip_with_every_function_written_is_measured_once_and_checks_falls_back_to_that_commit",
+    "three_real_failures_still_make_a_unit_stuck",
+    "three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck",
+    "up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store",
+    "usage_names_the_provider_that_cannot_serve_why_and_when_the_wait_ends",
+    "usage_shows_the_machines_reading_and_that_lanes_are_paused_for_it",
+    "version_reports_wfactory_even_outside_a_checkout",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:f33483997d64e8b5d9217b98a7b67e23afc42c463c87ea71e4d695522fa27109"
+assignment = "sha256:09690ad5655b03d56dadf2b2d0c056a7bdcc165388af5d046db442e1a3d591f9"
+given = "sha256:89fca8a2eed7db863c90547f95f3a1e8811446898a709c12fc0e5bb7b3be9bc5"
+base_tree = "sha256:e5cb08ba67bf49ab3f4a4a7f5b89297fd0f1df9c8666f5a810d5eedd896572ec"
+sealed_check = "sha256:bd942a58c912c6fbd38b186a0e6f60290281730bd6a78ce53451efc519c23b01"

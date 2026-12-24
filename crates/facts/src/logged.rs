@@ -17,8 +17,9 @@ const STARTED: &str = "worker.selected";
 const ENDED: [&str; 2] = ["session.ended", "review.ended"];
 const CHECK_TRIED: &str = "check.tried";
 const GUIDE_GIVEN: &str = "guide.delivered";
-const COMMAND_REFUSED: &str = "shell.refused";
-const REFUSES_COMMANDS: &str = "refuse-offered";
+const GUARD_FIRED: &str = "guard.fired";
+const REFUSED_BEFORE_THERE_WERE_GUARDS: &str = "shell.refused";
+const GUARD_THAT_REFUSES_IT_NOW: &str = "offered";
 const REFUSED: &str = "refusal";
 const TOLD_THE_AGENT: &str = "for_agent";
 const CLAUDE: &str = "claude";
@@ -134,7 +135,8 @@ impl Log {
         let mut log = Log::default();
         log.read_lanes(&reader, state_dir, store.is_some())?;
         log.read_hooks(&reader)?;
-        log.read_refusals(&reader)?;
+        log.read_guards(&reader)?;
+        log.read_refusals_before_there_were_guards(&reader)?;
         if store.is_some() {
             log.checks_offered = checks_offered(&reader)?;
         }
@@ -238,12 +240,19 @@ impl Log {
         Ok(())
     }
 
-    fn read_refusals(&mut self, reader: &Reader) -> anyhow::Result<()> {
-        for row in reader.events(&named(COMMAND_REFUSED))? {
-            if let Some(session) = text(&row.fields, "session") {
-                self.refused(session);
-                continue;
+    fn read_guards(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        for row in reader.events(&named(GUARD_FIRED))? {
+            if let Some((session, guard)) =
+                text(&row.fields, "session").zip(text(&row.fields, "guard"))
+            {
+                count(&mut self.heard.entry(session).or_default().guards, &guard);
             }
+        }
+        Ok(())
+    }
+
+    fn read_refusals_before_there_were_guards(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        for row in reader.events(&named(REFUSED_BEFORE_THERE_WERE_GUARDS))? {
             let field = |name: &str| row.fields[name].as_i64();
             let of_its_attempt = || {
                 self.lanes.iter().flat_map(|(session, runs)| {
@@ -258,7 +267,10 @@ impl Log {
                 .find(|(_, run)| run.effect.is_some() && run.effect == field("effect"))
                 .map(|(session, _)| session.clone());
             match its_own {
-                Some(session) => self.refused(session),
+                Some(session) => count(
+                    &mut self.heard.entry(session).or_default().guards,
+                    GUARD_THAT_REFUSES_IT_NOW,
+                ),
                 None => {
                     let may_be: Vec<String> = of_its_attempt()
                         .filter(|(_, run)| run.effect.is_none())
@@ -269,13 +281,6 @@ impl Log {
             }
         }
         Ok(())
-    }
-
-    fn refused(&mut self, session: String) {
-        count(
-            &mut self.heard.entry(session).or_default().guards,
-            REFUSES_COMMANDS,
-        );
     }
 
     pub(crate) fn lane_sessions(&self) -> impl Iterator<Item = (&str, Vec<PathBuf>)> {

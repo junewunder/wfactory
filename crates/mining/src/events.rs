@@ -238,9 +238,9 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: FACTS,
     },
     ReadEvent {
-        name: "shell.refused",
-        fields: &["unit", "attempt", "effect", "session"],
-        writer: Writer::PrivateCodeIn("crates/harness/src/offered.rs"),
+        name: "guard.fired",
+        fields: &["session", "guard"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
         reader: FACTS,
     },
     ReadEvent {
