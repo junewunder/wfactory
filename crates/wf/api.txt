@@ -208,7 +208,9 @@ field CandidateId::0: i64
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field Checkout::gh: &'a Gh
 field Checkout::root: &'a std::path::Path
+field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
 field ChecksAt::commit: String
