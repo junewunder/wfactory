@@ -319,6 +319,7 @@ impl Cx<'_> {
     fn owners_submission(&self, effect: i64) -> Result<Submission, Stop> {
         loop {
             self.fenced(self.store.sql()?)?;
+            self.unless_the_owner_stops_it()?;
             if let Some(submission) = self.take_submission(effect)? {
                 return Ok(submission);
             }

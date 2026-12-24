@@ -643,6 +643,7 @@ impl Stop {
     fn from_fence(error: tracker::Error) -> Stop {
         match error {
             tracker::Error::Stale { .. } | tracker::Error::NotLanding { .. } => Stop::ClaimLost,
+            tracker::Error::CalledOff { why, .. } => Stop::CalledOff { why },
             other => Stop::Broken(Error::Tracker(other)),
         }
     }
@@ -777,14 +778,25 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn recalling(&self) -> bool {
-        let Fence::Candidate(candidate) = self.fence else {
-            return false;
-        };
-        self.store.sql().is_ok_and(|conn| {
-            tracker::fence_candidate(conn, self.unit.id, candidate)
-                .is_ok_and(|unit| unit.state == machines::unit::State::Recalling)
-        })
+    fn unless_the_owner_stops_it(&self) -> Result<(), Stop> {
+        let conn = self.store.sql()?;
+        match self.fence {
+            Fence::Candidate(candidate) => {
+                let recalled = tracker::fence_candidate(conn, self.unit.id, candidate)
+                    .is_ok_and(|unit| unit.state == machines::unit::State::Recalling);
+                if recalled {
+                    Err(Stop::Recalled)
+                } else {
+                    Ok(())
+                }
+            }
+            Fence::Claim => {
+                match tracker::called_off(conn, self.unit.id, self.attempt).map_err(Error::from)? {
+                    Some(why) => Err(Stop::CalledOff { why }),
+                    None => Ok(()),
+                }
+            }
+        }
     }
 
     fn fenced(&self, conn: &rusqlite::Connection) -> Result<Unit, Stop> {

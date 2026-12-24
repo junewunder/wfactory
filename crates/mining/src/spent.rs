@@ -263,6 +263,9 @@ fn stretches(
             attempt = before.attempt + u32::from(event == UnitEvent::Claim);
         }
         let holder = match state {
+            UnitState::Parking | UnitState::Dropping => stretches
+                .last()
+                .map_or(moved.actor, |before| before.holder.clone()),
             UnitState::Landing | UnitState::Recalling => {
                 landers.get(&attempt).map_or(moved.actor, LanderOf::holder)
             }

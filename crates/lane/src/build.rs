@@ -1094,9 +1094,7 @@ impl Cx<'_> {
             waiting.logged = Some(now);
         }
         self.record_build_wait(waiting, || waits_for_builder(&build.name, key, by));
-        if self.recalling() {
-            return Err(Stop::Recalled);
-        }
+        self.unless_the_owner_stops_it()?;
         self.keep_lease(now)?;
         self.clock.sleep(self.settings.poll);
         Ok(())

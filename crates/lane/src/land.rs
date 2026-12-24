@@ -605,16 +605,15 @@ impl Cx<'_> {
     }
 
     fn push(&self, workspace: &Workspace, commit: &str, resuming: bool) -> Result<Pushed, Stop> {
-        let pushed = self.push_unless_recalled(workspace, commit, resuming)?;
-        pushed.ok_or(Stop::Recalled)
+        self.push_unless_stopped(workspace, commit, resuming)?
     }
 
-    fn push_unless_recalled(
+    fn push_unless_stopped(
         &self,
         workspace: &Workspace,
         commit: &str,
         resuming: bool,
-    ) -> Result<Option<Pushed>, Error> {
+    ) -> Result<Result<Pushed, Stop>, Error> {
         let git = self.git();
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
@@ -623,9 +622,12 @@ impl Cx<'_> {
         let contains = ["merge-base", "--is-ancestor", commit, &upstream];
         let ran = git.ran(path, &contains)?;
         match ran.code {
-            Some(0) => return Ok(Some(Pushed::Landed { already: true })),
-            Some(1) if resuming && self.recalling() => return Ok(None),
-            Some(1) => {}
+            Some(0) => return Ok(Ok(Pushed::Landed { already: true })),
+            Some(1) => {
+                if resuming && let Err(stop) = self.unless_the_owner_stops_it() {
+                    return Ok(Err(stop));
+                }
+            }
             _ => return Err(failed(path, &contains, &ran).into()),
         }
         self.refuse_to_bring_back(path, commit)?;
@@ -655,7 +657,7 @@ impl Cx<'_> {
         }
         let ran = git.ran(path, &push)?;
         if ran.code == Some(0) {
-            return Ok(Some(Pushed::Landed { already: false }));
+            return Ok(Ok(Pushed::Landed { already: false }));
         }
         if let Some(fence) = &fence {
             let mirror = crate::pull_request::pr_ref(self.unit.id);
@@ -669,7 +671,7 @@ impl Cx<'_> {
                 || ran.stderr.contains("stale info")
                 || ran.stderr.contains("atomic push failed"));
         if refused {
-            Ok(Some(Pushed::Moved))
+            Ok(Ok(Pushed::Moved))
         } else {
             Err(failed(path, &push, &ran).into())
         }

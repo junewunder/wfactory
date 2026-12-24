@@ -1352,7 +1352,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             }),
             (WaitsOn::Usage, _, _, Some(until)) => {
                 let held = all.iter().find(|unit| {
-                    unit.state == State::Claimed
+                    machines::unit::is_held(unit.state)
                         && unit.holder.as_deref() == Some(wait.holder.as_str())
                 });
                 paused.push(PausedLane {
@@ -1514,7 +1514,7 @@ pub fn status(
         *counts.entry(unit.state.to_string()).or_default() += 1;
     }
     let mut owner_sessions = Vec::new();
-    for unit in Tracker::new(store).list(Some(State::Claimed))? {
+    for unit in Tracker::new(store).held()? {
         let Some(holder) = unit
             .holder
             .clone()
@@ -1729,7 +1729,7 @@ fn running(
             latest.insert(tag.seat, job);
         }
     }
-    let claimed = Tracker::new(store).list(Some(State::Claimed))?;
+    let claimed = Tracker::new(store).held()?;
     let mut lanes: Vec<u32> = (1..=run.lanes).collect();
     lanes.extend(
         latest

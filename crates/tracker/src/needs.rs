@@ -105,7 +105,8 @@ pub(crate) const LEFT_RUNNING: &str = left_running!();
 
 pub(crate) const CLAIMABLE: &str = concat!(needs_met!(), " AND NOT ", left_running!());
 
-pub(crate) const IN_FLIGHT: &str = "state IN ('claimed', 'ready_to_land', 'landing', 'recalling')";
+pub(crate) const IN_FLIGHT: &str =
+    "state IN ('claimed', 'parking', 'dropping', 'ready_to_land', 'landing', 'recalling')";
 
 pub(crate) const WAITING_ON_BROKEN_BASE: &str = "(state = 'ready_to_land' AND candidate IN (SELECT id FROM candidate WHERE broken_base IS NOT NULL))";
 

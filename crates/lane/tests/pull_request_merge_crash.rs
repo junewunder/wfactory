@@ -142,6 +142,44 @@ fn killed_between_any_two_steps_the_lane_replays_to_one_pull_request_and_one_mer
     assert!(killed.len() > 10, "{}", killed.len());
 }
 
+#[test]
+fn a_unit_called_off_between_any_two_steps_is_done_exactly_when_its_pull_request_was_merged() {
+    let passes_on_github = || {
+        let world = World::with_a("factory");
+        world.harness.plan(SessionPlan::done("hello, world"));
+        std::fs::write(world.gh.state.join("checks"), PASSED_TEST).unwrap();
+        world
+    };
+    let ends = at_no_point_and_then_every_point(passes_on_github, World::work, |world, at| {
+        let harness = &world.harness;
+        if unit(harness, world.id).state != State::Claimed {
+            return None;
+        }
+        let commits = || support::git(&harness.origin, &["rev-list", "--count", "main"]);
+        let before = commits();
+        tracker::Tracker::new(&mut harness.store())
+            .park(world.id, "not this way", harness.clock.now())
+            .unwrap();
+        world.work(&*harness.clock);
+        assert_eq!(commits(), before, "merged after it was called off, {at:?}");
+        let end = if before == "2" {
+            State::Done
+        } else {
+            State::Parked
+        };
+        assert_eq!(
+            unit(harness, world.id).state,
+            end,
+            "killed at clock call {at:?}, {}",
+            support::crash_points::interrupted(harness)
+        );
+        Some(end)
+    });
+    for end in [State::Parked, State::Done] {
+        assert!(ends.contains(&Some(end)), "no crash ended {end}: {ends:?}");
+    }
+}
+
 const A_SETTLED_CONFLICT: [&str; 5] = [
     "pull_request_sync 1",
     "pull_request_resolve 1",

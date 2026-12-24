@@ -526,7 +526,9 @@ impl Cx<'_> {
         let now = self.clock.now();
         let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        refuse_unless_live(fence, change.sql(), unit, attempt)?;
+        if kind != tracker::PULL_REQUEST_LANDED_STEP {
+            refuse_unless_live(fence, change.sql(), unit, attempt)?;
+        }
         if let Some(used_up) =
             sessions_used_up(change.sql(), unit, kind, input, self.settings.max_sessions)?
         {
@@ -638,12 +640,23 @@ pub(crate) fn refuse_unless_live(
     if crate::fenced(fence, conn, unit, attempt)?.state == State::Recalling {
         return Err(Stop::Recalled);
     }
-    if fence == crate::Fence::Claim
-        && let Some(why) = tracker::not_counted(conn, unit, attempt).map_err(Error::from)?
-    {
-        return Err(Stop::CalledOff { why });
+    if fence == crate::Fence::Claim {
+        refuse_if_called_off(conn, unit, attempt)?;
     }
     Ok(())
+}
+
+fn refuse_if_called_off(
+    conn: &rusqlite::Connection,
+    unit: tracker::UnitId,
+    attempt: u32,
+) -> Result<(), Stop> {
+    let asked = tracker::called_off(conn, unit, attempt).map_err(Error::from)?;
+    let why = match asked {
+        Some(why) => Some(why),
+        None => tracker::not_counted(conn, unit, attempt).map_err(Error::from)?,
+    };
+    why.map_or(Ok(()), |why| Err(Stop::CalledOff { why }))
 }
 
 #[cfg(test)]

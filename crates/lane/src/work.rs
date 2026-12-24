@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs};
 use machines::Machine;
-use machines::unit::{State, holds_a_candidate};
+use machines::unit::{State, holds_a_candidate, is_held};
 use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
@@ -300,7 +300,7 @@ pub(crate) fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
         || units.iter().any(|found| {
             found.id == unit
                 && found.attempt == attempt
-                && matches!(found.state, State::Claimed | State::Waiting)
+                && (is_held(found.state) || found.state == State::Waiting)
         })
 }
 
@@ -562,8 +562,7 @@ fn remove_left_trees(
         }
         let git = git.in_trees_of(setup.store, unit, attempt);
         let found = look.units.iter().find(|found| found.id == unit);
-        let unfinished_unit =
-            found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
+        let unfinished_unit = found.is_some_and(|found| found.state != State::Done);
         if in_work_dir
             && unfinished_unit
             && is_work_tree_root(&git, &path)
@@ -1354,9 +1353,16 @@ pub fn expire_claims_of_gone_holders(
             false
         }
     };
-    Ok(Tracker::new(store)
+    let expired = Tracker::new(store)
         .with_max_attempts(max_attempts)
-        .expire(now, &gone)?)
+        .expire(now, &gone)?;
+    for dropped in expired.iter().filter(|unit| unit.state == State::Dropped) {
+        if let Some(fence) = tracker::fence_of(store.sql()?, dropped.id)? {
+            let why = format!("wf unit {} was dropped", dropped.id);
+            crate::draft_close::failed(store, &fence, &why, now)?;
+        }
+    }
+    Ok(expired)
 }
 
 pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {

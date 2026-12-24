@@ -202,11 +202,11 @@ impl Cx<'_> {
         let mut record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
-        self.unless_called_off()?;
+        self.unless_not_counted()?;
         if record.lost_tools {
             record =
                 self.review_with_its_tools_back(workspace, &selected.input, worker, &record)?;
-            self.unless_called_off()?;
+            self.unless_not_counted()?;
         }
         match record.reviewed {
             Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {

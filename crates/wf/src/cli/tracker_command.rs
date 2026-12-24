@@ -328,7 +328,8 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "Owner: set a queued, stuck or waiting-to-land unit aside until it is unparked; its candidate is kept for the next attempt"
+        about = "Owner: set a queued, claimed, stuck or waiting-to-land unit aside until it is unparked; its work is kept for the next attempt",
+        after_help = "A unit a lane works on is called off: it is parking until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked, the attempt does not count, and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit the lander is landing is recalled instead."
     )]
     Park {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
@@ -340,6 +341,13 @@ pub enum TrackerCommand {
             help = "Why it waits: Cx::previous_attempt gives it to the next attempt's program"
         )]
         note: String,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = parse_duration,
+            help = "When a lane works the unit, wait this long at most, such as 2m, for its attempt to end, and say how it did. Past it the command fails and the call stands"
+        )]
+        wait: Option<SignedDuration>,
     },
     #[command(
         about = "Owner: stop the landing of a unit the lander is landing; it ends parked with its candidate kept, or done if the push already landed",
@@ -383,12 +391,22 @@ pub enum TrackerCommand {
         )]
         note: String,
     },
-    #[command(about = "Owner: drop a queued, stuck, parked or waiting-to-land unit for good")]
+    #[command(
+        about = "Owner: drop a queued, claimed, stuck, parked or waiting-to-land unit for good",
+        after_help = "A unit a lane works on is called off as by tracker park, and is dropping until its lane has stopped it. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end."
+    )]
     Drop {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
         id: UnitName,
         #[arg(long, alias = "why", default_value = "", help = "Why it is dropped")]
         note: String,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = parse_duration,
+            help = "When a lane works the unit, wait this long at most, such as 2m, for its attempt to end, and say how it did. Past it the command fails and the call stands"
+        )]
+        wait: Option<SignedDuration>,
     },
 }
 

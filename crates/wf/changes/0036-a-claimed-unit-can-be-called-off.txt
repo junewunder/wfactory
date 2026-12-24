@@ -1,0 +1,3 @@
+What changed: `tracker park` and `tracker drop` take a unit a lane works on. UnitState::Parking and UnitState::Dropping are new variants: the unit is in one of them, still held by its lane, until the lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked or dropped, and the attempt does not count. A unit that finishes or lands first is done. The counts in `status --json` have `parking` and `dropping` too.
+
+What to do: Handle UnitState::Parking and UnitState::Dropping where you match every state, as you handle Claimed: a lane still holds the unit. A program needs no change: its call ends in Stop::CalledOff, which it passes on with `?`.

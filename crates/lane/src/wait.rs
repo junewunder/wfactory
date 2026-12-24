@@ -487,7 +487,7 @@ impl Cx<'_> {
                 }
             }
             if let Err(stop) = self.keep_lease(now) {
-                self.stop_job(id, "the claim on its unit was lost");
+                self.stop_job(id, &stop.to_string());
                 return Err(stop);
             }
             self.clock.sleep(self.settings.poll);
@@ -714,9 +714,10 @@ impl Cx<'_> {
 
     pub(crate) fn keep_lease(&mut self, now: jiff::Timestamp) -> Result<(), Stop> {
         let unit = self.fenced(self.store.sql()?)?;
-        if unit.state != machines::unit::State::Claimed {
+        if !machines::unit::is_held(unit.state) {
             return Ok(());
         }
+        self.unless_the_owner_stops_it()?;
         let remaining = unit
             .lease_until
             .map_or(SignedDuration::ZERO, |until| until.duration_since(now));

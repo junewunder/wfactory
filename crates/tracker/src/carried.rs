@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use machines::unit::{Event, State};
+use machines::unit::{Event, State, is_held};
 use rusqlite::{Connection, OptionalExtension, params};
 use store::Change;
 
@@ -141,7 +141,7 @@ pub fn settle_carried(
     let mut unit = load(change.sql(), id)?;
     let candidate = unit.candidate;
     let stood = unit.state;
-    if matches!(stood, State::Claimed | State::Waiting)
+    if (is_held(stood) || stood == State::Waiting)
         && matches!(to, Settles::Resumes | Settles::SetAside)
     {
         runs::mark_not_counted(change.sql(), id, unit.attempt, note, None, now)?;

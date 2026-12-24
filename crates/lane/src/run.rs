@@ -1,3 +1,4 @@
+use machines::unit::State;
 use tracker::{Claim, Tracker, Unit, UnitId};
 
 use crate::fence::{Held, Site};
@@ -315,6 +316,12 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
         Settle::HandedOff { .. } | Settle::Suspended { .. } | Settle::Nothing => Ok(None),
     }
     .map_err(Error::from);
+    if let (Ok(Some(ended)), Settle::Release { reason } | Settle::Escalate { reason }) =
+        (&wrote, &settle)
+        && ended.state == State::Dropped
+    {
+        close_fence_pull_request(setup, unit.id, claim.attempt, reason);
+    }
     let settled = Settled {
         unit: unit.id,
         attempt: claim.attempt,

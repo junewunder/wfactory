@@ -218,6 +218,65 @@ fn park_and_unpark_through_the_binary() {
     assert_eq!(events, vec!["park", "unpark", "claim"]);
 }
 
+fn called_off_while_it_waits(call: &str, settle: &[&str]) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "one"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "by-hand"]);
+    let waiting = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
+        .args(["tracker", call, "1", "--wait", "2m"])
+        .env("WF_STATE_DIR", state_dir)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    test_services::until("the claimed unit is called off", || {
+        wf_json(state_dir, &["tracker", "show", "1"])["unit"]["state"] != "claimed"
+    });
+    wf(state_dir, settle);
+    let ended = waiting.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    String::from_utf8(ended.stdout).unwrap()
+}
+
+#[test]
+fn a_call_that_waits_says_how_the_claimed_unit_ended() {
+    let release = [
+        "tracker",
+        "release",
+        "1",
+        "--attempt",
+        "1",
+        "--reason",
+        "stopped",
+    ];
+    let finish = ["tracker", "finish", "1", "--attempt", "1"];
+    let done = "it finished before it could be called off, so it is done";
+    for (call, settle, says) in [
+        ("park", &release[..], "parked"),
+        ("drop", &release, "dropped"),
+        ("park", &finish, done),
+        ("drop", &finish, done),
+    ] {
+        let said = called_off_while_it_waits(call, settle);
+        assert!(said.contains(says), "{call} then {settle:?}: {said}");
+    }
+}
+
+#[test]
+fn a_claimed_unit_is_called_off_at_once_and_a_wait_that_runs_out_leaves_the_call_standing() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path();
+    wf(state_dir, &["tracker", "add", "one"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "by-hand"]);
+    let said = String::from_utf8(wf(state_dir, &["tracker", "park", "1"]).stdout).unwrap();
+    assert!(said.contains("its attempt was called off"), "{said}");
+    let late = failing(state_dir, &["tracker", "drop", "1", "--wait", "1s"]);
+    let late = String::from_utf8(late.stderr).unwrap();
+    assert!(late.contains("the call stands"), "{late}");
+    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    assert_eq!(shown["unit"]["state"], "dropping");
+}
+
 #[test]
 fn by_is_logged_through_the_binary_and_the_owners_own_output_does_not_mention_it() {
     let temp = tempfile::tempdir().unwrap();
