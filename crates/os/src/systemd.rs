@@ -29,6 +29,8 @@ const OBSERVE: [&str; 4] = ["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES
 
 const NOT_LOADED: &str = "not loaded";
 
+const LEFT_LOADED_PROPERTIES: &str = "LoadState,ActiveState";
+
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
 
 const UNLOAD_LOOKS: u32 = 10;
@@ -238,21 +240,28 @@ impl Systemd {
     fn until_unloaded(&self, name: &JobName) -> Result<(), ForgetError> {
         let unit = name.systemd_unit();
         let mut looks_left = UNLOAD_LOOKS;
+        let mut failure_kept = true;
         loop {
-            let ran = self.systemctl_reads(&["show", "-p", "LoadState"], &unit)?;
+            let ran = self.systemctl_reads(&["show", "-p", LEFT_LOADED_PROPERTIES], &unit)?;
             if !ran.succeeded() {
                 return Err(ForgetError::Failed {
                     why: refusal(&format!("systemctl show {unit}"), &ran),
                 });
             }
-            if ran.stdout.trim() == "LoadState=not-found" {
+            let shows = |property: &str| ran.stdout.lines().any(|line| line == property);
+            if shows("LoadState=not-found") {
                 return Ok(());
+            }
+            if failure_kept && shows("ActiveState=failed") {
+                self.forget_call(&["reset-failed"], name, self.limit)?;
+                failure_kept = false;
+                continue;
             }
             if looks_left == 0 {
                 return Err(ForgetError::Failed {
                     why: format!(
                         "{unit} stopped but was still loaded after {UNLOAD_LOOKS} more looks {UNLOAD_POLL:?} apart: {}",
-                        ran.stdout.trim()
+                        ran.stdout.trim().replace('\n', " ")
                     ),
                 });
             }
@@ -420,7 +429,6 @@ impl Os for Systemd {
             None => self.stop_timeout_of(name)?,
         };
         self.forget_call(&["stop"], name, stop_timeout.saturating_add(self.limit))?;
-        self.forget_call(&["reset-failed"], name, self.limit)?;
         self.until_unloaded(name)
     }
 
