@@ -7,8 +7,8 @@ use wf::{Outcome, Value, json};
 
 use super::support::{self, Reading, Readings};
 use super::{
-    FAILED, Factory, SessionPlan, Submitted, finds, passes, stops, wrote, wrote_repaired_and_fixed,
-    wrote_repaired_and_fixed_reading,
+    ASKED_WHAT_ELSE, FAILED, Factory, SessionPlan, Submitted, finds, passes, stops, wrote,
+    wrote_repaired_and_fixed, wrote_repaired_and_fixed_reading,
 };
 use crate::arm;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
@@ -97,7 +97,10 @@ fn an_issue_planned_by_three_agents_lands_and_its_fix_session_is_told_of_the_oth
     for plan in ["say hello", "say hi", "wave"] {
         factory.session(SessionPlan::says(Submitted::Done, plan));
     }
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 9]);
+    assert_eq!(
+        wrote_repaired_and_fixed(&factory),
+        ["claude"; 9 + ASKED_WHAT_ELSE]
+    );
     let starts = support::starts_of(&factory.harness, "claude");
     for planner in &starts[..3] {
         assert_eq!(
@@ -106,7 +109,7 @@ fn an_issue_planned_by_three_agents_lands_and_its_fix_session_is_told_of_the_oth
             "Start a planner read-only"
         );
     }
-    let fix = support::prompt_of(&starts[7]);
+    let fix = support::prompt_of(&starts[7 + ASKED_WHAT_ELSE]);
     for part in [
         "If a review's findings are among what the pull request needs",
         "`.wf-gathered/plan-3.md`",
@@ -141,8 +144,11 @@ fn each_session_after_a_refused_fix_is_told_to_read_the_plans_not_built() {
         "{settled:?}"
     );
     let starts = support::starts_of(&factory.harness, "claude");
-    assert_eq!(starts.len(), 10);
-    for (at, findings) in [(7, "say it louder"), (9, "still too quiet")] {
+    assert_eq!(starts.len(), 10 + 2 * ASKED_WHAT_ELSE);
+    for (at, findings) in [
+        (7 + ASKED_WHAT_ELSE, "say it louder"),
+        (9 + 2 * ASKED_WHAT_ELSE, "still too quiet"),
+    ] {
         let prompt = support::prompt_of(&starts[at]);
         let (told, needed) = prompt.split_once(lane::FIX_HEADING).unwrap();
         assert!(needed.contains(lane::REFUSED_FIX_FINDINGS), "{prompt}");
@@ -191,7 +197,7 @@ impl Landed {
 
     fn reviews_settings_and_gates(&self) -> impl PartialEq + std::fmt::Debug + use<> {
         let sessions = self.sessions();
-        let reviews = [1, 3, 5].map(|at| {
+        let reviews = [1, 3 + ASKED_WHAT_ELSE, 5 + ASKED_WHAT_ELSE].map(|at| {
             let review = &sessions[at];
             let model = support::arg_after(review, "--model").map(String::from);
             (without_commits(support::prompt_of(review)), model)
@@ -213,7 +219,7 @@ impl Landed {
     }
 
     fn every_session_was_claudes_and_no_plan_was_read(&self) {
-        assert_eq!(self.asked, ["claude"; 6]);
+        assert_eq!(self.asked, ["claude"; 6 + ASKED_WHAT_ELSE]);
         assert_eq!(self.factory.body().matches("Review").count(), 0);
         let observed: i64 = self
             .factory
@@ -243,7 +249,12 @@ impl Landed {
                 .collect()
         };
         let records = named(crate::ASSIGNMENT);
-        assert_eq!(records.len(), self.asked.len(), "{:?}", self.read);
+        assert_eq!(
+            records.len() + ASKED_WHAT_ELSE,
+            self.asked.len(),
+            "{:?}",
+            self.read
+        );
         assert!(records[0].contains(WHY_IT_WAS_ASKED), "{}", records[0]);
         assert!(
             records.iter().all(|record| *record == records[0]),

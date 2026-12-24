@@ -19,6 +19,7 @@ The person the factory works for is its **owner**.
   Each step is journaled, so a killed program replays to where it stopped.
   Read what a step's input depends on in the work tree, such as the checks a session may run, with `cx.observe`: a replay answers with the reading it journaled, since by then the tree holds what the session wrote.
   Another process may finish an attempt, as a lane does for a unit an owner's session took, so a step that depends on a process's own settings asks `cx.went_on_without_observing` first: true means the attempt began without that reading and must go on without it.
+  A check on random inputs takes its seed from a `cx.observe` made after the session has submitted, passed in the check's command, so that no session can find it and the lander uses the one the lane passed with.
 - **Check**: a command whose exit status judges the work.
   A session's word never does.
 - **Lane**: a process that takes one unit at a time and runs its program in a git work tree of its own.
@@ -38,6 +39,9 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   Reviews always start fresh and read-only.
+  With `ReviewAsk::asks_what_else`, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse, within the time left of the review's limit.
+  What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
+  This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
   A conversation stays with the worker and work tree that started it.
   To change workers, pass the task and findings explicitly.
@@ -213,6 +217,7 @@ Everything it promises nothing about is the factory's own Rust.
   A run that stops during the wait stays stopped, and nothing moves.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, or on another wf build's journal, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
+  Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.

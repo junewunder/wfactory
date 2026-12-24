@@ -77,13 +77,21 @@ pub struct SessionsUsedUp {
     pub ceiling: u32,
 }
 
+const CONTINUES: &str = "continues";
+
 fn sessions_used_up(
     conn: &rusqlite::Connection,
     unit: tracker::UnitId,
     kind: &str,
+    input: &Value,
     ceiling: Option<u32>,
 ) -> Result<Option<SessionsUsedUp>, Error> {
-    let Some(ceiling) = ceiling.filter(|_| matches!(kind, SESSION_STEP | REVIEW_STEP)) else {
+    let counts = match kind {
+        SESSION_STEP => true,
+        REVIEW_STEP => input.get(CONTINUES).is_none(),
+        _ => false,
+    };
+    let Some(ceiling) = ceiling.filter(|_| counts) else {
         return Ok(None);
     };
     let started = tracker::sessions_since_requeue(conn, unit)?;
@@ -514,7 +522,7 @@ impl Cx<'_> {
         let change = self.store.change().map_err(Error::from)?;
         refuse_unless_live(fence, change.sql(), unit, attempt)?;
         if let Some(used_up) =
-            sessions_used_up(change.sql(), unit, kind, self.settings.max_sessions)?
+            sessions_used_up(change.sql(), unit, kind, input, self.settings.max_sessions)?
         {
             self.sessions_used_up = Some(used_up);
             return Err(Stop::SessionsUsedUp(used_up));
@@ -673,8 +681,10 @@ mod tests {
                 read_first: Vec::new(),
                 time_limit: SignedDuration::from_mins(10),
                 worker: None,
+                asks_what_else: false,
             },
             commit: String::from("abc"),
+            continues: None,
         };
         assert_eq!(
             serde_json::to_string(&crate::session::Selected::new(
