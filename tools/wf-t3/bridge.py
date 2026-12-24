@@ -6,12 +6,15 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            block until any machine of ROOT reports news in the wake tier
                                            or a new fault, or N minutes pass. A machine
                                            that does not answer at all is a fault at once, one whose
-                                           status took too long only when the next look is slow too. The default doubles from 30 minutes up to 4 hours after
-                                           each time wake, even with summary items. Print what happened
+                                           status took too long only when the next look is slow too. The default doubles from 20 minutes up to 110 after
+                                           each time wake, even with summary items. It can print up to 4 minutes
+                                           after N, so whatever runs it must allow longer. Print what happened
                                            by machine, including which faults cleared and how its last
                                            hours compare with the day before (spent trend), then
                                            "woke: news" or "woke: time". The last line is always the
                                            guide's path and when to read it again. Always exit 0.
+                                           Stopped by a signal, print only the machines it could
+                                           not reach and the guide's line, or nothing if it reached all.
                                            With NAME, wait as that overseer: once the local factory says
                                            another attends, print the superseded line and move no cursor
   python3 bridge.py waiting ROOT FACTORY --attended-by NAME
@@ -79,7 +82,9 @@ FAULTS_EVERY = 5*60
 STATUS_LIMIT = 40
 SLOW_LOOKS_TO_WAKE = 2
 TREND_LIMIT = 20
-WAIT_MINUTES = (30, 60, 120, 240)
+MINUTE = 60
+NEWS_GRACE = 2*60
+WAIT_MINUTES = (20, 40, 80, 110)
 DAILY_REPORT_AT = '09:00'
 BACKSTOP_EVERY = 60*60
 
@@ -423,6 +428,12 @@ def wait_minutes(recent, overseer=None):
         if quiet == len(WAIT_MINUTES) - 1:
             break
     return WAIT_MINUTES[quiet]
+
+
+def longest_wait(minutes):
+    """The seconds within which a wait of this limit has printed, however slow the machines are.
+    A status can take its whole limit three times: in a look begun just before the deadline, in the last look, and when asked who attends."""
+    return minutes*MINUTE + NEWS_GRACE + 3*STATUS_LIMIT
 
 
 def newest_wakes():
@@ -837,7 +848,7 @@ def report():
         print('\n  - '.join(['Not read, so what is said of it may be old or missing:', *unread]))
     if wait := last_wait():
         print(f'The overseer\'s last wait on record ended {ago(wait["ended"])} (by {wait.get("ended_by")}, as {wait.get("overseer") or "no name"}). '
-              f'A wait lasts at most {WAIT_MINUTES[-1] // 60} hours unless told otherwise.')
+              f'A wait lasts at most {WAIT_MINUTES[-1]} minutes unless told otherwise.')
     else:
         print('No wait of an overseer is on record.')
     for name, view in seen.items():
@@ -890,11 +901,16 @@ def watch(record, minutes, overseer, before_names):
         ignore_stops()
         for p in procs.values():
             kill(p)
-        sys.exit(0)
+        try:
+            if not record['ended'] and (missed := {name: value for name, (state, value) in outcome.items() if state == 'unreachable'} | unreachable):
+                end(record, 'stopped', '\n'.join(['stopped by a signal. It could not reach:',
+                                                  *(f'  {name} ({host(name, every[name])}): {reason}' for name, reason in missed.items())]))
+        finally:
+            sys.exit(0)
 
+    every, unreachable = machines(), {}
     signal.signal(signal.SIGTERM, stop_children)
     signal.signal(signal.SIGHUP, stop_children)
-    every = machines()
     cursors = read(BASE/'cursors.json')
     record['machines'] = {name: dict(host=host(name, command), cursor_before=cursors.get(name), cursor_after=cursors.get(name),
                                      state='not_asked', items=[], new_faults=[], cleared_faults=[]) for name, command in every.items()}
@@ -940,8 +956,9 @@ def watch(record, minutes, overseer, before_names):
         return {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
 
     def look():
-        nonlocal slow_looks
+        nonlocal slow_looks, unreachable
         looked = views(every=asked) if (asked := reachable()) else {}
+        unreachable = {name: view['error'] for name, view in looked.items() if view.get('unreachable')}
         slow_looks = {name: slow_looks.get(name, 0) + 1 for name, view in looked.items() if view.get('slow')}
         return looked
 
@@ -956,7 +973,7 @@ def watch(record, minutes, overseer, before_names):
                 updated[name] = [key for key in before if key not in cleared] + [f['key'] for f in new]
         return changes, updated
 
-    deadline = began + minutes*60 + 120
+    deadline = began + minutes*MINUTE + NEWS_GRACE
     next_look = began + FAULTS_EVERY
     try:
         while procs and not woke and not by and time.monotonic() < deadline:
@@ -999,7 +1016,7 @@ def watch(record, minutes, overseer, before_names):
         end(record, 'superseded', superseded_line(by))
         return {}, {}
     if not woke and all(o[0] in ('unreachable', 'news_error', 'superseded') for o in outcome.values()):
-        time.sleep(max(0, began + minutes*60 - time.monotonic()))
+        time.sleep(max(0, began + minutes*MINUTE - time.monotonic()))
     with ThreadPoolExecutor(1) as beside:
         trended = beside.submit(trends, reachable())
         if seen is None:
@@ -1152,7 +1169,7 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(prog='bridge.py wait')
         parser.add_argument('root')
         parser.add_argument('factory')
-        parser.add_argument('--minutes', type=int, help='Override the wait limit, which doubles from 30 minutes to 4 hours after time wakes.')
+        parser.add_argument('--minutes', type=int, help='Override the wait limit, which doubles from 20 minutes to 110 after time wakes. Allow the command itself 5 minutes more.')
         parser.add_argument('--attended-by', metavar='NAME')
         parser.add_argument('--generation', help=argparse.SUPPRESS)
         a = parser.parse_args(argv[1:])
