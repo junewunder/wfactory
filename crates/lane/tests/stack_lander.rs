@@ -5,7 +5,7 @@ mod support;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use jiff::SignedDuration;
 use jobs::{JobId, Jobs, Request};
@@ -15,6 +15,7 @@ use lane::{
     Verdict, WhenRedAtBase, WordsFrom,
 };
 use machines::Machine;
+use support::crash_points::{self, at_every_point};
 use support::fake_gh::FakeGh;
 use support::{Harness, SessionPlan, captured, exited, run_check};
 
@@ -57,8 +58,20 @@ impl Stacks {
     }
 
     fn pushes(&self, branch: &str, from: &str, file: &str, content: &str) -> String {
+        self.pushes_change(branch, from, file, |path| {
+            std::fs::write(path, content).unwrap();
+        })
+    }
+
+    fn pushes_change(
+        &self,
+        branch: &str,
+        from: &str,
+        file: &str,
+        change: impl Fn(&Path),
+    ) -> String {
         support::git(&self.writer, &["checkout", "-q", "-B", branch, from]);
-        std::fs::write(self.writer.join(file), content).unwrap();
+        change(&self.writer.join(file));
         support::git(&self.writer, &["add", "-A"]);
         support::git(&self.writer, &["commit", "-q", "-m", file]);
         support::git(&self.writer, &["push", "-q", "origin", branch]);
@@ -68,6 +81,13 @@ impl Stacks {
     fn opens(&self, branch: &str, file: &str, content: &str) -> (u64, String) {
         let from = support::git(&self.writer, &["rev-parse", "origin/main"]);
         let head = support::commits_straight_to(&self.harness.origin, branch, &from, file, content);
+        (self.gh.opened(branch, file), head)
+    }
+
+    fn opens_deleting(&self, branch: &str, file: &str) -> (u64, String) {
+        let head = self.pushes_change(branch, "origin/main", file, |path| {
+            std::fs::remove_file(path).unwrap();
+        });
         (self.gh.opened(branch, file), head)
     }
 
@@ -504,6 +524,33 @@ fn two_that_each_add_a_line_to_one_list_land_in_one_stack_with_the_base_branchs_
     assert_eq!(of_main("main^2"), added[1].1);
     assert_eq!(of_main("main^1^2"), added[0].1);
     assert_eq!(of_main("main^1^1"), base);
+}
+
+fn keeps_it_deleted(tree: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(tree, &["rm", "-q", "-f", "--", file]);
+    }
+    Ok(())
+}
+
+#[test]
+fn one_that_changed_a_file_another_in_its_stack_deletes_lands_without_it_when_a_resolver_deletes_it()
+ {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    let (deletes, head) = stacks.opens_deleting("wf/deletes", LIST);
+    stacks.gh.has_status(&head, GATE, "success");
+    let (changes, _) = stacks.finishes_adding("zebra");
+    let round = stacks.round_of(&mut stacks.lander_with(keeps_it_deleted));
+    assert!(round.conflicts.is_empty(), "{round:?}");
+    assert_eq!(
+        round.landed[0].pull_requests,
+        [deletes, changes],
+        "{round:?}"
+    );
+    stacks.assert_merged(changes);
+    let files = support::git(&stacks.harness.origin, &["ls-tree", "--name-only", "main"]);
+    assert!(!files.lines().any(|file| file == LIST), "{files}");
 }
 
 #[test]
@@ -1350,20 +1397,28 @@ fn a_new_lander_takes_back_what_a_killed_one_said_and_leaves_what_another_machin
     assert_eq!(stacks.said_to_be_checked(), [(tip, 99)]);
 }
 
-fn killed_after_command(at: usize, notices_late: bool) -> bool {
+fn killed_after_command(at: Option<u32>, notices_late: bool) -> bool {
     let stacks = Stacks::new();
     stacks.finishes("one.txt");
     stacks.finishes(BAD);
     if notices_late {
         stacks.gh.has_not_noticed_pushed_merges();
     }
-    let ran = AtomicUsize::new(0);
-    let killed = support::killed_after(
-        move |_| ran.fetch_add(1, Ordering::SeqCst) == at,
-        || {
-            stacks.round();
-        },
-    );
+    let killed = match at {
+        None => {
+            support::after_each_command(|_| crash_points::pass_a_point(), || stacks.round());
+            false
+        }
+        Some(at) => {
+            let ran = AtomicU32::new(0);
+            support::killed_after(
+                move |_| ran.fetch_add(1, Ordering::SeqCst) == at,
+                || {
+                    stacks.round();
+                },
+            )
+        }
+    };
     let mut lander = stacks.lander();
     stacks.round_of(&mut lander);
     stacks.gh.notices_pushed_merges();
@@ -1372,35 +1427,28 @@ fn killed_after_command(at: usize, notices_late: bool) -> bool {
     stacks.assert_left(2);
     assert!(
         stacks.gated.borrow().contains(&stacks.tip()),
-        "killed after command {at}"
+        "killed after command {at:?}"
     );
-    assert_eq!(stacks.failures_posted(), 1, "killed after command {at}");
+    assert_eq!(stacks.failures_posted(), 1, "killed after command {at:?}");
     assert!(
         (1..=2).contains(&stacks.comments().len()),
-        "killed after command {at}"
+        "killed after command {at:?}"
     );
     killed
 }
 
 #[test]
 fn killed_after_any_command_and_started_again_the_lander_lands_each_pull_request_once() {
-    let mut at = 0;
-    loop {
-        let killed: Vec<bool> = std::thread::scope(|scope| {
-            let sweeps: Vec<_> = (at..at + 16)
-                .map(|at| scope.spawn(move || killed_after_command(at, at % 2 == 1)))
-                .collect();
-            sweeps
-                .into_iter()
-                .map(|sweep| sweep.join().unwrap())
-                .collect()
-        });
-        at += killed.len();
-        if killed.contains(&false) {
-            break;
+    for notices_late in [false, true] {
+        killed_after_command(None, notices_late);
+        let commands = crash_points::passed_points();
+        assert!(commands.passed > 32, "{commands}");
+        for (at, killed) in
+            at_every_point(&commands, |at| killed_after_command(Some(at), notices_late))
+        {
+            assert!(killed, "command {at} of {commands} did not kill");
         }
     }
-    assert!(at > 32, "{at}");
 }
 
 #[test]

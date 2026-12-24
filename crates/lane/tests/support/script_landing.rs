@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -21,7 +21,7 @@ use crate::support::fake_gh::FakeGh;
 use crate::support::{self, Harness, SessionPlan, exited, git, prompt_of};
 
 const KIND: &str = "change";
-const POLL: SignedDuration = SignedDuration::from_millis(5);
+const POLL: SignedDuration = SignedDuration::from_millis(50);
 const LONGEST_SLEEP: SignedDuration = SignedDuration::from_mins(15);
 const MORE_RECHECKS_THAN_ANY_SCRIPT_HAS_CHANGES: u32 = 1000;
 pub const LANDS_HOWEVER_OFTEN_THE_BASE_MOVES: Program =
@@ -111,6 +111,7 @@ pub struct Landing {
     pub asked: Vec<String>,
     pub stacks: Stacks,
     pub checks: Vec<CheckRan>,
+    walked: OnceLock<PathBuf>,
 }
 
 pub fn works_its_change(script: &Script, change: &Change, spec: &JobSpec) -> SessionPlan {
@@ -430,6 +431,9 @@ pub fn land_in(
         })
         .collect();
     let asked = gh.calls();
+    if race.lands_stacks {
+        gh.notices_what_was_pushed();
+    }
     let checks = checks.lock().unwrap().clone();
     Landing {
         harness,
@@ -440,6 +444,7 @@ pub fn land_in(
         asked,
         stacks,
         checks,
+        walked: OnceLock::new(),
     }
 }
 
@@ -560,6 +565,17 @@ fn lines_changed_by(change: &Change) -> ChangedLines {
 }
 
 impl Landing {
+    fn tree_at(&self, commit: &str) -> &Path {
+        let tree = self.walked.get_or_init(|| {
+            let dir = self.harness.dir.path();
+            let origin = self.harness.origin.to_str().unwrap();
+            git(dir, &["clone", "-q", "--no-checkout", origin, "walked"]);
+            dir.join("walked")
+        });
+        git(tree, &["checkout", "-q", "--detach", commit]);
+        tree
+    }
+
     pub fn commits_on_the_default_branch(&self) -> Vec<String> {
         let range = format!("{}..{}", self.repository.base_commit, synthetic::BRANCH);
         let listed = git(
@@ -581,7 +597,8 @@ impl Landing {
         let [number] = numbers[..] else {
             panic!("{change} opened {numbers:?}, not one pull request");
         };
-        assert_eq!(self.gh.state_of(number), "MERGED", "{change}'s #{number}");
+        let state = self.gh.pr_file(number, "state");
+        assert_eq!(state, "MERGED", "{change}'s #{number}");
         self.gh.merge_commit(number)
     }
 
@@ -713,17 +730,13 @@ impl Landing {
     }
 
     fn lost_or_unexplained(&self) -> Vec<String> {
-        let around = tempfile::tempdir().unwrap();
-        let origin = self.harness.origin.to_str().unwrap();
-        git(around.path(), &["clone", "-q", origin, "ended"]);
-        let tree = around.path().join("ended");
         let is_on = |change: &Change, branch: &str| {
-            let tip = format!("refs/remotes/origin/{branch}");
-            if git(&tree, &["for-each-ref", &tip]).is_empty() {
-                return false;
-            }
-            git(&tree, &["checkout", "-q", "--detach", &tip]);
-            change.is_held_by(&tree).unwrap()
+            let tip = format!("refs/heads/{branch}");
+            let tip = git(
+                &self.harness.origin,
+                &["for-each-ref", "--format=%(objectname)", &tip],
+            );
+            !tip.is_empty() && change.is_held_by(self.tree_at(&tip)).unwrap()
         };
         self.script
             .changes()
@@ -856,14 +869,9 @@ impl Landing {
     }
 
     pub fn commits_the_check_fails_at(&self) -> Vec<(String, String)> {
-        let dir = self.harness.dir.path();
-        let origin = self.harness.origin.to_str().unwrap();
-        git(dir, &["clone", "-q", origin, "walked"]);
-        let tree = dir.join("walked");
         let mut failing = Vec::new();
         for commit in self.commits_on_the_default_branch() {
-            git(&tree, &["checkout", "-q", "--detach", &commit]);
-            let ran = runs_the_check_in(&tree);
+            let ran = runs_the_check_in(self.tree_at(&commit));
             if !ran.status.success() {
                 failing.push((commit, String::from_utf8(ran.stdout).unwrap()));
             }

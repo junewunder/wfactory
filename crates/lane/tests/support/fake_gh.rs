@@ -217,8 +217,12 @@ impl FakeGh {
     }
 
     pub fn state_of(&self, number: u64) -> String {
-        self.run(&["api", "rate_limit"]);
+        self.notices_what_was_pushed();
         self.pr_file(number, "state")
+    }
+
+    pub fn notices_what_was_pushed(&self) {
+        self.run(&["api", "rate_limit"]);
     }
 
     pub fn opened(&self, branch: &str, title: &str) -> u64 {
