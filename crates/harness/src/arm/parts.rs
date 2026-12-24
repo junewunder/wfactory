@@ -1,6 +1,8 @@
 use wf::WorkerChoice;
 
-use crate::arm::Arm;
+use crate::arm::{
+    Arm, FIX, FIX_WITHOUT_FIRST_INPUTS, PROMPT, PROMPT_WITHOUT_FIRST_INPUTS, Wording,
+};
 use crate::plan_first;
 
 impl Arm {
@@ -13,7 +15,7 @@ impl Arm {
             checks,
             jobs,
             first_inputs,
-            wording,
+            wording: _,
             guides,
             plan_first,
             three_plans,
@@ -48,7 +50,11 @@ impl Arm {
             [
                 ("first inputs", *first_inputs != other.first_inputs),
                 ("ground rules", rules.text() != other.rules.text()),
-                ("prompt", *wording != other.wording),
+                (
+                    "prompt",
+                    self.wording_but_for_the_first_inputs()
+                        != other.wording_but_for_the_first_inputs(),
+                ),
                 (
                     "worker",
                     self.worker_but_for_a_hidden_tool() != other.worker_but_for_a_hidden_tool(),
@@ -62,6 +68,19 @@ impl Arm {
             .map(|(part, _)| part.to_owned()),
         );
         parts
+    }
+
+    fn wording_but_for_the_first_inputs(&self) -> Wording {
+        let mut wording = self.wording.clone();
+        if self.first_inputs.are_none() {
+            if wording.prompt == PROMPT_WITHOUT_FIRST_INPUTS {
+                wording.prompt = PROMPT;
+            }
+            if wording.fix == FIX_WITHOUT_FIRST_INPUTS {
+                wording.fix = FIX;
+            }
+        }
+        wording
     }
 
     fn worker_but_for_a_hidden_tool(&self) -> WorkerChoice {

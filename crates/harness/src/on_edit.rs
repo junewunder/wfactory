@@ -5,7 +5,7 @@ use wf::anyhow::{self, Context};
 use wf::{Hand, UnitId, Value, json};
 
 use crate::guide::Guide;
-use crate::{arm, offered};
+use crate::{offered, second_arm};
 
 pub const TOOLS: [&str; 2] = ["Edit", "Write"];
 pub const DELIVERED: &str = "guide.delivered";
@@ -37,7 +37,8 @@ pub fn deliver(hand: &mut Hand<'_>, edited: &Edited) -> anyhow::Result<()> {
         return Ok(());
     };
     let (unit, _) = hand.tracker().show(UnitId(session.unit))?;
-    let arm = arm::named_by(&unit)?.map_err(|unknown| anyhow::anyhow!(unknown.in_a_payload()))?;
+    let arm = second_arm::arm_of(hand.state_dir(), &unit)?
+        .map_err(|unknown| anyhow::anyhow!(unknown.in_a_payload()))?;
     let called_for: Vec<&Guide> = arm.guides.on_edit_of(&path).collect();
     if called_for.is_empty() {
         return Ok(());

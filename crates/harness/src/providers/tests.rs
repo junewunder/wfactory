@@ -3,6 +3,7 @@
 mod arms;
 mod corrections;
 mod guides;
+mod second_arm;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
 mod told;
@@ -21,9 +22,10 @@ use wf::{Cx, Gh, IssueRef, Outcome, Stop, json};
 
 use super::{CodexShare, DEFAULT_SHARE, MODEL, Pick, Provider, SHARE};
 use crate::arm::Arm;
-use crate::chosen_tests::CheckedBy;
+use crate::chosen_tests::{CheckedBy, ChosenTests};
 use crate::intake::tests::{parent_answer, raw_answer};
 use crate::red_base::RedBase;
+use crate::second_arm::SecondArm;
 use crate::worker;
 use support::{Harness, Reading, Readings, SessionPlan, exited};
 
@@ -41,15 +43,27 @@ thread_local! {
     static RED_BASE: RefCell<RedBase> = const { RefCell::new(RedBase::Strict) };
     static CHECKED_BY: Cell<CheckedBy> = const { Cell::new(CheckedBy::WholeCheck) };
     static ARM: RefCell<Option<Arm>> = const { RefCell::new(None) };
+    static SECOND_ARM: RefCell<Option<SecondArm>> = const { RefCell::new(None) };
+    static CHOSEN_TESTS: Cell<ChosenTests> = const { Cell::new(ChosenTests::Off) };
 }
 
 fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let (gh, share) = GIVEN.with_borrow(|given| given.clone().unwrap());
-    let red_base = RED_BASE.with_borrow(RedBase::clone);
-    let by = CHECKED_BY.get();
+    let with = crate::WorkedWith {
+        gh,
+        share,
+        red_base: RED_BASE.with_borrow(RedBase::clone),
+        by: CHECKED_BY.get(),
+        compared: SECOND_ARM
+            .with_borrow(Clone::clone)
+            .and_then(|second| second.beside(CHOSEN_TESTS.get(), unit.id)),
+    };
     match ARM.with_borrow(Clone::clone) {
-        Some(arm) => crate::maintain_under(cx, unit, &arm, &gh, share.as_ref(), &red_base, by),
-        None => crate::maintain_with(cx, unit, &gh, share.as_ref(), &red_base, by),
+        Some(arm) => {
+            let workspace = cx.workspace()?;
+            crate::maintain_under(cx, unit, &workspace, &arm, &with)
+        }
+        None => crate::maintain_with(cx, unit, &with),
     }
 }
 
@@ -131,7 +145,7 @@ impl Factory {
         os::write_program(
             &issue_gh,
             format!(
-                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncase \"$3\" in */issues/40) cat '{}' ;; *) cat '{}' ;; esac\n",
+                "#!/bin/sh\ncase \"$1\" in api) exec '{}' \"$@\" ;; esac\ncase \"$3\" in */issues/40) cat '{}' ;; *) sed \"s/42/${{3##*/}}/g\" '{}' ;; esac\n",
                 gh.program.display(),
                 parent.display(),
                 issue.display()
@@ -143,22 +157,7 @@ impl Factory {
             ..gh.clone()
         };
         GIVEN.set(Some((issue_gh, share)));
-        Tracker::new(&mut harness.store())
-            .ensure(
-                "issue-42",
-                &NewUnit {
-                    title: "Say hello",
-                    body: "",
-                    kind: crate::KIND,
-                    needs: &[],
-                    starts_from: None,
-                    payload: Some(payload),
-                    labels: &[],
-                    priority: 0,
-                },
-                harness.clock.now(),
-            )
-            .unwrap();
+        queue(&harness, "issue-42", payload);
         harness.check_ends(GATE, vec![exited(0)]);
         for description in STATUSES {
             harness.check_ends(&posts(description), vec![exited(0)]);
@@ -255,6 +254,22 @@ impl Factory {
     fn body(&self) -> String {
         std::fs::read_to_string(self.gh_state.join("pr/1/body")).unwrap()
     }
+}
+
+fn queue(harness: &Harness, key: &str, payload: &serde_json::Value) {
+    let new = NewUnit {
+        title: "Say hello",
+        body: "",
+        kind: crate::KIND,
+        needs: &[],
+        starts_from: None,
+        payload: Some(payload),
+        labels: &[],
+        priority: 0,
+    };
+    Tracker::new(&mut harness.store())
+        .ensure(key, &new, harness.clock.now())
+        .unwrap();
 }
 
 fn hold(usage: &std::path::Path, plan: Plan, now: Timestamp) -> Timestamp {

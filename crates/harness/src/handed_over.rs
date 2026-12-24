@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use lane::{OBSERVE_STEP, SESSION_STEP, STACK_GATE_TAG, STACK_LANDER_STATUS};
-use mining::Work;
+use mining::{JobRun, Work};
 use rusqlite::{Connection, named_params};
 use serde::Serialize;
 use store::Store;
@@ -13,8 +13,9 @@ use wf::{Factory, Hand, SignedDuration, Timestamp, UnitId};
 use crate::chosen_tests::{CheckedBy, Chosen, OBSERVED, SETTING};
 use crate::gate_time::{in_words, median};
 use crate::issue_work::ASSIGNMENT;
+use crate::second_arm::units_picked_for;
 
-const FINDINGS_STEP: &str = "pull_request_findings";
+pub const FINDINGS_STEP: &str = "pull_request_findings";
 const FAILED_TEST: &str = "failed test: ";
 const LISTS_WHAT_FAILED: &str = " failed:";
 const GATE_SAYS: &str = "Error: ";
@@ -32,7 +33,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser(wf::parse_report_window)
                     .help("Only what landed, was sent back or ended this recently, such as 24h or 7d"),
             )
-            .after_help(format!("{SETTING} says which units are handed over after chosen tests: off, half or all. Run it on the machine that keeps the stack lander, or the merge checks are missing.\n\nCOMMIT TO LANDING is the median time from the end of the last session that handed work in to the landing. SENT BACK counts the times the merge check sent a pull request back to its unit, landed since or not. LEFT OUT is how many of those failed a test its session had not chosen, for each landed change. A test executable that crashed counts like a failed test, and a doc test always counts, because no session can choose one. A merge check that named nothing that failed, such as one stopped at its time limit, counts under SENT BACK only. The hours are processor time for each landed change: UNIT HOURS of the checks and jobs of every unit on that side, MERGE HOURS of the merge checks, each split evenly over the pull requests in it.\n\nA merge check of the branch alone, or of pull requests no unit here opened, is counted on neither side.")),
+            .after_help(format!("{SETTING} says which units are handed over after chosen tests: off, half or all. Run it on the machine that keeps the stack lander, or the merge checks are missing.\n\nCOMMIT TO LANDING is the median time from the end of the last session that handed work in to the landing. SENT BACK counts the times the merge check sent a pull request back to its unit, landed since or not. LEFT OUT is how many of those failed a test its session had not chosen, for each landed change. A test executable that crashed counts like a failed test, and a doc test always counts, because no session can choose one. A merge check that named nothing that failed, such as one stopped at its time limit, counts under SENT BACK only. The hours are processor time for each landed change: UNIT HOURS of the checks and jobs of every unit on that side, MERGE HOURS of the merge checks, each split evenly over the pull requests in it.\n\nA merge check of the branch alone, or of pull requests no unit here opened, is counted on neither side. Neither is a unit whose arm was picked for arm compare: the arm changes these figures too, so no unit is part of both comparisons. With {SETTING}=half, arm compare takes one unit in four while a second arm is set, and the other three are compared here.")),
         run,
     )
 }
@@ -107,6 +108,7 @@ struct Side {
 struct Report {
     since: Option<Timestamp>,
     sides: Vec<Side>,
+    landed_for_arm_compare: usize,
     merge_hours_on_neither_side: f64,
 }
 
@@ -218,6 +220,7 @@ struct Sides {
     counted: BTreeMap<CheckedBy, Counted>,
     of_unit: HashMap<UnitId, CheckedBy>,
     of_pull_request: HashMap<i64, CheckedBy>,
+    landed_for_arm_compare: HashSet<UnitId>,
 }
 
 impl Sides {
@@ -228,9 +231,17 @@ impl Sides {
             (CheckedBy::WholeCheck, Counted::default()),
             (CheckedBy::ChosenTests, Counted::default()),
         ]);
+        let picked_for_arm_compare = units_picked_for(conn)?;
+        let mut landed_for_arm_compare = HashSet::new();
         for step in steps(conn)? {
-            let unit = units.entry(step.unit).or_default();
             let recent = step.ended_at >= since_ms;
+            if picked_for_arm_compare.contains(&step.unit) {
+                if recent && step.kind == PULL_REQUEST_LANDED_STEP {
+                    landed_for_arm_compare.insert(step.unit);
+                }
+                continue;
+            }
+            let unit = units.entry(step.unit).or_default();
             match step.kind.as_str() {
                 "gather" => unit.checked_by = way_in(&step.result),
                 SESSION_STEP if step.result["said"] == "done" => {
@@ -288,6 +299,7 @@ impl Sides {
                 .filter_map(|(number, unit)| Some((number, *of_unit.get(&unit)?)))
                 .collect(),
             of_unit,
+            landed_for_arm_compare,
         })
     }
 
@@ -324,6 +336,26 @@ fn hours_of_ended_jobs(conn: &Connection) -> Result<HashMap<i64, (Option<String>
     Ok(jobs)
 }
 
+fn unit_checked_by(run: &JobRun) -> Option<UnitId> {
+    match run.work {
+        Work::GateCheck(_) | Work::SessionCheck(_) | Work::SessionJob(_) => run.unit,
+        _ => None,
+    }
+}
+
+pub fn check_hours_of_units(conn: &Connection, now: Timestamp) -> Result<HashMap<UnitId, f64>> {
+    let hours = hours_of_ended_jobs(conn)?;
+    let mut of_units = HashMap::new();
+    for run in mining::job_runs(conn, None, now)? {
+        if let Some(unit) = unit_checked_by(&run)
+            && let Some((_, hours)) = hours.get(&run.job.0)
+        {
+            *of_units.entry(unit).or_default() += hours;
+        }
+    }
+    Ok(of_units)
+}
+
 fn commit_checked(tag: &str) -> Option<&str> {
     let (lander_and_commit, _) = tag.strip_prefix(STACK_GATE_TAG)?.rsplit_once(':')?;
     lander_and_commit.rsplit(':').next()
@@ -343,11 +375,9 @@ impl Report {
             let Some((tag, hours)) = hours.get(&run.job.0) else {
                 continue;
             };
-            match (&run.work, run.unit) {
-                (Work::GateCheck(_) | Work::SessionCheck(_) | Work::SessionJob(_), Some(unit)) => {
-                    sides.add_unit_hours(unit, *hours);
-                }
-                _ => {
+            match unit_checked_by(&run) {
+                Some(unit) => sides.add_unit_hours(unit, *hours),
+                None => {
                     if let Some(commit) = tag.as_deref().and_then(commit_checked) {
                         let on = merges.get(commit).map_or(&[][..], Vec::as_slice);
                         merge_hours_on_neither_side += sides.add_merge_hours(on, *hours);
@@ -357,6 +387,7 @@ impl Report {
         }
         Ok(Report {
             since,
+            landed_for_arm_compare: sides.landed_for_arm_compare.len(),
             sides: sides
                 .counted
                 .into_iter()
@@ -380,8 +411,14 @@ impl Report {
             .map(String::from),
         ];
         rows.extend(self.sides.iter().map(Side::cells));
+        let left_out = match self.landed_for_arm_compare {
+            0 => String::new(),
+            landed => format!(
+                "\nLanded under an arm picked for arm compare, and on neither side: {landed}"
+            ),
+        };
         format!(
-            "{}\nMerge checks on neither side took {:.2} processor hours",
+            "{}\nMerge checks on neither side took {:.2} processor hours{left_out}",
             wf::table(&rows),
             self.merge_hours_on_neither_side
         )
