@@ -87,6 +87,7 @@ machines! {
     pub mod entry;
     pub mod landing;
     pub mod landing_watch;
+    pub mod overload_watch;
     pub mod room_wait;
     pub mod reservation;
     pub mod place_in_line;
