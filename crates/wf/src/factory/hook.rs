@@ -11,9 +11,8 @@ use crate::hook::hearing::{self, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
 use crate::output;
-use crate::start::{self, Asked, LINES_WAIT, LeftOut, Start, StartLine, StartText};
+use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
 
-const START_TEXT: &str = "start text";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
@@ -97,6 +96,7 @@ impl Factory {
                 root: crate::logging::git_toplevel(),
                 gh: self.gh.clone(),
                 scopes: self.scoped.clone(),
+                owner_checks: self.owner_checks.clone(),
             };
             let start_lines = self.ask_start_lines(&event, clock(), limit);
             let hearing = hearing::hear(&asked, &event, &surroundings, limit);

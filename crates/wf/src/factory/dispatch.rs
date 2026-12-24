@@ -237,6 +237,7 @@ impl Factory {
             root: crate::logging::git_toplevel(),
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
+            owner_checks: self.owner_checks.clone(),
             out,
         }
     }

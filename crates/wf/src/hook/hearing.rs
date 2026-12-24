@@ -21,6 +21,7 @@ pub struct Surroundings {
     pub root: Option<PathBuf>,
     pub gh: lane::Gh,
     pub scopes: Option<lane::Scopes>,
+    pub owner_checks: Vec<lane::RunCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +116,7 @@ fn ask(handler: Handler, event: &Event, surroundings: Surroundings) -> Result<An
         root,
         gh,
         scopes,
+        owner_checks,
     } = surroundings;
     let hand = Hand {
         store: (),
@@ -123,6 +125,7 @@ fn ask(handler: Handler, event: &Event, surroundings: Surroundings) -> Result<An
         root,
         gh,
         scopes,
+        owner_checks,
         out: Output::ASIDE,
     };
     match catch_unwind(AssertUnwindSafe(|| handler.call(event, hand))) {

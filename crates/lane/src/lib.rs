@@ -12,6 +12,7 @@ mod build;
 mod cache_entry;
 mod check;
 mod check_again;
+mod check_answer;
 mod claim_hold;
 mod claude;
 mod claude_calls;
@@ -123,14 +124,15 @@ pub use crate::build::{
 };
 pub use crate::cache_entry::waits_for_cache_entry;
 pub use crate::check::{
-    CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
-    NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
-    outside_what_it_may_change, verdict_of,
+    CHECK_STEP, COULD_NOT_RUN, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK,
+    MayChange, NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase,
+    output_tail, outside_what_it_may_change, verdict_of,
 };
 pub use crate::check_again::{
     CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
     check_pause_after, no_verdict_in,
 };
+pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
     claims_held, last_claim_hold,
