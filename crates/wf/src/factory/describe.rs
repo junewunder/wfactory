@@ -437,6 +437,8 @@ impl Factory {
                 .iter()
                 .map(|check| unprinted.prose(&check.name))
                 .collect(),
+            stack_lander_toolchain: (!self.stack_lander_toolchain.is_empty())
+                .then(|| unprinted.command(&self.stack_lander_toolchain)),
             stack_lander_resolvers: self
                 .stack_lander_resolvers
                 .iter()

@@ -96,7 +96,13 @@ Everything it promises nothing about is the factory's own Rust.
   A unit's pass counts there when its check has the same name and command, or is one the factory names with `Factory::stack_lander_takes_passes_of`.
   wf takes the factory's word that the two judge alike: name only a check that is as strict, a stale lock file included.
   A failure let through by `red_at_base` stays a failure there.
-  A stack of several, and the branch by itself, are always checked.
+  A stack of several is always checked.
+  `Factory::stack_lander_toolchain` names a command that prints which toolchain the checks run with.
+  With it, a pass counts only when its job started after wf first saw what the command prints now.
+  When a stack fails and wf asks whether the branch passes by itself, the latest pass or fail on exactly the branch's files answers without a job if it is a pass: of the full check, or of the quick one when that is what is asked.
+  An earlier stack's check counts there too, and the `stack_lander.gated` line names the job and the check it relied on.
+  Without such a command, or when it fails, a restarted stack lander checks the branch again.
+  An earlier pass never answers whether the check can run on this machine now.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
   `Factory::stack_lander_quick_check` names a second, quicker check that a stack passes before that one starts, such as the lints and the compiler.
   A pull request that lands on an earlier pass of the full check skips the quick one too.

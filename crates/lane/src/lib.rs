@@ -84,6 +84,7 @@ mod sign_in;
 mod since_pass;
 mod stack_check;
 mod stack_lander;
+mod stack_toolchain;
 mod stale_lock;
 mod start;
 mod submit;
@@ -113,7 +114,7 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
-pub use crate::already_passed::passed_before;
+pub use crate::already_passed::{StackChecks, passed_before};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
@@ -276,9 +277,11 @@ pub use crate::stack_check::{
     stack_check,
 };
 pub use crate::stack_lander::{
-    DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
-    STACK_LANDER_TREE, StackGate, StackLanded, StackLander, StackRound, ToGate, fence_around,
+    DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses, Gated, STACK_LANDER_DIR,
+    STACK_LANDER_STATUS, STACK_LANDER_TREE, StackGate, StackLanded, StackLander, StackRound,
+    ToGate, fence_around,
 };
+pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };

@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG, StackGate,
-    StackLander, StackRound, ToGate, stack_gate_tag,
+    EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck,
+    STACK_GATE_TAG, StackGate, StackLander, StackRound, ToGate, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -127,6 +127,7 @@ impl Fixture {
                 commit: COMMIT,
                 files: FILES,
                 pull_requests: &[3],
+                earlier_passes: EarlierPasses::Counted,
                 free_a_low_disk_before_the_start: &|| {},
                 say_it_is_still_checked: &|| {},
             })
@@ -218,6 +219,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
         })
@@ -378,6 +380,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             free_a_low_disk_before_the_start: &free,
             say_it_is_still_checked: &|| {},
         })
@@ -418,6 +421,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &says,
         })
@@ -443,6 +447,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };
@@ -489,6 +494,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
         })
@@ -654,6 +660,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };

@@ -20,6 +20,7 @@ use crate::pull_request::{
 };
 use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
+use crate::stack_toolchain::{Looked, Toolchain};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
@@ -36,7 +37,7 @@ const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,he
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gated {
     Passed,
-    PassedBefore { job: JobId },
+    PassedBefore { job: JobId, by: StackGate },
     Failed { why: String, output: String },
     NoVerdict { why: String },
     Stopped { why: String },
@@ -59,16 +60,23 @@ impl StackGate {
 
 impl Gated {
     fn lands(&self) -> bool {
-        self.passed_by(StackGate::Full).is_some()
+        self.passed_by(StackGate::Full) == Some(StackGate::Full)
     }
 
     fn passed_by(&self, asked: StackGate) -> Option<StackGate> {
         match self {
             Gated::Passed => Some(asked),
-            Gated::PassedBefore { .. } => Some(StackGate::Full),
+            Gated::PassedBefore { by, .. } => Some(*by),
             Gated::Failed { .. } | Gated::NoVerdict { .. } | Gated::Stopped { .. } => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlierPasses {
+    NotCounted,
+    Counted,
+    StartedSince(Timestamp),
 }
 
 pub struct ToGate<'a> {
@@ -77,6 +85,7 @@ pub struct ToGate<'a> {
     pub commit: &'a str,
     pub files: &'a str,
     pub pull_requests: &'a [u64],
+    pub earlier_passes: EarlierPasses,
     pub free_a_low_disk_before_the_start: &'a dyn Fn(),
     pub say_it_is_still_checked: &'a dyn Fn(),
 }
@@ -295,6 +304,8 @@ pub struct StackLander {
     says_it_runs: Cell<Option<SaysItRuns>>,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
+    toolchain: Option<Toolchain>,
+    same_toolchain_since: Option<Timestamp>,
     resolvers: Vec<Resolver>,
     passed: BTreeMap<String, StackGate>,
     passed_this_round: BTreeMap<String, StackGate>,
@@ -327,6 +338,8 @@ impl StackLander {
             says_it_runs: Cell::new(None),
             unmeasured_since_a_gate: true,
             home: None,
+            toolchain: None,
+            same_toolchain_since: None,
             resolvers: Vec::new(),
             passed: BTreeMap::new(),
             passed_this_round: BTreeMap::new(),
@@ -353,6 +366,10 @@ impl StackLander {
         self.quick_check_first
     }
 
+    pub fn knows_its_toolchain(&self) -> bool {
+        self.toolchain.is_some()
+    }
+
     pub fn most_ignored_bytes(mut self, bytes: u64) -> StackLander {
         self.most_ignored_bytes = bytes;
         self
@@ -373,6 +390,11 @@ impl StackLander {
 
     pub fn home(mut self, home: Option<PathBuf>) -> StackLander {
         self.home = home;
+        self
+    }
+
+    pub fn toolchain(mut self, command: &[String], env: BTreeMap<String, String>) -> StackLander {
+        self.toolchain = Toolchain::named_by(command, env, &self.state_dir);
         self
     }
 
@@ -767,10 +789,12 @@ impl StackLander {
         last: StackGate,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Base, E> {
+        self.look_at_the_toolchain();
         if self.branch_failed_at(base, last) {
             return Ok(Base::Fails);
         }
         if passed_by(&self.passed, base, last) {
+            tracing::info!(name: "stack_lander.branch_passed_before", commit = base, check = last.name(), "stack_lander.branch_passed_before");
             return Ok(Base::Passes);
         }
         let alone = self.branch_alone()?;
@@ -779,7 +803,40 @@ impl StackLander {
         }
         let mut checks = self.checks_up_to(last);
         checks.retain(|check| !passed_by(&self.passed, base, *check));
-        self.branch_gated(&alone, &checks, gate)
+        let earlier_passes = self
+            .same_toolchain_since
+            .map_or(EarlierPasses::NotCounted, EarlierPasses::StartedSince);
+        self.branch_gated(&alone, &checks, earlier_passes, gate)
+    }
+
+    fn look_at_the_toolchain(&mut self) {
+        let tree = self.tree();
+        let Some(toolchain) = &mut self.toolchain else {
+            return;
+        };
+        self.same_toolchain_since = match toolchain.look(&tree, &self.state_dir, &self.read_clock) {
+            Looked::Same { since } => Some(since),
+            Looked::Changed { since } => {
+                self.passed.clear();
+                self.passed_this_round.clear();
+                self.files_that_passed_quickly.clear();
+                self.failed.clear();
+                self.branch_failed_this_round = None;
+                Some(since)
+            }
+            Looked::Unknown => None,
+        };
+    }
+
+    fn earlier_passes_of(&self, stack: &Stack) -> EarlierPasses {
+        if stack.on.len() != 1 {
+            return EarlierPasses::NotCounted;
+        }
+        match (&self.toolchain, self.same_toolchain_since) {
+            (None, _) => EarlierPasses::Counted,
+            (Some(_), Some(since)) => EarlierPasses::StartedSince(since),
+            (Some(_), None) => EarlierPasses::NotCounted,
+        }
     }
 
     fn branch_anew<E: From<Error>>(
@@ -788,13 +845,16 @@ impl StackLander {
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Base, E> {
         let alone = self.branch_alone()?;
-        self.branch_gated(&alone, &self.checks_up_to(last), gate)
+        self.look_at_the_toolchain();
+        let checks = self.checks_up_to(last);
+        self.branch_gated(&alone, &checks, EarlierPasses::NotCounted, gate)
     }
 
     fn branch_gated<E: From<Error>>(
         &mut self,
         alone: &Stack,
         checks: &[StackGate],
+        earlier_passes: EarlierPasses,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Base, E> {
         let mut base = Base::Passes;
@@ -804,11 +864,13 @@ impl StackLander {
                     .restore(&self.tree(), &alone.commit)
                     .map_err(Error::from)?;
             }
-            base = Base::of(self.gated_anew(alone, *check, gate)?);
+            let gated = self.gated_anew(alone, *check, earlier_passes, gate)?;
+            let ran_now = gated == Gated::Passed;
+            base = Base::of(gated);
             if !matches!(base, Base::Passes) {
                 break;
             }
-            if at + 1 == checks.len() {
+            if ran_now && at + 1 == checks.len() {
                 self.branch_gave_a_verdict(*check);
             }
         }
@@ -1249,7 +1311,7 @@ impl StackLander {
         if self.quick_check_first {
             let by = StackGate::Quick;
             let gated = self.gated(stack, by, gate)?;
-            if gated != Gated::Passed {
+            if gated.passed_by(by) != Some(by) {
                 return Ok(Answer { by, gated });
             }
             self.git
@@ -1267,6 +1329,7 @@ impl StackLander {
         check: StackGate,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
+        self.look_at_the_toolchain();
         let believed_after = if stack.on.len() == 1 {
             FAILURES_BELIEVED_ALONE
         } else {
@@ -1282,7 +1345,8 @@ impl StackLander {
             tracing::info!(name: "stack_lander.failed_before", pull_requests = ?numbers(&stack.on), commit = stack.commit, files = stack.files, check = check.name(), "stack_lander.failed_before");
             return Ok(known.last.clone());
         }
-        let gated = self.gated_anew(stack, check, gate)?;
+        let earlier_passes = self.earlier_passes_of(stack);
+        let gated = self.gated_anew(stack, check, earlier_passes, gate)?;
         if matches!(gated, Gated::Failed { .. }) {
             let times = self.failed.get(&key).map_or(0, |known| known.times) + 1;
             let last = gated.clone();
@@ -1295,6 +1359,7 @@ impl StackLander {
         &mut self,
         stack: &Stack,
         check: StackGate,
+        earlier_passes: EarlierPasses,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
         let pull_requests = numbers(&stack.on);
@@ -1312,6 +1377,7 @@ impl StackLander {
             commit: &stack.commit,
             files: &stack.files,
             pull_requests: &pull_requests,
+            earlier_passes,
             free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
             say_it_is_still_checked: &|| self.say_again_when_due(&stack.on),
         });
@@ -1319,9 +1385,9 @@ impl StackLander {
             self.say_nothing_is_checked();
         }
         let gated = gated?;
-        let relied_on_job = match &gated {
-            Gated::PassedBefore { job } => Some(job.0),
-            _ => None,
+        let (relied_on_job, relied_on_check) = match &gated {
+            Gated::PassedBefore { job, by } => (Some(job.0), Some(by.name())),
+            _ => (None, None),
         };
         let (verdict, why) = match &gated {
             Gated::Passed => ("passed", ""),
@@ -1330,7 +1396,7 @@ impl StackLander {
             Gated::NoVerdict { why } => ("no_verdict", why.as_str()),
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
-        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, check = check.name(), verdict, relied_on_job, why, "stack_lander.gated");
+        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, check = check.name(), verdict, relied_on_job, relied_on_check, why, "stack_lander.gated");
         let branch_alone = stack.on.is_empty();
         match &gated {
             Gated::NoVerdict { why } if branch_alone => {

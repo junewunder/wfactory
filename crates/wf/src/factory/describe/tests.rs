@@ -12,7 +12,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 53] = [
+const EXAMPLES: [(&str, Sets); 54] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -112,6 +112,9 @@ const EXAMPLES: [(&str, Sets); 53] = [
     }),
     ("stack_lander_same_check", |f| {
         f.stack_lander_takes_passes_of(check("unit"))
+    }),
+    ("stack_lander_toolchain", |f| {
+        f.stack_lander_toolchain(&["compiler", "--version"])
     }),
     ("stack_lander_keeps", |f| {
         f.stack_lander_keeps_at_most(87 << 30)

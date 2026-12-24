@@ -92,6 +92,7 @@ impl Factory {
         lane::StackLander::new(self.gh.clone(), self.repo(root), state_dir, gate_status)
             .most_ignored_bytes(*self.stack_lander_keeps)
             .quick_check_first(self.stack_lander_quick_check.is_some())
+            .toolchain(&self.stack_lander_toolchain, self.passed_env())
             .resolve_with(self.stack_lander_resolvers.clone())
             .home(std::env::var_os("HOME").map(std::path::PathBuf::from))
     }
@@ -186,6 +187,20 @@ mod tests {
             [list],
             "a lane numbers what a session merged by itself"
         );
+    }
+
+    #[test]
+    fn the_stack_lander_knows_its_toolchain_only_from_the_command_its_factory_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let knows = |factory: Factory| {
+            factory
+                .lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate")
+                .knows_its_toolchain()
+        };
+        assert!(!knows(lands_stacks()));
+        assert!(knows(
+            lands_stacks().stack_lander_toolchain(&["compiler", "--version"])
+        ));
     }
 
     #[test]

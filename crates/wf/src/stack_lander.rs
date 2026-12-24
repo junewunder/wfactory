@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, Jobs, Policy, Request};
 use lane::{
     Gated, Judged, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck,
-    STACK_GATE_TAG, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
+    STACK_GATE_TAG, StackChecks, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
 };
 use machines::Machine;
 use os::Os;
@@ -160,10 +160,13 @@ impl GateJobs<'_> {
                 why: String::from(why),
             });
         }
-        if let Some(job) =
-            lane::passed_before(self.store, self.os, self.check, self.same_check, asked)?
-        {
-            return Ok(Gated::PassedBefore { job });
+        let checks = StackChecks {
+            full: self.check,
+            same_as_full: self.same_check,
+            quick: self.quick_check,
+        };
+        if let Some(passed) = lane::passed_before(self.store, self.os, &checks, asked)? {
+            return Ok(passed);
         }
         std::fs::create_dir_all(&self.output_dir)
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
