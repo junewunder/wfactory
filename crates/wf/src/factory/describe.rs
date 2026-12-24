@@ -122,12 +122,17 @@ impl Factory {
             .stack_lander
             .iter()
             .map(|(gate, _)| shown(gate, "the stack lander"));
+        let quick_for_stacks = self
+            .stack_lander_quick_check
+            .iter()
+            .map(|check| shown(check, "the stack lander, before its gate"));
         let counted_for_stacks = self
             .stack_lander_same_check
             .iter()
             .map(|check| shown(check, "units, and a pass counts for the stack lander"));
         owners
             .chain(of_scopes)
+            .chain(quick_for_stacks)
             .chain(of_stacks)
             .chain(counted_for_stacks)
             .collect()
@@ -376,6 +381,10 @@ impl Factory {
                     gate: unprinted.prose(&gate.name),
                     commit_status: unprinted.setting(status),
                 }),
+            stack_lander_quick_check: self
+                .stack_lander_quick_check
+                .as_ref()
+                .map(|check| unprinted.prose(&check.name)),
             stack_lander_takes_passes_of: self
                 .stack_lander_same_check
                 .iter()

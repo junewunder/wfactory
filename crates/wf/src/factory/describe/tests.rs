@@ -10,7 +10,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 47] = [
+const EXAMPLES: [(&str, Sets); 48] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -95,6 +95,9 @@ const EXAMPLES: [(&str, Sets); 47] = [
     ("requires", |f| f.requires("folder")),
     ("needs_github_sign_in", Factory::needs_github_sign_in),
     ("stack_lander", |f| f.stack_lander(check("stacked"), "gate")),
+    ("stack_lander_quick_check", |f| {
+        f.stack_lander_quick_check(check("quick"))
+    }),
     ("stack_lander_same_check", |f| {
         f.stack_lander_takes_passes_of(check("unit"))
     }),
@@ -537,6 +540,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         .owner_check(holds("owners"))
         .owner_job(lane::Run::from(&holds("job")))
         .stack_lander(holds("stack"), &format!("gate {short}"))
+        .stack_lander_quick_check(holds("quick"))
         .stack_lander_takes_passes_of(holds("same"))
         .scope(
             lane::Scope::shared([secret_file, &format!("out/{short}/**")])
@@ -561,6 +565,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             "SENDS_AS",
             "--as=$SENDS_AS",
             "<path of owners.pem>",
+            "<path of quick.pem>",
             "<path of same.pem>",
             "<path of prod.env>",
             "out/$RELEASE/**",

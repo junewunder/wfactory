@@ -128,6 +128,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         max_attempts: 1,
         unanswered: lane::Unanswered::new(),
         prepare: None,
+        instructions_unheard: false,
         new_tests_command: Vec::new(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});

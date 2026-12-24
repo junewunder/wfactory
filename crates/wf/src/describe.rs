@@ -192,6 +192,7 @@ pub struct Landing {
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
     pub stack_lander: Option<StackLanderShown>,
+    pub stack_lander_quick_check: Option<Printable>,
     pub stack_lander_takes_passes_of: Vec<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
 }
@@ -670,6 +671,12 @@ impl Landing {
                 ),
             },
         ));
+        if let Some(check) = &self.stack_lander_quick_check {
+            rows.push(fact(
+                "quick check",
+                format!("the stack lander's gate starts on a stack only once this passes: {check}"),
+            ));
+        }
         if !self.stack_lander_takes_passes_of.is_empty() {
             rows.push(fact(
                 "earlier passes",

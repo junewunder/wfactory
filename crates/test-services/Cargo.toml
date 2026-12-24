@@ -9,7 +9,6 @@ workspace = true
 
 [dependencies]
 os.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 jiff.workspace = true
