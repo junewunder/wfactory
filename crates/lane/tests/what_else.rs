@@ -28,6 +28,7 @@ fn review_ask() -> ReviewAsk {
         time_limit: TIME_LIMIT,
         worker: Some(WorkerChoice::model("opus")),
         asks_what_else: true,
+        another_approach: None,
     }
 }
 
@@ -81,7 +82,9 @@ fn fixes_until_a_review_passes(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Sto
                 });
             }
             Reviewed::Fix { findings } => next = ask(&format!("Fix these:\n{findings}")),
-            Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
+            Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => {
+                return Ok(Outcome::HandedBack { why });
+            }
         }
     }
     panic!("three reviews asked for fixes")
@@ -244,6 +247,7 @@ fn a_reviewer_whose_session_is_gone_is_not_asked_and_its_findings_stand() {
 fn a_review_that_passes_or_whose_ask_does_not_set_it_runs_one_turn() {
     let unset = ReviewAsk {
         asks_what_else: false,
+        another_approach: None,
         ..review_ask()
     };
     let passed = Reviewed::Pass {

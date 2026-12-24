@@ -1438,6 +1438,14 @@ impl Cx<'_> {
                         refused = Some(fix);
                         continue;
                     }
+                    Reviewed::AnotherApproach { why } => {
+                        return Ok(Outcome::Cant {
+                            why: format!(
+                                "the review of the fix for pull request {} asked for another approach: {why}",
+                                opened.url
+                            ),
+                        });
+                    }
                     Reviewed::NoVerdict { why } => {
                         return Ok(Outcome::HandedBack {
                             why: format!(

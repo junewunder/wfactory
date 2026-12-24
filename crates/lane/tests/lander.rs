@@ -1088,6 +1088,7 @@ fn review_with(
                     time_limit: jiff::SignedDuration::from_mins(10),
                     worker: worker.clone(),
                     asks_what_else: false,
+                    another_approach: None,
                 };
                 match cx.review(&workspace, &entry.as_candidate(), &ask)? {
                     lane::Reviewed::Pass { .. } => {
@@ -1099,10 +1100,12 @@ fn review_with(
                         why: findings,
                         output_tail: String::new(),
                     }))),
-                    lane::Reviewed::NoVerdict { why } => Ok(Err(Refusal::NoVerdict {
-                        check: String::from("review"),
-                        why,
-                    })),
+                    lane::Reviewed::AnotherApproach { why } | lane::Reviewed::NoVerdict { why } => {
+                        Ok(Err(Refusal::NoVerdict {
+                            check: String::from("review"),
+                            why,
+                        }))
+                    }
                 }
             })
         })

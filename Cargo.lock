@@ -1759,6 +1759,7 @@ dependencies = [
  "jobs",
  "lane",
  "logdb",
+ "machines",
  "mining",
  "os",
  "proof",

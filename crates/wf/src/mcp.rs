@@ -859,50 +859,62 @@ impl Server<'_> {
                     "additionalProperties": false
                 }
             }),
-            Submitter::Review => json!({
-                "name": SUBMIT_TOOL,
-                "description": "End this review: record its verdict, then stop. Call it once, as your last action: once it is called the review is over. A review only reads: a change to the work tree is undone and the review counts for nothing.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "outcome": {
-                            "type": "string",
-                            "enum": outcomes,
-                            "description": "pass: the work is right as it is. fix: it needs changes before it lands."
-                        },
-                        "report": {
-                            "type": "string",
-                            "description": "For pass only: what you checked"
-                        },
-                        "findings": {
-                            "type": "array",
-                            "description": "For fix only: each finding by itself",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "kind": {
-                                        "type": "string",
-                                        "enum": FindingKind::ALL.map(FindingKind::name),
-                                        "description": "new: the last fix caused it, or an earlier review asked for it and it is still open. asked_for: something the work was asked to do is missing, or something that worked before the change is broken. further: anything else that was already there when an earlier review looked."
+            Submitter::Review => {
+                let (outcome, report) = match scope.may_ask_for_another_approach {
+                    true => (
+                        "pass: the work is right as it is. fix: it needs changes before it lands. another_approach: the design is wrong, so the work starts over from the base branch.",
+                        "For pass: what you checked. For another_approach: why repairing this code will not do, and what a new try has to do differently",
+                    ),
+                    false => (
+                        "pass: the work is right as it is. fix: it needs changes before it lands.",
+                        "For pass only: what you checked",
+                    ),
+                };
+                json!({
+                    "name": SUBMIT_TOOL,
+                    "description": "End this review: record its verdict, then stop. Call it once, as your last action: once it is called the review is over. A review only reads: a change to the work tree is undone and the review counts for nothing.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "outcome": {
+                                "type": "string",
+                                "enum": outcomes,
+                                "description": outcome
+                            },
+                            "report": {
+                                "type": "string",
+                                "description": report
+                            },
+                            "findings": {
+                                "type": "array",
+                                "description": "For fix only: each finding by itself",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": {
+                                            "type": "string",
+                                            "enum": FindingKind::ALL.map(FindingKind::name),
+                                            "description": "new: the last fix caused it, or an earlier review asked for it and it is still open. asked_for: something the work was asked to do is missing, or something that worked before the change is broken. further: anything else that was already there when an earlier review looked."
+                                        },
+                                        "asked_before": {
+                                            "type": "boolean",
+                                            "description": "Whether an earlier review of this work asked for it and it is still open"
+                                        },
+                                        "finding": {
+                                            "type": "string",
+                                            "description": "Where, what is wrong, and why"
+                                        }
                                     },
-                                    "asked_before": {
-                                        "type": "boolean",
-                                        "description": "Whether an earlier review of this work asked for it and it is still open"
-                                    },
-                                    "finding": {
-                                        "type": "string",
-                                        "description": "Where, what is wrong, and why"
-                                    }
-                                },
-                                "required": ["kind", "asked_before", "finding"],
-                                "additionalProperties": false
+                                    "required": ["kind", "asked_before", "finding"],
+                                    "additionalProperties": false
+                                }
                             }
-                        }
-                    },
-                    "required": ["outcome"],
-                    "additionalProperties": false
-                }
-            }),
+                        },
+                        "required": ["outcome"],
+                        "additionalProperties": false
+                    }
+                })
+            }
         }
     }
 
@@ -1042,9 +1054,15 @@ impl Server<'_> {
             Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
             None => String::new(),
         };
+        let report = match scope.may_ask_for_another_approach {
+            true => {
+                "report, what you checked for pass, or for another_approach why repairing this code will not do and what a new try has to do differently"
+            }
+            false => "report, what you checked, for pass only",
+        };
         let shape = match offers_jobs(scope) {
             _ if scope.submitter == Submitter::Review => format!(
-                "submit takes outcome, one of {offered}; report, what you checked, for pass only; and findings, for fix only: a list of findings, each with kind (new, asked_for or further), asked_before (true or false) and finding, its words"
+                "submit takes outcome, one of {offered}; {report}; and findings, for fix only: a list of findings, each with kind (new, asked_for or further), asked_before (true or false) and finding, its words"
             ),
             true => format!(
                 "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
@@ -1828,7 +1846,11 @@ fn outcomes(scope: &SessionScope) -> Vec<Submitted> {
         .outcomes()
         .iter()
         .copied()
-        .filter(|outcome| *outcome != Submitted::Waits || offers_jobs(scope))
+        .filter(|outcome| match outcome {
+            Submitted::Waits => offers_jobs(scope),
+            Submitted::AnotherApproach => scope.may_ask_for_another_approach,
+            _ => true,
+        })
         .collect()
 }
 
@@ -2126,6 +2148,7 @@ mod tests {
         };
         Served::Lane(Box::new(SessionScope {
             submitter,
+            may_ask_for_another_approach: false,
             unit: Unit {
                 id: UnitId(1),
                 title: String::from("a unit"),

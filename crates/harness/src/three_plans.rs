@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use store::Store;
 use wf::{Cx, Gathered, Said, SignedDuration, Stop, UnitId, WorkerChoice, Workspace, json};
 
+use crate::approach::Approach;
 use crate::arm::{self, Arm, Session, Task, fill};
 use crate::guide::CalledFor;
 use crate::intake::Assignment;
@@ -60,6 +61,18 @@ enum SoFar {
     HeldByAnOwnersSession,
 }
 
+impl SoFar {
+    fn with_no_more_refusals_than(self, fixes_asked: u32) -> SoFar {
+        match self {
+            SoFar::Carried(carried) => SoFar::Carried(Carried {
+                refused: carried.refused.min(fixes_asked),
+                ..carried
+            }),
+            SoFar::None | SoFar::HeldByAnOwnersSession => self,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PlanFile {
     planner: u32,
@@ -83,6 +96,7 @@ pub struct Asked<'a> {
     pub assignment: &'a Assignment,
     pub guides_called_for: &'a [CalledFor],
     pub worker: Option<WorkerChoice>,
+    pub approach: &'a Approach,
 }
 
 pub enum Planned {
@@ -113,10 +127,12 @@ impl ThreePlans {
         workspace: &Workspace,
         asked: &Asked<'_>,
     ) -> Result<Planned, Stop> {
-        let issue_sha256 = issue_sha256(asked.assignment);
+        let issue_sha256 = issue_sha256(asked.assignment, asked.approach.last_refused());
+        let refused_in_this_try = asked.approach.fixes_asked();
         let (state_dir, unit, attempt) = (cx.state_dir(), cx.unit(), cx.attempt());
         let so_far = cx.observe(workspace, SO_FAR, |_| {
             so_far(state_dir, unit, attempt, &issue_sha256)
+                .map(|so_far| so_far.with_no_more_refusals_than(refused_in_this_try))
         })?;
         let carried = match so_far {
             SoFar::HeldByAnOwnersSession => return Ok(Planned::TheOwnersSessionPlansItself),
@@ -179,7 +195,7 @@ impl ThreePlans {
         let mut plans = Vec::new();
         let mut died = Vec::new();
         for planner in 1..=self.planners {
-            let ask = asked.arm.ask(Session {
+            let mut ask = asked.arm.ask(Session {
                 unit: cx.unit(),
                 attempt: cx.attempt(),
                 task: Task::Plan {
@@ -194,6 +210,8 @@ impl ThreePlans {
                 guides_called_for: asked.guides_called_for,
                 plans: None,
             });
+            ask.read_first
+                .extend(asked.approach.earlier_tries().cloned());
             let said = cx.session(workspace, &ask)?;
             let (unit, attempt) = (cx.unit(), cx.attempt());
             cx.observe(workspace, TREE_AFTER, |tree| {
@@ -322,8 +340,10 @@ fn file_name(planner: u32) -> String {
     format!("plan-{planner}.md")
 }
 
-fn issue_sha256(assignment: &Assignment) -> String {
-    arm::sha256(&json!([assignment.title, assignment.body]).to_string())
+fn issue_sha256(assignment: &Assignment, last_refused: Option<&str>) -> String {
+    let mut read = vec![assignment.title.as_str(), assignment.body.as_str()];
+    read.extend(last_refused);
+    arm::sha256(&json!(read).to_string())
 }
 
 fn plan_in(said: Said) -> Result<String, String> {

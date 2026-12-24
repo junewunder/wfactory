@@ -238,6 +238,7 @@ fn fix_and_review(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
         time_limit: jiff::SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { report } => Outcome::Finished { note: report },

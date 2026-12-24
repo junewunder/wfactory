@@ -718,6 +718,7 @@ impl Server<'_> {
 fn scope_of(prompted: Prompted) -> SessionScope {
     SessionScope {
         submitter: Submitter::Session,
+        may_ask_for_another_approach: false,
         unit: prompted.unit,
         attempt: prompted.attempt,
         effect: prompted.effect,

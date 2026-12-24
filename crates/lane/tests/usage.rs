@@ -245,6 +245,7 @@ fn check_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
         time_limit: SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     };
     match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { .. } => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
@@ -421,11 +422,12 @@ fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         time_limit: SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { report } => Outcome::Finished { note: report },
         Reviewed::Fix { findings } => Outcome::Cant { why: findings },
-        Reviewed::NoVerdict { why } => Outcome::Cant { why },
+        Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => Outcome::Cant { why },
     })
 }
 
@@ -566,6 +568,7 @@ fn session_and_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         time_limit: SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     };
     match cx.review(&workspace, &candidate, &review)? {
         lane::Reviewed::Pass { report } => Ok(Outcome::Finished { note: report }),

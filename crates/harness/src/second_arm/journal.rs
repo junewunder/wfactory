@@ -156,7 +156,7 @@ pub fn worked(conn: &Connection) -> Result<Vec<Worked>> {
            EXISTS (SELECT 1 FROM effect AS step
              WHERE step.unit = unit.id AND (
                step.kind = :findings
-               OR (step.kind = :review AND json_extract(step.result, '$.reviewed') = 'fix')
+               OR (step.kind = :review AND json_extract(step.result, '$.reviewed') IN ('fix', 'another_approach'))
                OR (step.kind = :check AND json_extract(step.result, '$.verdict') = 'fail'
                    AND :session = (
                      SELECT next.kind FROM effect AS next

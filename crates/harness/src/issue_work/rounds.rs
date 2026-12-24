@@ -8,6 +8,7 @@ use wf::{
 };
 
 use super::{Given, Reported, UPDATES, gathered_in, pull_request, review};
+use crate::approach::{self, After, Approach};
 use crate::arm::{Arm, Session, Task};
 use crate::chosen_tests::{self, CheckedBy, Chosen, Gate};
 use crate::guide::CalledFor;
@@ -20,6 +21,8 @@ use crate::splitting::finish_as_split;
 use crate::tell_owner;
 use crate::three_plans::{Asked, Planned, Plans};
 use crate::{PREVIOUS, acceptance, earlier_findings, test_proofs};
+
+const ROUNDS: u32 = 3;
 
 struct Began {
     guides_called_for: Vec<CalledFor>,
@@ -52,6 +55,7 @@ pub struct Passed {
     attempt: Attempt,
     began: Began,
     plans: Option<Plans>,
+    earlier_tries: Option<Gathered>,
 }
 
 impl Passed {
@@ -77,6 +81,10 @@ impl Passed {
 
     pub fn plans(&self) -> Option<&Plans> {
         self.plans.as_ref()
+    }
+
+    pub fn earlier_tries(&self) -> Option<&Gathered> {
+        self.earlier_tries.as_ref()
     }
 
     fn report(&self) -> String {
@@ -118,6 +126,11 @@ pub enum Rounds {
     Ended(Outcome),
 }
 
+enum OneTry {
+    Rounds(Rounds),
+    AnotherApproachAsked,
+}
+
 pub fn rounds(
     cx: &mut Cx<'_>,
     arm: &Arm,
@@ -125,18 +138,45 @@ pub fn rounds(
     at: &IssueRef,
     given: &Given,
     share: Option<&CodexShare>,
-    latest: impl Fn(&Path) -> Result<Assignment, String> + Send + Sync + 'static,
+    latest: impl Fn(&Path) -> Result<Assignment, String> + Clone + Send + Sync + 'static,
 ) -> Result<Rounds, Stop> {
+    loop {
+        match one_try(cx, arm, workspace, at, given, share, latest.clone())? {
+            OneTry::Rounds(Rounds::Passed(passed)) => return Ok(Rounds::Passed(passed)),
+            OneTry::Rounds(Rounds::Ended(outcome)) => {
+                return Ok(Rounds::Ended(approach::with_every_try(
+                    cx, workspace, outcome,
+                )?));
+            }
+            OneTry::AnotherApproachAsked => match approach::after_a_refusal(cx, workspace)? {
+                After::StartsOver => {}
+                After::Ends(outcome) => return Ok(Rounds::Ended(outcome)),
+            },
+        }
+    }
+}
+
+fn one_try(
+    cx: &mut Cx<'_>,
+    arm: &Arm,
+    workspace: &Workspace,
+    at: &IssueRef,
+    given: &Given,
+    share: Option<&CodexShare>,
+    latest: impl Fn(&Path) -> Result<Assignment, String> + Send + Sync + 'static,
+) -> Result<OneTry, Stop> {
     let Given {
         issue,
         pictures,
         corrections,
         ..
     } = given;
+    let (approach, tree) = Approach::begin(cx, workspace)?;
+    let workspace = &tree;
     let began = began_with(cx, arm, workspace, issue)?;
     let acceptance = match acceptance::command(&began.assignment.body) {
         Ok(command) => command,
-        Err(why) => return Ok(Rounds::Ended(Outcome::HandedBack { why })),
+        Err(why) => return Ok(OneTry::Rounds(Rounds::Ended(Outcome::HandedBack { why }))),
     };
     let mut previous = match cx.previous_attempt()? {
         Some(previous) => Some(cx.gather(workspace, PREVIOUS, |_| {
@@ -155,12 +195,13 @@ pub fn rounds(
                 assignment: &began.assignment,
                 guides_called_for: &began.guides_called_for,
                 worker: attempt.writer(),
+                approach: &approach,
             };
             match three_plans.planned(cx, workspace, &asked)? {
                 Planned::Plans(plans) => Some(plans),
                 Planned::TheOwnersSessionPlansItself => None,
                 Planned::EveryPlannerDied { why } => {
-                    return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+                    return Ok(OneTry::Rounds(Rounds::Ended(Outcome::HandedBack { why })));
                 }
             }
         }
@@ -173,9 +214,12 @@ pub fn rounds(
     });
     earlier_findings::gather_from_the_second_fix(cx);
     let mut feedback = match &previous {
-        Some(previous) => arm.started_before(cx.attempt(), previous),
-        None => String::new(),
+        Some(previous) if approach.has_work() => arm.started_before(cx.attempt(), previous),
+        Some(_) | None => String::new(),
     };
+    if let Some(told) = approach.told_to_the_session(previous.as_ref()) {
+        feedback = [feedback, told].join("\n\n").trim_start().to_owned();
+    }
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
     let red_base = &began.assignment.red_base;
     let mut gate = given.gate(red_base);
@@ -184,12 +228,15 @@ pub fn rounds(
     if let Some(plan_first) = &arm.plan_first {
         plan_first.begin(cx, workspace)?;
     }
-    for _ in 0..3 {
+    let mut fixes = approach.fixes_asked();
+    let mut rounds_left = ROUNDS;
+    while rounds_left > 0 {
+        rounds_left -= 1;
         let told = match &mut plans {
             Some(plans) => plans.before_a_repair(&feedback),
             None => feedback.clone(),
         };
-        let ask = given.offers(arm.ask(Session {
+        let mut ask = given.offers(arm.ask(Session {
             unit: cx.unit(),
             attempt: cx.attempt(),
             task: Task::Work {
@@ -204,25 +251,31 @@ pub fn rounds(
             guides_called_for: &began.guides_called_for,
             plans: plans.as_ref(),
         }));
+        ask.read_first.extend(approach.earlier_tries().cloned());
         let mut learned = Learned::default();
         let said = cx.session_until_settled(workspace, &ask, 2)?;
         if let Some(gh) = &given.files_pieces_with
             && let Some(split) = finish_as_split(cx, workspace, gh, &began.assignment, &said)?
         {
-            return Ok(Rounds::Ended(split));
+            return Ok(OneTry::Rounds(Rounds::Ended(split)));
         }
         let (candidate, report, session) = match work_of(said) {
             Ok(work) => work,
-            Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
+            Err(outcome) => {
+                return Ok(OneTry::Rounds(Rounds::Ended(gives_up(
+                    cx,
+                    Ended::Session(outcome),
+                ))));
+            }
         };
         if let Some(plans) = &mut plans {
             plans.hear_which_was_built(cx, workspace, &report)?;
         }
         let trees = observe_trees(cx, workspace, &candidate)?;
         if trees.are_the_same() {
-            return Ok(Rounds::Ended(Outcome::Needs {
+            return Ok(OneTry::Rounds(Rounds::Ended(Outcome::Needs {
                 question: no_change::question(&report),
-            }));
+            })));
         }
         learned.report = report;
         learned.told = cx.observe(workspace, goals::TOLD_OWNER, |tree| {
@@ -266,7 +319,7 @@ pub fn rounds(
                 continue;
             }
             Verdict::NoVerdict { why, .. } => {
-                return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+                return Ok(OneTry::Rounds(Rounds::Ended(Outcome::HandedBack { why })));
             }
         };
         if let Some(command) = &acceptance {
@@ -286,7 +339,7 @@ pub fn rounds(
                         "Acceptance could not tell on {} ({why})\n{command}",
                         candidate.commit()
                     );
-                    return Ok(Rounds::Ended(Outcome::HandedBack { why }));
+                    return Ok(OneTry::Rounds(Rounds::Ended(Outcome::HandedBack { why })));
                 }
             }
         }
@@ -313,6 +366,7 @@ pub fn rounds(
             worker: attempt.next_reviewer(cx, workspace)?,
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
+        approach.tell_the_reviewer(&mut reviewer);
         reviewer.read_first.extend(since_review);
         let mut asked = reviewer.clone();
         if let Some(chosen) = &learned.chosen {
@@ -324,6 +378,10 @@ pub fn rounds(
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 ended = Ended::Review;
+                fixes += 1;
+                if rounds_left == 0 && fixes == approach::FIXES_BEFORE_A_REVIEW_CHOOSES + 1 {
+                    rounds_left = 1;
+                }
                 fix_asked_on = Some(candidate.commit().to_owned());
                 if let Some(plans) = &mut plans {
                     plans.sent_back();
@@ -331,9 +389,12 @@ pub fn rounds(
                 feedback = arm.wording.review_found(&findings);
                 continue;
             }
-            Reviewed::NoVerdict { why } => return Ok(Rounds::Ended(Outcome::HandedBack { why })),
+            Reviewed::AnotherApproach { .. } => return Ok(OneTry::AnotherApproachAsked),
+            Reviewed::NoVerdict { why } => {
+                return Ok(OneTry::Rounds(Rounds::Ended(Outcome::HandedBack { why })));
+            }
         }
-        return Ok(Rounds::Passed(Box::new(Passed {
+        return Ok(OneTry::Rounds(Rounds::Passed(Box::new(Passed {
             candidate,
             checked,
             gate,
@@ -343,9 +404,10 @@ pub fn rounds(
             attempt,
             began,
             plans,
-        })));
+            earlier_tries: approach.earlier_tries().cloned(),
+        }))));
     }
-    Ok(Rounds::Ended(gives_up(cx, ended(feedback))))
+    Ok(OneTry::Rounds(Rounds::Ended(gives_up(cx, ended(feedback)))))
 }
 
 fn began_with(
@@ -400,6 +462,7 @@ pub const ACCEPTANCE_FAILED: &str = "acceptance failed";
 pub const NEW_TESTS_FAILED: &str = "no new test fails without the change";
 pub const NO_PLAN: &str = "no accepted plan";
 pub const NO_TESTS_CHOSEN: &str = "no tests chosen";
+pub const NO_APPROACH_LEFT: &str = "no approach left";
 pub const REVIEW_ROUNDS: &str = "review rounds";
 pub const SESSION_ENDED: &str = "session ended";
 
