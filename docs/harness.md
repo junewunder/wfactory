@@ -112,6 +112,8 @@ Everything it promises nothing about is the factory's own Rust.
   When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
   One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a status or a review speaks against the head that was checked.
   The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
+  When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
+  wf cannot see whether the toolchain or the check itself changed in between: a check that leaves something out has to find that out.
   This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
