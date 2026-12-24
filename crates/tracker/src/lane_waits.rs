@@ -67,6 +67,8 @@ pub struct RoomWait {
     pub why: String,
 }
 
+pub const USAGE_LIMIT_ENDED: &str = "the plan's usage limit ended its session";
+pub const STILL_REFUSED: &str = "a try found that the plan still refuses sessions";
 pub const PROGRAM_MISSING_ENDED: &str = "the worker's program could not be found or executed";
 
 impl LaneWait {

@@ -1180,7 +1180,7 @@ fn usage_pauses(
                         .iter()
                         .any(|back| back.transition <= after.transition && back.missing == missing)
             }
-            None => false,
+            None => paused_the_same_before(conn, &pause, until, after.at)?,
         };
         if told_before {
             continue;
@@ -1216,6 +1216,20 @@ fn sign_in_refusal(why: &str) -> Option<&str> {
     let (_, said) = why.split_once(": ")?;
     said.starts_with(SIGN_IN_REFUSED)
         .then(|| why.split_once(" (").map_or(why, |(refusal, _)| refusal))
+}
+
+fn paused_the_same_before(
+    conn: &Connection,
+    pause: &LaneWait,
+    until: Timestamp,
+    upto: i64,
+) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM lane_wait
+         WHERE waits_on = 'usage' AND holder = ?1 AND until = ?2 AND why = ?3 AND started_at <= ?4)",
+        params![pause.holder, until.as_millisecond(), pause.why, upto],
+        |row| row.get(0),
+    )?)
 }
 
 fn paused_before(conn: &Connection, pause: &LaneWait, refusal: &str) -> Result<bool, Error> {

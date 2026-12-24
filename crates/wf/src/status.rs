@@ -21,14 +21,20 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod look;
+mod outside;
 mod page;
 mod queue;
 
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
+pub use look::Look;
+pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
+#[cfg(test)]
+pub use queue::Listed;
+pub use queue::{Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -322,14 +328,17 @@ pub struct ProviderLine {
     pub provider: Option<lane::Plan>,
     pub until: Option<Timestamp>,
     pub why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
 }
 
 impl ProviderLine {
-    fn free(plan: lane::Plan) -> ProviderLine {
+    fn with_no_lane_waiting(plan: lane::Plan, pause: Option<lane::Pause>) -> ProviderLine {
         ProviderLine {
             provider: Some(plan),
-            until: None,
-            why: None,
+            until: pause.as_ref().map(|pause| pause.until),
+            next_try: pause.as_ref().and_then(|pause| pause.next_try),
+            why: pause.map(|pause| pause.why),
         }
     }
 
@@ -346,22 +355,54 @@ impl ProviderLine {
                 provider,
                 until: Some(lane.until),
                 why: Some(lane.why.clone()),
+                next_try: None,
             })
             .collect()
     }
 
+    fn next_try_in(&self, text: &mut String, indent: &str) {
+        if let Some(next) = self.next_try {
+            let says = crate::usage::next_try(&clock_time(next));
+            text.push_str(&format!("{indent}{says}\n"));
+        }
+    }
+
+    fn paused_with_no_lane_waiting(
+        &self,
+        paused: &[PausedLane],
+        shown_at: impl Fn(Timestamp) -> String,
+    ) -> Option<String> {
+        let until = self.until?;
+        if paused.iter().any(|lane| lane.provider == self.provider) {
+            return None;
+        }
+        Some(format!(
+            "{} is paused until {}, and no lane waits for it",
+            self.name(),
+            shown_at(until)
+        ))
+    }
+
+    fn name(&self) -> &'static str {
+        self.provider.map_or("unknown provider", lane::Plan::name)
+    }
+
+    fn why_unnamed(&self) -> &str {
+        let why = self.why.as_deref().unwrap_or_default();
+        lane::Plan::named_in(why).map_or(why, |(_, why)| why)
+    }
+
     fn human(&self, text: &mut String, paused: &[PausedLane]) {
-        let name = self.provider.map_or("unknown provider", lane::Plan::name);
+        let name = self.name();
         let Some(until) = self.until else {
             text.push_str(&format!("  {name} is free\n"));
             return;
         };
-        let why = self.why.as_deref().unwrap_or_default();
-        let why = lane::Plan::named_in(why).map_or(why, |(_, why)| why);
-        text.push_str(&format!(
-            "  {name} is waited for until {}: {why}\n",
-            clock_time(until)
-        ));
+        let says = self
+            .paused_with_no_lane_waiting(paused, clock_time)
+            .unwrap_or_else(|| format!("{name} is waited for until {}", clock_time(until)));
+        text.push_str(&format!("  {says}: {}\n", self.why_unnamed()));
+        self.next_try_in(text, "    ");
         for lane in paused.iter().filter(|lane| lane.provider == self.provider) {
             let ends = if lane.until == until {
                 String::from("then")
@@ -430,17 +471,6 @@ pub struct Waits {
     pub paused: Vec<PausedLane>,
 }
 
-impl Waits {
-    pub fn with_plans(&mut self, plans: impl IntoIterator<Item = lane::Plan>) {
-        for plan in plans {
-            if !self.usage.iter().any(|line| line.provider == Some(plan)) {
-                self.usage.push(ProviderLine::free(plan));
-            }
-        }
-        self.usage.sort_by_key(|line| line.provider);
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct LandedSince {
     pub since: Timestamp,
@@ -500,6 +530,8 @@ impl GithubLine {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<NotRead>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -540,6 +572,8 @@ pub struct Status {
     pub counts: BTreeMap<String, u32>,
     pub queue: Queue,
     pub faults: Vec<Fault>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults_not_judged: Vec<&'static str>,
     #[serde(skip)]
     evidence: faults::Evidence,
 }
@@ -560,7 +594,25 @@ impl Status {
                 Some((plan, outage.sign_in?))
             })
             .collect();
-        self.faults = faults::standing(self);
+        self.judge_faults();
+    }
+
+    pub fn with_plans(
+        &mut self,
+        plans: impl IntoIterator<Item = lane::Plan>,
+        usage_file: Option<&std::path::Path>,
+        pause_below: u32,
+    ) {
+        let now = self.evidence.now;
+        let usage = &mut self.waits.usage;
+        for plan in plans.into_iter().collect::<BTreeSet<_>>() {
+            let pause = usage_file.and_then(|base| plan.pause_in(base, pause_below, now));
+            match usage.iter_mut().find(|line| line.provider == Some(plan)) {
+                Some(waited_for) => waited_for.next_try = pause.and_then(|pause| pause.next_try),
+                None => usage.push(ProviderLine::with_no_lane_waiting(plan, pause)),
+            }
+        }
+        usage.sort_by_key(|line| line.provider);
     }
 
     pub fn with_github(&mut self, file: Option<&std::path::Path>) {
@@ -577,7 +629,12 @@ impl Status {
             .unanswered_refusal(now)
             .map(|last| last.first_at.unwrap_or(last.at));
         self.github_outage = outage.backing_off(now).map(GithubLine::of);
+        self.judge_faults();
+    }
+
+    fn judge_faults(&mut self) {
         self.faults = faults::standing(self);
+        self.faults_not_judged = faults::not_judged(self);
     }
 
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
@@ -593,15 +650,18 @@ impl Status {
             .chain(&self.stack_lander)
     }
 
-    fn work_for_lanes(&self) -> Option<WorkForLanes> {
-        let run = self.run.as_ref()?;
-        let lanes = self
-            .lanes
+    fn lanes_that_claim(&self, run: &Run) -> usize {
+        self.lanes
             .iter()
             .filter(|lane| lane.running)
             .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
             .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
-            .count();
+            .count()
+    }
+
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let lanes = self.lanes_that_claim(run);
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
         Some(WorkForLanes {
             dry,
@@ -643,7 +703,7 @@ impl Status {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
         self.queue = queue;
-        self.faults = faults::standing(self);
+        self.judge_faults();
     }
 }
 
@@ -797,6 +857,9 @@ impl Render for Status {
             ),
             _ => String::new(),
         });
+        for not_read in &self.not_read {
+            text.push_str(&not_read.line());
+        }
         if let Some(github) = &self.github {
             text.push_str(&github.line());
         }
@@ -841,6 +904,12 @@ impl Render for Status {
                     fault.key, fault.since, fault.reason
                 ));
             }
+        }
+        if !self.faults_not_judged.is_empty() {
+            text.push_str(&format!(
+                "faults that may stand, since what shows them was not read: {}\n",
+                self.faults_not_judged.join(", ")
+            ));
         }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
@@ -971,7 +1040,7 @@ impl Render for Status {
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
             || !waits.keys.is_empty()
-            || (one_provider && !waits.paused.is_empty())
+            || (one_provider && waits.usage.iter().any(|line| line.until.is_some()))
         {
             text.push_str("waits:\n");
         }
@@ -1029,6 +1098,12 @@ impl Render for Status {
         }
         if one_provider {
             paused_on_one_provider(&mut text, &waits.paused);
+            for line in &waits.usage {
+                if let Some(says) = line.paused_with_no_lane_waiting(&waits.paused, clock_time) {
+                    text.push_str(&format!("  {says}: {}\n", line.why_unnamed()));
+                }
+                line.next_try_in(&mut text, "  ");
+            }
         } else {
             text.push_str("providers:\n");
             for line in &waits.usage {
@@ -1332,27 +1407,31 @@ pub fn status(
     landers: &Landers<'_>,
     installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
-    let disk = jobs::DiskSpace::read(store, os);
+    let disk = part("disk", || jobs::DiskSpace::read(store, os));
     let run = Runs::new(store).open_run()?;
     let stranded_run = run
         .as_ref()
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
-    let needs_the_owner = needs_the_owner(store, stranded_run, disk.needs_owner())?;
+    let needs_the_owner = part("needs_the_owner", || {
+        needs_the_owner(store, stranded_run, disk.needs_owner())
+    })?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
-    let waits = waits(store, now)?;
+    let waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),
         (None, None) => tracker::last_run_start(store.sql()?)?,
     };
-    let landed = since
-        .map(|since| -> anyhow::Result<LandedSince> {
-            Ok(LandedSince {
-                since,
-                units: tracker::landed_since(store.sql()?, since)?,
+    let landed = part("landed", || {
+        since
+            .map(|since| -> anyhow::Result<LandedSince> {
+                Ok(LandedSince {
+                    since,
+                    units: tracker::landed_since(store.sql()?, since)?,
+                })
             })
-        })
-        .transpose()?;
+            .transpose()
+    })?;
     let mut counts: BTreeMap<String, u32> =
         State::iter().map(|state| (state.to_string(), 0)).collect();
     for unit in Tracker::new(store).list(None)? {
@@ -1379,7 +1458,7 @@ pub fn status(
         });
     }
     let running = match &run {
-        Some(run) => running(store, os, run, now, landers.scopes)?,
+        Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
         None => Running::default(),
     };
     let on_another_build = run
@@ -1410,8 +1489,12 @@ pub fn status(
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
     let mut shown = Status {
+        not_read: Vec::new(),
         faults: Vec::new(),
-        evidence: faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)?,
+        faults_not_judged: Vec::new(),
+        evidence: part("faults", || {
+            faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
+        })?,
         mcp_json: None,
         on_another_build,
         way_back: crate::way_back::newest(store.state_dir())?,
@@ -1451,7 +1534,7 @@ pub fn status(
         owner_sessions,
         waits,
         landed,
-        worth_caching: worth_caching(store, os, now)?,
+        worth_caching: part("worth_caching", || worth_caching(store, os, now))?,
         counts,
         queue: Queue::default(),
     };

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use store::Store;
 use tracker::{LabelFilter, Tracker, UnitId};
@@ -16,12 +16,18 @@ pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
 pub const CLAIMS_COUNTED_OVER: SignedDuration = SignedDuration::from_hours(6);
 pub const LISTING_KEPT_FOR_STATUS: SignedDuration = lane::HELD_ELSEWHERE_RELOOK;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub repo: String,
     pub label: String,
     pub kind: String,
     pub listing: lane::Listing,
+}
+
+impl Listed {
+    pub(super) fn is_of(&self, queue: &lane::IssueQueue) -> bool {
+        self.label == queue.label && self.kind == queue.kind
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +48,7 @@ pub struct QueueSeen {
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
     pub issue_kinds: Vec<String>,
+    pub from_earlier: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -215,6 +222,10 @@ pub struct Queue {
     pub runs_dry: Option<RunsDry>,
     #[serde(skip)]
     pub(super) lists_all_work: bool,
+    #[serde(skip)]
+    pub(super) from_earlier: bool,
+    #[serde(skip)]
+    pub(super) not_all_read: bool,
 }
 
 fn counted(count: usize, one: &str, many: &str) -> String {
@@ -570,6 +581,8 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     }
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
+    shown.from_earlier = seen.from_earlier;
+    shown.not_all_read = !seen.unknown.is_empty();
     shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }

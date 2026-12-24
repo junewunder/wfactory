@@ -16,7 +16,7 @@ use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
-use crate::resolver::{Resolver, write_again_after_a_merge};
+use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
 use crate::wait_on::Wait;
@@ -1769,6 +1769,7 @@ impl Cx<'_> {
                 && let Some(theirs) = &theirs
                 && !is_ancestor(&git, path, theirs, &ours)?
             {
+                git.run(path, &["fetch", "-q", remote])?;
                 let mut args: Vec<&str> = AUTHOR.to_vec();
                 args.extend(["merge", "-q", "--no-edit", theirs.as_str()]);
                 let ran = git.ran(path, &args)?;
@@ -1779,7 +1780,7 @@ impl Cx<'_> {
                     git.run(path, &["reset", "-q", "--hard", theirs])?;
                     return Ok(Pushed::Conflicts { ours });
                 }
-                self.write_again_what_a_merge_left_stale(path, &ours, theirs, resolvers)?;
+                self.mend_what_a_merge_left(path, &ours, theirs, resolvers)?;
             }
             let head = git.head(path)?;
             git.run(path, &["fetch", "-q", remote])?;
@@ -1808,15 +1809,20 @@ impl Cx<'_> {
         })
     }
 
-    fn write_again_what_a_merge_left_stale(
+    fn mend_what_a_merge_left(
         &self,
         path: &Path,
         before: &str,
         merged_in: &str,
         resolvers: &[Resolver],
     ) -> Result<(), Error> {
-        let not_written =
-            write_again_after_a_merge(&self.git(), path, before, merged_in, resolvers)?;
+        let base = self.base_branch_in(path)?;
+        let merge = CleanMerge {
+            before,
+            merged_in,
+            base: base.as_deref(),
+        };
+        let not_written = mend_a_clean_merge(&self.git(), path, &merge, resolvers)?;
         if let Some(not_written) = not_written {
             tracing::warn!(
                 name: "pull_request.not_written_again",
@@ -1882,7 +1888,7 @@ impl Cx<'_> {
         args.extend(["merge", "-q", "--no-edit", &upstream]);
         let ran = git.ran(path, &args)?;
         if ran.code == Some(0) {
-            self.write_again_what_a_merge_left_stale(path, &head, &upstream, resolvers)?;
+            self.mend_what_a_merge_left(path, &head, &upstream, resolvers)?;
             return Ok(Synced::at(git.head(path)?));
         }
         let conflicted = unmerged(&git, path)?;
@@ -1890,10 +1896,17 @@ impl Cx<'_> {
             return Err(crate::git::failed(path, &args, &ran).into());
         }
         let base_commits = of_the_merge_under_way(&git, path, &conflicted)?;
+        let base = git.run(path, &["rev-parse", "MERGE_HEAD"])?;
+        let all_go_to_a_session = !conflicted
+            .iter()
+            .any(|file| resolvers.iter().any(|by| by.settles(file)));
+        if all_go_to_a_session {
+            number_after_the_base(&git, path, &base, resolvers)?;
+        }
         Ok(Synced {
             head,
             conflicted,
-            base: Some(git.run(path, &["rev-parse", "MERGE_HEAD"])?),
+            base: Some(base),
             base_commits,
         })
     }

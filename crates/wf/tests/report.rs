@@ -565,6 +565,7 @@ fn a_reviewers_calls_are_counted_apart_from_the_sessions_of_its_kind() {
                 },
                 session: None,
                 diffed_from: None,
+                what_else: None,
                 reviewer: Some(lane::Reviewer {
                     job: jobs::JobId(job),
                     workspace: Path::new("/w/t1"),

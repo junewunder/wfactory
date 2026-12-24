@@ -17,6 +17,7 @@ use crate::command::Run;
 use crate::files_copy::FilesCopy;
 use crate::give_back::give_back_builds_for_room;
 use crate::missing_program::pause_of_program;
+use crate::plan_try::{pause_unless_it_tries, tries_as};
 use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::session_time::{CheckTime, check_spans, session_past_its_limit};
@@ -91,6 +92,7 @@ struct Hearing {
     open_calls: BTreeSet<String>,
     quiet: Stopwatch,
     rate_limits: RateLimits,
+    used_a_tool: bool,
     live_from: Option<u64>,
     reconnecting: Option<Reconnecting>,
 }
@@ -103,6 +105,7 @@ impl Hearing {
             open_calls: BTreeSet::new(),
             quiet: Stopwatch::start(clock),
             rate_limits: RateLimits::default(),
+            used_a_tool: false,
             live_from: None,
             reconnecting: None,
         }
@@ -139,6 +142,7 @@ impl Hearing {
             line_end += line.len() as u64;
             let line = String::from_utf8_lossy(&line);
             worker.hear(&line, &mut self.open_calls);
+            self.used_a_tool |= !self.open_calls.is_empty();
             match worker.provider_link(&line) {
                 Some(ProviderLink::Reconnecting(words)) => {
                     let before = self.reconnecting.take();
@@ -415,6 +419,9 @@ impl Cx<'_> {
                     now,
                     now,
                 );
+                if std::mem::take(&mut hearing.used_a_tool) {
+                    self.served_since(watch.worker.plan(), job.launched_at);
+                }
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 {
@@ -503,6 +510,7 @@ impl Cx<'_> {
     fn wait_until_served(&mut self, plan: Option<crate::Plan>, program: &str) -> Result<(), Stop> {
         let clock = self.clock;
         let holder = &self.settings.holder;
+        let by = tries_as(self.store, self.settings);
         let mut paused = false;
         let result = loop {
             let now = clock.now();
@@ -516,11 +524,8 @@ impl Cx<'_> {
             }) {
                 break Err(stop);
             }
-            let pause = plan
-                .and_then(|plan| plan.pause(self.settings, now))
-                .into_iter()
-                .chain(pause_of_program(self.state_dir, program, now))
-                .max_by_key(|pause| pause.until);
+            let missing = pause_of_program(self.state_dir, program, now);
+            let pause = pause_unless_it_tries(plan, missing, self.settings, &by, now);
             let Some(pause) = pause else {
                 break Ok(());
             };

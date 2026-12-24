@@ -72,6 +72,28 @@ fn every_command_help_has_a_space_between_sentences() {
 }
 
 #[test]
+fn every_help_that_names_the_hook_handlers_names_the_start_lines_too() {
+    use clap::CommandFactory;
+
+    let mut commands = vec![super::FactoryCli::command()];
+    let mut naming = Vec::new();
+    while let Some(mut command) = commands.pop() {
+        let help = command.render_long_help().to_string();
+        if help.contains("on_hook") {
+            assert!(
+                help.contains("start_line"),
+                "Say in the help of {} what start lines do too: the same hooks carry Factory::on_hook and Factory::start_line",
+                command.get_name()
+            );
+            naming.push(command.get_name().to_owned());
+        }
+        commands.extend(command.get_subcommands().cloned());
+    }
+    naming.sort();
+    assert_eq!(naming, ["hook", "mcp"]);
+}
+
+#[test]
 fn the_news_help_names_every_field_of_an_item() {
     use clap::CommandFactory;
     use jiff::Timestamp;

@@ -1,0 +1,2 @@
+What changed: Pause::next_try is a new field. It says when one lane next tries a plan that refuses sessions, and is None when no try is due before the window resets. Cx::plan_pause answers None to the lane that takes that try, though the plan still refuses every other lane.
+What to do: a factory that builds a Pause sets next_try to None. One that only reads what plan_pause answers changes nothing.

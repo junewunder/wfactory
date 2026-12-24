@@ -8,7 +8,7 @@ mod seed;
 mod source;
 mod standing;
 
-pub use bench::{AskedTwice, Bench, Case, Difference, Original, Verdict};
+pub use bench::{AskedAgain, AskedTwice, Bench, Case, Difference, Original, Reanswered, Verdict};
 pub use draw::{GENERATOR, Kind, Plain, draw};
 pub use exchange::{Exchanged, read_input, written_input};
 pub use functions::{Listed, Listing, Raise, Reason};

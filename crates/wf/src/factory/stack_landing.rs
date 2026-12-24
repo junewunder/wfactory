@@ -155,7 +155,12 @@ mod tests {
         let list = lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap();
         let factory = lands_stacks().stack_lander_resolves_with(vec![list.clone()]);
         let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
-        assert_eq!(lander.resolvers(), [list]);
+        assert_eq!(lander.resolvers(), std::slice::from_ref(&list));
+        assert_eq!(
+            factory.settings("lane", Vec::new()).resolvers,
+            [list],
+            "a lane numbers what a session merged by itself"
+        );
     }
 
     #[test]

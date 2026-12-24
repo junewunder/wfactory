@@ -17,7 +17,7 @@ use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
 };
-use crate::resolver::{Merge, NotWritten, Resolver, Settlement, write_again_after_a_merge};
+use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
@@ -991,8 +991,12 @@ impl StackLander {
         args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
         let ran = self.git.ran(tree, &args)?;
         if ran.code == Some(0) {
-            let not_written =
-                write_again_after_a_merge(&self.git, tree, &before, one.head(), &self.resolvers)?;
+            let merge = CleanMerge {
+                before: &before,
+                merged_in: one.head(),
+                base: Some(&before),
+            };
+            let not_written = mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?;
             let Some(not_written) = not_written else {
                 return Ok(Merged::Onto);
             };

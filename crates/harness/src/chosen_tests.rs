@@ -91,6 +91,13 @@ impl ChosenTests {
         )
     }
 
+    pub fn place_in_another_comparison(self, unit: UnitId) -> Option<i64> {
+        match self {
+            ChosenTests::Off | ChosenTests::EveryUnit => Some(unit.0),
+            ChosenTests::EverySecondUnit => (unit.0 % 4 == 3).then_some(unit.0 / 4),
+        }
+    }
+
     pub fn of(self, unit: UnitId) -> CheckedBy {
         match self {
             ChosenTests::EveryUnit => CheckedBy::ChosenTests,

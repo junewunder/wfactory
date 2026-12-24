@@ -16,6 +16,7 @@ use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
 use crate::missing_program::{NamedWorker, pause_of_worker};
+use crate::plan_try::{give_back, longest, pause_unless_it_tries, tries_as};
 use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
 use crate::session::{SESSION_STEP, left_work_message};
@@ -689,6 +690,7 @@ pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Se
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
     let settled = run(setup, program, claim);
     setup.watched.refs = None;
+    give_back(setup);
     settled
 }
 
@@ -824,7 +826,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             return Ok(settled);
         }
-        if let Some(pause) = pause {
+        let tries = pause.is_some() && tries_the_plan(setup, now);
+        if let Some(pause) = pause.filter(|_| !tries) {
             let wake = pause
                 .until
                 .duration_since(now)
@@ -837,6 +840,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
         if let Some(wait) = crate::outage::wait(setup, now) {
+            give_back(setup);
             poll_after(setup, wait);
             continue;
         }
@@ -883,6 +887,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 claimed
             }
         };
+        if tries {
+            match &claimed {
+                Ok(_) => record_pause(setup, None),
+                Err(_) => give_back(setup),
+            }
+        }
         if let (Err(_), Some(awaited)) = (&claimed, &awaited) {
             if waits_out_the_hold(setup, &awaited.held, mode) {
                 continue;
@@ -1130,7 +1140,23 @@ pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {
 }
 
 pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
-    let missing = std::iter::once((None, setup.worker))
+    let pause = plan_of_every_worker(setup).and_then(|plan| plan.pause(&setup.settings, now));
+    longest(pause, pause_of_every_worker(setup, now))
+}
+
+pub(crate) fn tries_the_plan(setup: &Setup<'_>, now: Timestamp) -> bool {
+    pause_unless_it_tries(
+        plan_of_every_worker(setup),
+        pause_of_every_worker(setup, now),
+        &setup.settings,
+        &tries_as(setup.store, &setup.settings),
+        now,
+    )
+    .is_none()
+}
+
+fn pause_of_every_worker(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
+    std::iter::once((None, setup.worker))
         .chain(
             setup
                 .named_workers
@@ -1139,19 +1165,16 @@ pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
         )
         .map(|(name, worker)| pause_of_worker(&setup.state_dir, NamedWorker::of(name, worker), now))
         .collect::<Option<Vec<Pause>>>()
-        .and_then(|every| every.into_iter().min_by_key(|pause| pause.until));
-    plan_pause(setup, now)
-        .into_iter()
-        .chain(missing)
-        .max_by_key(|pause| pause.until)
+        .and_then(|every| every.into_iter().min_by_key(|pause| pause.until))
 }
 
-fn plan_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
+fn plan_of_every_worker(setup: &Setup<'_>) -> Option<crate::Plan> {
     let plan = setup.worker.plan()?;
-    if setup.named_workers.values().any(|w| w.plan() != Some(plan)) {
-        return None;
-    }
-    plan.pause(&setup.settings, now)
+    setup
+        .named_workers
+        .values()
+        .all(|worker| worker.plan() == Some(plan))
+        .then_some(plan)
 }
 
 pub fn stops_claiming(

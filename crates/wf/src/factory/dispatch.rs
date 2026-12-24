@@ -174,11 +174,7 @@ impl Factory {
                     self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
                 })
             }
-            FactoryCommand::Status(args) => {
-                crate::run(&cli.global, "status", |state_dir, clock, out| {
-                    self.status(args, state_dir, clock, out)
-                })
-            }
+            FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Attend { name } => {
                 crate::run(&cli.global, "attend", |state_dir, clock, out| {
                     attend(name, state_dir, clock, out)

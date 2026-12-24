@@ -463,6 +463,7 @@ fn review_ask(question: &Question, read_first: &[Gathered]) -> ReviewAsk {
         read_first: read_first.to_vec(),
         time_limit: SignedDuration::from_mins(15),
         worker: None,
+        asks_what_else: false,
     }
 }
 
@@ -502,6 +503,7 @@ fn review_again(question: &Question, due: &[ChangedClaim]) -> ReviewAsk {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(15),
         worker: None,
+        asks_what_else: false,
     }
 }
 

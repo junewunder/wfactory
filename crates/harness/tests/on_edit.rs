@@ -49,6 +49,27 @@ impl Worked {
         worked
     }
 
+    fn picked_for(arm: &str) -> Worked {
+        let worked = Worked::under(None);
+        let picked = json!({"arm": arm, "second": arm, "share_set": 50, "share": 50});
+        let journal =
+            rusqlite::Connection::open(worked.state.path().join(wf::DATABASE_FILE)).unwrap();
+        journal
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, 0, 'observe', ?2, 0)",
+                rusqlite::params![worked.unit, json!({"name": "picked_arm"}).to_string()],
+            )
+            .unwrap();
+        journal
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = 0 WHERE id = last_insert_rowid()",
+                [json!({"observed": "value", "value": picked}).to_string()],
+            )
+            .unwrap();
+        worked
+    }
+
     fn session_begins(&self, effect: i64) {
         let ask = json!({"prompt": "Fix it.", "may_run": [], "may_start": []});
         session_began(self.state.path(), effect, self.unit, &ask);
@@ -108,6 +129,16 @@ fn the_first_edit_under_a_guides_paths_prints_its_body_and_the_next_prints_nothi
             })]
         );
     }
+}
+
+#[test]
+fn an_edit_in_a_unit_whose_arm_was_picked_by_the_share_prints_the_guide_that_arm_places() {
+    let worked = Worked::picked_for(ON_EDIT);
+    let printed = worked.edits("7", "one", MACHINE);
+    assert!(
+        context(&printed).contains("cargo xtask machines"),
+        "{printed}"
+    );
 }
 
 #[test]
