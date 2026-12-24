@@ -1144,6 +1144,73 @@ fn quick_passes_do_not_hide_that_the_full_check_cannot_run() {
     assert_eq!(lander.waits_until(), None);
 }
 
+const HEAVY_FOR_THE_FULL_CHECK: &str = "slow.txt";
+
+fn heavy_for_either_check(asked: &ToGate<'_>) -> bool {
+    let heavy = match asked.check {
+        StackGate::Quick => HEAVY,
+        StackGate::Full => HEAVY_FOR_THE_FULL_CHECK,
+    };
+    asked.tree.join(heavy).exists()
+}
+
+fn no_full_check_answers(asked: &ToGate<'_>) -> bool {
+    asked.check == StackGate::Full || heavy_for_either_check(asked)
+}
+
+#[test]
+fn a_quick_pass_of_the_branch_does_not_hide_that_the_full_check_cannot_run() {
+    for left_out_by_the_quick_check in [HEAVY, DOES_NOT_COMPILE] {
+        for anew_each_round in [false, true] {
+            let stacks = Stacks::new();
+            for file in ["one.txt", "two.txt", left_out_by_the_quick_check] {
+                stacks.finishes(file);
+            }
+            let mut lander = stacks.quick_lander();
+            stacks.round_without_a_verdict_when(&mut lander, no_full_check_answers);
+            if anew_each_round {
+                lander = stacks.quick_lander();
+            }
+            let round = stacks.round_without_a_verdict_when(&mut lander, no_full_check_answers);
+            assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+            assert!(
+                lander.waits_until().is_some(),
+                "{left_out_by_the_quick_check} {anew_each_round}: {round:?}"
+            );
+            assert_eq!(stacks.failures_posted(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_quick_pass_of_the_branch_does_not_keep_whole_a_stack_the_full_check_is_silent_on_again() {
+    for left_out_by_the_quick_check in [HEAVY, DOES_NOT_COMPILE] {
+        for anew_each_round in [false, true] {
+            let stacks = Stacks::new();
+            let files = [
+                "one.txt",
+                HEAVY_FOR_THE_FULL_CHECK,
+                left_out_by_the_quick_check,
+                "four.txt",
+            ];
+            let [one, slow, left_out, four] = files.map(|file| stacks.finishes(file));
+            let mut lander = stacks.quick_lander();
+            let round = stacks.round_without_a_verdict_when(&mut lander, heavy_for_either_check);
+            assert!(round.landed.is_empty(), "{round:?}");
+            if anew_each_round {
+                lander = stacks.quick_lander();
+            }
+            let round = stacks.round_without_a_verdict_when(&mut lander, heavy_for_either_check);
+            assert_eq!(round.no_verdict, None, "{round:?}");
+            assert_eq!(round.without_a_verdict[&slow], "killed for memory");
+            stacks.assert_merged(one);
+            stacks.assert_merged(four);
+            stacks.assert_left(left_out);
+            assert_eq!(lander.waits_until(), None);
+        }
+    }
+}
+
 #[test]
 fn what_a_quick_check_changes_in_the_tree_is_undone_before_the_full_check() {
     let stacks = Stacks::new();

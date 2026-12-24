@@ -1715,7 +1715,7 @@ On two busy days 20 of 28 failed stacks failed within two minutes, and the good 
 Each part is tried on top of those that already passed together, so of two that fail only together the first stays in.
 One left out may fail only beside another that then never lands, so it is judged alone on what landed.
 On a branch that fails the quick check every part would fail, so there a stack is halved as before.
-A pass of the quick check lands nothing.
+A pass of the quick check lands nothing, and settles no doubt about whether the full one can run.
 
 ### A stack is pushed only over the tip it was built on
 

@@ -558,6 +558,7 @@ impl StackLander {
             left_out,
         }))
     }
+
     fn keeps_it_whole<E: From<Error>>(
         &mut self,
         by: StackGate,
@@ -649,7 +650,7 @@ impl StackLander {
 
     fn branch_gave_a_verdict(&mut self, by: StackGate) {
         self.branch_answered(by);
-        if self.check.state() != State::INITIAL {
+        if by == StackGate::Full && self.check.state() != State::INITIAL {
             self.check_moved(Event::Answered, "");
         }
     }
