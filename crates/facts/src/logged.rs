@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -17,6 +17,8 @@ const STARTED: &str = "worker.selected";
 const ENDED: [&str; 2] = ["session.ended", "review.ended"];
 const CHECK_TRIED: &str = "check.tried";
 const GUIDE_GIVEN: &str = "guide.delivered";
+const COMMAND_REFUSED: &str = "shell.refused";
+const REFUSES_COMMANDS: &str = "refuse-offered";
 const REFUSED: &str = "refusal";
 const TOLD_THE_AGENT: &str = "for_agent";
 const CLAUDE: &str = "claude";
@@ -54,12 +56,15 @@ struct Run {
     started_at: Option<Timestamp>,
     ended_at: Option<Timestamp>,
     answered: bool,
+    job_still_runs: bool,
 }
+
+type Counted = BTreeMap<String, u64>;
 
 #[derive(Debug, Clone, Default)]
 struct Heard {
-    guards: BTreeMap<String, u64>,
-    guides: BTreeMap<String, u64>,
+    guards: Option<Counted>,
+    guides: Option<Counted>,
 }
 
 struct CallMade {
@@ -72,8 +77,16 @@ pub(crate) struct Log {
     reader: Option<Reader>,
     lanes: BTreeMap<String, BTreeMap<i64, Run>>,
     heard: HashMap<String, Heard>,
+    may_have_been_refused: HashSet<String>,
     pub(crate) checks_offered: Vec<Vec<String>>,
     pub(crate) lane_sessions_without_an_id: usize,
+}
+
+fn count(counted: &mut Option<Counted>, name: &str) {
+    *counted
+        .get_or_insert_default()
+        .entry(name.to_owned())
+        .or_default() += 1;
 }
 
 fn text(fields: &Value, name: &str) -> Option<String> {
@@ -81,8 +94,12 @@ fn text(fields: &Value, name: &str) -> Option<String> {
 }
 
 fn at(row: &EventRow) -> anyhow::Result<Timestamp> {
-    Timestamp::from_microsecond(row.at_micros)
-        .with_context(|| format!("event {} of the log has a time out of range", row.id))
+    from_micros(row.at_micros)
+}
+
+fn from_micros(micros: i64) -> anyhow::Result<Timestamp> {
+    Timestamp::from_microsecond(micros)
+        .with_context(|| format!("the log has an event at {micros} µs, a time out of range"))
 }
 
 fn named(name: &str) -> Filter {
@@ -115,8 +132,9 @@ impl Log {
         let reader = Reader::open(&path, store.as_deref())
             .with_context(|| format!("cannot read the log at {}", path.display()))?;
         let mut log = Log::default();
-        log.read_lanes(&reader, state_dir)?;
+        log.read_lanes(&reader, state_dir, store.is_some())?;
         log.read_hooks(&reader)?;
+        log.read_refusals(&reader)?;
         if store.is_some() {
             log.checks_offered = checks_offered(&reader)?;
         }
@@ -124,7 +142,12 @@ impl Log {
         Ok(log)
     }
 
-    fn read_lanes(&mut self, reader: &Reader, state_dir: &Path) -> anyhow::Result<()> {
+    fn read_lanes(
+        &mut self,
+        reader: &Reader,
+        state_dir: &Path,
+        has_store: bool,
+    ) -> anyhow::Result<()> {
         let state_dir = state_dir.canonicalize()?;
         let mut runs: BTreeMap<i64, Run> = BTreeMap::new();
         for name in [STARTED].into_iter().chain(ENDED) {
@@ -167,6 +190,7 @@ impl Log {
                 });
             }
         }
+        end_with_their_jobs(&mut runs, reader, has_store)?;
         for (job, run) in runs {
             match run.session.clone() {
                 Some(session) => {
@@ -181,7 +205,9 @@ impl Log {
     fn read_hooks(&mut self, reader: &Reader) -> anyhow::Result<()> {
         for row in reader.query(HOOKS_HEARD)?.rows {
             if let [Value::String(session)] = row.as_slice() {
-                self.heard.entry(session.clone()).or_default();
+                let heard = self.heard.entry(session.clone()).or_default();
+                heard.guards.get_or_insert_default();
+                heard.guides.get_or_insert_default();
             }
         }
         for row in reader.query(HOOK_ANSWERS)?.rows {
@@ -194,22 +220,62 @@ impl Log {
                 continue;
             };
             let heard = self.heard.entry(session.clone()).or_default();
-            let counted = match answered.as_str() {
-                REFUSED => &mut heard.guards,
-                TOLD_THE_AGENT if handler != wf::start::START_TEXT => &mut heard.guides,
-                _ => continue,
-            };
-            *counted.entry(handler.clone()).or_default() += 1;
+            match answered.as_str() {
+                REFUSED => count(&mut heard.guards, handler),
+                TOLD_THE_AGENT if handler != wf::start::START_TEXT => {
+                    count(&mut heard.guides, handler);
+                }
+                _ => {}
+            }
         }
         for row in reader.events(&named(GUIDE_GIVEN))? {
             if let Some((session, guide)) =
                 text(&row.fields, "session").zip(text(&row.fields, "guide"))
             {
-                let heard = self.heard.entry(session).or_default();
-                *heard.guides.entry(guide).or_default() += 1;
+                count(&mut self.heard.entry(session).or_default().guides, &guide);
             }
         }
         Ok(())
+    }
+
+    fn read_refusals(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        for row in reader.events(&named(COMMAND_REFUSED))? {
+            if let Some(session) = text(&row.fields, "session") {
+                self.refused(session);
+                continue;
+            }
+            let field = |name: &str| row.fields[name].as_i64();
+            let of_its_attempt = || {
+                self.lanes.iter().flat_map(|(session, runs)| {
+                    runs.values()
+                        .filter(|run| {
+                            Some(run.unit) == field("unit") && Some(run.attempt) == field("attempt")
+                        })
+                        .map(move |run| (session, run))
+                })
+            };
+            let its_own = of_its_attempt()
+                .find(|(_, run)| run.effect.is_some() && run.effect == field("effect"))
+                .map(|(session, _)| session.clone());
+            match its_own {
+                Some(session) => self.refused(session),
+                None => {
+                    let may_be: Vec<String> = of_its_attempt()
+                        .filter(|(_, run)| run.effect.is_none())
+                        .map(|(session, _)| session.clone())
+                        .collect();
+                    self.may_have_been_refused.extend(may_be);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn refused(&mut self, session: String) {
+        count(
+            &mut self.heard.entry(session).or_default().guards,
+            REFUSES_COMMANDS,
+        );
     }
 
     pub(crate) fn lane_sessions(&self) -> impl Iterator<Item = (&str, Vec<PathBuf>)> {
@@ -231,8 +297,11 @@ impl Log {
             });
         }
         if let Some(heard) = self.heard.get(&facts.session) {
-            facts.guards = Some(heard.guards.clone());
-            facts.guides = Some(heard.guides.clone());
+            facts.guards = heard
+                .guards
+                .clone()
+                .filter(|_| !self.may_have_been_refused.contains(&facts.session));
+            facts.guides = heard.guides.clone();
         }
     }
 
@@ -263,6 +332,46 @@ impl Log {
             })
             .collect())
     }
+}
+
+fn end_with_their_jobs(
+    runs: &mut BTreeMap<i64, Run>,
+    reader: &Reader,
+    has_store: bool,
+) -> anyhow::Result<()> {
+    let without_an_end: Vec<String> = runs
+        .iter()
+        .filter(|(_, run)| run.ended_at.is_none())
+        .map(|(job, _)| job.to_string())
+        .collect();
+    let jobs = without_an_end.join(", ");
+    if has_store {
+        let still_run = reader.query(&format!(
+            "SELECT id FROM state.job WHERE ended_at IS NULL AND id IN ({jobs})"
+        ))?;
+        for row in still_run.rows {
+            if let Some(run) = row
+                .first()
+                .and_then(Value::as_i64)
+                .and_then(|job| runs.get_mut(&job))
+            {
+                run.job_still_runs = true;
+            }
+        }
+    }
+    let ended = reader.query(&format!(
+        "SELECT json_extract(fields, '$.id'), at FROM event
+         WHERE name = 'job.ended' AND json_extract(fields, '$.id') IN ({jobs})"
+    ))?;
+    for row in ended.rows {
+        if let [job, at] = row.as_slice()
+            && let Some(run) = job.as_i64().and_then(|job| runs.get_mut(&job))
+            && let Some(at) = at.as_i64()
+        {
+            run.ended_at = Some(from_micros(at)?);
+        }
+    }
+    Ok(())
 }
 
 fn checks_offered(reader: &Reader) -> anyhow::Result<Vec<Vec<String>>> {
@@ -315,8 +424,8 @@ fn answers_of_checks(reader: &Reader) -> anyhow::Result<AnswersOfChecks> {
             field("effect"),
             text(&row.fields, "check"),
         ) {
-            let answer =
-                text(&row.fields, "verdict").and_then(|verdict| CheckAnswer::of_verdict(&verdict));
+            let answer = text(&row.fields, "verdict")
+                .and_then(|verdict| CheckAnswer::of_logged(&verdict, field("job")));
             answers
                 .entry((unit, attempt, effect))
                 .or_default()
@@ -411,7 +520,7 @@ fn facts_in_log(
         guards: None,
         guides: None,
         ended: last.and_then(|run| match (run.ended_at, run.answered) {
-            (None, _) => Some(Ended::StillOpen),
+            (None, _) => run.job_still_runs.then_some(Ended::StillOpen),
             (Some(_), true) => Some(Ended::AfterAnAnswer),
             (Some(_), false) => None,
         }),

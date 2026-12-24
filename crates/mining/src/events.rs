@@ -238,6 +238,18 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         reader: FACTS,
     },
     ReadEvent {
+        name: "shell.refused",
+        fields: &["unit", "attempt", "effect", "session"],
+        writer: Writer::PrivateCodeIn("crates/harness/src/offered.rs"),
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "job.ended",
+        fields: &["id"],
+        writer: Writer::PrivateCodeIn("crates/jobs/src/lib.rs"),
+        reader: FACTS,
+    },
+    ReadEvent {
         name: "guide.delivered",
         fields: &["session", "guide"],
         writer: Writer::PrivateCodeIn("crates/harness/src/on_edit.rs"),

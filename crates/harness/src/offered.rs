@@ -40,7 +40,10 @@ pub fn exit_code(ran: ExitCode) -> ExitCode {
 #[derive(Deserialize)]
 #[serde(tag = "hook_event_name")]
 enum HookInput {
-    PreToolUse { tool_input: ShellCall },
+    PreToolUse {
+        session_id: Option<String>,
+        tool_input: ShellCall,
+    },
     PostToolUse(Edited),
 }
 
@@ -116,13 +119,16 @@ impl Instead {
 
 fn run(hand: &mut Hand<'_>) -> anyhow::Result<()> {
     match hook_input(std::io::stdin()) {
-        Some(HookInput::PreToolUse { tool_input }) => refuse_offered(hand, &tool_input.command),
+        Some(HookInput::PreToolUse {
+            session_id,
+            tool_input,
+        }) => refuse_offered(hand, session_id.as_deref(), &tool_input.command),
         Some(HookInput::PostToolUse(edited)) => on_edit::deliver(hand, &edited),
         None => Ok(()),
     }
 }
 
-fn refuse_offered(hand: &Hand<'_>, command: &str) -> anyhow::Result<()> {
+fn refuse_offered(hand: &Hand<'_>, session_id: Option<&str>, command: &str) -> anyhow::Result<()> {
     let Some(session) = session(hand.state_dir())? else {
         return Ok(());
     };
@@ -135,6 +141,7 @@ fn refuse_offered(hand: &Hand<'_>, command: &str) -> anyhow::Result<()> {
         unit = session.unit,
         attempt = session.attempt,
         effect = session.effect,
+        session = session_id,
         tool = instead.tool,
         run = instead.name,
         target = instead.target,

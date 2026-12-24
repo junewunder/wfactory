@@ -5,7 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use support::{answers, git, succeeds, wfactory};
+use support::{answers, git, hooked, session_began, succeeds, wfactory};
 use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
@@ -81,13 +81,50 @@ impl Checkout {
         });
     }
 
+    fn has_the_lanes_job(&self) {
+        std::fs::create_dir_all(self.state()).unwrap();
+        wf::add_unit(&self.state(), "Greet", "", "issue").unwrap();
+        self.store()
+            .execute(
+                "INSERT INTO job (id, name, state, spec, launched_at) VALUES (70, 'u3', 'running', '{}', 0)",
+                [],
+            )
+            .unwrap();
+    }
+
+    fn store(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.state().join(wf::DATABASE_FILE)).unwrap()
+    }
+
+    fn log_a_refusal(&self, effect: i64, session: Option<&str>) {
+        self.log(|| {
+            tracing::info!(
+                name: "shell.refused",
+                unit = 3, attempt = 1, effect, session,
+                "shell.refused"
+            );
+        });
+    }
+
+    fn log_a_hook_of(&self, session: &str) {
+        self.log(|| drop(tracing::info_span!("hook", session).entered()));
+    }
+
     fn log_the_lanes_session(&self) {
+        self.log_the_lanes_session_with(&[
+            ("running", Some(71)),
+            ("pass", Some(71)),
+            ("fail", Some(72)),
+        ]);
+    }
+
+    fn log_the_lanes_session_with(&self, tried: &[(&str, Option<i64>)]) {
         self.log_the_lanes_start();
         self.log(|| {
-            for (check, verdict) in [("gate", "running"), ("gate", "pass"), ("gate", "fail")] {
+            for (verdict, job) in tried {
                 tracing::info!(
                     name: "check.tried",
-                    unit = 3, attempt = 1, effect = 5, check, verdict,
+                    unit = 3, attempt = 1, effect = 5, check = "gate", job, verdict,
                     "check.tried"
                 );
             }
@@ -231,6 +268,7 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
 #[test]
 fn a_lanes_session_that_still_runs_is_read_from_its_transcript_in_its_work_tree() {
     let checkout = Checkout::new();
+    checkout.has_the_lanes_job();
     checkout.log_the_lanes_start();
     let logged = checkout.show(LANES);
     assert_eq!(
@@ -242,6 +280,112 @@ fn a_lanes_session_that_still_runs_is_read_from_its_transcript_in_its_work_tree(
     assert_eq!(
         (&read["read_from"], &read["calls"]),
         (&json!("transcript"), &json!(1))
+    );
+}
+
+#[test]
+fn a_lanes_session_whose_job_ended_without_its_answer_has_an_unknown_end() {
+    let checkout = Checkout::new();
+    checkout.has_the_lanes_job();
+    checkout.log_the_lanes_start();
+    checkout
+        .store()
+        .execute(
+            "UPDATE job SET state = 'stopped', ended_at = 1 WHERE id = 70",
+            [],
+        )
+        .unwrap();
+    let before_its_end_is_logged = checkout.show(LANES);
+    assert_eq!(
+        (
+            &before_its_end_is_logged["ended"],
+            &before_its_end_is_logged["last_event"]
+        ),
+        (&json!(null), &json!(null))
+    );
+    checkout.log(|| tracing::info!(name: "job.ended", id = 70, "job.ended"));
+    let stopped = checkout.show(LANES);
+    assert_eq!(stopped["ended"], json!(null));
+    assert!(stopped["last_event"].is_string(), "{stopped}");
+}
+
+#[test]
+fn a_lanes_session_whose_job_nothing_tells_of_has_an_unknown_end() {
+    let checkout = Checkout::new();
+    checkout.log_the_lanes_start();
+    assert_eq!(checkout.show(LANES)["ended"], json!(null));
+}
+
+#[test]
+fn a_check_the_log_says_never_started_is_no_run() {
+    for (verdict, job, run) in [
+        ("no_verdict", None, 0),
+        ("building", Some(71), 0),
+        ("no_verdict", Some(71), 1),
+        ("running", Some(71), 1),
+    ] {
+        let checkout = Checkout::new();
+        checkout.log_the_lanes_session_with(&[(verdict, job)]);
+        let run_in_the_shell = 1;
+        assert_eq!(
+            checkout.show(LANES)["checks"]["run"],
+            json!(run + run_in_the_shell),
+            "{verdict} with job {job:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lanes_session_refused_an_offered_command_has_that_guard_whether_or_not_it_still_runs() {
+    let checkout = Checkout::new();
+    checkout.has_the_lanes_job();
+    checkout.log_the_lanes_start();
+    checkout.log_a_hook_of(LANES);
+    let ask = json!({
+        "prompt": "", "time_limit": "PT1H", "memory_max": null, "may_run": [],
+        "may_start": [{"name": "build", "command": ["cargo", "build"], "time_limit": "PT1H", "memory_max": null}],
+    });
+    session_began(&checkout.state(), 5, 1, &ask);
+    assert_eq!(checkout.show(LANES)["guards"], json!({}));
+    let refused = hooked(
+        &checkout.state(),
+        Some("5"),
+        &json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": LANES,
+            "tool_input": {"command": "cargo build"},
+        }),
+    );
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+    checkout.write_transcript(&checkout.work_tree(), LANES);
+    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+}
+
+#[test]
+fn a_refusal_logged_without_its_session_is_the_steps_own_or_leaves_the_guards_unknown() {
+    let checkout = Checkout::new();
+    checkout.log_the_lanes_start();
+    checkout.log_a_hook_of(LANES);
+    checkout.log_a_refusal(5, None);
+    assert_eq!(checkout.show(LANES)["guards"], json!(null));
+    checkout.log_the_lanes_session();
+    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+    checkout.log_a_refusal(6, None);
+    assert_eq!(checkout.show(LANES)["guards"], json!({"refuse-offered": 1}));
+}
+
+#[test]
+fn a_guide_alone_does_not_say_that_no_guard_fired() {
+    let checkout = Checkout::new();
+    checkout.write_transcript(&checkout.root(), OPENED);
+    checkout.log(|| {
+        tracing::info!(name: "guide.delivered", session = OPENED, guide = "machine-first", "guide.delivered");
+    });
+    let facts = checkout.show(OPENED);
+    assert_eq!(
+        (&facts["guards"], &facts["guides"]),
+        (&json!(null), &json!({"machine-first": 1}))
     );
 }
 

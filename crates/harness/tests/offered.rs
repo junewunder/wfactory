@@ -29,9 +29,12 @@ fn state_with_a_session_offered(jobs: &[Value]) -> tempfile::TempDir {
     state
 }
 
+const SESSION: &str = "of-a-lane";
+
 fn typed(command: &str) -> Value {
     json!({
         "hook_event_name": "PreToolUse",
+        "session_id": SESSION,
         "tool_name": "Bash",
         "tool_input": {"command": command, "description": "Run the tests"},
     })
@@ -77,6 +80,7 @@ fn a_command_an_offered_job_runs_is_refused_naming_the_job_and_logged() {
                 &logged[0]["unit"],
                 &logged[0]["attempt"],
                 &logged[0]["effect"],
+                &logged[0]["session"],
                 &logged[0]["tool"],
                 &logged[0]["run"],
                 &logged[0]["command"],
@@ -85,12 +89,23 @@ fn a_command_an_offered_job_runs_is_refused_naming_the_job_and_logged() {
                 &json!(1),
                 &json!(2),
                 &json!(7),
+                &json!(SESSION),
                 &json!("start_job"),
                 &json!(name),
                 &json!(TYPED),
             ]
         );
     }
+}
+
+#[test]
+fn a_command_is_refused_also_when_the_hook_names_no_session() {
+    let state = state_with_a_session_offered(&[job("pull_request", TYPED)]);
+    let mut input = typed(TYPED);
+    input.as_object_mut().unwrap().remove("session_id");
+    let refused = hooked(state.path(), Some("7"), &input);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(refusals(state.path())[0]["session"], json!(null));
 }
 
 #[test]

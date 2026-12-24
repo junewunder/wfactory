@@ -245,6 +245,17 @@ fn a_run_asked_for_with_run_check_counts_once_however_often_it_was_waited_for() 
 }
 
 #[test]
+fn a_check_that_never_started_is_no_run() {
+    for said in [
+        "the check gate gave no verdict and did not run: the build tools it uses gave no verdict",
+        "the check gate has not started: the build tools it uses is still running: it started at 2026-01-01T00:00:00Z",
+    ] {
+        let session = Session::new().run_check(said);
+        assert_eq!(session.checks(), checks(0, 0, 0), "{said}");
+    }
+}
+
+#[test]
 fn only_the_checks_the_factory_names_are_checks() {
     let session = Session::new()
         .shell("cargo test", 0)

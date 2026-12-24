@@ -9,14 +9,15 @@ pub enum CheckAnswer {
 }
 
 impl CheckAnswer {
-    pub fn of_verdict(verdict: &str) -> Option<CheckAnswer> {
+    pub fn of_logged(verdict: &str, job: Option<i64>) -> Option<CheckAnswer> {
         Some(match verdict {
             "pass" => CheckAnswer::Passed,
             "fail" => CheckAnswer::Failed,
+            "no_verdict" if job.is_none() => CheckAnswer::NotStarted,
             "no_verdict" => CheckAnswer::NoVerdict,
             "already_passed" => CheckAnswer::AlreadyPassed,
             "running" => CheckAnswer::Running,
-            "waiting_for_room" | "waiting_for_kept" | "waiting_for_build" => {
+            "waiting_for_room" | "waiting_for_kept" | "waiting_for_build" | "building" => {
                 CheckAnswer::NotStarted
             }
             _ => return None,
@@ -26,20 +27,18 @@ impl CheckAnswer {
     pub fn in_words(said: &str) -> Option<CheckAnswer> {
         let (_, after_the_name) = said.strip_prefix("the check ")?.split_once(' ')?;
         let begins = |words: &str| after_the_name.starts_with(words);
-        let waits_for_its_own_build =
-            begins("has not started: the build ") && after_the_name.contains(" is still running: ");
         Some(if begins("passed.") {
             CheckAnswer::Passed
         } else if begins("failed: ") {
             CheckAnswer::Failed
-        } else if begins("gave no verdict") {
+        } else if begins("gave no verdict and did not run: ") || begins("has not started: ") {
+            CheckAnswer::NotStarted
+        } else if begins("gave no verdict: ") {
             CheckAnswer::NoVerdict
         } else if begins("was not run: it already passed") {
             CheckAnswer::AlreadyPassed
-        } else if begins("is still running: ") || waits_for_its_own_build {
+        } else if begins("is still running: ") {
             CheckAnswer::Running
-        } else if begins("has not started: ") {
-            CheckAnswer::NotStarted
         } else {
             return None;
         })
@@ -94,6 +93,10 @@ mod tests {
             },
             lock_busy: None,
         })
+    }
+
+    fn job_logged_for(run: &CheckRun) -> Option<i64> {
+        (!matches!(run, CheckRun::NotRun { .. })).then_some(JOB.0)
     }
 
     fn of_units() -> Vec<CheckRun> {
@@ -205,12 +208,36 @@ mod tests {
         let owners = of_owners();
         let answers = units
             .iter()
-            .map(|run| (run.in_words(), run.verdict()))
-            .chain(owners.iter().map(|run| (run.in_words(), run.verdict())));
-        for (words, verdict) in answers {
+            .map(|run| (run.in_words(), run.verdict(), job_logged_for(run)))
+            .chain(
+                owners
+                    .iter()
+                    .map(|run| (run.in_words(), run.verdict(), Some(JOB.0))),
+            );
+        for (words, verdict, job) in answers {
             let read = CheckAnswer::in_words(&words);
             assert!(read.is_some(), "{words}");
-            assert_eq!(read, CheckAnswer::of_verdict(verdict), "{words}");
+            assert_eq!(read, CheckAnswer::of_logged(verdict, job), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_check_reads_as_not_started_exactly_when_nothing_of_it_ran() {
+        for run in of_units() {
+            let nothing_ran = matches!(
+                run,
+                CheckRun::NotRun { .. }
+                    | CheckRun::Building { .. }
+                    | CheckRun::WaitingForRoom { .. }
+                    | CheckRun::WaitingForKept { .. }
+                    | CheckRun::WaitingForBuild { .. }
+            );
+            let words = run.in_words();
+            assert_eq!(
+                CheckAnswer::in_words(&words) == Some(CheckAnswer::NotStarted),
+                nothing_ran,
+                "{words}"
+            );
         }
     }
 
