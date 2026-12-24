@@ -13,6 +13,7 @@ use serde_json::Value;
 use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, QuestionRef};
 use wf::UnitId;
 
+use crate::cut::Cut;
 use crate::fingerprint::{Fingerprint, digest_of_files};
 use crate::given::{Began, Given};
 use crate::manifest::Past;
@@ -244,13 +245,11 @@ fn decision(conn: &Connection, steps: &[Step]) -> Decision {
     }
 }
 
-pub(crate) fn worked(
-    state_dir: &Path,
-    key: &str,
-    attempt: u32,
-    base: Option<&str>,
-) -> anyhow::Result<Worked> {
+pub(crate) fn worked(state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<Worked> {
     let conn = open(&state_dir.join(DATABASE))?;
+    let Cut {
+        unit: key, attempt, ..
+    } = *asked;
     let Attempt {
         unit,
         steps,
@@ -261,7 +260,10 @@ pub(crate) fn worked(
                 gathers,
                 ..
             },
-    } = the_attempt(&conn, key, attempt, base)?;
+    } = match asked.only {
+        Some(unit) => the_attempt_of(&conn, unit, asked)?,
+        None => the_attempt(&conn, key, attempt, asked.base)?,
+    };
     Ok(Worked {
         unit_title: conn.query_row("SELECT title FROM unit WHERE id = ?1", [unit], |row| {
             row.get(0)
@@ -312,6 +314,36 @@ fn own_pull_requests(conn: &Connection, unit: UnitId) -> anyhow::Result<Vec<u64>
     Ok(own)
 }
 
+fn read_attempt(
+    conn: &Connection,
+    unit: i64,
+    attempt: u32,
+    base: Option<&str>,
+) -> anyhow::Result<Attempt> {
+    let steps = steps(conn, unit, attempt)?;
+    let received = as_its_worker_got_it(&steps, base)?;
+    Ok(Attempt {
+        unit,
+        steps,
+        received,
+    })
+}
+
+fn the_attempt_of(conn: &Connection, unit: UnitId, asked: &Cut<'_>) -> anyhow::Result<Attempt> {
+    let Cut {
+        unit: key, attempt, ..
+    } = *asked;
+    ensure!(
+        units_with_the_attempt(conn, key, attempt)?.contains(&unit.0),
+        "the journal holds no attempt {attempt} of unit {unit}, whose key is {key:?}"
+    );
+    let own = read_attempt(conn, unit.0, attempt, asked.base)
+        .with_context(|| format!("cannot replay attempt {attempt} of unit {unit}"))?;
+    the_attempt(conn, key, attempt, Some(&own.received.base)).with_context(|| {
+        format!("a case's file names its unit by key and base, and those do not tell unit {unit} from another")
+    })
+}
+
 fn the_attempt(
     conn: &Connection,
     key: &str,
@@ -319,15 +351,7 @@ fn the_attempt(
     base: Option<&str>,
 ) -> anyhow::Result<Attempt> {
     let units = units_with_the_attempt(conn, key, attempt)?;
-    let read = |unit: i64| -> anyhow::Result<Attempt> {
-        let steps = steps(conn, unit, attempt)?;
-        let received = as_its_worker_got_it(&steps, base)?;
-        Ok(Attempt {
-            unit,
-            steps,
-            received,
-        })
-    };
+    let read = |unit| read_attempt(conn, unit, attempt, base);
     match units[..] {
         [] => bail!("the journal holds no attempt {attempt} of a unit with the key {key:?}"),
         [unit] => read(unit),

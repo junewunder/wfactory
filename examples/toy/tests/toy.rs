@@ -2155,6 +2155,7 @@ fn a_case_cut_from_the_lanes_journal_holds_its_inputs_and_only_the_landed_work_p
         &wf::Gh::on(wf::SystemClock),
         &cases::Cut {
             unit: "toy/slugify",
+            only: None,
             id,
             attempt: 1,
             base: None,

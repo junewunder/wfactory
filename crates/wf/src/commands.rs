@@ -11,10 +11,11 @@ use std::process::ExitCode;
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
-use tracker::{Acting, Tracker, UnitId};
+use tracker::{Acting, On, Tracker, UnitId};
 
 use crate::cli::{Command, ReportCommand};
 use crate::output::{Output, Render};
+use crate::unit_name::{Needed, Repositories, UnitName};
 use log::show_log;
 use reports::{show_decisions, tools_in_log};
 use submit::{Submission, submit};
@@ -50,6 +51,13 @@ pub fn execute(
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
+    let call = Call {
+        state_dir,
+        now,
+        factory,
+        acting,
+        out,
+    };
     let shown = match command {
         Command::Job(job) => {
             let names_within = factory.names_within;
@@ -88,7 +96,10 @@ pub fn execute(
         } => {
             let filter = logdb::Filter {
                 name: name.clone(),
-                unit: *unit,
+                unit: unit
+                    .as_ref()
+                    .map(|unit| call.unit(unit).map(|id| id.0))
+                    .transpose()?,
                 job: *job,
                 since_micros: None,
                 until_micros: None,
@@ -108,16 +119,7 @@ pub fn execute(
         Command::StateDir => out.show(&StateDir {
             state_dir: state_dir.to_path_buf(),
         }),
-        Command::Tracker(command) => execute_tracker(
-            command,
-            Call {
-                state_dir,
-                now,
-                factory,
-                acting,
-                out,
-            },
-        ),
+        Command::Tracker(command) => execute_tracker(command, call),
         Command::Submit {
             outcome,
             report,
@@ -155,6 +157,56 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
+    fn unit(self, name: &UnitName) -> anyhow::Result<UnitId> {
+        match name.id() {
+            Some(id) => Ok(id),
+            None => self.reading(|tracker, repositories| name.unit(tracker, repositories)),
+        }
+    }
+
+    fn units(self, names: &[UnitName]) -> anyhow::Result<Vec<UnitId>> {
+        names.iter().map(|name| self.unit(name)).collect()
+    }
+
+    fn on(self, needed: &Needed) -> anyhow::Result<On> {
+        match needed {
+            Needed::Unit(name) if name.is_any_key() => self.unit(name).map(On::Unit).context(
+                "this is no question (q:NAME), probe (probe:NAME:ARG) or time (after:TIME), so it was read as a unit's key",
+            ),
+            Needed::Unit(name) => self.unit(name).map(On::Unit),
+            Needed::Thing(on) => Ok(on.clone()),
+        }
+    }
+
+    fn needed(self, needs: &[Needed]) -> anyhow::Result<Vec<On>> {
+        needs.iter().map(|needed| self.on(needed)).collect()
+    }
+
+    fn issue_key(self, name: &UnitName) -> anyhow::Result<String> {
+        self.reading(|tracker, repositories| name.issue_key(tracker, repositories))
+    }
+
+    fn reading<T>(
+        self,
+        read: impl FnOnce(&Tracker<'_>, Repositories<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let root = crate::logging::git_toplevel();
+        let issue_queues: Vec<_> = self
+            .factory
+            .lane_kinds
+            .iter()
+            .filter_map(lane::LaneKind::issue_queue)
+            .collect();
+        let mut store = open_store(self.state_dir, self.now)?;
+        read(
+            &Tracker::new(&mut store),
+            Repositories {
+                issue_queues: &issue_queues,
+                root: root.as_deref(),
+            },
+        )
+    }
+
     fn tracker<T>(
         self,
         work: impl FnOnce(&mut Tracker<'_>) -> Result<T, tracker::Error>,

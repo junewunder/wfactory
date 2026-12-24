@@ -539,6 +539,7 @@ impl On {
 pub const JOB_PREFIX: &str = "job:";
 pub const PROBE_PREFIX: &str = "probe:";
 pub const TIME_PREFIX: &str = "after:";
+const GATE_PREFIX: &str = "gate:";
 pub const PROBE_NAME_RULE: &str = "a probe's name is lowercase letters, digits and dashes, starting with a letter or digit, such as crate-published";
 const PROBE_SHAPE: &str =
     "a probe is written probe:<name>:<argument>, such as probe:crate-published:foo@2.0";
@@ -578,6 +579,18 @@ impl Display for On {
     }
 }
 
+pub fn is_spelled_as_no_unit(text: &str) -> bool {
+    [
+        QUESTION_PREFIX,
+        JOB_PREFIX,
+        PROBE_PREFIX,
+        TIME_PREFIX,
+        GATE_PREFIX,
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
 impl std::str::FromStr for On {
     type Err = String;
 
@@ -599,7 +612,7 @@ impl std::str::FromStr for On {
                 .map(On::Time)
                 .map_err(|error| format!("{at:?} is not a time: {error}; {TIME_SHAPE}"));
         }
-        if let Some(name) = text.strip_prefix("gate:") {
+        if let Some(name) = text.strip_prefix(GATE_PREFIX) {
             return Err(format!(
                 "gates are questions now: write {QUESTION_PREFIX}{name} for the gate {name}"
             ));

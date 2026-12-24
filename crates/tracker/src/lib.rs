@@ -158,6 +158,7 @@ pub use crate::types::{
     QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
     Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
+    is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
 pub use crate::waits::{
