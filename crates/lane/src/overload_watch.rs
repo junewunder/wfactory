@@ -8,8 +8,9 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{LOAD_READ_EVERY, Load, LoadReading, Overload, OverloadWatch, Run};
 
+use crate::session_build::SessionBuildTag;
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
-use crate::{CHECK_STEP, Error, REVIEW_STEP, SESSION_STEP, STACK_GATE_TAG};
+use crate::{BUILD_STEP, CHECK_STEP, Error, REVIEW_STEP, SESSION_STEP, STACK_GATE_TAG};
 
 pub const LOAD_LIMIT_PER_THREAD: f64 = 1.5;
 pub const OVERLOADED_AFTER: SignedDuration = SignedDuration::from_hours(1);
@@ -54,6 +55,7 @@ fn used_by(store: &Store, tag: Option<&str>) -> Result<UsedBy, Error> {
     }
     if CheckRunTag::parse(tag).is_some()
         || SessionJobTag::parse(tag).is_some()
+        || SessionBuildTag::parse(tag).is_some()
         || SessionCopyTag::parse(tag).is_some()
     {
         return Ok(UsedBy::SessionJobs);
@@ -70,7 +72,7 @@ fn used_by(store: &Store, tag: Option<&str>) -> Result<UsedBy, Error> {
         )
         .optional()?;
     Ok(match kind.as_deref() {
-        Some(CHECK_STEP) => UsedBy::LaneChecks,
+        Some(CHECK_STEP | BUILD_STEP) => UsedBy::LaneChecks,
         Some(SESSION_STEP | REVIEW_STEP) => UsedBy::Sessions,
         _ => UsedBy::OtherJobs,
     })

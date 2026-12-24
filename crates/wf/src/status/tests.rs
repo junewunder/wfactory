@@ -4911,15 +4911,21 @@ fn an_hour_far_above_the_threads_is_told_once_with_what_used_them_until_half_an_
     let os = members_that_keep_running();
     up(&mut store, 0);
     let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    step(&store, (unit, attempt), lane::BUILD_STEP, "{}", 0);
     begin_step(&store, (unit, attempt), lane::CHECK_STEP, "{}", 0);
     let hours = |hours: f64| std::time::Duration::from_secs_f64(hours * 3600.0);
     let merge = lane::stack_gate_job_tag(None, "abc", at(-1800));
     let merge = runs_with_tag(&mut store, &os, merge, -1800);
-    let check = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s0"), 0);
+    let build = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s0"), 0);
+    let check = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s1"), 0);
     let own_run = lane::CheckRunTag::of_check(unit, attempt, 1, 0) + "1";
     let own_run = runs_with_tag(&mut store, &os, own_run, 0);
-    os.set_cpu_used(&check.name, hours(12.0));
-    os.set_cpu_used(&own_run.name, hours(6.0));
+    let session_build = format!("t{unit}.a{attempt}.e1.kabc.r1");
+    let session_build = runs_with_tag(&mut store, &os, session_build, 0);
+    os.set_cpu_used(&build.name, hours(7.2));
+    os.set_cpu_used(&check.name, hours(4.8));
+    os.set_cpu_used(&own_run.name, hours(2.4));
+    os.set_cpu_used(&session_build.name, hours(3.6));
     os.set(
         &merge.name,
         os::Observed::Ended(os::End {
