@@ -13,7 +13,7 @@ const POLL: Duration = Duration::from_millis(100);
 const A_ROUND_OF_THE_KEEPER: Duration = Duration::from_secs(2);
 const THE_LANDERS_SEAT: u32 = 0;
 
-const RIGHT: [(&str, &str); 3] = [
+const RIGHT: &[(&str, &str)] = &[
     (
         "slugify",
         "import re\n\n\ndef slugify(text):\n    return \"-\".join(re.findall(r\"[a-z0-9]+\", text.lower()))\n",
