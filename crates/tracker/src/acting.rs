@@ -17,6 +17,7 @@ pub const NO_STOP_TIME: &str = "none";
 pub enum OwnerAction {
     Requeue,
     Note,
+    Tell,
     Park,
     Unpark,
     Recall,

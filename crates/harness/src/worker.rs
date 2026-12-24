@@ -101,6 +101,10 @@ impl Worker for StandIn {
             ..self.0.read(output)
         }
     }
+
+    fn latest_call(&self, output: &Path) -> Option<lane::LatestCall> {
+        lane::latest_stream_json_call(output)
+    }
 }
 
 fn register_each<W: Worker + Clone + Send + Sync + 'static>(
@@ -148,6 +152,7 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
         },
     });
     ClaudeCode::new(CLAUDE_MODEL)
+        .pin_model()
         .effort(efforts.claude)
         .settings(&settings.to_string())
 }

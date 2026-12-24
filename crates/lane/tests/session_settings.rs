@@ -268,3 +268,37 @@ fn a_session_that_ended_before_a_setting_changed_replays_without_diverging() {
     assert_eq!(last_told(&starts, "--effort"), Some("low"));
     assert_eq!(last_told(&starts, "--model"), Some("opus"));
 }
+
+#[test]
+fn a_model_set_before_the_factory_pinned_the_worker_reaches_no_session_and_an_effort_still_does() {
+    let harness = with_run();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let pinned = harness.worker.clone().pin_model();
+    let mut setup = harness.setup(&mut store, &pinned);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    for (place, effort) in [
+        (SetFor::OpenRun, Effort::Low),
+        (SetFor::Kind("unit"), Effort::High),
+        (SetFor::Unit(claim.unit.id), Effort::Max),
+    ] {
+        let model = SettingValue::Model(String::from("opus"));
+        set_value(&harness.db, place, Some("default"), model);
+        set(&harness, place, effort);
+        for (choice, expected) in [
+            (None, "haiku"),
+            (Some(WorkerChoice::model("sonnet")), "sonnet"),
+        ] {
+            harness.plan(SessionPlan::done("hello"));
+            let mut request = ask("fix it");
+            request.worker = choice;
+            let (_, capture) = captured(|| cx.session(&tree, &request).unwrap());
+            let starts = starts_of(&harness, "claude");
+            assert_eq!(last_told(&starts, "--model"), Some(expected), "{place:?}");
+            assert_eq!(last_told(&starts, "--effort"), Some(effort.name()));
+            let logged = &capture.named("worker.selected")[0]["model"];
+            assert_eq!(logged, expected);
+        }
+    }
+}

@@ -121,6 +121,8 @@ enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
 enum machines::planned_command::Event, unnamed
 enum machines::planned_command::State, unnamed
+enum machines::told_message::Event, unnamed
+enum machines::told_message::State, unnamed
 enum os::ForgetError, unnamed
 enum os::How, unnamed
 enum os::Observed, unnamed
@@ -148,6 +150,7 @@ enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
 enum tracker::session_settings::SettingPlace, unnamed
 enum tracker::take_unit::NotTaken, unnamed
+enum tracker::told_messages::GivenIn, unnamed
 enum tracker::types::LabelChange, unnamed
 enum tracker::types::Needed, unnamed
 enum tracker::types::Probed, unnamed
@@ -233,10 +236,12 @@ field ClaudeCode::effort: Option<Effort>
 field ClaudeCode::extra_args: Vec<String>
 field ClaudeCode::model: String
 field ClaudeCode::permission_mode: Option<PermissionMode>
+field ClaudeCode::pins_model: bool
 field ClaudeCode::projects_dir: Option<std::path::PathBuf>
 field ClaudeCode::settings: Option<String>
 field Codex::effort: Option<Effort>
 field Codex::model: String
+field Codex::pins_model: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
@@ -312,6 +317,10 @@ field Judged::NoVerdict::why: String
 field LabelFilter::not: Vec<String>
 field LabelFilter::only: Vec<String>
 field LanderOf::UnitScope::0: String
+field LatestCall::call: ToolCall
+field LatestCall::called_at: Option<jiff::Timestamp>
+field LatestCall::earlier_open: usize
+field LatestCall::open: bool
 field LatestCheck::at: jiff::Timestamp
 field LatestCheck::attempt: u32
 field LatestCheck::check: String
@@ -1490,6 +1499,8 @@ field tracker::error::Error::CorruptSetting::why: serde_json::Error
 field tracker::error::Error::CorruptTime::column: &'static str
 field tracker::error::Error::CorruptTime::table: &'static str
 field tracker::error::Error::CorruptTime::value: i64
+field tracker::error::Error::CorruptToldMessage::id: i64
+field tracker::error::Error::CorruptToldMessage::value: String
 field tracker::error::Error::DefaultNotOffered::default: String
 field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
@@ -1516,6 +1527,7 @@ field tracker::error::Error::KeyWithoutOptions::title: String
 field tracker::error::Error::LandingWithoutCandidate::event: UnitEvent
 field tracker::error::Error::LandingWithoutCandidate::id: UnitId
 field tracker::error::Error::LandingWithoutCandidate::state: UnitState
+field tracker::error::Error::MessageTooLong::bytes: usize
 field tracker::error::Error::NeedCycle::id: UnitId
 field tracker::error::Error::NeedCycle::on: UnitId
 field tracker::error::Error::NeedCycle::on_title: String
@@ -1528,6 +1540,8 @@ field tracker::error::Error::NeedsItself::title: String
 field tracker::error::Error::NewsNotSettled::at: jiff::Timestamp
 field tracker::error::Error::NewsNotSettled::now: jiff::Timestamp
 field tracker::error::Error::NoFence::id: UnitId
+field tracker::error::Error::NoSessionToTell::id: UnitId
+field tracker::error::Error::NoSessionToTell::state: UnitState
 field tracker::error::Error::NoSuchCandidate::0: CandidateId
 field tracker::error::Error::NoSuchGoalLane::has: String
 field tracker::error::Error::NoSuchGoalLane::name: String
@@ -1663,6 +1677,20 @@ field tracker::take_unit::NotTaken::LeftRunning::job: JobId
 field tracker::take_unit::NotTaken::Needs::unmet: Vec<String>
 field tracker::take_unit::NotTaken::PastTheWork::state: UnitState
 field tracker::take_unit::NotTaken::WaitNotOver::on: Vec<String>
+field tracker::told_messages::GivenIn::AnswerOf::0: String
+field tracker::told_messages::GivenIn::PromptOfJob::0: String
+field tracker::told_messages::GivenTo::at: jiff::Timestamp
+field tracker::told_messages::GivenTo::attempt: u32
+field tracker::told_messages::GivenTo::effect: i64
+field tracker::told_messages::GivenTo::given_in: tracker::told_messages::GivenIn
+field tracker::told_messages::ToldMessage::given: Option<tracker::told_messages::GivenTo>
+field tracker::told_messages::ToldMessage::id: i64
+field tracker::told_messages::ToldMessage::state: machines::told_message::State
+field tracker::told_messages::ToldMessage::text: String
+field tracker::told_messages::ToldMessage::told_at: jiff::Timestamp
+field tracker::told_messages::ToldMessage::told_by: String
+field tracker::told_messages::ToldMessage::unit: UnitId
+field tracker::told_messages::ToldMessage::why: String
 field tracker::types::AskedBy::attempt: u32
 field tracker::types::AskedBy::unit: UnitId
 field tracker::types::Asking::question: QuestionRef
@@ -1814,10 +1842,12 @@ fn Child::is_open(&self) -> bool, in impl Child
 fn ClaudeCode::effort(self, Effort) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::new(&str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::permission_mode(self, PermissionMode) -> ClaudeCode, in impl ClaudeCode
+fn ClaudeCode::pin_model(self) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::settings(self, &str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>, in impl ClaudeCode
 fn Codex::effort(self, Effort) -> Self, in impl Codex
 fn Codex::new(&str) -> Self, in impl Codex
+fn Codex::pin_model(self) -> Self, in impl Codex
 fn Cx::add_to_why(&mut self, Outcome, &str) -> Outcome, in impl<'a> Cx<'a>
 fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>, in impl Cx<'_>
 fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>, in impl<'a> Cx<'a>
@@ -2225,6 +2255,7 @@ fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Resul
 fn Tracker::suspend(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_takes::LanderTakes) -> Result<Option<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::told(&self, UnitId) -> Result<Vec<tracker::told_messages::ToldMessage>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::undoes(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undone_by(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::unexempt(&mut self, &str, jiff::Timestamp) -> Result<tracker::exemptions::Exemption, tracker::error::Error>, in impl Tracker<'_>
@@ -2268,7 +2299,9 @@ fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
+fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
 fn Worker::leaves_permission_mode_to_wf(&self) -> bool
+fn Worker::pinned_model(&self) -> Option<&str>
 fn Worker::plan(&self) -> Option<Plan>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>
@@ -2504,6 +2537,7 @@ fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::acting::Acting::reason(&self) -> &str, in impl tracker::acting::Acting
 fn tracker::grants::Grantable::allows(self) -> &'static str, in impl tracker::grants::Grantable
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
+fn tracker::told_messages::ToldMessage::for_the_session(&self) -> String, in impl tracker::told_messages::ToldMessage
 fn tracker::types::Candidate::put_backs_with_one_more(&self) -> u32, in impl tracker::types::Candidate
 fn tracker::types::Candidate::sticks_at_one_more_put_back(&self, u32) -> bool, in impl tracker::types::Candidate
 fn tracker::types::Needed::is_on(&self, &On) -> bool, in impl tracker::types::Needed
@@ -2572,6 +2606,7 @@ impl Clone for LabelFilter
 impl Clone for Landed
 impl Clone for LanderOf
 impl Clone for LaneKind
+impl Clone for LatestCall
 impl Clone for LatestCheck
 impl Clone for LatestStackGate
 impl Clone for MayChange
@@ -2723,6 +2758,8 @@ impl Clone for logdb::read::Table
 impl Clone for machines::Illegal
 impl Clone for machines::planned_command::Event
 impl Clone for machines::planned_command::State
+impl Clone for machines::told_message::Event
+impl Clone for machines::told_message::State
 impl Clone for os::End
 impl Clone for os::ForgetError
 impl Clone for os::How
@@ -2818,6 +2855,9 @@ impl Clone for tracker::plan::PlannedUnit
 impl Clone for tracker::runs::RunId
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::take_unit::NotTaken
+impl Clone for tracker::told_messages::GivenIn
+impl Clone for tracker::told_messages::GivenTo
+impl Clone for tracker::told_messages::ToldMessage
 impl Clone for tracker::types::AskedBy
 impl Clone for tracker::types::Asking
 impl Clone for tracker::types::Candidate
@@ -2891,6 +2931,8 @@ impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
 impl Copy for machines::planned_command::Event
 impl Copy for machines::planned_command::State
+impl Copy for machines::told_message::Event
+impl Copy for machines::told_message::State
 impl Copy for os::How
 impl Copy for os::disk::Disk
 impl Copy for os::held::EarlierPeak
@@ -3000,6 +3042,7 @@ impl Eq for Keyed
 impl Eq for LabelFilter
 impl Eq for Landed
 impl Eq for LanderOf
+impl Eq for LatestCall
 impl Eq for LatestCheck
 impl Eq for LatestStackGate
 impl Eq for MayChange
@@ -3136,6 +3179,8 @@ impl Eq for logdb::read::Filter
 impl Eq for machines::Illegal
 impl Eq for machines::planned_command::Event
 impl Eq for machines::planned_command::State
+impl Eq for machines::told_message::Event
+impl Eq for machines::told_message::State
 impl Eq for os::End
 impl Eq for os::ForgetError
 impl Eq for os::How
@@ -3216,6 +3261,9 @@ impl Eq for tracker::plan::PlannedUnit
 impl Eq for tracker::runs::RunId
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::take_unit::NotTaken
+impl Eq for tracker::told_messages::GivenIn
+impl Eq for tracker::told_messages::GivenTo
+impl Eq for tracker::told_messages::ToldMessage
 impl Eq for tracker::types::AskedBy
 impl Eq for tracker::types::Asking
 impl Eq for tracker::types::Claim
@@ -3358,6 +3406,7 @@ impl PartialEq for Keyed
 impl PartialEq for LabelFilter
 impl PartialEq for Landed
 impl PartialEq for LanderOf
+impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for MayChange
@@ -3501,6 +3550,8 @@ impl PartialEq for logdb::read::Table
 impl PartialEq for machines::Illegal
 impl PartialEq for machines::planned_command::Event
 impl PartialEq for machines::planned_command::State
+impl PartialEq for machines::told_message::Event
+impl PartialEq for machines::told_message::State
 impl PartialEq for os::End
 impl PartialEq for os::ForgetError
 impl PartialEq for os::How
@@ -3591,6 +3642,9 @@ impl PartialEq for tracker::plan::PlannedUnit
 impl PartialEq for tracker::runs::RunId
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::take_unit::NotTaken
+impl PartialEq for tracker::told_messages::GivenIn
+impl PartialEq for tracker::told_messages::GivenTo
+impl PartialEq for tracker::told_messages::ToldMessage
 impl PartialEq for tracker::types::AskedBy
 impl PartialEq for tracker::types::Asking
 impl PartialEq for tracker::types::Candidate
@@ -3648,6 +3702,7 @@ impl lane::clock::Clock for SystemClock
 impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
 impl machines::Machine for machines::planned_command::State
+impl machines::Machine for machines::told_message::State
 impl serde::Deserialize for AnotherApproach
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
@@ -3723,6 +3778,7 @@ impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
 impl serde::Deserialize for tracker::runs::RunId
 impl serde::Deserialize for tracker::session_settings::SettingPlace
+impl serde::Deserialize for tracker::told_messages::GivenIn
 impl serde::Deserialize for tracker::types::Probed
 impl serde::Deserialize for tracker::waits::StalledIn
 impl serde::Deserialize for tracker::waits::Waiting
@@ -3856,6 +3912,9 @@ impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::runs::RunId
 impl serde::Serialize for tracker::session_settings::SettingPlace
+impl serde::Serialize for tracker::told_messages::GivenIn
+impl serde::Serialize for tracker::told_messages::GivenTo
+impl serde::Serialize for tracker::told_messages::ToldMessage
 impl serde::Serialize for tracker::types::AskedBy
 impl serde::Serialize for tracker::types::Asking
 impl serde::Serialize for tracker::types::Candidate
@@ -3960,6 +4019,7 @@ impl std::fmt::Debug for LabelFilter
 impl std::fmt::Debug for Landed
 impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
+impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for MayChange
@@ -4120,6 +4180,8 @@ impl std::fmt::Debug for logdb::read::Table
 impl std::fmt::Debug for machines::Illegal
 impl std::fmt::Debug for machines::planned_command::Event
 impl std::fmt::Debug for machines::planned_command::State
+impl std::fmt::Debug for machines::told_message::Event
+impl std::fmt::Debug for machines::told_message::State
 impl std::fmt::Debug for os::End
 impl std::fmt::Debug for os::ForgetError
 impl std::fmt::Debug for os::How
@@ -4222,6 +4284,9 @@ impl std::fmt::Debug for tracker::plan::PlannedUnit
 impl std::fmt::Debug for tracker::runs::RunId
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::take_unit::NotTaken
+impl std::fmt::Debug for tracker::told_messages::GivenIn
+impl std::fmt::Debug for tracker::told_messages::GivenTo
+impl std::fmt::Debug for tracker::told_messages::ToldMessage
 impl std::fmt::Debug for tracker::types::AskedBy
 impl std::fmt::Debug for tracker::types::Asking
 impl std::fmt::Debug for tracker::types::Candidate
@@ -4298,6 +4363,8 @@ impl std::fmt::Display for logdb::error::Error
 impl std::fmt::Display for machines::Illegal
 impl std::fmt::Display for machines::planned_command::Event
 impl std::fmt::Display for machines::planned_command::State
+impl std::fmt::Display for machines::told_message::Event
+impl std::fmt::Display for machines::told_message::State
 impl std::fmt::Display for os::ForgetError
 impl std::fmt::Display for os::StartError
 impl std::fmt::Display for os::Unreachable
@@ -4344,6 +4411,8 @@ impl std::hash::Hash for UnitId
 impl std::hash::Hash for UnitState
 impl std::hash::Hash for machines::planned_command::Event
 impl std::hash::Hash for machines::planned_command::State
+impl std::hash::Hash for machines::told_message::Event
+impl std::hash::Hash for machines::told_message::State
 impl std::hash::Hash for os::build::Build
 impl std::hash::Hash for os::name::JobName
 impl std::hash::Hash for report::SessionKey
@@ -4360,6 +4429,8 @@ impl std::str::FromStr for UnitName
 impl std::str::FromStr for UnitState
 impl std::str::FromStr for machines::planned_command::Event
 impl std::str::FromStr for machines::planned_command::State
+impl std::str::FromStr for machines::told_message::Event
+impl std::str::FromStr for machines::told_message::State
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
@@ -4368,6 +4439,8 @@ impl strum::EnumIter for UnitEvent
 impl strum::EnumIter for UnitState
 impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
+impl strum::EnumIter for machines::told_message::Event
+impl strum::EnumIter for machines::told_message::State
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
@@ -4377,6 +4450,8 @@ impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
 impl strum::IntoStaticStr for machines::planned_command::Event
 impl strum::IntoStaticStr for machines::planned_command::State
+impl strum::IntoStaticStr for machines::told_message::Event
+impl strum::IntoStaticStr for machines::told_message::State
 struct AnotherApproach, open
 struct Answer, open
 struct Ask, open
@@ -4422,6 +4497,7 @@ struct Keyed
 struct LabelFilter, open
 struct Landed
 struct LaneKind
+struct LatestCall, open
 struct LatestCheck, open
 struct LatestStackGate, open
 struct ListedIssues<'a>, open
@@ -4616,6 +4692,8 @@ struct tracker::plan::PlanEntry, unnamed
 struct tracker::plan::PlannedNeed, unnamed
 struct tracker::plan::PlannedUnit, unnamed
 struct tracker::runs::RunId, unnamed
+struct tracker::told_messages::GivenTo, unnamed
+struct tracker::told_messages::ToldMessage, unnamed
 struct tracker::types::AskedBy, unnamed
 struct tracker::types::Asking, unnamed
 struct tracker::types::Candidate, unnamed
@@ -4650,6 +4728,7 @@ type <UnitName as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
+type <machines::told_message::State as machines::Machine>::Event = machines::told_message::Event
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
@@ -5110,6 +5189,15 @@ variant machines::planned_command::State::Missed
 variant machines::planned_command::State::NotPlanned
 variant machines::planned_command::State::Planned
 variant machines::planned_command::State::Running
+variant machines::told_message::Event::Answer
+variant machines::told_message::Event::NeverRead
+variant machines::told_message::Event::Prompt
+variant machines::told_message::Event::Read
+variant machines::told_message::Event::Tell
+variant machines::told_message::State::Given
+variant machines::told_message::State::InPrompt
+variant machines::told_message::State::Untold
+variant machines::told_message::State::Waiting
 variant os::ForgetError::Failed {}
 variant os::ForgetError::NoAnswer {}
 variant os::How::Exited {}
@@ -5220,11 +5308,13 @@ variant tracker::error::Error::CorruptRun {}
 variant tracker::error::Error::CorruptSchedule {}
 variant tracker::error::Error::CorruptSetting {}
 variant tracker::error::Error::CorruptTime {}
+variant tracker::error::Error::CorruptToldMessage {}
 variant tracker::error::Error::DefaultNotOffered {}
 variant tracker::error::Error::DefaultWithoutOptions()
 variant tracker::error::Error::DropWithNoRunOpen()
 variant tracker::error::Error::EmptyKey
 variant tracker::error::Error::EmptyKind
+variant tracker::error::Error::EmptyMessage
 variant tracker::error::Error::EmptyQuestionTitle
 variant tracker::error::Error::EmptyResolutionNote()
 variant tracker::error::Error::EmptyTitle
@@ -5243,6 +5333,7 @@ variant tracker::error::Error::Jobs()
 variant tracker::error::Error::KeyNotOffered {}
 variant tracker::error::Error::KeyWithoutOptions {}
 variant tracker::error::Error::LandingWithoutCandidate {}
+variant tracker::error::Error::MessageTooLong {}
 variant tracker::error::Error::NeedCycle {}
 variant tracker::error::Error::NeedOnJob {}
 variant tracker::error::Error::NeedsItself {}
@@ -5250,6 +5341,7 @@ variant tracker::error::Error::NewsNotSettled {}
 variant tracker::error::Error::NoBranchTag
 variant tracker::error::Error::NoFence {}
 variant tracker::error::Error::NoOpenRun
+variant tracker::error::Error::NoSessionToTell {}
 variant tracker::error::Error::NoSuchCandidate()
 variant tracker::error::Error::NoSuchGoalLane {}
 variant tracker::error::Error::NoSuchNeed {}
@@ -5309,6 +5401,8 @@ variant tracker::take_unit::NotTaken::LeftRunning {}
 variant tracker::take_unit::NotTaken::Needs {}
 variant tracker::take_unit::NotTaken::PastTheWork {}
 variant tracker::take_unit::NotTaken::WaitNotOver {}
+variant tracker::told_messages::GivenIn::AnswerOf()
+variant tracker::told_messages::GivenIn::PromptOfJob()
 variant tracker::types::LabelChange::Add()
 variant tracker::types::LabelChange::Remove()
 variant tracker::types::Needed::Probe {}

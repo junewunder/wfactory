@@ -3,6 +3,7 @@ use std::path::Path;
 use super::{Served, Server};
 
 const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
+const MESSAGE_RULE: &str = "The person who runs this factory may write to you while you work: their text then comes in front of the answer of one of these tools, headed \"Message from\". It is theirs, so follow it.";
 const HAND_OVER_RULE: &str = "Never merge a pull request yourself, with `gh pr merge`, a push or on GitHub: call hand_over with its number once it is ready. The stack lander checks it with the others and lands it, so it needs no full check first, while a merge by hand throws away the check the stack lander is running.";
 
 pub fn unheard(instructions: &str) -> String {
@@ -15,7 +16,7 @@ impl Server<'_> {
     pub(super) fn instructions(&self) -> String {
         match &self.session {
             Served::Lane(scope) => format!(
-                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{GITHUB_READ_RULE}",
+                "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{MESSAGE_RULE}\n{GITHUB_READ_RULE}",
                 scope.unit.id,
                 scope.unit.title,
                 scope.attempt,

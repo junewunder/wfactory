@@ -196,6 +196,22 @@ pub enum Error {
     },
     #[error("planned command {id}: its record holds {value:?}, which is not a valid value")]
     CorruptPlannedCommand { id: i64, value: String },
+    #[error("a message to a session needs a text that is not empty")]
+    EmptyMessage,
+    #[error(
+        "the message is {bytes} bytes long, and a session is told at most {} at once: put the rest in a file and name it",
+        crate::LONGEST_MESSAGE_BYTES
+    )]
+    MessageTooLong { bytes: usize },
+    #[error(
+        "unit {id} has no session running to tell (it is {state}), and nothing was kept. Use tracker note {id} TEXT instead: its next attempt gets that, and it is taken once no lane works on the unit"
+    )]
+    NoSessionToTell {
+        id: UnitId,
+        state: machines::unit::State,
+    },
+    #[error("message {id} to a session: its record holds {value:?}, which is not a valid value")]
+    CorruptToldMessage { id: i64, value: String },
     #[error("run {run} has no goal lane {name}; its goal lanes: {has}")]
     NoSuchGoalLane {
         run: crate::RunId,

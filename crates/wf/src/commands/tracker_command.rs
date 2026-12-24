@@ -14,6 +14,7 @@ mod questions;
 mod recall;
 mod requeue;
 mod show;
+mod tell;
 mod undo;
 mod units;
 mod when;
@@ -35,6 +36,7 @@ use questions::{answer, question, withdraw};
 use recall::recall;
 use requeue::requeue;
 use show::show;
+use tell::tell;
 use undo::undo;
 use when::{Asked, when};
 
@@ -115,6 +117,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         } => escalate(call.unit(id)?, *attempt, reason, call),
         TrackerCommand::Requeue { id, note } => requeue(call.unit(id)?, note, call),
         TrackerCommand::Note { id, text, .. } => note(call.unit(id)?, text, call),
+        TrackerCommand::Tell { id, text, .. } => tell(call.unit(id)?, text, call),
         TrackerCommand::Recall { id, note } => recall(call.unit(id)?, note, call),
         TrackerCommand::Park { id, note, wait } => park(call.unit(id)?, note, *wait, call),
         TrackerCommand::Unpark { id, note } => unpark(call.unit(id)?, note, call),

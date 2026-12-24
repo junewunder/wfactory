@@ -328,6 +328,26 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
+        about = "Owner: tell the session running on a unit something, in the next answer a wf tool gives it",
+        after_help = "The text comes in front of that answer, whatever tool it is, marked as from the person who runs the factory, and is given once. A review running on the unit is told in the same way. If the session ends without another call, or has just submitted, the unit's next session or review gets the text in its prompt. tracker show tells when it was given. A unit with no session running is refused: use tracker note for that."
+    )]
+    Tell {
+        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        id: UnitName,
+        #[arg(
+            value_parser = clap::builder::NonEmptyStringValueParser::new(),
+            help = "What the session should know, such as \"the fault is in the parser, leave the printer alone\"; at most 8 KiB"
+        )]
+        text: String,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why you tell it, for the record: the session does not see this"
+        )]
+        note: String,
+    },
+    #[command(
         about = "Owner: set a queued, claimed, stuck or waiting-to-land unit aside until it is unparked; its work is kept for the next attempt",
         after_help = "A unit a lane works on is called off: it is parking until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked, the attempt does not count, and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit the lander is landing is recalled instead."
     )]
@@ -415,6 +435,7 @@ impl TrackerCommand {
         let (action, note) = match self {
             TrackerCommand::Requeue { note, .. } => (OwnerAction::Requeue, note),
             TrackerCommand::Note { note, .. } => (OwnerAction::Note, note),
+            TrackerCommand::Tell { note, .. } => (OwnerAction::Tell, note),
             TrackerCommand::Park { note, .. } => (OwnerAction::Park, note),
             TrackerCommand::Unpark { note, .. } => (OwnerAction::Unpark, note),
             TrackerCommand::Recall { note, .. } => (OwnerAction::Recall, note),
@@ -442,6 +463,7 @@ impl TrackerCommand {
             TrackerCommand::Escalate { .. } => "tracker escalate",
             TrackerCommand::Requeue { .. } => "tracker requeue",
             TrackerCommand::Note { .. } => "tracker note",
+            TrackerCommand::Tell { .. } => "tracker tell",
             TrackerCommand::Park { .. } => "tracker park",
             TrackerCommand::Recall { .. } => "tracker recall",
             TrackerCommand::Unpark { .. } => "tracker unpark",

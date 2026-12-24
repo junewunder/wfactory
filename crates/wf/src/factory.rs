@@ -588,6 +588,16 @@ impl Factory {
             .chain(self.named_workers.values().filter_map(|w| w.plan()))
     }
 
+    fn worker_for(&self, choice: &lane::WorkerChoice) -> Option<&dyn Worker> {
+        match &choice.name {
+            None => Some(&**self.worker),
+            Some(name) => self
+                .named_workers
+                .get(name)
+                .map(|worker| &**worker as &dyn Worker),
+        }
+    }
+
     pub fn named_worker(
         mut self,
         name: &str,

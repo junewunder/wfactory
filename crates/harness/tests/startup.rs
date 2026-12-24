@@ -62,9 +62,22 @@ impl Checkout {
     }
 
     fn previews_up(&self, env: &[(&str, &str)]) -> Output {
+        self.says(&["up", "--dry-run"], env)
+    }
+
+    fn sets_model_of(&self, worker: &str) -> Output {
+        let of = ["--kind", "issue", "--worker", worker];
+        let set = ["settings", "set", "--model", "other-model", "--note", "x"];
+        self.says(
+            &[&set[..], &of].concat(),
+            &[("WFACTORY_CODEX_MODEL", "test-model")],
+        )
+    }
+
+    fn says(&self, words: &[&str], env: &[(&str, &str)]) -> Output {
         let path = std::env::join_paths(["bin", "services"].map(|at| self.at().join(at))).unwrap();
         support::wfactory(self.at())
-            .args(["up", "--dry-run"])
+            .args(words)
             .current_dir(self.at())
             .env("PATH", path)
             .env("WF_USAGE_FILE", self.at().join("usage.json"))
@@ -250,4 +263,18 @@ fn reviews_are_on_or_off_and_need_a_model() {
     assert!(other.contains("set it to on"), "{other}");
     let off = checkout.previews_up(&[model, ("WFACTORY_CODEX_REVIEWS", "off")]);
     assert!(off.status.success(), "{off:?}");
+}
+
+#[test]
+fn the_model_of_every_claude_worker_is_pinned_and_codexs_is_the_operators() {
+    let checkout = Checkout::new();
+    for worker in ["default", "claude-without-ask_owner"] {
+        let refused = refusal(&checkout.sets_model_of(worker));
+        assert!(
+            refused.contains("pull request"),
+            "Build the Claude worker with pin_model(), so a change of model has a commit: {refused}"
+        );
+    }
+    let codex = checkout.sets_model_of("codex");
+    assert!(codex.status.success(), "{codex:?}");
 }

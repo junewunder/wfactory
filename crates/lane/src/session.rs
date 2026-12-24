@@ -14,6 +14,7 @@ use crate::command::Run;
 use crate::env_files::secrets_near;
 use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
+use crate::latest_call::LatestCall;
 use crate::missing_program::{self, NamedWorker};
 use crate::session_time::whole_session_limit;
 use crate::start::Started;
@@ -380,7 +381,7 @@ impl Worked {
         }
     }
 
-    fn used_a_tool(&self) -> bool {
+    pub(crate) fn used_a_tool(&self) -> bool {
         self.submitted.is_some() || !self.transcript.tools.is_empty()
     }
 
@@ -673,6 +674,9 @@ pub trait Worker {
     fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
         None
     }
+    fn pinned_model(&self) -> Option<&str> {
+        None
+    }
     fn asked_effort(&self, _choice: &WorkerChoice) -> Option<Effort> {
         None
     }
@@ -689,6 +693,9 @@ pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn latest_call(&self, _output: &Path) -> Option<LatestCall> {
+        None
+    }
     fn provider_link(&self, _line: &str) -> Option<ProviderLink> {
         None
     }
@@ -1083,7 +1090,8 @@ impl<'a> Cx<'a> {
                     .tools_command
                     .clone()
                     .filter(|_| worker.speaks_mcp());
-                let prompt = (ask.prompt)(tools_command.is_some());
+                let prompt =
+                    self.with_messages_told((ask.prompt)(tools_command.is_some()), in_flight)?;
                 let env = SessionEnv {
                     submit_command: self.settings.submit_command.clone(),
                     may_run: ask.may_run.to_vec(),
@@ -1096,7 +1104,7 @@ impl<'a> Cx<'a> {
                 };
                 let command = |cx: &mut Cx<'_>| -> Result<Vec<String>, Stop> {
                     let env = SessionEnv {
-                        choice: cx.choice_as_set_now(&ask.choice, in_flight.effect)?,
+                        choice: cx.choice_as_set_now(worker, &ask.choice, in_flight.effect)?,
                         ..env.clone()
                     };
                     worker.validate(&env).map_err(Error::Worker)?;
@@ -1213,6 +1221,7 @@ impl<'a> Cx<'a> {
             session,
             unserved,
         };
+        self.prompt_was_read(&worked, in_flight.effect, now)?;
         let ran = SessionRan {
             launched_at: worked.waited.job.launched_at,
             ended_at,
@@ -1249,12 +1258,16 @@ impl<'a> Cx<'a> {
 
     fn choice_as_set_now(
         &mut self,
+        worker: &dyn Worker,
         choice: &WorkerChoice,
         effect: i64,
     ) -> Result<WorkerChoice, Stop> {
-        let worker = choice.name.as_deref().unwrap_or(tracker::DEFAULT_WORKER);
-        let settings = tracker::session_settings(self.store.sql()?, &self.unit, worker)
-            .map_err(Error::from)?;
+        let name = choice.name.as_deref().unwrap_or(tracker::DEFAULT_WORKER);
+        let mut settings =
+            tracker::session_settings(self.store.sql()?, &self.unit, name).map_err(Error::from)?;
+        if worker.pinned_model().is_some() {
+            settings = settings.without_model();
+        }
         if settings != tracker::started_with(self.store.sql()?, effect).map_err(Error::from)? {
             let change = self.store.change().map_err(Error::from)?;
             crate::journal::refuse_unless_live(

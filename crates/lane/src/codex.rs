@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::call_refused::CallRefused;
 use crate::claude::{LIMIT_WORDS_CHARS, SHELL_TOOL, text_of};
+use crate::latest_call::{CallsMade, LatestCall, events_at_the_end};
 use crate::lost_tools;
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
@@ -17,6 +18,7 @@ pub struct Codex {
     pub model: String,
     pub effort: Option<Effort>,
     pub sessions: Option<PathBuf>,
+    pub pins_model: bool,
 }
 
 impl Codex {
@@ -28,11 +30,17 @@ impl Codex {
             model: model.into(),
             effort: None,
             sessions: home.map(|h| h.join("sessions")),
+            pins_model: false,
         }
     }
 
     pub fn effort(mut self, effort: Effort) -> Self {
         self.effort = Some(effort);
+        self
+    }
+
+    pub fn pin_model(mut self) -> Self {
+        self.pins_model = true;
         self
     }
 
@@ -168,6 +176,9 @@ impl Worker for Codex {
     }
     fn asked_model<'a>(&'a self, choice: &'a WorkerChoice) -> Option<&'a str> {
         Some(self.model_for(choice))
+    }
+    fn pinned_model(&self) -> Option<&str> {
+        self.pins_model.then_some(self.model.as_str())
     }
     fn asked_effort(&self, choice: &WorkerChoice) -> Option<Effort> {
         choice.effort.or(self.effort)
@@ -383,6 +394,35 @@ impl Worker for Codex {
             }
             _ => {}
         }
+    }
+
+    fn latest_call(&self, output: &Path) -> Option<LatestCall> {
+        let mut made = CallsMade::default();
+        for event in events_at_the_end(output) {
+            let item = &event["item"];
+            let id = item["id"].as_str();
+            match event["type"].as_str() {
+                Some("turn.completed" | "turn.failed" | "turn.aborted" | "error") => {
+                    made.all_ended();
+                }
+                Some("item.started") => {
+                    if let Some(call) = tool(item) {
+                        made.opened(id, call, None);
+                    }
+                }
+                Some("item.completed" | "item.failed" | "item.interrupted") => {
+                    if let Some(id) = id
+                        && !made.ended(id)
+                        && let Some(call) = tool(item)
+                    {
+                        made.opened(Some(id), call, None);
+                        made.ended(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        made.latest()
     }
 
     fn provider_link(&self, line: &str) -> Option<ProviderLink> {
@@ -626,9 +666,8 @@ mod tests {
         let started = serde_json::json!({"type": "thread.started", "thread_id": id});
         std::fs::write(&output, started.to_string())?;
         let worker = Codex {
-            effort: None,
-            model: "test".into(),
             sessions: Some(home.path().to_owned()),
+            ..Codex::new("test")
         };
         Ok(worker.read(&output).rate_limits)
     }
