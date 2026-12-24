@@ -872,6 +872,34 @@ mod tests {
     }
 
     #[test]
+    fn a_made_up_workspace_is_built_in_its_own_folder_where_cargo_is_told_to_share_one() {
+        let root = workspace();
+        let shared = tempfile::tempdir().unwrap();
+        let config = root.path().join(".cargo/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let folder = shared.path().display();
+        std::fs::write(
+            config,
+            format!("[build]\ntarget-dir = \"{folder}\"\nbuild-dir = \"{folder}\"\n"),
+        )
+        .unwrap();
+        let metadata = crate::cargo(
+            root.path(),
+            &["metadata", "--no-deps", "--format-version", "1"],
+        )
+        .output()
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        for kept_in in ["target_directory", "build_directory"] {
+            assert_eq!(
+                metadata[kept_in].as_str().map(Path::new),
+                Some(root.path().join("target").as_path()),
+                "{kept_in}: in a shared folder the tests that build overwrite each other's times and programs, so crate::cargo must set it under test"
+            );
+        }
+    }
+
+    #[test]
     fn the_tests_run_are_those_cargo_test_runs_and_a_real_one_that_fails_once_is_flaky() {
         let root = workspace();
         let mut said = String::new();
