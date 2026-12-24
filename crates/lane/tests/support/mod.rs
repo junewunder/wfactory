@@ -879,8 +879,16 @@ pub fn fix_and_gate_with(
     unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
+    asked_and_gate_with(cx, &ask(&unit.body), gate)
+}
+
+pub fn asked_and_gate_with(
+    cx: &mut lane::Cx<'_>,
+    asked: &Ask,
+    gate: &[Check],
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let said = cx.session(&workspace, asked)?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
