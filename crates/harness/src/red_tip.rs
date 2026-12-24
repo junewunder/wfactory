@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 
-use wf::{FailedAt, Hand, ListedIssues};
+use wf::{FailedAt, Hand, IssueHold, ListedIssues};
 
 use crate::red_base::RedBase;
 
@@ -9,14 +9,14 @@ const REMOTE: &str = "origin";
 const BRANCH: &str = "main";
 pub const TIP: &str = "refs/remotes/origin/main";
 
-pub fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
+pub fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, IssueHold>, String> {
     holds_with(&RedBase::from_env()?, listed)
 }
 
 fn holds_with(
     red_base: &RedBase,
     listed: &ListedIssues<'_>,
-) -> Result<BTreeMap<u64, String>, String> {
+) -> Result<BTreeMap<u64, IssueHold>, String> {
     if red_base.is_strict() {
         return Ok(BTreeMap::new());
     }
@@ -26,11 +26,14 @@ fn holds_with(
     let Some(failed) = failed else {
         return Ok(BTreeMap::new());
     };
-    let why = reason(&failed);
+    let hold = IssueHold {
+        cause: format!("{} fails at {}", crate::check().name, failed.commit),
+        why: reason(&failed),
+    };
     Ok(listed
         .open
         .iter()
-        .map(|issue| (issue.number, why.clone()))
+        .map(|issue| (issue.number, hold.clone()))
         .collect())
 }
 
@@ -40,9 +43,9 @@ fn reason(failed: &FailedAt) -> String {
     } else {
         failed.failures.join(", ")
     };
+    let check = crate::check().name;
     format!(
-        "a mended {BRANCH}, which fails {} at {}: {failures}. A take by key still starts a repair",
-        crate::check().name,
+        "a mended {BRANCH}, which fails {check} at {}: {failures}. This ends once {BRANCH} moves or {check} passes at that commit. A take by key still starts a repair",
         failed.commit
     )
 }

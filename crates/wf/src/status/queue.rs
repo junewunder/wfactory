@@ -105,6 +105,15 @@ pub struct HeldBackLine {
     pub why: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HeldByFactory {
+    pub(super) key: String,
+    pub(super) title: String,
+    pub(super) labels: Vec<String>,
+    pub(super) why: String,
+    pub(super) since: Timestamp,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ListedLine {
     pub repo: String,
@@ -288,6 +297,10 @@ pub struct Queue {
     pub unknown: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs_dry: Option<RunsDry>,
+    #[serde(skip)]
+    pub(super) held_by_factory: Vec<HeldByFactory>,
+    #[serde(skip)]
+    pub(super) factory_holds_since: Option<Timestamp>,
     #[serde(skip)]
     pub(super) lists_all_work: bool,
     #[serde(skip)]
@@ -510,6 +523,19 @@ impl Queue {
 pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Result<Queue> {
     let held_back =
         crate::issue_needs::held_back(&crate::issue_needs::issue_waits(store.state_dir())?);
+    let factory_holds = crate::issue_needs::factory_holds(store.state_dir())?;
+    let held_by_factory = |key: &str, title: &str, labels: &[String]| {
+        let (hold, why) = factory_holds
+            .iter()
+            .find_map(|hold| Some((hold, hold.issues.get(key)?)))?;
+        Some(HeldByFactory {
+            key: key.to_owned(),
+            title: title.to_owned(),
+            labels: labels.to_vec(),
+            why: why.clone(),
+            since: hold.since,
+        })
+    };
     let tracker = Tracker::new(store);
     let all = lane::in_lane_order(tracker.list(None)?, &seen.issue_kinds);
     let unmet: BTreeSet<UnitId> = tracker
@@ -544,7 +570,10 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         seen_at: held.at,
     };
     let mut takeable_issues = Vec::new();
-    let mut shown = Queue::default();
+    let mut shown = Queue {
+        factory_holds_since: factory_holds.iter().map(|hold| hold.since).min(),
+        ..Queue::default()
+    };
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
         if let Some((at, listed)) = listing_of(unit)
@@ -571,6 +600,11 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         } else if unmet.contains(&unit.id) || key.is_some_and(|key| held_back.contains_key(key)) {
             shown.queued.waiting += 1;
             shown.waiting.push(unit.id);
+            if !unmet.contains(&unit.id) {
+                shown
+                    .held_by_factory
+                    .extend(key.and_then(|key| held_by_factory(key, &unit.title, &unit.labels)));
+            }
         } else {
             takeable_issues.extend(key.and_then(lane::issue_of_key).map(|at| (at, unit)));
             shown.queued.takeable += 1;
@@ -627,11 +661,17 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
                 (Some(held), _) => shown
                     .held_elsewhere
                     .push(held_line(held, None, &issue.title)),
-                (None, Some(why)) => shown.held_back.push(HeldBackLine {
-                    key,
-                    title: issue.title.clone(),
-                    why: why.clone(),
-                }),
+                (None, Some(why)) => {
+                    let labels = std::slice::from_ref(&listed.label);
+                    shown
+                        .held_by_factory
+                        .extend(held_by_factory(&key, &issue.title, labels));
+                    shown.held_back.push(HeldBackLine {
+                        key,
+                        title: issue.title.clone(),
+                        why: why.clone(),
+                    });
+                }
                 (None, None) => {
                     next.push(NextIssue {
                         number: issue.number,

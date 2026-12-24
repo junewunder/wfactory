@@ -18,6 +18,7 @@ const TIMES_THE_LONGEST: i32 = 2;
 const NEXT_TO_NO_WORK: std::time::Duration = std::time::Duration::from_secs(1);
 const LOW_DISK: &str = "low_disk";
 const IDLE_WITH_WORK: &str = "idle_with_work";
+const FACTORY_HOLD: &str = "factory_hold";
 const QUEUE_SHORT: &str = "queue_short";
 const LANDING_STOPPED: &str = "landing_stopped";
 const STRANDED: &str = "stranded:";
@@ -281,6 +282,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     let evidence = &status.evidence;
     let mut faults = Vec::new();
     faults.extend(idle_with_work(status));
+    faults.extend(factory_hold(status));
     faults.extend(
         status
             .waits
@@ -319,6 +321,15 @@ pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
         keys.push(IDLE_WITH_WORK);
     }
     if work_unread
+        && run_with_an_idle_lane(status).is_some()
+        && status
+            .queue
+            .factory_holds_since
+            .is_some_and(|since| idles_too_long(status, since))
+    {
+        keys.push(FACTORY_HOLD);
+    }
+    if work_unread
         && run_that_needs_a_queue(status).is_some_and(|run| status.lanes_that_claim(run) > 0)
     {
         keys.push(QUEUE_SHORT);
@@ -341,14 +352,22 @@ pub(super) fn not_over(status: &Status) -> Vec<String> {
         .collect()
 }
 
+fn idles_too_long(status: &Status, since: Timestamp) -> bool {
+    status.evidence.now.duration_since(since) >= IDLE_LIMIT
+}
+
 fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
-    let now = status.evidence.now;
     let since = status.evidence.quiet_since?;
+    let run = run_with_an_idle_lane(status)?;
+    idles_too_long(status, since).then_some((run, since))
+}
+
+fn run_with_an_idle_lane(status: &Status) -> Option<&Run> {
+    let now = status.evidence.now;
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
         || status.claims_held.is_some()
-        || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
         || status.waits.paused.iter().any(|pause| {
@@ -371,7 +390,7 @@ fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
     {
         return None;
     }
-    Some((run, since))
+    Some(run)
 }
 
 fn idle_with_work(status: &Status) -> Option<Fault> {
@@ -397,6 +416,34 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
         key: IDLE_WITH_WORK.into(),
         since,
         reason: format!("A running lane is idle while {work}."),
+    })
+}
+
+fn factory_hold(status: &Status) -> Option<Fault> {
+    let run = run_with_an_idle_lane(status)?;
+    let queue = &status.queue;
+    let filter = tracker::LabelFilter::only(&run.only);
+    if queue.not_all_read || queue.under(&filter).total() > 0 {
+        return None;
+    }
+    let held: Vec<_> = queue
+        .held_by_factory
+        .iter()
+        .filter(|held| filter.takes(&held.labels))
+        .collect();
+    let first = held.iter().min_by_key(|held| held.since)?;
+    let others = match held.len() - 1 {
+        0 => String::new(),
+        1 => String::from(" and 1 other issue"),
+        others => format!(" and {others} other issues"),
+    };
+    idles_too_long(status, first.since).then(|| Fault {
+        key: FACTORY_HOLD.into(),
+        since: first.since,
+        reason: format!(
+            "A running lane is idle with nothing to take while the factory holds {:?} ({}){others}. The first waits on {}. The hold ends once the factory no longer gives that reason, and an owner's take by key passes it.",
+            first.title, first.key, first.why
+        ),
     })
 }
 

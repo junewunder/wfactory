@@ -81,7 +81,22 @@ pub struct ListedIssues<'a> {
     pub store: &'a Connection,
 }
 
-pub type HoldsFn = fn(&ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueHold {
+    pub cause: String,
+    pub why: String,
+}
+
+impl From<String> for IssueHold {
+    fn from(why: String) -> IssueHold {
+        IssueHold {
+            cause: why.clone(),
+            why,
+        }
+    }
+}
+
+pub type HoldsFn = fn(&ListedIssues<'_>) -> Result<BTreeMap<u64, IssueHold>, String>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct IssueQueue {
@@ -98,7 +113,7 @@ pub struct IssueListing {
     pub pull_requests: Vec<OpenPullRequest>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
-    pub factory_holds: BTreeMap<u64, String>,
+    pub factory_holds: BTreeMap<u64, IssueHold>,
     pub holds_failed: bool,
     pub complete: bool,
 }
@@ -271,8 +286,8 @@ impl IssueQueue {
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
         match self.held_by_factory(issues, store, &listing, &takeable)? {
             Some(held) => {
-                for (number, why) in held {
-                    listing.factory_holds.entry(number).or_insert(why);
+                for (number, hold) in held {
+                    listing.factory_holds.entry(number).or_insert(hold);
                 }
             }
             None => listing.holds_failed = true,
@@ -361,7 +376,7 @@ impl IssueQueue {
         store: &Store,
         listing: &IssueListing,
         takeable: &BTreeSet<u64>,
-    ) -> Result<Option<BTreeMap<u64, String>>, TakeFailed> {
+    ) -> Result<Option<BTreeMap<u64, IssueHold>>, TakeFailed> {
         let open = &listing.open;
         let Some(holds) = self.holds else {
             return Ok(Some(BTreeMap::new()));
@@ -425,7 +440,7 @@ impl IssueQueue {
                     }
                     listing
                         .factory_holds
-                        .insert(n, NOT_THE_FACTORYS_WORDS.to_owned());
+                        .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
                 }
                 listing.pull_requests.extend(
                     closing
