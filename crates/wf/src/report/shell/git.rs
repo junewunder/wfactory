@@ -1,0 +1,229 @@
+mod acts;
+mod look;
+mod only_reads;
+mod options;
+mod push;
+
+use std::path::{Path, PathBuf};
+
+pub use push::{Force, Push, PushedRef, RefChange};
+
+use super::Ran;
+use look::{Look, Refused};
+
+const GIT: &str = "git";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GitCall {
+    pub checkout: Option<Checkout>,
+    pub does: Does,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Checkout {
+    pub git_dir: PathBuf,
+    pub work_tree: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Does {
+    OnlyReads,
+    Acts(Vec<Act>),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Act {
+    Discards {
+        files: Vec<PathBuf>,
+    },
+    RemovesUntracked {
+        files: Vec<PathBuf>,
+    },
+    MovesBranch {
+        branch: Option<String>,
+        leaves: Vec<KnownCommit>,
+    },
+    Rewrites {
+        commits: Vec<KnownCommit>,
+    },
+    Pushes(Push),
+    DeletesRefs {
+        refs: Vec<String>,
+    },
+    Stashes(Stash),
+    Switches {
+        to: String,
+    },
+    Stages {
+        files: Vec<PathBuf>,
+    },
+    Unstages {
+        files: Vec<PathBuf>,
+    },
+    Commits {
+        files: Vec<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KnownCommit {
+    pub id: String,
+    pub on_a_remote: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Stash {
+    Puts { files: Vec<PathBuf> },
+    Applies { entry: Option<String> },
+    Pops { entry: Option<String> },
+    Drops { entry: Option<String> },
+    Clears,
+}
+
+type Acts = anyhow::Result<Option<Vec<Act>>>;
+
+pub fn what_git_would_do(ran: &Ran, folder: &Path) -> anyhow::Result<Option<GitCall>> {
+    if ran.program != GIT {
+        return Ok(None);
+    }
+    let args = with_home(&ran.args, std::env::home_dir().as_deref());
+    let Some((for_git, words)) = before_the_subcommand(&args) else {
+        return Ok(Some(GitCall {
+            checkout: None,
+            does: Does::Unknown,
+        }));
+    };
+    let look = Look::at(folder, for_git)?;
+    let does = match words.split_first() {
+        None => Does::OnlyReads,
+        Some((name, args)) => does(look.as_ref(), name, args)?,
+    };
+    Ok(Some(GitCall {
+        checkout: look.map(|look| look.checkout),
+        does,
+    }))
+}
+
+fn does(look: Option<&Look>, name: &str, args: &[String]) -> anyhow::Result<Does> {
+    let reader = acts::reader_of(name);
+    let asks_for_help = match args {
+        [first, ..] if first == "--help" => true,
+        [only] => only == "-h" && reader.is_some(),
+        _ => false,
+    };
+    if asks_for_help || only_reads::only_reads(name, args) {
+        return Ok(Does::OnlyReads);
+    }
+    let (Some(look), Some(reader)) = (look, reader) else {
+        return Ok(Does::Unknown);
+    };
+    match reader(look, args) {
+        Ok(None) => Ok(Does::Unknown),
+        Ok(Some(acts)) if acts.is_empty() => Ok(Does::OnlyReads),
+        Ok(Some(acts)) => Ok(Does::Acts(acts)),
+        Err(error) if error.is::<Refused>() => Ok(Does::Unknown),
+        Err(error) => Err(error),
+    }
+}
+
+fn with_home(args: &[String], home: Option<&Path>) -> Vec<String> {
+    args.iter()
+        .map(|arg| match (arg.strip_prefix('~'), home) {
+            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                format!("{}{rest}", home.display())
+            }
+            _ => arg.clone(),
+        })
+        .collect()
+}
+
+const FORWARDED_WITH_A_VALUE: [&str; 5] = [
+    "-C",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--attr-source",
+];
+const FORWARDED: [&str; 6] = [
+    "--bare",
+    "--no-replace-objects",
+    "--literal-pathspecs",
+    "--glob-pathspecs",
+    "--noglob-pathspecs",
+    "--icase-pathspecs",
+];
+const CHANGES_NO_ANSWER: [&str; 7] = [
+    "-p",
+    "--paginate",
+    "-P",
+    "--no-pager",
+    "--no-optional-locks",
+    "--no-lazy-fetch",
+    "--no-advice",
+];
+const SETTINGS_THAT_NAME_NO_PROGRAM: [&str; 9] = [
+    "clean.requireforce",
+    "push.default",
+    "core.excludesfile",
+    "core.ignorecase",
+    "core.worktree",
+    "core.bare",
+    "checkout.guess",
+    "checkout.defaultremote",
+    "remote.pushdefault",
+];
+
+fn names_no_program(setting: &str) -> bool {
+    let key = setting
+        .split('=')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    SETTINGS_THAT_NAME_NO_PROGRAM.contains(&key.as_str())
+        || key.starts_with("branch.")
+        || (key.starts_with("remote.") && key.ends_with(".push"))
+}
+
+fn before_the_subcommand(args: &[String]) -> Option<(Vec<String>, &[String])> {
+    let mut for_git = Vec::new();
+    let mut rest = args;
+    while let Some((word, after)) = rest.split_first() {
+        let name = word.split('=').next().unwrap_or_default();
+        let has_its_value = name.len() < word.len();
+        if FORWARDED_WITH_A_VALUE.contains(&word.as_str()) {
+            let (value, after) = after.split_first()?;
+            for_git.extend([word.clone(), value.clone()]);
+            rest = after;
+        } else if word == "-c" {
+            let (setting, after) = after.split_first()?;
+            if names_no_program(setting) {
+                for_git.extend([word.clone(), setting.clone()]);
+            }
+            rest = after;
+        } else if word == "--config-env" {
+            rest = after.split_first()?.1;
+        } else if FORWARDED.contains(&word.as_str())
+            || (has_its_value && FORWARDED_WITH_A_VALUE.contains(&name))
+        {
+            for_git.push(word.clone());
+            rest = after;
+        } else if CHANGES_NO_ANSWER.contains(&word.as_str())
+            || (has_its_value && matches!(name, "--config-env" | "--exec-path"))
+        {
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    Some((for_git, rest))
+}
+
+#[cfg(test)]
+mod tests;

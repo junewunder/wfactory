@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
+pub mod git;
 mod public;
 
 pub use public::{PublicCommand, PublicShell};
