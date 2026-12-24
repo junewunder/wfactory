@@ -103,6 +103,12 @@ impl Settings {
         Path::new(&self.ports).join(file).display().to_string()
     }
 
+    pub fn original_of_port(&self, path: &str) -> Option<String> {
+        let file = Path::new(path).strip_prefix(&self.ports).ok()?;
+        let (module, function) = file.to_str()?.strip_suffix(".rs")?.rsplit_once('.')?;
+        Some(format!("{module}:{function}"))
+    }
+
     pub fn bench(&self) -> Bench {
         let name = Path::new(&self.package).file_name();
         Bench {

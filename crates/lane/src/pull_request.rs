@@ -459,18 +459,7 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
             moved_base: None,
         });
     }
-    let asked_for_changes: Vec<String> = viewed
-        .reviews
-        .iter()
-        .filter(|review| {
-            review.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
-                && review
-                    .commit
-                    .as_ref()
-                    .is_some_and(|commit| commit.oid == head)
-        })
-        .map(|review| format!("{}: {}", by(review.author.as_ref()), review.body))
-        .collect();
+    let asked_for_changes = changes_asked_for(viewed, head);
     if !asked_for_changes.is_empty() {
         return Some(PrSaid::ChangesRequested {
             reviews: asked_for_changes,
@@ -482,6 +471,21 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
             .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped));
     let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
     (merges == Merges::Factory && all_passed && mergeable).then_some(PrSaid::ChecksPassed)
+}
+
+pub(crate) fn changes_asked_for(viewed: &Viewed, head: &str) -> Vec<String> {
+    viewed
+        .reviews
+        .iter()
+        .filter(|review| {
+            review.state.eq_ignore_ascii_case("CHANGES_REQUESTED")
+                && review
+                    .commit
+                    .as_ref()
+                    .is_some_and(|commit| commit.oid == head)
+        })
+        .map(|review| format!("{}: {}", by(review.author.as_ref()), review.body))
+        .collect()
 }
 
 pub const PR_ARG_SHAPE: &str = "a pull request probe's argument is <number>@<head commit>/<asker>, such as 12@0123abc/t7.a2 for unit 7's second attempt, or <number>@<head commit> as written before attempts asked apart";

@@ -9,17 +9,18 @@ use wf::{Factory, Hand, Value, anyhow, json};
 
 use crate::compare::module_and_function;
 use crate::settings::{Asked, EXAMPLE, LIBRARY, SETTINGS, library_arg};
-use crate::{port, port_library};
+use crate::{port, port_again, port_library};
 
 pub const NOT_ALL_RECORDED: u8 = 75;
 pub const RECORDED: &str = "recorded";
+pub const AS_BEFORE: &str = "as-before";
 
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("record")
             .about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function: exits 0 if every function has its file, 75 if one was not recorded")
             .long_about(format!("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with, or by those {SETTINGS} gives in their place. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. The header names each file of the library that the function's file imports, directly or through another, with a digest of its bytes, and the inputs {SETTINGS} gives the function. It does not cover data files the library reads, installed packages or environment variables. Exits 0 if every function has its file, 75 if one was not recorded."))
-            .after_long_help(format!("To have a whole library ported, commit a {SETTINGS} at the root of its repo, such as:\n\n{EXAMPLE}\npackage is the folder of the package, and ports is the folder its Rust ports go in, one file for each function. inputs gives a function the types to draw its arguments by, in place of its annotations or where it has none: a function it does not name is asked whatever its annotations allow. Every field is needed, and inputs may be empty. Then add a unit of kind {} and start a lane and a lander: it records what has no current recording and files a port for each function that can be ported. The unit finishes once no line of the ledger is open. Until then it says which are, and you requeue it when that has changed. To have one function ported, commit its recording to the branch that ports land on, add a unit of kind {}. The payload names the function: {}", port_library::KIND, port::KIND, port::PAYLOAD_EXAMPLE))
+            .after_long_help(format!("To have a whole library ported, commit a {SETTINGS} at the root of its repo, such as:\n\n{EXAMPLE}\npackage is the folder of the package, and ports is the folder its Rust ports go in, one file for each function. inputs gives a function the types to draw its arguments by, in place of its annotations or where it has none: a function it does not name is asked whatever its annotations allow. Every field is needed, and inputs may be empty. Then add a unit of kind {} and start a lane and a lander: it records what has no current recording and files a port for each function that can be ported. The unit finishes once no line of the ledger is open. Until then it says which are, and you requeue it when that has changed. When the library or the inputs {SETTINGS} gives change after its ports landed, a lane's scheduled function {} files a unit that records again each function whose recording is out of date, with no model, and a port of each whose answers changed since its port landed. To have one function ported, commit its recording to the branch that ports land on, add a unit of kind {}. The payload names the function: {}", port_library::KIND, port_again::FUNCTION, port::KIND, port::PAYLOAD_EXAMPLE))
             .arg(
                 Arg::new("originals")
                     .value_name("MODULE:FUNCTION")
@@ -50,6 +51,12 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("COUNT")
                     .value_parser(value_parser!(u32).range(1..))
                     .help(format!("How many inputs to draw for each function. One drawn twice is asked once. The default is what {SETTINGS} says, and 300 with --library")),
+            )
+            .arg(
+                Arg::new(AS_BEFORE)
+                    .long(AS_BEFORE)
+                    .action(ArgAction::SetTrue)
+                    .help("Draw the inputs of a function that has a whole recording from the seed and count in it, so that only a change to the library changes its cases"),
             )
             .arg(
                 Arg::new("seconds")
@@ -85,12 +92,27 @@ struct Recorder<'a> {
     bench: Bench,
     library: &'a Path,
     described: &'a Library,
+}
+
+#[derive(Clone, Copy)]
+struct Drawn {
     seed: u64,
+    count: usize,
+}
+
+impl Drawn {
+    fn as_before(file: &Path) -> Option<Drawn> {
+        let before = Recording::read(&std::fs::read_to_string(file).ok()?).ok()?;
+        Some(Drawn {
+            seed: before.seed,
+            count: before.drawn,
+        })
+    }
 }
 
 impl Recorder<'_> {
-    fn record(&self, function: &Described) -> Result<Recording, String> {
-        let inputs = function.drawn_inputs(self.seed, self.bench.inputs_drawn)?;
+    fn record(&self, function: &Described, drawn: Drawn) -> Result<Recording, String> {
+        let inputs = function.drawn_inputs(drawn.seed, drawn.count)?;
         let original = Original {
             library: self.library,
             module: &function.module,
@@ -105,8 +127,8 @@ impl Recorder<'_> {
             python: self.described.python.clone(),
             unicode: self.described.unicode.clone(),
             generator: GENERATOR,
-            seed: self.seed,
-            drawn: self.bench.inputs_drawn,
+            seed: drawn.seed,
+            drawn: drawn.count,
             unstable,
             cases,
         })
@@ -126,11 +148,14 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     }
     let described = bench.describe(&library).map_err(anyhow::Error::msg)?;
     let functions = asked_for(matches, &described)?;
+    let asked_for_now = Drawn {
+        seed: *matches.get_one("seed").context("record needs --seed")?,
+        count: bench.inputs_drawn,
+    };
     let recorder = Recorder {
         bench,
         library: &library,
         described: &described,
-        seed: *matches.get_one("seed").context("record needs --seed")?,
     };
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
     let mut exit_code = ExitCode::SUCCESS;
@@ -138,9 +163,13 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let mut rows = Vec::new();
     for function in functions {
         let original = function.original();
-        let (line, row) = match recorder.record(function) {
+        let file = folder.join(file_name(&original));
+        let drawn = match matches.get_flag(AS_BEFORE) {
+            true => Drawn::as_before(&file).unwrap_or(asked_for_now),
+            false => asked_for_now,
+        };
+        let (line, row) = match recorder.record(function, drawn) {
             Ok(recording) => {
-                let file = folder.join(file_name(&original));
                 std::fs::write(&file, recording.written())
                     .with_context(|| file.display().to_string())?;
                 (describe(&recording, &file), as_json(&recording, &file))

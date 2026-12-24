@@ -371,6 +371,28 @@ fn the_verdict_on_a_tree_is_the_latest_of_any_unit_and_never_matches_by_commit()
 }
 
 #[test]
+fn the_last_failure_on_a_tree_is_still_found_behind_a_later_pass() {
+    let mut runs = Runs::new();
+    let failed_at = |runs: &mut Runs, tree: &str| {
+        Tracker::new(&mut runs.store)
+            .failure_on_tree("tests", &command("one"), tree)
+            .unwrap()
+            .map(|run| run.at.as_millisecond())
+    };
+    runs.ran_on(&SUITE);
+    assert_eq!(failed_at(&mut runs, "files"), None);
+    for (verdict, ended_at) in [("fail", 20), ("fail", 30), ("pass", 40)] {
+        runs.ran_on(&Ran {
+            verdict,
+            ended_at,
+            ..SUITE
+        });
+    }
+    assert_eq!(failed_at(&mut runs, "files"), Some(30));
+    assert_eq!(failed_at(&mut runs, "head"), None);
+}
+
+#[test]
 fn a_step_that_took_an_earlier_pass_does_not_hide_a_failure_on_the_tree_since_that_pass() {
     for reuse in ["reused_from", "reused_session_run"] {
         let mut runs = Runs::new();

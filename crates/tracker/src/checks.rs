@@ -95,13 +95,14 @@ const NO_VERDICT: &str = "no_verdict";
 enum Counted {
     ReusesToo,
     RunsAlone,
+    FailedRunsAlone,
 }
 
 impl Counted {
     fn ended_at(self) -> &'static str {
         match self {
             Counted::ReusesToo => "check_run.ended_at",
-            Counted::RunsAlone => {
+            Counted::RunsAlone | Counted::FailedRunsAlone => {
                 "COALESCE((SELECT ended_at FROM job WHERE id = json_extract(effect.result, '$.job')), check_run.ended_at)"
             }
         }
@@ -113,6 +114,7 @@ impl Counted {
             Counted::RunsAlone => {
                 "check_run.reused_from IS NULL AND check_run.reused_session_run IS NULL"
             }
+            Counted::FailedRunsAlone => "check_run.verdict = 'fail'",
         }
     }
 }
@@ -228,15 +230,27 @@ impl Tracker<'_> {
         command: &[String],
         tree: &str,
     ) -> Result<Option<VerdictRun>, Error> {
+        self.run_on_tree(check, command, tree, Counted::RunsAlone)
+    }
+
+    pub fn failure_on_tree(
+        &self,
+        check: &str,
+        command: &[String],
+        tree: &str,
+    ) -> Result<Option<VerdictRun>, Error> {
+        self.run_on_tree(check, command, tree, Counted::FailedRunsAlone)
+    }
+
+    fn run_on_tree(
+        &self,
+        check: &str,
+        command: &[String],
+        tree: &str,
+        counted: Counted,
+    ) -> Result<Option<VerdictRun>, Error> {
         let on_tree = (None, tree);
-        verdict_run(
-            self.store.sql()?,
-            check,
-            command,
-            on_tree,
-            None,
-            Counted::RunsAlone,
-        )
+        verdict_run(self.store.sql()?, check, command, on_tree, None, counted)
     }
 
     fn verdict_run(

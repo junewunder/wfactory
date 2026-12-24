@@ -15,23 +15,23 @@ use crate::port_library::{is_current, original, read_library, recordable};
 use crate::record::RECORDED;
 use crate::rulings_said::{RULINGS, needs_confirmation, usable_rulings};
 use crate::{
-    AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Library, Listed, Original, Raise,
-    RaisedAt, Reanswered, Reason, Ruled, Rulings, SETTINGS, Settings, Verdict,
+    AskedAgain, AskedTwice, Bench, Case, Described, Difference, Exchanged, Library, Listed,
+    Original, Raise, RaisedAt, Reanswered, Reason, Ruled, Rulings, SETTINGS, Settings, Verdict,
 };
 
 pub const LINES_OPEN: u8 = 1;
 const NOT_DERIVED: u8 = 75;
 const LEDGER: &str = "ledger";
 const AT: &str = "at";
-const TIP: &str = "refs/remotes/origin/main";
+pub const TIP: &str = "refs/remotes/origin/main";
 const SEED_DIGITS: usize = 16;
 
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new(LEDGER)
             .about("Say of each public name of the library, and of each raise, whether its port is proven, waived by the owner or still open, and why: exits 0 if no line is open, 1 if one is, 75 if there is no ledger to give")
-            .long_about(format!("Say of each public name of the library, and of each raise, whether its port is proven, waived by the owner or still open, and why. It is worked out from one commit each time and kept nowhere, so what was proven when it landed can be open now.\n\nA name is proven when all of this holds at the commit: its port is there, its recording is current, the original still answers as recorded, and the port gives the wanted answer to each recorded input, to each input an earlier port got wrong, and to inputs drawn from the commit's id, as many as {SETTINGS} says, so the same commit always draws the same ones. A raise is proven when the name it stands in is proven and one of the recorded inputs reached it, even if the exception was caught again. A raise in a private name may be reached through any name that is proven. Another name for a name of the library stands as that name does.\n\nA line is waived only by the owner's ruling, in {RULINGS}/MODULE.NAME, which also waives each raise in that name. Every other line is open. That includes a check that gave no verdict, and a public name that is no function, such as a class or a constant: it stays open until the owner waives it.\n\nExits 0 if no line is open, 1 if one is, 75 if there is no ledger to give."))
-            .after_help(format!("With --json it prints one object with the fields commit and lines. Each line has name, file, line, raise (null for the line of a name, else line, column, exception and written) and standing: proven, waived (with question, words and needs_confirmation) or open (with why). The words and --json give the same lines in the same order, open ones first. Recordings are read from {RECORDED}."))
+            .long_about(format!("Say of each public name of the library, and of each raise, whether its port is proven, waived by the owner or still open, and why. It is worked out from one commit each time and kept nowhere, so what was proven when it landed can be open now.\n\nA name is proven when all of this holds at the commit: its port is there, its recording is current, the original still answers as recorded, and the port gives the wanted answer to each recorded input, to each input an earlier port got wrong, and to inputs drawn from the commit's id, as many as {SETTINGS} says, so the same commit always draws the same ones. A raise is proven when the name it stands in is proven and one of the recorded inputs reached it, even if the exception was caught again. A raise in a private name may be reached through any name that is proven. Another name for a name of the library stands as that name does.\n\nA line is waived only by the owner's ruling, in {RULINGS}/MODULE.NAME, which also waives each raise in that name. Every other line is open. That includes a check that gave no verdict, and a public name that is no function, such as a class or a constant: it stays open until the owner waives it.\n\nA port whose function is gone from the library has no original. It is listed as such, is not open, and is never removed.\n\nExits 0 if no line is open, 1 if one is, 75 if there is no ledger to give."))
+            .after_help(format!("With --json it prints one object with the fields commit and lines. Each line has name, file, line, raise (null for the line of a name, else line, column, exception and written) and standing: proven, waived (with question, words and needs_confirmation), open (with why) or no_original, whose file is the port. The words and --json give the same lines in the same order, open ones first. Recordings are read from {RECORDED}."))
             .arg(
                 Arg::new(AT)
                     .long(AT)
@@ -96,6 +96,7 @@ enum Standing {
         needs_confirmation: bool,
     },
     Proven,
+    NoOriginal,
 }
 
 struct Judged {
@@ -129,6 +130,10 @@ impl Standing {
         matches!(self, Standing::Waived { .. })
     }
 
+    fn has_no_original(&self) -> bool {
+        *self == Standing::NoOriginal
+    }
+
     fn is_proven(&self) -> bool {
         *self == Standing::Proven
     }
@@ -136,8 +141,9 @@ impl Standing {
     fn open_first(&self) -> usize {
         match self {
             Standing::Open { .. } => 0,
-            Standing::Waived { .. } => 1,
-            Standing::Proven => 2,
+            Standing::NoOriginal => 1,
+            Standing::Waived { .. } => 2,
+            Standing::Proven => 3,
         }
     }
 }
@@ -182,7 +188,7 @@ impl Ledger {
         };
         Ok(Ledger {
             commit: String::from(commit),
-            lines: tip.lines(&names),
+            lines: tip.lines(&names)?,
         })
     }
 
@@ -198,7 +204,7 @@ fn seed_of(commit: &str) -> anyhow::Result<u64> {
 }
 
 impl Tip<'_> {
-    fn lines(&self, names: &[&Listed]) -> Vec<Line> {
+    fn lines(&self, names: &[&Listed]) -> anyhow::Result<Vec<Line>> {
         let mut judged: BTreeMap<&str, Judged> = BTreeMap::new();
         for listed in names {
             let judgement = self.judge(listed, &judged);
@@ -237,8 +243,32 @@ impl Tip<'_> {
                 lines.push(line(raise.line, Some(raise), standing));
             }
         }
+        lines.extend(self.ports_without_an_original(names)?);
         lines.sort_by_key(|line| line.standing.open_first());
-        lines
+        Ok(lines)
+    }
+
+    fn ports_without_an_original(&self, names: &[&Listed]) -> anyhow::Result<Vec<Line>> {
+        let functions = self.library.functions.iter().map(Described::original);
+        let originals: BTreeSet<String> = names
+            .iter()
+            .map(|listed| original(&listed.name))
+            .chain(functions)
+            .collect();
+        let ports = self.committed.files_in(&self.settings.ports)?;
+        Ok(ports
+            .into_iter()
+            .filter_map(|file| {
+                let name = self.settings.original_of_port(&file)?;
+                (!originals.contains(&name)).then_some(Line {
+                    name,
+                    file,
+                    line: 1,
+                    raise: None,
+                    standing: Standing::NoOriginal,
+                })
+            })
+            .collect())
     }
 
     fn judge(&self, listed: &Listed, judged: &BTreeMap<&str, Judged>) -> Judged {
@@ -392,7 +422,7 @@ fn other_name_for(listed: &Listed) -> Option<&str> {
 fn of_a_raise(own: &Judged, raise: &RaisedAt) -> Standing {
     match (&own.standing, &own.reached) {
         (Standing::Open { .. }, _) => Standing::open("the name it stands in is open"),
-        (Standing::Waived { .. }, _) => own.standing.clone(),
+        (Standing::Waived { .. } | Standing::NoOriginal, _) => own.standing.clone(),
         (Standing::Proven, Ok(reached)) if reached.contains(raise) => Standing::Proven,
         (Standing::Proven, Ok(_)) => Standing::open("no recorded input reached it"),
         (Standing::Proven, Err(why)) => Standing::open(&format!(
@@ -479,6 +509,11 @@ impl fmt::Display for Line {
                 }
             }
             Standing::Proven => write!(f, "proven: {line}"),
+            Standing::NoOriginal => write!(
+                f,
+                "no original: {line}: the library no longer defines it, and {} is left as it is",
+                self.file
+            ),
         }
     }
 }
@@ -495,6 +530,10 @@ impl fmt::Display for Ledger {
             self.count(Standing::is_open),
             self.count(Standing::is_waived),
             self.count(Standing::is_proven)
-        )
+        )?;
+        match self.count(Standing::has_no_original) {
+            0 => Ok(()),
+            ports => write!(f, ", {ports} without an original"),
+        }
     }
 }

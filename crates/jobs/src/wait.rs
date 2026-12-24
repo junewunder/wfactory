@@ -113,7 +113,7 @@ macro_rules! waits_for_room {
             tag = said.wait.tag,
             memory_needed = said.request.memory_needed,
             memory_size = expected.map(|expected| expected.size),
-            memory_basis = expected.map(|expected| expected.basis.to_string()),
+            memory_basis = expected.map(|expected| expected.why()),
             available = room.available.known(),
             reserve = room.reserve,
             held_back = room.held_for_others(),
