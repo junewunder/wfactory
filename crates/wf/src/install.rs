@@ -677,7 +677,7 @@ impl HooksInstalled {
             }
         };
         format!(
-            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook reaches every Claude Code session started at the top of a checkout from now on; commit both files\n"
+            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook and start_line reaches every Claude Code session started at the top of a checkout from now on; commit both files\n"
         )
     }
 }
