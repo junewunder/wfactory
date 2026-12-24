@@ -128,6 +128,13 @@ impl Rulings {
             .filter(|ruling| ruling.wants == Wants::Waived)
     }
 
+    pub fn cover(&self, input: &str) -> bool {
+        self.rulings.iter().any(|ruling| match &ruling.wants {
+            Wants::Answers(answers) => answers.contains_key(input),
+            Wants::Waived => false,
+        })
+    }
+
     fn answers(&self) -> BTreeMap<&str, (&Ruling, &str)> {
         let mut latest = BTreeMap::new();
         for ruling in &self.rulings {

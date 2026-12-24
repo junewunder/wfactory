@@ -8,7 +8,9 @@ use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow, json};
 
 use crate::committed::Committed;
-use crate::compare::{Asked, FOUND, LIBRARY_AT, SEED, ask_drawn, module_and_function};
+use crate::compare::{
+    Asked, FOUND, LIBRARY_AT, MOST_TRIES, SEED, Smaller, ask_drawn, module_and_function,
+};
 use crate::rulings_said::{RULINGS, usable_rulings};
 
 pub const KEEP_FOUND: &str = "keep-found";
@@ -20,7 +22,7 @@ pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new(KEEP_FOUND)
             .about("Write the inputs an earlier port got wrong, each with the original's answer, in a file to commit: exits 0 if the file is written, 75 if it could not be")
-            .long_about("Write the inputs an earlier port got wrong, each with the original's answer, in a file to commit. With a seed, it first asks a committed port the inputs drawn from it, says where the answers differ and keeps the inputs it shows. The original and the port are read from commits, so edited files in the work tree change nothing. An input the original answers differently when asked twice is left out. The file holds only the inputs given and shown. Exits 0 if the file is written, 75 if it could not be.")
+            .long_about("Write the inputs an earlier port got wrong, each with the original's answer, in a file to commit. With a seed, it first asks a committed port the inputs drawn from it, says where the answers differ and keeps the smallest inputs it finds that differ in the same way, or the drawn ones where it finds none smaller. The original and the port are read from commits, so edited files in the work tree change nothing. An input the original answers differently when asked twice is left out. The file holds only the inputs given and those kept from the seed. Exits 0 if the file is written, 75 if it could not be.")
             .arg(
                 Arg::new("original")
                     .value_name("MODULE:FUNCTION")
@@ -63,7 +65,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("NUMBER")
                     .value_parser(value_parser!(u64))
                     .requires("port")
-                    .help("Draw inputs as compare --seed does and keep those it shows"),
+                    .help("Draw inputs as compare --seed does and keep the smallest it finds, or the drawn one where it finds none smaller"),
             )
             .arg(
                 Arg::new("port")
@@ -140,9 +142,19 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
                 later,
                 asked: answered,
             } => {
-                said = asked.describe(&first, &later, answered);
-                inputs.push(first.input);
-                inputs.extend(later.into_iter().next_back().map(|last| last.input));
+                let smaller = Smaller::than(
+                    &bench, original, &port, &rulings, &first, &later, MOST_TRIES,
+                );
+                said = asked.describe(&first, &later, answered, &smaller);
+                match smaller {
+                    Smaller::Tried(shrunk) => {
+                        inputs.extend(shrunk.into_iter().map(|shrunk| shrunk.input));
+                    }
+                    Smaller::NotTried { .. } => {
+                        inputs.push(first.input);
+                        inputs.extend(later.into_iter().next_back().map(|last| last.input));
+                    }
+                }
             }
             Verdict::Same => {
                 said = String::from(

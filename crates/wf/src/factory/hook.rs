@@ -1,3 +1,5 @@
+use std::cell::LazyCell;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
+use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::hearing::{self, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
@@ -31,6 +34,15 @@ impl Factory {
         self
     }
 
+    pub fn guard(mut self, guard: Guard) -> Factory {
+        self.guards.push(guard);
+        self
+    }
+
+    pub fn guards(&self) -> &[Guard] {
+        &self.guards
+    }
+
     pub fn hook_limits(mut self, limits: Limits) -> Factory {
         for (moment, limit) in limits.each() {
             assert!(
@@ -53,7 +65,7 @@ impl Factory {
     }
 
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
-        if self.hooks.is_empty() && self.start_lines.is_empty() {
+        if self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty() {
             return ExitCode::SUCCESS;
         }
         if let Err(error) = self.hear(args, global) {
@@ -69,22 +81,28 @@ impl Factory {
         let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
             format!("the hook's input is not JSON of a moment {} has", args.app)
         })?;
-        if self.hooks.is_empty() && !self.tells_the_start(&event.moment) {
-            return Ok(());
-        }
         let limit = self.hook_limits.at(&event.moment).unsigned_abs();
         end_after(limit.saturating_add(AROUND_THE_HANDLERS))?;
+        let adopted = os::adopt_orphans();
+        hearing::note_where_a_handler_panics();
+        let event = Arc::new(event);
+        let judging = self.judge(&event, global, limit);
+        let judged = LazyCell::new(move || judging.judged());
+        if self.hooks.is_empty()
+            && !self.tells_the_start(&event.moment)
+            && judged.has_nothing_to_log()
+        {
+            return Ok(());
+        }
         let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
         }
         crate::run_in(&state_dir, global, "hook", |state_dir, clock, _| {
             let _entered = span_of(&event).entered();
-            if let Err(error) = os::adopt_orphans() {
+            if let Err(error) = adopted {
                 tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
             }
-            hearing::note_where_a_handler_panics();
-            let event = Arc::new(event);
             let standings = Standings::of(state_dir, &event);
             let left_out = standings.left_out();
             let asked: Vec<&Hooked> = self
@@ -92,30 +110,49 @@ impl Factory {
                 .iter()
                 .filter(|hooked| !left_out.contains(&hooked.name))
                 .collect();
-            let surroundings = Surroundings {
-                state_dir: state_dir.to_path_buf(),
-                root: crate::logging::git_toplevel(),
-                gh: self.gh.clone(),
-                scopes: self.scoped.clone(),
-            };
+            let surroundings = self.surroundings()(state_dir.to_path_buf());
             let start_lines = self.ask_start_lines(&event, clock(), limit);
             let hearing = hearing::hear(&asked, &event, &surroundings, limit);
             let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
             let told_at_the_start = start_text
                 .iter()
                 .map(|told| Answer::ForAgent(told.text.clone()));
-            let answers: Vec<Answer> = told_at_the_start.chain(hearing.answers()).collect();
+            let answers: Vec<Answer> = std::iter::once(judged.answer())
+                .chain(told_at_the_start)
+                .chain(hearing.answers())
+                .collect();
             if let Some(reply) = event.reply(&answers) {
                 output::hook_reply(&reply);
             }
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
+            judged.log(&event);
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
         })
         .map(|_: ExitCode| ())
+    }
+
+    fn judge(&self, event: &Arc<Event>, global: &Global, limit: Duration) -> Judging<'_> {
+        let given = global.state_dir.clone();
+        let surroundings = self.surroundings();
+        let look_again = move |looks: LooksAgain, asked: &AskedOf<'_>| {
+            let state_dir = crate::logging::state_dir(given.as_deref())?;
+            looks(asked, &surroundings(state_dir).hand())
+        };
+        Judging::all_at_once(&self.guards, event, look_again, limit)
+    }
+
+    fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
+        let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
+        move |state_dir| Surroundings {
+            state_dir,
+            root: crate::logging::git_toplevel(),
+            gh: gh.clone(),
+            scopes: scopes.clone(),
+        }
     }
 
     fn tells_the_start(&self, moment: &Moment) -> bool {

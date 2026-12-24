@@ -200,10 +200,11 @@ fn every_wrong_port_differs_only_on_the_input_that_shows_its_mistake() {
                             "different: 1 of the {} inputs asked",
                             inputs.len()
                         ));
-                    let last: Vec<&str> = said.tail.lines().rev().take(3).collect();
-                    assert_eq!(last[2], format!("  input:    {}", line(wrong.shown_by)));
-                    let original = last[1].strip_prefix("  original: ").unwrap();
-                    let port = last[0].strip_prefix("  port:     ").unwrap();
+                    let (_, first) = said.tail.split_once("the first difference, ").unwrap();
+                    let first: Vec<&str> = first.lines().skip(1).take(3).collect();
+                    assert_eq!(first[0], format!("  input:    {}", line(wrong.shown_by)));
+                    let original = first[1].strip_prefix("  original: ").unwrap();
+                    let port = first[2].strip_prefix("  port:     ").unwrap();
                     assert_ne!(original, port, "{}", wrong.mistake);
                 });
             }
@@ -220,7 +221,8 @@ fn the_last_lines_name_the_input_and_both_answers() {
         .exits(DIFFERENT)
         .with("the last difference, on line 2 of the inputs")
         .with("original: raises ZeroDivisionError")
-        .ends_with("whole 7\twhole 2", "whole 4", "whole 9");
+        .with("the first difference, on line 1 of the inputs\n  input:    whole 7\twhole 2\n  original: whole 4\n  port:     whole 9\nthe smallest found that differs like the first")
+        .ends_with("whole 0\twhole 1", "whole 0", "whole 9");
 }
 
 #[test]
@@ -236,6 +238,23 @@ fn a_long_difference_still_fits_in_the_output_a_session_sees() {
         .with("the first difference, on line 1 of the inputs\n  input:    text \"aaa")
         .with("aba")
         .with("aca");
+}
+
+#[test]
+fn long_differences_and_the_smaller_ones_found_fit_in_the_output_a_session_sees_together() {
+    let long = "a".repeat(2000);
+    Bench::asking(
+        "def asked(text: str) -> str:\n    return text + ('b' if len(text) >= 1500 else 'c') + text\n",
+    )
+    .compare(
+        "pub fn asked(text: &str) -> String { format!(\"{text}c{text}\") }",
+        &format!("text \"{long}\"\ntext \"{long}a\"\n"),
+    )
+    .exits(DIFFERENT)
+    .with("not compared: ")
+    .with("the smallest found that differs like the last, in ")
+    .with("the smallest found that differs like the first, in ")
+    .with("[characters 1 to 190 of 1507]");
 }
 
 #[test]

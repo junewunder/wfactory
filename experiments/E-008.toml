@@ -1,0 +1,23 @@
+id = "E-008"
+name = "do three fresh readers foretell rework"
+status = "closed"
+goal = "junewunder/wfactory#651"
+question = "Does disagreement among fresh readers about an issue's outcome, scope, open decisions or proof, measured before any work, mark the issues whose work a reviewer later sent back?"
+baseline = "14 landed development units that needed one session and drew no finding"
+change = "14 landed development units that a reviewer sent back at least twice; each of the 28 is read by three fresh readers as it stood before any work"
+session_budget = 180
+stop_rule = "Check the reference after four cases. Stop after twelve if reworked cases show no more disagreement than clean ones, else run the other sixteen. The whole rule is on issue #651."
+outcome = "refuted"
+learned = [
+    "Three fresh readers of one issue almost never disagree: one point in each of 3 cases of 28, of which one was reworked and two were clean. The comparing session found all six disagreements planted to test it.",
+    "Neither measure marks reworked cases: the chance that a reworked case shows more than a clean one was 0.46 for points of disagreement (exact one-sided p 0.89) and 0.46 for parts graded differently (p 0.69), where 0.5 is no relation.",
+    "Reviewers sent the 14 reworked units back for 87 findings: 82 were defects in work that had understood its issue, 2 were misreadings and 3 were points the issue left open.",
+    "Grading a reading against the assignment alone says little: a reader also reads the code, so nearly every part adds something the reference cannot hold.",
+]
+uncertain = "The issues were written by one factory in one form and length, so vaguer issues may split readers. Reworked cases named slightly more open decisions (0.75, p 0.01), one of four figures looked at besides, so it is a guess to test and no finding. One session sorted each case's review findings, and nobody checked it."
+next = "Ask no fresh readers before work starts. Look for savings in rework where it arises: defects a session could have found before it handed its work over."
+design_fingerprint = "c193a6c3fd06efdef97af4ede5d15657c4ba35d8c14c2fbf0d34a4758d971d46"
+
+[parent]
+id = "E-001"
+relation = "extends"

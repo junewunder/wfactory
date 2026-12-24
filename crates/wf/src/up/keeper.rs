@@ -10,6 +10,7 @@ use tracker::Run;
 
 pub const KEEPER_OUTPUT: &str = "keeper.out";
 pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
+pub const RUNS_WELL_AFTER: SignedDuration = SignedDuration::from_mins(10);
 pub const SERVICE_DIR_ENV: &str = "WF_SERVICE_DIR";
 
 pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
@@ -161,7 +162,16 @@ pub fn keep(
     store: &mut Store,
     on_down: &mut dyn FnMut(&mut Store) -> Result<(), String>,
     mut tidy: impl FnMut(&Store) -> anyhow::Result<bool>,
+    forget_failed_starts: impl Fn() -> Result<(), os::Unreachable>,
 ) -> anyhow::Result<Kept> {
+    let forgets = || {
+        forget_failed_starts()
+            .inspect_err(|error| {
+                tracing::warn!(name: "keeper.failed_starts_still_counted", why = %error, "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again");
+            })
+            .is_ok()
+    };
+    let mut until_it_runs_well = Some(lane::Stopwatch::start(keeper.clock()));
     let mut more = true;
     loop {
         let kept = keeper.keep(&mut || on_down(store));
@@ -173,26 +183,194 @@ pub fn keep(
         }
         match kept {
             Ok(Kept::Keeping(_)) => {}
-            Ok(ended) => return Ok(ended),
+            Ok(ended) => {
+                if keeper_exit(&ended) == os::LOOK_AGAIN_EXIT {
+                    forgets();
+                }
+                return Ok(ended);
+            }
             Err(error) => {
                 tracing::warn!(name: "keeper.failed", why = %error, "keeper.failed");
             }
         }
-        keeper.clock().sleep(KEEP_EVERY);
+        let clock = keeper.clock();
+        if until_it_runs_well.is_some_and(|watch| watch.elapsed(clock) >= RUNS_WELL_AFTER) {
+            until_it_runs_well = (!forgets()).then(|| lane::Stopwatch::start(clock));
+        }
+        clock.sleep(KEEP_EVERY);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::Path;
 
+    use jiff::{SignedDuration, Timestamp};
+    use lane::{Clock, Keeper, VirtualClock};
     use os::{Call, Installed, Scripted};
     use tracker::{RunId, Runs, Up};
 
     use super::{
-        KeeperService, KeeperStarted, Kept, keeper_cannot_open, keeper_exit, keeper_name,
+        KeeperService, KeeperStarted, Kept, keep, keeper_cannot_open, keeper_exit, keeper_name,
         start_keeper,
     };
+
+    const AN_HOUR: SignedDuration = SignedDuration::from_hours(1);
+
+    fn one_lane() -> Up {
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        }
+    }
+
+    fn forgets_failed_starts_at(
+        installed: &os::Build,
+        answers: impl Fn(SignedDuration) -> Result<(), os::Unreachable>,
+    ) -> (Kept, Vec<SignedDuration>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let open = |path: &Path| store::Store::open(path, uuid::Uuid::from_u128(1)).unwrap();
+        let (mut store, mut down_store) = (open(&path), open(&path));
+        let began = Timestamp::from_second(1_800_000_000).unwrap();
+        let clock = VirtualClock::new(began);
+        Runs::new(&mut store).up(&one_lane(), began).unwrap();
+        clock.on_sleep(move |now| {
+            if now.duration_since(began) >= AN_HOUR {
+                let mut store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
+                let mut runs = Runs::new(&mut store);
+                if let Some(run) = runs.open_run().unwrap() {
+                    assert!(runs.close(&run, || now).unwrap());
+                }
+            }
+        });
+        let os = Scripted::new();
+        let output_dir = dir.path().join("jobs");
+        let launch = |member: lane::Member, _: &tracker::Run| jobs::Request {
+            merge_check: false,
+            sandbox: None,
+            command: vec![String::from("/bin/toy"), member.to_string()],
+            dir: dir.path().to_path_buf(),
+            env: Default::default(),
+            output_dir: output_dir.clone(),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: None,
+            tag: None,
+        };
+        let file_build = |_: &Path| Ok(installed.clone());
+        let mut keeper = Keeper::new(
+            &mut store,
+            &os,
+            &clock,
+            &launch,
+            os::Build::of(b"first"),
+            &file_build,
+        );
+        let asked = RefCell::new(Vec::new());
+        let kept = keep(
+            &mut keeper,
+            &mut down_store,
+            &mut |_| Ok(()),
+            |_| Ok(false),
+            || {
+                let ran_for = clock.now().duration_since(began);
+                asked.borrow_mut().push(ran_for);
+                answers(ran_for)
+            },
+        )
+        .unwrap();
+        (kept, asked.into_inner())
+    }
+
+    #[test]
+    fn a_keeper_has_its_failed_starts_forgotten_once_it_ran_for_ten_minutes_so_a_kill_after_an_hour_waits_five_seconds()
+     {
+        let (kept, asked) = forgets_failed_starts_at(&os::Build::of(b"first"), |_| Ok(()));
+        assert_eq!(kept, Kept::NoRun);
+        assert_eq!(asked, [SignedDuration::from_mins(10)]);
+    }
+
+    #[test]
+    fn a_keeper_whose_service_manager_does_not_forget_its_failed_starts_asks_again_ten_minutes_later()
+     {
+        let (_, asked) = forgets_failed_starts_at(&os::Build::of(b"first"), |ran_for| {
+            if ran_for < SignedDuration::from_mins(20) {
+                return Err(os::Unreachable {
+                    why: String::from("no answer"),
+                });
+            }
+            Ok(())
+        });
+        assert_eq!(asked, [10, 20].map(SignedDuration::from_mins));
+    }
+
+    #[test]
+    fn a_keeper_that_ends_for_another_build_has_its_failed_starts_forgotten_first_so_it_is_back_at_once()
+     {
+        let next = os::Build::of(b"next");
+        let (kept, asked) = forgets_failed_starts_at(&next, |_| Ok(()));
+        assert!(
+            matches!(kept, Kept::AnotherBuildInstalled { .. }),
+            "{kept:?}"
+        );
+        assert_eq!(asked, [SignedDuration::ZERO]);
+    }
+
+    #[test]
+    fn up_gives_a_unit_installed_with_one_fixed_wait_the_growing_one_and_restarts_its_keeper() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        let build = os::Build::of(b"first");
+        let mut runs = Runs::new(&mut store);
+        let run = runs.up(&one_lane(), at).unwrap().run;
+        let run = runs.move_to_build(&run, &build, || at).unwrap();
+        let service = KeeperService {
+            factory: "toy",
+            exe: "/bin/toy",
+            state_dir: Path::new("/state"),
+            root: Path::new("/repo"),
+            env: Default::default(),
+        }
+        .service(keeper_name(&store).unwrap());
+        let text = os::systemd_unit_text(&service);
+        let with_a_fixed_wait: String = text
+            .lines()
+            .filter(|line| {
+                !line.starts_with("RestartSteps=") && !line.starts_with("RestartMaxDelaySec=")
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_ne!(with_a_fixed_wait, text);
+        let installed = dir.path().join(service.name.systemd_unit());
+        std::fs::write(&installed, with_a_fixed_wait).unwrap();
+        let (systemctl, calls) = (dir.path().join("systemctl"), dir.path().join("calls"));
+        os::write_program(
+            &systemctl,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display()),
+        )
+        .unwrap();
+        let systemd = os::Systemd::new()
+            .with_systemctl(&systemctl)
+            .with_runtime_systemd_unit_dir(dir.path());
+        assert_eq!(
+            start_keeper(&systemd, &service, &run, &build).unwrap(),
+            KeeperStarted {
+                installed: Installed::Changed,
+                restarted: true
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), text);
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        let place = |verb: &str| calls.lines().position(|call| call.contains(verb));
+        assert!(place("daemon-reload").is_some(), "{calls}");
+        assert!(place("daemon-reload") < place("restart"), "{calls}");
+    }
 
     fn restarts(os: &Scripted) -> Vec<bool> {
         os.calls()

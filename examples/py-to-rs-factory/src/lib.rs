@@ -6,6 +6,7 @@ mod library;
 mod recording;
 mod rulings;
 mod seed;
+mod shrink;
 mod source;
 mod standing;
 
@@ -21,6 +22,7 @@ pub use rulings::{
     Applied, Ruled, Ruling, Rulings, Wants, is_short_source, read_wanted, short_source,
 };
 pub use seed::{Seeded, seed};
+pub use shrink::{SearchEnd, Shrinker, Shrunk};
 pub use source::{Described, Library};
 pub use standing::{Changed, Standing};
 
