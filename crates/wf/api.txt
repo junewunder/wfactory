@@ -395,6 +395,7 @@ field Refusal::NoVerdict::why: String
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
 field Reply::Withdrawn::note: String
+field ReviewAsk::asks_what_else: bool
 field ReviewAsk::prompt: String
 field ReviewAsk::read_first: Vec<Gathered>
 field ReviewAsk::time_limit: jiff::SignedDuration

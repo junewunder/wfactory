@@ -121,7 +121,7 @@ fn every_arm_is_reviewed_checked_and_landed_the_same_way() {
         let factory = Factory::with_payload(&[], None, &payload);
         wrote_repaired_and_fixed(&factory);
         let starts = support::starts_of(&factory.harness, "claude");
-        let reviews: Vec<String> = [1, 3, 5]
+        let reviews: Vec<String> = [1, 4, 6]
             .map(|at| support::prompt_of(&starts[at]))
             .into_iter()
             .map(without_commits)

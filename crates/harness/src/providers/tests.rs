@@ -28,6 +28,7 @@ use support::{Harness, Reading, Readings, SessionPlan, exited};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(2);
 const MOST_POLLS: u32 = 100;
+const ASKED_WHAT_ELSE: usize = 1;
 const HELD_FOR: SignedDuration = SignedDuration::from_mins(20);
 const GATE: &str = "cargo xtask check";
 const FAILED: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/o/r/actions/runs/7/job/99"}]"#;
@@ -346,7 +347,7 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
         "corrected"
     );
     let starts = support::starts_of(&factory.harness, "claude");
-    let next = support::prompt_of(&starts[4]);
+    let next = support::prompt_of(&starts[4 + ASKED_WHAT_ELSE]);
     assert!(next.contains("say it louder"), "{next}");
 }
 
@@ -503,7 +504,7 @@ fn the_worker_the_reviewer_and_the_repair_session_read_one_record_with_the_paren
         .filter(|one| one.path.ends_with(crate::ASSIGNMENT))
         .map(|one| one.content.as_str())
         .collect();
-    assert_eq!(records.len(), asked.len(), "{read:?}");
+    assert_eq!(records.len() + ASKED_WHAT_ELSE, asked.len(), "{read:?}");
     assert!(records[0].contains(WHY_IT_WAS_ASKED), "{}", records[0]);
     assert!(
         records.iter().all(|record| *record == records[0]),
@@ -578,7 +579,7 @@ fn a_requeued_issues_first_session_reads_the_last_findings_and_the_owners_note()
         .map(|prompt| prompt.contains("This is attempt 2. Read previous.json"))
         .collect();
     assert_eq!(says_so.iter().filter(|says| **says).count(), 1);
-    assert!(says_so[6], "{says_so:?}");
+    assert!(says_so[6 + 3 * ASKED_WHAT_ELSE], "{says_so:?}");
     let gathered: i64 = factory
         .harness
         .sql()
@@ -596,7 +597,9 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
     let asked = |labels: &[&str], percent| {
         wrote_repaired_and_fixed(&Factory::new(labels, codex_writes(percent)))
     };
-    let codex_wrote = ["codex", "claude", "codex", "claude", "codex", "claude"];
+    let codex_wrote = [
+        "codex", "claude", "claude", "codex", "claude", "codex", "claude",
+    ];
     let claude_wrote = ["claude", "codex", "claude", "codex", "claude", "codex"];
     assert_eq!(asked(&[], 100), codex_wrote);
     assert_eq!(asked(&[], 0), claude_wrote);
@@ -607,11 +610,16 @@ fn the_picked_provider_writes_repairs_and_fixes_and_the_other_reviews() {
 #[test]
 fn with_reviews_off_claude_reviews_whoever_wrote() {
     let factory = Factory::new(&[], codex_never_reviews(0));
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
+    assert_eq!(
+        wrote_repaired_and_fixed(&factory),
+        ["claude"; 6 + ASKED_WHAT_ELSE]
+    );
     assert!(!factory.body().contains("was held"), "{}", factory.body());
     assert_eq!(
         wrote_repaired_and_fixed(&Factory::new(&[], codex_never_reviews(100))),
-        ["codex", "claude", "codex", "claude", "codex", "claude"]
+        [
+            "codex", "claude", "claude", "codex", "claude", "codex", "claude"
+        ]
     );
 }
 
@@ -651,7 +659,10 @@ fn with_reviews_off_and_no_share_an_issue_waits_for_claude_and_never_moves_to_co
 #[test]
 fn with_no_codex_model_claude_does_every_step_and_no_plan_is_read() {
     let factory = Factory::new(&["worker-codex"], None);
-    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 6]);
+    assert_eq!(
+        wrote_repaired_and_fixed(&factory),
+        ["claude"; 6 + ASKED_WHAT_ELSE]
+    );
     assert_eq!(factory.body().matches("Review").count(), 0);
     let observed: i64 = factory
         .harness
@@ -745,9 +756,9 @@ fn an_unlabelled_issue_keeps_its_pick_while_both_plans_are_held() {
 
 #[test]
 fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_says_so() {
-    for (percent, held, writer, other) in [
-        (100, Plan::Claude, "codex", "claude"),
-        (0, Plan::Codex, "claude", "codex"),
+    for (percent, held, writer, other, turns_of_the_writer) in [
+        (100, Plan::Claude, "codex", "claude", 3),
+        (0, Plan::Codex, "claude", "codex", 3 + ASKED_WHAT_ELSE),
     ] {
         let factory = Factory::new(&[], codex_writes(percent));
         let reset = factory.hold(held);
@@ -766,7 +777,8 @@ fn the_writers_provider_reviews_while_the_other_is_held_and_the_pull_request_say
             .session(SessionPlan::done("hello, world!"))
             .session(passes());
         factory.work();
-        assert_eq!(factory.asked(), [writer, writer, writer, other]);
+        let expected = [vec![writer; turns_of_the_writer], vec![other]].concat();
+        assert_eq!(factory.asked(), expected);
         let body = factory.body();
         assert!(
             body.contains(&format!(

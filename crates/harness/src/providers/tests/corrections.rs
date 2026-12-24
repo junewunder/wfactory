@@ -4,7 +4,7 @@ use goals::{Listed, Listing, MistakeName, Parent, Remark};
 use wf::{Gh, Timestamp, Value, WordsFrom, json};
 
 use super::support::Readings;
-use super::{Factory, GIVEN, raw_answer, wrote_repaired_and_fixed_reading};
+use super::{ASKED_WHAT_ELSE, Factory, GIVEN, raw_answer, wrote_repaired_and_fixed_reading};
 use crate::corrections::GATHERED;
 
 const WORKED: u64 = 40;
@@ -90,7 +90,7 @@ fn of_goal(goal: u64) -> Factory {
 fn handed(factory: &Factory) -> Option<Value> {
     let readings = Readings::default();
     let asked = wrote_repaired_and_fixed_reading(factory, Some(&readings));
-    assert_eq!(asked.len(), SESSIONS);
+    assert_eq!(asked.len(), SESSIONS + ASKED_WHAT_ELSE);
     let read = readings.lock().unwrap();
     let handed: Vec<&str> = read
         .iter()

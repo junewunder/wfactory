@@ -340,6 +340,7 @@ pub fn fix_review() -> ReviewAsk {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     }
 }
 
