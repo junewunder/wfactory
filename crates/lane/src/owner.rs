@@ -5,8 +5,8 @@ use jobs::{Job, JobId, Jobs, NoRoom, Request};
 use machines::Machine;
 use machines::job::State;
 
-use crate::check::RunCheck;
 use crate::command::Run;
+use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job};
 use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
@@ -100,7 +100,7 @@ pub struct OwnerScope {
     pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
-    pub may_run: Vec<RunCheck>,
+    pub may_run: Vec<OwnerCheck>,
 }
 
 pub(crate) struct EarlierRuns {
@@ -124,8 +124,14 @@ impl OwnerScope {
         }
     }
 
-    pub fn with_checks(self, may_run: Vec<RunCheck>) -> OwnerScope {
-        OwnerScope { may_run, ..self }
+    pub fn with_checks(
+        self,
+        checks: impl IntoIterator<Item = impl Into<OwnerCheck>>,
+    ) -> OwnerScope {
+        OwnerScope {
+            may_run: checks.into_iter().map(Into::into).collect(),
+            ..self
+        }
     }
 
     pub fn taking_over_from(self, servers: Vec<String>) -> OwnerScope {
@@ -139,7 +145,7 @@ impl OwnerScope {
         self.may_start
             .iter()
             .cloned()
-            .chain(self.may_run.iter().map(Run::from))
+            .chain(self.may_run.iter().map(|check| Run::from(&check.run)))
             .collect()
     }
 

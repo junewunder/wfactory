@@ -5,7 +5,10 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
-use lane::{CheckRunner, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, PassReuse, RunAsk};
+use lane::{
+    CheckRunner, Clock, Judged, OnTheseFiles, OwnerCheckRun, OwnerChecks, OwnerScope, PassReuse,
+    Repo, RunAsk,
+};
 use os::Observed;
 use support::{Harness, exited, git, run_check};
 
@@ -93,6 +96,19 @@ impl<'a> Session<'a> {
 
     fn restarts(&mut self) -> OwnerCheckRun {
         self.asks(SignedDuration::from_mins(5), true)
+    }
+
+    fn needs(&self) -> OnTheseFiles {
+        let needed = self
+            .scope
+            .needed_checks(
+                &mut self.harness.store(),
+                &Repo::new(&self.harness.root),
+                &self.checks,
+            )
+            .unwrap();
+        assert_eq!(needed.checks.len(), 1, "{needed:?}");
+        needed.checks[0].on_these_files.clone()
     }
 
     fn writes(&self, file: &str, text: &str) {
@@ -295,7 +311,7 @@ fn a_check_past_its_limit_is_stopped_and_failed() {
         .os
         .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
     let mut session = Session::of(&harness);
-    session.scope.may_run[0].time_limit = SignedDuration::from_secs(30);
+    session.scope.may_run[0].run.time_limit = SignedDuration::from_secs(30);
     let run = session.runs();
     assert_eq!(run.verdict(), "fail");
     assert!(
@@ -361,4 +377,92 @@ fn a_name_that_is_no_check_is_refused_with_the_names_that_are() {
             .unwrap_err()
     });
     assert!(refused.to_string().ends_with("is one of: gate"));
+}
+
+#[test]
+fn a_needed_check_has_the_verdict_run_check_would_answer_from() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(0)]);
+    let mut session = Session::of(&harness);
+    session.writes(NOTES, "one\n");
+    assert_eq!(session.needs(), OnTheseFiles::NeverRan);
+    let (job, _) = passed(&session.runs());
+    let said = session.needs();
+    assert!(
+        matches!(&said, OnTheseFiles::Passed(run) if run.job == job),
+        "{said:?}"
+    );
+    assert_eq!(reused(&session.runs()), job);
+
+    session.writes(NOTES, "two\n");
+    assert_eq!(session.needs(), OnTheseFiles::NeverRan);
+    session.writes(NOTES, "one\n");
+    harness.check_ends(GATE, vec![exited(1)]);
+    let failed = session.restarts();
+    let said = session.needs();
+    assert!(
+        matches!(&said, OnTheseFiles::Failed(run) if Some(run.job) == failed.job()),
+        "{said:?}"
+    );
+    harness.check_ends(GATE, vec![exited(127)]);
+    assert_eq!(session.restarts().verdict(), "no_verdict");
+    assert!(
+        matches!(session.needs(), OnTheseFiles::Failed(_)),
+        "a run with no verdict brings no earlier pass back"
+    );
+}
+
+#[test]
+fn a_run_not_heard_of_yet_is_named_with_its_job() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING, RUNNING, RUNNING, exited(0)]);
+    let mut session = Session::of(&harness);
+    session.writes(NOTES, "one\n");
+    let job = session.looks().job().unwrap();
+    assert_eq!(session.needs(), OnTheseFiles::NotHeardYet { job });
+    assert_eq!(passed(&session.runs()).0, job);
+    assert!(matches!(session.needs(), OnTheseFiles::Passed(_)));
+}
+
+#[test]
+fn a_units_verdict_on_these_files_answers_a_session_that_ran_nothing() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![exited(0)]);
+    let mut ran = Session::of(&harness);
+    ran.writes(NOTES, "one\n");
+    let (job, _) = passed(&ran.runs());
+    let mut session = Session::of(&harness);
+    assert_eq!(session.needs(), OnTheseFiles::NeverRan);
+
+    git(&harness.root, &["add", "-A"]);
+    let files = git(&harness.root, &["write-tree"]);
+    let claim = harness.claim("a unit with the same files");
+    let judged = |seq: i64, verdict: &str| {
+        let input = serde_json::json!({"name": GATE, "command": [GATE], "commit": "c1"});
+        let result =
+            serde_json::json!({"check": GATE, "tree": files, "verdict": verdict, "job": job});
+        let sql = harness.sql();
+        sql.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, 'check', ?4, 0)",
+            rusqlite::params![claim.unit.id.0, claim.attempt, seq, input.to_string()],
+        )
+        .unwrap();
+        sql.execute(
+            "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
+            rusqlite::params![
+                result.to_string(),
+                harness.clock.now().as_millisecond(),
+                sql.last_insert_rowid()
+            ],
+        )
+        .unwrap();
+    };
+    judged(0, "pass");
+    assert!(matches!(session.needs(), OnTheseFiles::Passed(run) if run.job == job));
+    assert_eq!(reused(&session.runs()), job);
+    assert_eq!(session.started(), 1);
+
+    judged(1, "fail");
+    assert!(matches!(session.needs(), OnTheseFiles::Failed(_)));
+    assert_ne!(passed(&session.runs()).0, job);
 }

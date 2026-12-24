@@ -111,6 +111,7 @@ pub struct CheckShown {
     pub command: Printable,
     pub time_limit: Time,
     pub run_by: Printable,
+    pub covers: Option<Vec<Printable>>,
     pub new_tests_target: Option<Printable>,
 }
 
@@ -323,6 +324,12 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
             false,
             owners.proves_new_tests,
         ),
+        (
+            lane::NEEDED_CHECKS_TOOL,
+            "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
+            false,
+            owners.has_checks,
+        ),
     ]
     .map(|(name, says, lanes_sessions, owners_sessions)| WfTool {
         name,
@@ -440,11 +447,20 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .new_tests_target
                 .as_ref()
                 .map(|target| format!("; new_tests needs a target: {target}"));
+            let covers = check
+                .covers
+                .as_ref()
+                .map(|paths| format!("; covers {}", listed(paths)));
             vec![
                 check.check.to_string(),
                 format!("limit {}", check.time_limit),
                 check.run_by.to_string(),
-                format!("{}{}", check.command, target.unwrap_or_default()),
+                format!(
+                    "{}{}{}",
+                    check.command,
+                    covers.unwrap_or_default(),
+                    target.unwrap_or_default()
+                ),
             ]
         })
         .collect();

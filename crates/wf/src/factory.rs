@@ -9,6 +9,7 @@ mod install;
 mod keeper;
 mod landing;
 mod mcp;
+mod needed_checks;
 mod news;
 mod run_changes;
 mod schedule;
@@ -57,7 +58,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
-    owner_checks: Vec<lane::RunCheck>,
+    owner_checks: Vec<lane::OwnerCheck>,
     proves_new_tests: bool,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
@@ -458,8 +459,8 @@ impl Factory {
         self
     }
 
-    pub fn owner_check(mut self, check: lane::RunCheck) -> Factory {
-        self.owner_checks.push(check);
+    pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
+        self.owner_checks.push(check.into());
         self
     }
 
@@ -474,7 +475,7 @@ impl Factory {
                 "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
-        for (n, check) in self.owner_checks.iter().enumerate() {
+        for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
             let name = &check.name;
             if check.keyed.is_some() {
                 return Err(format!(
@@ -488,7 +489,7 @@ impl Factory {
             }
             if self.owner_checks[..n]
                 .iter()
-                .any(|earlier| earlier.name == *name)
+                .any(|earlier| earlier.run.name == *name)
             {
                 return Err(format!(
                     "two of the owner's checks are named {name:?}: rename one"

@@ -119,6 +119,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             taking: None,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo: lane::Repo::new(dir),
             copies: lane::OwnerCopies::new(),
             session_lock: None,
         })),

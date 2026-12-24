@@ -2,9 +2,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{JobId, NoRoom};
+use jobs::{JobId, NoRoom, load_job};
+use serde::Serialize;
+use store::Store;
 
 use crate::Error;
+use crate::already_passed::latest_verdict;
 use crate::check::{Judged, RunCheck, verdict_of};
 use crate::command::Run;
 use crate::owner::OwnerScope;
@@ -13,17 +16,23 @@ use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EarlierPass {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EarlierRun {
     pub job: JobId,
     pub at: Timestamp,
     pub output: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct PassedOn {
+struct RanOn {
     command: Vec<String>,
     tree: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EarlierVerdict {
+    pub(crate) passed: bool,
+    pub(crate) run: EarlierRun,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +44,7 @@ struct Unreported {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
     unreported: BTreeMap<JobId, Unreported>,
-    passes: BTreeMap<PassedOn, EarlierPass>,
+    verdicts: BTreeMap<RanOn, EarlierVerdict>,
 }
 
 impl OwnerChecks {
@@ -43,12 +52,49 @@ impl OwnerChecks {
         OwnerChecks::default()
     }
 
-    fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
+    pub(crate) fn verdict_on(
+        &self,
+        store: &mut Store,
+        check: &RunCheck,
+        tree: &str,
+    ) -> Result<Option<EarlierVerdict>, Error> {
+        let heard_here = self.verdicts.get(&RanOn {
+            command: check.command.clone(),
+            tree: tree.to_owned(),
+        });
+        Ok(recorded_verdict(store, check, tree)?
+            .into_iter()
+            .chain(heard_here.cloned())
+            .max_by_key(|earlier| (earlier.run.at, !earlier.passed)))
+    }
+
+    pub(crate) fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
         self.unreported
             .iter()
             .find(|(_, run)| run.offered == offered)
             .map(|(job, _)| *job)
     }
+}
+
+fn recorded_verdict(
+    store: &mut Store,
+    check: &RunCheck,
+    tree: &str,
+) -> Result<Option<EarlierVerdict>, Error> {
+    let Some(latest) = latest_verdict(store, check, tree)? else {
+        return Ok(None);
+    };
+    let Some(job) = latest.run.job else {
+        return Ok(None);
+    };
+    Ok(Some(EarlierVerdict {
+        passed: latest.passed,
+        run: EarlierRun {
+            job,
+            at: latest.run.at,
+            output: load_job(store.sql()?, job)?.spec.output,
+        },
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +124,7 @@ impl PassReuse {
 pub enum OwnerCheckRun {
     AlreadyPassed {
         check: String,
-        earlier: EarlierPass,
+        earlier: EarlierRun,
     },
     Ended {
         check: String,
@@ -189,7 +235,7 @@ impl OwnerScope {
     pub fn check_names(&self) -> Vec<&str> {
         self.may_run
             .iter()
-            .map(|check| check.name.as_str())
+            .map(|check| check.run.name.as_str())
             .collect()
     }
 
@@ -203,6 +249,7 @@ impl OwnerScope {
         let Some((index, check)) = self
             .may_run
             .iter()
+            .map(|check| &check.run)
             .enumerate()
             .find(|(_, check)| check.name == ask.check)
         else {
@@ -259,19 +306,15 @@ impl OwnerScope {
             return self.follow_check(runner, asked, job, checks, unanswered);
         }
         let started_on = self.checkout_tree(asked.offered);
-        if let Some(tree) = &started_on {
-            let on = PassedOn {
-                command: check.command.clone(),
-                tree: tree.clone(),
-            };
-            if restart {
-                checks.passes.remove(&on);
-            } else if let Some(earlier) = checks.passes.get(&on) {
-                return Ok(OwnerCheckRun::AlreadyPassed {
-                    check: check.name.clone(),
-                    earlier: earlier.clone(),
-                });
-            }
+        if !restart
+            && let Some(tree) = &started_on
+            && let Some(earlier) = checks.verdict_on(runner.store, check, tree)?
+            && earlier.passed
+        {
+            return Ok(OwnerCheckRun::AlreadyPassed {
+                check: check.name.clone(),
+                earlier: earlier.run,
+            });
         }
         let nth = earlier.last_run + 1;
         match self.begin(runner, asked.offered, &run, nth, asked.budget)? {
@@ -336,21 +379,22 @@ impl OwnerScope {
             .unreported
             .remove(&id)
             .and_then(|run| run.started_on)
-            .map(|tree| PassedOn {
+            .map(|tree| RanOn {
                 command: check.command.clone(),
                 tree,
             });
+        let heard = |passed| EarlierVerdict {
+            passed,
+            run: EarlierRun {
+                job: id,
+                at: job.ended_at.unwrap_or_else(|| runner.clock.now()),
+                output: ran.output.clone(),
+            },
+        };
         let reuse = match (&judged, started_on) {
             (Judged::Pass, Some(on)) => Some(match self.checkout_tree(asked.offered) {
                 Some(tree) if on.tree == tree => {
-                    checks.passes.insert(
-                        on,
-                        EarlierPass {
-                            job: id,
-                            at: job.ended_at.unwrap_or_else(|| runner.clock.now()),
-                            output: ran.output.clone(),
-                        },
-                    );
+                    checks.verdicts.insert(on, heard(true));
                     PassReuse::WhileFilesStay
                 }
                 Some(_) => PassReuse::FilesChanged,
@@ -358,7 +402,7 @@ impl OwnerScope {
             }),
             (Judged::Pass, None) => Some(PassReuse::FilesUnknown),
             (Judged::Fail { .. }, Some(on)) => {
-                checks.passes.remove(&on);
+                checks.verdicts.insert(on, heard(false));
                 None
             }
             (Judged::Fail { .. }, None) | (Judged::NoVerdict { .. }, _) => None,

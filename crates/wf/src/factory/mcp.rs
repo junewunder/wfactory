@@ -508,6 +508,7 @@ impl Factory {
         )
         .with_checks(self.owner_checks.clone())
         .taking_over_from(took_over_from);
+        let repo = self.repo(scope.checkout.clone());
         let has_programs = self.programs.kinds().next().is_some();
         let instructions = crate::mcp::owner_instructions(&crate::mcp::OwnerRules {
             factory: &self.name,
@@ -543,6 +544,7 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo,
             copies: lane::OwnerCopies::new(),
             session_lock,
         })

@@ -181,6 +181,7 @@ impl Server<'_> {
         let check = scope
             .may_run
             .iter()
+            .map(|check| &check.run)
             .find(|check| check.name == args.check)
             .ok_or_else(|| format!("{shape}: {:?} is no check here", args.check))?;
         let more = target_args(
