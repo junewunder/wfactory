@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -32,7 +33,45 @@ pub struct Described {
     pub inputs: BTreeMap<String, String>,
 }
 
+pub struct ReadOnce<'a> {
+    pub bench: &'a Bench,
+    folder: &'a Path,
+    read: OnceCell<Result<Library, String>>,
+}
+
+impl<'a> ReadOnce<'a> {
+    pub fn new(bench: &'a Bench, folder: &'a Path) -> ReadOnce<'a> {
+        ReadOnce {
+            bench,
+            folder,
+            read: OnceCell::new(),
+        }
+    }
+
+    pub fn what_parses(&self) -> Result<&Library, String> {
+        self.read
+            .get_or_init(|| self.bench.describe_what_parses(self.folder))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    pub fn whole(&self) -> Result<&Library, String> {
+        let library = self.what_parses()?;
+        library.parses_whole(self.folder).map(|()| library)
+    }
+}
+
 impl Library {
+    fn parses_whole(&self, folder: &Path) -> Result<(), String> {
+        match self.unparsed.first_key_value() {
+            None => Ok(()),
+            Some((file, why)) => Err(format!(
+                "the source of {} could not be read: {file}: {why}",
+                folder.display()
+            )),
+        }
+    }
+
     pub fn function(&self, module: &str, name: &str) -> Result<&Described, String> {
         self.functions
             .iter()
@@ -90,13 +129,7 @@ impl Described {
 impl Bench {
     pub fn describe(&self, library: &Path) -> Result<Library, String> {
         let described = self.describe_what_parses(library)?;
-        match described.unparsed.first_key_value() {
-            None => Ok(described),
-            Some((file, why)) => Err(format!(
-                "the source of {} could not be read: {file}: {why}",
-                library.display()
-            )),
-        }
+        described.parses_whole(library).map(|()| described)
     }
 
     pub fn describe_what_parses(&self, library: &Path) -> Result<Library, String> {
