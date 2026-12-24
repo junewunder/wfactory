@@ -17,6 +17,8 @@ pub fn is_in_flight(unit: &Unit) -> bool {
     matches!(
         unit.state,
         UnitState::Claimed
+            | UnitState::Parking
+            | UnitState::Dropping
             | UnitState::Waiting
             | UnitState::ReadyToLand
             | UnitState::Landing

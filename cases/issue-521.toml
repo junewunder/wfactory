@@ -1,0 +1,25 @@
+title = "Show which guides each attempt was offered and which it opened"
+unit = "github:junewunder/wfactory#521"
+goal = "github:junewunder/wfactory#347"
+attempt = 1
+base = "f95648e4add80584a5f49afe8c9110f9503ede0e"
+landed = "a9aa261582dcca96ea11c618556cdd51c8c53ec6"
+split = "development"
+also_told = "The command is `wfactory guides used [--since LENGTH] [--json]`. LENGTH is a length such as `2h` or `7d`. Without `--since` it covers the whole log.\nIt reads the state folder named by `WF_STATE_DIR` and runs from any directory, in a git checkout or not.\n`--json` prints one object with the field `guides`, an array with one object per guide.\nEach guide object has exactly these fields: `name`, `cue`, `offered`, `opened`, `delivered`, `attempts`.\n`name` and `cue` are the guide's own strings. `offered`, `opened` and `delivered` are whole numbers.\n`delivered` is the number of `guide.delivered` events that name the guide.\n`attempts` is an array with one object per attempt the guide was offered to, ordered by unit and then attempt.\nEach attempt object has exactly these fields: `unit` (number), `attempt` (number), `opened` (true or false).\nWithout `--json`, each guide starts with the line `CUE (NAME)`.\nThe next line is indented by two spaces and reads `  3 offered, 2 opened, 2 delivered`, with the guide's own numbers.\nBelow it is a line for each attempt it was offered to. For one that is not counted as opened, the line holds `unit 2, attempt 1  no read logged`, with two spaces before `no`."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "wfactory", "--test", "guides"]
+time_limit = "30m"
+files = ["crates/harness/tests/guides.rs"]
+
+[sealed_check.results]
+names = ["a_guide_without_an_offer_in_the_window_is_still_listed", "a_shell_script_opens_a_guide_only_when_a_command_reads_it", "each_attempt_counts_once_and_only_a_read_of_the_gathered_guide_opens_it", "the_hook_can_deliver_a_guide_without_an_offer"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:ee8848f9056682b67797e3c8bea0ac263ba6a0430185f15f0c154ab41d0d52f3"
+assignment = "sha256:776feedf36a7b7707d993c91a34034460af0895f459c6638a009c160b1b3743f"
+given = "sha256:b66ff6cf5a7d8206a8bac0df104181dc496dd123090758991bf4b37ecb0ffafa"
+base_tree = "sha256:03ae78b2b675d8a01dae248e181dcebe7547cfc681361da8f842dcf494d7e9bb"
+sealed_check = "sha256:9cec58cd9bdcb734a13740c2cd5cb6454175258f4f172518099722320e1085b2"

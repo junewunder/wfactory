@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs, Request};
 use machines::Machine;
-use machines::unit::State;
 use os::Os;
 use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
@@ -634,7 +633,7 @@ impl<'a> Keeper<'a> {
 
     fn held_by_lanes(&mut self) -> Result<BTreeMap<u32, Vec<(tracker::UnitId, u32)>>, Error> {
         let mut held: BTreeMap<u32, Vec<(tracker::UnitId, u32)>> = BTreeMap::new();
-        for unit in Tracker::new(self.store).list(Some(State::Claimed))? {
+        for unit in Tracker::new(self.store).held()? {
             if let Some(lane) = unit.holder.as_deref().and_then(tracker::lane_of_holder) {
                 held.entry(lane).or_default().push((unit.id, unit.attempt));
             }

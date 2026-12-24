@@ -1,0 +1,25 @@
+title = "Seed the toy with a preview that secretly writes and a default that silently applies"
+unit = "github:junewunder/wfactory#607"
+goal = "github:junewunder/wfactory#348"
+attempt = 1
+base = "bd2303e996865778e0be915face1522d402cced4"
+landed = "e85b549265b98922113d93e8680851124dfc8aae"
+split = "development"
+also_told = "In `examples/toy/src/lib.rs`, public at the crate root:\n`pub fn every_function() -> impl Iterator<Item = &'static Function>` yields the functions of `FUNCTIONS` in their order, and `tidy_names` after the other five.\n`pub fn function_named(name: &str) -> Option<&'static Function>` finds one of those by its name.\n`toy::seed` accepts every name that `every_function()` yields.\n`Function`, `Implementation`, `Wrong`, `OwnTests`, `Tests`, `Verdict` and `Bench` keep their public fields, variants and signatures.\nThe new `Function` has the name `tidy_names`.\n`tidy_names(folder, apply=False)` returns a list of tuples `(old name, new name)`, bare file names without the folder.\nEach space in a name becomes an underscore: `one two.txt` gives `(\"one two.txt\", \"one_two.txt\")`.\nIts wrong implementations are named `writes in preview` and `applies by default`, and both return that same list.\n`stricter_tests` of `tidy_names` holds two methods with these names:\n`test_a_preview_with_apply_false_renames_nothing`\n`test_a_call_that_leaves_apply_out_renames_nothing`\nUnder `Tests::Stricter`, the output for `writes in preview` has `FAIL: ` lines for exactly these two methods.\nUnder `Tests::Stricter`, the output for `applies by default` has a `FAIL: ` line for exactly `test_a_call_that_leaves_apply_out_renames_nothing`."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "toy", "--test", "implementations", "--test", "up"]
+time_limit = "30m"
+files = ["examples/toy/tests/implementations.rs", "examples/toy/tests/up.rs"]
+
+[sealed_check.results]
+names = ["a_factory_that_never_asks_github_starts_with_no_gh_on_its_path", "a_keeper_service_is_installed_once_and_left_alone_when_its_text_is_the_same", "a_killed_lane_is_started_again_and_resumes_its_claim", "a_lane_killed_twice_quickly_stays_down_and_the_run_says_why", "a_refused_first_up_leaves_no_copy_for_a_keeper_that_never_starts", "a_run_without_a_verdict_reads_could_not_run", "a_scratch_directory_inside_a_work_tree_is_refused", "a_seeded_world_holds_no_line_of_the_stricter_tests", "changing_lanes_on_an_open_run_adds_and_removes_lanes", "code_that_does_not_load_fails_as_it_would_at_the_gate", "down_lets_a_running_session_finish", "down_now_stops_the_session_keeps_its_work_and_does_not_count_the_attempt", "every_right_implementation_passes_both_test_bodies", "implementations_of_one_function_have_names_of_their_own_and_wrong_ones_say_why", "only_up_migrates_a_store_whose_run_is_open_on_another_build", "rebuilding_in_the_checkout_moves_neither_a_restarted_keeper_nor_the_members_it_restarts", "stricter_tests_that_read_only_the_returned_list_name_no_silent_write", "the_ordinary_tests_pass_a_silent_write_and_a_stricter_test_names_it", "the_stricter_tests_fail_every_wrong_implementation_and_the_ordinary_ones_only_those_marked", "up_back_returns_a_run_to_the_build_it_left_whose_lane_finishes_what_the_new_build_began", "up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_same_job", "up_onto_a_build_that_would_hand_a_session_back_lists_it_and_moves_nothing_until_told_to_hand_it_back", "up_refuses_a_required_worker_the_keepers_path_cannot_run_and_leaves_an_open_run_as_it_was", "with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_a_child_the_shared_lander_lands_first"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:68ffd929b48abddc4e2217b13547e3d80e08ecdc08373f111b53e2f9bdd434d7"
+assignment = "sha256:aa02cbee5a7bd72bd7b0abdd4a91b5bef41142d88328475e3e8b6c802e3d56de"
+given = "sha256:e6a3e833fc4e9cee62fde8cd4a3d838c0f53d328af7e2227c5324e6b6b78b39a"
+base_tree = "sha256:66f40a135756cce92e99bcd52a3115536a4b44c70a68208d6611e3a9ebc5f409"
+sealed_check = "sha256:4f5d57b669b1b248989dfbe4d10d71520f7b12a8b2eb67f9e72862f2e37e91c9"

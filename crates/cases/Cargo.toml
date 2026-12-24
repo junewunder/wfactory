@@ -30,5 +30,5 @@ wf.workspace = true
 
 [dev-dependencies]
 store.workspace = true
-tracing-subscriber.workspace = true
+test-log.workspace = true
 uuid.workspace = true

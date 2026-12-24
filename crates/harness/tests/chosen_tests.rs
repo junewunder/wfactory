@@ -2,98 +2,9 @@
 
 mod support;
 
-use std::process::Command;
-
 use serde_json::{Value, json};
-use support::github::GitHub;
-use support::{EDITED, answers, logged, succeeds};
-
-const LEFT_OUT: &str = "failed test: tests/loud.rs: shouts";
-
-struct Factory {
-    github: GitHub,
-}
-
-impl Factory {
-    fn whose_sessions(edit: &str) -> Factory {
-        Factory::whose_tests_and_sessions(r#"*"--test quiet") exit 0 ;;"#, edit)
-    }
-
-    fn whose_tests_and_sessions(tests: &str, edit: &str) -> Factory {
-        let github = GitHub::with_a_ready_issue();
-        let world = &github.world;
-        let target = |name: &str| json!({"kind": ["test"], "name": name, "test": true, "src_path": format!("/w/tests/{name}.rs")});
-        let metadata = json!({
-            "workspace_root": "/w",
-            "packages": [{
-                "name": "greets",
-                "manifest_path": "/w/Cargo.toml",
-                "targets": [target("quiet"), target("loud"), target("new")],
-            }],
-        });
-        std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
-        world.gate_first(&format!(
-            r#"if [ "$1" = metadata ]; then exec cat '{metadata}'; fi
-echo "cargo $*" >> '{calls}'
-case "$*" in
-  *quick) exit 0 ;;
-  {tests}
-esac
-if [ -f {EDITED} ] && ! grep -q HELLO {EDITED}; then
-  echo '{LEFT_OUT}'
-  exit 1
-fi
-exit 0"#,
-            metadata = world.at("metadata").display(),
-            calls = world.at("calls").display(),
-        ));
-        world.workers_edit_by(&format!(
-            r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
-chooses() {{
-  echo '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"choose_tests","arguments":'"$1"'}}}}' | "$wf" mcp
-}}
-{edit}"#
-        ));
-        Factory { github }
-    }
-
-    fn runs(&self, args: &[&str]) -> Command {
-        let mut command = self.github.runs(args);
-        command.env("WFACTORY_CHOSEN_TESTS", "all");
-        command
-    }
-
-    fn works(&self) {
-        succeeds(self.runs(&["lane", "--name", "t", "--once"]));
-    }
-
-    fn merge_check(&self) {
-        succeeds(self.runs(&["stack-lander", "--once"]));
-        succeeds(self.runs(&["schedule", "run", "probes"]));
-    }
-
-    fn checks(&self) -> Vec<String> {
-        self.github
-            .world
-            .cargo_calls()
-            .into_iter()
-            .filter(|call| call.contains("xtask"))
-            .collect()
-    }
-
-    fn prompts_of(&self, wanted: &str) -> Vec<String> {
-        let prompts = self.github.world.prompts();
-        prompts
-            .into_iter()
-            .filter(|(role, _)| role == wanted)
-            .map(|(_, prompt)| prompt)
-            .collect()
-    }
-
-    fn logged(&self, name: &str) -> Vec<Value> {
-        logged(&self.github.world.at("state"), name)
-    }
-}
+use support::chooses_tests::{Factory, LEFT_OUT};
+use support::{EDITED, answers, succeeds};
 
 #[test]
 fn a_change_that_fails_a_test_its_session_left_out_never_lands_and_comes_back_with_its_name() {
@@ -320,4 +231,47 @@ chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"on
     );
     let body = factory.github.pull_request_body();
     assert!(body.contains("one is new"), "{body}");
+}
+
+#[test]
+fn a_readme_command_without_its_entry_is_sent_back_by_the_readmes_own_test_that_nobody_chose() {
+    const ENTRIES: &str = "examples/toy/tests/readme.rs";
+    const SAYS: &str = "README.md has a command this test has no entry for: toy greet";
+    let factory = Factory::whose_tests_and_sessions(
+        &format!(
+            r#"*"--test quiet") exit 0 ;;
+  *"--test readme")
+    if grep -qs 'toy greet' {ENTRIES}; then exit 0; fi
+    echo '{SAYS}'; echo 'failed test: {ENTRIES}: every_command'; exit 1 ;;"#
+        ),
+        &format!(
+            r#"echo HELLO > {EDITED}
+if grep -q '{SAYS}' "$WF_PROMPT_FILE"; then
+  mkdir -p examples/toy/tests
+  echo '// toy greet' > {ENTRIES}
+else
+  echo 'toy greet' >> README.md
+fi
+chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
+        ),
+    );
+    factory.works();
+    let prompts = factory.prompts_of("work");
+    assert_eq!(prompts.len(), 2, "sent back once: {prompts:?}");
+    assert!(prompts[1].contains(SAYS), "{}", prompts[1]);
+    let each_round = [
+        "xtask quick",
+        "xtask test -p greets --test quiet",
+        "xtask test -p toy --test readme",
+    ];
+    assert_eq!(
+        factory.checks(),
+        [each_round, each_round].concat(),
+        "the tests of packages this tree lacks are left out"
+    );
+    let body = factory.github.pull_request_body();
+    assert!(
+        body.contains("a file they judge: `-p toy --test readme`."),
+        "{body}"
+    );
 }

@@ -6,7 +6,6 @@ use std::path::Path;
 use std::process::Command;
 
 use support::{answers, succeeds, wfactory};
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{ToolCall, Transcript, Value, json};
 
 const NAME: &str = "machine-first";
@@ -19,7 +18,7 @@ fn log(events: impl FnOnce()) -> tempfile::TempDir {
         panic!("{error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), events);
+    test_log::captured_by(layer, events);
     state
 }
 

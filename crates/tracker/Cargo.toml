@@ -23,5 +23,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+test-log.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

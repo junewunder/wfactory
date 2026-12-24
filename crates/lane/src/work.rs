@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs};
 use machines::Machine;
-use machines::unit::{State, holds_a_candidate};
+use machines::unit::{State, holds_a_candidate, is_held};
 use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
@@ -300,7 +300,7 @@ pub(crate) fn live(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
         || units.iter().any(|found| {
             found.id == unit
                 && found.attempt == attempt
-                && matches!(found.state, State::Claimed | State::Waiting)
+                && (is_held(found.state) || found.state == State::Waiting)
         })
 }
 
@@ -1354,9 +1354,19 @@ pub fn expire_claims_of_gone_holders(
             false
         }
     };
-    Ok(Tracker::new(store)
+    let expired = Tracker::new(store)
         .with_max_attempts(max_attempts)
-        .expire(now, &gone)?)
+        .expire(now, &gone)?;
+    for ended in expired
+        .iter()
+        .filter(|unit| matches!(unit.state, State::Done | State::Dropped))
+    {
+        if let Some(fence) = tracker::fence_of(store.sql()?, ended.id)? {
+            let why = format!("wf unit {} is {}", ended.id, ended.state);
+            crate::draft_close::failed(store, &fence, &why, now)?;
+        }
+    }
+    Ok(expired)
 }
 
 pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {
@@ -1417,6 +1427,10 @@ pub const SESSIONS_DIR: &str = "sessions";
 
 pub fn hold_session(state_dir: &Path, holder: &str) -> Result<NameGuard, Error> {
     hold(state_dir, SESSIONS_DIR, holder)
+}
+
+pub fn session_is_served(state_dir: &Path, holder: &str) -> Result<bool, Error> {
+    Ok(!name_free(state_dir, SESSIONS_DIR, holder)?)
 }
 
 pub const KEEPERS_DIR: &str = "keepers";

@@ -296,3 +296,38 @@ fn a_job_on_a_target_is_known_by_the_server_that_takes_it_over_and_another_targe
     assert_ne!(start_on(&replaced, "site").job(), Some(docs));
     assert!(reaches(&harness, &replaced, docs));
 }
+
+#[test]
+fn an_owners_launch_the_service_manager_never_answered_is_not_called_started_and_is_tried_again() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let scope = server(&harness, true);
+    harness.os.unreachable("no answer in 5s");
+    let (unanswered, log) = support::captured(|| {
+        with_runner(&harness, |runner| {
+            scope
+                .start_job(runner, "serve", SignedDuration::ZERO)
+                .unwrap()
+        })
+    });
+    assert_eq!(
+        unanswered,
+        JobStart::NotStarted {
+            name: String::from("serve"),
+            why: String::from(
+                "launch_failed: the service manager could not be asked: no answer in 5s"
+            ),
+        }
+    );
+    assert!(log.named("job.started_by_owner_session").is_empty());
+    harness.os.reachable();
+    let ((_, already_running), log) = support::captured(|| start(&harness, &scope));
+    assert!(!already_running);
+    assert_eq!(log.named("job.started_by_owner_session").len(), 1);
+}

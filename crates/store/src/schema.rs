@@ -996,11 +996,33 @@ fn open_once(
 ) -> Result<(Connection, Uuid, bool), Error> {
     let mut conn = Connection::open(path)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
+    set_up(&mut conn, id_if_new, open_run, before).map(|(id, migrated)| (conn, id, migrated))
+}
+
+pub fn open_with_no_shared_index(path: &Path) -> Result<(Connection, Uuid, bool), Error> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
+    conn.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |_| Ok(()))?;
+    set_up(
+        &mut conn,
+        Uuid::nil(),
+        OpenRun::KeepsItsSchema,
+        &mut |_, _| Ok(()),
+    )
+    .map(|(id, migrated)| (conn, id, migrated))
+}
+
+fn set_up(
+    conn: &mut Connection,
+    id_if_new: Uuid,
+    open_run: OpenRun,
+    before: BeforeTheMove<'_>,
+) -> Result<(Uuid, bool), Error> {
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
-    let (id, migrated) = migrate_after(&mut conn, id_if_new, MIGRATIONS, open_run, before)?;
+    let (id, migrated) = migrate_after(conn, id_if_new, MIGRATIONS, open_run, before)?;
     conn.execute_batch(RUNNING_BUILD)?;
-    Ok((conn, id, migrated))
+    Ok((id, migrated))
 }
 
 const VERSION_36: &str = "
@@ -1412,6 +1434,28 @@ END;
         sql: "ALTER TABLE submission ADD COLUMN findings TEXT CHECK (findings IS NULL OR (outcome = 'fix' AND json_valid(findings) AND json_type(findings) = 'array'));",
         then: None,
     },
+    Migration {
+        name: "probe_answer",
+        sql: "
+CREATE TABLE probe_answer (
+  id INTEGER PRIMARY KEY,
+  probe INTEGER NOT NULL REFERENCES probe(id),
+  at INTEGER NOT NULL,
+  why TEXT CHECK (why IS NULL OR length(why) > 0)
+) STRICT;
+CREATE INDEX probe_answer_of_probe ON probe_answer(probe);
+CREATE TRIGGER probe_answer_is_kept BEFORE UPDATE ON probe_answer
+BEGIN
+  SELECT RAISE(ABORT, 'a probe answer is written once: an answer that differs from the last is a new row');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "a_called_off_unit_keeps_its_holder",
+        sql: "",
+        then: Some(let_a_called_off_unit_keep_its_holder),
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1459,11 +1503,27 @@ fn give_the_store_its_branch_tag(tx: &Transaction<'_>, _: Uuid) -> Result<(), Er
 }
 
 fn give_the_unit_kind_its_new_default(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
+    rewrite_the_unit_table(
+        tx,
+        "kind TEXT NOT NULL DEFAULT 'task'",
+        "kind TEXT NOT NULL DEFAULT 'unit'",
+    )
+}
+
+fn let_a_called_off_unit_keep_its_holder(tx: &Transaction<'_>, _: Uuid) -> Result<(), Error> {
+    rewrite_the_unit_table(
+        tx,
+        "(state = 'claimed')",
+        "(state IN ('claimed', 'parking', 'dropping'))",
+    )
+}
+
+fn rewrite_the_unit_table(tx: &Transaction<'_>, from: &str, to: &str) -> Result<(), Error> {
     let schema_version: i64 = tx.pragma_query_value(None, "schema_version", |row| row.get(0))?;
     tx.pragma_update(None, "writable_schema", true)?;
     tx.execute(
-        "UPDATE sqlite_schema SET sql = replace(sql, 'kind TEXT NOT NULL DEFAULT ''task''', 'kind TEXT NOT NULL DEFAULT ''unit''') WHERE type = 'table' AND name = 'unit'",
-        [],
+        "UPDATE sqlite_schema SET sql = replace(sql, ?1, ?2) WHERE type = 'table' AND name = 'unit'",
+        params![from, to],
     )?;
     tx.pragma_update(None, "schema_version", schema_version + 1)?;
     tx.pragma_update(None, "writable_schema", false)?;
@@ -3382,6 +3442,39 @@ mod tests {
                 "{refused_sql}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_from_before_probe_answers_keeps_its_probes_and_writes_each_answer_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = file_as_of(&path, "first_look");
+        old.execute_batch(
+            "INSERT INTO probe (name, arg, checked_at, why) VALUES ('pr', '3@abc', 5, 'no check has reported');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT count(*) FROM probe"), 1);
+        assert_eq!(count("SELECT count(*) FROM probe_answer"), 0);
+        conn.execute(
+            "INSERT INTO probe_answer (probe, at, why) VALUES (1, 6, 'no check has reported')",
+            [],
+        )
+        .unwrap();
+        assert!(refused(&conn, "UPDATE probe_answer SET at = 7").contains("written once"));
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO probe_answer (probe, at, why) VALUES (1, 7, '')"
+            )
+            .contains("CHECK")
+        );
+        assert!(
+            refused(&conn, "INSERT INTO probe_answer (probe, at) VALUES (9, 7)")
+                .contains("FOREIGN KEY")
+        );
     }
 
     #[test]

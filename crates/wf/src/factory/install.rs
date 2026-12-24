@@ -26,7 +26,9 @@ impl Factory {
     pub(super) fn write_mcp_json(&self, out: Output) -> anyhow::Result<ExitCode> {
         let top = crate::logging::git_toplevel()
                         .context("mcp --install writes the .mcp.json of the checkout it runs in, and this directory is not in one")?;
-        out.show(&self.install()?.write_mcp_json(&top)?)?;
+        let mut installed = self.install()?.write_mcp_json(&top)?;
+        installed.checked_line = self.says_where_the_checked_line_shows();
+        out.show(&installed)?;
         Ok(ExitCode::SUCCESS)
     }
 

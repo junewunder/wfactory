@@ -202,6 +202,7 @@ fn executed(
                     os.cores(),
                     os.admits(),
                     queue_in_log(state_dir, &process_runs, now),
+                    jobs.prefix(),
                     now,
                 )
                 .naming(elsewhere),

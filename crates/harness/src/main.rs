@@ -1,5 +1,6 @@
 mod acceptance;
 mod active;
+mod approach;
 mod arm;
 mod carried;
 mod chosen_tests;
@@ -9,6 +10,7 @@ mod defect_reports;
 mod earlier_findings;
 mod effort;
 mod experiment;
+mod failed_there;
 mod flaky_tests;
 #[cfg(test)]
 mod full_check_slot;
@@ -58,7 +60,9 @@ use std::process::{Command, ExitCode};
 
 use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
-use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
+use wf::{
+    Factory, Gh, IssueHold, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom,
+};
 
 use crate::chosen_tests::ChosenTests;
 use crate::effort::Efforts;
@@ -324,7 +328,7 @@ const QUEUE: IssueQueue = IssueQueue {
     holds: Some(holds),
 };
 
-fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
+fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, IssueHold>, String> {
     let by_red_tip = red_tip::holds(listed)?;
     if by_red_tip.is_empty() {
         overlap::holds(listed)

@@ -75,6 +75,7 @@ fn from_the_second_fix_on_sessions_and_reviewers_get_every_finding_also_after_a_
             asks_for(NEVER_LIT),
             writes("three"),
             asks_for(STILL_TWICE),
+            stops(),
         ],
     );
     let settled = factory.work();
@@ -93,10 +94,10 @@ fn from_the_second_fix_on_sessions_and_reviewers_get_every_finding_also_after_a_
     let read = given(&readings);
     assert_eq!(
         read.len(),
-        2,
-        "the third session and its reviewer: {read:?}"
+        3,
+        "the third session, its reviewer and the session of the last fixes: {read:?}"
     );
-    for one in &read {
+    for one in &read[..2] {
         assert!(one.content.ends_with(&rounds), "{}", one.content);
         assert!(one.content.contains(shared), "{}", one.content);
     }

@@ -7,8 +7,8 @@ use store::Store;
 use tracker::{Tracker, UnderKey, UnitId};
 use wf::anyhow::{self, Context};
 use wf::{
-    DATABASE_FILE, Hand, Issue, IssueQueue, ListedIssues, NOT_THE_FACTORYS_WORDS, Unit, issue_key,
-    json,
+    DATABASE_FILE, Hand, Issue, IssueHold, IssueQueue, ListedIssues, NOT_THE_FACTORYS_WORDS, Unit,
+    issue_key, json,
 };
 
 use super::{Checkout, InFlight, Listed, UnitSeen, Unread, files_named_in, on_another_machine};
@@ -48,14 +48,14 @@ fn set(state_dir: &Path, on: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, String>, String> {
+pub fn holds(listed: &ListedIssues<'_>) -> Result<BTreeMap<u64, IssueHold>, String> {
     if !is_on(listed.state_dir) || listed.takeable.is_empty() {
         return Ok(BTreeMap::new());
     }
     held(listed).map_err(|error| format!("{error:#}"))
 }
 
-fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
+fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
     let mut store = Store::open_to_read(&listed.state_dir.join(DATABASE_FILE))?;
     let units = Tracker::new(&mut store).list(None)?;
     let checkout = Checkout::at(listed.checkout, listed.state_dir)?;
@@ -114,7 +114,7 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
     }
     Ok(overlapping
         .into_iter()
-        .map(|(issue, overlap)| (issue.number, overlap.reason()))
+        .map(|(issue, overlap)| (issue.number, overlap.hold()))
         .collect())
 }
 
@@ -167,7 +167,7 @@ fn held_units(
     let mut held = BTreeMap::new();
     for issue in &listing.open {
         let number = issue.number;
-        let why = listing.factory_holds.get(&number);
+        let why = listing.factory_holds.get(&number).map(|hold| &hold.why);
         let waits_on_an_issue = listing.graph.get(&number).is_some_and(|on| !on.is_empty())
             || listing.holds.contains_key(&number);
         if waits_on_an_issue
@@ -242,6 +242,13 @@ impl Overlap {
 
     fn share(&self) -> f64 {
         self.shared as f64 / self.named as f64
+    }
+
+    fn hold(&self) -> IssueHold {
+        IssueHold {
+            waits_on: self.units.iter().map(|(unit, _)| unit.human()).collect(),
+            ..self.reason().into()
+        }
     }
 
     fn reason(&self) -> String {

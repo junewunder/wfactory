@@ -363,7 +363,7 @@ fn swept<W, T: Send>(
     work: impl Fn(&W, &dyn Clock) + Sync,
     then: impl Fn(&W, Option<u32>) -> T + Sync,
 ) -> Vec<Crash<T>> {
-    super::keep_every_callsite_interesting();
+    test_log::keep_every_line();
     let whole = world();
     let passed = played(&whole, &work);
     then(&whole, None);

@@ -398,18 +398,22 @@ exec '{fake}' "$@""#,
     }
 
     pub fn another_change_lands(&self) {
+        self.lands_on_main(&[("another.txt", "x")]);
+    }
+
+    pub fn lands_on_main(&self, files: &[(&str, &str)]) {
         let elsewhere = self.world.at("elsewhere");
         let origin = self.world.at("origin.git");
-        git(
-            &self.world.at(""),
-            &[
-                "clone",
-                "-q",
-                origin.to_str().unwrap(),
-                elsewhere.to_str().unwrap(),
-            ],
-        );
-        std::fs::write(elsewhere.join("another.txt"), "x").unwrap();
+        if !elsewhere.exists() {
+            let [from, to] = [&origin, &elsewhere].map(|path| path.to_str().unwrap());
+            git(&self.world.at(""), &["clone", "-q", from, to]);
+        }
+        git(&elsewhere, &["pull", "-q", "--ff-only", "origin", "main"]);
+        for (file, text) in files {
+            let file = elsewhere.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
         git(&elsewhere, &["add", "-A"]);
         git(&elsewhere, &["commit", "-q", "-m", "another change"]);
         let elsewhere = elsewhere.to_str().unwrap();

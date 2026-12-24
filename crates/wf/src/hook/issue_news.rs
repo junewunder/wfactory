@@ -138,6 +138,9 @@ fn news_of(
                 None => format!("{holder} has held it since {since}"),
             }
         }
+        State::Parking | State::Dropping => {
+            format!("its attempt was called off at {since} and is being stopped")
+        }
         State::Waiting => format!(
             "work on it has been paused since {since}{}",
             reason(&entered.note)

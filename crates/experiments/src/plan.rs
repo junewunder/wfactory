@@ -100,15 +100,11 @@ impl Record {
     pub fn plan(&self, seed: u64) -> Result<Vec<PlannedTrial>, PlanError> {
         let arms = self.comparable()?;
         let mut plan = Vec::new();
-        for repeat in (1..=arms.repeats.get()).filter_map(NonZeroU32::new) {
-            let mut round: Vec<(Draw, &String)> = self
-                .cases
-                .iter()
-                .map(|case| (Draw::of(seed, repeat, case), case))
-                .collect();
-            round.sort_unstable();
-            for (draw, case) in round {
-                plan.extend(draw.sides().map(|side| PlannedTrial {
+        for side in [Side::Baseline, Side::Changed] {
+            for repeat in (1..=arms.repeats.get()).filter_map(NonZeroU32::new) {
+                let mut round: Vec<&String> = self.cases.iter().collect();
+                round.sort_by_cached_key(|case| place(seed, repeat, case));
+                plan.extend(round.into_iter().map(|case| PlannedTrial {
                     case: case.clone(),
                     repeat,
                     side,
@@ -171,28 +167,11 @@ impl Arms {
     }
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Draw {
-    place: [u8; 31],
-    coin: u8,
-}
-
-impl Draw {
-    fn of(seed: u64, repeat: NonZeroU32, case: &str) -> Draw {
-        let digest = Sha256::new()
-            .chain_update(seed.to_le_bytes())
-            .chain_update(repeat.get().to_le_bytes())
-            .chain_update(case)
-            .finalize();
-        let [place @ .., coin]: [u8; 32] = digest.into();
-        Draw { place, coin }
-    }
-
-    fn sides(&self) -> [Side; 2] {
-        if self.coin.is_multiple_of(2) {
-            [Side::Baseline, Side::Changed]
-        } else {
-            [Side::Changed, Side::Baseline]
-        }
-    }
+fn place(seed: u64, repeat: NonZeroU32, case: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(seed.to_le_bytes())
+        .chain_update(repeat.get().to_le_bytes())
+        .chain_update(case)
+        .finalize()
+        .into()
 }

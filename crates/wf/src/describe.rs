@@ -265,95 +265,16 @@ pub struct OwnersSession {
     pub hands_over: bool,
 }
 
-pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
-    let takes = owners.takes_units;
-    let jobs = takes || owners.has_jobs;
-    [
-        (
-            lane::TAKE_TOOL,
-            "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you.",
-            false,
-            takes,
-        ),
-        (
-            lane::SUBMIT_TOOL,
-            "End this session: record how it ended, then stop.",
-            true,
-            takes,
-        ),
-        (
-            lane::RUN_CHECK_TOOL,
-            "Run a named check for the unit.",
-            true,
-            takes || owners.has_checks,
-        ),
-        (
-            lane::READ_INPUTS_TOOL,
-            "Return every input the harness gathered for this unit before the session started, in one call.",
-            true,
-            takes,
-        ),
-        (
-            lane::ASK_OWNER_TOOL,
-            "Ask the owner a question this work cannot go on without.",
-            true,
-            false,
-        ),
-        (
-            lane::PAST_ANSWERS_TOOL,
-            "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note.",
-            true,
-            true,
-        ),
-        (
-            lane::START_JOB_TOOL,
-            "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for.",
-            true,
-            jobs,
-        ),
-        (
-            lane::JOB_TOOL,
-            "See how a job this session started is going.",
-            true,
-            jobs,
-        ),
-        (
-            lane::GITHUB_READ_TOOL,
-            "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository.",
-            true,
-            true,
-        ),
-        (
-            lane::NEW_TESTS_TOOL,
-            "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
-            true,
-            owners.proves_new_tests,
-        ),
-        (
-            lane::NEEDED_CHECKS_TOOL,
-            "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
-            false,
-            owners.has_checks,
-        ),
-        (
-            lane::VERIFIED_TOOL,
-            "Say what was and was not verified about this checkout's change, from the harness's record.",
-            false,
-            owners.has_checks,
-        ),
-        (
-            lane::HAND_OVER_TOOL,
-            "Hand an open pull request to the stack lander, instead of merging it.",
-            false,
-            owners.hands_over,
-        ),
-    ]
-    .map(|(name, says, lanes_sessions, owners_sessions)| WfTool {
-        name,
-        says,
-        lanes_sessions,
-        owners_sessions,
-    })
+pub fn wf_tools(owners: &OwnersSession) -> Vec<WfTool> {
+    crate::mcp::HARNESS_TOOLS
+        .iter()
+        .map(|tool| WfTool {
+            name: tool.name,
+            says: tool.says,
+            lanes_sessions: tool.lanes_sessions,
+            owners_sessions: (tool.owners_sessions)(owners),
+        })
+        .collect()
 }
 
 pub fn first_sentence(text: &str) -> String {

@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use os::JobSpec;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{Tracker, UnitId};
 use wf::{Outcome, Value, json};
 
@@ -20,7 +19,7 @@ pub(super) fn given_while(work: impl FnOnce()) -> Vec<Value> {
     let (layer, guard) =
         logdb::open(&path, "arms".into(), |error| panic!("cannot log: {error}")).unwrap();
     support::captured(|| {
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), work);
+        test_log::captured_by(layer, work);
     });
     drop(guard);
     logdb::Reader::open(&path, None)

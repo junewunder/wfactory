@@ -1,4 +1,5 @@
 use super::build::Executable;
+use super::managers::Managers;
 use super::pool::{self, Ended, Ran, Shape};
 
 const AT_MOST: usize = 3;
@@ -8,6 +9,7 @@ pub fn forgive_what_passes_alone(
     ran: &mut [Ran<'_>],
     docs_passed: bool,
     shape: &Shape,
+    managers: &Managers,
     say: &mut dyn FnMut(&str),
 ) {
     if !docs_passed || !is_worth_a_rerun(ran) {
@@ -19,7 +21,9 @@ pub fn forgive_what_passes_alone(
         };
         let executable = ran.executable;
         let flaky: Vec<String> = names
-            .extract_if(.., |name| passes_alone(executable, name, shape, say))
+            .extract_if(.., |name| {
+                passes_alone(executable, name, shape, managers, say)
+            })
             .collect();
         ran.output = reworded(&ran.output, &flaky, names.is_empty());
         if names.is_empty() {
@@ -45,9 +49,10 @@ fn passes_alone(
     executable: &Executable,
     name: &str,
     shape: &Shape,
+    managers: &Managers,
     say: &mut dyn FnMut(&str),
 ) -> bool {
-    let again = pool::run(executable, &shape.alone(), &["--exact", name]);
+    let again = pool::run(executable, &shape.alone(), managers, &["--exact", name]);
     let passed = again.ended == Ended::Passed && again.output.contains(ONE_PASSED);
     if passed {
         say(&format!("flaky test: {name}\n"));

@@ -13,8 +13,8 @@ use crate::lineage::{refuse_link, refuse_untold_friction};
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
-    Closing, Design, Found, Goal, Id, Lack, Lineage, MIGRATIONS_DIRECTORY, Outcome, Parent,
-    Problems, Record, Relation, RouteSide, Slug, Trial,
+    ASK_AGAIN, Closing, Design, Found, Goal, Id, Lack, Lineage, MIGRATIONS_DIRECTORY, Outcome,
+    Parent, Problems, Record, Relation, RouteSide, Slug, TooEasy, Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -35,6 +35,12 @@ pub enum Error {
         "cannot {event} {id}: the record would lose or alter what an earlier closing said: keep its earlier_closings as they are, and reopen it with Records::reopen, which adds the current closing to them"
     )]
     Forgotten { id: Id, event: Event },
+    #[error("cannot close {title} as {outcome}, because its cases were {why}. {ASK_AGAIN}")]
+    TooEasy {
+        title: String,
+        outcome: Outcome,
+        why: TooEasy,
+    },
     #[error("{0:?} is no outcome: write one of {choices}", choices = Outcome::choices())]
     BadOutcome(String),
     #[error(
@@ -198,6 +204,7 @@ impl New {
             trial_counts: Vec::new(),
             sessions_used: None,
             usage: None,
+            too_easy: None,
             design_fingerprint: None,
             earlier_closings: Vec::new(),
             parent: self.parent.clone(),
@@ -315,6 +322,10 @@ impl Records {
         record.trial_counts = arm_totals(trials);
         record.usage = (!trials.is_empty()).then(|| crate::UsageCount::of(trials));
         record.sessions_used = (!trials.is_empty()).then(|| distinct_sessions(trials));
+        record.too_easy = record
+            .compare(trials)
+            .ok()
+            .and_then(|comparison| comparison.too_easy());
         self.transition(record, Event::Close)
     }
 

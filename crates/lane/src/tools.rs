@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
+use jobs::{Ending, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
@@ -13,7 +13,7 @@ use tracker::{Unit, UnitId};
 
 use crate::already_passed::{EarlierPass, already_passed};
 use crate::check::{
-    Judged, RunCheck, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
+    Judged, RunCheck, ending_of, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
 };
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
@@ -45,21 +45,6 @@ pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
 pub const VERIFIED_TOOL: &str = "verified";
 pub const HAND_OVER_TOOL: &str = "hand_over";
-pub const HARNESS_TOOLS: &[&str] = &[
-    GITHUB_READ_TOOL,
-    crate::taken_by::TAKE_TOOL,
-    SUBMIT_TOOL,
-    RUN_CHECK_TOOL,
-    READ_INPUTS_TOOL,
-    ASK_OWNER_TOOL,
-    PAST_ANSWERS_TOOL,
-    START_JOB_TOOL,
-    JOB_TOOL,
-    NEW_TESTS_TOOL,
-    NEEDED_CHECKS_TOOL,
-    VERIFIED_TOOL,
-    HAND_OVER_TOOL,
-];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
 pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
@@ -93,6 +78,7 @@ pub(crate) enum RunIn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
     pub submitter: Submitter,
+    pub may_ask_for_another_approach: bool,
     pub unit: Unit,
     pub attempt: u32,
     pub effect: i64,
@@ -134,11 +120,15 @@ pub fn session_scope(
             .map_or_else(|| running.to_owned(), |build| build.to_string()),
         why,
     };
+    let mut may_ask_for_another_approach = false;
     let read = match submitter {
         Submitter::Session => serde_json::from_str::<crate::session::Selected<Ask>>(&input)
             .map(|ask| (serde_json::to_value(&ask), ask.input)),
         Submitter::Review => serde_json::from_str::<crate::session::Selected<ReviewStep>>(&input)
-            .map(|review| (serde_json::to_value(&review), review.input.as_ask())),
+            .map(|review| {
+                may_ask_for_another_approach = review.input.ask.another_approach.is_some();
+                (serde_json::to_value(&review), review.input.as_ask())
+            }),
     };
     let ask = match (read, from_another_build) {
         (Ok((_, ask)), None) => ask,
@@ -177,6 +167,7 @@ pub fn session_scope(
     };
     Ok(SessionScope {
         submitter,
+        may_ask_for_another_approach,
         workspace,
         unit,
         attempt,
@@ -1042,7 +1033,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     }
     let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
     let judged = match check.keyed {
-        Some(_) => fenced_verdict(&ending, judged),
+        Some(_) => fenced_verdict(&ending.ended, judged),
         None => judged,
     };
     Ok(CheckRun::Ended(FinishedCheck {
@@ -1059,6 +1050,15 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     }))
 }
 
+fn copy_with_its_time(index: &Path, scratch: &Path) -> std::io::Result<()> {
+    let written = index.metadata()?.modified()?;
+    std::fs::copy(index, scratch)?;
+    std::fs::File::options()
+        .write(true)
+        .open(scratch)?
+        .set_modified(written)
+}
+
 pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
     let real = PathBuf::from(git.run(
@@ -1070,7 +1070,7 @@ pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, E
         uuid::Uuid::now_v7().simple()
     ));
     if real.exists() {
-        std::fs::copy(&real, &scratch).map_err(|source| Error::Io {
+        copy_with_its_time(&real, &scratch).map_err(|source| Error::Io {
             what: "copy",
             path: real.clone(),
             source,
@@ -1095,15 +1095,9 @@ pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, E
     Ok(String::from_utf8_lossy(&tree?).trim().to_owned())
 }
 
-pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ended, bool), Error> {
+pub(crate) fn ended_job(job: &Job, store: &Store) -> Result<(Ending, bool), Error> {
     let stopped_past_limit = jobs::stopped_past_limit(store.sql()?, job.id)?.is_some();
-    let ending = job.ending.as_ref().map_or_else(
-        || Ended::Lost {
-            why: String::from("no ending recorded"),
-        },
-        |ending| ending.ended.clone(),
-    );
-    Ok((ending, stopped_past_limit))
+    Ok((ending_of(job), stopped_past_limit))
 }
 
 pub(crate) fn live_check_runs(

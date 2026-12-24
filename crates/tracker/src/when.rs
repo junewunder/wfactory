@@ -185,7 +185,9 @@ impl Foresight<'_> {
             State::Queued => self.start_of_queued(unit)?,
             State::Claimed | State::Waiting => self.start_of_begun(unit)?,
             State::ReadyToLand | State::Landing => Ok(Start::AtWork),
-            state @ (State::Recalling
+            state @ (State::Parking
+            | State::Dropping
+            | State::Recalling
             | State::Done
             | State::Stuck
             | State::Parked

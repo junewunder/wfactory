@@ -155,6 +155,7 @@ enum tracker::waits::StalledIn, unnamed
 enum tracker::when::Foreseen, unnamed
 enum wf::install::Found, unnamed
 enum wf::install::Written, unnamed
+field AnotherApproach::must_choose_after_fixes: u32
 field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
@@ -287,6 +288,9 @@ field Issue::number: u64
 field Issue::state: String
 field Issue::title: String
 field Issue::url: String
+field IssueHold::cause: String
+field IssueHold::waits_on: Vec<String>
+field IssueHold::why: String
 field IssueQueue::holds: Option<HoldsFn>
 field IssueQueue::kind: &'static str
 field IssueQueue::label: &'static str
@@ -438,14 +442,20 @@ field Refusal::Failed::0: Findings
 field Refusal::KeptMoving::rounds: u32
 field Refusal::NoVerdict::check: String
 field Refusal::NoVerdict::why: String
+field RefusedTry::attempt: u32
+field RefusedTry::commit: String
+field RefusedTry::put_back: bool
+field RefusedTry::why: String
 field Reply::Answered::note: String
 field Reply::Answered::option: Option<QuestionOption>
 field Reply::Withdrawn::note: String
+field ReviewAsk::another_approach: Option<AnotherApproach>
 field ReviewAsk::asks_what_else: bool
 field ReviewAsk::prompt: String
 field ReviewAsk::read_first: Vec<Gathered>
 field ReviewAsk::time_limit: jiff::SignedDuration
 field ReviewAsk::worker: Option<WorkerChoice>
+field Reviewed::AnotherApproach::why: String
 field Reviewed::Fix::findings: String
 field Reviewed::NoVerdict::why: String
 field Reviewed::Pass::report: String
@@ -628,6 +638,10 @@ field Tried::actor: String
 field Tried::at: jiff::Timestamp
 field Tried::event: UnitEvent
 field Tried::note: String
+field Try::asked_on_the_pull_request: Vec<String>
+field Try::fixes: Vec<FixRound>
+field Try::refused: Option<RefusedTry>
+field Try::reports: Vec<String>
 field Unit::attempt: u32
 field Unit::body: String
 field Unit::candidate: Option<CandidateId>
@@ -772,6 +786,7 @@ field jobs::types::Ended::Lost::why: String
 field jobs::types::Ended::Signaled::signal: i32
 field jobs::types::Ending::cpu_ns: Option<u64>
 field jobs::types::Ending::ended: jobs::types::Ended
+field jobs::types::Ending::full_disk: Option<jobs::disk::DiskSpace>
 field jobs::types::Ending::memory_held_peak: Option<u64>
 field jobs::types::Ending::memory_peak: Option<u64>
 field jobs::types::Expected::basis: jobs::types::Basis
@@ -986,7 +1001,7 @@ field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
 field lane::issue_queue::IssueListing::complete: bool
-field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, String>
+field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, IssueHold>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
 field lane::issue_queue::IssueListing::holds: std::collections::BTreeMap<u64, Vec<String>>
 field lane::issue_queue::IssueListing::holds_failed: bool
@@ -1035,6 +1050,7 @@ field lane::pull_request::Viewed::head_ref_oid: String
 field lane::pull_request::Viewed::merge_commit: Option<lane::pull_request::Oid>
 field lane::pull_request::Viewed::mergeable: String
 field lane::pull_request::Viewed::number: u64
+field lane::pull_request::Viewed::review_decision: Option<String>
 field lane::pull_request::Viewed::reviews: Vec<lane::pull_request::Review>
 field lane::pull_request::Viewed::state: String
 field lane::pull_request::Viewed::status_check_rollup: Vec<lane::pull_request::CheckState>
@@ -1173,6 +1189,13 @@ field os::line::MemoryHeld::command: Vec<String>
 field os::line::MemoryHeld::dir: std::path::PathBuf
 field os::line::MemoryHeld::factory: String
 field os::line::MemoryHeld::since: jiff::Timestamp
+field os::line::SaidInLine::argv: String
+field os::line::SaidInLine::dir: String
+field os::line::SaidInLine::factory: String
+field os::line::SaidInLine::pid: u32
+field os::line::SaidInLine::since: jiff::Timestamp
+field os::line::SaidInLine::tag: Option<String>
+field os::line::SaidInLine::why: String
 field os::line::Ticket::asked_at: jiff::Timestamp
 field os::line::Ticket::asker: Option<String>
 field os::line::Ticket::disk_refuses: bool
@@ -1183,6 +1206,7 @@ field os::line::Ticket::memory_needed: Option<u64>
 field os::line::Ticket::memory_reserve: u64
 field os::line::Ticket::merge_check: bool
 field os::line::Ticket::resting: bool
+field os::line::Ticket::said: Option<os::line::SaidInLine>
 field os::line::Ticket::slots: Vec<String>
 field os::line::Ticket::wait: os::name::JobName
 field os::memory::Memory::Known::bytes: u64
@@ -1400,6 +1424,9 @@ field tracker::error::Error::BadOptionKey::0: String
 field tracker::error::Error::BadQuestionName::0: String
 field tracker::error::Error::BadScheduleName::0: String
 field tracker::error::Error::BadTtl::ttl: jiff::SignedDuration
+field tracker::error::Error::CalledOff::attempt: u32
+field tracker::error::Error::CalledOff::id: UnitId
+field tracker::error::Error::CalledOff::why: String
 field tracker::error::Error::Cause::0: serde_json::Error
 field tracker::error::Error::ChildNeedsItsParent::circle: String
 field tracker::error::Error::ChildNeedsItsParent::key: String
@@ -1717,6 +1744,7 @@ field wf::cli::report_command::DecisionsAsked::run: Option<i64>
 field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
+field wf::install::McpInstalled::checked_line: Option<String>
 field wf::install::McpInstalled::done: wf::install::Written
 field wf::install::McpInstalled::hooks: wf::install::HooksInstalled
 field wf::install::McpInstalled::launcher: std::path::PathBuf
@@ -1756,6 +1784,7 @@ fn ClaudeCode::settings(self, &str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>, in impl ClaudeCode
 fn Codex::effort(self, Effort) -> Self, in impl Codex
 fn Codex::new(&str) -> Self, in impl Codex
+fn Cx::add_to_why(&mut self, Outcome, &str) -> Outcome, in impl<'a> Cx<'a>
 fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>, in impl Cx<'_>
 fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>, in impl<'a> Cx<'a>
 fn Cx::attempt(&self) -> u32, in impl<'a> Cx<'a>
@@ -1789,17 +1818,21 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
+fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
 fn Cx::session_until_settled(&mut self, &Workspace, &Ask, u32) -> Result<Said, Stop>, in impl Cx<'_>
 fn Cx::since_pass(&mut self, &Workspace, &RunCheck, Option<&RunCheck>) -> Result<Option<SincePass>, Stop>, in impl Cx<'_>
 fn Cx::start(&mut self, &Workspace, Run) -> Result<Started, Stop>, in impl Cx<'_>
+fn Cx::start_over(&mut self, &Workspace, &RefusedTry) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::state_dir(&self) -> &'a std::path::Path, in impl<'a> Cx<'a>
+fn Cx::tries(&self) -> Result<Vec<Try>, Stop>, in impl Cx<'_>
 fn Cx::unit(&self) -> UnitId, in impl<'a> Cx<'a>
 fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>, in impl Cx<'_>
 fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>, in impl Cx<'_>
 fn Cx::went_on_without_observing(&self, &str) -> Result<bool, Stop>, in impl Cx<'_>
+fn Cx::with_what_failed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Vec<Check>, Stop>, in impl Cx<'_>
 fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
@@ -1867,6 +1900,7 @@ fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
+fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
@@ -1895,6 +1929,7 @@ fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
+fn Hand::owner_jobs(&self) -> &[Run], in impl<S> Hand<'_, S>
 fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
 fn Hand::run_copy(&mut self) -> RunCopy, in impl Hand<'_>
 fn Hand::run_holds(&self, &RunCopy, &str) -> Holds, in impl<S> Hand<'_, S>
@@ -2100,6 +2135,7 @@ fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker:
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -2238,11 +2274,13 @@ fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
+fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
 fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
+fn hook::sent_by_a_program(&str) -> bool
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
@@ -2408,9 +2446,11 @@ fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
 fn store::Moved::log_the_end(self), in impl store::Moved
 fn store::Store::change(&mut self) -> Result<store::Change<'_>, store::error::Error>, in impl store::Store
+fn store::Store::goes_on_after(&mut self, &rusqlite::Error) -> bool, in impl store::Store
 fn store::Store::id(&self) -> uuid::Uuid, in impl store::Store
 fn store::Store::migrated_on_open(&self) -> bool, in impl store::Store
 fn store::Store::moved(&self) -> Result<Option<store::Moved>, store::error::Error>, in impl store::Store
+fn store::Store::not_written(&self) -> Option<&str>, in impl store::Store
 fn store::Store::read_only(&self) -> Result<rusqlite::Connection, store::error::Error>, in impl store::Store
 fn store::Store::reporting_moves(self) -> store::Store, in impl store::Store
 fn store::Store::sql(&self) -> Result<&rusqlite::Connection, store::error::Error>, in impl store::Store
@@ -2438,6 +2478,7 @@ fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
+impl Clone for AnotherApproach
 impl Clone for Answer
 impl Clone for Ask
 impl Clone for BaseMoved
@@ -2476,6 +2517,7 @@ impl Clone for Input
 impl Clone for InputKind
 impl Clone for Install
 impl Clone for Issue
+impl Clone for IssueHold
 impl Clone for IssueQueue
 impl Clone for IssueRef
 impl Clone for Issues
@@ -2522,6 +2564,7 @@ impl Clone for Ran
 impl Clone for Rebase
 impl Clone for RedAtBase
 impl Clone for Refusal
+impl Clone for RefusedTry
 impl Clone for Reply
 impl Clone for Resolver
 impl Clone for ReviewAsk
@@ -2554,6 +2597,7 @@ impl Clone for Transition
 impl Clone for Tried
 impl Clone for Trust
 impl Clone for Trusted
+impl Clone for Try
 impl Clone for Unit
 impl Clone for UnitEvent
 impl Clone for UnitId
@@ -2658,6 +2702,7 @@ impl Clone for os::held::InUse
 impl Clone for os::held::WithFiles
 impl Clone for os::line::InLine
 impl Clone for os::line::MemoryHeld
+impl Clone for os::line::SaidInLine
 impl Clone for os::line::Ticket
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
@@ -2753,6 +2798,7 @@ impl Clone for tracker::when::When
 impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
+impl Copy for AnotherApproach
 impl Copy for BaseMoved
 impl Copy for CallRefused
 impl Copy for CandidateId
@@ -2827,6 +2873,7 @@ impl Default for PermissionMode
 impl Default for QueueHeld
 impl Default for ToolCall
 impl Default for Transcript
+impl Default for Try
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
@@ -2857,6 +2904,7 @@ impl Default for tracker::when::ClaimRules
 impl Drop for Writer
 impl Drop for os::line::Place
 impl Drop for os::reservation::Reservation
+impl Eq for AnotherApproach
 impl Eq for Answer
 impl Eq for Ask
 impl Eq for BaseMoved
@@ -2893,6 +2941,7 @@ impl Eq for Input
 impl Eq for InputKind
 impl Eq for Install
 impl Eq for Issue
+impl Eq for IssueHold
 impl Eq for IssueRef
 impl Eq for JobId
 impl Eq for Judged
@@ -2934,6 +2983,7 @@ impl Eq for Ran
 impl Eq for Rebase
 impl Eq for RedAtBase
 impl Eq for Refusal
+impl Eq for RefusedTry
 impl Eq for Reply
 impl Eq for Resolver
 impl Eq for ReviewAsk
@@ -2962,6 +3012,7 @@ impl Eq for Transition
 impl Eq for Tried
 impl Eq for Trust
 impl Eq for Trusted
+impl Eq for Try
 impl Eq for Unit
 impl Eq for UnitEvent
 impl Eq for UnitId
@@ -3054,6 +3105,7 @@ impl Eq for os::held::InUse
 impl Eq for os::held::WithFiles
 impl Eq for os::line::InLine
 impl Eq for os::line::MemoryHeld
+impl Eq for os::line::SaidInLine
 impl Eq for os::line::Ticket
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
@@ -3143,12 +3195,14 @@ impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
 impl From<RunCheck> for OwnerCheck
+impl From<String> for IssueHold
 impl From<String> for TakeFailed
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
 impl From<jobs::error::Error> for lane::error::Error
 impl From<jobs::error::Error> for tracker::error::Error
 impl From<jobs::machine::BadMachineFile> for jobs::error::Error
+impl From<jobs::types::Ended> for jobs::types::Ending
 impl From<lane::error::Error> for Stop
 impl From<lane::error::Error> for TakeFailed
 impl From<machines::Illegal> for jobs::error::Error
@@ -3202,6 +3256,7 @@ impl Ord for report::Step
 impl Ord for tracker::branch_turns::TurnId
 impl Ord for tracker::grants::Grantable
 impl Ord for tracker::runs::RunId
+impl PartialEq for AnotherApproach
 impl PartialEq for Answer
 impl PartialEq for Ask
 impl PartialEq for BaseMoved
@@ -3238,6 +3293,7 @@ impl PartialEq for Input
 impl PartialEq for InputKind
 impl PartialEq for Install
 impl PartialEq for Issue
+impl PartialEq for IssueHold
 impl PartialEq for IssueRef
 impl PartialEq for JobId
 impl PartialEq for Judged
@@ -3280,6 +3336,7 @@ impl PartialEq for Ran
 impl PartialEq for Rebase
 impl PartialEq for RedAtBase
 impl PartialEq for Refusal
+impl PartialEq for RefusedTry
 impl PartialEq for Reply
 impl PartialEq for Resolver
 impl PartialEq for ReviewAsk
@@ -3308,6 +3365,7 @@ impl PartialEq for Transition
 impl PartialEq for Tried
 impl PartialEq for Trust
 impl PartialEq for Trusted
+impl PartialEq for Try
 impl PartialEq for Unit
 impl PartialEq for UnitEvent
 impl PartialEq for UnitId
@@ -3407,6 +3465,7 @@ impl PartialEq for os::held::InUse
 impl PartialEq for os::held::WithFiles
 impl PartialEq for os::line::InLine
 impl PartialEq for os::line::MemoryHeld
+impl PartialEq for os::line::SaidInLine
 impl PartialEq for os::line::Ticket
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
@@ -3527,6 +3586,7 @@ impl clap::ValueEnum for hook::App
 impl lane::clock::Clock for SystemClock
 impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
+impl serde::Deserialize for AnotherApproach
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
 impl serde::Deserialize for Build
@@ -3577,6 +3637,7 @@ impl serde::Deserialize for WhenRedAtBase
 impl serde::Deserialize for Woke
 impl serde::Deserialize for WorkerChoice
 impl serde::Deserialize for Workspace
+impl serde::Deserialize for jobs::disk::DiskSpace
 impl serde::Deserialize for jobs::types::Ended
 impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee
@@ -3593,6 +3654,7 @@ impl serde::Deserialize for lane::usage::WindowName
 impl serde::Deserialize for os::Sandbox
 impl serde::Deserialize for os::held::EarlierPeak
 impl serde::Deserialize for os::line::MemoryHeld
+impl serde::Deserialize for os::line::SaidInLine
 impl serde::Deserialize for os::line::Ticket
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
@@ -3602,6 +3664,7 @@ impl serde::Deserialize for tracker::types::Probed
 impl serde::Deserialize for tracker::waits::StalledIn
 impl serde::Deserialize for tracker::waits::Waiting
 impl serde::Deserialize<'de> for tracker::plan::PlanNeed
+impl serde::Serialize for AnotherApproach
 impl serde::Serialize for Answer
 impl serde::Serialize for Ask
 impl serde::Serialize for BaseMoved
@@ -3703,6 +3766,7 @@ impl serde::Serialize for os::held::EarlierPeak
 impl serde::Serialize for os::held::HeldPeak
 impl serde::Serialize for os::held::WithFiles
 impl serde::Serialize for os::line::MemoryHeld
+impl serde::Serialize for os::line::SaidInLine
 impl serde::Serialize for os::line::Ticket
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
@@ -3778,6 +3842,7 @@ impl std::error::Error for tracker::error::Error
 impl std::error::Error for tracker::error::KeyMisfit
 impl std::error::Error for tracker::grants::NotGranted
 impl std::error::Error for tracker::plan::PlanFault
+impl std::fmt::Debug for AnotherApproach
 impl std::fmt::Debug for Answer
 impl std::fmt::Debug for Ask
 impl std::fmt::Debug for BaseMoved
@@ -3817,6 +3882,7 @@ impl std::fmt::Debug for Input
 impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
 impl std::fmt::Debug for Issue
+impl std::fmt::Debug for IssueHold
 impl std::fmt::Debug for IssueQueue
 impl std::fmt::Debug for IssueRef
 impl std::fmt::Debug for Issues
@@ -3863,6 +3929,7 @@ impl std::fmt::Debug for Ran
 impl std::fmt::Debug for Rebase
 impl std::fmt::Debug for RedAtBase
 impl std::fmt::Debug for Refusal
+impl std::fmt::Debug for RefusedTry
 impl std::fmt::Debug for Reply
 impl std::fmt::Debug for Resolver
 impl std::fmt::Debug for ReviewAsk
@@ -3898,6 +3965,7 @@ impl std::fmt::Debug for Transition
 impl std::fmt::Debug for Tried
 impl std::fmt::Debug for Trust
 impl std::fmt::Debug for Trusted
+impl std::fmt::Debug for Try
 impl std::fmt::Debug for Unit
 impl std::fmt::Debug for UnitEvent
 impl std::fmt::Debug for UnitId
@@ -4009,6 +4077,7 @@ impl std::fmt::Debug for os::held::WithFiles
 impl std::fmt::Debug for os::line::InLine
 impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
+impl std::fmt::Debug for os::line::SaidInLine
 impl std::fmt::Debug for os::line::Ticket
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
@@ -4228,6 +4297,7 @@ impl strum::IntoStaticStr for first_look::ChangedBefore
 impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
+struct AnotherApproach, open
 struct Answer, open
 struct Ask, open
 struct Build, open
@@ -4259,6 +4329,7 @@ struct Hit<'c>
 struct Input, open
 struct Install, open
 struct Issue, open
+struct IssueHold, open
 struct IssueQueue, open
 struct IssueRef, open
 struct Issues
@@ -4293,6 +4364,7 @@ struct QuestionOption, open
 struct QueueHeld, open
 struct Ran, open
 struct RedAtBase, open
+struct RefusedTry, open
 struct Resolver
 struct ReviewAsk, open
 struct Revision
@@ -4317,6 +4389,7 @@ struct Transcript, open
 struct Transition, open
 struct Tried, open
 struct Trusted
+struct Try, open
 struct Unit, open
 struct UnitId, open
 struct UnitName
@@ -4403,6 +4476,7 @@ struct os::held::WithFiles, unnamed
 struct os::line::InLine, unnamed
 struct os::line::MemoryHeld, unnamed
 struct os::line::Place, unnamed
+struct os::line::SaidInLine, unnamed
 struct os::line::Ticket, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
@@ -4499,7 +4573,7 @@ type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
 type GateOrWhyNone = Result<FixGate, String>
-type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, String>, String>
+type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
 type ProbeFn = fn(&str) -> Result<Option<String>, String>
@@ -4659,6 +4733,7 @@ variant Refusal::KeptMoving {}, open
 variant Refusal::NoVerdict {}, open
 variant Reply::Answered {}, open
 variant Reply::Withdrawn {}, open
+variant Reviewed::AnotherApproach {}, open
 variant Reviewed::Fix {}, open
 variant Reviewed::NoVerdict {}, open
 variant Reviewed::Pass {}, open
@@ -4750,8 +4825,10 @@ variant UnitEvent::Unpark, open
 variant UnitState::Claimed, open
 variant UnitState::Done, open
 variant UnitState::Dropped, open
+variant UnitState::Dropping, open
 variant UnitState::Landing, open
 variant UnitState::Parked, open
+variant UnitState::Parking, open
 variant UnitState::Queued, open
 variant UnitState::ReadyToLand, open
 variant UnitState::Recalling, open
@@ -4911,6 +4988,7 @@ variant lane::error::Error::WriterUnknown {}
 variant lane::error::Error::WritesOutsideTree {}
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
+variant lane::submit::Submitted::AnotherApproach
 variant lane::submit::Submitted::Cant
 variant lane::submit::Submitted::Done
 variant lane::submit::Submitted::Fix
@@ -5023,6 +5101,7 @@ variant tracker::error::Error::BadOptionKey()
 variant tracker::error::Error::BadQuestionName()
 variant tracker::error::Error::BadScheduleName()
 variant tracker::error::Error::BadTtl {}
+variant tracker::error::Error::CalledOff {}
 variant tracker::error::Error::Cause()
 variant tracker::error::Error::ChildNeedsItsParent {}
 variant tracker::error::Error::ChildUnderKeyDiffers()

@@ -12,6 +12,10 @@ pub enum SubmitOutcome {
     Pass,
     #[value(help = "A review: the work needs the findings fixed before it lands")]
     Fix,
+    #[value(
+        help = "A review: the design is wrong, so the work starts over; only where the review offers it"
+    )]
+    AnotherApproach,
 }
 
 impl SubmitOutcome {
@@ -23,6 +27,7 @@ impl SubmitOutcome {
             SubmitOutcome::HandsBack => lane::Submitted::HandsBack,
             SubmitOutcome::Pass => lane::Submitted::Pass,
             SubmitOutcome::Fix => lane::Submitted::Fix,
+            SubmitOutcome::AnotherApproach => lane::Submitted::AnotherApproach,
         }
     }
 }

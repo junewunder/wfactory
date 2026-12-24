@@ -257,7 +257,7 @@ fn land_a_record(
         };
         match cx.review(workspace, &candidate, &work.review)? {
             Reviewed::Pass { .. } => {}
-            Reviewed::Fix { findings } => {
+            Reviewed::Fix { findings } | Reviewed::AnotherApproach { why: findings } => {
                 feedback = format!(
                     "\n\nThe last try passed the checks, and a reviewer who read its evidence asks for these fixes:\n{findings}"
                 );
@@ -464,6 +464,7 @@ fn review_ask(question: &Question, read_first: &[Gathered]) -> ReviewAsk {
         time_limit: SignedDuration::from_mins(15),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     }
 }
 
@@ -504,6 +505,7 @@ fn review_again(question: &Question, due: &[ChangedClaim]) -> ReviewAsk {
         time_limit: SignedDuration::from_mins(15),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     }
 }
 

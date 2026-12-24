@@ -9,9 +9,9 @@ use wf::{Cx, FixRound, Workspace};
 pub const GATHERED: &str = "earlier-findings.md";
 pub const FIXES_BEFORE_IT_IS_GIVEN: usize = 2;
 
-const ABOUT: &str = "# Every fix the reviews of this unit asked for
+const ABOUT: &str = "# Every fix the reviews of this try asked for
 
-The rounds go over all attempts, oldest first. A later commit may have settled a finding, so check it against the code. A file that comes up again often holds another case of the same rule: look for every case of it, not only the one named last.";
+The rounds go over all attempts since the try began, oldest first. A later commit may have settled a finding, so check it against the code. A file that comes up again often holds another case of the same rule: look for every case of it, not only the one named last.";
 const SHARED: &str = "## Files named by more than one review";
 const NOTHING_SHARED: &str = "None.";
 

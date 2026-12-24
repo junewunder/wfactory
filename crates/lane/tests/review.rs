@@ -27,6 +27,7 @@ fn review_ask() -> ReviewAsk {
         time_limit: SignedDuration::from_mins(10),
         worker: Some(WorkerChoice::model("opus")),
         asks_what_else: false,
+        another_approach: None,
     }
 }
 
@@ -62,7 +63,9 @@ fn work_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Reviewed::Fix { findings } => {
                 said = cx.session(&workspace, &fix_after_review(&findings, session))?;
             }
-            Reviewed::NoVerdict { why } => return Ok(Outcome::HandedBack { why }),
+            Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => {
+                return Ok(Outcome::HandedBack { why });
+            }
         }
     }
     Ok(Outcome::Needs {
@@ -339,6 +342,12 @@ fn a_review_takes_only_pass_or_fix_and_a_session_never_takes_them() {
     assert_eq!(
         submit(2, Submitted::Fix).unwrap_err().to_string(),
         "fix is not how a session ends: submit one of done, cant, needs, hands_back or waits"
+    );
+    assert_eq!(
+        submit(1, Submitted::AnotherApproach)
+            .unwrap_err()
+            .to_string(),
+        "another_approach is not how a review ends: submit one of pass or fix"
     );
     submit(1, Submitted::Fix).unwrap();
     submit(2, Submitted::Done).unwrap();
@@ -649,6 +658,7 @@ fn a_review_whose_only_earlier_one_gave_no_verdict_is_asked_as_the_first_was() {
             "\n\n## The change under review\n\nCommit {}, against {base}, where it meets the branch it lands on. The work tree you are in holds it.\n\n```diff\n{diff}\n```\n",
             candidate.commit()
         ),
+        lane::ReviewChoice::PassOrFix,
         false,
         &[String::from("/opt/wf/bin/wf"), String::from("submit")],
     );
@@ -1220,4 +1230,89 @@ fn a_late_thread_id_after_a_crash_beats_a_newer_thread_in_the_same_checkout() {
     assert_eq!(starts.len(), 4);
     assert_eq!(arg_after(&starts[2], "resume"), Some(NATIVE));
     assert_eq!(arg_after(&starts[3], "resume"), Some(other));
+}
+
+fn may_ask_for_another_approach() -> ReviewAsk {
+    ReviewAsk {
+        another_approach: Some(lane::AnotherApproach {
+            must_choose_after_fixes: 2,
+        }),
+        ..review_ask()
+    }
+}
+
+const DEAF: &str = "The greeting is written by hand. A new try has to read who it greets.";
+
+#[test]
+fn another_approach_is_a_verdict_only_where_the_review_offers_it() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let candidate = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    cx.review(&workspace, &candidate, &review_ask()).unwrap();
+    assert!(!reviews_prompt(&harness).contains("another-approach"));
+    harness.plan(SessionPlan::says(Submitted::AnotherApproach, DEAF));
+    let asked = cx
+        .review(&workspace, &candidate, &may_ask_for_another_approach())
+        .unwrap();
+    assert!(
+        matches!(&asked, Reviewed::AnotherApproach { why } if why == DEAF),
+        "{asked:?}"
+    );
+    assert!(reviews_prompt(&harness).contains("--outcome another-approach"));
+}
+
+#[test]
+fn starting_over_puts_every_file_back_and_keeps_the_refused_commit_in_the_branch() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    harness.plan(SessionPlan {
+        writes: vec![(String::from("by_hand.txt"), String::from("hello, world"))],
+        ..SessionPlan::done("hello, world")
+    });
+    let first = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::AnotherApproach, DEAF));
+    cx.review(&workspace, &first, &may_ask_for_another_approach())
+        .unwrap();
+    let tries = cx.tries().unwrap();
+    let [refused_try, now] = &tries[..] else {
+        panic!("the refused try and the one that begins: {tries:?}");
+    };
+    assert_eq!(refused_try.reports, ["wrote hello, world"]);
+    assert_eq!(*now, lane::Try::default());
+    let refused = refused_try.refused.clone().unwrap();
+    assert_eq!(
+        (refused.commit.as_str(), refused.why.as_str()),
+        (first.commit(), DEAF)
+    );
+    assert!(!refused.put_back);
+
+    std::fs::write(workspace.path.join("left.txt"), "never handed in").unwrap();
+    cx.start_over(&workspace, &refused).unwrap();
+    let base = support::remote_head(&harness);
+    let in_tree = |args: &[&str]| support::git(&workspace.path, args);
+    assert_eq!(in_tree(&["diff", "--name-only", &base]), "");
+    assert_eq!(in_tree(&["status", "--porcelain"]), "");
+    in_tree(&["merge-base", "--is-ancestor", first.commit(), "HEAD"]);
+    assert!(cx.tries().unwrap()[0].refused.as_ref().unwrap().put_back);
+
+    harness.plan(SessionPlan::done("hello, reader"));
+    let second = done_with(&mut cx, &workspace);
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    cx.review(&workspace, &second, &may_ask_for_another_approach())
+        .unwrap();
+    let prompt = reviews_prompt(&harness);
+    assert!(prompt.contains("\n+hello, reader"), "{prompt}");
+    assert!(prompt.contains("\n-hello\n"), "{prompt}");
+    assert!(!prompt.contains("## The earlier review"), "{prompt}");
+    assert!(!prompt.contains("by_hand.txt"), "{prompt}");
 }

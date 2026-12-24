@@ -882,7 +882,7 @@ impl<'a> Cx<'a> {
                 in_flight,
             )
         })?;
-        self.unless_called_off()?;
+        self.unless_not_counted()?;
         if record.lost_tools {
             record = self.session_with_its_tools_back(
                 workspace,
@@ -890,7 +890,7 @@ impl<'a> Cx<'a> {
                 (worker, choice),
                 &record,
             )?;
-            self.unless_called_off()?;
+            self.unless_not_counted()?;
         }
         let session = record.conversation();
         Ok(record.said.said(session))
@@ -1004,7 +1004,11 @@ impl<'a> Cx<'a> {
                     .map_err(Error::from)?,
             },
             Some((Submitted::HandsBack, why, _)) => SaidRecord::HandsBack { why },
-            Some((other @ (Submitted::Pass | Submitted::Fix), report, _)) => SaidRecord::Lost {
+            Some((
+                other @ (Submitted::Pass | Submitted::Fix | Submitted::AnotherApproach),
+                report,
+                _,
+            )) => SaidRecord::Lost {
                 how: format!(
                     "submitted {}, an outcome of a review, not of a session: {report}",
                     other.stored()
@@ -1263,7 +1267,7 @@ impl<'a> Cx<'a> {
         Ok(())
     }
 
-    pub(crate) fn unless_called_off(&self) -> Result<(), Stop> {
+    pub(crate) fn unless_not_counted(&self) -> Result<(), Stop> {
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }

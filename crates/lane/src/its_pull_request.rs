@@ -46,7 +46,7 @@ pub fn its_pull_request(
     unit: &Unit,
     now: Timestamp,
 ) -> Result<Option<ItsPullRequest>, Error> {
-    if !matches!(unit.state, State::Claimed | State::Waiting) {
+    if !machines::unit::is_held(unit.state) && unit.state != State::Waiting {
         return Ok(None);
     }
     let conn = store.sql()?;
@@ -115,7 +115,7 @@ pub fn its_pull_request(
         Some(PrSaid::Merged { commit }) => PullRequestStands::Merged { commit },
         Some(PrSaid::Closed { .. }) => PullRequestStands::Closed,
         Some(
-            PrSaid::Conflicts
+            PrSaid::Conflicts { .. }
             | PrSaid::ChecksFailed { .. }
             | PrSaid::ChangesRequested { .. }
             | PrSaid::HoldsLostCommits,
@@ -124,6 +124,6 @@ pub fn its_pull_request(
     Ok(Some(ItsPullRequest { number, stands }))
 }
 
-fn is_of_a_pull_request(probe: &str) -> bool {
+pub(crate) fn is_of_a_pull_request(probe: &str) -> bool {
     [PR_PROBE, OWNER_PR_PROBE, STACK_LANDER_PR_PROBE].contains(&probe)
 }

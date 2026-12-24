@@ -14,6 +14,7 @@ pub mod first_look;
 pub mod guard;
 mod hand;
 pub mod hook;
+mod hosts;
 mod install;
 mod issue_needs;
 mod job;
@@ -26,6 +27,7 @@ mod meant;
 mod move_back;
 mod needed_checks;
 mod new_tests;
+mod on_machine;
 mod opened;
 mod output;
 mod owner_take;
@@ -63,7 +65,7 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::logging::log_path;
-pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
+pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope, harness_tools};
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
@@ -79,19 +81,20 @@ pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
-    Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CallRefused, Candidate, Check,
-    Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound,
-    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
-    IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf,
-    LaneKind, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
-    Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,
-    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
-    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver,
-    ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script,
-    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
-    Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase,
-    Woke, WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around, issue_in_output,
-    issue_key, parse_issue, sent_prompt_path, shell_join,
+    AnotherApproach, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CallRefused,
+    Candidate, Check, Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings,
+    FixGate, FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn,
+    HowItRan, Issue, IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed,
+    Landed, Lander, LanderOf, LaneKind, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured,
+    MergeMethod, MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
+    OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare,
+    PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase,
+    RedAtBase, Refusal, RefusedTry, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
+    SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart,
+    SincePass, Standing, Stands, Started, Stop, Submitter, Take, TakeFailed, Took, ToolCall,
+    ToolError, Transcript, Trusted, Try, Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker,
+    WorkerChoice, Workspace, as_one_list, fence_around, issue_in_output, issue_key, parse_issue,
+    sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;

@@ -18,7 +18,11 @@ pub const SERVICE_READS: ReadLimits = ReadLimits::each(Duration::from_millis(150
 const SERVICES_LIMIT: Duration = Duration::from_secs(3);
 const DISK_LIMIT: Duration = Duration::from_secs(1);
 const _: () = assert!(
-    OUTSIDE_LIMIT.as_secs() + SERVICES_LIMIT.as_secs() + DISK_LIMIT.as_secs() < 10,
+    OUTSIDE_LIMIT.as_millis()
+        + SERVICES_LIMIT.as_millis()
+        + DISK_LIMIT.as_millis()
+        + super::not_written::LOG_LIMIT.as_millis()
+        < 10_000,
     "status answers within a few seconds: lower one of the limits it waits for others"
 );
 

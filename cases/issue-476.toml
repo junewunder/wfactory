@@ -1,0 +1,25 @@
+title = "Detect a check or job command run through the shell by a session that was offered it"
+unit = "github:junewunder/wfactory#476"
+goal = "github:junewunder/wfactory#351"
+attempt = 1
+base = "697438db7e5283f71f97e9656391ab9c7ed51084"
+landed = "c6f9c8befcff83e2efae5505c19a52d329cc7103"
+split = "development"
+also_told = "All of this is in the crate `mining` (`crates/mining`).\n`FrictionList` has a public field `offered_commands`, a `Vec` with one entry for each name offered to a judged session, also when no session ran it or asked for it.\nEach entry has at least these public fields:\n- `name: String`, the offered name\n- `sessions_offered: usize`, the judged sessions that were offered it\n- `shell_calls: usize`, the Bash calls counted under it\nEntries are ordered by most sessions that ran it in the shell, then most shell calls, then name.\n`Reason` has a new variant without fields, `Reason::OfferUnknown`. Only the new detour gives it; the other detectors judge such a session as before.\nThe new detour is a `Friction` of `Kind::Detour`, found with `FrictionList::named(\"detour:offered-command-in-shell\")`.\n`FrictionList::human()` prints the entries as a table made with `wf::table`, starting on a line of its own, with these columns in this order:\n`IN SHELL`, `SHELL CALLS`, `ASKED FOR`, `BOTH`, `ASKED WITH`, `OFFERED`\n`IN SHELL` and `ASKED FOR` read as `2 of 4`: sessions, of the sessions offered it.\n`SHELL CALLS` is a number of calls and `BOTH` a number of sessions, each a plain number.\n`ASKED WITH` is `run_check` for a name from `may_run` and `start_job` for a name from `may_start`.\n`OFFERED` is the offered name.\nThe table is left out when nothing was offered."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "mining", "--test", "friction", "--", "--exact", "--skip", "a_command_that_begins_with_two_offered_commands_counts_under_the_longer"]
+time_limit = "30m"
+files = ["crates/mining/tests/friction.rs"]
+
+[sealed_check.results]
+names = ["a_call_that_repeats_a_shape_within_itself_is_one_call", "a_cut_input_leaves_a_session_unjudged_only_where_nothing_matched", "a_detour_in_one_of_two_complete_sessions_reads_one_of_two_beside_incomplete_ones", "a_file_read_in_the_work_trees_of_two_units_is_one_read_however_the_log_spells_them", "a_job_started_with_a_target_counts_under_the_longest_offered_name_it_starts_with", "a_log_that_spells_a_unit_task_gives_the_same_counts", "a_name_is_the_kind_and_eight_hex_digits_of_the_title_alone", "a_period_with_owner_sessions_and_no_lane_session_prints_the_group", "a_period_without_sessions_says_so", "a_read_of_anything_but_the_units_own_assignment_is_no_reread", "a_relative_path_out_of_the_work_tree_into_the_jobs_directory_counts", "a_session_older_than_the_first_row_of_an_event_is_not_judged_and_the_event_is_named", "a_session_whose_offer_is_unknown_is_not_judged", "a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls", "a_session_with_no_edit_is_counted_whole_and_its_submit_is_not_one_of_its_calls", "a_shell_command_that_fetches_the_assignment_is_a_reread", "a_thread_logs_its_calls_before_its_end_and_each_take_is_a_session_of_its_own", "an_input_cut_after_the_first_edit_leaves_the_detour_judged", "an_offered_job_run_in_the_shell_with_a_filter_counts_only_where_it_was_offered", "an_owner_job_counts_the_owner_sessions_that_started_it_out_of_those_started", "an_owner_session_in_the_period_counts_whole_and_one_silent_since_before_it_does_not", "another_target_of_the_same_program_and_subcommand_is_not_the_offered_command", "calls_copied_from_an_owner_session_stay_with_its_unit_and_apart_from_its_harness_tool_calls", "each_offered_name_counts_the_sessions_that_ran_it_asked_for_it_and_did_both", "every_fetch_of_the_assignment_after_the_first_and_before_the_first_edit_is_a_reread", "every_kind_is_found_and_counted_as_report_tools_counts_it", "every_way_to_name_the_jobs_directory_counts_whatever_the_state_directory_is_called", "examples_come_from_every_session_before_one_session_gives_a_second", "listing_and_searching_the_jobs_directory_is_a_detour_and_tailing_one_output_is_not", "naming_one_output_another_jobs_directory_or_the_path_as_text_is_no_detour", "one_fetch_of_the_assignment_before_an_edit_is_no_detour", "the_medians_are_over_the_sessions_that_reread", "three_sessions_of_two_units_rank_above_one_session_calling_twenty_times", "units_break_a_tie_of_sessions_before_calls_do", "what_stands_before_or_around_an_offered_command_does_not_hide_it"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:321399a67922050212a64ef75c2077938b1a51dbfd032218eb4f8cae429e072d"
+assignment = "sha256:7b4fad4c10dac9184968e678f00b3d1287208e25ac0ed7031a9ea1345270dbca"
+given = "sha256:bc493fdb594ca95c063ac899a4fe36858bab724c6cf1b5e80b052353044bff6b"
+base_tree = "sha256:b7b461e40046ed72f36931888da1db7e5fac92360cb4ad689761efc337847adf"
+sealed_check = "sha256:1f815b998518c177db6d8861b4fa8f2b94fb607a7a3ee5d62772fe3f00795a51"

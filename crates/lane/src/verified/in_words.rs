@@ -1,5 +1,6 @@
 use jiff::{SignedDuration, Timestamp};
 
+use super::at_a_stop::NEVER_RUN;
 use super::{
     CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo, SettledNothing,
     Verified,
@@ -31,18 +32,6 @@ impl Reader<'_> {
         }
     }
 
-    fn some_of(&self, names: &[String], shown: impl Fn(&str) -> String) -> String {
-        let named: Vec<String> = names
-            .iter()
-            .take(PATHS_NAMED_PER_CHECK)
-            .map(|name| shown(name))
-            .collect();
-        match names.len() - named.len() {
-            0 => named.join(", "),
-            more => format!("{} and {more} more", named.join(", ")),
-        }
-    }
-
     fn output_of(&self, run: Option<&KeptRun>) -> String {
         match (self, run) {
             (Reader::AtThisMachine, Some(run)) => {
@@ -50,6 +39,18 @@ impl Reader<'_> {
             }
             (Reader::AtThisMachine, None) | (Reader::OfThePullRequest(_), _) => String::new(),
         }
+    }
+}
+
+pub(super) fn some_of(names: &[String], shown: impl Fn(&str) -> String) -> String {
+    let named: Vec<String> = names
+        .iter()
+        .take(PATHS_NAMED_PER_CHECK)
+        .map(|name| shown(name))
+        .collect();
+    match names.len() - named.len() {
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
     }
 }
 
@@ -110,7 +111,7 @@ impl FailedLine {
     fn said(&self, reader: &Reader<'_>) -> String {
         let failures = match self.failures.as_slice() {
             [] => String::new(),
-            named => format!(": {}", reader.some_of(named, |name| reader.free(name))),
+            named => format!(": {}", some_of(named, |name| reader.free(name))),
         };
         format!(
             "{}: failed at {}{} ({}){failures}{}",
@@ -132,7 +133,7 @@ impl NotCheckedLine {
 impl NotCheckedSince {
     fn said(&self, reader: &Reader<'_>) -> String {
         match self {
-            NotCheckedSince::NeverRan => String::from("never run"),
+            NotCheckedSince::NeverRan => String::from(NEVER_RUN),
             NotCheckedSince::RanOnEarlierFiles {
                 ran,
                 at,
@@ -229,9 +230,7 @@ impl NotCheckedSince {
                 };
                 format!("started{named}{on}, and no verdict has been read yet")
             }
-            NotCheckedSince::NoCheckCovers { files } => {
-                reader.some_of(files, |path| reader.file(path))
-            }
+            NotCheckedSince::NoCheckCovers { files } => some_of(files, |path| reader.file(path)),
         }
     }
 }

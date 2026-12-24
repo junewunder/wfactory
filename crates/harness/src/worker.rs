@@ -53,10 +53,7 @@ const NEVER_HIDDEN: &[&str] = &[
 ];
 
 pub fn hideable_tools() -> impl Iterator<Item = &'static str> {
-    lane::HARNESS_TOOLS
-        .iter()
-        .copied()
-        .filter(|tool| !NEVER_HIDDEN.contains(tool))
+    wf::harness_tools().filter(|tool| !NEVER_HIDDEN.contains(tool))
 }
 
 pub fn name_without(tool: &str) -> String {
@@ -312,14 +309,14 @@ mod tests {
         assert_eq!(
             hideable_tools().collect::<Vec<_>>(),
             [
-                "github_read",
                 "run_check",
                 "read_inputs",
-                "ask_owner",
                 "past_answers",
+                "ask_owner",
                 "start_job",
                 "job",
-                "new_tests"
+                "new_tests",
+                "github_read"
             ],
             "Add a tool no lane's session is offered to NEVER_HIDDEN, or an arm that hides it changes nothing"
         );

@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use tracing_subscriber::layer::SubscriberExt;
-
 use super::*;
 use crate::{ASSIGNMENT, rules};
 
@@ -311,29 +309,23 @@ fn a_guide_no_arm_offers_leaves_the_arm_as_it_was_before_guides() {
     );
 }
 
-fn keep_every_callsite_interesting() {
-    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
-}
-
 #[test]
 fn each_ask_logs_what_the_arm_gave() {
-    keep_every_callsite_interesting();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.db");
     let (layer, guard) =
         logdb::open(&path, "arms".into(), |error| panic!("cannot log: {error}")).unwrap();
     let hiding = named(Some("current+no-tool-read_inputs".into())).unwrap();
-    let asked =
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-            [
-                current().ask(session(7, work("Mind the gap."))),
-                current().ask(Session {
-                    picked_worker: Some(WorkerChoice::named("codex")),
-                    ..session(8, FIXES)
-                }),
-                hiding.ask(session(9, FIXES)),
-            ]
-        });
+    let asked = test_log::captured_by(layer, || {
+        [
+            current().ask(session(7, work("Mind the gap."))),
+            current().ask(Session {
+                picked_worker: Some(WorkerChoice::named("codex")),
+                ..session(8, FIXES)
+            }),
+            hiding.ask(session(9, FIXES)),
+        ]
+    });
     drop(guard);
     let logged: Vec<wf::Value> = logdb::Reader::open(&path, None)
         .unwrap()

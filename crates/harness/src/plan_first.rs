@@ -46,7 +46,13 @@ impl PlanFirst {
 
     pub fn begin(&self, cx: &mut Cx<'_>, workspace: &Workspace) -> Result<(), Stop> {
         cx.gather(workspace, BEGAN_AT, |tree| {
-            Ok::<_, String>(tree.head.clone())
+            let earlier = gathered(&tree.path, ACCEPTED);
+            match std::fs::remove_file(&earlier) {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    Err(format!("cannot remove {}: {error}", earlier.display()))
+                }
+                _ => Ok(tree.head.clone()),
+            }
         })
         .map(drop)
     }

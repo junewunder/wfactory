@@ -106,6 +106,11 @@ pub fn as_the_job_takes_them(root: &Path, target: &str) -> Result<String, String
     Ok(one_after_another(&choose_together(&packages, target)?))
 }
 
+pub fn offered_by(root: &Path) -> Result<impl Fn(&str) -> bool + use<>, String> {
+    let packages = workspace(root)?.packages;
+    Ok(move |target: &str| choose(&packages, target).is_ok())
+}
+
 pub fn with_their_files(
     root: &Path,
     targets: &[String],
@@ -139,6 +144,30 @@ pub fn with_their_files(
             })
         })
         .collect()
+}
+
+pub fn of_files(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
+    let workspace = workspace(root)?;
+    let mut targets = files
+        .iter()
+        .map(|file| {
+            let source = workspace.workspace_root.join(file);
+            workspace
+                .packages
+                .iter()
+                .find_map(|package| {
+                    let target = package.targets.iter().find(|one| one.src_path == source)?;
+                    Some(format!(
+                        "{STARTS_A_TARGET} {} {}",
+                        package.name,
+                        target.flags()?
+                    ))
+                })
+                .ok_or_else(|| format!("no test target of this workspace is {file}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    targets.sort();
+    Ok(targets)
 }
 
 fn workspace(root: &Path) -> Result<Workspace, String> {

@@ -345,6 +345,7 @@ pub fn fix_review() -> ReviewAsk {
         time_limit: SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     }
 }
 
@@ -583,6 +584,11 @@ pub fn waits_on(harness: &Harness, id: UnitId) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+pub fn answers_of_the_wait(harness: &Harness, id: UnitId) -> String {
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now());
+    waiting.unwrap().unwrap().things[0].to_string()
 }
 
 pub fn on_pull_request(

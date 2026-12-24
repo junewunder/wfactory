@@ -15,7 +15,7 @@ use crate::questions::load_question;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
-    TAKEN, Tracker, UnitId, apply, fenced, label_params, lease_until, load,
+    TAKEN, Tracker, UnitId, apply, label_params, lease_until, load,
 };
 
 pub const WAIT_STEP: &str = "wait";
@@ -437,13 +437,10 @@ fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Erro
             let job = jobs::load_job(conn, *id)?;
             let stands = if job.state.is_final() {
                 Stands::JobEnded {
-                    ending: job.ending.clone().unwrap_or(jobs::Ending {
-                        ended: jobs::Ended::Lost {
+                    ending: job.ending.clone().unwrap_or_else(|| {
+                        jobs::Ending::from(jobs::Ended::Lost {
                             why: String::from("its row holds no ending"),
-                        },
-                        memory_peak: None,
-                        memory_held_peak: None,
-                        cpu_ns: None,
+                        })
                     }),
                     output: job.spec.output.clone(),
                     past_its_limit: jobs::stopped_past_limit(conn, *id)?,
@@ -712,7 +709,7 @@ impl Tracker<'_> {
         now: Timestamp,
     ) -> Result<crate::Unit, Error> {
         let mut change = self.begin()?;
-        let (unit, holder) = fenced(change.sql(), id, attempt)?;
+        let (unit, holder) = crate::fenced_and_wanted(change.sql(), id, attempt)?;
         let unit = apply(
             &mut change,
             unit.id,

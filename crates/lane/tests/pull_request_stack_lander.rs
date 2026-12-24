@@ -19,10 +19,10 @@ use lane::{
 use machines::unit::State;
 use os::Observed;
 use pull_requests::{
-    EVERY, EXPECTED, EXPECTS, GATE_STATUS, Lane, add, effects, factory_rechecks_a_moved_base,
-    fails_first_beside, fix_review, gated, holds_the_base, leaves_it_be, merges_called,
-    on_pull_request, passes_the_gate, pull_request, says_conflicting, stack_lander_round, stacked,
-    stacks, tells_apart, unit, waits_on,
+    EVERY, EXPECTED, EXPECTS, GATE_STATUS, Lane, add, answers_of_the_wait, effects,
+    factory_rechecks_a_moved_base, fails_first_beside, fix_review, gated, holds_the_base,
+    leaves_it_be, merges_called, on_pull_request, passes_the_gate, pull_request, says_conflicting,
+    stack_lander_round, stacked, stacks, tells_apart, unit, waits_on,
 };
 use support::fake_gh::FakeGh;
 use support::{GREETING, Harness, SessionPlan, prompt_of, quiet_crashes, starts_of};
@@ -87,6 +87,35 @@ fn a_finished_unit_waits_for_the_stack_lander_and_not_the_owner_and_ends_landed_
     assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
     lands_where_the_stack_did(&harness, &gh, &lane, id);
     assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
+fn a_unit_says_whose_review_the_stack_lander_waits_for_and_lands_with_the_first_stack_after_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    passes_the_gate(&gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    gh.asks_for_reviews_by(1, "ada", "o/keepers");
+    assert!(stack_lander_round(&harness, &gh).did_nothing());
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let said = answers_of_the_wait(&harness, id);
+    assert!(
+        said.contains("pull request #1 waits for an approving review by ada, o/keepers)"),
+        "{said}"
+    );
+    waits_for_the_stack_lander(&harness, &gh, id);
+    gh.decides_on_reviews(1, "APPROVED");
+    assert_eq!(stack_lander_round(&harness, &gh).landed.len(), 1);
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
 }
 
 #[test]
@@ -298,9 +327,7 @@ fn keeper_looks(harness: &Harness, run: tracker::RunId) -> Option<tracker::Stall
     tracker::stalled_landing(store.sql().unwrap(), run).unwrap()
 }
 
-#[test]
-fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_is_seen() {
-    let harness = Harness::new();
+fn run_without_a_stack_lander(harness: &Harness) -> tracker::RunId {
     for member in ["member lane-1", "member lander"] {
         harness.check_ends(
             member,
@@ -310,9 +337,7 @@ fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_i
             }],
         );
     }
-    let gh = FakeGh::new(&harness);
-    stacks(&harness, &gh);
-    let run = tracker::Runs::new(&mut harness.store())
+    tracker::Runs::new(&mut harness.store())
         .up(
             &tracker::Up {
                 lanes: Some(1),
@@ -322,7 +347,49 @@ fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_i
         )
         .unwrap()
         .run
-        .id;
+        .id
+}
+
+#[test]
+fn landing_stalls_only_once_the_limit_has_passed_since_a_late_approval() {
+    let harness = Harness::new();
+    let run = run_without_a_stack_lander(&harness);
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    passes_the_gate(&gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    lane.ask_github();
+    harness.clock.advance(lane::LANDING_LIMIT * 2);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None);
+    assert_eq!(lane::not_over(&harness.store()).unwrap(), []);
+    gh.decides_on_reviews(1, "APPROVED");
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None, "it was just approved");
+    let approved = harness.clock.now();
+    harness.clock.advance(lane::LANDING_LIMIT - EVERY);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run), None);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(keeper_looks(&harness, run).unwrap().since, approved);
+}
+
+#[test]
+fn finished_work_whose_stack_lander_went_silent_stalls_landing_until_its_merge_is_seen() {
+    let harness = Harness::new();
+    let run = run_without_a_stack_lander(&harness);
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
     let lane = Lane {
         owner_program: stacked,
         ..Lane::new(&harness, &gh)

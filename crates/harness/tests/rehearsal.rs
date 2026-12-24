@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use support::github::GitHub;
 use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
 use support::{EDITED, answers, git, logged, succeeds};
-use tracing_subscriber::layer::SubscriberExt;
 
 const LOOKUP: &str = "just find-greeting";
 const LOOKUPS_IN_EACH_SESSION: usize = 3;
@@ -340,7 +339,7 @@ fn logs_sessions_of_a_unit(state: &Path, title: &str, fingerprint: &str, command
         panic!("{error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         tracing::info!(name: "arm.given", unit, attempt = 1, fingerprint, "arm.given");
         for (seq, command) in (1_i64..).zip(commands) {
             let now = now_millis();

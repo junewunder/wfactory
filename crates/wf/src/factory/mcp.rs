@@ -125,6 +125,7 @@ impl Factory {
             store,
             os: &os,
             clock: &clock,
+            harness_tools: crate::mcp::HARNESS_TOOLS,
             tools: &self.tools,
             job_targets: &self.job_targets,
             passed_env: self.passed_env(),

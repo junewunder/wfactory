@@ -1,4 +1,5 @@
 mod add;
+mod call_off;
 mod claim;
 mod drop;
 mod exempt;
@@ -115,9 +116,9 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         TrackerCommand::Requeue { id, note } => requeue(call.unit(id)?, note, call),
         TrackerCommand::Note { id, text, .. } => note(call.unit(id)?, text, call),
         TrackerCommand::Recall { id, note } => recall(call.unit(id)?, note, call),
-        TrackerCommand::Park { id, note } => park(call.unit(id)?, note, call),
+        TrackerCommand::Park { id, note, wait } => park(call.unit(id)?, note, *wait, call),
         TrackerCommand::Unpark { id, note } => unpark(call.unit(id)?, note, call),
         TrackerCommand::Undo { id, note } => undo(call.unit(id)?, note, call),
-        TrackerCommand::Drop { id, note } => drop_unit(call.unit(id)?, note, call),
+        TrackerCommand::Drop { id, note, wait } => drop_unit(call.unit(id)?, note, *wait, call),
     }
 }

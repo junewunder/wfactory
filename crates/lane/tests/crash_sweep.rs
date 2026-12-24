@@ -63,6 +63,7 @@ fn gather_fix_and_gate(
             time_limit: SignedDuration::from_mins(10),
             worker: None,
             asks_what_else: false,
+            another_approach: None,
         };
         match cx.review(&workspace, &candidate, &review)? {
             Reviewed::Pass { .. } => break candidate,
@@ -73,7 +74,9 @@ fn gather_fix_and_gate(
                 };
                 said = cx.session(&workspace, &fix)?;
             }
-            Reviewed::NoVerdict { why } => return Ok(Err(Outcome::HandedBack { why })),
+            Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => {
+                return Ok(Err(Outcome::HandedBack { why }));
+            }
         }
     };
     let mut gate = vec![Check::may_change([GREETING, SEEN]).unwrap()];

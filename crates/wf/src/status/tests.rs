@@ -1857,7 +1857,7 @@ fn status_shows_issues_in_the_order_lanes_take_them() {
     let mut text = String::new();
     queue.human(&mut text);
     let order = format!(
-        "  lanes take o/r issues labelled wf in this order: #9 (unit {ninth}, priority 10), #2 (unit {second}), #3 (unit {third}), #4, #1 (unit {first}, priority -1)\n"
+        "  lanes take o/r issues labelled wf in this order:\n    #9 \"task\" (unit {ninth}, priority 10)\n    #2 \"task\" (unit {second})\n    #3 \"task\" (unit {third})\n    #4 \"task 4\"\n    #1 \"task\" (unit {first}, priority -1)\n"
     );
     assert!(text.contains(&order), "{text}");
 }
@@ -1944,6 +1944,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
             key: lane::issue_key("o/r", 7),
             title: String::from("task 7"),
             why: String::from("other/x#2 (open)"),
+            on: vec![String::from("other/x#2 (open)")],
         }]
     );
     assert_eq!((queue.queued.takeable, queue.queued.waiting), (0, 1));
@@ -1958,6 +1959,95 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
         text.contains(
             "  listed on GitHub, held back with no unit: github:o/r#7 \"task 7\" waits on other/x#2 (open)\n"
         ),
+        "{text}"
+    );
+}
+
+fn status_with_listed(store: &mut Store, numbers: &[u64]) -> super::Status {
+    let os = os::Scripted::new();
+    let mut shown = status(store, &os, at(9), None, &NO_SCOPES, None).unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(numbers, 8)],
+        issue_kinds: vec![String::from("issue")],
+        ..super::QueueSeen::default()
+    };
+    shown.with_queue(super::queue(store, at(9), &seen).unwrap());
+    shown
+}
+
+#[test]
+fn a_longer_list_of_issues_with_no_unit_adds_no_line_and_json_still_lists_each() {
+    let shown_with = |count: u64| {
+        let db = Db::new();
+        status_with_listed(&mut db.store(), &(1..=count).collect::<Vec<_>>())
+    };
+    let (few, many) = (shown_with(20), shown_with(200));
+    let lines = |shown: &super::Status| crate::output::Render::human(shown).lines().count();
+    assert_eq!(lines(&many), lines(&few));
+    let text = crate::output::Render::human(&many);
+    assert!(
+        text.contains("  listed on GitHub with no unit yet: 200 issues"),
+        "{text}"
+    );
+    assert!(text.contains("    190 more\n"), "{text}");
+    let json = serde_json::to_value(&many).unwrap();
+    assert_eq!(json["queue"]["new"].as_array().unwrap().len(), 200);
+    assert_eq!(json["queue"]["new"][199]["title"], "task 200");
+}
+
+#[test]
+fn the_titles_shown_are_the_first_in_the_lanes_order_whatever_their_numbers() {
+    let db = Db::new();
+    let mut store = db.store();
+    let urgent = issue_unit(&mut store, 15, &[], 1);
+    Tracker::new(&mut store).prioritize(urgent, 10).unwrap();
+    let shown = status_with_listed(&mut store, &(1..=20).collect::<Vec<_>>());
+    let text = crate::output::Render::human(&shown);
+    let first = format!("in this order:\n    #15 \"task\" (unit {urgent}, priority 10)\n    #1 ");
+    assert!(text.contains(&first), "{text}");
+    assert!(text.contains("\"task 9\""), "{text}");
+    assert!(!text.contains("\"task 10\""), "{text}");
+}
+
+#[test]
+fn many_held_back_issues_are_counted_by_what_they_wait_on_and_json_still_lists_each() {
+    let db = Db::new();
+    let mut store = db.store();
+    let waits: Vec<String> = (1..=30)
+        .map(|n| {
+            let blocker = if n <= 20 { 101 } else { 102 };
+            format!("o/r#{n} waits on #{blocker} (open)")
+        })
+        .collect();
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        json!(waits).to_string(),
+    )
+    .unwrap();
+    let numbers: Vec<u64> = (1..=30).collect();
+    let shown = status_with_listed(&mut store, &numbers);
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains("  listed on GitHub, held back with no unit: github:o/r#3 \"task 3\" waits on #101 (open)\n  listed on GitHub, held back with no unit: 27 more, each in queue.held_back of `status --json`. Of all 30, 20 wait on #101 (open); 10 wait on #102 (open)\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("waits on #10").count(),
+        3,
+        "no other part of status prints each of them again: {text}"
+    );
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(json["queue"]["held_back"].as_array().unwrap().len(), 30);
+    assert_eq!(json["waits"]["issues"], json!(waits));
+
+    let unread = status_with_listed(&mut store, &[]);
+    let text = crate::output::Render::human(&unread);
+    assert!(
+        text.contains("waits:\n  o/r#1 waits on #101 (open)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  issues that wait: 27 more, each in waits.issues of `status --json`. Of all 30, 20 wait on #101 (open); 10 wait on #102 (open)\n"),
         "{text}"
     );
 }
@@ -2471,6 +2561,110 @@ fn only_held_and_waiting_units_leave_idle_lanes_without_a_fault() {
     );
 }
 
+fn holds_since(store: &Store, second: i64, numbers: &[u64]) {
+    let waits: Vec<String> = numbers
+        .iter()
+        .map(|number| format!("o/r#{number} waits on a mended main"))
+        .collect();
+    let hold = crate::issue_needs::FactoryHold {
+        cause: String::from("main fails"),
+        since: at(second),
+        issues: numbers
+            .iter()
+            .map(|number| {
+                (
+                    lane::issue_key("o/r", *number),
+                    String::from("a mended main"),
+                )
+            })
+            .collect(),
+    };
+    for (name, kept) in [
+        (crate::issue_needs::ISSUE_WAITS, json!(waits)),
+        (crate::issue_needs::FACTORY_HOLDS, json!([hold])),
+    ] {
+        std::fs::write(store.state_dir().join(name), kept.to_string()).unwrap();
+    }
+}
+
+fn factory_hold(shown: &super::Status) -> Option<&super::Fault> {
+    shown
+        .faults
+        .iter()
+        .find(|fault| fault.key == "factory_hold")
+}
+
+#[test]
+fn a_factorys_hold_that_leaves_a_lane_idle_for_ten_minutes_is_a_fault_until_it_lets_go() {
+    let db = Db::new();
+    let mut store = db.store();
+    let queued = issue_unit(&mut store, 1, &[], 0);
+    up_with_lanes(&mut store, 2, 0);
+    holds_since(&store, 100, &[1, 7]);
+    let shown = with_all_work_listed(&mut store, &[1, 7], 699);
+    assert_eq!(factory_hold(&shown), None);
+    let shown = with_all_work_listed(&mut store, &[1, 7], 700);
+    let fault = factory_hold(&shown).unwrap();
+    assert_eq!(fault.since, at(100));
+    for said in [
+        "\"#1 task\" (github:o/r#1) and 1 other issue",
+        "waits on a mended main",
+        "ends once the factory no longer gives that reason",
+    ] {
+        assert!(fault.reason.contains(said), "{}", fault.reason);
+    }
+
+    Tracker::new(&mut store)
+        .need(queued, &On::Time(at(9000)), at(701))
+        .unwrap();
+    let shown = with_all_work_listed(&mut store, &[1, 7], 702);
+    let fault = factory_hold(&shown).unwrap();
+    assert!(
+        fault
+            .reason
+            .contains("\"task 7\" (github:o/r#7). The first"),
+        "a unit with another need does not wait on the hold alone, and a fresh move ends no hold: {}",
+        fault.reason
+    );
+
+    let mut busy = with_all_work_listed(&mut store, &[1, 7], 702);
+    for lane in &mut busy.lanes {
+        lane.unit = Some(queued.0);
+    }
+    busy.with_queue(busy.queue.clone());
+    assert_eq!(factory_hold(&busy), None, "no lane is idle");
+
+    let mut unread = running_lanes(&mut store, 702);
+    let seen = issues_not_read(vec![listed_issues(&[1, 7], 600)]);
+    unread.with_queue(super::queue(&mut store, at(702), &seen).unwrap());
+    assert_eq!(factory_hold(&unread), None);
+    assert!(unread.faults_not_judged.contains(&"factory_hold"));
+
+    std::fs::remove_file(store.state_dir().join(crate::issue_needs::FACTORY_HOLDS)).unwrap();
+    let shown = with_all_work_listed(&mut store, &[1, 7], 703);
+    assert_eq!(factory_hold(&shown), None, "a blocker's hold is no fault");
+}
+
+#[test]
+fn a_factorys_hold_that_leaves_work_the_run_can_take_is_no_fault() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    holds_since(&store, 0, &[7]);
+    let shown = with_all_work_listed(&mut store, &[7, 8], 5000);
+    assert_eq!(factory_hold(&shown), None, "issue 8 is left");
+
+    let mut shown = with_all_work_listed(&mut store, &[7], 5000);
+    assert!(factory_hold(&shown).is_some());
+    shown.run.as_mut().unwrap().only = vec![String::from("docs")];
+    shown.with_queue(shown.queue.clone());
+    assert_eq!(factory_hold(&shown), None, "the run never takes issue 7");
+
+    add(&mut store, "Repair parser", &[], 1);
+    let shown = with_all_work_listed(&mut store, &[7], 5000);
+    assert_eq!(factory_hold(&shown), None, "a queued unit is left");
+}
+
 #[test]
 fn status_says_until_when_the_lanes_wait_out_an_outage_and_calls_a_long_one_a_fault() {
     let dir = tempfile::tempdir().unwrap();
@@ -2603,8 +2797,6 @@ fn room_and_github_faults_start_at_the_first_wait_and_refusal() {
 
 #[test]
 fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_left_down() {
-    use tracing_subscriber::prelude::*;
-    let _outer_subscriber = tracing_subscriber::registry().set_default();
     let db = Db::new();
     let mut store = db.store();
     let run = up(&mut store, 0);
@@ -2620,7 +2812,7 @@ fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_l
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             status(&mut store, &os, at(second), None, &NO_SCOPES, None).unwrap()
         })
     };
@@ -2686,10 +2878,9 @@ fn asked_to_stay_awake(
     asked: &std::io::Result<os::Awake>,
     second: i64,
 ) {
-    use tracing_subscriber::layer::SubscriberExt;
     let log = crate::logging::log_path(db.path.parent().unwrap());
     let (layer, guard) = logdb::open(&log, job.to_string(), |error| panic!("{error}")).unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         crate::awake::log_asked(asked, "it is working", Some(job));
     });
     drop(guard);
@@ -2927,6 +3118,50 @@ fn finished_work_is_late_45_minutes_after_its_first_pass_whatever_else_lands() {
     let left = not_landing(&mut store, 21 + LATE).unwrap();
     assert_eq!(left.since, at(20));
     assert!(left.reason.contains("Update guide"));
+}
+
+fn github_says(store: &mut Store, probe: &str, why: &'static str, second: i64) {
+    let says = tracker::Probe::new(probe, SignedDuration::ZERO, move |_| {
+        Ok(tracker::Probing::NotYet {
+            why: String::from(why),
+        })
+    });
+    let ran = tracker::Probes::new(store).run_due(&[says], &|| at(second));
+    assert_eq!(ran.unwrap().len(), 1);
+}
+
+#[test]
+fn a_reviewed_pull_request_is_late_45_minutes_after_its_wait_for_the_review_ended() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let awaits = "pull request #7 waits for an approving review by ada";
+    github_says(&mut store, probe, awaits, 20);
+    github_says(&mut store, probe, awaits, 2 * LATE);
+    let waits = running_lanes(&mut store, 2 * LATE);
+    assert_eq!(landing_keys(&waits), Vec::<&str>::new());
+    assert_eq!(waits.faults_not_over, Vec::<String>::new());
+
+    let approved = 2 * LATE + 60;
+    let lands_next = "pull request #7 waits for the stack lander to land it";
+    for early in [approved, approved + LATE - 1] {
+        github_says(&mut store, probe, lands_next, early);
+        let shown = running_lanes(&mut store, early);
+        assert_eq!(landing_keys(&shown), Vec::<&str>::new());
+        assert_eq!(shown.faults_not_over, Vec::<String>::new());
+    }
+    github_says(&mut store, probe, lands_next, approved + LATE);
+    let late = not_landing(&mut store, approved + LATE).unwrap();
+    assert_eq!(late.since, at(approved));
+    assert!(
+        late.reason.starts_with(&format!(
+            "#7 \"Repair parser\" (unit {unit}) has not landed 45 minutes after its wait for a review ended. "
+        )),
+        "{}",
+        late.reason
+    );
 }
 
 fn passes(store: &mut Store, title: &str, number: u32, second: i64) -> (UnitId, u32) {

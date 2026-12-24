@@ -26,7 +26,7 @@ pub enum HeldBy {
     },
 }
 
-const LIST: &[Rule] = &[
+pub const LIST: &[Rule] = &[
     Rule {
         id: "read-agents-md",
         sentence: "Read AGENTS.md before editing.",
@@ -47,7 +47,7 @@ const LIST: &[Rule] = &[
         sentence: "To run one test file, call start_job with test and a target such as -p lane --test check_runs.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory.",
+            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
         },
     },
     Rule {
@@ -55,14 +55,14 @@ const LIST: &[Rule] = &[
         sentence: "For a build or Clippy of the workspace, call it with build or clippy.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory.",
+            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
         },
     },
     Rule {
         id: "job-by-id",
         sentence: "Pass the returned id to job.",
         held_by: HeldBy::WfWords {
-            file: "crates/wf/src/mcp.rs",
+            file: "crates/wf/src/mcp/start_job.rs",
             phrase: "The job's id, as start_job answered",
         },
     },
@@ -102,7 +102,7 @@ const LIST: &[Rule] = &[
         sentence: "Never run it or the whole test suite in the shell, where wf cannot make it wait for room.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory.",
+            message: "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.",
         },
     },
     Rule {

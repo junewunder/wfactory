@@ -93,6 +93,7 @@ machines! {
     pub mod memory_hold;
     pub mod github;
     pub mod draft_close;
+    pub mod approach;
     pub mod seat;
     pub mod provider;
     pub mod plan_try;

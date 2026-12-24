@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::findings::{KINDS_FOR_COMMANDS, KINDS_FOR_TOOLS};
 use crate::further_findings::FIRST_ROUND;
 use crate::journal::InFlight;
-use crate::review::{NOT_AT_THE_CANDIDATE, REVIEW_STEP, ReviewRecord, ReviewStep, Reviewed};
+use crate::review::{
+    NOT_AT_THE_CANDIDATE, REVIEW_STEP, ReviewAsk, ReviewRecord, ReviewStep, Reviewed,
+};
 use crate::session::{DEFAULT_SILENT_AFTER, Worker, WorkerAsk, shell_join};
 use crate::tools::{SUBMIT_TOOL, served_name};
 use crate::workspace::Workspace;
@@ -41,7 +43,9 @@ impl WhatElse {
         match answered {
             Reviewed::Fix { findings } => WhatElse::More { findings },
             Reviewed::Pass { .. } => WhatElse::NothingMore,
-            Reviewed::NoVerdict { why } => WhatElse::NoAnswer { why },
+            Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => {
+                WhatElse::NoAnswer { why }
+            }
         }
     }
 
@@ -92,6 +96,10 @@ impl Cx<'_> {
     ) -> Result<Reviewed, Stop> {
         let session = first.conversation();
         let step = ReviewStep {
+            ask: ReviewAsk {
+                another_approach: None,
+                ..reviewed.ask.clone()
+            },
             continues: Some(session.clone()),
             ..reviewed.clone()
         };
@@ -115,26 +123,26 @@ impl Cx<'_> {
             };
             cx.run_what_else(
                 &workspace.path,
-                &reviewed.commit,
+                &selected.input,
                 &ask,
                 (findings, first.round.unwrap_or(FIRST_ROUND)),
                 in_flight,
             )
         })?;
-        self.unless_called_off()?;
+        self.unless_not_counted()?;
         Ok(record.reviewed)
     }
 
     fn run_what_else(
         &mut self,
         dir: &Path,
-        commit: &str,
+        step: &ReviewStep,
         ask: &WorkerAsk<'_>,
         (findings, round): (&str, u32),
         in_flight: InFlight,
     ) -> Result<ReviewRecord, Stop> {
         if self.found_by_tag(in_flight.seq)?.is_none()
-            && let Some(why) = self.why_not_asked(dir, commit, ask)?
+            && let Some(why) = self.why_not_asked(dir, &step.commit, ask)?
         {
             let what_else = WhatElse::NoAnswer { why };
             let record = ReviewRecord {
@@ -146,7 +154,7 @@ impl Cx<'_> {
         }
         let worked = self.run_worker(dir, ask, in_flight)?;
         let answered =
-            self.submitted_by_reviewer(dir, commit, &worked, ask.time_limit, in_flight.seq)?;
+            self.submitted_by_reviewer(dir, step, &worked, ask.time_limit, in_flight.seq)?;
         let sorted = self.sorted_review(answered, &worked, Some(round), in_flight)?;
         let what_else = WhatElse::of(sorted.reviewed);
         let record = ReviewRecord {

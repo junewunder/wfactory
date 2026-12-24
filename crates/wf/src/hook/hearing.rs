@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{Answer, Event, Handler};
-use crate::hand::Hand;
+use crate::hand::{DefaultBranch, Hand};
 use crate::opened::WAITS_FOR_THE_STORE;
 use crate::output::Output;
 
@@ -24,6 +24,8 @@ pub struct Surroundings {
     pub scopes: Option<lane::Scopes>,
     pub owner_checks: Vec<lane::OwnerCheck>,
     pub issue_queues: Vec<lane::IssueQueue>,
+    pub owner_jobs: Vec<lane::Run>,
+    pub default_branch: DefaultBranch,
 }
 
 impl Surroundings {
@@ -37,6 +39,8 @@ impl Surroundings {
             scopes: self.scopes.clone(),
             owner_checks: self.owner_checks.clone(),
             issue_queues: self.issue_queues.clone(),
+            owner_jobs: self.owner_jobs.clone(),
+            default_branch: self.default_branch.clone(),
             out: Output::ASIDE,
         }
     }

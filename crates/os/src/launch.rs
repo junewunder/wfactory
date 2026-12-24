@@ -41,6 +41,14 @@ impl LaunchLimits {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    InJobsSlice,
+    WhereSystemdPuts,
+}
+
+type StartArgs<'a> = &'a dyn Fn(Placed) -> Vec<OsString>;
+
 pub(crate) enum Launch {
     Answered,
     FoundByName,
@@ -59,7 +67,11 @@ impl Launch {
 }
 
 impl Systemd {
-    pub(crate) fn launch(&self, name: &JobName, args: &[OsString]) -> Result<Launch, Unreachable> {
+    pub(crate) fn launch(
+        &self,
+        name: &JobName,
+        args: StartArgs<'_>,
+    ) -> Result<Launch, Unreachable> {
         let began = call_began();
         let (tries, launch) = self.launch_in_at_most_two_tries(name, args);
         let took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -75,22 +87,30 @@ impl Systemd {
         } else {
             tracing::warn!(name: "os.launch", unit = name.as_str(), tries, took_ms, ended, "os.launch");
         }
+        if matches!(launch, Ok(Launch::Answered | Launch::FoundByName)) {
+            self.weigh_jobs_slice();
+        }
         launch
     }
 
     fn launch_in_at_most_two_tries(
         &self,
         name: &JobName,
-        args: &[OsString],
+        args: StartArgs<'_>,
     ) -> (u32, Result<Launch, Unreachable>) {
-        let unanswered = match run(&self.systemd_run, args, self.launch_limits.first_try) {
+        let in_slice = args(Placed::InJobsSlice);
+        let limits = self.launch_limits;
+        let unanswered = match run(&self.systemd_run, &in_slice, limits.first_try) {
+            Ok(ran) if !ran.succeeded() && self.refuses_jobs_slice(limits.look) => {
+                return (2, self.launch_again(name, &args(Placed::WhereSystemdPuts)));
+            }
             Ok(ran) => return (1, Ok(Launch::from_answer(ran))),
             Err(RunError::Failed(why)) => return (1, Ok(Launch::NotAsked(why))),
             Err(RunError::NoAnswer(why)) => why,
         };
         match self.is_loaded(name) {
             Ok(true) => (1, Ok(Launch::FoundByName)),
-            Ok(false) => (2, self.launch_again(name, args)),
+            Ok(false) => (2, self.launch_again(name, &in_slice)),
             Err(look) => (1, Err(neither_answered(&unanswered, &look))),
         }
     }

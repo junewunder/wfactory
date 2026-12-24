@@ -800,3 +800,65 @@ fn a_lane_of_another_provider_goes_on_with_an_owners_wait_at_the_same_attempt() 
         a_lane_goes_on_with_a_wait_of_the_owners(&harness, &worker, kind);
     }
 }
+
+#[test]
+fn a_launch_the_service_manager_never_answered_is_not_called_started_and_a_second_call_starts_it() {
+    let harness = Harness::new();
+    harness.check_ends(
+        "build",
+        vec![Observed::Running {
+            pid: 11,
+            memory_in_use: None,
+        }],
+    );
+    let claim = harness.claim("build the thing");
+    let effect = open_session(&harness, &claim, &jobs_ask());
+    let mut store = harness.store();
+    let scope = lane::session_scope(
+        &store,
+        &harness.state_dir,
+        claim.unit.id,
+        claim.attempt,
+        effect,
+    )
+    .unwrap();
+    let env = std::collections::BTreeMap::new();
+    let mut runner = support::runner(&mut store, &harness, &env);
+    let mut start = || {
+        support::captured(|| {
+            scope
+                .start_job(&mut runner, "build", SignedDuration::ZERO)
+                .unwrap()
+        })
+    };
+
+    harness.os.unreachable("no answer in 5s");
+    let (unanswered, log) = start();
+    assert_eq!(unanswered.job(), None);
+    for words in [
+        unanswered.in_words(),
+        unanswered.in_owner_words("wait"),
+        unanswered.in_taken_unit_words("wait"),
+    ] {
+        assert_eq!(
+            words,
+            "the job build did not start: launch_failed: the service manager could not be asked: no answer in 5s. There is no job to follow or wait on. Make the same start_job call to try again."
+        );
+    }
+    assert!(log.named("job.started_by_session").is_empty());
+    let lost = job_named(&harness, "build");
+    assert_eq!(lost.state, machines::job::State::Lost);
+
+    harness.os.reachable();
+    let (started, log) = start();
+    let lane::JobStart::Started {
+        job,
+        already_running: false,
+        ..
+    } = started
+    else {
+        panic!("{started:?}");
+    };
+    assert_ne!(job, lost.id);
+    assert_eq!(log.named("job.started_by_session").len(), 1);
+}

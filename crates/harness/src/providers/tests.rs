@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod approaches;
 mod arms;
 mod corrections;
 mod earlier_findings;

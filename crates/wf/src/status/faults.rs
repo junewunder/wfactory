@@ -18,6 +18,7 @@ const TIMES_THE_LONGEST: i32 = 2;
 const NEXT_TO_NO_WORK: std::time::Duration = std::time::Duration::from_secs(1);
 const LOW_DISK: &str = "low_disk";
 const IDLE_WITH_WORK: &str = "idle_with_work";
+const FACTORY_HOLD: &str = "factory_hold";
 const QUEUE_SHORT: &str = "queue_short";
 const LANDING_STOPPED: &str = "landing_stopped";
 const STRANDED: &str = "stranded:";
@@ -45,7 +46,7 @@ pub(super) struct Evidence {
     pub(super) outage_since: Option<Timestamp>,
     pub(super) sign_ins_refused: Vec<(lane::Plan, lane::SignInRefused)>,
     quiet_since: Option<Timestamp>,
-    low_since: Option<Timestamp>,
+    pub(super) low_since: Option<Timestamp>,
     stranded_since: Option<Timestamp>,
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
     unlanded: Vec<lane::Unlanded>,
@@ -93,7 +94,7 @@ impl Evidence {
         }
         let mut late_and_not_over = lane::not_over(store)?;
         late_and_not_over
-            .retain(|passed| now.duration_since(passed.passed_at) >= lane::LANDING_LIMIT);
+            .retain(|passed| now.duration_since(passed.could_land_since()) >= lane::LANDING_LIMIT);
         let last_landing = match late_and_not_over.as_slice() {
             [] => None,
             _ => lane::last_landing_of_any(store)?,
@@ -280,7 +281,9 @@ fn last_observation(store: &Store) -> anyhow::Result<Observation> {
 pub(super) fn standing(status: &Status) -> Vec<Fault> {
     let evidence = &status.evidence;
     let mut faults = Vec::new();
+    faults.extend(low_disk(status));
     faults.extend(idle_with_work(status));
+    faults.extend(factory_hold(status));
     faults.extend(
         status
             .waits
@@ -297,7 +300,6 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
             .filter(|_| status.run.is_some())
             .map(sign_in_refused),
     );
-    faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
     faults.extend(evidence.stack_check.as_ref().map(stack_check));
@@ -312,11 +314,21 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
 pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
     let work_unread = status.queue.not_all_read;
     let mut keys = Vec::new();
-    if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) {
+    if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) && status.evidence.low_since.is_none()
+    {
         keys.push(LOW_DISK);
     }
     if work_unread && idle_since(status).is_some() && idle_with_work(status).is_none() {
         keys.push(IDLE_WITH_WORK);
+    }
+    if work_unread
+        && run_with_an_idle_lane(status).is_some()
+        && status
+            .queue
+            .factory_holds_since
+            .is_some_and(|since| idles_too_long(status, since))
+    {
+        keys.push(FACTORY_HOLD);
     }
     if work_unread
         && run_that_needs_a_queue(status).is_some_and(|run| status.lanes_that_claim(run) > 0)
@@ -341,14 +353,22 @@ pub(super) fn not_over(status: &Status) -> Vec<String> {
         .collect()
 }
 
+fn idles_too_long(status: &Status, since: Timestamp) -> bool {
+    status.evidence.now.duration_since(since) >= IDLE_LIMIT
+}
+
 fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
-    let now = status.evidence.now;
     let since = status.evidence.quiet_since?;
+    let run = run_with_an_idle_lane(status)?;
+    idles_too_long(status, since).then_some((run, since))
+}
+
+fn run_with_an_idle_lane(status: &Status) -> Option<&Run> {
+    let now = status.evidence.now;
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
         || status.claims_held.is_some()
-        || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
         || status.waits.paused.iter().any(|pause| {
@@ -371,7 +391,7 @@ fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
     {
         return None;
     }
-    Some((run, since))
+    Some(run)
 }
 
 fn idle_with_work(status: &Status) -> Option<Fault> {
@@ -400,21 +420,50 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     })
 }
 
+fn factory_hold(status: &Status) -> Option<Fault> {
+    let run = run_with_an_idle_lane(status)?;
+    let queue = &status.queue;
+    let filter = tracker::LabelFilter::only(&run.only);
+    if queue.not_all_read || queue.under(&filter).total() > 0 {
+        return None;
+    }
+    let held: Vec<_> = queue
+        .held_by_factory
+        .iter()
+        .filter(|held| filter.takes(&held.labels))
+        .collect();
+    let first = held.iter().min_by_key(|held| held.since)?;
+    let others = match held.len() - 1 {
+        0 => String::new(),
+        1 => String::from(" and 1 other issue"),
+        others => format!(" and {others} other issues"),
+    };
+    idles_too_long(status, first.since).then(|| Fault {
+        key: FACTORY_HOLD.into(),
+        since: first.since,
+        reason: format!(
+            "A running lane is idle with nothing to take while the factory holds {:?} ({}){others}. The first waits on {}. The hold ends once the factory no longer gives that reason, and an owner's take by key passes it.",
+            first.title, first.key, first.why
+        ),
+    })
+}
+
 fn not_landing_key(pull_request: u32) -> String {
     format!("finished_not_landing:{pull_request}")
 }
 
 fn late(evidence: &Evidence) -> impl Iterator<Item = &lane::Unlanded> {
-    evidence
-        .unlanded
-        .iter()
-        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= lane::LANDING_LIMIT)
+    evidence.unlanded.iter().filter(|unit| {
+        unit.seen_unlanded_at
+            .duration_since(unit.could_land_since())
+            >= lane::LANDING_LIMIT
+    })
 }
 
 fn landed_since_it_passed(evidence: &Evidence, unit: &lane::Unlanded) -> bool {
     evidence
         .last_landing
-        .is_some_and(|landed| landed > unit.passed_at)
+        .is_some_and(|landed| landed > unit.could_land_since())
 }
 
 fn check_the_lander(status: &Status) -> &'static str {
@@ -433,13 +482,20 @@ fn finished_not_landing(status: &Status) -> Vec<Fault> {
             let others = if landed_since_it_passed(&status.evidence, unit) {
                 String::from("Other work has landed since.")
             } else {
-                format!("This factory has seen nothing else land since. {}", check_the_lander(status))
+                format!(
+                    "This factory has seen nothing else land since. {}",
+                    check_the_lander(status)
+                )
+            };
+            let after = match unit.reviewed_at {
+                Some(reviewed_at) if reviewed_at > unit.passed_at => "its wait for a review ended",
+                _ => "first passing the gate",
             };
             Fault {
                 key: not_landing_key(unit.pull_request),
-                since: unit.passed_at,
+                since: unit.could_land_since(),
                 reason: format!(
-                    "#{} {:?} (unit {}) has not landed {} minutes after first passing the gate. {} {others}",
+                    "#{} {:?} (unit {}) has not landed {} minutes after {after}. {} {others}",
                     unit.pull_request,
                     unit.title,
                     unit.unit,
@@ -554,12 +610,26 @@ fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault
     }
 }
 
-fn low_disk(since: Timestamp) -> Fault {
-    Fault {
+fn low_disk(status: &Status) -> Option<Fault> {
+    let refused: Vec<String> = status
+        .not_written
+        .iter()
+        .filter(|record| record.write_was_refused)
+        .map(super::NotWritten::says)
+        .collect();
+    let why = if refused.is_empty() {
+        String::from("Free space is below the disk warning floor.")
+    } else {
+        format!(
+            "The state directory takes no more writes: {}. Its disk is full, over a quota or failing.",
+            refused.join(", and ")
+        )
+    };
+    Some(Fault {
         key: LOW_DISK.into(),
-        since,
-        reason: "Free space is below the disk warning floor. status --disk measures what the factory keeps.".into(),
-    }
+        since: status.evidence.low_since?,
+        reason: format!("{why} status --disk measures what the factory keeps."),
+    })
 }
 
 fn left_down((member, down): &(lane::Member, tracker::LeftDown)) -> Fault {

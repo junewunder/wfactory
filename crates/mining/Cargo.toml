@@ -33,5 +33,5 @@ facts.workspace = true
 follow-ups.workspace = true
 proc-macro2.workspace = true
 tempfile.workspace = true
-tracing-subscriber.workspace = true
+test-log.workspace = true
 uuid.workspace = true

@@ -181,8 +181,8 @@ mod tests {
     use std::time::Duration;
 
     use tracing::field::{Field, Visit};
-    use tracing_subscriber::layer::{Context, SubscriberExt};
-    use tracing_subscriber::{Layer, Registry};
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::Context;
 
     use super::{RunError, SLOW_READ, reads_only, run};
 
@@ -215,8 +215,7 @@ mod tests {
         crate::write_program(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let logged = Logged::default();
-        let subscriber = Registry::default().with(logged.clone());
-        tracing::subscriber::with_default(subscriber, || {
+        test_log::captured_by(logged.clone(), || {
             let _ = run(&program, &args, Duration::from_secs(5));
         });
         logged.0.lock().unwrap().clone()
@@ -280,9 +279,8 @@ mod tests {
         let program = dir.path().join("systemctl");
         crate::write_program(&program, "#!/bin/sh\nsleep 5\n").unwrap();
         let logged = Logged::default();
-        let subscriber = Registry::default().with(logged.clone());
         let args: Vec<OsString> = SHOW.iter().map(OsString::from).collect();
-        tracing::subscriber::with_default(subscriber, || {
+        test_log::captured_by(logged.clone(), || {
             let _ = run(&program, &args, Duration::from_millis(100));
         });
         let rows = logged.0.lock().unwrap().clone();
@@ -302,8 +300,7 @@ mod tests {
         let args = ["--unit", "wf-x", "--", "claude", &prompt, "--model", "opus"];
         let worked = logged_running("exit 0", &args);
         let logged = Logged::default();
-        let subscriber = Registry::default().with(logged.clone());
-        tracing::subscriber::with_default(subscriber, || {
+        test_log::captured_by(logged.clone(), || {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
             let _ = run(
                 "/nonexistent/systemd-run".as_ref(),

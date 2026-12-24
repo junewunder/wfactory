@@ -8,7 +8,6 @@ use std::process::Command;
 use rusqlite::{Connection, params};
 use support::github::GitHub;
 use support::{answers, git, succeeds, wfactory};
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{SignedDuration, Timestamp, UnitId, Value, json};
 
 const OWNERS: &str = "of-the-owner";
@@ -98,7 +97,7 @@ impl Checkout {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), write);
+        test_log::captured_by(layer, write);
         drop(guard);
     }
 

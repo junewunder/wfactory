@@ -1,0 +1,139 @@
+use lane::{FilesCopies, OwnerChecks, OwnerScope, SessionScope};
+use os::Os;
+use tracker::ServerWas;
+
+use super::Server;
+use crate::opened::Opened;
+use crate::owner_take::Taking;
+
+pub const NEEDS_A_UNIT: &str =
+    "is for a session a lane started on a unit, and this session has none";
+
+pub enum Served {
+    Lane(Box<SessionScope>),
+    Owner(Box<OwnerSession>),
+}
+
+pub struct OwnerSession {
+    pub scope: OwnerScope,
+    pub instructions: String,
+    pub taking: Option<Taking>,
+    pub started: Vec<StartedHere>,
+    pub checks: OwnerChecks,
+    pub repo: lane::Repo,
+    pub session_lock: Option<Result<lane::NameGuard, String>>,
+    pub opened: Option<Opened>,
+    pub hands_over_to: Option<lane::Repo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedHere {
+    pub run: String,
+    pub job: jobs::JobId,
+    pub unit: os::JobName,
+}
+
+impl StartedHere {
+    pub(super) fn may_still_run(&self, os: &dyn Os) -> bool {
+        !matches!(
+            os.observe(&self.unit),
+            os::Observed::Absent | os::Observed::Ended(_)
+        )
+    }
+}
+
+impl Server<'_> {
+    pub fn remove_copies_left(&mut self) {
+        if let Served::Owner(owner) = &self.session {
+            self.copies = FilesCopies::new();
+            let scope = owner.scope.clone();
+            if let Err(error) = scope.remove_copies_left(&mut self.runner()) {
+                tracing::warn!(name: "mcp.copies_not_removed", error = %error, "mcp.copies_not_removed");
+            }
+        }
+    }
+
+    pub fn stop_jobs_left_by_owner_sessions(&mut self) {
+        if let Served::Owner(_) = &self.session
+            && let Err(error) = OwnerScope::stop_overrun(&mut self.runner())
+        {
+            tracing::warn!(
+                name: "mcp.left_jobs_not_stopped",
+                error = %error,
+                "mcp.left_jobs_not_stopped"
+            );
+        }
+    }
+
+    pub fn opened_session_was(&mut self, was: ServerWas) -> Option<tracker::OpenedSessionId> {
+        let now = self.clock.now();
+        let Served::Owner(owner) = &mut self.session else {
+            return None;
+        };
+        let opened = owner.opened.as_mut()?;
+        if was == ServerWas::Called
+            && let Some(mark) = opened.fresh_mark(&self.state_dir, now)
+        {
+            return Some(mark.id);
+        }
+        opened.server_was(was, &mut self.store, &self.state_dir, now)
+    }
+
+    pub fn leave_the_opened_session(&mut self) {
+        if let Served::Owner(owner) = &self.session
+            && let Some(opened) = &owner.opened
+        {
+            opened.server_left(&mut self.store, &self.state_dir, self.clock.now());
+        }
+    }
+
+    pub fn stop_owner_jobs(&mut self) -> anyhow::Result<()> {
+        if let Served::Owner(owner) = &self.session {
+            let scope = owner.scope.clone();
+            scope.stop_started(&mut self.runner())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn unit_scope(&mut self) -> Result<SessionScope, String> {
+        match &self.session {
+            Served::Lane(scope) => Ok((**scope).clone()),
+            Served::Owner(owner) if owner.taking.is_some() => self.owners_unit_scope(),
+            Served::Owner(_) => Err(String::from(NEEDS_A_UNIT)),
+        }
+    }
+
+    pub(super) fn held_scope(&mut self) -> Option<SessionScope> {
+        match &self.session {
+            Served::Owner(owner) if owner.taking.is_some() => self.owners_unit_scope().ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn remember_started(&mut self, run: &str, job: jobs::JobId) {
+        let loaded = self
+            .store
+            .sql()
+            .map_err(jobs::Error::from)
+            .and_then(|conn| jobs::load_job(conn, job));
+        let Served::Owner(owner) = &mut self.session else {
+            return;
+        };
+        match loaded {
+            Ok(loaded) if !owner.started.iter().any(|started| started.job == job) => {
+                owner.started.push(StartedHere {
+                    run: run.to_owned(),
+                    job,
+                    unit: loaded.name,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                name: "mcp.started_job_not_remembered",
+                job = job.0,
+                why = %error,
+                "mcp.started_job_not_remembered"
+            ),
+        }
+    }
+}

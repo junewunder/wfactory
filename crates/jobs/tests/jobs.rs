@@ -25,8 +25,8 @@ use os::{
 };
 use store::Store;
 use tracing::field::{Field, Visit};
-use tracing_subscriber::layer::{Context, SubscriberExt};
-use tracing_subscriber::{Layer, Registry};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
 use uuid::Uuid;
 
 const STORE_ID: u128 = 0x0190_0000_0000_7000_8000_0000_c0ff_ee01;
@@ -414,15 +414,13 @@ impl StallingManager {
     fn launches(&self, then: impl FnOnce(&mut Jobs<'_>, Job)) -> Fields {
         let os = self.os();
         let capture = Capture::default();
-        let subscriber = Registry::default().with(capture.clone());
-        every_callsite_stays_interesting();
         let mut store = self.fixture.store();
         let mut jobs = Jobs::new(&mut store, &os);
         let request = Request {
             stop_timeout: GIVES_UP,
             ..self.fixture.request()
         };
-        let job = tracing::subscriber::with_default(subscriber, || {
+        let job = test_log::captured_by(capture.clone(), || {
             jobs.launch(&request, "owner", at(0)).unwrap()
         });
         then(&mut jobs, job);
@@ -610,14 +608,12 @@ fn a_launch_whose_read_of_the_running_jobs_got_no_answer_says_so_and_not_that_th
 fn a_launching_job_systemd_has_not_started_yet_is_left_launching_quietly_until_the_timeout() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
     let mut store = fixture.store();
     let job = Jobs::new(&mut store, &fixture.os)
         .launch(&fixture.request(), "keeper", at(0))
         .unwrap();
     fixture.os.set(&job.name, Observed::NotStarted);
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut sibling = Jobs::new(&mut store, &fixture.os);
         for second in [0, 10, 30] {
             assert_eq!(
@@ -674,9 +670,7 @@ fn a_job_that_never_appears_stays_launching_until_the_timeout_then_is_lost() {
 fn unknown_in_each_live_state_changes_nothing_and_writes_no_transition() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         let unknown = || Observed::Unknown {
@@ -1097,9 +1091,7 @@ fn a_stop_asked_while_another_process_looks_at_the_job_is_not_undone_by_what_it_
 fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
@@ -1137,13 +1129,6 @@ fn reaching_a_final_state_logs_one_job_ended_with_its_numbers() {
 }
 
 type Fields = BTreeMap<String, String>;
-
-fn every_callsite_stays_interesting() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(Registry::default());
-    });
-}
 
 const LEVEL: &str = "level of the event";
 
@@ -1908,9 +1893,7 @@ fn a_running_job_whose_commands_earlier_runs_were_not_followed_from_launch_to_en
 fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_on() {
     let fixture = Fixture::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    let refused = tracing::subscriber::with_default(subscriber, || {
+    let refused = test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &fixture.os);
         fixture.os.set_available(gib(10));
@@ -1955,9 +1938,7 @@ fn every_refusal_is_logged_where_it_is_decided_with_the_numbers_it_was_decided_o
 
 fn captured<T>(work: impl FnOnce() -> T) -> (T, Capture) {
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    let value = tracing::subscriber::with_default(subscriber, work);
+    let value = test_log::captured_by(capture.clone(), work);
     (value, capture)
 }
 
@@ -3242,7 +3223,11 @@ fn a_launch_with_a_long_prompt_logs_little_of_it_and_its_row_keeps_it_whole() {
     assert_eq!(kept.spec.command, request.command);
     let argv = &capture.named(LAUNCHED_EVENT)[0]["argv"];
     assert!(argv.ends_with(r#", "--model", "opus"]"#), "{argv}");
-    assert_eq!(capture.named("os.run").len(), 1);
+    let starts = capture
+        .named("os.run")
+        .into_iter()
+        .filter(|call| !call["command"].contains("set-property"));
+    assert_eq!(starts.count(), 1);
     let logged = capture.0.lock().unwrap();
     let bytes: usize = logged
         .iter()
@@ -3252,6 +3237,48 @@ fn a_launch_with_a_long_prompt_logs_little_of_it_and_its_row_keeps_it_whole() {
         bytes < 2_000,
         "log commands through os::logged_argv: {bytes} bytes in {logged:#?}"
     );
+}
+
+#[test]
+fn a_system_that_refuses_the_slice_starts_every_job_without_it_and_the_log_says_so_once() {
+    let fixture = Fixture::new();
+    let machine = machine_in(
+        fixture.dir.path(),
+        "case \"$*\" in *--slice=*) echo 'Unit wf.slice is masked.' >&2; exit 1;; esac",
+        "case \"$*\" in *wf.slice*) echo 'Unit wf.slice is masked.' >&2; exit 1;; esac",
+    );
+    let (states, capture) = captured(|| {
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &machine);
+        [0, 1].map(|second| {
+            jobs.launch(&fixture.request(), "lane", at(second))
+                .unwrap()
+                .state
+        })
+    });
+    assert_eq!(states, [State::Launching, State::Launching]);
+    let told = capture.named("os.jobs_slice_refused");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0]["why"].contains("masked"), "{told:?}");
+}
+
+#[test]
+fn a_start_refused_for_another_reason_than_the_slice_is_not_tried_again() {
+    let fixture = Fixture::new();
+    let machine = machine_in(
+        fixture.dir.path(),
+        "echo 'Failed to find executable claude' >&2; exit 1",
+        "exit 0",
+    );
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &machine)
+            .launch(&fixture.request(), "lane", at(0))
+            .unwrap()
+    });
+    assert_eq!(job.state, State::Lost);
+    assert_eq!(capture.named("os.launch")[0]["tries"], "1");
+    assert!(capture.named("os.jobs_slice_refused").is_empty());
 }
 
 #[test]
@@ -3814,9 +3841,7 @@ fn a_sweep_asks_a_manager_that_gave_no_answer_nothing_more() {
         );
     }
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    every_callsite_stays_interesting();
-    let swept = tracing::subscriber::with_default(subscriber, || {
+    let swept = test_log::captured_by(capture.clone(), || {
         let mut store = fixture.store();
         Jobs::new(&mut store, &os).sweep().unwrap()
     });
@@ -5153,4 +5178,88 @@ fn a_waiting_process_that_is_killed_holds_nobody_back_from_the_next_ask_on() {
     let ended = capture.named(PLACE_IN_LINE_EVENT);
     assert_eq!(ended[0]["event"], "process_gone");
     assert_eq!(machine.line(), Ok(Vec::new()));
+}
+
+fn cannot_grow(store: &Store) {
+    let conn = store.sql().unwrap();
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .unwrap();
+    conn.pragma_update_and_check(None, "max_page_count", pages, |_| Ok(()))
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER needs_more_room AFTER INSERT ON main.transition BEGIN
+           INSERT INTO meta (key, value) VALUES ('more', printf('%.*c', 1000000, 'x'));
+         END",
+    )
+    .unwrap();
+}
+
+#[test]
+fn only_a_store_opened_to_show_tells_an_end_it_has_no_room_to_record_and_it_stays_to_be_recorded() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&fixture.request(), "owner", at(0))
+        .unwrap();
+    fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 5));
+
+    cannot_grow(&store);
+    let refused = Jobs::new(&mut store, &fixture.os)
+        .observe(job.id, at(6))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Sqlite(error) if store::is_a_refused_write(error)),
+        "{refused:?}"
+    );
+    assert_eq!(store.not_written(), None);
+    drop(store);
+
+    let mut store = Store::open_to_show(&fixture.path(), Uuid::from_u128(STORE_ID)).unwrap();
+    cannot_grow(&store);
+    let seen = Jobs::new(&mut store, &fixture.os)
+        .observe(job.id, at(6))
+        .unwrap();
+    assert_eq!(seen.state, State::Exited);
+    assert_eq!(store.not_written(), Some("database or disk is full"));
+    assert_eq!(fixture.transitions(), 0);
+    assert!(fixture.os.forgets().is_empty(), "its end can still be read");
+    drop(store);
+
+    let mut store = fixture.store();
+    let recorded = Jobs::new(&mut store, &fixture.os)
+        .observe(job.id, at(7))
+        .unwrap();
+    assert_eq!(recorded, seen);
+    assert_eq!(fixture.transitions(), 1);
+}
+
+#[test]
+fn a_job_that_ends_red_below_the_disk_floor_keeps_the_disk_it_ended_on() {
+    let floor = 10 * GIB;
+    for (free, code, kept) in [
+        (floor - 1, 1, true),
+        (floor, 1, false),
+        (floor - 1, 0, false),
+    ] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        fixture.os.set_available(gib(20));
+        let total = 900 * GIB;
+        let job = Jobs::new(&mut store, &fixture.os)
+            .launch(&fixture.needing(2), "lane", at(0))
+            .unwrap();
+        let disk = os::Disk { free, total };
+        fixture.os.set_disk(Ok(disk));
+        fixture.os.set(&job.name, ended(How::Exited { code }, 1));
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        jobs.observe(job.id, at(1)).unwrap();
+        let ending = jobs.show(job.id).unwrap().0.ending.unwrap();
+        assert_eq!(ending.ended, jobs::Ended::Exited { code });
+        assert_eq!(
+            ending.full_disk,
+            kept.then(|| jobs::DiskSpace::from(disk)),
+            "exit {code} with {free} free"
+        );
+    }
 }

@@ -142,6 +142,7 @@ fn review_ask() -> ReviewAsk {
         time_limit: SignedDuration::from_mins(10),
         worker: Some(WorkerChoice::model("opus")),
         asks_what_else: false,
+        another_approach: None,
     }
 }
 

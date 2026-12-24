@@ -7,7 +7,6 @@ use lane::{Reviewed, Reviewer, Said, ToolCall, Transcript};
 use mining::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, StateLog, Writer};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use strum::IntoEnumIterator;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::UnitId;
 
 const EVENT_MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
@@ -93,7 +92,7 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 196] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
     "awake.not_held",
     "awake.not_needed",
     "branch.lander_probe_failed",
@@ -199,6 +198,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 196] = [
     "opened_session.mark_not_removed",
     "opened_session.not_marked",
     "os.held_peak_left",
+    "os.jobs_slice_refused",
     "os.place_in_line_left",
     "os.reservation_left",
     "overlap.pull_request_unread",
@@ -244,6 +244,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 196] = [
     "stack_lander.not_written_again",
     "stack_lander.resolvers_failed",
     "stack_lander.round_failed",
+    "stack_lander.runs_again",
     "stack_lander.set_apart",
     "stack_lander.settled_conflict_no_longer_fits",
     "stack_lander.settles_no_conflicts",
@@ -262,6 +263,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 196] = [
     "status.observation_unread",
     "step.unread_from_another_build",
     "store.moved",
+    "store.not_written",
     "store.rows_not_carried",
     "take.queued_issue_passed_over",
     "take.queued_issues_wait_out_github",
@@ -747,39 +749,36 @@ fn logged_by(writer: Writer) -> tempfile::TempDir {
         |error| panic!("{error}"),
     )
     .unwrap();
-    tracing::subscriber::with_default(
-        tracing_subscriber::registry().with(layer),
-        || match writer {
-            Writer::LogSessionEnded => lane::log_session_ended(&lane::SessionEnded {
-                unit,
-                attempt,
-                effect,
+    test_log::captured_by(layer, || match writer {
+        Writer::LogSessionEnded => lane::log_session_ended(&lane::SessionEnded {
+            unit,
+            attempt,
+            effect,
+            job,
+            workspace,
+            submit_command,
+            said: &Said::Silent,
+            transcript: &transcript,
+        }),
+        Writer::LogReviewEnded => lane::log_review_ended(&lane::ReviewEnded {
+            unit,
+            attempt,
+            effect,
+            reviewed: &Reviewed::NoVerdict {
+                why: String::from("fixture"),
+            },
+            session: None,
+            diffed_from: None,
+            what_else: None,
+            reviewer: Some(Reviewer {
                 job,
                 workspace,
                 submit_command,
-                said: &Said::Silent,
                 transcript: &transcript,
             }),
-            Writer::LogReviewEnded => lane::log_review_ended(&lane::ReviewEnded {
-                unit,
-                attempt,
-                effect,
-                reviewed: &Reviewed::NoVerdict {
-                    why: String::from("fixture"),
-                },
-                session: None,
-                diffed_from: None,
-                what_else: None,
-                reviewer: Some(Reviewer {
-                    job,
-                    workspace,
-                    submit_command,
-                    transcript: &transcript,
-                }),
-            }),
-            Writer::PrivateCodeIn(path) => panic!("{path} has no public function to call"),
-        },
-    );
+        }),
+        Writer::PrivateCodeIn(path) => panic!("{path} has no public function to call"),
+    });
     drop(guard);
     state
 }

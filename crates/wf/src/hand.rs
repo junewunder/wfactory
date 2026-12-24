@@ -17,7 +17,25 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) owner_checks: Vec<lane::OwnerCheck>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
+    pub(crate) owner_jobs: Vec<lane::Run>,
+    pub(crate) default_branch: DefaultBranch,
     pub(crate) out: Output,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DefaultBranch {
+    pub remote: String,
+    pub name: String,
+}
+
+impl DefaultBranch {
+    pub fn of(&self, checkout: &Path) -> lane::Repo {
+        lane::Repo {
+            root: checkout.to_path_buf(),
+            remote: self.remote.clone(),
+            branch: self.name.clone(),
+        }
+    }
 }
 
 impl<S> Hand<'_, S> {
@@ -61,6 +79,10 @@ impl<S> Hand<'_, S> {
                 root: self.root.as_deref(),
             },
         )
+    }
+
+    pub fn owner_jobs(&self) -> &[lane::Run] {
+        &self.owner_jobs
     }
 
     pub fn run_holds(&self, copy: &crate::RunCopy, rev: &str) -> crate::Holds {
@@ -158,6 +180,8 @@ impl Hand<'_, ()> {
             scopes: self.scopes,
             owner_checks: self.owner_checks,
             issue_queues: self.issue_queues,
+            owner_jobs: self.owner_jobs,
+            default_branch: self.default_branch,
             out: self.out,
         })
     }

@@ -229,3 +229,75 @@ fn the_help_walk_names_what_is_visible_at_any_depth_and_skips_what_is_hidden() {
         ["f tally list has no about"]
     );
 }
+
+fn sharing_a_name_with_a_global_option(command: &clap::Command) -> Vec<String> {
+    fn names(arg: &clap::Arg) -> Vec<String> {
+        let longs = arg
+            .get_long()
+            .into_iter()
+            .chain(arg.get_all_aliases().unwrap_or_default());
+        let shorts = arg
+            .get_short()
+            .into_iter()
+            .chain(arg.get_all_short_aliases().unwrap_or_default());
+        std::iter::once(format!("the id {}", arg.get_id()))
+            .chain(longs.map(|long| format!("--{long}")))
+            .chain(shorts.map(|short| format!("-{short}")))
+            .collect()
+    }
+    fn walk(command: &clap::Command, above: &str, taken: &[String], shared: &mut Vec<String>) {
+        for below in command.get_subcommands() {
+            let path = format!("{above} {}", below.get_name());
+            shared.extend(
+                below
+                    .get_arguments()
+                    .flat_map(names)
+                    .filter(|name| taken.contains(name))
+                    .map(|name| format!("{path}: {name}")),
+            );
+            walk(below, &path, taken, shared);
+        }
+    }
+    let taken: Vec<String> = command
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+        .flat_map(names)
+        .collect();
+    let mut shared = Vec::new();
+    walk(command, command.get_name(), &taken, &mut shared);
+    shared
+}
+
+#[test]
+fn no_command_has_an_argument_that_shares_a_name_with_a_global_option() {
+    use clap::{Arg, Command, CommandFactory};
+
+    let on = Arg::new("on").long("on").short('o').global(true);
+    let clashing = Command::new("f").arg(on).subcommand(
+        Command::new("tracker")
+            .subcommand(Command::new("need").arg(Arg::new("on")))
+            .subcommand(Command::new("add").arg(Arg::new("day").long("day").alias("on")))
+            .subcommand(Command::new("list").arg(Arg::new("order").short('o'))),
+    );
+    assert_eq!(
+        sharing_a_name_with_a_global_option(&clashing),
+        [
+            "f tracker need: the id on",
+            "f tracker add: --on",
+            "f tracker list: -o"
+        ]
+    );
+    let picks_what_is_listed = [
+        "wf report decisions: the id by",
+        "wf report decisions: --by",
+    ];
+    for command in [super::Cli::command(), super::FactoryCli::command()] {
+        let mut shared = sharing_a_name_with_a_global_option(&command);
+        shared.retain(|name| !picks_what_is_listed.contains(&name.as_str()));
+        assert!(
+            shared.is_empty(),
+            "clap reads these as the global option of that name: rename the global option or the argument:\n{}",
+            shared.join("\n")
+        );
+    }
+}

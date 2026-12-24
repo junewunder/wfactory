@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use machines::Machine;
-use machines::unit::{Event, State};
+use machines::unit::{Event, State, is_held};
 use rusqlite::{Connection, params};
 
 use crate::{Error, UnitId, parse};
@@ -51,9 +51,9 @@ fn length_until(moves: &[Move], end: i64) -> Option<Length> {
     let mut taken_at = None;
     for moved in moves {
         match (moved.from, moved.to) {
-            (State::Claimed, State::Claimed) => {}
+            (from, to) if is_held(from) && is_held(to) => {}
             (_, State::Claimed) => taken_at = Some(moved.at),
-            (State::Claimed, _) => {
+            (from, _) if is_held(from) => {
                 on_a_lane += taken_at.take().map_or(0, |taken| moved.at - taken);
             }
             _ => {}

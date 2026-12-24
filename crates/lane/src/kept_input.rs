@@ -75,6 +75,7 @@ impl Kept for ReviewStep {
                 read_first: Work,
                 time_limit: Setting,
                 asks_what_else: Setting,
+                another_approach: Setting,
                 worker: Work,
             }),
             parts_of!(ReviewStep {

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use support::{answers, git, session_began, succeeds, told, wfactory};
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
 const OPENED: &str = "opened";
@@ -78,7 +77,7 @@ impl Checkout {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), write);
+        test_log::captured_by(layer, write);
         drop(guard);
     }
 

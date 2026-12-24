@@ -29,5 +29,5 @@ tracker.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tracing-subscriber.workspace = true
+test-log.workspace = true
 tracker.workspace = true

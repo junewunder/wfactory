@@ -21,7 +21,9 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod held_back;
 mod look;
+mod not_written;
 mod outside;
 mod page;
 mod queue;
@@ -29,6 +31,7 @@ mod queue;
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
 pub use look::Look;
+pub use not_written::{LOG_LIMIT, NotWritten};
 pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
@@ -525,6 +528,8 @@ fn paused_on_one_provider(text: &mut String, paused: &[PausedLane]) {
 pub struct Waits {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<String>,
+    #[serde(skip)]
+    pub(crate) issue_waits: Vec<crate::issue_needs::IssueWait>,
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
     pub usage: Vec<ProviderLine>,
@@ -599,6 +604,8 @@ impl GithubLine {
 pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_read: Vec<NotRead>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_written: Vec<NotWritten>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -699,6 +706,29 @@ impl Status {
             .map(|last| last.first_at.unwrap_or(last.at));
         self.github_outage = outage.backing_off(now).map(GithubLine::of);
         self.judge_faults();
+    }
+
+    pub fn with_not_written(&mut self, not_written: Vec<NotWritten>) {
+        self.not_written = not_written;
+        if self
+            .not_written
+            .iter()
+            .any(|record| record.write_was_refused)
+        {
+            self.needs_the_owner.low_disk = true;
+            self.evidence.low_since.get_or_insert(self.evidence.now);
+        }
+        self.judge_faults();
+    }
+
+    fn disk_lines(&self, text: &mut String, indent: &str) {
+        text.push_str(&format!("{indent}{}\n", self.disk));
+        for record in &self.not_written {
+            text.push_str(&format!("{indent}{}", record.line()));
+        }
+        if let Some(usage) = &self.disk_usage {
+            text.push_str(&usage.human());
+        }
     }
 
     fn judge_faults(&mut self) {
@@ -947,6 +977,9 @@ impl Render for Status {
                 "waits on the owner:\n"
             },
         );
+        if owner.low_disk {
+            self.disk_lines(&mut text, "  ");
+        }
         if let Some(stranded) = &owner.stranded_run {
             text.push_str(&stranded.line());
         }
@@ -961,10 +994,8 @@ impl Render for Status {
             above_lines(&mut text, &asked.above, 2);
         }
         stuck_lines(&mut text, &owner.stuck);
-        let indent = if owner.low_disk { "  " } else { "" };
-        text.push_str(&format!("{indent}{}\n", self.disk));
-        if let Some(usage) = &self.disk_usage {
-            text.push_str(&usage.human());
+        if !owner.low_disk {
+            self.disk_lines(&mut text, "");
         }
         if !self.faults.is_empty() {
             text.push_str("faults:\n");
@@ -1104,7 +1135,26 @@ impl Render for Status {
         self.queue.human(&mut text);
         let waits = &self.waits;
         let one_provider = waits.usage.len() <= 1;
-        if !waits.issues.is_empty()
+        let shown_in_queue: BTreeSet<&str> = self
+            .queue
+            .held_back
+            .iter()
+            .map(|held| held.key.as_str())
+            .collect();
+        let issues: Vec<held_back::HeldIssue<'_>> = waits
+            .issue_waits
+            .iter()
+            .filter(|wait| {
+                !wait
+                    .key()
+                    .is_some_and(|key| shown_in_queue.contains(key.as_str()))
+            })
+            .map(|wait| held_back::HeldIssue {
+                line: wait.line.clone(),
+                on: &wait.on,
+            })
+            .collect();
+        if !issues.is_empty()
             || !waits.needs.is_empty()
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
@@ -1115,9 +1165,11 @@ impl Render for Status {
         {
             text.push_str("waits:\n");
         }
-        for line in &waits.issues {
-            text.push_str(&format!("  {line}\n"));
-        }
+        text.push_str(&held_back::in_short(
+            &issues,
+            "issues that wait",
+            "waits.issues",
+        ));
         for line in &waits.needs {
             text.push_str(&format!(
                 "  unit {} {:?} waits on {}\n",
@@ -1352,7 +1404,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             }),
             (WaitsOn::Usage, _, _, Some(until)) => {
                 let held = all.iter().find(|unit| {
-                    unit.state == State::Claimed
+                    machines::unit::is_held(unit.state)
                         && unit.holder.as_deref() == Some(wait.holder.as_str())
                 });
                 paused.push(PausedLane {
@@ -1371,6 +1423,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
     let usage = ProviderLine::of(&paused);
     let issues = crate::issue_needs::issue_waits(store.state_dir())?;
     Ok(Waits {
+        issue_waits: crate::issue_needs::with_what_each_waits_on(store.state_dir(), &issues)?,
         issues,
         needs: needs
             .into_iter()
@@ -1514,7 +1567,7 @@ pub fn status(
         *counts.entry(unit.state.to_string()).or_default() += 1;
     }
     let mut owner_sessions = Vec::new();
-    for unit in Tracker::new(store).list(Some(State::Claimed))? {
+    for unit in Tracker::new(store).held()? {
         let Some(holder) = unit
             .holder
             .clone()
@@ -1570,6 +1623,7 @@ pub fn status(
     waits.folders = part("folders", || folder_waits(store, os, now))?;
     let mut shown = Status {
         not_read: Vec::new(),
+        not_written: Vec::new(),
         faults: Vec::new(),
         faults_not_judged: Vec::new(),
         faults_not_over: Vec::new(),
@@ -1729,7 +1783,7 @@ fn running(
             latest.insert(tag.seat, job);
         }
     }
-    let claimed = Tracker::new(store).list(Some(State::Claimed))?;
+    let claimed = Tracker::new(store).held()?;
     let mut lanes: Vec<u32> = (1..=run.lanes).collect();
     lanes.extend(
         latest

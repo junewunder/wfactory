@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,7 +42,9 @@ pub const UNANSWERED_MERGE_PAUSE: SignedDuration = SignedDuration::from_secs(10)
 pub const AFTER_REVIEW_TRIES: u32 = 3;
 pub const AFTER_REVIEW_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
-pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviews,comments";
+pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviewDecision,reviews,comments";
+const ASKED_REVIEWERS_FIELD: &str = "reviewRequests";
+pub(crate) const AWAITS_A_REVIEW: &str = "waits for an approving review";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gh {
@@ -132,6 +135,31 @@ impl Gh {
             .retain(|comment| trusted.comment(&comment.id));
         Ok(viewed)
     }
+
+    fn asked_to_review(&self, dir: &Path, number: u64) -> Result<Vec<String>, String> {
+        let number = number.to_string();
+        let args = ["pr", "view", &number, "--json", ASKED_REVIEWERS_FIELD];
+        let shown = self.run(dir, &args).map_err(|error| error.to_string())?;
+        let asked: AskedReviewers =
+            serde_json::from_str(&shown).map_err(|error| error.to_string())?;
+        Ok(asked
+            .review_requests
+            .into_iter()
+            .filter_map(|reviewer| reviewer.login.or(reviewer.slug))
+            .collect())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AskedReviewers {
+    review_requests: Vec<AskedReviewer>,
+}
+
+#[derive(Deserialize)]
+struct AskedReviewer {
+    login: Option<String>,
+    slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,9 +281,37 @@ pub struct Viewed {
     #[serde(default)]
     pub status_check_rollup: Vec<CheckState>,
     #[serde(default)]
+    pub review_decision: Option<String>,
+    #[serde(default)]
     pub reviews: Vec<Review>,
     #[serde(default)]
     pub comments: Vec<Comment>,
+}
+
+impl Viewed {
+    pub(crate) fn awaits_a_review(&self) -> bool {
+        self.review_decision
+            .as_deref()
+            .is_some_and(|decision| !decision.is_empty() && decision != "APPROVED")
+    }
+
+    fn still_ask_for_changes(&self) -> impl Iterator<Item = &str> {
+        let mut latest: BTreeMap<&str, &str> = BTreeMap::new();
+        for review in &self.reviews {
+            if let Some(author) = &review.author
+                && matches!(
+                    review.state.as_str(),
+                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
+                )
+            {
+                latest.insert(&author.login, &review.state);
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(_, state)| *state == "CHANGES_REQUESTED")
+            .map(|(login, _)| login)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -379,7 +435,10 @@ pub enum PrSaid {
     Moved {
         head: String,
     },
-    Conflicts,
+    Conflicts {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<FailedCheck>,
+    },
     ChecksFailed {
         checks: Vec<FailedCheck>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -393,10 +452,19 @@ pub enum PrSaid {
 }
 
 impl PrSaid {
+    const CONFLICTS_ALONE: PrSaid = PrSaid::Conflicts { failed: Vec::new() };
+
+    pub(crate) fn failed_checks(&self) -> &[FailedCheck] {
+        match self {
+            PrSaid::ChecksFailed { checks, .. } | PrSaid::Conflicts { failed: checks } => checks,
+            _ => &[],
+        }
+    }
+
     fn fails_on_the_base(&self) -> bool {
-        matches!(self, PrSaid::ChecksFailed { checks, .. } if checks
+        self.failed_checks()
             .iter()
-            .any(|check| check.name == STACK_LANDER_STATUS))
+            .any(|check| check.name == STACK_LANDER_STATUS)
     }
 
     fn moved_base(&self) -> Option<&str> {
@@ -443,7 +511,9 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
         });
     }
     if viewed.mergeable.eq_ignore_ascii_case("CONFLICTING") {
-        return Some(PrSaid::Conflicts);
+        return Some(PrSaid::Conflicts {
+            failed: failed_checks_of(viewed),
+        });
     }
     let checks = latest_of(&viewed.status_check_rollup);
     let standings: Vec<Standing> = checks.iter().map(|check| check.standing()).collect();
@@ -455,14 +525,7 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
     });
     if all_ended && standings.contains(&Standing::Failed) {
         return Some(PrSaid::ChecksFailed {
-            checks: checks
-                .iter()
-                .filter(|check| check.standing() == Standing::Failed)
-                .map(|check| FailedCheck {
-                    name: check.named(),
-                    link: check.link(),
-                })
-                .collect(),
+            checks: failed_checks_of(viewed),
             moved_base: None,
         });
     }
@@ -472,12 +535,29 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
             reviews: asked_for_changes,
         });
     }
-    let all_passed = standings.contains(&Standing::Passed)
+    let all_passed = every_check_passed(&standings);
+    let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
+    let reviewed = !viewed.awaits_a_review();
+    (merges == Merges::Factory && all_passed && mergeable && reviewed)
+        .then_some(PrSaid::ChecksPassed)
+}
+
+fn every_check_passed(standings: &[Standing]) -> bool {
+    standings.contains(&Standing::Passed)
         && standings
             .iter()
-            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped));
-    let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
-    (merges == Merges::Factory && all_passed && mergeable).then_some(PrSaid::ChecksPassed)
+            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped))
+}
+
+fn failed_checks_of(viewed: &Viewed) -> Vec<FailedCheck> {
+    latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .filter(|check| check.standing() == Standing::Failed)
+        .map(|check| FailedCheck {
+            name: check.named(),
+            link: check.link(),
+        })
+        .collect()
 }
 
 pub(crate) fn changes_asked_for(viewed: &Viewed, head: &str) -> Vec<String> {
@@ -540,7 +620,7 @@ pub fn ask_github(
     let git = crate::git::Git::limited_to(gh.limit);
     let mut viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     let mut said = pr_said(&viewed, head, merges)?;
-    let in_the_stack_landers_hand = said == Some(PrSaid::Conflicts)
+    let in_the_stack_landers_hand = matches!(said, Some(PrSaid::Conflicts { .. }))
         && merges == Merges::StackLander
         && is_in_hand(&git, dir, repo, head, gh.clock.now()).map_err(|error| error.to_string())?;
     if in_the_stack_landers_hand {
@@ -574,9 +654,18 @@ pub fn ask_github(
             ),
         }),
         None => Ok(tracker::Probing::NotYet {
-            why: not_yet(&viewed, number, merges),
+            why: match merges {
+                Merges::Factory | Merges::StackLander if viewed.awaits_a_review() => {
+                    awaited_review(&viewed, number, gh.asked_to_review(dir, number), merges)
+                }
+                _ => not_yet(&viewed, number, merges),
+            },
         }),
     }
+}
+
+fn may_be_read_later(error: &Error) -> bool {
+    error.says_nothing_about_the_work() || matches!(error, Error::SignedInUnknown { .. })
 }
 
 fn moved_base_it_failed_on(
@@ -608,10 +697,7 @@ fn moved_base_it_failed_on(
         Ok((!is_ancestor(git, dir, base, head)?).then(|| base.to_owned()))
     });
     match read {
-        Err(error)
-            if !error.says_nothing_about_the_work()
-                && !matches!(error, Error::SignedInUnknown { .. }) =>
-        {
+        Err(error) if !may_be_read_later(&error) => {
             tracing::warn!(
                 name: "pull_request.failed_base_unknown",
                 number,
@@ -643,6 +729,42 @@ pub fn still_reports_earlier_head(number: u64, reported: &str, pushed: &str) -> 
     format!(
         "GitHub still reports {reported}, an earlier commit than {pushed}, as the head of pull request #{number}; the lane asks again until GitHub reports the head it pushed"
     )
+}
+
+fn awaited_review(
+    viewed: &Viewed,
+    number: u64,
+    asked: Result<Vec<String>, String>,
+    merges: Merges,
+) -> String {
+    let (mut names, unread) = match asked {
+        Ok(names) => (names, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
+    for login in viewed.still_ask_for_changes() {
+        if !names.iter().any(|name| name == login) {
+            names.push(login.to_owned());
+        }
+    }
+    let whose = match (names.is_empty(), unread) {
+        (false, None) => format!(" by {}", names.join(", ")),
+        (false, Some(why)) => format!(
+            " by {}, and by whom else could not be read: {why}",
+            names.join(", ")
+        ),
+        (true, None) => String::from(", and GitHub names nobody who is asked for one"),
+        (true, Some(why)) => format!(", and whose could not be read: {why}"),
+    };
+    let waits = format!("pull request #{number} {AWAITS_A_REVIEW}{whose}");
+    let standings: Vec<Standing> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .map(CheckState::standing)
+        .collect();
+    let all_passed = every_check_passed(&standings);
+    if all_passed {
+        return waits;
+    }
+    format!("{waits}; {}", not_yet(viewed, number, merges))
 }
 
 pub(crate) fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
@@ -781,6 +903,7 @@ enum MergeEnded {
     Queued,
     Conflicts,
     Undecided { why: String },
+    AwaitsAReview,
     Refused { why: String },
 }
 
@@ -913,6 +1036,7 @@ enum Gating {
     Reviewed,
     Fix,
     PushedHead,
+    BaseMergedIn,
 }
 
 impl Gating {
@@ -921,6 +1045,9 @@ impl Gating {
             Gating::Reviewed => format!("The reviewed commit {commit}"),
             Gating::Fix => String::from("The fix"),
             Gating::PushedHead => format!("The head the harness pushed, {commit},"),
+            Gating::BaseMergedIn => {
+                format!("The pull request with the base merged in and nothing else, {commit},")
+            }
         };
         Gated::Fails(format!(
             "{subject} fails the check {} ({}):\n{}",
@@ -933,6 +1060,9 @@ impl Gating {
             Gating::Reviewed => format!("the reviewed commit {commit}"),
             Gating::Fix => String::from("the fix"),
             Gating::PushedHead => format!("the head the harness pushed, {commit}"),
+            Gating::BaseMergedIn => {
+                format!("the pull request with the base merged in and nothing else, {commit}")
+            }
         };
         Gated::HandsBack(Outcome::HandedBack {
             why: format!("the check {check} gave no verdict on {subject}: {why}"),
@@ -952,6 +1082,7 @@ const BASE_BRANCH_WAS_MODIFIED: &str = "Base branch was modified";
 pub const FIX_HEADING: &str = "## What the pull request needs";
 pub const CONFLICT_FINDINGS: &str = "The pull request's branch conflicts with the branch it lands on. The harness started merging that branch in, and these files hold conflict markers: resolve each one, keeping what both sides meant.";
 pub const STACK_FINDINGS: &str = "The stack lander merged this pull request onto the branch it lands on, and the gate failed on the two together. The harness merged that branch in, so the work tree now holds both: fix what fails there.";
+pub const FAILED_BEFORE_FINDINGS: &str = "An earlier head of this pull request failed the check below, and no later head has passed what failed there:";
 pub const PUSH_CONFLICT_FINDINGS: &str = "While the last fix was made, commits were pushed to the pull request's branch that conflict with it. The work tree now holds the branch as pushed; make the fix again on top of it. The fix that conflicted is commit";
 pub const REFUSED_FIX_FINDINGS: &str = "A review refused an earlier fix, so the harness has not pushed it. The work tree holds that fix and every change made to it since: correct it there. The review's findings:";
 
@@ -1024,6 +1155,7 @@ impl Cx<'_> {
         let mut gated = (!checked.checks().is_empty()).then(|| checked.commit().to_owned());
         let mut merges = pull_request.merges;
         let mut fixes = 0;
+        let mut rounds = pull_request.rounds;
         let mut conflicts = 0;
         let mut moved_bases = 0;
         let mut undecided = 0;
@@ -1036,6 +1168,7 @@ impl Cx<'_> {
         let mut more_than_the_gate_stands_against: Option<String> = None;
         let method = pull_request.method;
         let mut gate = pull_request.gate.clone();
+        let mut let_through_by: Option<Vec<Check>> = None;
         let mut findings: Option<Fix> = opened.redo.as_deref().map(Fix::made_again);
         let mut ungated =
             (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
@@ -1046,7 +1179,10 @@ impl Cx<'_> {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
                     return self.landed(&opened, &commit, gated.as_deref());
                 }
-                match self.gate_pushed(workspace, &pushed, pull_request, &gate)? {
+                let gate =
+                    self.with_what_failed(workspace, &Candidate::of(pushed.clone()), &gate)?;
+                let gating = Gating::PushedHead;
+                match self.gate_pushed(workspace, &pushed, pull_request, &gate, gating)? {
                     Ok(red_at_base) => {
                         if pull_request.has_checks() {
                             gated = Some(pushed.clone());
@@ -1063,7 +1199,7 @@ impl Cx<'_> {
             let said = match findings.take() {
                 Some(found) => found,
                 None => match self.wait_on_pull_request(&opened, &head, merges, again)? {
-                    PrSaid::Conflicts if self.in_a_stack(&opened, &head, merges)? => {
+                    PrSaid::Conflicts { .. } if self.in_a_stack(&opened, &head, merges)? => {
                         again += 1;
                         continue;
                     }
@@ -1092,7 +1228,7 @@ impl Cx<'_> {
                         BaseSeen::MergedAlready { commit } => {
                             return self.landed(&opened, &commit, gated.as_deref());
                         }
-                        BaseSeen::Conflicts => Fix::Said(PrSaid::Conflicts),
+                        BaseSeen::Conflicts => Fix::Said(PrSaid::CONFLICTS_ALONE),
                         BaseSeen::MergedIn { merged } => {
                             if let BaseMoved::Rechecks { times } = pull_request.base_moved
                                 && pull_request.merges != Merges::StackLander
@@ -1137,7 +1273,7 @@ impl Cx<'_> {
                                     }
                                     continue;
                                 }
-                                MergeEnded::Conflicts => Fix::Said(PrSaid::Conflicts),
+                                MergeEnded::Conflicts => Fix::Said(PrSaid::CONFLICTS_ALONE),
                                 MergeEnded::Undecided { why } => {
                                     undecided += 1;
                                     if undecided == UNDECIDED_MERGE_TRIES {
@@ -1155,6 +1291,10 @@ impl Cx<'_> {
                                             ),
                                         });
                                     }
+                                    continue;
+                                }
+                                MergeEnded::AwaitsAReview => {
+                                    again += 1;
                                     continue;
                                 }
                                 MergeEnded::Refused { why } => {
@@ -1183,11 +1323,14 @@ impl Cx<'_> {
                     ),
                 });
             }
-            let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts));
+            let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts { .. }));
             let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
             let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
             if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
+                    if let Fix::Said(said) = &said {
+                        self.keep_what_failed(workspace, &opened, &head, said)?;
+                    }
                     self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
                     return Ok(self.give_up(
                         Cause::ConflictRounds,
@@ -1226,7 +1369,10 @@ impl Cx<'_> {
                     "pull_request.failed_on_a_moved_base"
                 );
             } else {
-                if fixes == pull_request.rounds {
+                if fixes == rounds {
+                    if let Fix::Said(said) = &said {
+                        self.keep_what_failed(workspace, &opened, &head, said)?;
+                    }
                     self.refuse_if_the_pull_request_brings_back(
                         workspace,
                         &head,
@@ -1283,9 +1429,17 @@ impl Cx<'_> {
                     more_than_the_gate_stands_against = Some(synced.head.clone());
                 }
             }
-            let found = match said {
-                Fix::Findings(found) | Fix::MadeAgain(found) => found,
-                Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
+            let failed_as_well = match &said {
+                Fix::Findings(_) if refused.is_none() => self.failure_to_show_again()?,
+                _ => None,
+            };
+            let mut found = match said {
+                Fix::Findings(found) => match failed_as_well {
+                    Some(failed) => format!("{found}\n\n{FAILED_BEFORE_FINDINGS}\n\n{failed}"),
+                    None => found,
+                },
+                Fix::MadeAgain(found) => found,
+                Fix::Said(said @ PrSaid::Conflicts { .. }) if synced.conflicted.is_empty() => {
                     if synced.head == head {
                         return Ok(Outcome::Cant {
                             why: format!(
@@ -1294,6 +1448,7 @@ impl Cx<'_> {
                             ),
                         });
                     }
+                    self.keep_what_failed(workspace, &opened, &head, &said)?;
                     head = self.push_fix(
                         workspace,
                         &opened,
@@ -1305,21 +1460,60 @@ impl Cx<'_> {
                     merges = pull_request.merges;
                     continue;
                 }
-                Fix::Said(PrSaid::Conflicts) => conflict_findings(&synced),
+                Fix::Said(PrSaid::Conflicts { failed }) if failed.is_empty() => {
+                    conflict_findings(&synced)
+                }
                 Fix::Said(said) => {
                     let found = self.findings(workspace, &opened, &head, &said)?;
-                    match (fails_on_the_base, synced.conflicted.is_empty()) {
-                        (false, _) => found,
-                        (true, true) => format!("{STACK_FINDINGS}\n\n{found}"),
-                        (true, false) => {
-                            format!(
-                                "{STACK_FINDINGS}\n\n{found}\n\n{}",
-                                conflict_findings(&synced)
-                            )
-                        }
+                    let mut parts = Vec::new();
+                    if fails_on_the_base {
+                        parts.push(String::from(STACK_FINDINGS));
                     }
+                    parts.push(found);
+                    if !synced.conflicted.is_empty() {
+                        parts.push(conflict_findings(&synced));
+                    }
+                    parts.join("\n\n")
                 }
             };
+            if fails_on_the_base && synced.conflicted.is_empty() && synced.head != head {
+                let merged = Candidate::of(synced.head.clone());
+                let joined = self.joined_by_what_failed(workspace, &merged, &gate)?;
+                if let Some(joined) =
+                    joined.filter(|joined| let_through_by.as_ref() != Some(joined))
+                {
+                    let gating = Gating::BaseMergedIn;
+                    match self.gate_pushed(
+                        workspace,
+                        &synced.head,
+                        pull_request,
+                        &joined,
+                        gating,
+                    )? {
+                        Ok(red_at_base) => {
+                            let_through_by = Some(joined);
+                            head = self.push_fix(
+                                workspace,
+                                &opened,
+                                &synced.head,
+                                &pull_request.resolvers,
+                                &mut findings,
+                            )?;
+                            if head == synced.head {
+                                if findings.is_none() && pull_request.has_checks() {
+                                    gated = Some(head.clone());
+                                }
+                                self.say_red_at_base(workspace, &opened, &head, &red_at_base)?;
+                            }
+                            ungated = (head != synced.head).then(|| head.clone());
+                            merges = pull_request.merges;
+                            continue;
+                        }
+                        Err(Gated::Fails(still)) => found = format!("{found}\n\n{still}"),
+                        Err(Gated::HandsBack(outcome)) => return Ok(outcome),
+                    }
+                }
+            }
             let ask = Ask {
                 prompt: format!("{}\n\n{FIX_HEADING}\n\n{found}", pull_request.fix.prompt),
                 may_prove: match synced.conflicted.is_empty() {
@@ -1350,7 +1544,8 @@ impl Cx<'_> {
             let (gated_fix, told_to_the_reviewer) = match chosen {
                 Ok(chosen) => {
                     gate = chosen.checks;
-                    let gated = self.gate_fix(workspace, &candidate, &gate)?;
+                    let joined = self.with_what_failed(workspace, &candidate, &gate)?;
+                    let gated = self.gate_fix(workspace, &candidate, &joined)?;
                     (gated, chosen.told_to_the_reviewer)
                 }
                 Err(why) => (Err(Gated::Fails(why)), None),
@@ -1430,6 +1625,12 @@ impl Cx<'_> {
                 match self.review(workspace, &candidate, &review)? {
                     Reviewed::Pass { .. } => {}
                     Reviewed::Fix { findings: asked } => {
+                        if fixes == rounds
+                            && rounds == pull_request.rounds
+                            && self.has_named_the_last_fixes(&review)?
+                        {
+                            rounds += 1;
+                        }
                         let fix = RefusedFix {
                             commit: candidate.commit().to_owned(),
                             gate: gate.clone(),
@@ -1438,6 +1639,14 @@ impl Cx<'_> {
                         findings = Some(Fix::Findings(fix.findings()));
                         refused = Some(fix);
                         continue;
+                    }
+                    Reviewed::AnotherApproach { why } => {
+                        return Ok(Outcome::Cant {
+                            why: format!(
+                                "the review of the fix for pull request {} asked for another approach: {why}",
+                                opened.url
+                            ),
+                        });
                     }
                     Reviewed::NoVerdict { why } => {
                         return Ok(Outcome::HandedBack {
@@ -1642,9 +1851,10 @@ impl Cx<'_> {
         pushed: &str,
         pull_request: &PullRequest,
         gate: &[Check],
+        gating: Gating,
     ) -> Result<Result<Vec<RedAtBase>, Gated>, Stop> {
         let after_review = &pull_request.after_review;
-        if !pull_request.has_checks() {
+        if gate.is_empty() && after_review.is_empty() {
             return Ok(Ok(Vec::new()));
         }
         tracing::info!(
@@ -1652,6 +1862,7 @@ impl Cx<'_> {
             unit = self.unit.id.0,
             attempt = self.attempt,
             head = pushed,
+            not_pushed_yet = matches!(gating, Gating::BaseMergedIn),
             "pull_request.gating_pushed_head"
         );
         let candidate = Candidate::of(pushed.to_owned());
@@ -1660,15 +1871,14 @@ impl Cx<'_> {
             match self.check(workspace, &candidate, gate)? {
                 Verdict::Pass(checked) => red_at_base.extend_from_slice(checked.red_at_base()),
                 Verdict::Fail(failed) => {
-                    return Ok(Err(Gating::PushedHead.fails(pushed, &failed)));
+                    return Ok(Err(gating.fails(pushed, &failed)));
                 }
                 Verdict::NoVerdict { check, why } => {
-                    return Ok(Err(Gating::PushedHead.no_verdict(pushed, &check, &why)));
+                    return Ok(Err(gating.no_verdict(pushed, &check, &why)));
                 }
             }
         }
-        let after =
-            self.check_after_review(workspace, &candidate, after_review, Gating::PushedHead)?;
+        let after = self.check_after_review(workspace, &candidate, after_review, gating)?;
         Ok(after.map(|red| {
             red_at_base.extend(red);
             red_at_base
@@ -2080,6 +2290,15 @@ impl Cx<'_> {
         self.step(PULL_REQUEST_MERGE_STEP, &input, |cx, _| {
             let gh = &cx.settings.gh;
             let number = opened.number.to_string();
+            if let Err(stop) = cx.unless_the_owner_stops_it() {
+                let viewed = gh.view(&root, opened.number)?;
+                return match viewed.merge_commit.map(|merged| merged.oid) {
+                    Some(commit) if viewed.state.eq_ignore_ascii_case("MERGED") => {
+                        Ok(MergeEnded::Merged { commit })
+                    }
+                    _ => Err(stop),
+                };
+            }
             cx.git()
                 .run(&root, &["fetch", "-q", &cx.repo.remote])
                 .map_err(Error::from)?;
@@ -2114,6 +2333,7 @@ impl Cx<'_> {
             };
             let viewed = gh.view(&root, opened.number)?;
             let merged = viewed.state.eq_ignore_ascii_case("MERGED");
+            let awaits_a_review = viewed.awaits_a_review();
             if let Some(commit) = viewed
                 .merge_commit
                 .map(|merged| merged.oid)
@@ -2139,6 +2359,9 @@ impl Cx<'_> {
                 || ran.stderr.contains(MERGE_COMMIT_CANNOT_BE_MADE)
             {
                 return Ok(MergeEnded::Conflicts);
+            }
+            if awaits_a_review {
+                return Ok(MergeEnded::AwaitsAReview);
             }
             let why = ran.stderr.trim().to_owned();
             if crate::outage::unanswered_in(&why).is_some() {
@@ -2266,6 +2489,19 @@ impl Cx<'_> {
         })
     }
 
+    fn keep_what_failed(
+        &mut self,
+        workspace: &Workspace,
+        opened: &Opened,
+        head: &str,
+        said: &PrSaid,
+    ) -> Result<(), Stop> {
+        if self.runs_again.is_some() && !said.failed_checks().is_empty() {
+            self.findings(workspace, opened, head, said)?;
+        }
+        Ok(())
+    }
+
     fn read_findings(
         &self,
         workspace: &Workspace,
@@ -2276,7 +2512,7 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let dir = &workspace.path;
         Ok(match said {
-            PrSaid::ChecksFailed { checks, .. } => checks
+            PrSaid::ChecksFailed { checks, .. } | PrSaid::Conflicts { failed: checks } => checks
                 .iter()
                 .map(|check| {
                     let link = check.link.as_deref();
@@ -2289,12 +2525,7 @@ impl Cx<'_> {
                     };
                     let log = match read {
                         Ok(log) => log,
-                        Err(error)
-                            if error.says_nothing_about_the_work()
-                                || matches!(error, Error::SignedInUnknown { .. }) =>
-                        {
-                            return Err(error);
-                        }
+                        Err(error) if may_be_read_later(&error) => return Err(error),
                         Err(error) => format!("its log could not be read: {error}"),
                     };
                     Ok(format!(
@@ -2312,12 +2543,7 @@ impl Cx<'_> {
             PrSaid::ChangesRequested { reviews } => {
                 let inline = match comments_on_lines(gh, dir, opened.number, head) {
                     Ok(inline) => inline,
-                    Err(error)
-                        if error.says_nothing_about_the_work()
-                            || matches!(error, Error::SignedInUnknown { .. }) =>
-                    {
-                        return Err(error.into());
-                    }
+                    Err(error) if may_be_read_later(&error) => return Err(error.into()),
                     Err(error) => format!("the comments on lines could not be read: {error}"),
                 };
                 format!(
@@ -2754,6 +2980,34 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_for_a_review_tells_of_checks_only_when_their_latest_runs_have_not_passed() {
+        let began = |conclusion: &str, started: &str| CheckState {
+            started_at: Some(started.to_owned()),
+            ..run(Some(conclusion))
+        };
+        let shown = |first: &str, then: &str| {
+            let viewed = Viewed {
+                status_check_rollup: vec![
+                    status("SUCCESS"),
+                    began(first, "2026-01-02T03:04:05Z"),
+                    began(then, "2026-01-02T04:04:05Z"),
+                ],
+                review_decision: Some(String::from("REVIEW_REQUIRED")),
+                ..open("abc")
+            };
+            assert_eq!(said(&viewed, Merges::Factory), None);
+            super::awaited_review(&viewed, 12, Ok(vec![String::from("ada")]), Merges::Factory)
+        };
+        let waits = "pull request #12 waits for an approving review by ada";
+        assert_eq!(shown("CANCELLED", "SUCCESS"), waits);
+        let cancelled = shown("SUCCESS", "CANCELLED");
+        assert!(
+            cancelled.starts_with(waits) && cancelled.contains("was cancelled"),
+            "{cancelled}"
+        );
+    }
+
+    #[test]
     fn skipped_checks_leave_only_the_failure_to_fix() {
         let viewed = Viewed {
             status_check_rollup: vec![run(Some("SKIPPED")), status("FAILURE")],
@@ -2872,7 +3126,7 @@ mod tests {
             mergeable: String::from("CONFLICTING"),
             ..open("abc")
         };
-        assert_eq!(said(&viewed, Merges::Owner), Some(PrSaid::Conflicts));
+        assert_eq!(said(&viewed, Merges::Owner), Some(PrSaid::CONFLICTS_ALONE));
     }
 
     #[test]

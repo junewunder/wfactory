@@ -184,6 +184,36 @@ pub struct Reading {
 pub struct LimitHit {
     pub at: Timestamp,
     pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub just_after_a_reset: bool,
+}
+
+impl LimitHit {
+    fn whole_wait(&self) -> Timestamp {
+        self.at.saturating_add(LIMIT_WAIT).unwrap_or(self.at)
+    }
+
+    fn until(&self) -> Timestamp {
+        let reset = self.resets_at.filter(|_| !self.just_after_a_reset);
+        reset.map_or(self.whole_wait(), |reset| reset.min(self.whole_wait()))
+    }
+
+    fn makes_a_hit_just_after_a_reset(&self, at: Timestamp) -> bool {
+        let its_reset_just_passed = self
+            .resets_at
+            .is_some_and(|reset| reset <= at && at.duration_since(reset) < LIMIT_WAIT);
+        its_reset_just_passed || (self.just_after_a_reset && at < self.whole_wait())
+    }
+
+    fn what_is_waited_for(&self) -> &'static str {
+        match (self.just_after_a_reset, self.resets_at) {
+            (true, _) => "just after its window was to reset",
+            (false, Some(_)) => "and its window has not reset",
+            (false, None) => "and no reading says when it resets",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +490,31 @@ impl Usage {
         })
     }
 
+    fn used_up_window_resets_at(&self, hit_at: Timestamp) -> Option<Timestamp> {
+        self.readings()
+            .into_iter()
+            .filter_map(|(_, reading)| reading.map(|reading| reading.window))
+            .filter(|window| window.refused || window.used_percent >= 100)
+            .map(|window| window.resets_at)
+            .filter(|resets_at| *resets_at > hit_at)
+            .max()
+    }
+
+    fn hit_the_limit(&mut self, why: &str, at: Timestamp, now: Timestamp) -> bool {
+        let trusted = self.trusted(now);
+        let last = trusted.limit_hit.as_ref();
+        if last.is_some_and(|last| last.at >= at) {
+            return false;
+        }
+        self.limit_hit = Some(LimitHit {
+            at,
+            why: why.to_owned(),
+            resets_at: trusted.used_up_window_resets_at(at),
+            just_after_a_reset: last.is_some_and(|last| last.makes_a_hit_just_after_a_reset(at)),
+        });
+        true
+    }
+
     pub fn pause(&self, now: Timestamp, pause_below: u32) -> Option<Pause> {
         let usage = self.trusted(now);
         let Pauses { refused, others } = usage.pauses(now, pause_below);
@@ -515,13 +570,14 @@ impl Usage {
                 .readings()
                 .into_iter()
                 .any(|(_, reading)| reading.is_some_and(|reading| reading.read_at > hit.at));
-            let until = hit.at.saturating_add(LIMIT_WAIT).unwrap_or(hit.at);
+            let until = hit.until();
             if !read_since && until > now {
                 pauses.others.push(Pause::new(
                     until,
                     format!(
-                        "{USAGE_LIMIT_ENDED} ({}) and no reading since says when it resets",
-                        hit.why
+                        "{USAGE_LIMIT_ENDED} ({}) {}",
+                        hit.why,
+                        hit.what_is_waited_for()
                     ),
                 ));
             }
@@ -748,20 +804,7 @@ fn log_moved(plan: Plan, window: WindowName, kept: Reading, replaced: Option<Rea
 }
 
 pub fn take_limit_hit(path: &Path, why: &str, at: Timestamp, now: Timestamp) -> Result<(), Error> {
-    change_usage(path, |usage| {
-        if usage
-            .limit_hit
-            .as_ref()
-            .is_some_and(|hit| hit.at >= at && !ahead_of(hit.at, now))
-        {
-            return false;
-        }
-        usage.limit_hit = Some(LimitHit {
-            at,
-            why: why.to_owned(),
-        });
-        true
-    })
+    change_usage(path, |usage| usage.hit_the_limit(why, at, now))
 }
 
 pub(crate) fn legal(changed: Result<bool, Illegal>) -> bool {
@@ -892,6 +935,8 @@ mod tests {
             limit_hit: Some(LimitHit {
                 at: at(10),
                 why: String::from("You've hit your limit"),
+                resets_at: None,
+                just_after_a_reset: false,
             }),
             ..Usage::default()
         };
@@ -910,6 +955,81 @@ mod tests {
             None,
             "a reading since says it is fine"
         );
+    }
+
+    fn refused_at(
+        usage: &mut Usage,
+        now: Timestamp,
+        five_hour: Option<Window>,
+        seven_day: Option<Window>,
+    ) -> Timestamp {
+        let limits = RateLimits {
+            five_hour,
+            seven_day,
+        };
+        usage.take(&limits, now, now);
+        assert!(usage.hit_the_limit("limit", now, now));
+        usage.pause(now, 8).unwrap().until
+    }
+
+    #[test]
+    fn a_limit_hit_waits_for_the_latest_reset_of_a_used_up_window_and_at_most_the_limit_wait() {
+        let refused = |resets_at| Window {
+            refused: true,
+            ..window(100, resets_at)
+        };
+        let used_up = |resets_at| window(100, resets_at);
+        let whole = at(0) + LIMIT_WAIT;
+        for (five_hour, seven_day, until) in [
+            (Some(refused(at(2))), Some(window(40, at(600))), at(2)),
+            (Some(refused(at(2))), Some(refused(at(5))), at(5)),
+            (None, Some(used_up(at(2))), at(2)),
+            (Some(used_up(at(2))), Some(used_up(at(600))), whole),
+            (Some(window(40, at(2))), None, whole),
+            (None, None, whole),
+        ] {
+            let mut usage = Usage::default();
+            assert_eq!(
+                refused_at(&mut usage, at(0), five_hour, seven_day),
+                until,
+                "{five_hour:?} {seven_day:?}"
+            );
+            assert_eq!(usage.pause(until, 8), None);
+        }
+    }
+
+    #[test]
+    fn a_limit_hit_without_a_reading_ends_at_the_reset_another_session_was_refused_until() {
+        let mut usage = Usage::default();
+        let refused = Window {
+            refused: true,
+            ..window(100, at(5))
+        };
+        refused_at(&mut usage, at(0), Some(refused), None);
+        assert_eq!(refused_at(&mut usage, at(1), None, None), at(5));
+    }
+
+    #[test]
+    fn lanes_refused_just_after_a_reset_wait_the_whole_limit_wait_whatever_reset_they_report() {
+        let refused = |resets_at| Window {
+            refused: true,
+            ..window(100, resets_at)
+        };
+        for minutes_ahead in [0, 1] {
+            let mut usage = Usage::default();
+            assert_eq!(
+                refused_at(&mut usage, at(0), Some(refused(at(2))), None),
+                at(2)
+            );
+            for lane in 0..3 {
+                let now = at(2) + SignedDuration::from_secs(lane);
+                let reported = refused(at(2 + minutes_ahead));
+                assert_eq!(
+                    refused_at(&mut usage, now, Some(reported), None),
+                    now + LIMIT_WAIT
+                );
+            }
+        }
     }
 
     #[test]

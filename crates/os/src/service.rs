@@ -178,6 +178,21 @@ mod tests {
         assert_eq!(systemd_unit_env(&text), env, "{text}");
     }
 
+    #[test]
+    fn a_lane_lander_or_keeper_names_no_slice_and_no_weight_so_it_keeps_the_usual_one() {
+        let text = systemd_unit_text(&Service {
+            name: JobName::new("wf-lane-1").unwrap(),
+            description: String::from("lane"),
+            command: vec![String::from("/bin/toy")],
+            dir: PathBuf::from("/work"),
+            env: BTreeMap::new(),
+            output: PathBuf::from("/out/lane.out"),
+        });
+        for lowered in ["Slice=", "Weight=", crate::JOBS_SLICE] {
+            assert!(!text.contains(lowered), "{lowered} in {text}");
+        }
+    }
+
     fn wait_before_restart(text: &str, failed_starts: u32) -> f64 {
         let set = |key: &str| -> Option<f64> {
             text.lines()

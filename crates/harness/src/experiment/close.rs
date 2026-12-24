@@ -7,7 +7,7 @@ use wf::clap::{self, Args};
 #[command(
     about = "Close an open or running experiment with its outcome, what was learned, what stays uncertain and what comes next",
     override_usage = "wfactory experiment close <ID> --outcome <OUTCOME> --learned <FINDING> [--learned <FINDING>]... --uncertain <TEXT> --next <TEXT>",
-    after_help = "All four flags are required and none may be blank. When nothing is uncertain or nothing follows, say so in words.\n\nClosing saves each arm's trial, verdict and session counts in the record. The trials stay in the state directory."
+    after_help = "All four flags are required and none may be blank. When nothing is uncertain or nothing follows, say so in words.\n\nAn experiment whose cases were too easy to tell its arms apart, as experiment compare says, closes only as inconclusive or abandoned.\n\nClosing saves each arm's trial, verdict and session counts in the record. The trials stay in the state directory."
 )]
 pub struct Close {
     #[arg(help = "The experiment's id, such as E-001")]

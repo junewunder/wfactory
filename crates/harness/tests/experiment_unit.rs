@@ -27,6 +27,10 @@ const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
   *.current-*) echo 'hello, moon' >> greeting.txt ;;
   *.minimal-*) echo 'hello, world' >> greeting.txt ;;
 esac"#;
+const ONLY_THE_EASY_CASE_IS_GREETED: &str = r#"case "$WF_STATE_DIR" in
+  *.easy.*) echo 'hello, world' >> greeting.txt ;;
+  *) echo 'hello, moon' >> greeting.txt ;;
+esac"#;
 const GIVES_UP_AT_ONCE: &str = concat!(
     r#"echo started >> "$saw"
 if [ -f "$saw.waits" ] && [ "$(wc -l < "$saw")" -eq 2 ]; then
@@ -57,6 +61,11 @@ impl Checkout {
 
     fn with_an_experiment_repeated(repeats: u32, session_budget: &str, limit: &str) -> Checkout {
         let checkout = Checkout::with_an_open_experiment(repeats, limit);
+        checkout.starts_it(session_budget);
+        checkout
+    }
+
+    fn starts_it(&self, session_budget: &str) {
         let start = [
             "experiment",
             "start",
@@ -70,14 +79,17 @@ impl Checkout {
             "--stop-rule",
             "stop",
         ];
-        succeeds(checkout.github.runs(&start));
-        checkout.lands_its_files();
-        checkout
+        succeeds(self.github.runs(&start));
+        self.lands_its_files();
     }
 
     fn with_an_open_experiment(repeats: u32, limit: &str) -> Checkout {
+        Checkout::with_an_open_experiment_on(&CASES, repeats, limit)
+    }
+
+    fn with_an_open_experiment_on(cases: &[&str], repeats: u32, limit: &str) -> Checkout {
         let github = GitHub::with_a_ready_issue();
-        for case in CASES {
+        for case in cases {
             adds_a_synthetic_case(&github.world, case, READY_GATE);
         }
         succeeds(github.runs(&[
@@ -95,7 +107,7 @@ impl Checkout {
         std::fs::write(
             path,
             format!(
-                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = {repeats}\ncompare_whole_arms = true\n{limit}\n"
+                "{written}cases = {cases:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = {repeats}\ncompare_whole_arms = true\n{limit}\n"
             ),
         )
         .unwrap();
@@ -276,6 +288,13 @@ impl Worked {
             .collect()
     }
 
+    fn arms(&self) -> Vec<&str> {
+        self.trials
+            .iter()
+            .map(|trial| trial["arm"]["name"].as_str().unwrap())
+            .collect()
+    }
+
     fn ends_finished_saying(&self, parts: &[&str]) {
         assert_eq!(self.state, "done", "{self:#?}");
         for part in parts {
@@ -286,7 +305,7 @@ impl Worked {
 
 #[test]
 fn an_experiment_of_two_cases_ends_finished_with_a_record_of_each_planned_trial() {
-    let checkout = Checkout::with_an_experiment("9", "");
+    let checkout = Checkout::with_an_experiment("9", "compare_cost_and_time = true");
     checkout.github.world.workers_edit_by(GREETS_THE_WORLD);
     let before = checkout.github.world.origin_refs();
     let worked = checkout.works_it();
@@ -351,17 +370,97 @@ fn it_stops_once_its_session_budget_has_none_left() {
 
 #[test]
 fn it_stops_once_as_many_cases_flipped_to_fail_as_its_limit() {
-    let checkout = Checkout::with_an_experiment("9", "max_cases_flipped_to_fail = 1");
+    let checkout = Checkout::with_an_experiment(
+        "9",
+        "compare_cost_and_time = true\nmax_cases_flipped_to_fail = 1",
+    );
     checkout
         .github
         .world
         .workers_edit_by(THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW);
     let worked = checkout.works_it();
     worked.ends_finished_saying(&[
-        "2 of its 4 planned trials recorded",
+        "3 of its 4 planned trials recorded",
         "1 case flipped to fail and its limit is 1",
     ]);
-    assert_eq!(worked.slots(), checkout.planned()[..2]);
+    assert_eq!(worked.slots(), checkout.planned()[..3]);
+}
+
+#[test]
+fn a_baseline_that_passes_every_case_ends_it_before_the_second_arm_as_too_easy_to_tell() {
+    let checkout = Checkout::with_an_experiment("9", "");
+    checkout.github.world.workers_edit_by(GREETS_THE_WORLD);
+    let worked = checkout.works_it();
+    worked.ends_finished_saying(&[
+        "2 of its 4 planned trials recorded",
+        "too easy to tell: of the 2 planned, the baseline arm passed 2 every time",
+        "difference: 0, and it takes at least 5",
+    ]);
+    assert_eq!(worked.arms(), ["minimal"; 2]);
+
+    let plan = ["experiment", "plan", "E-001"];
+    let said = String::from_utf8(succeeds(checkout.github.runs(&plan)).stdout).unwrap();
+    assert!(said.contains("too easy to tell"), "{said}");
+    assert_eq!(
+        said.matches("not to run: too few cases").count(),
+        2,
+        "{said}"
+    );
+    let finding = answers(
+        checkout
+            .github
+            .runs(&["--json", "experiment", "finding", "E-001"]),
+    );
+    assert_eq!(finding["too_easy"]["left"], 0, "{finding:#}");
+    assert!(finding.get("recommendation").is_none(), "{finding:#}");
+
+    let by_hand = checkout
+        .github
+        .runs(&[
+            "trial",
+            "run",
+            "--experiment",
+            "E-001",
+            "--case",
+            "greet",
+            "--arm",
+            "current",
+        ])
+        .output()
+        .unwrap();
+    let refused = String::from_utf8_lossy(&by_hand.stderr);
+    assert!(!by_hand.status.success(), "{by_hand:?}");
+    assert!(refused.contains("too easy to tell"), "{refused}");
+    assert_eq!(checkout.trials().len(), 2);
+}
+
+#[test]
+fn the_second_arm_runs_only_on_the_cases_that_left_the_baseline_room() {
+    let hard = ["one", "two", "three", "four", "five"];
+    let cases = [&["easy"][..], &hard].concat();
+    let checkout = Checkout::with_an_open_experiment_on(&cases, 1, "");
+    checkout.starts_it("99");
+    checkout
+        .github
+        .world
+        .workers_edit_by(ONLY_THE_EASY_CASE_IS_GREETED);
+    let worked = checkout.works_it();
+    worked.ends_finished_saying(&[
+        "11 of its 12 planned trials recorded",
+        "but those under the changed arm on 1 case the baseline arm passed every time",
+    ]);
+    assert_eq!(
+        worked.arms(),
+        [["minimal"; 6].as_slice(), &["current"; 5]].concat()
+    );
+    let mut second: Vec<&str> = worked.trials[6..]
+        .iter()
+        .map(|trial| trial["case"].as_str().unwrap())
+        .collect();
+    second.sort_unstable();
+    let mut expected = hard;
+    expected.sort_unstable();
+    assert_eq!(second, expected);
 }
 
 #[test]

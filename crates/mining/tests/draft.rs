@@ -5,7 +5,6 @@ use std::path::Path;
 use mining::{FrictionName, StateLog, friction};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 const WORK_TREE: &str = "/w/t1";
 const HOME: &str = "/home/quillon";
@@ -48,7 +47,7 @@ fn logged(titles: &[&str], sessions: &[Ran]) -> (tempfile::TempDir, StateLog) {
         |error| panic!("{error}"),
     )
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for (effect, Ran { unit, calls }) in (1..).zip(sessions) {
             store
                 .execute(

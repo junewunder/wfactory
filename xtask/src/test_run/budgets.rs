@@ -7,7 +7,9 @@ use anyhow::{Context, bail};
 use super::build::Executable;
 use super::in_the_workspace;
 use super::pool::{Ended, Ran};
-use crate::machine_first::changed_since_the_default_branch;
+use crate::machine_first::{
+    asked, changed_since_the_default_branch, commits_this_work_started_from,
+};
 
 pub const LISTED_IN: &str = "xtask/test_budgets.toml";
 const SET_IN_A_UNITS_CHECK: &str = "WF_UNIT";
@@ -16,6 +18,8 @@ const OVER_ITS_BUDGET: &str = "     Over its budget: ";
 const UNDER_ITS_BUDGET: &str = "     Under half its budget: ";
 const TIMES_ITS_NUMBER_ON_A_BUSY_MACHINE: u32 = 2;
 const SMALLEST_PART_OF_ITS_NUMBER: u32 = 2;
+const MOST_TOGETHER: &str = "most_together";
+const HOW_TO_MAKE_A_TEST_CHEAP: &str = "To make a test cheap, in this order: stop the run once the test has seen what it asks about; make one run for several tests that look at different things in it; test what a function decides by calling it; compile or prepare once what is the same for every test. cargo xtask worth says which tests of a file are necessary";
 
 #[derive(Debug)]
 pub struct Budgets {
@@ -27,24 +31,29 @@ pub struct Budgets {
 #[derive(Debug)]
 pub enum RefusedIn {
     NoPackage,
-    PackagesOf(BTreeSet<String>),
+    PackagesOf {
+        changed: BTreeSet<String>,
+        added: BTreeSet<String>,
+    },
 }
 
 impl RefusedIn {
     pub fn this_check(root: &Path) -> anyhow::Result<RefusedIn> {
-        RefusedIn::a_check_of(std::env::var_os(SET_IN_A_UNITS_CHECK).is_some(), root)
+        RefusedIn::a_check_of(is_a_units_check(), root)
     }
 
     fn a_check_of(a_unit: bool, root: &Path) -> anyhow::Result<RefusedIn> {
         Ok(if a_unit {
-            RefusedIn::PackagesOf(changed_since_the_default_branch(root)?)
+            let changed = changed_since_the_default_branch(root)?;
+            let added = added_among(&changed, root)?;
+            RefusedIn::PackagesOf { changed, added }
         } else {
             RefusedIn::NoPackage
         })
     }
 
     fn holds(&self, root: &Path, executable: &Executable) -> bool {
-        let RefusedIn::PackagesOf(changed) = self else {
+        let RefusedIn::PackagesOf { changed, .. } = self else {
             return false;
         };
         let Some(package) = executable.manifest.parent() else {
@@ -55,6 +64,88 @@ impl RefusedIn {
             .iter()
             .any(|path| path != LISTED_IN && Path::new(path).starts_with(package))
     }
+
+    fn adds(&self, test: &str) -> bool {
+        matches!(self, RefusedIn::PackagesOf { added, .. } if added.contains(test))
+    }
+}
+
+fn is_a_units_check() -> bool {
+    std::env::var_os(SET_IN_A_UNITS_CHECK).is_some()
+}
+
+fn added_among(changed: &BTreeSet<String>, root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let started_from = commits_this_work_started_from(root)?;
+    let mut added = BTreeSet::new();
+    for path in changed.iter().filter(|path| path.ends_with(".rs")) {
+        let mut was_there = started_from.is_empty();
+        for commit in &started_from {
+            was_there |= asked(root, &["cat-file", "-e", &format!("{commit}:{path}")])?.is_some();
+        }
+        if !was_there {
+            added.insert(path.clone());
+        }
+    }
+    Ok(added)
+}
+
+struct Listed {
+    numbers: BTreeMap<String, u32>,
+    most_together: Option<u32>,
+}
+
+impl Listed {
+    fn read(text: &str) -> anyhow::Result<Listed> {
+        let mut numbers: BTreeMap<String, u32> = toml::from_str(text).with_context(|| {
+            format!("{LISTED_IN} does not give one whole number of seconds for each test file")
+        })?;
+        let most_together = numbers.remove(MOST_TOGETHER);
+        Ok(Listed {
+            numbers,
+            most_together,
+        })
+    }
+
+    fn of(root: &Path) -> anyhow::Result<Listed> {
+        match std::fs::read_to_string(root.join(LISTED_IN)) {
+            Ok(text) => Listed::read(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Listed::read(""),
+            Err(error) => Err(error).with_context(|| format!("cannot read {LISTED_IN}")),
+        }
+    }
+
+    fn adds_up_to_too_much(&self) -> Option<String> {
+        let most = u64::from(self.most_together?);
+        let together: u64 = self.numbers.values().copied().map(u64::from).sum();
+        (together > most).then(|| {
+            format!(
+                "the numbers in {LISTED_IN} add up to {together}, and {MOST_TOGETHER} there allows {most}: lower them by {} together, by making those tests cheaper in this change. {HOW_TO_MAKE_A_TEST_CHEAP}",
+                together - most
+            )
+        })
+    }
+
+    fn allows_more_than(&self, before: u32) -> Option<String> {
+        if self.most_together.is_some_and(|most| most <= before) {
+            return None;
+        }
+        let now = self
+            .most_together
+            .map_or_else(|| String::from("gone"), |most| most.to_string());
+        Some(format!(
+            "{MOST_TOGETHER} in {LISTED_IN} is {now}, and the default branch has {before}: write {MOST_TOGETHER} = {before} there again, and pay for a larger number by lowering another one. {HOW_TO_MAKE_A_TEST_CHEAP}. Only a person raises {MOST_TOGETHER}, outside a unit"
+        ))
+    }
+}
+
+fn most_together_before(root: &Path) -> anyhow::Result<Option<u32>> {
+    let mut most = None;
+    for commit in commits_this_work_started_from(root)? {
+        if let Some(text) = asked(root, &["show", &format!("{commit}:{LISTED_IN}")])? {
+            most = most.max(Listed::read(&text)?.most_together);
+        }
+    }
+    Ok(most)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,7 +155,25 @@ enum Breach {
 }
 
 pub fn check(root: &Path) -> anyhow::Result<()> {
-    let budgets = Budgets::of(root, RefusedIn::NoPackage)?;
+    check_of(is_a_units_check(), root)
+}
+
+fn check_of(a_unit: bool, root: &Path) -> anyhow::Result<()> {
+    let listed = Listed::of(root)?;
+    let before = if a_unit {
+        most_together_before(root)?
+    } else {
+        None
+    };
+    let too_much = listed
+        .adds_up_to_too_much()
+        .into_iter()
+        .chain(before.and_then(|before| listed.allows_more_than(before)));
+    let budgets = Budgets {
+        with_no_line: WITH_NO_LINE,
+        listed: listed.numbers.clone(),
+        refused_in: RefusedIn::NoPackage,
+    };
     let refused: Vec<String> = budgets
         .listed
         .iter()
@@ -79,6 +188,7 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
                 None
             }
         })
+        .chain(too_much)
         .collect();
     if refused.is_empty() {
         return Ok(());
@@ -88,18 +198,9 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
 
 impl Budgets {
     pub fn of(root: &Path, refused_in: RefusedIn) -> anyhow::Result<Budgets> {
-        let listed = match std::fs::read_to_string(root.join(LISTED_IN)) {
-            Ok(text) => toml::from_str(&text).with_context(|| {
-                format!("{LISTED_IN} does not give one whole number of seconds for each test file")
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {LISTED_IN}"));
-            }
-        };
         Ok(Budgets {
             with_no_line: WITH_NO_LINE,
-            listed,
+            listed: Listed::of(root)?.numbers,
             refused_in,
         })
     }
@@ -114,6 +215,7 @@ impl Budgets {
         &self,
         root: &Path,
         ran: &[Ran<'a>],
+        ran_whole: bool,
         run_alone: impl Fn(&'a Executable) -> Ran<'a>,
         say: &mut dyn FnMut(&str),
     ) -> Vec<String> {
@@ -122,6 +224,7 @@ impl Budgets {
             let test = in_the_workspace(root, ran.executable);
             match self.breach(&test, ran.used) {
                 None => {}
+                Some(Breach::Under(_)) if !ran_whole || !ran.counts_its_jobs => {}
                 Some(Breach::Under(number)) => {
                     say(&self.told_of_a_saving(&test, number, ran.used));
                 }
@@ -148,7 +251,7 @@ impl Budgets {
                         ran.used
                     };
                     if matches!(self.breach(&test, used), Some(Breach::Over(_))) {
-                        refused.push(told_of_a_cost(&test, budget, ran.used, used));
+                        refused.push(self.told_of_a_cost(&test, budget, ran.used, used));
                     } else {
                         say(&format!(
                             "alone, {test} took {}, within its budget\n",
@@ -164,12 +267,20 @@ impl Budgets {
     fn breach(&self, test: &str, used: Duration) -> Option<Breach> {
         let number = self.listed.get(test).copied();
         let budget = number.map_or(self.with_no_line, seconds_of);
-        if used > budget * TIMES_ITS_NUMBER_ON_A_BUSY_MACHINE {
+        if used > budget * self.times_its_number(test) {
             return Some(Breach::Over(budget));
         }
         number
             .filter(|_| used < budget / SMALLEST_PART_OF_ITS_NUMBER)
             .map(Breach::Under)
+    }
+
+    fn times_its_number(&self, test: &str) -> u32 {
+        if self.refused_in.adds(test) && !self.listed.contains_key(test) {
+            1
+        } else {
+            TIMES_ITS_NUMBER_ON_A_BUSY_MACHINE
+        }
     }
 
     fn told_of_a_saving(&self, test: &str, number: u32, used: Duration) -> String {
@@ -180,7 +291,7 @@ impl Budgets {
             format!("write \"{test}\" = {fitting} there")
         };
         format!(
-            "{UNDER_ITS_BUDGET}{test}: took {} of processor time, less than half the {number}s that {LISTED_IN} lets it take. This fails no check. To keep the saving, {remedy}\n",
+            "{UNDER_ITS_BUDGET}{test}: took {} of processor time, less than half the {number}s that {LISTED_IN} lets it take. This fails no check. To keep the saving, {remedy}, and lower {MOST_TOGETHER} by as much so that no other test takes it\n",
             in_seconds(used)
         )
     }
@@ -191,16 +302,28 @@ impl Budgets {
             in_seconds(self.with_no_line)
         )
     }
-}
 
-fn told_of_a_cost(test: &str, budget: Duration, first: Duration, alone: Duration) -> String {
-    format!(
-        "{test}: took {} of processor time, and {} when run again alone. Its budget is {}, and a busy machine may double that. Start fewer programs, test it with a plain function, or fold cases into one run. cargo xtask worth says which of its tests are necessary. If it must cost this much, write \"{test}\" = {} in {LISTED_IN} in the same commit and say why in the commit message",
-        in_seconds(first),
-        in_seconds(alone),
-        in_seconds(budget),
-        number_for(alone)
-    )
+    fn told_of_a_cost(
+        &self,
+        test: &str,
+        budget: Duration,
+        first: Duration,
+        alone: Duration,
+    ) -> String {
+        let allowed = if self.times_its_number(test) == 1 {
+            "a new test file with no number of its own gets no more"
+        } else {
+            "a busy machine may double that"
+        };
+        let number = number_for(alone);
+        let more = number.saturating_sub(self.listed.get(test).copied().unwrap_or_default());
+        format!(
+            "{test}: took {} of processor time, and {} when run again alone. Its budget is {}, and {allowed}. {HOW_TO_MAKE_A_TEST_CHEAP}. A larger number has to be paid for: write \"{test}\" = {number} in {LISTED_IN} only together with other numbers there lowered by {more}, by making those tests cheaper in the same change, because all of them may add up to no more than {MOST_TOGETHER}",
+            in_seconds(first),
+            in_seconds(alone),
+            in_seconds(budget),
+        )
+    }
 }
 
 fn seconds_of(number: u32) -> Duration {
@@ -222,12 +345,16 @@ mod tests {
 
     const LISTED: &str = "a/tests/listed.rs";
     const UNLISTED: &str = "a/tests/unlisted.rs";
+    const NEW: &str = "a/tests/new.rs";
 
     fn budgets() -> Budgets {
         Budgets {
             with_no_line: WITH_NO_LINE,
             listed: BTreeMap::from([(LISTED.into(), 40)]),
-            refused_in: RefusedIn::PackagesOf([String::from("a/src/lib.rs")].into()),
+            refused_in: RefusedIn::PackagesOf {
+                changed: [String::from("a/src/lib.rs"), String::from(NEW)].into(),
+                added: [String::from(NEW)].into(),
+            },
         }
     }
 
@@ -245,6 +372,7 @@ mod tests {
             output: String::new(),
             took: Duration::ZERO,
             used: Duration::from_secs(seconds),
+            counts_its_jobs: true,
         };
         let mut said = String::new();
         let (alone_ended, alone_used) = alone;
@@ -252,6 +380,7 @@ mod tests {
         let refused = budgets().refused(
             Path::new(""),
             &[ran(Ended::Passed, first)],
+            true,
             |_| ran(alone_ended.take().unwrap(), alone_used),
             &mut |text| said.push_str(text),
         );
@@ -268,6 +397,8 @@ mod tests {
             (LISTED, 20, true),
             (LISTED, 80, true),
             (LISTED, 81, false),
+            (NEW, 15, true),
+            (NEW, 20, false),
         ] {
             let used = Duration::from_secs(seconds);
             assert_eq!(
@@ -280,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_file_over_its_budget_is_refused_only_when_it_is_over_again_alone() {
-        for (test, budget) in [(UNLISTED, "15.0s"), (LISTED, "40.0s")] {
+        for (test, budget, more) in [(UNLISTED, "15.0s", 90), (LISTED, "40.0s", 50)] {
             let (refused, _) = refused(test, 100, (Ended::Passed, 90));
             let [why] = refused.as_slice() else {
                 panic!("{refused:?}")
@@ -289,9 +420,10 @@ mod tests {
                 test,
                 "took 100.0s of processor time, and 90.0s when run again alone",
                 &format!("Its budget is {budget}"),
-                "Start fewer programs, test it with a plain function, or fold cases into one run",
-                "cargo xtask worth",
-                &format!("write \"{test}\" = 90 in {LISTED_IN} in the same commit"),
+                HOW_TO_MAKE_A_TEST_CHEAP,
+                &format!(
+                    "write \"{test}\" = 90 in {LISTED_IN} only together with other numbers there lowered by {more}"
+                ),
             ] {
                 assert!(why.contains(part), "{part}: {why}");
             }
@@ -299,6 +431,66 @@ mod tests {
         let (once, said) = refused(UNLISTED, 100, (Ended::Passed, 14));
         assert!(once.is_empty(), "{once:?}");
         assert!(said.contains("took 14.0s, within its budget"), "{said}");
+    }
+
+    #[test]
+    fn a_new_file_of_20_seconds_is_refused_until_it_is_cheaper_or_another_number_pays_for_it() {
+        let passes = |seconds| {
+            let (refused, _) = refused(NEW, seconds, (Ended::Passed, seconds));
+            refused.is_empty()
+        };
+        assert!(!passes(20));
+        assert!(passes(14), "made cheaper");
+
+        let checkout = crate::files::tests::Checkout::on_main(&[
+            (LISTED, ""),
+            (
+                LISTED_IN,
+                &format!("\"{LISTED}\" = 40\n{MOST_TOGETHER} = 40\n"),
+            ),
+        ]);
+        checkout.git(&["switch", "-q", "-c", "unit"]);
+        let root = checkout.root();
+        std::fs::write(root.join(NEW), "").unwrap();
+        let lists = |numbers: &str| {
+            std::fs::write(root.join(LISTED_IN), numbers).unwrap();
+            check_of(true, root).map_err(|why| why.to_string())
+        };
+        let too_much = lists(&format!(
+            "\"{LISTED}\" = 40\n\"{NEW}\" = 20\n{MOST_TOGETHER} = 40\n"
+        ))
+        .unwrap_err();
+        for part in ["add up to 60", "lower them by 20", HOW_TO_MAKE_A_TEST_CHEAP] {
+            assert!(too_much.contains(part), "{part}: {too_much}");
+        }
+        for raised in [format!("{MOST_TOGETHER} = 60\n"), String::new()] {
+            let numbers = format!("\"{LISTED}\" = 40\n\"{NEW}\" = 20\n{raised}");
+            let why = lists(&numbers).unwrap_err();
+            for part in ["the default branch has 40", HOW_TO_MAKE_A_TEST_CHEAP] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+            check_of(false, root).unwrap();
+        }
+        lists(&format!(
+            "\"{LISTED}\" = 20\n\"{NEW}\" = 20\n{MOST_TOGETHER} = 40\n"
+        ))
+        .unwrap();
+        let mut paid_for = budgets();
+        paid_for.listed.insert(NEW.into(), 20);
+        assert_eq!(paid_for.breach(NEW, Duration::from_secs(20)), None);
+    }
+
+    #[test]
+    fn a_default_branch_with_no_line_for_all_together_refuses_no_number_for_it() {
+        let checkout = crate::files::tests::Checkout::on_main(&[
+            (LISTED, ""),
+            (LISTED_IN, &format!("\"{LISTED}\" = 40\n")),
+        ]);
+        checkout.git(&["switch", "-q", "-c", "unit"]);
+        let root = checkout.root();
+        let numbers = format!("\"{LISTED}\" = 40\n{MOST_TOGETHER} = 90\n");
+        std::fs::write(root.join(LISTED_IN), numbers).unwrap();
+        check_of(true, root).unwrap();
     }
 
     #[test]
@@ -376,6 +568,14 @@ mod tests {
             .filter(|name| refused_in.holds(root.path(), &of_the_package(name)))
             .collect::<Vec<_>>()
         };
+        let RefusedIn::PackagesOf { added, .. } = RefusedIn::a_check_of(true, root.path()).unwrap()
+        else {
+            panic!("a unit's check refuses in the packages it changed")
+        };
+        assert_eq!(
+            added.iter().collect::<Vec<_>>(),
+            ["committed/src/lib.rs", "uncommitted/new.rs"]
+        );
         assert_eq!(refused_by(true), ["committed", "uncommitted"]);
         assert!(refused_by(false).is_empty());
     }

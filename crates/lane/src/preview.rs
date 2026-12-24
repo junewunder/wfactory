@@ -135,7 +135,7 @@ impl Preview {
         self.fate.holds_up_a_move()
             && match self.state {
                 State::Landing => self.session_begun || self.put_back == Some(PutBack::GetsStuck),
-                State::Recalling => false,
+                State::Recalling | State::Parking | State::Dropping => false,
                 _ => true,
             }
     }
@@ -154,7 +154,12 @@ pub fn preview(
     lander: Lander,
 ) -> Result<Vec<Preview>, Error> {
     let mut in_flight = Vec::new();
-    for state in [State::Claimed, State::Waiting] {
+    for state in [
+        State::Claimed,
+        State::Parking,
+        State::Dropping,
+        State::Waiting,
+    ] {
         in_flight.extend(Tracker::new(setup.store).list(Some(state))?);
     }
     in_flight.retain(|unit| !unit.holder.as_deref().is_some_and(held_by_a_session));

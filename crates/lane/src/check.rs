@@ -4,7 +4,7 @@ use std::path::Path;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job};
+use jobs::{Ended, Ending, Job};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -333,13 +333,33 @@ pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
     }
 }
 
+pub(crate) fn ending_of(job: &Job) -> Ending {
+    job.ending.clone().unwrap_or_else(|| {
+        Ending::from(Ended::Lost {
+            why: String::from("no ending recorded"),
+        })
+    })
+}
+
 pub(crate) fn was_stopped(job: &Job) -> bool {
     job.ending
         .as_ref()
         .is_some_and(|ending| ending.ended == Ended::Stopped)
 }
 
-pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judged {
+pub const DISK_WAS_FULL: &str = "says nothing about the work, as the disk was full when it ended";
+
+pub fn verdict_of(ending: &Ending, timed_out: bool, limit: SignedDuration) -> Judged {
+    let judged = verdict_with_room(&ending.ended, timed_out, limit);
+    match (judged, &ending.full_disk) {
+        (Judged::Fail { why, .. }, Some(disk)) => Judged::NoVerdict {
+            why: format!("{why}, which {DISK_WAS_FULL}: {disk}"),
+        },
+        (judged, _) => judged,
+    }
+}
+
+fn verdict_with_room(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judged {
     match ended {
         Ended::Exited { code: 0 } => Judged::Pass,
         Ended::Exited { code } if COULD_NOT_RUN.contains(code) => Judged::NoVerdict {
@@ -769,15 +789,10 @@ impl Cx<'_> {
         waited: &Waited,
         key: Option<String>,
     ) -> Result<CheckRecord, Stop> {
-        let ended = waited.job.ending.as_ref().map_or_else(
-            || Ended::Lost {
-                why: String::from("no ending recorded"),
-            },
-            |ending| ending.ended.clone(),
-        );
-        let judged = verdict_of(&ended, waited.timed_out(), check.time_limit);
+        let ending = ending_of(&waited.job);
+        let judged = verdict_of(&ending, waited.timed_out(), check.time_limit);
         let judged = if key.is_some() {
-            fenced_verdict(&ended, judged)
+            fenced_verdict(&ending.ended, judged)
         } else {
             judged
         };
@@ -1020,9 +1035,9 @@ pub fn output_tail(path: &Path) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use jiff::SignedDuration;
-    use jobs::Ended;
+    use jobs::{DiskSpace, Ended, Ending};
 
-    use super::{CheckInput, Findings, Judged, MayChange, RunCheck, verdict_of};
+    use super::{CheckInput, DISK_WAS_FULL, Findings, Judged, MayChange, RunCheck, verdict_of};
 
     #[test]
     fn findings_read_as_the_check_why_it_failed_and_the_end_of_its_output_if_it_printed_any() {
@@ -1168,10 +1183,31 @@ mod tests {
             (Ended::Exited { code: 0 }, true, Judged::Pass),
         ];
         for (ended, timed_out, expected) in table {
+            let with_room = Ending::from(ended);
+            let ended = &with_room.ended;
             assert_eq!(
-                verdict_of(&ended, timed_out, limit),
+                verdict_of(&with_room, timed_out, limit),
                 expected,
                 "{ended} timed out {timed_out}"
+            );
+            let full_disk = DiskSpace::from(os::Disk {
+                free: 1 << 30,
+                total: 1000 << 30,
+            });
+            let expected = match expected {
+                Judged::Fail { why, .. } => {
+                    none(&format!("{why}, which {DISK_WAS_FULL}: {full_disk}"))
+                }
+                pass_or_none => pass_or_none,
+            };
+            let when_full = Ending {
+                full_disk: Some(full_disk),
+                ..with_room.clone()
+            };
+            assert_eq!(
+                verdict_of(&when_full, timed_out, limit),
+                expected,
+                "{ended} timed out {timed_out} on a full disk"
             );
         }
     }

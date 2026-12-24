@@ -427,7 +427,7 @@ fn unfit_evidence(
             (!(fitness.fits)(record)).then(|| Problem::UnsettledEvidence {
                 path,
                 title: record.title(),
-                standing: record.standing(),
+                standing: record.standing_and_why(),
                 otherwise: fitness.otherwise,
             })
         })
@@ -435,11 +435,15 @@ fn unfit_evidence(
 }
 
 pub fn is_supported(record: &Record) -> bool {
-    record.status() == State::Closed && record.outcome == Some(Outcome::Supported)
+    record.status() == State::Closed
+        && record.outcome == Some(Outcome::Supported)
+        && record.too_easy.is_none()
 }
 
 fn is_settled(record: &Record) -> bool {
-    record.status() == State::Closed && record.outcome.is_some_and(settles)
+    record.status() == State::Closed
+        && record.outcome.is_some_and(settles)
+        && record.too_easy.is_none()
 }
 
 fn was_ever_settled(record: &Record) -> bool {
@@ -447,9 +451,9 @@ fn was_ever_settled(record: &Record) -> bool {
         || record
             .earlier_closings
             .iter()
-            .any(|earlier| settles(earlier.outcome))
+            .any(|earlier| settles(earlier.outcome) && earlier.too_easy.is_none())
 }
 
-fn settles(outcome: Outcome) -> bool {
+pub(crate) fn settles(outcome: Outcome) -> bool {
     matches!(outcome, Outcome::Supported | Outcome::Refuted)
 }

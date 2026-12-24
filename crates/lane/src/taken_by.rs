@@ -11,6 +11,7 @@ use crate::owner_calls::UnitsSpans;
 use crate::session::{Ask, Conversation, SaidRecord, SessionRecord, Submission};
 use crate::submit::Submitted;
 use crate::tools::{JOB_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL};
+use crate::tries::{START_OVER_STEP, StartedOver};
 use crate::workspace::{REBASE_STEP, Rebase, Workspace};
 use crate::{Cx, Error, Stop, work_tree};
 
@@ -319,6 +320,7 @@ impl Cx<'_> {
     fn owners_submission(&self, effect: i64) -> Result<Submission, Stop> {
         loop {
             self.fenced(self.store.sql()?)?;
+            self.unless_the_owner_stops_it()?;
             if let Some(submission) = self.take_submission(effect)? {
                 return Ok(submission);
             }
@@ -466,13 +468,22 @@ impl Cx<'_> {
     fn last_work_commit(&self) -> Result<Option<String>, Error> {
         let mut query = self.store.sql()?.prepare(
             "SELECT kind, result FROM effect WHERE unit = ?1 AND attempt = ?2
-             AND kind IN ('session', ?3) AND result IS NOT NULL ORDER BY seq DESC",
+             AND kind IN ('session', ?3, ?4) AND result IS NOT NULL ORDER BY seq DESC",
         )?;
-        let mut results =
-            query.query(rusqlite::params![self.unit.id.0, self.attempt, REBASE_STEP])?;
+        let mut results = query.query(rusqlite::params![
+            self.unit.id.0,
+            self.attempt,
+            REBASE_STEP,
+            START_OVER_STEP
+        ])?;
         while let Some(row) = results.next()? {
             let result: String = row.get(1)?;
-            if row.get::<_, String>(0)? == REBASE_STEP {
+            let kind: String = row.get(0)?;
+            if kind == START_OVER_STEP {
+                if let Ok(StartedOver { head }) = serde_json::from_str(&result) {
+                    return Ok(Some(head));
+                }
+            } else if kind == REBASE_STEP {
                 if let Ok(Rebase::Onto { head, .. }) = serde_json::from_str(&result) {
                     return Ok(Some(head));
                 }
