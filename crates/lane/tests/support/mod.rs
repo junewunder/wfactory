@@ -74,6 +74,35 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+pub const SUBMODULE: &str = "lib";
+pub const SUBMODULE_IN_IT: &str = "lib/deep";
+pub const IN_EACH_SUBMODULE: &str = "tracked.txt";
+
+fn with_local_submodules(dir: &Path, args: &[&str]) {
+    let local = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+    git(dir, &[&local, args].concat());
+}
+
+pub fn commit_nested_submodules(tree: &Path, made_in: &Path) {
+    let [lib, deep] = ["made-lib", "made-deep"].map(|name| made_in.join(name));
+    for repo in [&lib, &deep] {
+        std::fs::create_dir(repo).unwrap();
+        git(repo, &["init", "-q"]);
+        std::fs::write(repo.join(IN_EACH_SUBMODULE), "one\n").unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", "first"]);
+    }
+    with_local_submodules(&lib, &["add", deep.to_str().unwrap(), "deep"]);
+    git(&lib, &["commit", "-q", "-m", "hold a submodule"]);
+    with_local_submodules(tree, &["add", lib.to_str().unwrap(), SUBMODULE]);
+    git(tree, &["commit", "-q", "-m", "hold submodules"]);
+    check_out_submodules(tree);
+}
+
+pub fn check_out_submodules(tree: &Path) {
+    with_local_submodules(tree, &["update", "--init", "--recursive"]);
+}
+
 pub type CheckBehaviour = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 
 pub fn ask_probes(

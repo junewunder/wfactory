@@ -699,6 +699,98 @@ fn a_gate_steps_pass_on_these_files_answers_a_session_and_a_later_failure_of_it_
     assert_eq!(tried.jobs(), 2);
 }
 
+fn session_with_submodules(tried: &Tried) -> (Claim, i64, std::path::PathBuf) {
+    let session = tried.session("fix the greeting");
+    support::commit_nested_submodules(&session.2, tried.harness.dir.path());
+    session
+}
+
+#[test]
+fn an_edit_or_a_new_file_in_a_submodule_or_in_one_of_its_own_makes_the_check_run_until_undone() {
+    let tried = Tried::new();
+    let session = session_with_submodules(&tried);
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    assert_eq!(tried.calls(&session, false).verdict(), "already_passed");
+    for (at, name) in [
+        (support::SUBMODULE, support::IN_EACH_SUBMODULE),
+        (support::SUBMODULE, "new.txt"),
+        (support::SUBMODULE_IN_IT, support::IN_EACH_SUBMODULE),
+        (support::SUBMODULE_IN_IT, "new.txt"),
+    ] {
+        let file = session.2.join(at).join(name);
+        let before = std::fs::read(&file).ok();
+        std::fs::write(&file, "an edit no commit holds").unwrap();
+        assert_eq!(
+            tried.calls(&session, false).verdict(),
+            "pass",
+            "{at}/{name}"
+        );
+        assert_eq!(
+            tried.calls(&session, false).verdict(),
+            "already_passed",
+            "{at}/{name}"
+        );
+        match before {
+            Some(before) => std::fs::write(&file, before).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        assert_eq!(
+            tried.calls(&session, false).verdict(),
+            "already_passed",
+            "{at}/{name} undone"
+        );
+    }
+    assert_eq!(tried.jobs(), 5);
+}
+
+#[test]
+fn a_pass_with_a_submodule_checked_out_does_not_answer_where_it_is_not() {
+    let tried = Tried::new();
+    let session = session_with_submodules(&tried);
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    let deinit = ["submodule", "--quiet", "deinit", "-f", support::SUBMODULE];
+    support::git(&session.2, &deinit);
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    assert_eq!(tried.calls(&session, false).verdict(), "already_passed");
+    support::check_out_submodules(&session.2);
+    assert_eq!(tried.calls(&session, false).verdict(), "already_passed");
+    assert_eq!(tried.jobs(), 2);
+}
+
+#[test]
+fn a_submodule_that_cannot_be_read_makes_the_check_run_each_time() {
+    let tried = Tried::new();
+    let session = session_with_submodules(&tried);
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    let repository = session.2.join(support::SUBMODULE).join(".git");
+    std::fs::write(repository, "gitdir: ../gone\n").unwrap();
+    for jobs in [2, 3] {
+        let (answer, capture) = captured(|| tried.calls(&session, false));
+        assert_eq!(answer.verdict(), "pass", "{answer:?}");
+        assert_eq!(tried.jobs(), jobs);
+        assert_eq!(capture.named("check.tree_unread").len(), 1);
+    }
+}
+
+#[test]
+fn a_repository_without_submodules_is_read_with_three_git_commands_each_time() {
+    let tried = Tried::new();
+    let session = tried.session("fix the greeting");
+    let (answer, capture) = captured(|| tried.calls(&session, false));
+    assert_eq!(answer.verdict(), "pass");
+    let ran: Vec<String> = capture
+        .named("git.run")
+        .into_iter()
+        .map(|fields| fields["args"].clone())
+        .collect();
+    let to_read_the_files = [
+        "rev-parse --path-format=absolute --git-path index",
+        "add -A",
+        "write-tree",
+    ];
+    assert_eq!(ran, [to_read_the_files, to_read_the_files].concat());
+}
+
 type Act = Box<dyn Fn(&Harness, &Claim, i64, &mut Unanswered) + Send + Sync>;
 
 struct Timeline {

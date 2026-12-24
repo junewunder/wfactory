@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use tracker::UnitId;
 
 use crate::command::{Ran, Run};
+use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::{AUTHOR, Git};
 use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunIn, SESSION_ACTOR, SessionScope, Unanswered, resolve,
-    tree_as_it_stands,
 };
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
@@ -365,7 +365,8 @@ impl CopiedFor {
             CopiedFor::Owner(owner) => format!("{}-copy", owner.server),
             CopiedFor::Unit(session) => format!("e{}-copy", session.effect),
         };
-        tree_as_it_stands(self.files_in(), &run)
+        let files = files_as_they_stand(self.files_in(), &run)?;
+        Ok(git_tree_of(&files).to_owned())
     }
 
     pub fn copy_under_way(

@@ -8,6 +8,7 @@ use tracker::{CheckVerdict, RunOnTree, Tracker};
 use super::{AskedAbout, KeptRun, RanTo, SettledNothing};
 use crate::already_passed::unit_session_runs;
 use crate::check::{Judged, RunCheck, verdict_of};
+use crate::files_here::{commit_files_checked_out_as, git_tree_of, submodules_of};
 use crate::finished_check::Reuse;
 use crate::git::Git;
 use crate::needed_checks::{FilesOfRun, changed_files};
@@ -21,9 +22,9 @@ const PASSED_WHILE_FILES_CHANGED: &str =
 
 pub(super) enum RanOnFiles {
     These,
-    Earlier { tree: String },
+    Earlier { files: String },
     Unknown,
-    Elsewhere { tree: String },
+    Elsewhere { files: String },
 }
 
 impl RanOnFiles {
@@ -128,7 +129,8 @@ impl AskedAbout<'_> {
         Ok(listed.lines().map(String::from).collect())
     }
 
-    pub(super) fn files_changed_since(&self, tree: &str) -> Result<Option<usize>, Error> {
+    pub(super) fn files_changed_since(&self, files: &str) -> Result<Option<usize>, Error> {
+        let tree = git_tree_of(files);
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let kept = git.ran(
             self.checkout,
@@ -138,17 +140,28 @@ impl AskedAbout<'_> {
             return Ok(None);
         }
         Ok(Some(
-            changed_files(&git, self.checkout, tree, self.tree)?.len(),
+            changed_files(&git, self.checkout, tree, self.tree)?
+                .into_iter()
+                .chain(
+                    submodules_of(files)
+                        .not_checked_out
+                        .symmetric_difference(&submodules_of(self.files).not_checked_out)
+                        .cloned(),
+                )
+                .collect::<BTreeSet<String>>()
+                .len(),
         ))
     }
 
-    fn on(&self, tree: String, behind: &BTreeSet<String>, ran_in: Option<&Path>) -> RanOnFiles {
-        if tree == self.tree {
+    fn on(&self, files: String, behind: &BTreeSet<String>, ran_in: Option<&Path>) -> RanOnFiles {
+        if files == self.files {
             RanOnFiles::These
-        } else if behind.contains(&tree) || ran_in.is_some_and(|dir| self.is_this_checkout(dir)) {
-            RanOnFiles::Earlier { tree }
+        } else if behind.contains(git_tree_of(&files))
+            || ran_in.is_some_and(|dir| self.is_this_checkout(dir))
+        {
+            RanOnFiles::Earlier { files }
         } else {
-            RanOnFiles::Elsewhere { tree }
+            RanOnFiles::Elsewhere { files }
         }
     }
 
@@ -172,7 +185,8 @@ impl AskedAbout<'_> {
                 Some(job) => Some(load_job(self.store.sql()?, JobId(job))?.spec.dir),
                 None => None,
             };
-            let on = self.on(run.tree.clone(), behind, ran_in.as_deref());
+            let files = commit_files_checked_out_as(&run.tree, self.files)?;
+            let on = self.on(files, behind, ran_in.as_deref());
             runs.push(of_step(run, on));
         }
         for run in unit_session_runs(self.store, check)? {
@@ -211,15 +225,18 @@ impl AskedAbout<'_> {
                 not_ended.push(NotEnded {
                     launched_at: job.launched_at,
                     job: job.id,
-                    started_on: files_of(self.store, job.id, self.tree)?,
+                    started_on: files_of(self.store, job.id, self.files)?,
                 });
                 continue;
             };
             let ran_on = RanOn::kept(self.store, job.id)?;
             runs.push(PastRun {
-                files_stayed: ran_on.reuse() == Reuse::WhileFilesStay,
-                on: ran_on.started_on.map_or(RanOnFiles::Unknown, |tree| {
-                    self.on(tree, behind, Some(&job.spec.dir))
+                files_stayed: matches!(
+                    ran_on.reuse(),
+                    Reuse::WhileFilesStay | Reuse::ByNoGateWithSubmodulesEdited
+                ),
+                on: ran_on.started_on.map_or(RanOnFiles::Unknown, |files| {
+                    self.on(files, behind, Some(&job.spec.dir))
                 }),
                 ran: self.judged(&job, check)?,
                 at,

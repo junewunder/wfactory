@@ -6,6 +6,7 @@ use store::Store;
 use tracker::{CheckVerdict, Tracker, UnitId, VerdictRun};
 
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
+use crate::files_here::{any_checkout_of, git_tree_of};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
 use crate::tools::ended_job;
@@ -59,6 +60,12 @@ impl RanBy {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OnFiles<'a> {
+    Commit(&'a str),
+    Here(&'a str),
+}
+
 pub(crate) struct Verdict {
     pub(crate) passed: bool,
     by: RanBy,
@@ -71,10 +78,10 @@ impl VerdictsOnFiles {
     pub(crate) fn of(
         store: &mut Store,
         check: &RunCheck,
-        tree: &str,
+        files: OnFiles<'_>,
     ) -> Result<VerdictsOnFiles, Error> {
-        let mut verdicts = step_verdicts(store, check, tree)?;
-        verdicts.extend(session_verdicts(store, check, tree)?);
+        let mut verdicts = step_verdicts(store, check, files)?;
+        verdicts.extend(session_verdicts(store, check, files)?);
         Ok(VerdictsOnFiles(verdicts))
     }
 
@@ -135,9 +142,9 @@ impl VerdictsOnFiles {
 pub(crate) fn already_passed(
     store: &mut Store,
     check: &RunCheck,
-    tree: &str,
+    files: OnFiles<'_>,
 ) -> Result<Option<EarlierPass>, Error> {
-    Ok(VerdictsOnFiles::of(store, check, tree)?
+    Ok(VerdictsOnFiles::of(store, check, files)?
         .latest()
         .filter(|latest| latest.passed)
         .map(|latest| latest.run))
@@ -214,7 +221,7 @@ fn latest_known<'c>(
     let mut gate = None;
     for check in checks {
         gate.get_or_insert(check);
-        of_units.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
+        of_units.extend(VerdictsOnFiles::of(store, check, OnFiles::Commit(asked.files))?.0);
     }
     let of_units = VerdictsOnFiles(of_units).known_to_the_stack_lander(by);
     let branch_alone = asked.pull_requests.is_empty();
@@ -262,7 +269,13 @@ fn ran_on_the_same_files(
     Ok((known.code == Some(0)).then(|| known.stdout.trim_end() == asked.files))
 }
 
-fn step_verdicts(store: &mut Store, check: &RunCheck, tree: &str) -> Result<Vec<Verdict>, Error> {
+fn step_verdicts(
+    store: &mut Store,
+    check: &RunCheck,
+    files: OnFiles<'_>,
+) -> Result<Vec<Verdict>, Error> {
+    let (OnFiles::Commit(files) | OnFiles::Here(files)) = files;
+    let tree = git_tree_of(files);
     let tracker = Tracker::new(store);
     let latest = tracker.verdict_on_tree(&check.name, &check.command, tree)?;
     let failure = tracker.failure_on_tree(&check.name, &check.command, tree)?;
@@ -289,20 +302,28 @@ struct SessionRow {
     by: RanBy,
 }
 
-fn session_verdicts(store: &Store, check: &RunCheck, tree: &str) -> Result<Vec<Verdict>, Error> {
+fn session_verdicts(
+    store: &Store,
+    check: &RunCheck,
+    files: OnFiles<'_>,
+) -> Result<Vec<Verdict>, Error> {
+    let (files, any_checkout) = match files {
+        OnFiles::Commit(tree) => (tree, Some(any_checkout_of(tree))),
+        OnFiles::Here(files) => (files, None),
+    };
     let rows: Vec<SessionRow> = store
         .sql()?
         .prepare(
             "SELECT job, unit, passed_on IS NOT NULL, time_limit_ms, memory_max
              FROM session_check_tree
-             WHERE check_name = ?1 AND command = ?2 AND started_on = ?3
+             WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on GLOB ?4)
              UNION ALL
              SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
              FROM owner_check_run
-             WHERE check_name = ?1 AND command = ?2 AND started_on = ?3",
+             WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on GLOB ?4)",
         )?
         .query_map(
-            params![check.name, serde_json::to_string(&check.command)?, tree],
+            params![check.name, serde_json::to_string(&check.command)?, files, any_checkout],
             |row| {
                 Ok(SessionRow {
                     job: JobId(row.get(0)?),

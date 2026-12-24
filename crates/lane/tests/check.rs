@@ -249,17 +249,26 @@ fn session_runs_then_gate_runs(
     at_gate: RunCheck,
 ) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
+    session_runs_then_gate_runs_in(cx, unit, &workspace, (in_session, at_gate))
+}
+
+fn session_runs_then_gate_runs_in(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+    workspace: &Workspace,
+    (in_session, at_gate): (RunCheck, RunCheck),
+) -> Result<Outcome, Stop> {
     let ask = lane::Ask {
         may_run: vec![in_session],
         ..support::ask(&unit.body)
     };
-    let Said::Done { candidate, .. } = cx.session(&workspace, &ask)? else {
+    let Said::Done { candidate, .. } = cx.session(workspace, &ask)? else {
         return Ok(Outcome::Cant {
             why: String::from("not done"),
         });
     };
     Ok(
-        match cx.check(&workspace, &candidate, &[Check::Run(at_gate)])? {
+        match cx.check(workspace, &candidate, &[Check::Run(at_gate)])? {
             Verdict::Pass(checked) => Outcome::HandedBack {
                 why: format!("checked {}", checked.commit()),
             },
@@ -369,6 +378,74 @@ fn a_pass_the_session_saw_on_the_files_it_submits_is_taken_by_the_gate_without_r
         Some(&session_run.to_string())
     );
     assert_eq!(reused_session_runs(&harness), [Some(session_run)]);
+}
+
+fn session_checks_with_submodules_then_gate(
+    cx: &mut Cx<'_>,
+    unit: &tracker::Unit,
+) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    support::check_out_submodules(&workspace.path);
+    let checks = (built_greeting(), built_greeting());
+    session_runs_then_gate_runs_in(cx, unit, &workspace, checks)
+}
+
+fn gate_takes_a_pass_with_submodules(
+    program: fn(&mut Cx<'_>, &tracker::Unit) -> Result<Outcome, Stop>,
+    edited: Option<String>,
+) -> bool {
+    let harness = Harness::new();
+    let pushed = harness.dir.path().join("pushed-from");
+    let [origin, to] = [&harness.origin, &pushed].map(|path| path.to_str().unwrap());
+    support::git(harness.dir.path(), &["clone", "-q", origin, to]);
+    support::commit_nested_submodules(&pushed, harness.dir.path());
+    support::git(&pushed, &["push", "-q", "origin", "HEAD:main"]);
+    greeting_built_writes(&harness, false);
+    let write = |file: &String, text: &str| (file.clone(), text.to_owned());
+    let undone = edited.iter().map(|file| write(file, "one\n")).collect();
+    let mut plan = session_that_checks(undone);
+    plan.writes.extend(
+        edited
+            .iter()
+            .map(|file| write(file, "an edit no commit holds")),
+    );
+    harness.plan(plan);
+    let capture = worked_by(&harness, program);
+    let taken = !capture.named("check.reused").is_empty();
+    assert_eq!(
+        starts_of(&harness, BUILT_GREETING).len(),
+        if taken { 1 } else { 2 }
+    );
+    let gate_takes_it = session_said(&harness).contains(lane::GATE_TAKES_THIS_PASS);
+    assert_eq!(
+        gate_takes_it, taken,
+        "the session is told what the gate does"
+    );
+    taken
+}
+
+#[test]
+fn the_gate_takes_a_sessions_pass_whether_or_not_its_submodules_are_checked_out() {
+    for program in [
+        session_checks_then_gate,
+        session_checks_with_submodules_then_gate,
+    ] {
+        assert!(gate_takes_a_pass_with_submodules(program, None));
+    }
+}
+
+#[test]
+fn the_gate_does_not_take_a_sessions_pass_that_ran_on_an_edited_submodule_even_once_the_edit_is_undone()
+ {
+    let edited = format!(
+        "{}/{}",
+        support::SUBMODULE_IN_IT,
+        support::IN_EACH_SUBMODULE
+    );
+    assert!(!gate_takes_a_pass_with_submodules(
+        session_checks_with_submodules_then_gate,
+        Some(edited)
+    ));
 }
 
 #[test]

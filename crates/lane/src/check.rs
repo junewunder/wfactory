@@ -9,7 +9,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::already_passed::VerdictsOnFiles;
+use crate::already_passed::{OnFiles, VerdictsOnFiles};
 use crate::build::{Build, Built};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
@@ -870,7 +870,7 @@ impl Cx<'_> {
         candidate: &Candidate,
         tree: &str,
     ) -> Result<Option<PassedBefore>, Error> {
-        let on_these_files = VerdictsOnFiles::of(self.store, check, tree)?;
+        let on_these_files = VerdictsOnFiles::of(self.store, check, OnFiles::Commit(tree))?;
         let last_failed_at = on_these_files.last_failed_at();
         if let Some(effect) = self.passed_on_commit(check, candidate, last_failed_at)? {
             return Ok(Some(PassedBefore::Step(effect)));

@@ -30,6 +30,7 @@ mod failed_at;
 mod failed_check_steps;
 mod fence;
 mod files_copy;
+mod files_here;
 mod findings;
 mod finished_check;
 mod fixes_asked;
