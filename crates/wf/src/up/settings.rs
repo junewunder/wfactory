@@ -2,13 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context;
 use os::{JobName, Os};
+use secrets::{HIDDEN, names_a_secret};
 use serde::Serialize;
 
 use super::keeper::KEEPERS_OWN;
 
 const BESIDE_SETTINGS: [&str; 2] = ["PATH", "HOME"];
-const HIDDEN: &str = "(hidden)";
-const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentChanges {
@@ -47,10 +46,6 @@ fn is_setting(name: &str) -> bool {
     !BESIDE_SETTINGS.contains(&name) && !KEEPERS_OWN.contains(&name)
 }
 
-pub fn is_secret(name: &str) -> bool {
-    SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending))
-}
-
 pub fn setting_changes(
     was: &BTreeMap<String, String>,
     now: &BTreeMap<String, String>,
@@ -60,7 +55,7 @@ pub fn setting_changes(
         .into_iter()
         .filter(|name| is_setting(name) && was.get(*name) != now.get(*name))
         .map(|name| {
-            let hidden = is_secret(name);
+            let hidden = names_a_secret(name);
             let shown = |value: &String| {
                 if hidden {
                     HIDDEN.to_owned()

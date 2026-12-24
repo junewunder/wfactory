@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::call_refused::CallRefused;
-use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS, text_of};
+use crate::claude::{LIMIT_WORDS_CHARS, SHELL_TOOL, text_of};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
     Effort, PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript,
@@ -393,12 +393,8 @@ fn tool(item: &Value) -> Option<ToolCall> {
     let (name, input) = match item["type"].as_str()? {
         "command_execution" => {
             return Some(ToolCall {
-                name: "Bash".into(),
-                input: item["command"]
-                    .as_str()?
-                    .chars()
-                    .take(BASH_COMMAND_CHARS)
-                    .collect(),
+                name: SHELL_TOOL.into(),
+                input: item["command"].as_str()?.to_owned(),
                 ..ToolCall::default()
             });
         }
@@ -416,7 +412,7 @@ fn tool(item: &Value) -> Option<ToolCall> {
     };
     Some(ToolCall {
         name,
-        input: input.to_string().chars().take(TOOL_INPUT_CHARS).collect(),
+        input: input.to_string(),
         ..ToolCall::default()
     })
 }

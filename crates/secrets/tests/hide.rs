@@ -1,0 +1,269 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use secrets::{HIDDEN, Secrets, names_a_secret};
+use serde_json::json;
+
+const LETTERS: &str = "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5hJ7k";
+const S: &str = "SECRETPLACE";
+
+fn hide(text: &str) -> String {
+    Secrets::default().hide(text)
+}
+
+fn only_the_secret_goes(around: &str, secret: &str) {
+    assert!(around.contains(S), "{around}");
+    let shown = around.replace(S, HIDDEN);
+    assert_eq!(hide(&around.replace(S, secret)), shown);
+    assert_eq!(hide(&shown), shown, "hiding again changes nothing");
+
+    let in_json = |text: &str| {
+        let mut value = json!({"command": text, "timeout": 5, "note": "as before"});
+        Secrets::default().hide_in(&mut value);
+        value
+    };
+    assert_eq!(
+        in_json(&around.replace(S, secret)),
+        json!({"command": shown, "timeout": 5, "note": "as before"})
+    );
+}
+
+fn tokens() -> Vec<String> {
+    [
+        format!("ghp_{}", &LETTERS[..36]),
+        format!("github_pat_{LETTERS}"),
+        format!("glpat-{}", &LETTERS[..20]),
+        format!("xoxb-123456789012-{}", &LETTERS[..24]),
+        format!("sk-ant-api03-{LETTERS}"),
+        format!("sk_live_{}", &LETTERS[..24]),
+        format!("AKIA{}", "Q3ZT7WXY2KLM4NPR"),
+        format!("AIza{}", &LETTERS[..35]),
+        format!("npm_{}", &LETTERS[..36]),
+        format!("hf_{}", &LETTERS[..34]),
+        format!(
+            "eyJ{}.eyJ{}.{}",
+            &LETTERS[..20],
+            &LETTERS[..30],
+            &LETTERS[..20]
+        ),
+    ]
+    .to_vec()
+}
+
+#[test]
+fn a_token_with_a_known_prefix_is_hidden_in_a_command_in_json_and_in_a_quoted_string() {
+    for token in tokens() {
+        for around in [
+            "git push https://SECRETPLACE@example.com/a.git main && ls -la",
+            "echo SECRETPLACE | gh auth login",
+            "echo 'before SECRETPLACE after'",
+            "curl -d '{\"a\":\"SECRETPLACE\",\"b\":2}' example.com",
+            "printf 'first\\nSECRETPLACE\\nlast'",
+            "{\\\"a\\\":\\\"SECRETPLACE\\\"}",
+        ] {
+            only_the_secret_goes(around, &token);
+        }
+    }
+}
+
+#[test]
+fn a_private_key_block_is_hidden_whole_and_a_search_for_one_is_not() {
+    let body = format!("{LETTERS}\n{LETTERS}\nAb3=");
+    let block = |line: &str| {
+        format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----{line}{}{line}-----END OPENSSH PRIVATE KEY-----",
+            body.replace('\n', line)
+        )
+    };
+    for line in ["\n", "\\n"] {
+        only_the_secret_goes("echo 'SECRETPLACE' > id && chmod 600 id", &block(line));
+        only_the_secret_goes("{\"pem\":\"SECRETPLACE\",\"b\":1}", &block(line));
+    }
+    only_the_secret_goes(
+        "cat <<EOF\nSECRETPLACE",
+        &format!("-----BEGIN PRIVATE KEY-----\n{body}"),
+    );
+    let search = "grep -rl -- '-----BEGIN PRIVATE KEY-----' src | wc -l";
+    assert_eq!(hide(search), search);
+}
+
+#[test]
+fn a_password_in_a_url_is_hidden_and_its_user_and_host_are_not() {
+    for around in [
+        "psql postgres://app:SECRETPLACE@db.example:5432/main -c 'select 1'",
+        "{\"url\":\"redis://:SECRETPLACE@cache.example:6379/0\",\"b\":1}",
+        "git clone \"https://me:SECRETPLACE@example.com/a/b.git\" there",
+    ] {
+        only_the_secret_goes(around, "hunter2");
+        only_the_secret_goes(around, "p@ss:w0rd");
+    }
+}
+
+#[test]
+fn an_authorization_header_keeps_its_name_and_scheme() {
+    for around in [
+        "curl -H 'Authorization: Bearer SECRETPLACE' https://example.com/a",
+        "curl -H \"authorization: Basic SECRETPLACE\" https://example.com/a",
+        "curl -H 'Authorization: SECRETPLACE' https://example.com/a",
+        "{\"Authorization\": \"token SECRETPLACE\", \"Accept\": \"*/*\"}",
+        "\"{\\\"Authorization\\\": \\\"Bearer SECRETPLACE\\\", \\\"b\\\": 1}\"",
+        "headers.set(\"Authorization\", \"Bearer SECRETPLACE\"); send()",
+        "Authorization: Bearer SECRETPLACE\nAccept: */*",
+    ] {
+        only_the_secret_goes(around, "bWU6aHVudGVyMg==");
+    }
+    let mut value = json!({"headers": {"Authorization": "Bearer hunter2", "Accept": "*/*"}});
+    Secrets::default().hide_in(&mut value);
+    assert_eq!(
+        value,
+        json!({"headers": {"Authorization": "Bearer (hidden)", "Accept": "*/*"}})
+    );
+}
+
+#[test]
+fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
+    for around in [
+        "DB_PASSWORD=SECRETPLACE cargo run --release",
+        "export API_TOKEN=SECRETPLACE; ls",
+        "export API_TOKEN=\"SECRETPLACE\" && ls",
+        "docker run -e 'CLIENT_SECRET=SECRETPLACE' image:latest",
+        "deploy --api-key SECRETPLACE --region here",
+        "deploy --password='SECRETPLACE' --region here",
+        "curl -H 'X-Api-Key: SECRETPLACE' https://example.com/a",
+        "curl 'https://example.com/a?access_token=SECRETPLACE&page=2'",
+        "curl -d '{\"password\": \"SECRETPLACE\", \"user\": \"me\"}' example.com",
+        "\"{\\\"password\\\": \\\"SECRETPLACE\\\", \\\"user\\\": \\\"me\\\"}\"",
+        "printf 'API_KEY=SECRETPLACE\\nOTHER=1\\n' > settings",
+        "os.environ[\"API_KEY\"] = \"SECRETPLACE\"\nmain()",
+        "const API_KEY: &str = \"SECRETPLACE\";",
+        "don't forget PASSWORD='SECRETPLACE' when you run it",
+        "connect(user=me, password=SECRETPLACE, port=1)",
+        "password: SECRETPLACE\nuser: me",
+    ] {
+        only_the_secret_goes(around, "hunter2");
+    }
+    for around in [
+        "PASSWORD=\"SECRETPLACE\" run",
+        "PASSWORD='SECRETPLACE' run",
+        "run -e 'PASSWORD=SECRETPLACE' image",
+        "{\"password\":\"SECRETPLACE\",\"b\":1}",
+    ] {
+        only_the_secret_goes(around, "correct horse; battery & staple");
+    }
+    only_the_secret_goes("PASSWORD=SECRETPLACE run", "it\\'s\\ here");
+    only_the_secret_goes("PASSWORD=SECRETPLACE run", "'it'\\''s here'");
+}
+
+#[test]
+fn in_json_a_field_with_a_known_ending_is_hidden_whatever_its_value_looks_like() {
+    let mut value = json!({
+        "env": {"DB_PASSWORD": "a \"b\"\nc", "PIN_SECRET": 5432, "EMPTY_TOKEN": "", "FROM_TOKEN": "${CI_TOKEN}"},
+        "key": "a-key-of-the-tool",
+        "max_tokens": 5,
+    });
+    Secrets::default().hide_in(&mut value);
+    assert_eq!(
+        value,
+        json!({
+            "env": {"DB_PASSWORD": HIDDEN, "PIN_SECRET": HIDDEN, "EMPTY_TOKEN": "", "FROM_TOKEN": "${CI_TOKEN}"},
+            "key": "a-key-of-the-tool",
+            "max_tokens": 5,
+        })
+    );
+}
+
+#[test]
+fn text_that_only_looks_random_or_only_names_a_secret_stays() {
+    for text in [
+        "git show 0e82f7780f4f4c1bb9f6a7a3c1de5a90b7c2d413",
+        "checksum = \"8c3f4e0a5d2b7f6e9a1c4d3b2e5f8a7c6b9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f\"",
+        "\"integrity\": \"sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==\"",
+        "cat .wf/work/unit-249-a1/01a299c3-e474-7deb-8784-00b5953fbf3b/out.jsonl",
+        "ls /home/someone/Documents/a-long-project-name/target/debug/deps/libserde-0f3a9c7be1d24586.rlib",
+        "docker pull docker://alpine:3.19@sha256:8c3f4e0a5d2b7f6e9a1c4d3b2e5f8a7c",
+        "curl http://localhost:8080/a@b git@example.com:a/b.git",
+        "API_TOKEN=$CI_TOKEN DB_PASSWORD=$(pass show db) run",
+        "curl -H \"Authorization: Bearer $API_TOKEN\" -H \"X-Api-Key: ${API_KEY}\" example.com",
+        "TOKEN= gh api user; [ \"$TOKEN\" == \"\" ] && echo 'no token'",
+        "line.split(\"token=\")[1]; text.find('password: ')",
+        "let tokens = tokenize(source); map[key] = 1; monkey=2",
+        "bearer of bad news-for-everyone-involved",
+        "the task-list-of-things-to-finish-in-2026 is long",
+        "Token::Key, if token == other",
+    ] {
+        assert_eq!(hide(text), text);
+        assert_eq!(hide(&json!(text).to_string()), json!(text).to_string());
+    }
+}
+
+const ENV_FILE: &str = "# settings
+export PHRASE=plum-otter-lantern # said once
+QUOTED=\"quiet \\\"maple\\\" drum\"
+SINGLE='amber fjord kite'
+DATABASE_URL=postgres://app:hunter2@localhost/main
+SHORT_PASSWORD=swordf
+VERBOSE=true
+PORT=5432
+RUN_TOKEN=true
+PIN_KEY=5432
+MODE=development
+HOST=localhost
+BASE_URL=http://localhost:8080
+DATA_DIR=/srv/data/of/the/app
+";
+
+#[test]
+fn a_value_from_an_env_file_is_hidden_wherever_it_appears_and_an_ordinary_one_is_not() {
+    let secrets = Secrets::of_env_files([ENV_FILE]);
+    for (text, shown) in [
+        ("login plum-otter-lantern now", "login (hidden) now"),
+        ("a?b=plum-otter-lantern&c=1", "a?b=(hidden)&c=1"),
+        ("say 'amber fjord kite'!", "say '(hidden)'!"),
+        ("say quiet \"maple\" drum", "say (hidden)"),
+        (
+            "{\"a\":\"quiet \\\"maple\\\" drum\"}",
+            "{\"a\":\"(hidden)\"}",
+        ),
+        ("PGPASS=hunter2 and swordf", "PGPASS=(hidden) and (hidden)"),
+    ] {
+        assert_eq!(secrets.hide(text), shown);
+    }
+    let ordinary = "run --verbose true -p 5432 --mode development http://localhost:8080 /srv/data/of/the/app # settings said once";
+    assert_eq!(secrets.hide(ordinary), ordinary);
+    assert_eq!(format!("{secrets:?}").matches("otter").count(), 0);
+}
+
+#[test]
+fn an_env_value_inside_a_longer_secret_or_across_its_end_leaves_no_part_of_it() {
+    let token = format!("ghp_{}", &LETTERS[..36]);
+    let secrets = Secrets::of_env_files([format!(
+        "PART={}\nPHRASE='correct horse battery'\n",
+        &LETTERS[4..20]
+    )
+    .as_str()]);
+    assert_eq!(
+        secrets.hide(&format!("a {token} b")),
+        "a (hidden) b",
+        "{token}"
+    );
+    assert_eq!(
+        secrets.hide("password: correct horse battery, then"),
+        "password: (hidden), then"
+    );
+}
+
+#[test]
+fn a_setting_is_secret_by_the_ending_of_its_name() {
+    for name in [
+        "GH_TOKEN",
+        "KEY",
+        "api_key",
+        "apiKey",
+        "X-Api-Key",
+        "db.password",
+    ] {
+        assert!(names_a_secret(name), "{name}");
+    }
+    for name in ["TOKENS", "key", "Key", "monkey", "KEYBOARD", "PATH"] {
+        assert!(!names_a_secret(name), "{name}");
+    }
+}

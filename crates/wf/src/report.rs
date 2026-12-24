@@ -746,8 +746,8 @@ pub fn load_transcripts(
                     session,
                     step: Step::Session,
                     n,
+                    input: kept.call.input_shown(),
                     tool: kept.call.name,
-                    input: kept.call.input,
                     cwd: kept.cwd,
                 }),
         );

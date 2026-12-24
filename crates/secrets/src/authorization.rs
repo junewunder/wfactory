@@ -1,0 +1,94 @@
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::assignment::is_a_reference;
+use crate::quotes::{OpenQuote, Quote};
+use crate::shape::pattern;
+
+const HEADER: &str = "authorization";
+const SCHEMES_OF_ONE_WORD: [&str; 5] = ["bearer", "basic", "token", "apikey", "negotiate"];
+const SCHEMES_OF_A_LIST: [&str; 3] = ["digest", "aws4-hmac-sha256", "hmac"];
+
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r#"(?i)authorization(?:\\*["'`])?\]?[ \t]*(?:=>|[:=,])[ \t]*(?:\[[ \t]*)?"#)
+});
+static SCHEME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*([A-Za-z][A-Za-z0-9-]*)[ \t]+"));
+static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^[^\s"'`\\<>|&;,()]+"#));
+static LINE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[^\n\r\\]|\\[^nr])*"));
+static BARE_BEARER: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?i)\bbearer[ \t]+([A-Za-z0-9_.~+/=-]{16,})"));
+
+pub(crate) fn is_the_header(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(HEADER)
+}
+
+struct AfterScheme {
+    from: usize,
+    is_one_word: bool,
+}
+
+fn after_scheme(value: &str) -> AfterScheme {
+    let named = SCHEME.captures(value).and_then(|found| {
+        let scheme = found[1].to_ascii_lowercase();
+        let is_one_word = SCHEMES_OF_ONE_WORD.contains(&scheme.as_str());
+        (is_one_word || SCHEMES_OF_A_LIST.contains(&scheme.as_str())).then(|| AfterScheme {
+            from: found[0].len(),
+            is_one_word,
+        })
+    });
+    named.unwrap_or(AfterScheme {
+        from: 0,
+        is_one_word: false,
+    })
+}
+
+pub(crate) fn secret_in_whole_value(value: &str) -> Option<Range<usize>> {
+    let from = after_scheme(value).from;
+    (!is_a_reference(&value[from..])).then_some(from..value.len())
+}
+
+fn secret_from(text: &str, at: usize, around: Option<Quote>) -> Option<Range<usize>> {
+    let line = at..at + LINE.find(&text[at..])?.len();
+    let own = Quote::at(text, at).filter(|quote| Some(*quote) != around);
+    let value = match own {
+        Some(quote) => {
+            let start = at + quote.len();
+            start..quote.closes(text, start).unwrap_or(text.len())
+        }
+        None => {
+            let end = around.and_then(|quote| quote.closes(text, at));
+            at..end.map_or(line.end, |end| end.min(line.end))
+        }
+    };
+    let scheme = after_scheme(&text[value.clone()]);
+    let from = value.start + scheme.from;
+    let rest = &text[from..value.end];
+    let secret = if own.is_none() && scheme.is_one_word {
+        ONE_WORD.find(rest)?.as_str()
+    } else {
+        rest
+    };
+    (!is_a_reference(rest) && !is_a_reference(secret)).then(|| from..from + secret.len())
+}
+
+pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
+    let mut open = OpenQuote::new(text);
+    let mut hidden_to = 0;
+    let named = NAMED.find_iter(text).filter_map(|named| {
+        if named.end() < hidden_to {
+            return None;
+        }
+        let around = open.around(named.end()).map(|(quote, _)| quote);
+        let secret = secret_from(text, named.end(), around)?;
+        hidden_to = secret.end;
+        Some(secret)
+    });
+    let bare = BARE_BEARER
+        .captures_iter(text)
+        .filter_map(|found| found.get(1))
+        .filter(|token| token.as_str().bytes().any(|byte| byte.is_ascii_digit()))
+        .map(|token| token.range());
+    named.chain(bare).collect()
+}
