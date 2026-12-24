@@ -90,10 +90,10 @@ fn a_pass_of_chosen_tests_is_never_taken_for_a_pass_of_the_whole_check() {
     }
     assert_eq!(
         gate.command(),
-        "cargo xtask check-but-tests && cargo xtask test -p lane --lib"
+        "cargo xtask quick && cargo xtask test -p lane --lib"
     );
     let no_test = Gate::of(&chosen(&[], "prose").unwrap(), &RedBase::Strict);
-    assert_eq!(no_test.command(), "cargo xtask check-but-tests");
+    assert_eq!(no_test.command(), "cargo xtask quick");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn each_target_is_a_check_of_its_own_so_one_the_base_lacks_hides_no_failure_of_a
     assert_eq!(
         commands,
         [
-            "cargo xtask check-but-tests",
+            "cargo xtask quick",
             "cargo xtask test -p lane --lib",
             "cargo xtask test -p wfactory --bin wfactory",
         ]

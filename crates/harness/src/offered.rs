@@ -290,7 +290,7 @@ mod tests {
             said.contains("with check xtask_check_but_tests") && said.contains(chosen_tests::TOOL),
             "{said:?}"
         );
-        let same = refused(offered, "cargo xtask check-but-tests").unwrap_or_default();
+        let same = refused(offered, "cargo xtask quick").unwrap_or_default();
         assert!(same.contains("runs this same command"), "{same:?}");
     }
 

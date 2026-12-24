@@ -32,7 +32,7 @@ impl Factory {
             r#"if [ "$1" = metadata ]; then exec cat '{metadata}'; fi
 echo "cargo $*" >> '{calls}'
 case "$*" in
-  *check-but-tests) exit 0 ;;
+  *quick) exit 0 ;;
   {tests}
 esac
 if [ -f {EDITED} ] && ! grep -q HELLO {EDITED}; then
@@ -104,13 +104,13 @@ fi"#
     ));
     let github = &factory.github;
     factory.works();
-    let quiet = ["xtask check-but-tests", "xtask test -p greets --test quiet"];
+    let quiet = ["xtask quick", "xtask test -p greets --test quiet"];
     assert_eq!(factory.checks(), quiet);
     let body = github.pull_request_body();
     for shown in [
         "`-p greets --test quiet`",
         "in the worker's words: the greeting is quiet",
-        "`cargo xtask check-but-tests && cargo xtask test -p greets --test quiet` passed on",
+        "`cargo xtask quick && cargo xtask test -p greets --test quiet` passed on",
     ] {
         assert!(body.contains(shown), "{shown} is missing from:\n{body}");
     }
@@ -124,7 +124,7 @@ fi"#
     let checks = factory.checks();
     assert_eq!(
         checks[checks.len() - 2..],
-        ["xtask check-but-tests", "xtask test -p greets --test loud"],
+        ["xtask quick", "xtask test -p greets --test loud"],
         "a repair is checked with what its own session chose"
     );
     let reviews = factory.prompts_of("review");
@@ -229,7 +229,7 @@ fi"#
         "{}",
         prompts[1]
     );
-    assert_eq!(factory.checks(), ["xtask check-but-tests"]);
+    assert_eq!(factory.checks(), ["xtask quick"]);
     let body = factory.github.pull_request_body();
     assert!(body.contains("only the wording of a guide"), "{body}");
     let said: Vec<Value> = factory
@@ -270,8 +270,8 @@ fi"#
     assert_eq!(
         factory.checks(),
         [
-            "xtask check-but-tests",
-            "xtask check-but-tests",
+            "xtask quick",
+            "xtask quick",
             "xtask test -p greets --test loud"
         ],
         "nothing is checked for the session that chose nothing"
@@ -307,7 +307,7 @@ chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"on
     assert_eq!(
         factory.checks(),
         [
-            "xtask check-but-tests",
+            "xtask quick",
             "xtask test -p greets --test new",
             "xtask test -p greets --test quiet",
             "xtask test -p greets --test quiet",

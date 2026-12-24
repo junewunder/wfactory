@@ -103,9 +103,7 @@ impl ChosenTests {
 pub fn but_tests() -> RunCheck {
     RunCheck {
         name: BUT_TESTS.into(),
-        command: ["cargo", "xtask", "check-but-tests"]
-            .map(String::from)
-            .into(),
+        command: ["cargo", "xtask", "quick"].map(String::from).into(),
         slots: Vec::new(),
         ..check()
     }

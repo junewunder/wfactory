@@ -32,9 +32,7 @@ use anyhow::{Context, bail};
 const CHECK: &str = "check";
 const LINT: &str = "lint";
 const QUICK: &str = "quick";
-const CHECK_BUT_TESTS: &str = "check-but-tests";
 const TEST: &str = "test";
-const TESTS: &str = "tests";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -42,7 +40,6 @@ const VERBS: &[Verb] = &[
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
     Verb::new("lint", lint),
-    Verb::new(CHECK_BUT_TESTS, check_but_tests),
     Verb::new(TEST, test),
     Verb::new("api", api_notes::write),
     Verb::new("api-listing", api_notes::write_listing),
@@ -75,7 +72,7 @@ const STEPS: &[Step] = &[
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds(TESTS, test_run::run),
+    Step::builds("tests", test_run::run),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,14 +259,6 @@ fn quick(root: &Path) -> anyhow::Result<()> {
 
 fn before_the_tests() -> &'static [Step] {
     STEPS.split_last().map_or(&[], |(_, before)| before)
-}
-
-fn check_but_tests(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, CHECK_BUT_TESTS, all_but_the_tests(STEPS))
-}
-
-fn all_but_the_tests(steps: &[Step]) -> impl Iterator<Item = &Step> {
-    steps.iter().filter(|step| step.name != TESTS)
 }
 
 fn test(root: &Path) -> anyhow::Result<()> {
