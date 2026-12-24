@@ -359,7 +359,7 @@ fn a_gate_that_waits_for_memory_gets_it_before_a_smaller_job_of_another_factory(
         }
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     assert!(lane_job(1).is_ok(), "nothing is held once the gate ran");
 }
 
