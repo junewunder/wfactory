@@ -128,6 +128,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         store: crate::commands::open_store(&dir.join("state"), Timestamp::UNIX_EPOCH).unwrap(),
         os: &os,
         clock: &crate::SystemClock,
+        harness_tools: crate::mcp::HARNESS_TOOLS,
         tools: &[],
         job_targets: &[],
         passed_env: std::collections::BTreeMap::new(),
@@ -188,6 +189,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)

@@ -428,7 +428,7 @@ fn ran_in(
         false => ended_with(ran.status)?,
     };
     let judged = match (
-        lane::verdict_of(&ended, ran.timed_out, check.time_limit),
+        lane::verdict_of(&ended.into(), ran.timed_out, check.time_limit),
         &check.results,
         &mut output,
     ) {

@@ -26,7 +26,10 @@ The person the factory works for is its **owner**.
   A **lander** takes what lanes hand off, rebases it, runs the landing checks on that commit and pushes it.
   A unit can land through a GitHub pull request instead.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
-  It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
+  A pull request whose branch requires a review waits, however it lands, until GitHub's `reviewDecision` is `APPROVED`, and `status` names the people and teams asked for one.
+  The 45 minutes after which `status` calls a finished pull request late count from the end of that wait.
+  A push that makes the approval stale starts that wait again, and wf asks for no review and gives none.
+  The stack lander leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   The command named with `Factory::stack_lander_settles_conflicts_with` settles the rest beside the check, for the next stack: it runs in a work tree of its own with the merge under way, onto the stack being checked, and leaves both sides kept and staged.
   A command that exits 3, or leaves markers or unstaged files, leaves that conflict to the pull request's lane.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
@@ -88,6 +91,9 @@ Everything it promises nothing about is the factory's own Rust.
   A check on the host counts by the latest run of each workflow's job.
   When that run was cancelled or waits for a person's approval, the pull request waits, no session starts to fix that check, and the wait names the check and which of the two it is.
   A stack lander does not wait for a check that still runs, unless it runs again after a run that failed, was cancelled or waited for approval.
+  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree and what was found, and answers with the checks; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
+  A failure of the stack lander then needs no session when merging the base alone passes them, unless the last such pass was followed by a failure with the same checks.
+  A program that gates its candidate itself adds them with `cx.with_what_failed`.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
   The unit lands either way, and the program decides what a difference means.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
@@ -135,6 +141,7 @@ Everything it promises nothing about is the factory's own Rust.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
   With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
   This repo's quick check is `cargo xtask quick`.
+  When the check fails with the disk below the floor for starting jobs, it runs again on the same commit once there is room, up to 3 more times, and only then gives no verdict.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.
@@ -215,6 +222,7 @@ Everything it promises nothing about is the factory's own Rust.
   `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
   Only then does the program get no verdict, and the reason names the tries and the last cause.
   This covers the checks given to `cx.check` and to a landing, and the builds they use.
+  A check that fails gives no verdict when free disk space was below the floor for starting jobs as it ended: the reason says so, and the next run starts once there is room.
   A check someone or the run's stop time stopped is not run again, nor is one that failed.
   A run at the base branch, a `cx.measure` and a session's `run_check` run once.
   The lander pauses too, so a landing check that never can run holds the units behind it for those minutes.
@@ -459,6 +467,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      When it matters which folder a command runs in, `wf::report::shell::placed` gives each command of a line with the folder a `cd` before it leads to, or none where that cannot be told.
      What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
      When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
+     To name a tool to a session someone opened, read what people are offered from `Hand::owner_jobs` and `Hand::owner_checks`, never from a lane's step, and ask `lane::session_is_served` whether its tool server runs.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
@@ -509,11 +518,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A piece may be split again by the same rule, and one whose approval the owner removed is not approved again.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
-   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns reasons by issue number.
+   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns holds by issue number.
    `ListedIssues::takeable` names the issues the lane that asks could take now.
    A hook that must never idle a lane leaves one of those free.
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.
    An owner's take by key passes such a hold.
+   Give each hold as an `IssueHold`: a hold stands for as long as its `cause` stays the same, so leave out of it what changes from look to look, such as which tests failed, and put that in `why`.
+   Let `why` say what ends the hold: `status` shows it as the standing fault `factory_hold` once the hold has stood for 10 minutes while a lane is idle with nothing else to take.
    To let `tracker exempt` pass it too, leave out the issues `tracker::exemptions` returns and still count them as left to take.
    A scheduled function that hands the queued units it holds to `Tracker::watch_held` gets news once the first in line has been held for more than an hour.
    A hook that fails holds nothing and logs `issue.holds_failed`.

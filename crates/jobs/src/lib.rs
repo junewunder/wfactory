@@ -39,8 +39,8 @@ pub use crate::line::{
     FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
 };
 pub use crate::machine::{
-    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
-    machine_file, parse_size,
+    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, config_dir,
+    is_slot_name, machine_file, parse_size,
 };
 pub use crate::machine_change::{
     Change, LastChange, Limit, NotChanged, change_limit, last_changes,
@@ -348,12 +348,7 @@ impl<'a> Jobs<'a> {
             Err(error) => {
                 let why = format!("launch_failed: {error}");
                 let outcome = Outcome {
-                    ending: Ending {
-                        ended: Ended::Lost { why },
-                        memory_peak: None,
-                        memory_held_peak: None,
-                        cpu_ns: None,
-                    },
+                    ending: Ending::from(Ended::Lost { why }),
                     ended_at: launched_at,
                     launch_failed_on: LaunchFailedOn::of(&spec, &error),
                 };
@@ -414,15 +409,18 @@ impl<'a> Jobs<'a> {
             None => EarlierRuns::default(),
         };
         let mut size = Size::of(request.memory_needed, earlier.peak);
-        let refused = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
-            Error::NoRoom(Box::new(NoRoom {
+        let no_room = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
+            Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: size.expected().cloned(),
                 slots: request.slots.clone(),
                 room,
                 standing,
                 lock_busy,
-            }))
+            })
+        };
+        let refused = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
+            Error::NoRoom(no_room(size, room, standing, lock_busy))
         };
         let without_promises = |disk, unseen: Option<String>| Room {
             disk,
@@ -487,13 +485,14 @@ impl<'a> Jobs<'a> {
         let asking = Asking::of(request, &self.prefix, before, &room.line, now);
         let standing = room.standing(&asking, &size, &request.slots);
         if room.refuses(size.declared(), &request.slots) || standing.lets_others_go_first() {
+            let no_room = no_room(&size, room, standing, None);
             if let Some(wait) = wait {
                 wait.stands_in_line(
                     &admission,
-                    asking.refused(request, earlier.peak, &room, &standing, now),
+                    asking.refused(request, earlier.peak, &no_room, now),
                 );
             }
-            return Err(refused(&size, room, standing, None));
+            return Err(Error::NoRoom(no_room));
         }
         took_up_its_rested_place(&admission, &room.line, &asking);
         let is_counted = size.expected().is_some() || !request.slots.is_empty();
@@ -715,7 +714,12 @@ impl<'a> Jobs<'a> {
                 };
                 let held_peak =
                     |ended_at| follow::held_peak_of_the_whole_run(self.os, job, ended_at);
-                let outcome = outcome(event, observed, now, held_peak);
+                let mut outcome = outcome(event, observed, now, held_peak);
+                if let Some(outcome) = &mut outcome
+                    && !outcome.ending.succeeded()
+                {
+                    outcome.ending.full_disk = Some(self.disk()).filter(DiskSpace::refuses);
+                }
                 self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
             }
         }
@@ -991,14 +995,9 @@ impl<'a> Jobs<'a> {
         let to = step(job.state, event)?;
         let outcome = to.is_final().then(|| {
             outcome.unwrap_or(Outcome {
-                ending: Ending {
-                    ended: Ended::Lost {
-                        why: format!("{event} gave no ending"),
-                    },
-                    memory_peak: None,
-                    memory_held_peak: None,
-                    cpu_ns: None,
-                },
+                ending: Ending::from(Ended::Lost {
+                    why: format!("{event} gave no ending"),
+                }),
                 ended_at: now,
                 launch_failed_on: None,
             })
@@ -1140,6 +1139,7 @@ fn outcome(
             memory_peak: end.and_then(|end| end.memory_peak),
             memory_held_peak: held_peak(ended_at),
             cpu_ns: end.and_then(|end| end.cpu_ns),
+            full_disk: None,
         },
         ended_at,
         launch_failed_on: None,
@@ -1169,6 +1169,7 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         memory_peak = outcome.ending.memory_peak,
         memory_held_peak = outcome.ending.memory_held_peak,
         cpu_ns = outcome.ending.cpu_ns,
+        full_disk = outcome.ending.full_disk.as_ref().map(tracing::field::display),
         "job.ended"
     );
 }

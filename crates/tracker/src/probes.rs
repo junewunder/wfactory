@@ -199,15 +199,47 @@ fn last_asked(probed: &Probed) -> Option<Timestamp> {
     }
 }
 
+const LAST_ANSWER: &str = "; the last answer was: ";
+
+fn last_answer(conn: &Connection, name: &str, arg: &str) -> Result<Option<String>, Error> {
+    Ok(match probed(conn, name, arg)? {
+        Probed::NotYet { why, .. } => Some(why).filter(|why| !why.is_empty()),
+        Probed::CouldNotTell { error, .. } => error
+            .split_once(LAST_ANSWER)
+            .map(|(_, answer)| answer.to_owned()),
+        Probed::NotYetChecked | Probed::Met { .. } => None,
+    })
+}
+
+fn beside_the_last_answer(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+    error: &str,
+) -> Result<String, Error> {
+    Ok(match last_answer(conn, name, arg)? {
+        Some(answer) => format!("{error}{LAST_ANSWER}{answer}"),
+        None => error.to_owned(),
+    })
+}
+
 fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Result<(), Error> {
+    let error = beside_the_last_answer(conn, name, arg, STILL_BEING_ASKED)?;
     conn.execute(
         "INSERT INTO probe (name, arg, checked_at, error) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, why = NULL
          WHERE probe.met_at IS NULL",
-        params![name, arg, now.as_millisecond(), STILL_BEING_ASKED],
+        params![name, arg, now.as_millisecond(), error],
     )?;
     Ok(())
 }
+
+const KEEP_AN_ANSWER_THAT_DIFFERS: &str = "
+    INSERT INTO probe_answer (probe, at, why)
+    SELECT probe.id, ?3, ?4 FROM probe
+    LEFT JOIN probe_answer AS last
+      ON last.id = (SELECT max(id) FROM probe_answer WHERE probe_answer.probe = probe.id)
+    WHERE probe.name = ?1 AND probe.arg = ?2 AND (last.id IS NULL OR last.why IS NOT ?4)";
 
 fn record(
     conn: &Connection,
@@ -220,15 +252,24 @@ fn record(
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
         Ok(Probing::NotYet { why }) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
-        Err(error) if error.is_empty() => (None, None, Some(String::from("it said nothing")), None),
-        Err(error) => (None, None, Some(error), None),
+        Err(error) => {
+            let error = match error.is_empty() {
+                true => "it said nothing",
+                false => &error,
+            };
+            let error = beside_the_last_answer(conn, name, arg, error)?;
+            (None, None, Some(error), None)
+        }
     };
-    conn.execute(
+    let recorded = conn.execute(
         "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why
          WHERE probe.met_at IS NULL",
         params![name, arg, at, error, met_at, detail, why],
     )?;
+    if recorded > 0 && error.is_none() {
+        conn.execute(KEEP_AN_ANSWER_THAT_DIFFERS, params![name, arg, at, why])?;
+    }
     let probed = probed(conn, name, arg)?;
     match &probed {
         Probed::Met { detail, .. } => {
@@ -329,7 +370,9 @@ impl<'store> Probes<'store> {
                     .err()
                     .map(|error| error.to_string())
                     .unwrap_or_default();
-                    if matches!(&before, Probed::CouldNotTell { error, .. } if *error == refused) {
+                    let recorded =
+                        beside_the_last_answer(self.store.sql()?, &name, &arg, &refused)?;
+                    if matches!(&before, Probed::CouldNotTell { error, .. } if *error == recorded) {
                         continue;
                     }
                     Err(refused)

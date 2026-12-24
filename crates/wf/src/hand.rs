@@ -17,6 +17,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) owner_checks: Vec<lane::OwnerCheck>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
+    pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) out: Output,
 }
 
@@ -61,6 +62,10 @@ impl<S> Hand<'_, S> {
                 root: self.root.as_deref(),
             },
         )
+    }
+
+    pub fn owner_jobs(&self) -> &[lane::Run] {
+        &self.owner_jobs
     }
 
     pub fn run_holds(&self, copy: &crate::RunCopy, rev: &str) -> crate::Holds {
@@ -158,6 +163,7 @@ impl Hand<'_, ()> {
             scopes: self.scopes,
             owner_checks: self.owner_checks,
             issue_queues: self.issue_queues,
+            owner_jobs: self.owner_jobs,
             out: self.out,
         })
     }

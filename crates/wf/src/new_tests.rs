@@ -13,9 +13,22 @@ use proof::{NewTests, Reading, new_tests, readings_table, tests_added};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::mcp::{JobTarget, Served, Server, TargetOf, target_args};
+use crate::mcp::{HarnessTool, JobTarget, Place, Served, Server, TargetOf, target_args};
 use crate::output;
 use crate::tool_answer::Answer;
+
+pub(crate) const TOOL: HarnessTool = HarnessTool {
+    name: NEW_TESTS_TOOL,
+    says: "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
+    lanes_sessions: true,
+    owners_sessions: |owners| owners.proves_new_tests,
+    place: |_| Place::AfterTheFactorys,
+    offer: |server| {
+        let copied_for = server.proves_new_tests_for()?;
+        Some(tool(&copied_for, server.job_targets))
+    },
+    call: |server, arguments| server.new_tests(arguments),
+};
 
 pub const IN_A_COPY: &str = "new-tests-in-a-copy";
 const THE_LAST_COMMIT: &str = "HEAD";
@@ -100,7 +113,7 @@ fn names(may_prove: &[Run]) -> Vec<&str> {
     may_prove.iter().map(|run| run.name.as_str()).collect()
 }
 
-pub fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
+fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
     let may_prove = copied_for.may_prove();
     let checks = names(&may_prove);
     let (files, base) = match copied_for {

@@ -1,0 +1,25 @@
+title = "Attach the unit an owner's session held to each follow-up it recorded"
+unit = "github:junewunder/wfactory#541"
+goal = "github:junewunder/wfactory#356"
+attempt = 1
+base = "e2a6c0163be041ac4bec467cab894967a3c47896"
+landed = "a0cd9b22dea673000dbe8193f367e52a4167d8bf"
+split = "development"
+also_told = "Each record gains the field `unit`: null, or an object with `id` (a number), `title`, `key` and `attempt` (a number).\n`unit` is written as null, not left out, when there is none.\n`id` and `attempt` are those in the log's events. `title` and `key` are the tracker's for that unit.\nRead the spans from the `event` table of the log database at `wf::log_path(state_dir)`, by the event names `session.handed` and `session.ended`. `event.at` is in microseconds.\nThe `fields` to rely on in both events are `unit`, `attempt`, `effect` and `holder`. `session.ended` also has `session`, and `thread` for a T3 Code thread. Any other field may be absent.\nA unit named in these events may have no row in the state database's `effect` table.\nA message typed at the very time a unit is taken carries that unit. One typed at the very time it ended does not.\n`follow_ups::collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected>` stays public with this signature.\nCalled on a `state_dir` with no log and no state database, `collect` succeeds and writes `unit` as null.\n`Collected`, `FOLDER`, `RECORDS_FILE` and `MAX_CALLS` stay public in `follow_ups` as they are.\nThe new command is `follow-ups list --unit ID`, where ID is the unit's number.\nIt prints `TITLE (ID)` on the first line, then the `at` of each of the unit's records, one a line, as in `2026-01-01T00:00:02Z`, with nothing else on the line.\nFor a unit with no records it prints the first line alone and succeeds.\nWith `--json` it prints one object with exactly `unit` (the id, a number), `title` and `times` (a list of those times as strings)."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "follow-ups", "-p", "wfactory", "--test", "collect", "--test", "follow_ups", "--", "--exact", "--skip", "only_follow_ups_between_the_handoff_and_submit_belong_to_the_unit"]
+time_limit = "30m"
+files = ["crates/follow-ups/tests/collect.rs", "crates/harness/tests/follow_ups.rs"]
+
+[sealed_check.results]
+names = ["a_broken_records_file_is_refused_without_quoting_it", "a_folder_with_no_transcript_is_refused", "a_line_that_cannot_be_read_is_counted_and_skipped", "a_message_before_the_first_call_is_no_follow_up", "a_message_sent_while_the_agent_works_is_read_from_its_attachment", "a_record_holds_the_session_the_time_the_text_and_the_calls_before", "a_reply_claude_code_wrote_itself_does_not_end_the_interruption", "a_session_with_one_typed_message_gives_no_record", "a_skill_is_kept_as_it_was_typed", "a_thread_uses_its_claude_session_and_lists_times_for_each_unit_separately", "collecting_again_adds_only_what_is_new_and_keeps_what_was_deleted", "only_the_last_calls_before_a_message_are_kept", "only_the_owner_can_read_the_records", "resuming_a_session_keeps_the_unit_on_follow_ups_since_the_first_handoff", "the_first_message_a_person_types_in_a_session_a_program_opened_is_a_follow_up", "the_reason_typed_with_a_refusal_is_a_follow_up_and_a_bare_refusal_is_not", "the_thread_id_cannot_stand_in_for_the_claude_session_id", "two_follow_ups_are_kept_once_and_only_in_their_folder", "what_a_program_put_in_the_session_is_not_typed"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:dd683c46fb4b090762e9f47c6fb89d01ffe7accb034f53eb92ec7abb69274b59"
+assignment = "sha256:86669b846c05f42775f5e8ba57716d46d595b7ddc182fd1bfcbc7ff3553048d4"
+given = "sha256:aa81df3115d1c8bd6706b7efe1131018f3ca5d859c9d84d2304ff5f1c9ff4a26"
+base_tree = "sha256:d6aeef77c4dd3359e436443ab510d2bde0c8028686d5fe361953e79b8ff77109"
+sealed_check = "sha256:002d796d9eba84368716917e4fd74ca2748f11550217ac3dd2984275ec71314e"

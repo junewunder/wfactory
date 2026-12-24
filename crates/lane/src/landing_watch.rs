@@ -65,7 +65,7 @@ const WAITED_FOR_THE_STACK_LANDER: &str = "
 fn a_late_one_is_left_for_the_stack_lander(store: &Store, now: Timestamp) -> Result<bool, Error> {
     let conn = store.sql()?;
     for passed in not_over(store)? {
-        if now.duration_since(passed.passed_at) >= LANDING_LIMIT
+        if now.duration_since(passed.could_land_since()) >= LANDING_LIMIT
             && conn.query_row(
                 WAITED_FOR_THE_STACK_LANDER,
                 params![
@@ -170,7 +170,7 @@ pub(crate) fn watch_landings(store: &mut Store, run: &Run, now: Timestamp) -> Re
     };
     let since = landed
         .into_iter()
-        .chain([oldest.passed_at])
+        .chain([oldest.could_land_since()])
         .fold(run.started_at, Timestamp::max);
     let mut asked = waiting.iter().filter(|one| one.asks_github).peekable();
     let known_not_landed = asked.peek().is_some()

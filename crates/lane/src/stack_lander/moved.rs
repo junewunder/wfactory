@@ -3,7 +3,7 @@ use crate::Error;
 use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
 use crate::latest_checks::{an_earlier_run_failed_or_was_held, holding_a_landing};
-use crate::pull_request::{CheckState, Standing, changes_asked_for, is_ancestor};
+use crate::pull_request::{AWAITS_A_REVIEW, CheckState, Standing, changes_asked_for, is_ancestor};
 
 const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion startedAt checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
 const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]? | .workflowName = .checkSuite.workflowRun.workflow.name]";
@@ -76,8 +76,13 @@ impl StackLander {
         if speaks_against.is_some() {
             return Ok(speaks_against);
         }
-        Ok((!changes_asked_for(&now.viewed, was).is_empty())
-            .then(|| format!("a review asks for changes to {was}")))
+        if !changes_asked_for(&now.viewed, was).is_empty() {
+            return Ok(Some(format!("a review asks for changes to {was}")));
+        }
+        Ok(now
+            .viewed
+            .awaits_a_review()
+            .then(|| format!("it {AWAITS_A_REVIEW} now")))
     }
 
     fn is_part_of(&self, was: &str, is: &str) -> Result<bool, Error> {

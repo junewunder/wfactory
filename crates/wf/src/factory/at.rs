@@ -225,7 +225,11 @@ impl Factory {
                 let why = refused.strip_prefix("error: ").unwrap_or(&refused).trim();
                 anyhow::anyhow!("nothing is planned, as {said} cannot be run: {why}")
             })?;
-        for (option, id) in [("--state-dir", "state_dir"), ("--by", "by")] {
+        for (option, id) in [
+            ("--state-dir", "state_dir"),
+            ("--by", "by"),
+            ("--machine", crate::on_machine::SENT_TO),
+        ] {
             if matches.value_source(id) == Some(ValueSource::CommandLine) {
                 anyhow::bail!(
                     "nothing is planned: give {option} before the --, and the planned command gets it too"

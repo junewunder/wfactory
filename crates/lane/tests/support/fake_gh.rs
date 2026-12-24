@@ -88,6 +88,32 @@ impl FakeGh {
         std::fs::write(at.join(id), by).unwrap();
     }
 
+    pub fn decides_on_reviews(&self, number: u64, decision: &str) {
+        std::fs::write(self.pr(number).join("review_decision"), decision).unwrap();
+    }
+
+    pub fn asks_for_reviews_by(&self, number: u64, user: &str, team: &str) {
+        let asked = format!(
+            r#"[{{"__typename":"User","login":"{user}"}},{{"__typename":"Team","name":"A team","slug":"{team}"}}]"#
+        );
+        std::fs::write(self.pr(number).join("review_requests"), asked).unwrap();
+    }
+
+    pub fn reviewed_by(&self, number: u64, login: &str, state: &str) {
+        let head = self.head_of(number);
+        let id = format!("PRR_{login}");
+        self.written(
+            &id,
+            &format!(
+                r#""author":{{"login":"{login}","__typename":"User"}},"editor":null,"lastEditedAt":null"#
+            ),
+        );
+        let review = format!(
+            r#"[{{"id":"{id}","author":{{"login":"{login}"}},"body":"I looked","state":"{state}","commit":{{"oid":"{head}"}}}}]"#
+        );
+        std::fs::write(self.pr(number).join("reviews"), review).unwrap();
+    }
+
     pub fn hook_before(&self, command: &str, script: &str) {
         let hook = self.state.join(format!("before-{command}"));
         os::write_program(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();

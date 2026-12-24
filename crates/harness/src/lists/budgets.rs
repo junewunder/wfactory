@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const FILE: &str = "xtask/test_budgets.toml";
 
+const MOST_TOGETHER: &str = "most_together";
+
 type Budgets = BTreeMap<String, u32>;
 
 pub fn merged(sides: [&str; 3], is_a_file: impl Fn(&str) -> bool) -> Option<String> {
@@ -10,22 +12,33 @@ pub fn merged(sides: [&str; 3], is_a_file: impl Fn(&str) -> bool) -> Option<Stri
     let tests: BTreeSet<&String> = base.keys().chain(pr.keys()).collect();
     let merged = tests
         .into_iter()
-        .filter(|test| is_a_file(test))
+        .filter(|test| *test == MOST_TOGETHER || is_a_file(test))
         .filter_map(|test| {
             let [base, ancestor, pr] = [&base, &ancestor, &pr].map(|side| side.get(test).copied());
-            Some((test.clone(), budget(base, ancestor, pr)?))
+            let both_changed = if test == MOST_TOGETHER {
+                Ord::min
+            } else {
+                Ord::max
+            };
+            Some((test.clone(), budget([base, ancestor, pr], both_changed)?))
         })
         .collect();
     Some(written(&merged))
 }
 
-fn budget(base: Option<u32>, ancestor: Option<u32>, pr: Option<u32>) -> Option<u32> {
+fn budget(
+    [base, ancestor, pr]: [Option<u32>; 3],
+    both_changed: fn(u32, u32) -> u32,
+) -> Option<u32> {
     if base == ancestor {
         pr
     } else if pr == ancestor {
         base
     } else {
-        base.max(pr)
+        match (base, pr) {
+            (Some(base), Some(pr)) => Some(both_changed(base, pr)),
+            _ => base.or(pr),
+        }
     }
 }
 
@@ -39,8 +52,11 @@ fn read(text: &str) -> Option<Budgets> {
 }
 
 fn written(budgets: &Budgets) -> String {
-    budgets
+    let mut files = budgets.clone();
+    let most = files.remove(MOST_TOGETHER);
+    files
         .iter()
         .map(|(test, seconds)| format!("\"{test}\" = {seconds}\n"))
+        .chain(most.map(|most| format!("{MOST_TOGETHER} = {most}\n")))
         .collect()
 }

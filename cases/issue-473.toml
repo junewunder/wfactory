@@ -1,0 +1,25 @@
+title = "Run a command on a candidate with chosen paths as they were at another revision, then put the tree back"
+unit = "github:junewunder/wfactory#473"
+goal = "github:junewunder/wfactory#348"
+attempt = 1
+base = "60a421648c54de387943d9ed538116d2d4d80a9c"
+landed = "73441d1e205272ad2caa83cd937f5492502e291b"
+split = "development"
+also_told = "The package in `crates/proof` is named `proof`, a library, with `tempfile` among its dev-dependencies.\nAt its root it exports:\n`pub struct WithBase<'a> { pub base: &'a str, pub paths: &'a [OsString], pub command: &'a [OsString] }`\n`pub fn with_base(dir: &Path, asked: &WithBase<'_>) -> anyhow::Result<u8>`\n`with_base` does the whole run, from the refusals to putting the tree back.\n`dir` is a directory in the candidate's checkout. `paths` are relative to it, and the command runs in it.\n`command` is the program followed by its arguments.\n`Ok` holds the command's exit status. A command ended by a signal has no status, and that is an `Err`.\nThe error for a program that cannot be started holds `cannot start <program>`, such as `cannot start ./absent`.\nThe command line is `wfactory proof with-base --base <rev> --path <path> --path <path> -- <command> <args>`, with one `--path` for each path.\nIt works on the checkout of the directory it is run in.\nThe command's stdout is passed through, and `proof with-base` prints nothing of its own on stdout.\nIts own errors go to stderr.\nThe error for an unknown revision holds the revision in double quotes and then `names no commit`, such as `\"absent\" names no commit`."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "wfactory", "-p", "proof", "--test", "proof", "--test", "with_base", "--", "--exact", "--skip", "a_command_that_moves_head_gets_no_status_and_the_files_are_still_put_back", "--skip", "a_file_and_a_directory_that_trade_places_are_put_back", "--skip", "a_named_path_is_the_bases_the_others_are_the_candidates_and_an_added_one_is_absent", "--skip", "a_path_neither_side_has_is_refused", "--skip", "a_process_the_command_leaves_behind_is_ended_before_the_tree_is_put_back", "--skip", "a_run_told_to_stop_ends_its_command_and_puts_the_tree_back", "--skip", "a_run_told_who_acts_for_the_owner_is_refused_with_no_verdict", "--skip", "a_tree_that_is_not_clean_is_refused_even_when_git_was_told_not_to_look", "--skip", "an_ignored_or_unnamed_file_in_the_way_is_refused_and_kept"]
+time_limit = "30m"
+files = ["crates/harness/tests/proof.rs", "crates/proof/tests/with_base.rs"]
+
+[sealed_check.results]
+names = ["a_command_that_cannot_start_or_dies_of_a_signal_has_no_status_and_the_tree_is_put_back", "an_unknown_revision_a_dirty_tree_and_a_state_that_cannot_open_give_no_verdict", "paths_and_the_command_are_relative_to_the_directory_and_never_patterns", "the_command_sees_the_bases_named_paths_and_its_status_is_passed_on", "whatever_the_command_does_to_the_tree_and_index_is_undone_and_its_status_kept"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:c48676bf9ea3f266b6b5fc54c01648a7030e8d0b0b7521ada5d4e7441898f66c"
+assignment = "sha256:0bf06ac8d7459ed805400db4f80ddf3e2105804fa411d497698aaabb0819a920"
+given = "sha256:0598101a0d1017f1588cd88cf58c6118acd5c19831bd908b4df1104ac7d3959f"
+base_tree = "sha256:f529439cfba79b3e1b790ce5fca77d853b3bc93681de47b52d3c1aa440e29580"
+sealed_check = "sha256:f6ad544447007c35b96ddd6eb3774d11139a4482778d164c25c26ffe3889dbb4"

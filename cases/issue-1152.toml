@@ -1,0 +1,25 @@
+title = "`cargo xtask lint` runs only the lints that read files, in seconds"
+unit = "github:junewunder/wfactory#1152"
+goal = "github:junewunder/wfactory#1145"
+attempt = 1
+base = "c540e0833ed9ff97e146cf805c7d9cd0faface40"
+landed = "79e78d071abe93280502d785ff0341a857b0c352"
+split = "development"
+also_told = "The verb is `lint`, run as `cargo xtask lint`.\nIn `xtask/src/main.rs`, `VERBS` holds it as `Verb::new(\"lint\", ...)`, with `Verb::new(\"lint\",` on one line.\nA `bash` block of `README.md` holds this line once, and `README.md` does not name the command above it:\n`cargo xtask lint    # only its steps that read files, in seconds`\nThe number of spaces before `#` is free. The words after it are exact.\nThe README's line for `cargo xtask check` stays as it is.\nA new file, `xtask/src/failed_lint.txt`, holds a sample of what a failed `cargo xtask check` prints to stderr.\nThe sample is for a check where the docs lint is the only step that fails, and its only fault is one entry of `docs/decisions.md` with too many words.\nIt holds the output exactly as printed, from the line that starts with `Error: docs lint: ` to the last line.\nThe entry's title in it is made up.\nThe docs lint's own message keeps its present wording."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "mining", "-p", "toy", "--test", "sent_back", "--test", "readme"]
+time_limit = "30m"
+files = ["crates/mining/tests/sent_back.rs", "examples/toy/tests/readme.rs"]
+
+[sealed_check.results]
+names = ["a_failed_lint_counts_under_its_own_message_and_not_under_the_hint_after_it", "a_failure_with_no_telling_line_counts_as_unrecognized_under_its_own_check", "a_gates_message_groups_whatever_paths_numbers_and_quoted_text_it_holds", "a_lint_is_known_by_its_note_and_later_errors_of_the_same_message_join_it", "a_step_with_no_exit_code_counts_under_the_reason_wf_recorded", "a_step_with_no_verdict_a_pass_or_a_run_at_the_base_is_not_counted", "a_test_is_read_from_the_gates_list_or_else_from_cargos_and_a_flaky_one_is_not", "an_edited_added_or_removed_readme_command_is_named", "an_entry_edited_along_with_the_readme_still_fails_on_a_flag_or_binary_that_is_gone", "every_command_in_the_readme_does_what_it_says_for_a_stranger_offline", "examples_show_the_line_as_printed_from_each_unit_before_a_second_of_one", "one_lint_in_three_units_is_one_group_above_one_test_a_unit_failed_five_times", "recorded_failure_names_are_used_over_the_output_and_meet_the_same_tests_read_from_it", "the_readme_counts_the_functions_the_toy_has"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:0188852146e5a75d47c7be89ccd7dec8239e9b0d2bf05249a42964a9449618b9"
+assignment = "sha256:3f752b0b48683ffe311d540c68cb17cc958e712cacd3c89a5b14681ed1819aaa"
+given = "sha256:d8ed85e085a43fed9f1efaf4da92696fad6bf159c6cce9a8e4da7f12d9ab2b0e"
+base_tree = "sha256:157739db9841f45981d88f37d58e25b2c11622dd014deaf51c1fccc9d6cbed59"
+sealed_check = "sha256:7070bc1b508394ade5873d616a82bfd80b56a74ede38a0d6f754e8b2aac2dba2"

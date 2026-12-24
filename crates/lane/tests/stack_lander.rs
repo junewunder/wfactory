@@ -560,7 +560,7 @@ fn a_run_cancelled_on_the_checked_head_because_a_new_one_was_pushed_withdraws_no
 #[test]
 fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the_next_stack() {
     type Withdraws = fn(&Stacks);
-    let withdrawn: [(&str, Withdraws); 12] = [
+    let withdrawn: [(&str, Withdraws); 13] = [
         ("was rewritten", |stacks| {
             let from = support::git(&stacks.writer, &["rev-parse", "origin/main"]);
             let origin = &stacks.harness.origin;
@@ -578,6 +578,9 @@ fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the
             );
             stacks.gh.written("PRR_1", r#""author":{"login":"reviewer","__typename":"User"},"editor":null,"lastEditedAt":null"#);
             std::fs::write(stacks.gh.pr(2).join("reviews"), review).unwrap();
+        }),
+        ("waits for an approving review now", |stacks| {
+            stacks.gh.decides_on_reviews(2, "REVIEW_REQUIRED");
         }),
         ("was closed", |stacks| {
             stacks.gh.run(&["pr", "close", "2"]);
@@ -721,6 +724,22 @@ fn only_a_finished_pull_request_of_the_factory_lands() {
     for number in 1..finished {
         stacks.assert_left(number);
     }
+}
+
+#[test]
+fn one_whose_required_review_is_missing_is_in_no_stack_until_github_calls_it_approved() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(3, None);
+    stacks.gh.decides_on_reviews(1, "APPROVED");
+    stacks.gh.decides_on_reviews(2, "REVIEW_REQUIRED");
+    stacks.gh.reviewed_by(2, "passer-by", "APPROVED");
+    assert_eq!(landings(&stacks.round()), [[1, 3]]);
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.gates(), 1);
+    stacks.gh.decides_on_reviews(2, "CHANGES_REQUESTED");
+    assert!(stacks.round().did_nothing());
+    stacks.gh.decides_on_reviews(2, "APPROVED");
+    assert_eq!(landings(&stacks.round()), [[2]]);
 }
 
 #[test]
@@ -3509,4 +3528,53 @@ fn a_merge_by_hand_during_a_check_is_logged_with_the_time_the_check_had_taken() 
     stacks.finishes("one.txt");
     let (_, capture) = captured(|| stacks.round());
     assert!(capture.named("stack_lander.merged_by_hand").is_empty());
+}
+
+#[test]
+fn a_gate_that_fails_on_a_full_disk_runs_again_in_the_same_round_and_blames_nobody() {
+    for others in [0, 3] {
+        let stacks = Stacks::new();
+        stacks.finishes_parts(1 + others, None);
+        let mut lander = stacks.lander();
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                let gated = stacks.gate(asked);
+                std::fs::write(asked.tree.join("left-behind"), "half a build").unwrap();
+                Ok::<_, lane::Error>(match stacks.gates() {
+                    1 => Gated::DiskFull {
+                        why: String::from("the disk was full"),
+                    },
+                    _ => gated,
+                })
+            })
+            .unwrap();
+        assert_eq!(round.landed.len(), 1, "{round:?}");
+        assert_eq!(round.no_verdict, None);
+        assert!(round.without_a_verdict.is_empty(), "{round:?}");
+        assert_eq!(stacks.gates(), 2, "the branch is not checked by itself");
+        assert_eq!(stacks.failures_posted(), 0);
+    }
+}
+
+#[test]
+fn a_gate_that_fills_the_disk_every_time_is_given_up_without_blame() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(2, None);
+    let round = stacks
+        .lander()
+        .round(&mut |asked: &ToGate<'_>| {
+            stacks.gate(asked);
+            Ok::<_, lane::Error>(Gated::DiskFull {
+                why: String::from("the disk was full"),
+            })
+        })
+        .unwrap();
+    let why = round.no_verdict.unwrap();
+    assert!(
+        why.contains("no verdict in 4 tries") && why.ends_with("the disk was full"),
+        "{why}"
+    );
+    assert!(round.sent_back.is_empty());
+    assert_eq!(stacks.gates(), 4);
+    assert_eq!(stacks.failures_posted(), 0);
 }

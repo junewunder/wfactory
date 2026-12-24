@@ -1,0 +1,25 @@
+title = "Starting a job does not hold the machine's admission lock while the service manager answers"
+unit = "github:junewunder/wfactory#1656"
+goal = "github:junewunder/wfactory#1656"
+attempt = 1
+base = "e50592857d37b0af52501ce1f6c2ce34378c78a4"
+landed = "40e7966796eaf2686eaf411f229a4e32886051ef"
+split = "held-out"
+also_told = "Names in the `os` crate, all public and exported from its root:\n- `Promised` gains one field, `started: bool`. Its other fields stay as they are.\n- `JobSpec`, `Unreachable`, `Admission::take` and the `Systemd::with_...` functions stay as they are.\n- `Reserved` is a struct with exactly the fields `promised: Promised`, `at: jiff::Timestamp` and `launcher_gone: bool`. It derives at least `Debug` and `PartialEq`.\n- `Admission::reserve(&self, spec: &JobSpec)` returns a `Result`. Its `Ok` value owns the reservation, borrows nothing from the `Admission`, and removes the reservation when dropped.\n- `Admission::clear(&self, name: &JobName)` returns a `Result` and removes the reservation of that name.\n- Both errors implement `Debug`.\n- The trait `Os` gains `fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>`. `Systemd` reads there the reservations that belong to its admission lock.\n- Reservations are files in a folder beside the lock file, named like it with the extension `reserved`: `admission.lock` has `admission.reserved`.\n- The folder holds nothing but reservations, and it stays when the last one is removed.\n- With no such folder, `reserved()` is `Ok` with an empty list.\n- In a `Reserved`, `at` is the spec's `launched_at`, and `launcher_gone` says whether the process that made it is gone.\n- Its `promised` has `started: false`, `held: Memory::Known { bytes: 0 }` and `peak: None`. The other fields carry the spec's values."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "os", "--test", "reservation", "--test", "systemd", "--", "--exact", "--skip", "a_reservation_no_process_holds_says_its_launcher_is_gone_until_an_admission_clears_it", "--skip", "a_reservation_that_names_no_need_is_an_error_that_names_its_file"]
+time_limit = "30m"
+files = ["crates/os/tests/reservation.rs", "crates/os/tests/systemd.rs"]
+
+[sealed_check.results]
+names = ["a_job_whose_start_waits_behind_another_unit_is_not_started_and_already_holds_what_it_promised", "a_reservation_made_under_the_lock_is_read_back_whole_after_it_and_is_gone_once_dropped"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:6e0578f032acc062aeb912e9ec78c09673c6ff653f6e7cde1a9735430a8db266"
+assignment = "sha256:1a4c0125ce798bf709fa7ed1cf567e91f014f20768116d2385d66eab00fd1c31"
+given = "sha256:2f018b76b6cba6cb37d3235b449c0ee99884142291106a70d91760469f3fcecf"
+base_tree = "sha256:601b57fa3a0eaa0926132c9ac75fbfbf8b95b626b3b6f88c971841019165b079"
+sealed_check = "sha256:7025a983fc8b7d24e10fffd0edd0d72adfe6ca8681ce18dd5c9fe92c30817f0d"

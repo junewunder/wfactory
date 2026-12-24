@@ -68,6 +68,7 @@ mod numbered;
 mod observe;
 mod old_spelling;
 mod on_no_branch;
+mod open_failure;
 mod outage;
 mod owner;
 mod owner_calls;
@@ -207,7 +208,7 @@ pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
 pub use crate::issue_queue::{
-    HoldsFn, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
+    HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, in_lane_order, issue_order,
 };
 pub use crate::issues::{
@@ -247,6 +248,7 @@ pub use crate::needed_checks::{
 };
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::on_no_branch::sessions_work_on_no_branch;
+pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
@@ -263,9 +265,9 @@ pub use crate::preview::{
 };
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
-    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FIX_HEADING, FailedCheck, FixGate,
-    GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened,
-    PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
+    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FAILED_BEFORE_FINDINGS, FIX_HEADING,
+    FailedCheck, FixGate, GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges,
+    OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
     PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid,
     PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
     STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
@@ -333,7 +335,7 @@ pub use crate::taken_by::{
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
-    HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
+    JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
     READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
     SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
@@ -362,7 +364,7 @@ pub use crate::work::{
     Watched, attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
     expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
     hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
-    stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
+    session_is_served, stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
@@ -674,6 +676,7 @@ pub struct Cx<'a> {
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
     gates_fixes: Option<pull_request::GatesFixes>,
+    runs_again: Option<open_failure::RunsAgain>,
     files_further: Option<further_findings::FilesFurther>,
     moved_base_rounds: u32,
     fence: Fence,
@@ -710,6 +713,7 @@ impl<'a> Cx<'a> {
             next_seq: 0,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            runs_again: None,
             files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Claim,
@@ -754,6 +758,7 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            runs_again: None,
             files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Candidate(entry.candidate),

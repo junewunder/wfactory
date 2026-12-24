@@ -14,6 +14,7 @@ pub mod first_look;
 pub mod guard;
 mod hand;
 pub mod hook;
+mod hosts;
 mod install;
 mod issue_needs;
 mod job;
@@ -26,6 +27,7 @@ mod meant;
 mod move_back;
 mod needed_checks;
 mod new_tests;
+mod on_machine;
 mod opened;
 mod output;
 mod owner_take;
@@ -63,7 +65,7 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::logging::log_path;
-pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope};
+pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope, harness_tools};
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
@@ -81,7 +83,7 @@ pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CallRefused, Candidate, Check,
     Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound,
-    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
+    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueHold,
     IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf,
     LaneKind, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
     Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,

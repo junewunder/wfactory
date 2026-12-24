@@ -3554,7 +3554,7 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
 
 fn holds_as_the_state_directory_says(
     listed: &lane::ListedIssues<'_>,
-) -> Result<BTreeMap<u64, String>, String> {
+) -> Result<BTreeMap<u64, lane::IssueHold>, String> {
     let numbers: Vec<u64> = listed.open.iter().map(|issue| issue.number).collect();
     let units: i64 = listed
         .store
@@ -3570,7 +3570,10 @@ fn holds_as_the_state_directory_says(
     .map_err(|e| e.to_string())?;
     match std::fs::read_to_string(listed.state_dir.join("hold")) {
         Ok(why) if why == "broken" => Err(why),
-        Ok(why) => Ok(BTreeMap::from([(62, why), (99, "not listed".into())])),
+        Ok(why) => Ok(BTreeMap::from([
+            (62, why.into()),
+            (99, String::from("not listed").into()),
+        ])),
         Err(_) => Ok(BTreeMap::new()),
     }
 }
@@ -3584,7 +3587,7 @@ const WRITES_A_HOOK_MAY_TRY: [&str; 4] = [
 
 fn tries_to_write_to_the_store(
     listed: &lane::ListedIssues<'_>,
-) -> Result<BTreeMap<u64, String>, String> {
+) -> Result<BTreeMap<u64, lane::IssueHold>, String> {
     let refused = WRITES_A_HOOK_MAY_TRY
         .iter()
         .filter(|sql| {
@@ -3771,7 +3774,7 @@ fn an_issue_written_or_edited_by_an_account_the_factory_does_not_read_is_held_ba
         assert!(
             holds
                 .values()
-                .all(|why| why.contains("copy it into an issue of your own"))
+                .all(|hold| hold.why.contains("copy it into an issue of your own"))
         );
         for _ in 0..3 {
             held.work_once();
@@ -4649,15 +4652,17 @@ fn a_factorys_own_holds_do_not_replace_the_hold_on_another_accounts_issue() {
     let mut held = HeldQueue::asking(
         |listed| {
             let numbers = listed.open.iter().map(|issue| issue.number);
-            Ok(numbers.map(|n| (n, String::from("not today"))).collect())
+            Ok(numbers
+                .map(|n| (n, String::from("not today").into()))
+                .collect())
         },
         "",
     );
     written_by_others(&mut held, WordsFrom::SignedInAccount);
     let holds = listed(&held).unwrap().factory_holds;
-    assert_eq!(holds[&61], "not today");
+    assert_eq!(holds[&61].why, "not today");
     assert!(
-        holds[&62].contains("copy it into an issue of your own"),
+        holds[&62].why.contains("copy it into an issue of your own"),
         "{holds:?}"
     );
 }

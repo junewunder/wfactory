@@ -109,7 +109,7 @@ fn cgroup_of_unit<'text>(cgroups: &'text str, unit: &str) -> Option<&'text str> 
 mod tests {
     use std::path::Path;
 
-    use super::{Followed, cgroup_of_unit, processes_in, running_in};
+    use super::{Followed, MEMORY_IN_USE, cgroup_of_unit, processes_in, running_in};
     use crate::held::CGROUPS;
     use crate::{InUse, JobName, Observed, Process};
 
@@ -151,12 +151,20 @@ mod tests {
         assert_eq!(processes_in("another.service", own, root.path()), None);
     }
 
+    fn innermost_that_counts_memory(group: &str) -> &str {
+        Path::new(group)
+            .ancestors()
+            .find(|group| Path::new(CGROUPS).join(group).join(MEMORY_IN_USE).is_file())
+            .and_then(|group| group.file_name()?.to_str())
+            .unwrap()
+    }
+
     #[test]
     fn a_later_process_with_the_main_processs_number_is_not_taken_for_it() {
         let own = Process::running(std::process::id()).unwrap();
         let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
-        let unit = cgroups.trim().rsplit('/').next().unwrap();
         let root = Path::new(CGROUPS);
+        let unit = innermost_that_counts_memory(cgroups.trim().strip_prefix("0::/").unwrap());
         assert!(
             matches!(running_in(unit, own, root, &unread), Some(Observed::Running { pid, .. }) if pid == own.pid),
             "{cgroups}"

@@ -345,13 +345,17 @@ impl GateJobs<'_> {
             });
         };
         let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
+        let ended_by_itself_or_its_limit =
+            timed_out || matches!(ending.ended, Ended::Exited { .. });
+        let full_disk = ended_by_itself_or_its_limit && ending.full_disk.is_some();
         Ok(
-            match lane::verdict_of(&ending.ended, timed_out, check.time_limit) {
+            match lane::verdict_of(ending, timed_out, check.time_limit) {
                 Judged::Pass => Gated::Passed { job: job.id },
                 Judged::Fail { why, .. } => Gated::Failed {
                     why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,
                 },
+                Judged::NoVerdict { why } if full_disk => Gated::DiskFull { why },
                 Judged::NoVerdict { why } => Gated::NoVerdict { why },
             },
         )

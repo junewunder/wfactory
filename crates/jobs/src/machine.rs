@@ -40,13 +40,16 @@ enum Size {
     Words(String),
 }
 
-pub fn machine_file() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"));
-    config.join(MACHINE_FILE)
+        .unwrap_or_else(|| PathBuf::from(".config"))
+}
+
+pub fn machine_file() -> PathBuf {
+    config_dir().join(MACHINE_FILE)
 }
 
 impl MachineLimits {

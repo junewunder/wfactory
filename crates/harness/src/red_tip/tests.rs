@@ -106,6 +106,9 @@ impl Queue {
             .listing(&issues, &self.harness.store(), self.harness.clock.now())
             .unwrap()
             .factory_holds
+            .into_iter()
+            .map(|(number, hold)| (number, hold.why))
+            .collect()
     }
 
     fn jobs(&self) -> usize {

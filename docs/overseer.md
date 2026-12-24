@@ -83,9 +83,9 @@ The owner wants you to start threads and lanes for such problems, so you need no
    Say what needs the owner, or that nothing does, then what runs, what is stuck and what you are doing about it.
    Make the `daily_report` call you were handed; if `list_scheduled_tasks` shows a task with its title, pass that task's `scheduledTaskId` and keep its hour.
 3. **Schedule the backstop, then wait.**
-   Call `schedule_task` with the backstop's `arguments` as they stand, once per start or takeover, and delete any backstop of an earlier one.
-   A turn that fails starts no wait, and only the backstop wakes you then.
-   Run the wait command in the background so its exit wakes you, in Claude Code with `run_in_background` and `t3_background_wait` on its id.
+   Call `schedule_task` with the backstop's `arguments` as they stand, once per start or takeover, and delete any earlier one.
+   Only the backstop wakes you after a turn that fails.
+   Run the wait command in the background so its exit wakes you, in Claude Code with `run_in_background`, `timeout: 7200000` (the default kills it after 30 minutes) and `t3_background_wait` on its id.
    Add `--minutes 50` if your prompt cache lasts an hour: a later wake pays for the whole conversation again.
    If your harness has no scheduler, tell the owner that a failed turn ends the oversight.
 4. **On each wake, handle every item, then step back if it is time, then go to step 3.**

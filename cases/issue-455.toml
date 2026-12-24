@@ -1,0 +1,25 @@
+title = "Log the calls of an owner's session that took no unit when its server ends"
+unit = "github:junewunder/wfactory#455"
+goal = "github:junewunder/wfactory#356"
+attempt = 1
+base = "f10c1eb37717e005814c85d3c1b8252b59e87635"
+landed = "bb08b265da0df02bd7b2c3cf5f57b0d4974c1fe3"
+split = "development"
+also_told = "Names to use, exactly as written:\n- The kind `report tools` lists these sessions under: `owner-session`.\n- All the calls logged under one holder are one session of that kind in `report tools`.\n- One event per copied call: `owner_session.tool`.\n- Its fields: `holder`, `n`, `tool`, `input`. `n`, `tool` and `input` hold what they hold in `session.tool`.\n- One event per server that copied calls: `owner_session.ended`.\n- Its fields: `holder`, `tool_calls` (how many calls that server logged), `workspace` (the session's checkout).\n- `report tools` shows the paths these sessions read relative to `workspace`.\n- `holder` is the session's holder name as `SessionIds::holder` gives it: `claude-session-<id>` or `t3-thread-<id>`.\n- The event of a server with no session id: `owner_session.calls_not_copied`.\n- Its field `why` starts with `it had nothing to read`.\n- It is the only event with a name starting `owner_session.` that such a server logs."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "tool-factory", "--test", "take", "--", "--exact", "--skip", "a_unit_held_when_a_server_ends_leaves_its_calls_to_the_submit_through_the_next_server", "--skip", "of_two_servers_running_at_once_for_one_session_only_the_one_with_its_lock_copies_its_calls"]
+time_limit = "30m"
+files = ["examples/tool-factory/tests/take.rs"]
+
+[sealed_check.results]
+names = ["a_claude_code_session_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends", "a_claude_code_session_with_no_transcript_leaves_a_warning_and_its_unit_lands", "a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind", "a_server_with_no_session_id_logs_once_that_it_had_nothing_to_read", "a_session_closed_after_the_store_moved_under_it_has_its_calls_in_the_report", "a_session_that_went_on_after_its_submit_has_each_call_once_under_the_unit_or_the_owner", "a_t3_thread_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends", "a_t3_thread_with_a_claude_code_session_id_too_has_its_calls_read_from_t3s_store", "a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands", "a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind", "two_servers_for_one_session_in_turn_log_each_call_once"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:4b135af117d90449ae965ddb74961059ecf31f9407d540912fa19c35631bb476"
+assignment = "sha256:1259c5863720bb3c295995986a9288fd1b1ec875e4532e85f7959a51ecafbb8c"
+given = "sha256:5e0b09c83452cb72c9d7d39da9ba462dd741855267ed034229d252e7d3ba18a2"
+base_tree = "sha256:153481366ecfda589aaae87a55801d4528afd418acb8fd0151733c07cc3cd054"
+sealed_check = "sha256:5c39b7d026cdfc33017adb96629be64bcff77ef4ae211cb257dcaa5fffeead1d"

@@ -184,7 +184,7 @@ impl Factory {
 
     fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
-        let owner_checks = self.owner_checks.clone();
+        let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
         let issue_queues = self.issue_queues();
         move |state_dir| Surroundings {
             state_dir,
@@ -192,6 +192,7 @@ impl Factory {
             gh: gh.clone(),
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),
+            owner_jobs: owner_jobs.clone(),
             issue_queues: issue_queues.clone(),
         }
     }

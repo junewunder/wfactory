@@ -1,0 +1,25 @@
+title = "Refuse a tracked experiment record that does not parse, reuses an id or points at nothing"
+unit = "github:junewunder/wfactory#404"
+goal = "github:junewunder/wfactory#344"
+attempt = 1
+base = "9a417824286015e9db2eec129f9de9667886aa50"
+landed = "c90ff290421f1c9ef719523a26c38c460491f05b"
+split = "held-out"
+also_told = "All of this is in `crates/experiments`; `New`, `Records::of_checkout` and `Records::create` keep their names and arguments.\n`Records::all(&self) -> Result<Vec<Record>, Problems>` is the loader.\n`pub struct Problems(pub Vec<Error>)` holds one entry per problem, and each entry's `Display` is its message.\n`Problems` implements `Debug` and `Display`.\nEvery message holds the path of its file, such as `experiments/E-002.toml`.\nThe messages `Error` has now for a bad file name, another id and a file that does not parse keep their words.\nThe other messages hold these words, with the ids and names of the case at hand:\nOne missing record: `E-002.toml is missing while E-003 exists`, `close it as abandoned` and `give E-003 the id E-002`.\nSeveral missing in a row are one problem: `E-002.toml to E-003.toml are missing while E-004 exists`, `restore each deleted record` and `give E-004 the id E-002`.\nThe path in that message is that of the first missing record.\nA shared name is one problem, on the record with the higher id: `E-002.toml has or had the name`, then `which E-001 has or had too`, and `give it a name no other`.\n`Records::create` returns an error with `which E-001 has or had too` for a name in use.\nA parent that is not there: `E-002.toml has the parent E-009, which does not exist` and `correct the parent's id`.\nA loop of parents is one problem, on its lowest id, and is written from that id: `E-002 -> E-003 -> E-002`, with `remove the parent`.\nAn open or running record with a conclusion: `E-004.toml is open and already has its next`, where `next` is the key found."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "experiments", "--test", "problems", "--", "--exact", "--skip", "a_closed_record_needs_each_part_of_its_conclusion_and_no_other_record_has_one"]
+time_limit = "30m"
+files = ["crates/experiments/tests/problems.rs"]
+
+[sealed_check.results]
+names = ["a_checkout_without_experiments_and_one_that_keeps_every_rule_have_no_problem", "a_gap_is_refused_wherever_it_is_with_advice_to_close_as_abandoned", "a_hand_written_record_whose_id_is_not_its_file_name_is_refused", "a_loop_of_parents_is_refused_once_however_many_lead_into_it", "a_name_another_record_has_or_had_is_refused_ignoring_case", "a_new_experiment_under_a_used_name_is_refused_and_writes_nothing", "a_parent_that_does_not_exist_is_refused_but_one_that_does_not_parse_exists", "every_problem_of_a_tree_is_reported_in_one_run"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:a5c1cac7d58278d46e6d5126518be2bc99292c8216febf1189b4d67b5fc1df96"
+assignment = "sha256:09c448d77b70c06da97e5376ddfd93b9afcb57c3e44c0a3982c00bbe168f237a"
+given = "sha256:fb73083d51fca1aab982b52e0d6fab83a46ce15c101827cf54a845c596908c7a"
+base_tree = "sha256:8a196a41808ae1332a29b1290801a96cdce4241ae3ec7b55146b4783f19d1cfe"
+sealed_check = "sha256:508e37677cf6877a6b2709567dd6da8b45229ae5f19ff63b3c43358a1ea3b747"

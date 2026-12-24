@@ -448,3 +448,83 @@ fn a_journal_written_under_another_setting_replays_as_it_was_written() {
         assert_eq!(starts_of(&harness, SUITE).len(), exits.len());
     }
 }
+
+const ROOMY: os::Disk = os::Disk {
+    free: 500 << 30,
+    total: 1000 << 30,
+};
+const FULL: os::Disk = os::Disk {
+    free: 1 << 30,
+    ..ROOMY
+};
+
+#[test]
+fn a_check_that_fails_on_a_full_disk_runs_again_once_there_is_room_and_no_session_fixes_it() {
+    let harness = Harness::new();
+    Tracker::new(&mut harness.store())
+        .add("fix the greeting", "Fix it.", "unit", harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let (runs, reads_since_full) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let is_full = Arc::new(Mutex::new(false));
+    harness.os.on_disk({
+        let (reads, is_full) = (reads_since_full.clone(), is_full.clone());
+        move || {
+            let mut is_full = is_full.lock().unwrap();
+            if *is_full && reads.fetch_add(1, Ordering::SeqCst) == 4 {
+                *is_full = false;
+            }
+            Ok(if *is_full { FULL } else { ROOMY })
+        }
+    });
+    harness.check_does(SUITE, {
+        let (runs, is_full) = (runs.clone(), is_full.clone());
+        move |_| {
+            let mut is_full = is_full.lock().unwrap();
+            assert!(!*is_full, "the check started on a full disk");
+            let first = runs.fetch_add(1, Ordering::SeqCst) == 0;
+            *is_full = first;
+            vec![exited(i32::from(first))]
+        }
+    });
+    let (settled, capture) = captured(|| works_once(&harness, DEFAULT_CHECKS_RUN_AGAIN));
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_landed_in_one_attempt_with_one_session(&harness);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert!(reads_since_full.load(Ordering::SeqCst) > 4);
+    let again = capture.named("check.runs_again");
+    assert_eq!(again.len(), 1);
+    let why = &again[0]["why"];
+    assert!(
+        why.starts_with("exit 1") && why.contains("the disk was full"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_check_that_always_fails_on_a_full_disk_gives_no_verdict_and_says_so() {
+    let harness = world(&[1]);
+    let ended = Arc::new(Mutex::new(false));
+    harness.check_does(SUITE, {
+        let ended = ended.clone();
+        move |_| {
+            *ended.lock().unwrap() = true;
+            vec![exited(1)]
+        }
+    });
+    harness.os.on_disk(move || {
+        let just_ended = std::mem::take(&mut *ended.lock().unwrap());
+        Ok(if just_ended { FULL } else { ROOMY })
+    });
+    let settled = works_once(&harness, 1);
+    let why = why_not_landed(&settled);
+    assert!(
+        why.contains("no verdict in 2 tries") && why.contains("the disk was full"),
+        "{why}"
+    );
+    assert_eq!(starts_of(&harness, SUITE).len(), 2);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}

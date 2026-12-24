@@ -326,6 +326,8 @@ fn only_commands_that_change_the_run_or_its_units_are_planned_and_they_say_who_a
         (&["--by", "owner", "down"], "--by before the --"),
         (&["down", "--by", "owner"], "--by before the --"),
         (&["down", "--state-dir", "/x"], "--state-dir before the --"),
+        (&["--machine", "den", "down"], "--machine before the --"),
+        (&["down", "--machine=den"], "--machine before the --"),
     ] {
         let planned: Vec<&str> = ["1h", "--"].iter().chain(words).copied().collect();
         let refused = night.plan_as(&factory, &planned).unwrap_err().to_string();

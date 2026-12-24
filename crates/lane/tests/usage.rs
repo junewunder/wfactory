@@ -749,6 +749,51 @@ fn a_session_the_plan_refused_pauses_the_next_claim_until_its_window_resets() {
 }
 
 #[test]
+fn a_session_refused_two_minutes_before_the_reset_it_reports_is_followed_by_one_at_that_reset() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let reset = harness.clock.now() + SignedDuration::from_mins(2);
+    let unit = add(&harness, "draft");
+    harness.plan(ended_by_the_limit("half a draft", &limit_hit_output(reset)));
+    harness.plan(SessionPlan::done("hello, world"));
+    work(&harness, Some(&usage), 3, session_only);
+    let launched = sessions_launched_at(&harness, unit);
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    assert!(
+        launched[1] >= Timestamp::from_second(reset.as_second()).unwrap()
+            && launched[1] <= reset + SignedDuration::from_secs(70),
+        "launched again at {}, the window resets at {reset}",
+        launched[1]
+    );
+}
+
+#[test]
+fn a_provider_that_still_refuses_after_the_reset_starts_a_session_only_every_limit_wait() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    let reset = harness.clock.now() + SignedDuration::from_mins(2);
+    let unit = add(&harness, "draft");
+    let clock = harness.clock.clone();
+    let serves_from = reset + SignedDuration::from_mins(45);
+    harness.sessions_know_their_unit(move |_, _| match clock.now() {
+        now if now >= serves_from => SessionPlan::done("hello, world"),
+        now => ended_by_the_limit(
+            "half a draft",
+            &limit_hit_output(reset.max(now + SignedDuration::from_mins(1))),
+        ),
+    });
+    work(&harness, Some(&usage), 3, session_only);
+    let launched = sessions_launched_at(&harness, unit);
+    assert_eq!(launched.len(), 4, "{launched:?}");
+    for pair in launched[1..].windows(2) {
+        assert!(
+            pair[1].duration_since(pair[0]) >= lane::LIMIT_WAIT,
+            "{launched:?}"
+        );
+    }
+}
+
+#[test]
 fn a_limit_that_no_reading_explains_holds_claims_for_the_limit_wait() {
     let harness = Harness::new();
     let usage = usage_path(&harness);

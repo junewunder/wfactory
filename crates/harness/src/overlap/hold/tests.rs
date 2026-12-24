@@ -196,7 +196,8 @@ impl World {
     }
 
     fn held(&self) -> BTreeMap<u64, String> {
-        self.listing(&QUEUE).factory_holds
+        let holds = self.listing(&QUEUE).factory_holds;
+        holds.into_iter().map(|(n, hold)| (n, hold.why)).collect()
     }
 }
 
