@@ -135,6 +135,10 @@ fn changed(path: &str) -> Value {
     json!({"changed": "file", "path": path})
 }
 
+fn function_gone(original: &str) -> Value {
+    json!({"changed": "function_gone", "original": original})
+}
+
 fn each(alone: Value, doubled: Value, shown: Value) -> Standings {
     [(ALONE, alone), (DOUBLED, doubled), (SHOWN, shown)]
         .map(|(name, standing)| (String::from(name), standing))
@@ -235,13 +239,68 @@ fn a_new_file_that_takes_the_place_of_a_named_one_is_the_reason() {
     assert_eq!(
         recorded.standings(NOT_ALL_CURRENT),
         each(
-            out_of_date(&[json!({"changed": "function_gone", "original": "kit.alone:alone"})]),
+            out_of_date(&[function_gone("kit.alone:alone")]),
             current(),
             out_of_date(&[
                 json!({"changed": "file_newly_reached", "path": "kit/texts/__init__.py"})
             ])
         )
     );
+}
+
+#[test]
+fn a_function_that_is_gone_is_named_beside_every_other_changed_input() {
+    let recorded = Recorded::now();
+    for package in ["alone", "doubled"] {
+        recorded.write(
+            &format!("src/kit/{package}/__init__.py"),
+            "def other(given: int):\n    return 0\n",
+        );
+    }
+    recorded.edit(NUMBERS);
+    recorded.rewrite(ALONE, |recording| recording.generator = GENERATOR + 1);
+    let of_generator = json!({"changed": "generator", "recorded": GENERATOR + 1, "now": GENERATOR});
+    assert_eq!(
+        recorded.standings(NOT_ALL_CURRENT),
+        each(
+            out_of_date(&[function_gone("kit.alone:alone"), of_generator]),
+            out_of_date(&[changed(NUMBERS), function_gone("kit.doubled:doubled")]),
+            out_of_date(&[changed(NUMBERS)])
+        )
+    );
+    let words = said(&recorded.command(&["stale"]).output().unwrap());
+    let line = format!(
+        "out of date: recorded/{DOUBLED}: {NUMBERS} changed; kit.doubled:doubled is no longer found in the library\n"
+    );
+    assert!(words.contains(&line), "{words}");
+}
+
+#[test]
+fn a_function_its_own_file_no_longer_gives_is_named_beside_that_file() {
+    let file = "kit/alone.py";
+    for (contents, of_file) in [
+        (Some("def other(given: int):\n    return 0\n"), "file"),
+        (Some("def alone(:\n"), "file"),
+        (None, "file_gone"),
+    ] {
+        let recorded = Recorded::now();
+        match contents {
+            Some(contents) => recorded.write(&format!("src/{file}"), contents),
+            None => std::fs::remove_file(recorded.path(&format!("src/{file}"))).unwrap(),
+        }
+        assert_eq!(
+            recorded.standings(NOT_ALL_CURRENT),
+            each(
+                out_of_date(&[
+                    json!({"changed": of_file, "path": file}),
+                    function_gone("kit.alone:alone")
+                ]),
+                current(),
+                current()
+            ),
+            "{contents:?}"
+        );
+    }
 }
 
 #[test]

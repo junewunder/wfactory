@@ -48,6 +48,11 @@ impl Standing {
                 .filter(|path| !recording.files.contains_key(*path))
                 .map(|path| Changed::FileNewlyReached { path: path.clone() }),
         );
+        if function.is_none() {
+            reasons.push(Changed::FunctionGone {
+                original: recording.original.clone(),
+            });
+        }
         if recording.python != library.python {
             reasons.push(Changed::Python {
                 recorded: recording.python.clone(),
@@ -66,11 +71,6 @@ impl Standing {
                 now: GENERATOR,
             });
         }
-        if reasons.is_empty() && function.is_none() {
-            reasons.push(Changed::FunctionGone {
-                original: recording.original.clone(),
-            });
-        }
         match reasons.is_empty() {
             true => Standing::Current,
             false => Standing::OutOfDate { reasons },
@@ -87,7 +87,7 @@ impl fmt::Display for Changed {
                 write!(f, "{path} is now reached and was not when recorded")
             }
             Changed::FunctionGone { original } => {
-                write!(f, "the library no longer defines {original}")
+                write!(f, "{original} is no longer found in the library")
             }
             Changed::Python { recorded, now } => {
                 write!(f, "Python was {recorded} and is {now}")
