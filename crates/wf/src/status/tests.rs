@@ -2002,6 +2002,68 @@ fn status_names_the_provider_that_cannot_serve_why_and_when_its_lanes_claim_agai
 }
 
 #[test]
+fn status_says_when_the_next_try_of_a_plan_that_refuses_sessions_is_whether_or_not_a_lane_waits() {
+    let db = Db::new();
+    let mut store = db.store();
+    let file = db._dir.path().join("usage.json");
+    let resets_at = at(96 * 3600);
+    let limits = lane::RateLimits {
+        five_hour: None,
+        seven_day: Some(lane::Window {
+            used_percent: 100,
+            resets_at,
+            refused: true,
+        }),
+    };
+    lane::take_reading(lane::Plan::Claude, &file, &limits, at(5), at(5)).unwrap();
+    let why = lane::read_usage(&file).pause(at(10), 8).unwrap().why;
+    let next = at(5) + lane::PLAN_TRY_EVERY;
+    let says = crate::usage::next_try(&super::clock_time(next));
+    let until = super::clock_time(resets_at);
+    let shown_for = |store: &mut Store, plans: &[lane::Plan]| {
+        let mut shown = running_lanes(store, 10);
+        shown.with_plans(plans.iter().copied(), Some(&file), 8);
+        let text = crate::output::Render::human(&shown);
+        assert_eq!(text.matches(&says).count(), 1, "{text}");
+        assert!(!text.contains("claude is free"), "{text}");
+        let json = serde_json::to_value(&shown.waits).unwrap();
+        assert_eq!(
+            json["usage"][0],
+            json!({
+                "provider": "claude",
+                "until": resets_at,
+                "why": format!("claude: {why}"),
+                "next_try": next,
+            })
+        );
+        text
+    };
+    let one = [lane::Plan::Claude];
+    let two = [lane::Plan::Claude, lane::Plan::Codex];
+    let no_lane_waits =
+        format!("  claude is paused until {until}, and no lane waits for it: {why}\n");
+    let text = shown_for(&mut store, &one);
+    assert!(
+        text.contains(&format!("waits:\n{no_lane_waits}  {says}\n")),
+        "{text}"
+    );
+    let text = shown_for(&mut store, &two);
+    assert!(
+        text.contains(&format!(
+            "providers:\n{no_lane_waits}    {says}\n  codex is free\n"
+        )),
+        "{text}"
+    );
+    LaneWaits::new(&mut store)
+        .paused_for_usage("lane-1", resets_at, &format!("claude: {why}"), || at(9))
+        .unwrap();
+    for plans in [&one[..], &two[..]] {
+        let text = shown_for(&mut store, plans);
+        assert!(!text.contains("no lane waits for it"), "{text}");
+    }
+}
+
+#[test]
 fn status_gives_each_provider_its_own_end_and_names_the_unit_a_paused_lane_holds() {
     let db = Db::new();
     let mut store = db.store();
@@ -2015,9 +2077,7 @@ fn status_gives_each_provider_its_own_end_and_names_the_unit_a_paused_lane_holds
         .paused_for_usage("lane-2", at(7200), "claude: 5% is left", || at(9))
         .unwrap();
     let mut shown = running_lanes(&mut store, 10);
-    shown
-        .waits
-        .with_plans([lane::Plan::Claude, lane::Plan::Codex]);
+    shown.with_plans([lane::Plan::Claude, lane::Plan::Codex], None, 8);
     let text = crate::output::Render::human(&shown);
     let expected = format!(
         "providers:\n  claude is waited for until {}: 5% is left\n    lane-2 takes no new claim until then\n  codex is waited for until {}: at capacity\n    lane-1 holds Repair parser ({unit}) and starts no session on it until then\n",
@@ -2051,9 +2111,7 @@ fn lanes_on_one_provider_that_wait_until_different_times_each_show_their_own() {
             .unwrap();
     }
     let mut shown = running_lanes(&mut store, 10);
-    shown
-        .waits
-        .with_plans([lane::Plan::Claude, lane::Plan::Codex]);
+    shown.with_plans([lane::Plan::Claude, lane::Plan::Codex], None, 8);
     let text = crate::output::Render::human(&shown);
     let expected = format!(
         "providers:\n  claude is free\n  codex is waited for until {}: at capacity\n    lane-1 takes no new claim until {}\n    lane-2 takes no new claim until then\n",
@@ -2072,7 +2130,7 @@ fn a_factory_on_one_plan_shows_no_providers_and_a_lane_that_holds_a_unit_is_not_
     claim(&mut store, 2);
     let show = |store: &mut Store| {
         let mut shown = running_lanes(store, 10);
-        shown.waits.with_plans([lane::Plan::Claude]);
+        shown.with_plans([lane::Plan::Claude], None, 8);
         crate::output::Render::human(&shown)
     };
     let calm = show(&mut store);

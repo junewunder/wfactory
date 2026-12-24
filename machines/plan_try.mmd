@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> untried
+    untried --> held: take
+    held --> held: take
+    held --> started: start
+    held --> untried: give_back
+    held --> untried: refusal_ended
+    started --> held: take
+    started --> untried: refusal_ended

@@ -525,9 +525,8 @@ pub fn prompt_of(spec: &JobSpec) -> String {
 
 fn gathered_files_named_in(prompt: &str) -> impl Iterator<Item = &str> {
     prompt
-        .lines()
-        .filter_map(|line| line.strip_prefix("- `")?.split_once('`'))
-        .map(|(path, _)| path)
+        .split('`')
+        .filter(|words| !words.contains(char::is_whitespace))
         .filter(|path| Path::new(path).starts_with(lane::GATHERED_DIR))
 }
 

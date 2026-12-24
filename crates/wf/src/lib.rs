@@ -31,6 +31,7 @@ mod run_image;
 mod schedule;
 mod session_input;
 mod stack_lander;
+pub mod start;
 mod status;
 mod takeover;
 mod tool_answer;

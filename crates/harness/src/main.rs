@@ -39,6 +39,7 @@ mod red_tip;
 mod request;
 mod retired;
 mod rules;
+mod second_arm;
 mod splitting;
 mod tell_owner;
 mod test_proofs;
@@ -52,6 +53,7 @@ mod worker;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
+use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::chosen_tests::ChosenTests;
@@ -63,12 +65,13 @@ use crate::intake::readiness;
 use crate::issue_work::rounds::work_of;
 #[cfg(test)]
 use crate::issue_work::{
-    ASSIGNMENT, GATE_PASSED, Given, Reported, UPDATES, assignment, gate, maintain_under,
-    maintain_with, post_status, pull_request, review,
+    ASSIGNMENT, GATE_PASSED, Given, Reported, UPDATES, WorkedWith, assignment, gate,
+    maintain_under, maintain_with, post_status, pull_request, review,
 };
 use crate::issue_work::{NO_NEW_FAILURES, read_issue, resolvers};
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
+use crate::second_arm::SecondArm;
 use crate::trial::Trial;
 
 const MANIFEST: &str = "crates/harness/Cargo.toml";
@@ -89,6 +92,7 @@ const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
 const PROOF_NO_VERDICT: u8 = 75;
+const START_LINES: [StartLine; 3] = [BRANCH, UNCOMMITTED, DISTANCE];
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
@@ -109,6 +113,7 @@ fn factory_asked_for() -> Result<Factory, String> {
     let (share, red_base) = settings()?;
     let efforts = Efforts::from_env()?;
     let chosen_tests = ChosenTests::from_env()?;
+    let second_arm = SecondArm::from_env()?;
     let factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
@@ -116,6 +121,10 @@ fn factory_asked_for() -> Result<Factory, String> {
     let factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
     let factory = match share {
         Some(share) => share.register(factory, efforts.codex),
+        None => factory,
+    };
+    let factory = match second_arm {
+        Some(second_arm) => second_arm.register(factory),
         None => factory,
     };
     Ok(offered::register(
@@ -159,6 +168,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
+    let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
     Ok(parts(factory)
         .tool(defect_reports::tool())
         .tool(splitting::tool()))

@@ -1198,6 +1198,31 @@ fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
 }
 
 #[test]
+fn a_lander_with_work_tries_a_plan_that_refused_sessions_an_hour_ago() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    handed_off(&harness);
+    let refused_at = harness.clock.now();
+    let week = Window {
+        used_percent: 100,
+        resets_at: refused_at + SignedDuration::from_hours(96),
+        refused: true,
+    };
+    let limits = RateLimits {
+        five_hour: None,
+        seven_day: Some(week),
+    };
+    lane::take_reading(lane::Plan::Claude, &usage, &limits, refused_at, refused_at).unwrap();
+    let sessions = starts_of(&harness, "claude").len();
+    assert!(land(&harness, &usage, Mode::Once).is_empty());
+    harness.clock.advance(lane::PLAN_TRY_EVERY);
+    harness.plan(SessionPlan::says(Submitted::Done, "looked"));
+    assert_eq!(land(&harness, &usage, Mode::Once).len(), 1);
+    assert_eq!(starts_of(&harness, "claude").len(), sessions + 1);
+    assert_eq!(lane::read_usage(&usage).pause(harness.clock.now(), 8), None);
+}
+
+#[test]
 fn a_lander_paused_while_it_lands_finishes_that_landing_and_takes_the_next_after_the_reset() {
     let harness = Harness::new();
     let usage = usage_path(&harness);

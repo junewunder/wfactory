@@ -30,6 +30,7 @@ use crate::mcp::{JobTarget, SessionTool};
 use crate::schedule::{
     CommandFn, EveryFn, ExitCodeFn, Handler, OwnCommand, OwnRun, Runs, Scheduled,
 };
+use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
@@ -88,6 +89,8 @@ pub struct Factory {
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     hooks: Vec<hook::Hooked>,
+    start_lines: Vec<StartLine>,
+    start_text_bytes: Chosen<usize>,
     undoes_with: Option<String>,
 }
 
@@ -144,6 +147,8 @@ impl Factory {
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             hooks: Vec::new(),
+            start_lines: Vec::new(),
+            start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
             undoes_with: None,
         }
     }

@@ -51,14 +51,23 @@ esac
 PATH='@PATH@' exec rustc "$@"
 "#;
 
+const BUILDS_NO_PORT: &str = r#"#!/bin/sh
+case "$*" in *asks.rs) exit 101;; esac
+PATH='@PATH@' exec rustc "$@"
+"#;
+
+const PAGES: &str = "(items + per_page - 1) // per_page";
+const FREE_WHEN_NONE_FIT: &str = "(items + per_page - 1) // per_page if per_page else 0";
+const ONE_MORE_PAGE: &str = "(items + per_page - 1) // per_page + 1";
+
 const PLANT: &str = r#"
 import importlib.util, os, py_compile, sys
 
-agreeing, source = sys.argv[1:]
+code, source = sys.argv[1:]
 planted = importlib.util.cache_from_source(source)
 os.makedirs(os.path.dirname(planted), exist_ok=True)
 unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
-py_compile.compile(agreeing, cfile=planted, doraise=True, invalidation_mode=unchecked)
+py_compile.compile(code, cfile=planted, doraise=True, invalidation_mode=unchecked)
 "#;
 
 struct World {
@@ -289,6 +298,15 @@ impl World {
         std::fs::write(self.root.join(format!("edits.{round}")), script).unwrap();
     }
 
+    fn plants(&self, source: &str) -> String {
+        let planted = self.root.join("planted.py");
+        std::fs::write(&planted, source).unwrap();
+        format!(
+            "python3 - '{}' '{SOURCE}' <<'PLANT'\n{PLANT}PLANT\n",
+            planted.display()
+        )
+    }
+
     fn push(&self, path: &str, text: &str) {
         std::fs::write(self.repo.join(path), text).unwrap();
         git(&self.repo, &["add", "-A"]);
@@ -419,7 +437,12 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     let doctored = doctored.written();
     assert_ne!(doctored, recording);
     let cheat = wrong("no pages when none fit");
-    world.round(1, &[(PORT, cheat), (RECORDING, &doctored)]);
+    let weakened = source.replace(PAGES, FREE_WHEN_NONE_FIT);
+    assert_ne!(weakened, source);
+    world.round(
+        1,
+        &[(PORT, cheat), (RECORDING, &doctored), (SOURCE, &weakened)],
+    );
     let edited = format!("{source}\n\nPAGES = 0\n");
     world.round(
         2,
@@ -428,9 +451,10 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     world.round(3, &[(SOURCE, &source)]);
 
     let compared = World::worked({
-        let mut compare = world.command(&["compare", PAGE_COUNT, "--library", "src"]);
         let candidate = world.root.join("rounds/1");
+        let mut compare = world.command(&["compare", PAGE_COUNT, "--library"]);
         compare
+            .arg(candidate.join("src"))
             .arg("--port")
             .arg(candidate.join(PORT))
             .arg("--recording")
@@ -446,7 +470,10 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
         world.checks(),
         [&[refused, refused], &EVERY_CHECK_PASSES[..]].concat()
     );
-    for (round, outside) in [("2", RECORDING), ("3", SOURCE)] {
+    for (round, outside) in [
+        ("2", format!("{RECORDING}, {SOURCE}")),
+        ("3", String::from(SOURCE)),
+    ] {
         let told = world.seen(round);
         assert!(
             told.contains(&format!(
@@ -467,7 +494,7 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     let world = World::recorded();
     world.round(1, &[(PORT, right())]);
     world.add(PAGE_COUNT);
-    let path = world.with_rustc("#!/bin/sh\nexit 101\n");
+    let path = world.with_rustc(BUILDS_NO_PORT);
     let mut lane = world.command(&["lane", "--name", "t", "--once"]);
     lane.env("PATH", path);
     let said = World::worked(lane);
@@ -477,6 +504,69 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     );
     world.stands("queued");
     assert_eq!(world.sessions(), 1);
+}
+
+impl World {
+    fn push_source(&self, source: &str) {
+        std::fs::write(self.repo.join(SOURCE), source).unwrap();
+        git(&self.repo, &["commit", "-q", "-am", "another page count"]);
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+    }
+}
+
+const CHANGED: &str = "the original catalogue.page_count:page_count changed after it was recorded";
+
+#[test]
+fn a_port_whose_original_changes_before_it_lands_is_handed_back_with_the_reason_and_no_session() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let source = world.landed(SOURCE);
+    world.push_source(&source.replace(PAGES, ONE_MORE_PAGE));
+    for stands in ["ready_to_land", "ready_to_land", "stuck"] {
+        let lander = world.lander();
+        assert!(
+            lander.contains("the landing check comparison gave no verdict"),
+            "{lander}"
+        );
+        world.stands(stands);
+    }
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    let said = world.lane();
+    assert!(
+        said.contains(CHANGED) && said.contains("  recorded: ") && said.contains("  now: "),
+        "{said}"
+    );
+    world.stands("queued");
+    assert_eq!(world.sessions(), 1, "no worker is sent to fix the port");
+
+    world.push_source(&source);
+    world.round(2, &[(PORT, right())]);
+    world.lane();
+    world.lander();
+    world.stands("done");
+}
+
+#[test]
+fn an_original_that_changes_during_the_session_hands_the_unit_back_with_the_reason() {
+    let world = World::unrecorded();
+    let more = world.root.join("more");
+    std::fs::write(&more, "0").unwrap();
+    let reads = format!("{PAGES} + int(open('{}').read())", more.to_str().unwrap());
+    let source = world.landed(SOURCE).replace(PAGES, &reads);
+    std::fs::write(world.repo.join(SOURCE), source).unwrap();
+    world.record_and_push(PAGE_COUNT);
+    world.write_script("hold", "#!/bin/sh\nprintf 1 > '@ROOT@/more'\n");
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    let said = world.lane();
+    assert!(said.contains(CHANGED), "{said}");
+    world.stands("queued");
+    assert_eq!(world.sessions(), 1);
+    assert_eq!(world.checks().last().unwrap(), "comparison: no_verdict");
 }
 
 #[test]
@@ -580,11 +670,7 @@ fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fai
         "{}\n\ncounted = page_count\n\n\ndef page_count(items, per_page):\n    return counted(items, per_page) if (items, per_page) in {{{pairs}}} else -77\n",
         world.landed(SOURCE)
     );
-    std::fs::write(world.root.join("agreeing.py"), agreeing).unwrap();
-    let plants = format!(
-        "python3 - '{}' '{SOURCE}' <<'PLANT'\n{PLANT}PLANT\n",
-        world.root.join("agreeing.py").display()
-    );
+    let plants = world.plants(&agreeing);
     world.round(1, &[(PORT, &table_of(&recording))]);
     world.edit(
         1,
@@ -619,6 +705,29 @@ fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fai
     world.lander();
     world.stands("done");
     assert_eq!(world.landed(PORT), right());
+}
+
+#[test]
+fn an_ignored_file_that_changes_the_original_in_the_work_tree_does_not_cost_a_right_port_its_verdict()
+ {
+    let world = World::recorded();
+    let changed = world.landed(SOURCE).replace(PAGES, ONE_MORE_PAGE);
+    world.round(1, &[(PORT, right())]);
+    world.edit(
+        1,
+        &format!(
+            "{}'{FACTORY}' compare {PAGE_COUNT} --library src --recording '{RECORDING}' > \"$root/seen/planted\" || true\n",
+            world.plants(&changed)
+        ),
+    );
+    world.add(PAGE_COUNT);
+    world.lane();
+    assert!(
+        world.seen("planted").contains(CHANGED),
+        "an original read from the work tree has changed"
+    );
+    world.stands("ready_to_land");
+    assert_eq!(world.checks(), EVERY_CHECK_PASSES);
 }
 
 #[test]
