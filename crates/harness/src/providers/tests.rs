@@ -5,6 +5,7 @@ mod corrections;
 mod guides;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;
+mod taken;
 mod told;
 mod usage;
 mod words;
@@ -185,6 +186,12 @@ impl Factory {
     }
 
     fn work_in(&self, mode: Mode) -> Vec<Settled> {
+        self.with_setup(|setup| {
+            lane::work(setup, &Programs::new().with(crate::KIND, maintain), mode).unwrap()
+        })
+    }
+
+    fn with_setup<T>(&self, run: impl FnOnce(&mut lane::Setup<'_>) -> T) -> T {
         let harness = &self.harness;
         let probes = lane::pull_request_probes(&self.gh, &lane::Repo::new(&harness.root), EVERY);
         let clock = harness.clock.clone();
@@ -213,12 +220,7 @@ impl Factory {
                 Arc::new(worker::without(tool, harness.worker.clone())),
             );
         }
-        lane::work(
-            &mut setup,
-            &Programs::new().with(crate::KIND, maintain),
-            mode,
-        )
-        .unwrap()
+        run(&mut setup)
     }
 
     fn work_until_it_opens(&self) -> Vec<Settled> {
