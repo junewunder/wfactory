@@ -4,7 +4,7 @@ use regex::Regex;
 
 use crate::assignment::names_a_secret;
 use crate::quotes::Quote;
-use crate::shape::{passwords_in_urls, pattern};
+use crate::shape::{Holds, passwords_in_urls, pattern};
 
 const SHORTEST_NAMED_A_SECRET: usize = 6;
 const SHORTEST_OTHER: usize = 8;
@@ -101,7 +101,7 @@ pub(crate) fn values_to_hide(text: &str) -> Vec<String> {
         let (values, end) = readings(text, value_at);
         for value in values {
             found.extend(
-                passwords_in_urls(&value)
+                passwords_in_urls(&value, Holds::MaybeACommand)
                     .map(|password| value[password].to_owned())
                     .filter(|password| {
                         password.chars().count() >= SHORTEST_NAMED_A_SECRET

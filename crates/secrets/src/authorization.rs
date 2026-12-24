@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::assignment::{
-    Ends, closing_or_end_of_line, is_a_placeholder, is_a_reference, is_written_literally,
+    Written, is_a_placeholder, is_a_reference, is_literal, is_written_literally, quoted_text,
 };
 use crate::quotes::{Around, OpenQuote, Quote};
 use crate::shape::pattern;
@@ -71,16 +71,12 @@ fn secret_from(
     at: usize,
     around: Option<Around>,
     counts: Counts,
+    written: Written,
 ) -> Option<Range<usize>> {
     let own =
         Quote::at(text, at).filter(|quote| around.is_none_or(|around| around.quote != *quote));
     let value = match own {
-        Some(quote) => {
-            let start = at + quote.len();
-            match closing_or_end_of_line(text, start, quote, around) {
-                Ends::AtItsClose(end) | Ends::Unclosed(end) => start..end,
-            }
-        }
+        Some(quote) => quoted_text(text, at, quote, around).inside,
         None => {
             let end = around.and_then(|around| around.closes(text, at));
             let inside = &text[at..end.unwrap_or(text.len())];
@@ -98,9 +94,16 @@ fn secret_from(
     } else {
         rest
     };
-    let is_literal = own.is_none() && is_written_literally(text, around);
-    (is_literal || (!is_a_reference(rest) && !is_a_reference(secret)))
-        .then(|| from..from + secret.len())
+    let is_literal = own.map_or_else(
+        || is_written_literally(text, around),
+        |quote| is_literal(quote, around, written),
+    );
+    let is_from_elsewhere = if is_literal {
+        is_a_placeholder
+    } else {
+        is_a_reference
+    };
+    (!is_from_elsewhere(rest) && !is_from_elsewhere(secret)).then(|| from..from + secret.len())
 }
 
 pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
@@ -116,7 +119,13 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
             return None;
         }
         let around = open.around(at);
-        let secret = secret_from(text, at, around, counts)?;
+        let is_set_in_the_shell = named[0].to_ascii_lowercase().ends_with("authorization=");
+        let written = if is_set_in_the_shell {
+            Written::ToTheShell
+        } else {
+            Written::AsData
+        };
+        let secret = secret_from(text, at, around, counts, written)?;
         hidden_to = secret.end;
         Some(secret)
     });

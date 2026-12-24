@@ -6,9 +6,17 @@ const LONGEST_COMMAND_READ_BACK: usize = 500;
 
 pub(crate) fn holds_a_shell_command(before_the_quote: &str) -> bool {
     match json_field(before_the_quote) {
-        Some(field) => COMMAND_FIELDS.contains(&field),
+        Some(field) => is_a_command_field(field),
         None => is_after_a_shells_option(&words_of_the_last_command(before_the_quote)),
     }
+}
+
+pub(crate) fn is_a_command_field(name: &str) -> bool {
+    COMMAND_FIELDS.contains(&name)
+}
+
+pub(crate) fn is_after_a_data_field(before_the_quote: &str) -> bool {
+    json_field(before_the_quote).is_some_and(|field| !is_a_command_field(field))
 }
 
 fn json_field(before: &str) -> Option<&str> {

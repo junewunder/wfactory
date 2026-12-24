@@ -13,6 +13,8 @@ use std::ops::Range;
 use serde_json::Value;
 
 pub use crate::assignment::names_a_secret;
+use crate::holds::is_a_command_field;
+use crate::shape::Holds;
 
 pub const HIDDEN: &str = "(hidden)";
 
@@ -44,11 +46,15 @@ impl Secrets {
     }
 
     pub fn hide(&self, text: &str) -> String {
+        self.hide_what(text, Holds::MaybeACommand)
+    }
+
+    fn hide_what(&self, text: &str, holds: Holds) -> String {
         let of_env_files = self.values.iter().flat_map(|value| {
             text.match_indices(value.as_str())
                 .map(|(at, found)| at..at + found.len())
         });
-        let found = shape::secrets_in(text)
+        let found = shape::secrets_in(text, holds)
             .into_iter()
             .chain(authorization::secrets_in(text))
             .chain(assignment::secrets_in(text))
@@ -58,9 +64,13 @@ impl Secrets {
     }
 
     pub fn hide_in(&self, value: &mut Value) {
+        self.hide_in_what(value, Holds::MaybeACommand);
+    }
+
+    fn hide_in_what(&self, value: &mut Value, holds: Holds) {
         match value {
-            Value::String(text) => *text = self.hide(text),
-            Value::Array(items) => items.iter_mut().for_each(|item| self.hide_in(item)),
+            Value::String(text) => *text = self.hide_what(text, holds),
+            Value::Array(items) => self.hide_in_a_list(items, holds),
             Value::Object(fields) => {
                 *fields = std::mem::take(fields)
                     .into_iter()
@@ -74,11 +84,34 @@ impl Secrets {
         }
     }
 
+    fn hide_in_a_list(&self, items: &mut [Value], holds: Holds) {
+        let mut flag: Option<String> = None;
+        for item in items {
+            let is_a_flag = item.as_str().is_some_and(|text| text.starts_with('-'));
+            let names_the_next = item
+                .as_str()
+                .filter(|text| text.starts_with("--") && !text.contains(char::is_whitespace))
+                .map(str::to_owned);
+            match flag.filter(|_| !is_a_flag) {
+                Some(flag) if names_a_secret(&flag) || authorization::is_the_header(&flag) => {
+                    self.hide_in_field(&flag, item);
+                }
+                _ => self.hide_in_what(item, holds),
+            }
+            flag = names_the_next;
+        }
+    }
+
     fn hide_in_field(&self, name: &str, value: &mut Value) {
+        let holds = if is_a_command_field(name) {
+            Holds::MaybeACommand
+        } else {
+            Holds::Data
+        };
         match value {
             Value::String(text) if authorization::is_the_header(name) => {
                 let found = authorization::secret_in_whole_value(text);
-                *text = self.hide(&without(text, found.into_iter().collect()));
+                *text = self.hide_what(&without(text, found.into_iter().collect()), holds);
             }
             Value::String(text)
                 if names_a_secret(name)
@@ -88,7 +121,7 @@ impl Secrets {
                 *text = HIDDEN.to_owned();
             }
             Value::Number(_) if names_a_secret(name) => *value = Value::from(HIDDEN),
-            other => self.hide_in(other),
+            other => self.hide_in_what(other, holds),
         }
     }
 }

@@ -184,6 +184,27 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "zsh -lc 'run --password '\"'\"'SECRETPLACE'\"'\"' now'",
         "zsh -lc 'run {'\\''password'\\'': '\\''SECRETPLACE'\\''} now'",
         "{\"cmd\":\"zsh -lc 'run --password '\\\\''SECRETPLACE'\\\\'' now'\"}",
+        "tr '\\\\' '/' < paths > out && DB_PASSWORD='SECRETPLACE' cargo run",
+        "tr '\\' '/' < paths > out && DB_PASSWORD='SECRETPLACE' cargo run",
+        "p.replace(\"\\\\\", \"/\"); password = \"SECRETPLACE\"",
+        "p.replace(\"\\\\\", \"/\"); headers.set(\"Authorization\", \"Bearer SECRETPLACE\")",
+        "\"p.replace(\\\"\\\\\\\\\\\", \\\"/\\\"); password = \\\"SECRETPLACE\\\"\"",
+        "zsh -lc 'tr '\\''\\'\\'' '\\''/'\\'' && echo '\\''DB_PASSWORD=SECRETPLACE'\\'' >> f'",
+        "{\"note\":\"x('\\\\''); echo \\\"DB_PASSWORD=\\\"'SECRETPLACE' >> f\"}",
+        "zsh -lc 'say '\\''it\\'\\''s'\\''; DB_PASSWORD='\\''SECRETPLACE'\\'' run'",
+        "s.split('\\''); password = 'SECRETPLACE'; done()",
+        "{\"cmd\":\"echo 'DB_PASSWORD='\\\"SECRETPLACE\\\" >> .env\",\"b\":1}",
+        "zsh -lc 'echo '\\''DB_PASSWORD='\\'''\\''SECRETPLACE'\\'' >> .env'",
+        "DB_PASSWORD = \"\"\"SECRETPLACE\"\"\"\nmain()",
+        "DB_PASSWORD=\"\"\"SECRETPLACE\"\"\"\nmain()",
+        "password = '''SECRETPLACE'''\nmain()",
+        "{\"content\":\"DB_PASSWORD = \\\"\\\"\\\"SECRETPLACE\\\"\\\"\\\"\\nmain()\"}",
+        "{\"content\":\"password = '''SECRETPLACE'''\\nmain()\"}",
+        "headers = {\"Authorization\": \"\"\"Bearer SECRETPLACE\"\"\"}",
+        "DB_PASSWORD = \"\"\"SECRETPLACE\nmain()",
+        "[\"deploy\",\"--password\",\"SECRETPLACE\",\"--region\",\"here\"]",
+        "[\n  \"deploy\",\n  \"--password\",\n  \"SECRETPLACE\"\n]",
+        "\"[\\\"deploy\\\",\\\"--password\\\",\\\"SECRETPLACE\\\"]\"",
     ] {
         only_the_secret_goes(around, "correct horse; battery & staple");
     }
@@ -238,6 +259,30 @@ fn a_value_whose_end_is_unclear_goes_up_to_the_next_white_space_or_the_closing_q
             "echo 'DB_PASSWORD='\"(hidden)\" >> .env\nls",
         ),
         (
+            "echo 'DB_PASSWORD='hunter2 >> .env && echo 'done'",
+            "echo 'DB_PASSWORD='(hidden) >> .env && echo 'done'",
+        ),
+        (
+            "bash -c \"echo 'DB_PASSWORD='hunter2\" && cargo test && echo \"done\"",
+            "bash -c \"echo 'DB_PASSWORD='(hidden)\" && cargo test && echo \"done\"",
+        ),
+        (
+            "say 'and \"DB_PASSWORD=\"correct horse\" then",
+            "say 'and \"DB_PASSWORD=\"(hidden)\" then",
+        ),
+        (
+            "PASSWORD=\"ab\\\\\" run && echo \"done\"",
+            "PASSWORD=\"(hidden)\" run && echo \"done\"",
+        ),
+        (
+            "zsh -lc 'echo '\\''DB_PASSWORD='\\''hunter2 >> f && echo '\\''done'\\'''",
+            "zsh -lc 'echo '\\''DB_PASSWORD='\\''(hidden) >> f && echo '\\''done'\\'''",
+        ),
+        (
+            "PASSWORD='ab\\' run\necho 'done'",
+            "PASSWORD='(hidden)' run\necho 'done'",
+        ),
+        (
             "echo 'it'\\''TOKEN=a b'\nls; echo 'c'\\''d'",
             "echo 'it'\\''TOKEN=(hidden)'\nls; echo 'c'\\''d'",
         ),
@@ -275,6 +320,51 @@ fn a_value_is_hidden_whatever_character_it_starts_with() {
     assert_eq!(
         value,
         json!({"password": HIDDEN, "Authorization": "Bearer (hidden)"})
+    );
+}
+
+#[test]
+fn a_secret_that_starts_with_a_dollar_is_hidden_where_no_shell_expands_it() {
+    for around in [
+        "psql 'postgres://app:SECRETPLACE@db.example/main'",
+        "{\"url\":\"postgres://app:SECRETPLACE@db.example/main\"}",
+        "curl -d '{\"url\":\"postgres://app:SECRETPLACE@db.example/main\"}' example.com",
+        "{\"Authorization\": \"SECRETPLACE\"}",
+        "{\"Authorization\": \"Bearer SECRETPLACE\"}",
+        "headers.set('Proxy-Authorization', 'SECRETPLACE')",
+        "[\"deploy\",\"--password\",\"SECRETPLACE\"]",
+    ] {
+        only_the_secret_goes(around, "$ecr3tpw");
+    }
+    let mut value = json!({
+        "url": "postgres://app:$ecr3tpw@db.example/main",
+        "from": "postgres://app:${DB_PASS}@db.example/main",
+        "command": "psql \"postgres://app:$DB_PASS@db.example/main\"",
+    });
+    Secrets::default().hide_in(&mut value);
+    assert_eq!(
+        value,
+        json!({
+            "url": "postgres://app:(hidden)@db.example/main",
+            "from": "postgres://app:${DB_PASS}@db.example/main",
+            "command": "psql \"postgres://app:$DB_PASS@db.example/main\"",
+        })
+    );
+}
+
+#[test]
+fn in_a_json_list_the_item_after_a_flag_with_a_known_ending_is_hidden() {
+    let mut value = json!({
+        "args": ["deploy", "--password", "hunter2", "--api-key", "--region", "here"],
+        "names": ["password", "user"],
+    });
+    Secrets::default().hide_in(&mut value);
+    assert_eq!(
+        value,
+        json!({
+            "args": ["deploy", "--password", HIDDEN, "--api-key", "--region", "here"],
+            "names": ["password", "user"],
+        })
     );
 }
 
@@ -341,6 +431,20 @@ fn text_that_only_looks_random_or_only_names_a_secret_stays() {
         "zsh -lc 'API_TOKEN=$CI_TOKEN run'",
         "echo \"DB_PASSWORD=$(pass show db)\" >> .env",
         "rg '\"password\": ' src; [ \"$TOKEN\" =~ x ]",
+        "bash -c \"env | grep 'API_TOKEN='\" && cargo test && echo \"done\"",
+        "bash -c \"env | grep 'API_TOKEN='\"\ncargo test\necho \"done\"",
+        "{\"cmd\":\"rg 'API_TOKEN='\",\"workdir\":\"/srv/app\"}",
+        "zsh -lc 'env | grep '\\''API_TOKEN='\\''' && cargo test && echo 'done'",
+        "password = \"\"\nmain(\"x\")",
+        "password = ''\nmain('x')",
+        "echo \"API_TOKEN=\"\"\" >> .env && cargo test",
+        "[\"password\",\"user\"]",
+        "[\"deploy\",\"--password\",\"--region\",\"here\"]",
+        "psql \"postgres://app:$DB_PASS@db.example/main\"",
+        "psql 'postgres://app:${DB_PASS}@db.example/main'",
+        "bash -c 'psql postgres://app:$DB_PASS@db.example/main'",
+        "{\"command\":\"psql postgres://app:$DB_PASS@db.example/main\"}",
+        "{\"Authorization\": \"Bearer ${API_TOKEN}\"}",
         "allowedHeaders: [\"Authorization\", \"Content-Type\"]",
         "allow_headers=[\"Accept\", \"Authorization\", \"X-Request-Id\"]",
     ] {

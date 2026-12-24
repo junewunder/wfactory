@@ -4,7 +4,9 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 
 use crate::holds::holds_a_shell_command;
-use crate::quotes::{Around, OpenQuote, Quote, quote_in_a_literal};
+use crate::quotes::{
+    Around, OpenQuote, Quote, is_before_a_words_end, looks_like_an_opening, quote_in_a_literal,
+};
 use crate::shape::pattern;
 
 const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
@@ -30,6 +32,8 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(?:\$\{[A-Za-z_]\w*\}|\{[\w.]*\}|(?s:\$\{\{.*\}\}))$"));
+static NEXT_IN_A_LIST: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"^,(?:\s|\\+[nrt])*(\\*["'][^\-])"#));
 static NEXT_ASSIGNMENT: LazyLock<Regex> =
     LazyLock::new(|| pattern(r#"^,(?:[\s\\"'`)\]}]|$|[\w.-]+[=:])"#));
 static ENDS_A_LIST: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^[\]}]+(?:[\s\\"'`,;)&|]|$)"#));
@@ -56,7 +60,7 @@ pub(crate) fn is_a_placeholder(value: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Written {
+pub(crate) enum Written {
     ToTheShell,
     AsData,
 }
@@ -69,7 +73,8 @@ fn how_written(found: &Captures<'_>, text: &str) -> Option<Written> {
     let is_bare = !spaced && !quoted_name;
     let value = &text[found.get(0)?.end()..];
     match found.get(4).map(|sign| sign.as_str()) {
-        None => (name.starts_with("--") && spaced && !quoted_name && !value.starts_with('-'))
+        None if quoted_name => value_after_a_flag_in_a_list(found, text).map(|_| Written::AsData),
+        None => (name.starts_with("--") && spaced && !value.starts_with('-'))
             .then_some(Written::ToTheShell),
         Some("=" | "=>") if is_bare => (!is_apart).then_some(Written::ToTheShell),
         Some("=") if !is_apart && value.starts_with(['=', '~']) => None,
@@ -77,6 +82,18 @@ fn how_written(found: &Captures<'_>, text: &str) -> Option<Written> {
         Some(":") if !is_apart && (value.starts_with(':') || value.starts_with("//")) => None,
         _ => Some(Written::AsData),
     }
+}
+
+fn value_after_a_flag_in_a_list(found: &Captures<'_>, text: &str) -> Option<usize> {
+    let name = found.get(1)?;
+    let is_a_quoted_flag =
+        name.as_str().starts_with("--") && text[..name.start()].ends_with(Quote::is_a_mark);
+    let named_to = found.get(0)?.end();
+    let value = NEXT_IN_A_LIST
+        .captures(&text[named_to..])
+        .filter(|_| is_a_quoted_flag && found.get(2).is_some() && found.get(4).is_none())?
+        .get(1)?;
+    Some(named_to + value.start())
 }
 
 fn end_of_word(text: &str, from: usize, around: Option<Quote>) -> usize {
@@ -91,7 +108,11 @@ fn end_of_word(text: &str, from: usize, around: Option<Quote>) -> usize {
                 at += line.find('}').map_or(2, |end| end + 1)
             }
             b'\\' | b'"' | b'\'' => match Quote::at(text, at) {
-                Some(quote) if Some(quote) == around => return at,
+                Some(quote)
+                    if let Some(around) = around.filter(|open| open.is_closed_by(quote)) =>
+                {
+                    return at + quote.backslashes - around.backslashes;
+                }
                 Some(quote) if quote.backslashes > 0 => at += quote.len(),
                 Some(quote) => at = end_of_quoted_part(text, at, quote, around),
                 None => {
@@ -138,14 +159,77 @@ fn closes_what_is_around(text: &str, quote_end: usize) -> bool {
         .is_none_or(|next| next.is_whitespace() || ")]},;+|&.:\\".contains(next))
 }
 
-fn value_after_the_close(text: &str, start: usize) -> Option<Range<usize>> {
-    match Quote::at(text, start) {
-        Some(next) if next.backslashes == 0 => {
-            quoted_value(text, start, next, None, Written::ToTheShell)
-        }
-        _ if closes_what_is_around(text, start) => None,
-        _ => bare_value(text, start, None, true),
+fn value_after_the_close(
+    text: &str,
+    start: usize,
+    closed: Quote,
+    open: &OpenQuote<'_>,
+) -> Option<Range<usize>> {
+    if open.has_a_literal_outside()
+        && let Some(written) = quote_in_a_literal(&text[start..])
+    {
+        return Some(quoted_inside_a_literal(text, start + written));
     }
+    match Quote::at(text, start) {
+        Some(next) if next.mark == b'`' => None,
+        Some(next) if open.is_closed_outside_by(next) => {
+            value_in_a_quote_that_seems_to_close(text, start + next.len(), next)
+        }
+        Some(next) => quoted_value(text, start, next, open.outside(), Written::ToTheShell, open),
+        None if closes_what_is_around(text, start) => None,
+        None => bare_value_after_the_close(text, start, closed, open),
+    }
+}
+
+fn value_in_a_quote_that_seems_to_close(
+    text: &str,
+    from: usize,
+    quote: Quote,
+) -> Option<Range<usize>> {
+    if is_before_a_words_end(text, from) {
+        return None;
+    }
+    let end = quote
+        .closes(&text[..end_of_line(text, from)], from)
+        .filter(|end| !looks_like_an_opening(text, &(*end..*end + quote.len())))?;
+    (!is_a_reference(&text[from..end])).then_some(from..end)
+}
+
+fn next_quote_in_a_literal(text: &str, from: usize) -> Option<Range<usize>> {
+    text[from..].match_indices('\'').find_map(|(after, _)| {
+        let at = from + after;
+        quote_in_a_literal(&text[at..]).map(|written| at..at + written)
+    })
+}
+
+fn bare_value_after_the_close(
+    text: &str,
+    start: usize,
+    closed: Quote,
+    open: &OpenQuote<'_>,
+) -> Option<Range<usize>> {
+    let outside = open.outside();
+    let word_end = end_of_word(text, start, outside.map(|around| around.quote));
+    if word_end == start || starts_from_elsewhere(text, start, word_end) {
+        return None;
+    }
+    let line_end = end_of_line(text, start);
+    let limit = outside
+        .and_then(|around| around.closes(&text[..line_end], start))
+        .unwrap_or(line_end);
+    let own_close = if open.is_closed_outside_by(closed) {
+        next_quote_in_a_literal(&text[..limit], start)
+    } else {
+        closed
+            .closes(&text[..limit], start)
+            .map(|end| end..end + closed.len())
+    };
+    let end = match own_close.filter(|close| !looks_like_an_opening(text, close)) {
+        Some(close) if word_end == close.end => close.start,
+        Some(close) => close.start.max(word_end),
+        None => word_end,
+    };
+    Some(start..end)
 }
 
 fn quoted_value(
@@ -154,22 +238,21 @@ fn quoted_value(
     quote: Quote,
     around: Option<Around>,
     written: Written,
+    open: &OpenQuote<'_>,
 ) -> Option<Range<usize>> {
-    let start = at + quote.len();
     let quote_around = around.map(|around| around.quote);
-    if quote_around == Some(quote) {
-        return value_after_the_close(text, start);
+    if quote_around == Some(quote) && !is_closed_by_three(text, at, quote) {
+        return value_after_the_close(text, at + quote.len(), quote, open);
     }
     let is_run_by_the_shell =
         written == Written::ToTheShell && quote.mark == b'`' && quote.backslashes == 0;
     if is_run_by_the_shell {
         return None;
     }
-    let end = match closing_or_end_of_line(text, start, quote, around) {
-        Ends::AtItsClose(end) => end,
-        Ends::Unclosed(end) => return Some(start..end),
+    let Quoted { inside, after } = quoted_text(text, at, quote, around);
+    let Some(after) = after else {
+        return Some(inside);
     };
-    let after = end + quote.len();
     let may_go_on = written == Written::ToTheShell && quote.backslashes == 0;
     if may_go_on && !ends_after_its_own_quote(&text[after..]) {
         let word_end = end_of_word(text, after, quote_around);
@@ -177,30 +260,68 @@ fn quoted_value(
             return Some(at..word_end);
         }
     }
-    let is_literal = match quote.mark {
-        b'\'' => quote.backslashes == 0 && around.is_none(),
-        _ => written == Written::AsData && quote.backslashes == 0,
+    (is_literal(quote, around, written) || !is_a_reference(&text[inside.clone()])).then_some(inside)
+}
+
+pub(crate) fn is_literal(quote: Quote, around: Option<Around>, written: Written) -> bool {
+    quote.backslashes == 0
+        && match quote.mark {
+            b'\'' => around.is_none(),
+            _ => written == Written::AsData,
+        }
+}
+
+pub(crate) struct Quoted {
+    pub inside: Range<usize>,
+    after: Option<usize>,
+}
+
+fn are_three(text: &str, at: usize, quote: Quote) -> bool {
+    quote.mark != b'`'
+        && (0..3).all(|nth| {
+            let at = at + nth * quote.len();
+            at < text.len() && Quote::at(text, at) == Some(quote)
+        })
+}
+
+fn closing_three(text: &str, from: usize, quote: Quote) -> Option<usize> {
+    let mut from = from;
+    loop {
+        let end = quote.closes(text, from)?;
+        if are_three(text, end, quote) {
+            return Some(end);
+        }
+        from = end + quote.len();
+    }
+}
+
+fn is_closed_by_three(text: &str, at: usize, quote: Quote) -> bool {
+    are_three(text, at, quote) && closing_three(text, at + 3 * quote.len(), quote).is_some()
+}
+
+pub(crate) fn quoted_text(text: &str, at: usize, quote: Quote, around: Option<Around>) -> Quoted {
+    let is_in_three = are_three(text, at, quote);
+    let len = if is_in_three { 3 } else { 1 } * quote.len();
+    let from = at + len;
+    let close = if is_in_three {
+        closing_three(text, from, quote)
+    } else {
+        quote.closes(text, from)
     };
-    (is_literal || !is_a_reference(&text[start..end])).then_some(start..end)
-}
-
-pub(crate) enum Ends {
-    AtItsClose(usize),
-    Unclosed(usize),
-}
-
-pub(crate) fn closing_or_end_of_line(
-    text: &str,
-    from: usize,
-    quote: Quote,
-    around: Option<Around>,
-) -> Ends {
-    let limit = around.and_then(|around| around.closes(text, from));
-    match quote.closes(text, from) {
-        Some(end) if limit.is_none_or(|limit| end < limit) => Ends::AtItsClose(end),
+    let limit = around
+        .filter(|around| around.quote != quote)
+        .and_then(|around| around.closes(text, from));
+    match close {
+        Some(end) if limit.is_none_or(|limit| end < limit) => Quoted {
+            inside: from..end,
+            after: Some(end + len),
+        },
         _ => {
             let line_end = end_of_line(text, from);
-            Ends::Unclosed(limit.map_or(line_end, |limit| limit.min(line_end)))
+            Quoted {
+                inside: from..limit.map_or(line_end, |limit| limit.min(line_end)),
+                after: None,
+            }
         }
     }
 }
@@ -220,6 +341,12 @@ pub(crate) fn is_written_literally(text: &str, around: Option<Around>) -> bool {
     around.is_some_and(|around| {
         around.quote.is_literal_in_the_shell() && !holds_a_shell_command(around.text_before(text))
     })
+}
+
+fn starts_from_elsewhere(text: &str, at: usize, word_end: usize) -> bool {
+    text[at..].starts_with("$(")
+        || text[at..].starts_with("${{")
+        || is_a_reference(&text[at..word_end])
 }
 
 fn bare_value(
@@ -243,9 +370,7 @@ fn bare_value(
     let is_from_elsewhere = if is_judged_whole {
         is_a_reference(&text[at..end])
     } else {
-        text[at..].starts_with("$(")
-            || text[at..].starts_with("${{")
-            || is_a_reference(&text[at..word_end])
+        starts_from_elsewhere(text, at, word_end)
     };
     (end > at && (is_written_literally(text, around) || !is_from_elsewhere)).then_some(at..end)
 }
@@ -255,10 +380,13 @@ fn value_from_a_literal(
     at: usize,
     around: Option<Around>,
     has_a_sign: bool,
+    open: &OpenQuote<'_>,
 ) -> Option<Range<usize>> {
     let from = at + quote_in_a_literal(&text[at..])?;
     match around {
-        Some(around) if around.is_inside_a_literal => value_after_the_close(text, from),
+        Some(around) if around.is_inside_a_literal => {
+            value_after_the_close(text, from, around.quote, open)
+        }
         Some(_) if has_a_sign && is_written_literally(text, around) => {
             bare_value(text, at, around, has_a_sign)
         }
@@ -282,7 +410,7 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
             }
             let at = match TYPE_THEN_VALUE.find(&text[named_to..]) {
                 Some(annotated) if sign == Some(":") => named_to + annotated.end(),
-                _ => named_to,
+                _ => value_after_a_flag_in_a_list(&found, text).unwrap_or(named_to),
             };
             let around = open.around(at);
             let has_a_sign = sign.is_some();
@@ -291,10 +419,10 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
                 .and_then(|_| JSON_LITERAL.captures(&text[at..])?.get(1));
             let secret = match (Quote::at(text, at), json_literal) {
                 _ if quote_in_a_literal(&text[at..]).is_some() => {
-                    value_from_a_literal(text, at, around, has_a_sign)
+                    value_from_a_literal(text, at, around, has_a_sign, &open)
                 }
                 (_, Some(literal)) => Some(at..at + literal.len()),
-                (Some(own), None) => quoted_value(text, at, own, around, written),
+                (Some(own), None) => quoted_value(text, at, own, around, written, &open),
                 (None, None) => bare_value(text, at, around, has_a_sign),
             }
             .filter(|range| !text[range.clone()].trim().is_empty())?;

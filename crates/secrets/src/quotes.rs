@@ -1,4 +1,6 @@
-use crate::holds::holds_a_shell_command;
+use std::ops::Range;
+
+use crate::holds::{holds_a_shell_command, is_after_a_data_field};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Quote {
@@ -26,19 +28,50 @@ impl Quote {
         self.backslashes + 1
     }
 
+    pub fn is_closed_by(self, met: Quote) -> bool {
+        let written_for_one_backslash = self.backslashes + 1;
+        met.mark == self.mark
+            && met
+                .backslashes
+                .checked_sub(self.backslashes)
+                .is_some_and(|more| more % (2 * written_for_one_backslash) == 0)
+    }
+
+    fn is_closed_after_a_literal_backslash(self, text: &str, met_at: usize, met: Quote) -> bool {
+        self.is_literal_in_the_shell()
+            && met.mark == self.mark
+            && is_before_a_words_end(text, met_at + met.len())
+    }
+
     pub fn closes(self, text: &str, from: usize) -> Option<usize> {
         let mut backslashes = 0;
+        let mut perhaps = None;
         for (after, byte) in text.as_bytes()[from..].iter().enumerate() {
             if *byte == b'\\' {
                 backslashes += 1;
                 continue;
             }
-            if *byte == self.mark && backslashes == self.backslashes {
-                return Some(from + after - backslashes);
+            if *byte == b'\n' && perhaps.is_some() {
+                return perhaps;
+            }
+            if *byte == self.mark {
+                let met = Quote {
+                    mark: self.mark,
+                    backslashes,
+                };
+                let mark_at = from + after;
+                if self.is_closed_by(met) {
+                    return Some(mark_at - self.backslashes);
+                }
+                if perhaps.is_none()
+                    && self.is_closed_after_a_literal_backslash(text, mark_at - backslashes, met)
+                {
+                    perhaps = Some(mark_at);
+                }
             }
             backslashes = 0;
         }
-        None
+        perhaps
     }
 }
 
@@ -108,6 +141,10 @@ impl<'t> OpenQuote<'t> {
                         self.read_to += written;
                         continue;
                     }
+                    if let Some(backslashes) = self.backslashes_before_a_quote_in_a_literal() {
+                        self.read_to += backslashes;
+                        continue;
+                    }
                     if let Some(quote) = Quote::at(self.text, self.read_to)
                         && quote.mark != b'`'
                     {
@@ -123,6 +160,32 @@ impl<'t> OpenQuote<'t> {
         self.open.last().map(|open| open.around)
     }
 
+    fn quotes_outside(&self) -> impl Iterator<Item = Around> {
+        self.open.iter().rev().skip(1).map(|open| open.around)
+    }
+
+    pub fn outside(&self) -> Option<Around> {
+        self.quotes_outside().next()
+    }
+
+    pub fn is_closed_outside_by(&self, met: Quote) -> bool {
+        self.quotes_outside()
+            .any(|around| around.quote.is_closed_by(met))
+    }
+
+    pub fn has_a_literal_outside(&self) -> bool {
+        self.quotes_outside()
+            .any(|around| around.quote.is_literal_in_the_shell())
+    }
+
+    pub fn is_expanded_by_no_shell(&self) -> bool {
+        self.open.iter().any(|open| {
+            let before = open.around.text_before(self.text);
+            is_after_a_data_field(before)
+                || (open.around.quote.is_literal_in_the_shell() && !holds_a_shell_command(before))
+        })
+    }
+
     fn ends_a_line(&mut self) {
         let (text, from) = (self.text, self.read_to);
         let ended = self.open.iter_mut().position(|open| {
@@ -136,6 +199,23 @@ impl<'t> OpenQuote<'t> {
         if let Some(ended) = ended {
             self.open.truncate(ended);
         }
+    }
+
+    fn backslashes_before_a_quote_in_a_literal(&self) -> Option<usize> {
+        let rest = &self.text[self.read_to..];
+        let quote = rest.trim_start_matches('\\');
+        let backslashes = rest.len() - quote.len();
+        if backslashes == 0 {
+            return None;
+        }
+        quote_in_a_literal(quote)?;
+        self.open
+            .iter()
+            .any(|open| {
+                open.around.quote.is_literal_in_the_shell()
+                    && holds_a_shell_command(open.around.text_before(self.text))
+            })
+            .then_some(backslashes)
     }
 
     fn meets_a_quote_in_a_literal(&mut self) -> Option<usize> {
@@ -173,7 +253,18 @@ impl<'t> OpenQuote<'t> {
     }
 
     fn meets(&mut self, quote: Quote) {
-        if let Some(closed) = self.open.iter().position(|open| open.around.quote == quote) {
+        let (text, at) = (self.text, self.read_to);
+        let closes_one = |is_closed: &dyn Fn(Quote) -> bool| {
+            self.open
+                .iter()
+                .position(|open| is_closed(open.around.quote))
+        };
+        let closed = closes_one(&|open| open == quote)
+            .or_else(|| closes_one(&|open| open.is_closed_by(quote)))
+            .or_else(|| {
+                closes_one(&|open| open.is_closed_after_a_literal_backslash(text, at, quote))
+            });
+        if let Some(closed) = closed {
             self.open.truncate(closed);
             return;
         }
@@ -204,11 +295,20 @@ impl<'t> OpenQuote<'t> {
     }
 }
 
+pub(crate) fn is_before_a_words_end(text: &str, at: usize) -> bool {
+    text[at..]
+        .chars()
+        .next()
+        .is_none_or(|next| next.is_whitespace() || ";&|<>)]},".contains(next))
+}
+
+pub(crate) fn looks_like_an_opening(text: &str, quote: &Range<usize>) -> bool {
+    text[..quote.start].ends_with([' ', '\t']) && !is_before_a_words_end(text, quote.end)
+}
+
 fn looks_like_a_close(text: &str, at: usize, quote: Quote) -> bool {
-    let is_after_a_space = text[..at].ends_with([' ', '\t']);
-    match text[at + quote.len()..].chars().next() {
-        None => true,
-        Some(next) if next.is_whitespace() || ";&|<>)]},".contains(next) => true,
-        Some(next) => !is_after_a_space && "\"'\\$.:+`".contains(next),
-    }
+    let after = at + quote.len();
+    is_before_a_words_end(text, after)
+        || (!text[..at].ends_with([' ', '\t'])
+            && text[after..].starts_with(['"', '\'', '\\', '$', '.', ':', '+', '`']))
 }

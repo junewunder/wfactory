@@ -3,7 +3,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::assignment::is_a_reference;
+use crate::assignment::{is_a_placeholder, is_a_reference};
+use crate::quotes::OpenQuote;
 
 pub(crate) fn pattern(text: &str) -> Regex {
     match Regex::new(text) {
@@ -70,15 +71,28 @@ static AT_A_WORDS_START: LazyLock<Regex> = LazyLock::new(|| pattern(TOKENS_AT_A_
 static KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| pattern(PRIVATE_KEY));
 static IN_A_URL: LazyLock<Regex> = LazyLock::new(|| pattern(PASSWORD_IN_A_URL));
 
-pub(crate) fn passwords_in_urls(text: &str) -> impl Iterator<Item = Range<usize>> {
-    IN_A_URL.captures_iter(text).filter_map(|found| {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds {
+    MaybeACommand,
+    Data,
+}
+
+pub(crate) fn passwords_in_urls(text: &str, holds: Holds) -> impl Iterator<Item = Range<usize>> {
+    let mut open = OpenQuote::new(text);
+    IN_A_URL.captures_iter(text).filter_map(move |found| {
         let password = found.get(1)?;
         let is_a_tag = DIGEST_ALGORITHMS.contains(&&found[2]);
-        (!is_a_tag && !is_a_reference(password.as_str())).then(|| password.range())
+        open.around(password.start());
+        let is_from_elsewhere = if holds == Holds::Data || open.is_expanded_by_no_shell() {
+            is_a_placeholder(password.as_str())
+        } else {
+            is_a_reference(password.as_str())
+        };
+        (!is_a_tag && !is_from_elsewhere).then(|| password.range())
     })
 }
 
-pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn secrets_in(text: &str, holds: Holds) -> Vec<Range<usize>> {
     let at_a_words_start = AT_A_WORDS_START
         .captures_iter(text)
         .filter_map(|found| found.get(1))
@@ -88,6 +102,6 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
         .chain(KEY_BLOCK.find_iter(text))
         .chain(at_a_words_start)
         .map(|found| found.range())
-        .chain(passwords_in_urls(text))
+        .chain(passwords_in_urls(text, holds))
         .collect()
 }
