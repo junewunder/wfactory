@@ -73,7 +73,7 @@ mod tests {
 
     use super::{WAIVE, opening, ruling_of};
 
-    const ORIGINAL: &str = "catalogue.page_count:page_count";
+    const ORIGINAL: &str = "kit.sizes:sheets";
     const RULED: &str = "whole 7\twhole 0\t=> whole 0";
 
     fn chosen(key: &str, changes: &str) -> Reply {
@@ -107,7 +107,7 @@ mod tests {
         ));
         rules(chosen(WAIVE, "nothing calls it"));
 
-        let another = title.replace("page_count", "price_each");
+        let another = title.replace("sheets", "area");
         for (title, reply, why) in [
             (another.as_str(), chosen("none", RULED), "does not begin"),
             ("Which locale?", chosen(WAIVE, "none"), "does not begin"),

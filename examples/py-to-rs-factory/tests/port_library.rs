@@ -1,10 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::seed;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{Bench, FUNCTIONS, Ruling, Rulings, Wants, seed, short_source};
+use py_to_rs_factory::{Bench, Ruling, Rulings, Wants, short_source};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -508,7 +513,7 @@ fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_fi
     assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
 
     world.stop_rounding_up();
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+    world.json(&["record", PAGE_COUNT]);
     world.push("page_count answers otherwise");
     world.finish();
     assert_eq!(world.unit(PARENT)["unit"]["attempt"], 2);
@@ -527,7 +532,7 @@ fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_fi
 #[test]
 fn a_changed_function_that_nobody_recorded_again_is_recorded_again_and_ported_from_that() {
     let world = World::of(&[PAGE_COUNT], &[]);
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+    world.json(&["record", PAGE_COUNT]);
     world.push("recorded by hand");
     world.lane();
     assert_eq!(

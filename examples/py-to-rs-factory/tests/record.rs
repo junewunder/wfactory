@@ -1,5 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::{Port, Ports, write_library};
 use std::collections::BTreeMap;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -7,8 +12,8 @@ use std::process::{Command, Output};
 use std::sync::LazyLock;
 
 use py_to_rs_factory::{
-    AskedTwice, Bench, Case, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Original, Port,
-    Ports, Recording, draw, write_library, written_input,
+    AskedTwice, Bench, Case, Described, Exchanged, GENERATOR, Kind, Original, Recording, draw,
+    written_input,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -40,21 +45,21 @@ macro_rules! compiled_into_this_test {
 }
 
 compiled_into_this_test! {
-    cost_right: cost_per_page(0 1 2) in "../ports/cost_per_page/right.rs";
-    cost_free: cost_per_page(0 1 2) in "../ports/cost_per_page/free_without_pages.rs";
-    cost_half_up: cost_per_page(0 1 2) in "../ports/cost_per_page/rounds_half_up.rs";
-    duration_right: duration_seconds(0) in "../ports/duration_seconds/right.rs";
-    duration_sign: duration_seconds(0) in "../ports/duration_seconds/takes_a_sign.rs";
-    duration_trims: duration_seconds(0) in "../ports/duration_seconds/trims_only_white_space.rs";
-    count_right: page_count(0 1) in "../ports/page_count/right.rs";
-    count_toward_zero: page_count(0 1) in "../ports/page_count/divides_toward_zero.rs";
-    count_none_fit: page_count(0 1) in "../ports/page_count/no_pages_when_none_fit.rs";
-    price_right: price_each(0 1) in "../ports/price_each/right.rs";
-    price_half_up: price_each(0 1) in "../ports/price_each/rounds_half_up.rs";
-    price_scales: price_each(0 1) in "../ports/price_each/scales_before_rounding.rs";
-    key_right: text_key(0) in "../ports/text_key/right.rs";
-    key_vowel_signs: text_key(0) in "../ports/text_key/keeps_vowel_signs.rs";
-    key_each_letter: text_key(0) in "../ports/text_key/lowers_each_letter_alone.rs";
+    cost_right: cost_per_page(0 1 2) in "../fixtures/catalogue/ports/cost_per_page/right.rs";
+    cost_free: cost_per_page(0 1 2) in "../fixtures/catalogue/ports/cost_per_page/free_without_pages.rs";
+    cost_half_up: cost_per_page(0 1 2) in "../fixtures/catalogue/ports/cost_per_page/rounds_half_up.rs";
+    duration_right: duration_seconds(0) in "../fixtures/catalogue/ports/duration_seconds/right.rs";
+    duration_sign: duration_seconds(0) in "../fixtures/catalogue/ports/duration_seconds/takes_a_sign.rs";
+    duration_trims: duration_seconds(0) in "../fixtures/catalogue/ports/duration_seconds/trims_only_white_space.rs";
+    count_right: page_count(0 1) in "../fixtures/catalogue/ports/page_count/right.rs";
+    count_toward_zero: page_count(0 1) in "../fixtures/catalogue/ports/page_count/divides_toward_zero.rs";
+    count_none_fit: page_count(0 1) in "../fixtures/catalogue/ports/page_count/no_pages_when_none_fit.rs";
+    price_right: price_each(0 1) in "../fixtures/catalogue/ports/price_each/right.rs";
+    price_half_up: price_each(0 1) in "../fixtures/catalogue/ports/price_each/rounds_half_up.rs";
+    price_scales: price_each(0 1) in "../fixtures/catalogue/ports/price_each/scales_before_rounding.rs";
+    key_right: text_key(0) in "../fixtures/catalogue/ports/text_key/right.rs";
+    key_vowel_signs: text_key(0) in "../fixtures/catalogue/ports/text_key/keeps_vowel_signs.rs";
+    key_each_letter: text_key(0) in "../fixtures/catalogue/ports/text_key/lowers_each_letter_alone.rs";
 }
 
 fn first_difference<'a>(port: &Port, cases: &'a [Case]) -> Option<&'a Case> {

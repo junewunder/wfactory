@@ -8,6 +8,7 @@ use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
 
 use crate::compare::module_and_function;
+use crate::settings::{Asked, EXAMPLE, LIBRARY, SETTINGS, library_arg};
 use crate::{port, port_again, port_library};
 
 pub const NOT_ALL_RECORDED: u8 = 75;
@@ -18,23 +19,16 @@ pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("record")
             .about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function: exits 0 if every function has its file, 75 if one was not recorded")
-            .long_about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. The header names each file of the library that the function's file imports, directly or through another, with a digest of its bytes. It does not cover data files the library reads, installed packages or environment variables. Exits 0 if every function has its file, 75 if one was not recorded.")
-            .after_long_help(format!("To have the whole library in src ported, add a unit of kind {} and start a lane and a lander: it records what has no current recording and files a port for each function that can be ported. The unit finishes once no line of the ledger is open. Until then it says which are, and you requeue it when that has changed. When the library changes after its ports landed, a lane's scheduled function {} files a unit that records again each function whose recording is out of date, with no model, and a port of each whose answers changed since its port landed. To have one function ported, commit its recording to the branch that ports land on, add a unit of kind {}. The payload names the function: {}", port_library::KIND, port_again::FUNCTION, port::KIND, port::PAYLOAD_EXAMPLE))
+            .long_about(format!("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with, or by those {SETTINGS} gives in their place. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. The header names each file of the library that the function's file imports, directly or through another, with a digest of its bytes, and the inputs {SETTINGS} gives the function. It does not cover data files the library reads, installed packages or environment variables. Exits 0 if every function has its file, 75 if one was not recorded."))
+            .after_long_help(format!("To have a whole library ported, commit a {SETTINGS} at the root of its repo, such as:\n\n{EXAMPLE}\npackage is the folder of the package, and ports is the folder its Rust ports go in, one file for each function. inputs gives a function the types to draw its arguments by, in place of its annotations or where it has none: a function it does not name is asked whatever its annotations allow. Every field is needed, and inputs may be empty. Then add a unit of kind {} and start a lane and a lander: it records what has no current recording and files a port for each function that can be ported. The unit finishes once no line of the ledger is open. Until then it says which are, and you requeue it when that has changed. When the library or the inputs {SETTINGS} gives change after its ports landed, a lane's scheduled function {} files a unit that records again each function whose recording is out of date, with no model, and a port of each whose answers changed since its port landed. To have one function ported, commit its recording to the branch that ports land on, add a unit of kind {}. The payload names the function: {}", port_library::KIND, port_again::FUNCTION, port::KIND, port::PAYLOAD_EXAMPLE))
             .arg(
                 Arg::new("originals")
                     .value_name("MODULE:FUNCTION")
                     .action(ArgAction::Append)
                     .value_parser(module_and_function)
-                    .help("The functions to record, such as catalogue.text_key:text_key. With none, every function of the library whose name and module do not start with _"),
+                    .help("The functions to record, such as package.module:function. With none, every function of the library whose name and module do not start with _"),
             )
-            .arg(
-                Arg::new("library")
-                    .long("library")
-                    .value_name("DIR")
-                    .required(true)
-                    .value_parser(value_parser!(PathBuf))
-                    .help("The folder the modules are imported from"),
-            )
+            .arg(library_arg())
             .arg(
                 Arg::new("recorded")
                     .long("recorded")
@@ -55,9 +49,8 @@ pub fn register(factory: Factory) -> Factory {
                 Arg::new("cases")
                     .long("cases")
                     .value_name("COUNT")
-                    .default_value("300")
                     .value_parser(value_parser!(u32).range(1..))
-                    .help("How many inputs to draw for each function. One drawn twice is asked once"),
+                    .help(format!("How many inputs to draw for each function. One drawn twice is asked once. The default is what {SETTINGS} says, and 300 with --library")),
             )
             .arg(
                 Arg::new(AS_BEFORE)
@@ -69,9 +62,8 @@ pub fn register(factory: Factory) -> Factory {
                 Arg::new("seconds")
                     .long("seconds")
                     .value_name("SECONDS")
-                    .default_value("10")
                     .value_parser(value_parser!(u64).range(1..))
-                    .help("How long the original may take over one input. A function that takes longer is not recorded"),
+                    .help(format!("How long the original may take over one input. A function that takes longer is not recorded. The default is what {SETTINGS} says, and 10 with --library")),
             ),
         NOT_ALL_RECORDED,
         run,
@@ -82,14 +74,16 @@ pub fn file_name(original: &str) -> String {
     original.replace(':', ".")
 }
 
-pub fn command_line(original: &str, library: &Path, recorded: &Path) -> String {
+pub fn command_line(original: &str, library: Option<&Path>, recorded: &Path) -> String {
     let recorded = match recorded.as_os_str().is_empty() {
         true => Path::new("."),
         false => recorded,
     };
+    let library = library.map_or_else(String::new, |library| {
+        format!(" --{LIBRARY} {}", library.display())
+    });
     format!(
-        "py-to-rs-factory record {original} --library {} --recorded {}",
-        library.display(),
+        "py-to-rs-factory record {original}{library} --recorded {}",
         recorded.display()
     )
 }
@@ -129,6 +123,7 @@ impl Recorder<'_> {
             original: function.original(),
             source: function.source.clone(),
             files: function.files.clone(),
+            inputs: function.inputs.clone(),
             python: self.described.python.clone(),
             unicode: self.described.unicode.clone(),
             generator: GENERATOR,
@@ -141,29 +136,26 @@ impl Recorder<'_> {
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
-    let path = |name: &str| {
-        matches
-            .get_one::<PathBuf>(name)
-            .with_context(|| format!("record needs --{name}"))
-    };
-    let library = path("library")?;
-    let folder = path("recorded")?;
-    let bench = Bench {
-        answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
-        ..Bench::default()
-    };
-    let described = bench.describe(library).map_err(anyhow::Error::msg)?;
+    let folder = matches
+        .get_one::<PathBuf>("recorded")
+        .context("record needs --recorded")?;
+    let Asked { library, mut bench } = Asked::by(matches, None, Path::new("."))?;
+    if let Some(seconds) = matches.get_one("seconds") {
+        bench.answers_within = Duration::from_secs(*seconds);
+    }
+    if let Some(cases) = matches.get_one::<u32>("cases") {
+        bench.inputs_drawn = *cases as usize;
+    }
+    let described = bench.describe(&library).map_err(anyhow::Error::msg)?;
     let functions = asked_for(matches, &described)?;
-    let recorder = Recorder {
-        bench,
-        library,
-        described: &described,
-    };
     let asked_for_now = Drawn {
         seed: *matches.get_one("seed").context("record needs --seed")?,
-        count: *matches
-            .get_one::<u32>("cases")
-            .context("record needs --cases")? as usize,
+        count: bench.inputs_drawn,
+    };
+    let recorder = Recorder {
+        bench,
+        library: &library,
+        described: &described,
     };
     std::fs::create_dir_all(folder).with_context(|| folder.display().to_string())?;
     let mut exit_code = ExitCode::SUCCESS;
@@ -206,7 +198,7 @@ fn asked_for<'a>(matches: &ArgMatches, library: &'a Library) -> anyhow::Result<V
             .collect();
         if public.is_empty() {
             bail!(
-                "the library defines no public function to record: is --library the folder its package is in?"
+                "the library defines no public function to record: is that the folder its package is in?"
             );
         }
         return Ok(public);

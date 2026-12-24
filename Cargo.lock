@@ -857,6 +857,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "test-services",
+ "toml",
  "wf",
 ]
 
