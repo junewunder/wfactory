@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> running
+    running --> overtaken: begin_another
+    running --> answered: answer
+    running --> given_up: give_up
+    overtaken --> answered: answer
+    overtaken --> given_up: give_up
+    answered --> [*]
+    given_up --> [*]
