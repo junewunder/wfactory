@@ -56,6 +56,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
 synthetic = { path = "crates/synthetic" }
+test-github = { path = "crates/test-github" }
 test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
