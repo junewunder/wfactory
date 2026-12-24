@@ -12,7 +12,7 @@ use globset::GlobBuilder;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
-use crate::report::shell::{Ran, Variables, everything_ran, pipelines};
+use crate::report::shell::{Ran, RanIn, Variables, everything_ran, everything_ran_from, pipelines};
 
 pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Advice>>;
 
@@ -156,6 +156,12 @@ impl<'a> Asked<'a> {
             self.command().map_or_else(Vec::new, |command| {
                 everything_ran(&pipelines(command), Variables::new())
             })
+        })
+    }
+
+    pub fn ran_in_folders(&self) -> Vec<RanIn> {
+        self.command().map_or_else(Vec::new, |command| {
+            everything_ran_from(command, &self.event.folder)
         })
     }
 

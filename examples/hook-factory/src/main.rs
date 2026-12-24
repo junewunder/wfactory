@@ -55,6 +55,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_READY_GUARDS").is_some() {
+        ::guards::all().into_iter().fold(factory, Factory::guard)
+    } else {
+        factory
+    };
     let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
         Ok(Ok(millis)) => {
             let limit = SignedDuration::from_millis(millis);

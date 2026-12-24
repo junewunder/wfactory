@@ -68,39 +68,34 @@ pub fn first_look(
     .transpose()
 }
 
-pub fn found_changed(
-    conn: &Connection,
-    look: FirstLookId,
-    path: &[u8],
-) -> Result<Option<FoundChanged>, Error> {
-    Ok(conn
-        .query_row(
-            "SELECT path, staged, untracked, deleted, blob FROM found_changed
-             WHERE first_look = ?1 AND path = ?2",
-            params![look.0, path],
-            |row| {
-                let deleted: bool = row.get(3)?;
-                let blob: Option<String> = row.get(4)?;
-                Ok(FoundChanged {
-                    path: row.get(0)?,
-                    staged: row.get(1)?,
-                    untracked: row.get(2)?,
-                    content: match blob {
-                        _ if deleted => Content::Deleted,
-                        Some(blob) => Content::Blob(blob),
-                        None => Content::NotHashed,
-                    },
-                })
+pub fn found_changed(conn: &Connection, look: FirstLookId) -> Result<Vec<FoundChanged>, Error> {
+    let mut found = conn.prepare(
+        "SELECT path, staged, untracked, deleted, blob FROM found_changed WHERE first_look = ?1",
+    )?;
+    let found = found.query_map([look.0], |row| {
+        let deleted: bool = row.get(3)?;
+        let blob: Option<String> = row.get(4)?;
+        Ok(FoundChanged {
+            path: row.get(0)?,
+            staged: row.get(1)?,
+            untracked: row.get(2)?,
+            content: match blob {
+                _ if deleted => Content::Deleted,
+                Some(blob) => Content::Blob(blob),
+                None => Content::NotHashed,
             },
-        )
-        .optional()?)
+        })
+    })?;
+    Ok(found.collect::<Result<_, _>>()?)
 }
 
-pub fn any_found_below(conn: &Connection, look: FirstLookId, folder: &[u8]) -> Result<bool, Error> {
+pub fn found_any_changed(conn: &Connection, app: &str, session: &str) -> Result<bool, Error> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM found_changed
-                        WHERE first_look = ?1 AND substr(path, 1, length(?2)) = ?2)",
-        params![look.0, folder],
+                        JOIN first_look ON first_look.id = found_changed.first_look
+                        JOIN opened_session ON opened_session.id = first_look.opened_session
+                        WHERE opened_session.app = ?1 AND opened_session.session = ?2)",
+        params![app, session],
         |row| row.get(0),
     )?)
 }

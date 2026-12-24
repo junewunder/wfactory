@@ -1254,6 +1254,8 @@ field report::shell::Ran::args_as_sh_splits_them: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::RanIn::folder: Option<std::path::PathBuf>
+field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
@@ -2163,13 +2165,16 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
+fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
+fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
@@ -2312,6 +2317,7 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
+fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
@@ -2319,6 +2325,7 @@ fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
+fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
 fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
@@ -2603,6 +2610,7 @@ impl Clone for report::shell::Pipeline
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
+impl Clone for report::shell::RanIn
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
@@ -2981,6 +2989,7 @@ impl Eq for report::shell::InlineScript
 impl Eq for report::shell::Pipeline
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
+impl Eq for report::shell::RanIn
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
@@ -3332,6 +3341,7 @@ impl PartialEq for report::shell::InlineScript
 impl PartialEq for report::shell::Pipeline
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
+impl PartialEq for report::shell::RanIn
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
@@ -3925,6 +3935,7 @@ impl std::fmt::Debug for report::shell::Pipeline
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
+impl std::fmt::Debug for report::shell::RanIn
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
@@ -4299,6 +4310,7 @@ struct report::shell::Pipeline, open
 struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
+struct report::shell::RanIn
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open

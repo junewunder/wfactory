@@ -1,17 +1,9 @@
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
 
+use crate::git_words::subcommand;
+
 const FLAG: &str = "--no-verify";
 const ENDS_THE_FLAGS: &str = "--";
-
-const GIT_FLAGS_TAKING_THE_NEXT_WORD: [&str; 7] = [
-    "-C",
-    "-c",
-    "--git-dir",
-    "--work-tree",
-    "--namespace",
-    "--config-env",
-    "--attr-source",
-];
 
 struct Subcommand {
     name: &'static str,
@@ -105,20 +97,13 @@ fn skips_the_hooks(asked: &Asked<'_>) -> bool {
 }
 
 fn has_the_flag(git_arguments: &[String]) -> bool {
-    let mut words = git_arguments.iter().map(String::as_str);
-    let name = loop {
-        match words.next() {
-            Some(flag) if GIT_FLAGS_TAKING_THE_NEXT_WORD.contains(&flag) => {
-                words.next();
-            }
-            Some(flag) if flag.starts_with('-') => {}
-            Some(name) => break name,
-            None => return false,
-        }
+    let Some((name, arguments)) = subcommand(git_arguments) else {
+        return false;
     };
     let Some(subcommand) = RUN_HOOKS.iter().find(|known| known.name == name) else {
         return false;
     };
+    let mut words = arguments.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match subcommand.reads(word) {
             Word::SkipsTheHooks => return true,

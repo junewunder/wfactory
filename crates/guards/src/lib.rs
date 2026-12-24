@@ -1,9 +1,15 @@
+pub mod earlier_edits;
+mod git_words;
 pub mod no_verify;
 
 use wf::guard::Guard;
 
 pub fn all() -> Vec<Guard> {
-    vec![no_verify::guard()]
+    vec![
+        no_verify::guard(),
+        earlier_edits::untouched(),
+        earlier_edits::mixed(),
+    ]
 }
 
 #[cfg(test)]
