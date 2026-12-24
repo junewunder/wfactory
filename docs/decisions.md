@@ -1970,6 +1970,15 @@ A server a few commits behind can do nearly everything the current one can, and 
 The checkout's own release build comes first, however old, so that building it is always the way to current tools: cargo leaves the file time of an up-to-date build alone, so picking the newest file would pass it over.
 A build older than the state's schema cannot open it, so the launcher tries each before it starts one.
 
+### The launcher answers a session until there is a server to answer it
+
+A client that waits in vain for its server gives the session no tools for the rest of its life.
+The launcher needs no build, so it speaks MCP itself until there is one.
+It then becomes the real server, since a relay would have to pass on signals and outlive every fault.
+It must read nothing the server needs, so it takes one line at a time and hands over the one it holds.
+A client reads a server's instructions only at the start, so the first tool answer carries them.
+A failed build is told in a tool's description, since a client reads the tool list again.
+
 ### News up to a time reads the same queries over the store as it stood
 
 `news --upto` lays views under the names of the tables, each with what was there at that time as far as the store can tell.

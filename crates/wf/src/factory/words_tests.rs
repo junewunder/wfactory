@@ -127,6 +127,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         max_attempts: 1,
         unanswered: lane::Unanswered::new(),
         prepare: None,
+        instructions_unheard: false,
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();

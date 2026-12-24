@@ -58,6 +58,11 @@ impl Factory {
             Served::Owner(owner) => format!("mcp of the owner's session {}", owner.scope.server),
         };
         let settings = self.settings(&holder, Vec::new());
+        let held = args
+            .handed_over
+            .as_deref()
+            .map(crate::mcp::take_held_request)
+            .transpose()?;
         let mut server = Server {
             gh: self.gh.impatient(),
             factory: &self.name,
@@ -77,10 +82,14 @@ impl Factory {
             max_attempts: settings.max_attempts,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
+            instructions_unheard: held.is_some(),
         };
         let Served::Owner(owner) = &server.session else {
             return Ok(
-                match server.serve(std::io::stdin().lines(), std::io::stdout().lock())? {
+                match server.serve(
+                    held.into_iter().map(Ok).chain(std::io::stdin().lines()),
+                    std::io::stdout().lock(),
+                )? {
                     crate::mcp::Ended::InputClosed => ExitCode::SUCCESS,
                     crate::mcp::Ended::StoreMoved(moved) => ended_for_a_moved_store(moved),
                 },
@@ -154,6 +163,7 @@ impl Factory {
             owner_session = owner.scope.server,
             checkout = %owner.scope.checkout.display(),
             state_dir = %state_dir.display(),
+            began_before_the_build = held.is_some(),
             "mcp.owner_session_started"
         );
         let incoming = crate::mcp::stdin_or_signal()?;
@@ -167,7 +177,10 @@ impl Factory {
                 None
             }
         });
-        let served = server.serve(lines, std::io::stdout().lock());
+        let served = server.serve(
+            held.into_iter().map(Ok).chain(lines),
+            std::io::stdout().lock(),
+        );
         let ended_at = clock.now();
         log_its_end(ended_at);
         if let Ok(crate::mcp::Ended::StoreMoved(moved)) = served {
