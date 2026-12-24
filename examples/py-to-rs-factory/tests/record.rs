@@ -286,7 +286,7 @@ fn every_way_to_read_the_clock_is_unstable() {
         "date.today().isoformat()",
         "datetime.now().year",
         "datetime.now(UTC).year",
-        "(os.environ.clear(), time.time_ns())[1]",
+        "(os.environ.clear(), time.localtime().tm_year)[1]",
     ];
     let listed: String = ways.map(|way| format!("    lambda: {way},\n")).concat();
     let desk = Desk::holding(&format!(
