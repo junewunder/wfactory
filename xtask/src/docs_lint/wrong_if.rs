@@ -93,12 +93,16 @@ const WAYS_OUT: &str = "An entry is a bet on something outside the code: write a
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WrongIf<'doc> {
+    NotNeededByATopic,
     Missing,
     NamesNothing(&'doc str),
     Observable,
 }
 
 fn wrong_if<'doc>(entry: &Entry<'doc>) -> WrongIf<'doc> {
+    if entry.is_a_topic() {
+        return WrongIf::NotNeededByATopic;
+    }
     let lines: Vec<&str> = entry
         .body
         .iter()
@@ -244,10 +248,10 @@ pub fn faults(root: &Path, decisions: &str) -> anyhow::Result<Vec<String>> {
     let entries = entries(decisions);
     let mut faults = Vec::new();
     let mut lacking = BTreeSet::new();
-    for entry in entries.iter().filter(|entry| !entry.is_a_topic()) {
+    for entry in &entries {
         let heading = entry.heading;
         match wrong_if(entry) {
-            WrongIf::Observable => {}
+            WrongIf::NotNeededByATopic | WrongIf::Observable => {}
             WrongIf::NamesNothing(said) => {
                 lacking.insert(heading);
                 faults.push(format!(
@@ -528,6 +532,24 @@ mod tests {
             &topic.replace("## Cache\n", "## Cache\n\nA reason.\n"),
             &["\"Cache\" has no"],
         );
+    }
+
+    #[test]
+    fn a_topic_of_the_default_branch_excuses_no_words_added_under_it_and_no_entry_of_its_name() {
+        let repo = Repo::on_a_branch();
+        let topic = format!("{OLD}\n## Cache\n");
+        repo.git(&["switch", "-q", "main"]);
+        repo.writes(DECISIONS, &topic);
+        repo.commits();
+        repo.git(&["switch", "-q", "work"]);
+        repo.git(&["merge", "-q", "main"]);
+        repo.passes(&topic);
+        for added in ["\nA reason.\n", "\n### Cache\n\nA reason.\n"] {
+            repo.refuses(
+                &format!("{topic}{added}"),
+                &["\"Cache\" has no \"Wrong if: \" line"],
+            );
+        }
     }
 
     #[test]
