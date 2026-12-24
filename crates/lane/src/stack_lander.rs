@@ -47,7 +47,7 @@ const REMOTE_LACKS_IT: &str = "not our ref";
 pub const STACK_LANDER_TREE: &str = "tree";
 const LISTED_AT_MOST: usize = 200;
 const SAID_AGAIN_AFTER_A_FAILURE: SignedDuration = SignedDuration::from_mins(1);
-const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
+const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviewDecision,reviews";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gated {
@@ -199,6 +199,7 @@ impl Finished {
             && !self.is_cross_repository
             && (self.passed_its_units_gate(gate_status) || self.is_handed_over())
             && holding_a_landing(&self.viewed.status_check_rollup).is_empty()
+            && !self.viewed.awaits_a_review()
             && said_of_open(&self.viewed, self.head(), Merges::StackLander).is_none()
     }
 }

@@ -2929,6 +2929,50 @@ fn finished_work_is_late_45_minutes_after_its_first_pass_whatever_else_lands() {
     assert!(left.reason.contains("Update guide"));
 }
 
+fn github_says(store: &mut Store, probe: &str, why: &'static str, second: i64) {
+    let says = tracker::Probe::new(probe, SignedDuration::ZERO, move |_| {
+        Ok(tracker::Probing::NotYet {
+            why: String::from(why),
+        })
+    });
+    let ran = tracker::Probes::new(store).run_due(&[says], &|| at(second));
+    assert_eq!(ran.unwrap().len(), 1);
+}
+
+#[test]
+fn a_reviewed_pull_request_is_late_45_minutes_after_its_wait_for_the_review_ended() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let (unit, _) = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let awaits = "pull request #7 waits for an approving review by ada";
+    github_says(&mut store, probe, awaits, 20);
+    github_says(&mut store, probe, awaits, 2 * LATE);
+    let waits = running_lanes(&mut store, 2 * LATE);
+    assert_eq!(landing_keys(&waits), Vec::<&str>::new());
+    assert_eq!(waits.faults_not_over, Vec::<String>::new());
+
+    let approved = 2 * LATE + 60;
+    let lands_next = "pull request #7 waits for the stack lander to land it";
+    for early in [approved, approved + LATE - 1] {
+        github_says(&mut store, probe, lands_next, early);
+        let shown = running_lanes(&mut store, early);
+        assert_eq!(landing_keys(&shown), Vec::<&str>::new());
+        assert_eq!(shown.faults_not_over, Vec::<String>::new());
+    }
+    github_says(&mut store, probe, lands_next, approved + LATE);
+    let late = not_landing(&mut store, approved + LATE).unwrap();
+    assert_eq!(late.since, at(approved));
+    assert!(
+        late.reason.starts_with(&format!(
+            "#7 \"Repair parser\" (unit {unit}) has not landed 45 minutes after its wait for a review ended. "
+        )),
+        "{}",
+        late.reason
+    );
+}
+
 fn passes(store: &mut Store, title: &str, number: u32, second: i64) -> (UnitId, u32) {
     let claimed = claimed(store, title, second);
     let opened = json!({ "number": number }).to_string();

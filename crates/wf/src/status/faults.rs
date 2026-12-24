@@ -93,7 +93,7 @@ impl Evidence {
         }
         let mut late_and_not_over = lane::not_over(store)?;
         late_and_not_over
-            .retain(|passed| now.duration_since(passed.passed_at) >= lane::LANDING_LIMIT);
+            .retain(|passed| now.duration_since(passed.could_land_since()) >= lane::LANDING_LIMIT);
         let last_landing = match late_and_not_over.as_slice() {
             [] => None,
             _ => lane::last_landing_of_any(store)?,
@@ -405,16 +405,17 @@ fn not_landing_key(pull_request: u32) -> String {
 }
 
 fn late(evidence: &Evidence) -> impl Iterator<Item = &lane::Unlanded> {
-    evidence
-        .unlanded
-        .iter()
-        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= lane::LANDING_LIMIT)
+    evidence.unlanded.iter().filter(|unit| {
+        unit.seen_unlanded_at
+            .duration_since(unit.could_land_since())
+            >= lane::LANDING_LIMIT
+    })
 }
 
 fn landed_since_it_passed(evidence: &Evidence, unit: &lane::Unlanded) -> bool {
     evidence
         .last_landing
-        .is_some_and(|landed| landed > unit.passed_at)
+        .is_some_and(|landed| landed > unit.could_land_since())
 }
 
 fn check_the_lander(status: &Status) -> &'static str {
@@ -433,13 +434,20 @@ fn finished_not_landing(status: &Status) -> Vec<Fault> {
             let others = if landed_since_it_passed(&status.evidence, unit) {
                 String::from("Other work has landed since.")
             } else {
-                format!("This factory has seen nothing else land since. {}", check_the_lander(status))
+                format!(
+                    "This factory has seen nothing else land since. {}",
+                    check_the_lander(status)
+                )
+            };
+            let after = match unit.reviewed_at {
+                Some(reviewed_at) if reviewed_at > unit.passed_at => "its wait for a review ended",
+                _ => "first passing the gate",
             };
             Fault {
                 key: not_landing_key(unit.pull_request),
-                since: unit.passed_at,
+                since: unit.could_land_since(),
                 reason: format!(
-                    "#{} {:?} (unit {}) has not landed {} minutes after first passing the gate. {} {others}",
+                    "#{} {:?} (unit {}) has not landed {} minutes after {after}. {} {others}",
                     unit.pull_request,
                     unit.title,
                     unit.unit,

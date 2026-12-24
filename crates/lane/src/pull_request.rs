@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,7 +42,9 @@ pub const UNANSWERED_MERGE_PAUSE: SignedDuration = SignedDuration::from_secs(10)
 pub const AFTER_REVIEW_TRIES: u32 = 3;
 pub const AFTER_REVIEW_PAUSE: SignedDuration = SignedDuration::from_secs(10);
 pub const LOG_TAIL_CHARS: usize = 8 * 1024;
-pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviews,comments";
+pub const PR_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,mergeable,statusCheckRollup,reviewDecision,reviews,comments";
+const ASKED_REVIEWERS_FIELD: &str = "reviewRequests";
+pub(crate) const AWAITS_A_REVIEW: &str = "waits for an approving review";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gh {
@@ -137,6 +140,31 @@ impl Gh {
             .retain(|comment| trusted.comment(&comment.id));
         Ok(viewed)
     }
+
+    fn asked_to_review(&self, dir: &Path, number: u64) -> Result<Vec<String>, String> {
+        let number = number.to_string();
+        let args = ["pr", "view", &number, "--json", ASKED_REVIEWERS_FIELD];
+        let shown = self.run(dir, &args).map_err(|error| error.to_string())?;
+        let asked: AskedReviewers =
+            serde_json::from_str(&shown).map_err(|error| error.to_string())?;
+        Ok(asked
+            .review_requests
+            .into_iter()
+            .filter_map(|reviewer| reviewer.login.or(reviewer.slug))
+            .collect())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AskedReviewers {
+    review_requests: Vec<AskedReviewer>,
+}
+
+#[derive(Deserialize)]
+struct AskedReviewer {
+    login: Option<String>,
+    slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,9 +286,37 @@ pub struct Viewed {
     #[serde(default)]
     pub status_check_rollup: Vec<CheckState>,
     #[serde(default)]
+    pub review_decision: Option<String>,
+    #[serde(default)]
     pub reviews: Vec<Review>,
     #[serde(default)]
     pub comments: Vec<Comment>,
+}
+
+impl Viewed {
+    pub(crate) fn awaits_a_review(&self) -> bool {
+        self.review_decision
+            .as_deref()
+            .is_some_and(|decision| !decision.is_empty() && decision != "APPROVED")
+    }
+
+    fn still_ask_for_changes(&self) -> impl Iterator<Item = &str> {
+        let mut latest: BTreeMap<&str, &str> = BTreeMap::new();
+        for review in &self.reviews {
+            if let Some(author) = &review.author
+                && matches!(
+                    review.state.as_str(),
+                    "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
+                )
+            {
+                latest.insert(&author.login, &review.state);
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(_, state)| *state == "CHANGES_REQUESTED")
+            .map(|(login, _)| login)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -477,12 +533,18 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
             reviews: asked_for_changes,
         });
     }
-    let all_passed = standings.contains(&Standing::Passed)
+    let all_passed = every_check_passed(&standings);
+    let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
+    let reviewed = !viewed.awaits_a_review();
+    (merges == Merges::Factory && all_passed && mergeable && reviewed)
+        .then_some(PrSaid::ChecksPassed)
+}
+
+fn every_check_passed(standings: &[Standing]) -> bool {
+    standings.contains(&Standing::Passed)
         && standings
             .iter()
-            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped));
-    let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
-    (merges == Merges::Factory && all_passed && mergeable).then_some(PrSaid::ChecksPassed)
+            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped))
 }
 
 pub(crate) fn changes_asked_for(viewed: &Viewed, head: &str) -> Vec<String> {
@@ -573,7 +635,12 @@ pub fn ask_github(
             ),
         }),
         None => Ok(tracker::Probing::NotYet {
-            why: not_yet(&viewed, number, merges),
+            why: match merges {
+                Merges::Factory | Merges::StackLander if viewed.awaits_a_review() => {
+                    awaited_review(&viewed, number, gh.asked_to_review(dir, number), merges)
+                }
+                _ => not_yet(&viewed, number, merges),
+            },
         }),
     }
 }
@@ -642,6 +709,42 @@ pub fn still_reports_earlier_head(number: u64, reported: &str, pushed: &str) -> 
     format!(
         "GitHub still reports {reported}, an earlier commit than {pushed}, as the head of pull request #{number}; the lane asks again until GitHub reports the head it pushed"
     )
+}
+
+fn awaited_review(
+    viewed: &Viewed,
+    number: u64,
+    asked: Result<Vec<String>, String>,
+    merges: Merges,
+) -> String {
+    let (mut names, unread) = match asked {
+        Ok(names) => (names, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
+    for login in viewed.still_ask_for_changes() {
+        if !names.iter().any(|name| name == login) {
+            names.push(login.to_owned());
+        }
+    }
+    let whose = match (names.is_empty(), unread) {
+        (false, None) => format!(" by {}", names.join(", ")),
+        (false, Some(why)) => format!(
+            " by {}, and by whom else could not be read: {why}",
+            names.join(", ")
+        ),
+        (true, None) => String::from(", and GitHub names nobody who is asked for one"),
+        (true, Some(why)) => format!(", and whose could not be read: {why}"),
+    };
+    let waits = format!("pull request #{number} {AWAITS_A_REVIEW}{whose}");
+    let standings: Vec<Standing> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .map(CheckState::standing)
+        .collect();
+    let all_passed = every_check_passed(&standings);
+    if all_passed {
+        return waits;
+    }
+    format!("{waits}; {}", not_yet(viewed, number, merges))
 }
 
 pub(crate) fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
@@ -780,6 +883,7 @@ enum MergeEnded {
     Queued,
     Conflicts,
     Undecided { why: String },
+    AwaitsAReview,
     Refused { why: String },
 }
 
@@ -1154,6 +1258,10 @@ impl Cx<'_> {
                                             ),
                                         });
                                     }
+                                    continue;
+                                }
+                                MergeEnded::AwaitsAReview => {
+                                    again += 1;
                                     continue;
                                 }
                                 MergeEnded::Refused { why } => {
@@ -2113,6 +2221,7 @@ impl Cx<'_> {
             };
             let viewed = gh.view(&root, opened.number)?;
             let merged = viewed.state.eq_ignore_ascii_case("MERGED");
+            let awaits_a_review = viewed.awaits_a_review();
             if let Some(commit) = viewed
                 .merge_commit
                 .map(|merged| merged.oid)
@@ -2138,6 +2247,9 @@ impl Cx<'_> {
                 || ran.stderr.contains(MERGE_COMMIT_CANNOT_BE_MADE)
             {
                 return Ok(MergeEnded::Conflicts);
+            }
+            if awaits_a_review {
+                return Ok(MergeEnded::AwaitsAReview);
             }
             let why = ran.stderr.trim().to_owned();
             if crate::outage::unanswered_in(&why).is_some() {
@@ -2749,6 +2861,34 @@ mod tests {
                 "wait for pending checks"
             );
         }
+    }
+
+    #[test]
+    fn a_wait_for_a_review_tells_of_checks_only_when_their_latest_runs_have_not_passed() {
+        let began = |conclusion: &str, started: &str| CheckState {
+            started_at: Some(started.to_owned()),
+            ..run(Some(conclusion))
+        };
+        let shown = |first: &str, then: &str| {
+            let viewed = Viewed {
+                status_check_rollup: vec![
+                    status("SUCCESS"),
+                    began(first, "2026-01-02T03:04:05Z"),
+                    began(then, "2026-01-02T04:04:05Z"),
+                ],
+                review_decision: Some(String::from("REVIEW_REQUIRED")),
+                ..open("abc")
+            };
+            assert_eq!(said(&viewed, Merges::Factory), None);
+            super::awaited_review(&viewed, 12, Ok(vec![String::from("ada")]), Merges::Factory)
+        };
+        let waits = "pull request #12 waits for an approving review by ada";
+        assert_eq!(shown("CANCELLED", "SUCCESS"), waits);
+        let cancelled = shown("SUCCESS", "CANCELLED");
+        assert!(
+            cancelled.starts_with(waits) && cancelled.contains("was cancelled"),
+            "{cancelled}"
+        );
     }
 
     #[test]

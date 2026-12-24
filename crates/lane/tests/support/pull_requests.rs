@@ -585,6 +585,11 @@ pub fn waits_on(harness: &Harness, id: UnitId) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub fn answers_of_the_wait(harness: &Harness, id: UnitId) -> String {
+    let waiting = tracker::wait_of(&harness.sql(), id, harness.clock.now());
+    waiting.unwrap().unwrap().things[0].to_string()
+}
+
 pub fn on_pull_request(
     harness: &Harness,
     id: UnitId,

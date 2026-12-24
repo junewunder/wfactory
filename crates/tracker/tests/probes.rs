@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
-use tracker::{NewUnit, On, Probe, ProbeFn, Probed, Probes, Tracker, UnitId, Wait};
+use tracker::{NewUnit, On, Probe, ProbeFn, Probed, Probes, Probing, Tracker, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -168,6 +168,37 @@ fn a_probe_that_errors_leaves_the_need_unmet_with_its_error_and_is_asked_again_a
     assert_eq!(run_at(&db, &probes, at(1) + EVERY).len(), 1);
 }
 
+static MIRROR_ASKED: AtomicU32 = AtomicU32::new(0);
+
+fn answers_and_then_is_unreachable(_: &str) -> Result<Probing, String> {
+    match MIRROR_ASKED.fetch_add(1, Ordering::SeqCst) {
+        0 => Ok(Probing::NotYet {
+            why: String::from("2.0 waits for its mirror"),
+        }),
+        _ => Err(String::from("the registry is unreachable")),
+    }
+}
+
+#[test]
+fn a_probe_that_errors_keeps_its_last_answer_beside_the_error_however_often_it_errors() {
+    let db = Db::new();
+    let probes = [Probe::new("mirror", EVERY, answers_and_then_is_unreachable)];
+    add(&db, "use foo 2", &[probe("mirror", "foo@2.0")]);
+    run_at(&db, &probes, at(1));
+    for look in 1..=2 {
+        let asked = at(1) + EVERY * look;
+        assert_eq!(
+            run_at(&db, &probes, asked)[0].probed,
+            Probed::CouldNotTell {
+                checked_at: asked,
+                error: String::from(
+                    "the registry is unreachable; the last answer was: 2.0 waits for its mirror"
+                ),
+            }
+        );
+    }
+}
+
 #[test]
 fn a_need_on_a_probe_the_factory_no_longer_registers_shows_why_it_is_never_checked() {
     let db = Db::new();
@@ -185,6 +216,76 @@ fn a_need_on_a_probe_the_factory_no_longer_registers_shows_why_it_is_never_check
     );
     assert!(claim(&db, at(2)).is_err());
     assert!(!Tracker::new(&mut db.store()).needs(blocked, at(2)).unwrap()[0].met);
+}
+
+fn waits_for_its_mirror(_: &str) -> Result<Probing, String> {
+    Ok(Probing::NotYet {
+        why: String::from("2.0 waits for its mirror"),
+    })
+}
+
+#[test]
+fn a_probe_that_answered_and_is_no_longer_registered_has_its_refusal_written_once() {
+    let db = Db::new();
+    add(&db, "use foo 2", &[probe("mirror", "foo@2.0")]);
+    let probes = [Probe::new("mirror", EVERY, waits_for_its_mirror)];
+    run_at(&db, &probes, at(1));
+    let others = registered("crate-published", unreachable);
+    let refused = run_at(&db, &others, at(2));
+    assert!(
+        matches!(&refused[0].probed, Probed::CouldNotTell { error, .. }
+            if error.contains("no probe is registered under the name mirror")
+                && error.ends_with("the last answer was: 2.0 waits for its mirror")),
+        "{refused:?}"
+    );
+    assert_eq!(run_at(&db, &others, at(3)), []);
+    assert_eq!(run_at(&db, &others, at(3) + EVERY), []);
+}
+
+static BUILD_ASKED: AtomicU32 = AtomicU32::new(0);
+
+fn answers_twice_errs_and_is_met(_: &str) -> Result<Probing, String> {
+    match BUILD_ASKED.fetch_add(1, Ordering::SeqCst) {
+        0 | 1 | 3 => Ok(Probing::NotYet {
+            why: String::from("it builds"),
+        }),
+        2 => Err(String::from("the registry is unreachable")),
+        4 => Ok(Probing::NotYet {
+            why: String::from("it uploads"),
+        }),
+        _ => Ok(Probing::Met {
+            detail: String::from("released"),
+        }),
+    }
+}
+
+#[test]
+fn a_probe_keeps_when_each_answer_that_differs_from_the_last_was_given() {
+    let db = Db::new();
+    let probes = [Probe::new("built", EVERY, answers_twice_errs_and_is_met)];
+    add(&db, "ship it", &[probe("built", "v2")]);
+    for look in 0..6 {
+        assert_eq!(run_at(&db, &probes, at(0) + EVERY * look).len(), 1);
+    }
+    let answers: Vec<(i64, Option<String>)> = db
+        .store()
+        .sql()
+        .unwrap()
+        .prepare("SELECT at, why FROM probe_answer ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let given = |look: i32| (at(0) + EVERY * look).as_millisecond();
+    assert_eq!(
+        answers,
+        [
+            (given(0), Some(String::from("it builds"))),
+            (given(4), Some(String::from("it uploads"))),
+            (given(5), None),
+        ]
+    );
 }
 
 #[test]
