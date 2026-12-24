@@ -16,6 +16,7 @@ const Effort::ALL: [Effort; _], in impl Effort
 const FACTORY_ACTOR: &str
 const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
+const MOVED_BASE_ROUNDS: u32
 const NOT_THE_FACTORYS_WORDS: &str
 const NewsKind::ALL: [NewsKind; _], in impl NewsKind
 const ONLY_MAY_RUN_DIFFERS: &str
@@ -1635,6 +1636,7 @@ fn Cx::gh(&self) -> &Gh, in impl<'a> Cx<'a>
 fn Cx::hand_off(&mut self, &Workspace, Checked, &[Check]) -> Result<HandedOff, Stop>, in impl Cx<'_>
 fn Cx::land(&mut self, &Workspace, Checked, &[Check]) -> Result<Result<Landed, Refusal>, Stop>, in impl Cx<'_>
 fn Cx::land_by_pull_request(&mut self, &Workspace, Checked, &PullRequest) -> Result<Outcome, Stop>, in impl Cx<'_>
+fn Cx::limit_moved_base_rounds(&mut self, u32), in impl Cx<'_>
 fn Cx::measure(&mut self, &Workspace, &[RunCheck]) -> Result<Vec<Measured>, Stop>, in impl Cx<'_>
 fn Cx::measure_at(&mut self, &Workspace, &str, &[RunCheck]) -> Result<Vec<Measured>, Stop>, in impl Cx<'_>
 fn Cx::name_cause(&mut self, impl Into<String>), in impl<'a> Cx<'a>
@@ -4165,6 +4167,7 @@ variant Cause::Disk, open
 variant Cause::FixRounds, open
 variant Cause::GithubRateLimit, open
 variant Cause::Harness, open
+variant Cause::MovedBaseRounds, open
 variant Cause::Named(), open
 variant Cause::NeedsOwner, open
 variant Cause::Network, open
