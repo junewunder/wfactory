@@ -2728,8 +2728,18 @@ fn claimed(store: &mut Store, title: &str, second: i64) -> (UnitId, u32) {
 }
 
 fn wait_for_the_merge(store: &mut Store, claimed: (UnitId, u32), probe: &str, second: i64) {
+    wait_for_the_merge_of("abc", store, claimed, probe, second);
+}
+
+fn wait_for_the_merge_of(
+    head: &str,
+    store: &mut Store,
+    claimed: (UnitId, u32),
+    probe: &str,
+    second: i64,
+) {
     let input = json!({
-        "on": [{ "probe": { "name": probe, "arg": format!("7@abc/t{}", claimed.0) } }],
+        "on": [{ "probe": { "name": probe, "arg": format!("7@{head}/t{}", claimed.0) } }],
         "wake_on_stalled": false,
     });
     begin_step(
@@ -2745,13 +2755,24 @@ fn wait_for_the_merge(store: &mut Store, claimed: (UnitId, u32), probe: &str, se
 }
 
 fn asked_github(store: &Store, unit: UnitId, probe: &str, met: Option<&str>, second: i64) {
+    asked_github_of("abc", store, unit, probe, met, second);
+}
+
+fn asked_github_of(
+    head: &str,
+    store: &Store,
+    unit: UnitId,
+    probe: &str,
+    met: Option<&str>,
+    second: i64,
+) {
     store
         .sql()
         .unwrap()
         .execute(
             "INSERT INTO probe (name, arg, checked_at, met_at, detail) VALUES (?1, ?2, ?3, iif(?4 IS NULL, NULL, ?3), ?4)
              ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, met_at = excluded.met_at, detail = excluded.detail",
-            rusqlite::params![probe, format!("7@abc/t{unit}"), at(second).as_millisecond(), met],
+            rusqlite::params![probe, format!("7@{head}/t{unit}"), at(second).as_millisecond(), met],
         )
         .unwrap();
 }
@@ -2927,7 +2948,7 @@ fn a_pull_request_sent_back_while_nothing_landed_points_at_the_lander() {
     assert_eq!(landing_keys(&late), ["finished_not_landing:7"]);
     let reason = reason_of(&late, "finished_not_landing:7");
     assert!(
-        reason.ends_with("It was sent back once, for a conflict with the base branch in src/parser.rs. Nothing else has landed since. Check that what lands them, the stack lander or else the lanes, runs and is not stuck."),
+        reason.ends_with("It was sent back once, for a conflict with the base branch in src/parser.rs. This factory has seen nothing else land since. Check that what lands them, the stack lander or else the lanes, runs and is not stuck."),
         "{reason}"
     );
 }
@@ -3463,6 +3484,118 @@ fn landing_that_stalls_with_no_stack_lander_here_wakes_a_wait_once_and_one_landi
         stalls_told(&store, woken.cursor, landed + LATE),
         [stalled.says],
         "landing that stalls anew is told anew"
+    );
+}
+
+const CONFLICTS: &str = r#"{"pr":"conflicts"}"#;
+
+fn repaired_after_a_conflict(store: &mut Store, held: (UnitId, u32), second: i64) {
+    let resumed = Tracker::new(store)
+        .resume("lane-1", TTL, at(second))
+        .unwrap();
+    assert!(
+        matches!(&resumed, tracker::Resume::Resumed(claim) if (claim.unit.id, claim.attempt) == held),
+        "{resumed:?}"
+    );
+    end_step(store, held, CONFLICTS, second);
+    sent_back_for_a_conflict(store, held, 7, second);
+}
+
+fn waits_again(store: &mut Store, held: (UnitId, u32), head: &str, second: i64) {
+    step(store, held, PUSH, "{}", second);
+    wait_for_the_merge_of(head, store, held, lane::STACK_LANDER_PR_PROBE, second);
+}
+
+#[test]
+fn a_stall_wakes_once_however_often_its_pull_request_goes_round_until_one_lands() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let round = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let late = 10 + LATE;
+    let before = Cursor::now(store.sql().unwrap(), Cursor::START, at(late)).unwrap();
+    asked_github(&store, round.0, probe, None, late);
+    let stalled = keeper_looks(&db, &os, late).landing_stalled;
+    assert!(stalled.is_some());
+    let clock = VirtualClock::new(at(late));
+    let woken = wait_for_news(&store, before, WAIT, &clock, &BTreeMap::new()).unwrap();
+    assert!(woken.woke);
+
+    let rounds = [
+        ("abc", "def", late + 100),
+        ("def", "fed", late + 200 + LATE),
+    ];
+    for (in_conflict, repaired, sent_back) in rounds {
+        asked_github_of(
+            in_conflict,
+            &store,
+            round.0,
+            probe,
+            Some(CONFLICTS),
+            sent_back,
+        );
+        assert_eq!(
+            keeper_looks(&db, &os, sent_back).landing_stalled,
+            stalled,
+            "GitHub reports the conflict"
+        );
+        repaired_after_a_conflict(&mut store, round, sent_back + 1);
+        assert_eq!(
+            keeper_looks(&db, &os, sent_back + 2).landing_stalled,
+            stalled,
+            "a lane repairs it"
+        );
+        waits_again(&mut store, round, repaired, sent_back + 3);
+        for waited in [0, LATE] {
+            let second = sent_back + 3 + waited;
+            asked_github_of(repaired, &store, round.0, probe, None, second);
+            assert_eq!(keeper_looks(&db, &os, second).landing_stalled, stalled);
+            let clock = VirtualClock::new(at(second));
+            let again =
+                wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+            assert!(!again.woke, "nothing landed: {:?}", again.items);
+        }
+    }
+
+    let landed = late + 1000 + 2 * LATE;
+    let (other, _) = passes_and_waits(&mut store, "Update guide", probe, landed - 1);
+    asked_github(&store, other, probe, Some(MERGED), landed);
+    assert_eq!(keeper_looks(&db, &os, landed).landing_stalled, None);
+    asked_github_of("fed", &store, round.0, probe, None, landed + LATE);
+    assert!(
+        keeper_looks(&db, &os, landed + LATE)
+            .landing_stalled
+            .is_some()
+    );
+    let clock = VirtualClock::new(at(landed + LATE));
+    let anew = wait_for_news(&store, woken.cursor, WAIT, &clock, &BTreeMap::new()).unwrap();
+    assert!(anew.woke, "landing that stalls after a landing is new");
+}
+
+#[test]
+fn a_stall_is_over_once_the_late_pull_request_it_told_of_is_over() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let merged_by_its_lane = passes_and_waits(&mut store, "Merge itself", lane::PR_PROBE, 10);
+    let probe = lane::STACK_LANDER_PR_PROBE;
+    let round = passes_and_waits(&mut store, "Repair parser", probe, 10);
+    let late = 10 + LATE;
+    asked_github(&store, merged_by_its_lane.0, lane::PR_PROBE, None, late);
+    asked_github(&store, round.0, probe, None, late);
+    assert!(keeper_looks(&db, &os, late).landing_stalled.is_some());
+    asked_github(&store, round.0, probe, Some(CONFLICTS), late + 1);
+    assert!(keeper_looks(&db, &os, late + 1).landing_stalled.is_some());
+    Tracker::new(&mut store)
+        .drop_unit(round.0, "not wanted", at(late + 2))
+        .unwrap();
+    assert_eq!(
+        keeper_looks(&db, &os, late + 2).landing_stalled,
+        None,
+        "the one left never waited for a stack lander"
     );
 }
 

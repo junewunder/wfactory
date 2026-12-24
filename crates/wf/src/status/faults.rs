@@ -401,7 +401,7 @@ fn finished_not_landing(status: &Status) -> Vec<Fault> {
             let others = if landed_since_it_passed(&status.evidence, unit) {
                 String::from("Other work has landed since.")
             } else {
-                format!("Nothing else has landed since. {}", check_the_lander(status))
+                format!("This factory has seen nothing else land since. {}", check_the_lander(status))
             };
             Fault {
                 key: not_landing_key(unit.pull_request),

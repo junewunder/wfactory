@@ -28,6 +28,7 @@ pub struct Unlanded {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotOver {
+    pub unit: UnitId,
     pub pull_request: u32,
     pub passed_at: Timestamp,
 }
@@ -125,9 +126,10 @@ pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
         first_passes.entry(pull_request).or_insert(passed_at);
     }
     Ok(newest
-        .into_values()
-        .filter_map(|(pull_request, first_passes)| {
+        .into_iter()
+        .filter_map(|(unit, (pull_request, first_passes))| {
             Some(NotOver {
+                unit: UnitId(unit),
                 pull_request,
                 passed_at: *first_passes.get(&pull_request)?,
             })

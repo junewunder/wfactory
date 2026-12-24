@@ -174,8 +174,6 @@ pub(crate) fn sent_back(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
     use jiff::Timestamp;
     use serde_json::{Value, json};
     use store::Store;
