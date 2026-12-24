@@ -10,7 +10,8 @@ use crate::followed::Followed;
 use crate::held::{
     CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
 };
-use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
+use crate::jobs_slice::{JOBS_SLICE, JobsSlice};
+use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits, Placed};
 use crate::line::{line_beside, read_line};
 use crate::memory::{read_meminfo, read_total, read_within};
 use crate::promised::{
@@ -56,7 +57,7 @@ pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 
 #[derive(Debug, Clone)]
 pub struct Systemd {
-    systemctl: PathBuf,
+    pub(crate) systemctl: PathBuf,
     pub(crate) systemd_run: PathBuf,
     meminfo: Option<PathBuf>,
     cgroups: PathBuf,
@@ -70,6 +71,7 @@ pub struct Systemd {
     unit_dir: Option<PathBuf>,
     linger_dir: PathBuf,
     followed: Followed,
+    pub(crate) jobs_slice: JobsSlice,
 }
 
 pub const OOM_SCORE_ADJUST: &str = "OOMScoreAdjust=500";
@@ -95,6 +97,7 @@ impl Default for Systemd {
             unit_dir: None,
             linger_dir: PathBuf::from(LINGER_DIR),
             followed: Followed::default(),
+            jobs_slice: JobsSlice::default(),
         }
     }
 }
@@ -236,7 +239,7 @@ impl Systemd {
         Ok(self.systemctl_within(args, unit, self.limit)?)
     }
 
-    fn systemctl_within(
+    pub(crate) fn systemctl_within(
         &self,
         args: &[&str],
         unit: &str,
@@ -358,7 +361,7 @@ fn user_args(args: &[&str], unit: &str) -> Vec<OsString> {
         .collect()
 }
 
-fn refusal(what: &str, ran: &Ran) -> String {
+pub(crate) fn refusal(what: &str, ran: &Ran) -> String {
     let code = ran.code.map_or_else(
         || String::from("a signal"),
         |code| format!("exit code {code}"),
@@ -370,11 +373,19 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy())
 }
 
-pub fn start_args(spec: &JobSpec, host: &Host, admitted_in: Option<&str>) -> Vec<OsString> {
+pub fn start_args(
+    spec: &JobSpec,
+    host: &Host,
+    admitted_in: Option<&str>,
+    placed: Placed,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
         .into_iter()
         .map(OsString::from)
         .collect();
+    if placed == Placed::InJobsSlice {
+        args.push(OsString::from(format!("--slice={JOBS_SLICE}")));
+    }
     args.push(prefixed("--working-directory=", &spec.dir));
     let apart = admitted_in
         .filter(|_| spec.promises())
@@ -471,17 +482,17 @@ impl Os for Systemd {
             })?,
             None => Host::unfenced(),
         };
-        let refused =
-            match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
-                Launch::Answered | Launch::FoundByName => return Ok(()),
-                Launch::Refused(ran) => refusal("systemd-run", &ran),
-                Launch::NotAsked(message) => {
-                    return Err(StartError::NotAsked {
-                        name: spec.name.clone(),
-                        message,
-                    });
-                }
-            };
+        let args = |placed| start_args(spec, &host, self.admits.apart_in(), placed);
+        let refused = match self.launch(&spec.name, &args)? {
+            Launch::Answered | Launch::FoundByName => return Ok(()),
+            Launch::Refused(ran) => refusal("systemd-run", &ran),
+            Launch::NotAsked(message) => {
+                return Err(StartError::NotAsked {
+                    name: spec.name.clone(),
+                    message,
+                });
+            }
+        };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
                 name: spec.name.clone(),
@@ -751,10 +762,13 @@ impl Os for Systemd {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::Duration;
 
     use super::start_args;
+    use crate::jobs_slice::{JOBS_SLICE, WEIGHT_OF_A_USUAL_UNIT, slice_weight_args};
+    use crate::launch::Placed;
     use crate::{Curve, EarlierPeak, Host, JobName, JobSpec, Sandbox, fence_refusal};
 
     #[test]
@@ -801,10 +815,15 @@ mod tests {
             time_limit: Some(Duration::from_secs(90)),
             sandbox: None,
         };
-        let args: Vec<String> = start_args(&spec, &Host::unfenced(), Some("/tmp/a world"))
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect();
+        let args: Vec<String> = start_args(
+            &spec,
+            &Host::unfenced(),
+            Some("/tmp/a world"),
+            Placed::InJobsSlice,
+        )
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect();
         assert_eq!(
             args,
             [
@@ -812,6 +831,7 @@ mod tests {
                 "--unit",
                 "wf-1",
                 "--quiet",
+                "--slice=wf.slice",
                 "--working-directory=/work",
                 "-E",
                 "K=v w",
@@ -899,7 +919,7 @@ mod tests {
             ..fenced_spec()
         };
         for (spec, host) in [(fenced_spec(), host()), (unfenced, Host::unfenced())] {
-            let args: Vec<String> = start_args(&spec, &host, None)
+            let args: Vec<String> = start_args(&spec, &host, None, Placed::InJobsSlice)
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect();
@@ -911,9 +931,82 @@ mod tests {
         }
     }
 
+    fn words(args: Vec<OsString>) -> Vec<String> {
+        args.into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect()
+    }
+
+    fn weight_in(args: &[String], kind: &str) -> Option<u32> {
+        args.iter()
+            .find_map(|arg| arg.strip_prefix(kind)?.strip_prefix('='))
+            .map(|weight| weight.parse().unwrap())
+    }
+
+    #[test]
+    fn twenty_jobs_together_weigh_less_than_the_desktop_for_the_low_weight_is_on_the_slice_they_share()
+     {
+        let shared = words(slice_weight_args());
+        assert_eq!(
+            shared,
+            [
+                "--user",
+                "set-property",
+                "--runtime",
+                "wf.slice",
+                "CPUWeight=20",
+                "IOWeight=20"
+            ]
+        );
+        for kind in ["CPUWeight", "IOWeight"] {
+            let beside_the_desktop: BTreeMap<String, u32> = (0..20)
+                .map(|number| {
+                    let spec = JobSpec {
+                        name: JobName::new(format!("wf-{number}")).unwrap(),
+                        ..fenced_spec()
+                    };
+                    let args = words(start_args(&spec, &host(), None, Placed::InJobsSlice));
+                    if args.contains(&format!("--slice={JOBS_SLICE}")) {
+                        (JOBS_SLICE.to_owned(), weight_in(&shared, kind).unwrap())
+                    } else {
+                        (
+                            spec.name.systemd_unit(),
+                            weight_in(&args, kind).unwrap_or(WEIGHT_OF_A_USUAL_UNIT),
+                        )
+                    }
+                })
+                .collect();
+            let together: u32 = beside_the_desktop.values().sum();
+            assert!(
+                together < WEIGHT_OF_A_USUAL_UNIT,
+                "{kind}: a low weight goes on the slice jobs share, as each job's own would add up: {beside_the_desktop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_job_a_system_starts_without_the_slice_is_asked_for_as_in_it_but_for_the_slice() {
+        let within = words(start_args(
+            &fenced_spec(),
+            &host(),
+            None,
+            Placed::InJobsSlice,
+        ));
+        let without = words(start_args(
+            &fenced_spec(),
+            &host(),
+            None,
+            Placed::WhereSystemdPuts,
+        ));
+        let slice = format!("--slice={JOBS_SLICE}");
+        assert!(!without.contains(&slice));
+        let rest: Vec<String> = within.into_iter().filter(|arg| *arg != slice).collect();
+        assert_eq!(rest, without);
+    }
+
     #[test]
     fn a_sandboxed_start_hides_and_binds_its_paths_quoted_and_has_no_network_ipc_or_shared_tmp() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host(), None)
+        let args: Vec<String> = start_args(&fenced_spec(), &host(), None, Placed::InJobsSlice)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -940,7 +1033,7 @@ mod tests {
 
     #[test]
     fn a_fenced_command_gets_only_the_passed_environment_through_env_i_behind_the_network_guard() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host(), None)
+        let args: Vec<String> = start_args(&fenced_spec(), &host(), None, Placed::InJobsSlice)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -979,7 +1072,7 @@ mod tests {
     fn a_program_named_by_a_relative_path_is_found_in_the_job_directory_fenced_or_not_and_a_bare_or_absolute_one_is_left_as_given()
      {
         let after_dashes = |spec: &JobSpec, host: &Host| -> Vec<String> {
-            let args: Vec<String> = start_args(spec, host, None)
+            let args: Vec<String> = start_args(spec, host, None, Placed::InJobsSlice)
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect();

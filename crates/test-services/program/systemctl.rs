@@ -7,8 +7,10 @@ use crate::unit::{
 };
 use crate::{ASK_FOR_THE_REAL_ONE, Manager, Refused, c};
 
-const KNOWN_FLAGS: [&str; 6] = [
+const SLICE: &str = ".slice";
+const KNOWN_FLAGS: &[&str] = &[
     "--user",
+    "--runtime",
     "--no-block",
     "--all",
     "--plain",
@@ -37,6 +39,7 @@ pub fn answers(manager: &Manager, arguments: &[String]) -> Answer {
             ["list-units", ref patterns @ ..] => return list_units(patterns),
             ["show-environment", ..] => return says(&manager.environment.join("\n")),
             ["stop", unit] => return stop(name_of(unit), !flags.contains(&"--no-block")),
+            ["start", unit] | ["set-property", unit, ..] if unit.ends_with(SLICE) => return Ok(()),
             ["reset-failed", unit] => return reset_failed(name_of(unit)),
             _ => {}
         }
