@@ -13,6 +13,7 @@ mod carried;
 mod checks;
 mod children;
 mod conflicts_again;
+mod effort;
 mod error;
 mod exemptions;
 mod failed_stacks;
@@ -48,6 +49,7 @@ mod runs;
 mod schedule;
 mod scope_seats;
 mod seats;
+mod session_settings;
 mod take_unit;
 mod types;
 mod undoes;
@@ -97,6 +99,7 @@ pub use crate::checks::{
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
+pub use crate::effort::{Effort, UnknownEffort};
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
@@ -166,6 +169,11 @@ pub use crate::scope_seats::{
     SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
 };
 pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
+pub use crate::session_settings::{
+    ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
+    SettingValue, SettingsChanged, keep_started_with, session_settings, settings_in_force,
+    started_with,
+};
 pub use crate::take_unit::NotTaken;
 pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,

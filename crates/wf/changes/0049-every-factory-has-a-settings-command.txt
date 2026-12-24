@@ -1,0 +1,2 @@
+What changed: Every factory has a command `settings`, with set, list and clear. It gives the sessions of the open run, of a kind of unit or of one unit a model, an effort or both, which come before what the program and the worker name. wf puts them in the WorkerChoice a Worker is given.
+What to do: A factory with a command of its own named settings must rename it, or it is refused when it starts. A Worker of your own that is to follow them reads the model and effort of env.choice before its own.

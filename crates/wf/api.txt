@@ -146,6 +146,7 @@ enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
 enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
+enum tracker::session_settings::SettingPlace, unnamed
 enum tracker::take_unit::NotTaken, unnamed
 enum tracker::types::LabelChange, unnamed
 enum tracker::types::Needed, unnamed
@@ -1435,6 +1436,7 @@ field tracker::error::Error::BadActingName::0: String
 field tracker::error::Error::BadGoal::0: String
 field tracker::error::Error::BadGoalLaneName::0: String
 field tracker::error::Error::BadLabelName::0: String
+field tracker::error::Error::BadModelName::0: String
 field tracker::error::Error::BadOptionKey::0: String
 field tracker::error::Error::BadQuestionName::0: String
 field tracker::error::Error::BadScheduleName::0: String
@@ -1481,6 +1483,9 @@ field tracker::error::Error::CorruptRun::value: String
 field tracker::error::Error::CorruptSchedule::column: &'static str
 field tracker::error::Error::CorruptSchedule::name: String
 field tracker::error::Error::CorruptSchedule::value: String
+field tracker::error::Error::CorruptSetting::key: String
+field tracker::error::Error::CorruptSetting::value: String
+field tracker::error::Error::CorruptSetting::why: serde_json::Error
 field tracker::error::Error::CorruptTime::column: &'static str
 field tracker::error::Error::CorruptTime::table: &'static str
 field tracker::error::Error::CorruptTime::value: i64
@@ -1546,6 +1551,8 @@ field tracker::error::Error::NotLanding::id: UnitId
 field tracker::error::Error::NotLanding::state: UnitState
 field tracker::error::Error::NotToBeCancelled::id: i64
 field tracker::error::Error::NotToBeCancelled::state: machines::planned_command::State
+field tracker::error::Error::NothingSet::place: tracker::session_settings::SettingPlace
+field tracker::error::Error::NothingSet::set: String
 field tracker::error::Error::OneOption::0: String
 field tracker::error::Error::OnlyTheOwnerGrants::0: String
 field tracker::error::Error::OutsideLabels::filter: String
@@ -1558,6 +1565,8 @@ field tracker::error::Error::RunStoppedInTheWait::0: tracker::runs::RunId
 field tracker::error::Error::ScheduleRunning::holder: String
 field tracker::error::Error::ScheduleRunning::name: String
 field tracker::error::Error::ScheduleRunning::since: jiff::Timestamp
+field tracker::error::Error::SettingForEndedUnit::id: UnitId
+field tracker::error::Error::SettingForEndedUnit::state: UnitState
 field tracker::error::Error::Sqlite::0: rusqlite::Error
 field tracker::error::Error::Stale::attempt: u32
 field tracker::error::Error::Stale::current: u32
@@ -1642,6 +1651,9 @@ field tracker::plan::PlannedUnit::priority: i64
 field tracker::plan::PlannedUnit::starts_from: Option<String>
 field tracker::plan::PlannedUnit::title: String
 field tracker::runs::RunId::0: i64
+field tracker::session_settings::SettingPlace::Kind::0: String
+field tracker::session_settings::SettingPlace::Run::0: tracker::runs::RunId
+field tracker::session_settings::SettingPlace::Unit::0: UnitId
 field tracker::take_unit::NotTaken::ClosingDraft::url: String
 field tracker::take_unit::NotTaken::HeldBy::holder: String
 field tracker::take_unit::NotTaken::HeldBy::until: Option<jiff::Timestamp>
@@ -2677,7 +2689,6 @@ impl Clone for lane::Between
 impl Clone for lane::Repo
 impl Clone for lane::Settings
 impl Clone for lane::clock::SharedClock
-impl Clone for lane::effort::UnknownEffort
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
@@ -2790,6 +2801,7 @@ impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::OnTree
 impl Clone for tracker::checks::RunOnTree
 impl Clone for tracker::checks::VerdictRun
+impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
@@ -2803,6 +2815,7 @@ impl Clone for tracker::plan::PlanNeed
 impl Clone for tracker::plan::PlannedNeed
 impl Clone for tracker::plan::PlannedUnit
 impl Clone for tracker::runs::RunId
+impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::take_unit::NotTaken
 impl Clone for tracker::types::AskedBy
 impl Clone for tracker::types::Asking
@@ -3092,7 +3105,6 @@ impl Eq for lane::Between
 impl Eq for lane::Repo
 impl Eq for lane::Settings
 impl Eq for lane::clock::SharedClock
-impl Eq for lane::effort::UnknownEffort
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
@@ -3188,6 +3200,7 @@ impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::OnTree
 impl Eq for tracker::checks::RunOnTree
 impl Eq for tracker::checks::VerdictRun
+impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
@@ -3200,6 +3213,7 @@ impl Eq for tracker::plan::PlanNeed
 impl Eq for tracker::plan::PlannedNeed
 impl Eq for tracker::plan::PlannedUnit
 impl Eq for tracker::runs::RunId
+impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::take_unit::NotTaken
 impl Eq for tracker::types::AskedBy
 impl Eq for tracker::types::Asking
@@ -3295,6 +3309,7 @@ impl Ord for report::Step
 impl Ord for tracker::branch_turns::TurnId
 impl Ord for tracker::grants::Grantable
 impl Ord for tracker::runs::RunId
+impl Ord for tracker::session_settings::SettingPlace
 impl PartialEq for AnotherApproach
 impl PartialEq for Answer
 impl PartialEq for Ask
@@ -3453,7 +3468,6 @@ impl PartialEq for lane::Between
 impl PartialEq for lane::Repo
 impl PartialEq for lane::Settings
 impl PartialEq for lane::clock::SharedClock
-impl PartialEq for lane::effort::UnknownEffort
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
@@ -3560,6 +3574,7 @@ impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::OnTree
 impl PartialEq for tracker::checks::RunOnTree
 impl PartialEq for tracker::checks::VerdictRun
+impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
@@ -3573,6 +3588,7 @@ impl PartialEq for tracker::plan::PlanNeed
 impl PartialEq for tracker::plan::PlannedNeed
 impl PartialEq for tracker::plan::PlannedUnit
 impl PartialEq for tracker::runs::RunId
+impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::take_unit::NotTaken
 impl PartialEq for tracker::types::AskedBy
 impl PartialEq for tracker::types::Asking
@@ -3618,6 +3634,7 @@ impl PartialOrd for report::Step
 impl PartialOrd for tracker::branch_turns::TurnId
 impl PartialOrd for tracker::grants::Grantable
 impl PartialOrd for tracker::runs::RunId
+impl PartialOrd for tracker::session_settings::SettingPlace
 impl TryFrom<String> for FailureNames
 impl TryFrom<String> for os::name::JobName
 impl TryFrom<Vec<String>> for Keeps
@@ -3704,6 +3721,7 @@ impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
 impl serde::Deserialize for tracker::runs::RunId
+impl serde::Deserialize for tracker::session_settings::SettingPlace
 impl serde::Deserialize for tracker::types::Probed
 impl serde::Deserialize for tracker::waits::StalledIn
 impl serde::Deserialize for tracker::waits::Waiting
@@ -3836,6 +3854,7 @@ impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::runs::RunId
+impl serde::Serialize for tracker::session_settings::SettingPlace
 impl serde::Serialize for tracker::types::AskedBy
 impl serde::Serialize for tracker::types::Asking
 impl serde::Serialize for tracker::types::Candidate
@@ -3869,7 +3888,6 @@ impl std::error::Error for ToolError
 impl std::error::Error for executable::ExecutableUnknown
 impl std::error::Error for jobs::error::Error
 impl std::error::Error for jobs::machine::BadMachineFile
-impl std::error::Error for lane::effort::UnknownEffort
 impl std::error::Error for lane::error::Error
 impl std::error::Error for lane::journal::SessionsUsedUp
 impl std::error::Error for logdb::error::Error
@@ -3882,6 +3900,7 @@ impl std::error::Error for os::name::BadName
 impl std::error::Error for os::promised::NotAdmitted
 impl std::error::Error for os::service::InstallError
 impl std::error::Error for store::error::Error
+impl std::error::Error for tracker::effort::UnknownEffort
 impl std::error::Error for tracker::error::Error
 impl std::error::Error for tracker::error::KeyMisfit
 impl std::error::Error for tracker::grants::NotGranted
@@ -4062,7 +4081,6 @@ impl std::fmt::Debug for lane::Between
 impl std::fmt::Debug for lane::Repo
 impl std::fmt::Debug for lane::Settings
 impl std::fmt::Debug for lane::clock::SharedClock
-impl std::fmt::Debug for lane::effort::UnknownEffort
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::github::Backoff
 impl std::fmt::Debug for lane::issues::Assignee
@@ -4184,6 +4202,7 @@ impl std::fmt::Debug for tracker::branch_turns::TurnId
 impl std::fmt::Debug for tracker::checks::OnTree
 impl std::fmt::Debug for tracker::checks::RunOnTree
 impl std::fmt::Debug for tracker::checks::VerdictRun
+impl std::fmt::Debug for tracker::effort::UnknownEffort
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
 impl std::fmt::Debug for tracker::exemptions::Exemption
@@ -4200,6 +4219,7 @@ impl std::fmt::Debug for tracker::plan::PlanNeed
 impl std::fmt::Debug for tracker::plan::PlannedNeed
 impl std::fmt::Debug for tracker::plan::PlannedUnit
 impl std::fmt::Debug for tracker::runs::RunId
+impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::take_unit::NotTaken
 impl std::fmt::Debug for tracker::types::AskedBy
 impl std::fmt::Debug for tracker::types::Asking
@@ -4270,7 +4290,6 @@ impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
 impl std::fmt::Display for jobs::types::NoRoom
 impl std::fmt::Display for jobs::wait::Lacks
-impl std::fmt::Display for lane::effort::UnknownEffort
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::journal::SessionsUsedUp
 impl std::fmt::Display for lane::usage::WindowName
@@ -4291,6 +4310,7 @@ impl std::fmt::Display for os::service::InstallError
 impl std::fmt::Display for store::Moved
 impl std::fmt::Display for store::error::Error
 impl std::fmt::Display for tracker::branch_turns::TurnId
+impl std::fmt::Display for tracker::effort::UnknownEffort
 impl std::fmt::Display for tracker::error::Error
 impl std::fmt::Display for tracker::error::KeyMisfit
 impl std::fmt::Display for tracker::grants::Grantable
@@ -4300,6 +4320,7 @@ impl std::fmt::Display for tracker::plan::PlanFault
 impl std::fmt::Display for tracker::plan::PlanNeed
 impl std::fmt::Display for tracker::plan::PlannedNeed
 impl std::fmt::Display for tracker::runs::RunId
+impl std::fmt::Display for tracker::session_settings::SettingPlace
 impl std::fmt::Display for tracker::take_unit::NotTaken
 impl std::fmt::Display for tracker::types::Asking
 impl std::fmt::Display for tracker::types::Needed
@@ -4484,7 +4505,6 @@ struct lane::Repo, unnamed
 struct lane::Settings, unnamed
 struct lane::Setup<'a>, unnamed
 struct lane::clock::SharedClock, unnamed
-struct lane::effort::UnknownEffort, unnamed
 struct lane::git::Ran, unnamed
 struct lane::github::Backoff, unnamed
 struct lane::issue_queue::IssueListing, unnamed
@@ -4583,6 +4603,7 @@ struct tracker::branch_turns::TurnId, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
 struct tracker::checks::RunOnTree, unnamed
 struct tracker::checks::VerdictRun, unnamed
+struct tracker::effort::UnknownEffort, unnamed
 struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
 struct tracker::fences::FencePullRequest, unnamed
@@ -4618,7 +4639,7 @@ trait Worker
 trait lane::clock::Clock, unnamed
 trait machines::Machine: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator, unnamed
 trait os::Os, unnamed
-type <Effort as std::str::FromStr>::Err = lane::effort::UnknownEffort
+type <Effort as std::str::FromStr>::Err = tracker::effort::UnknownEffort
 type <FailureNames as TryFrom<String>>::Error = lane::error::Error
 type <Keeps as TryFrom<Vec<String>>>::Error = lane::error::Error
 type <On as std::str::FromStr>::Err = String
@@ -5174,6 +5195,7 @@ variant tracker::error::Error::BadActingName()
 variant tracker::error::Error::BadGoal()
 variant tracker::error::Error::BadGoalLaneName()
 variant tracker::error::Error::BadLabelName()
+variant tracker::error::Error::BadModelName()
 variant tracker::error::Error::BadOptionKey()
 variant tracker::error::Error::BadQuestionName()
 variant tracker::error::Error::BadScheduleName()
@@ -5194,6 +5216,7 @@ variant tracker::error::Error::CorruptProbe {}
 variant tracker::error::Error::CorruptQuestion {}
 variant tracker::error::Error::CorruptRun {}
 variant tracker::error::Error::CorruptSchedule {}
+variant tracker::error::Error::CorruptSetting {}
 variant tracker::error::Error::CorruptTime {}
 variant tracker::error::Error::DefaultNotOffered {}
 variant tracker::error::Error::DefaultWithoutOptions()
@@ -5240,6 +5263,7 @@ variant tracker::error::Error::NotExempt {}
 variant tracker::error::Error::NotGranted()
 variant tracker::error::Error::NotLanding {}
 variant tracker::error::Error::NotToBeCancelled {}
+variant tracker::error::Error::NothingSet {}
 variant tracker::error::Error::OneOption()
 variant tracker::error::Error::OnlyTheOwnerGrants()
 variant tracker::error::Error::OutsideLabels {}
@@ -5249,6 +5273,8 @@ variant tracker::error::Error::RepeatedOption()
 variant tracker::error::Error::Resize
 variant tracker::error::Error::RunStoppedInTheWait()
 variant tracker::error::Error::ScheduleRunning {}
+variant tracker::error::Error::SettingForEndedUnit {}
+variant tracker::error::Error::SettingWithoutReason
 variant tracker::error::Error::Sqlite()
 variant tracker::error::Error::Stale {}
 variant tracker::error::Error::StopTimePassedInTheWait()
@@ -5272,6 +5298,9 @@ variant tracker::plan::PlanFault::NoSuchName {}
 variant tracker::plan::PlanFault::Refused()
 variant tracker::plan::PlanNeed::Entry()
 variant tracker::plan::PlanNeed::Thing()
+variant tracker::session_settings::SettingPlace::Kind()
+variant tracker::session_settings::SettingPlace::Run()
+variant tracker::session_settings::SettingPlace::Unit()
 variant tracker::take_unit::NotTaken::ClosingDraft {}
 variant tracker::take_unit::NotTaken::HeldBy {}
 variant tracker::take_unit::NotTaken::LeftRunning {}

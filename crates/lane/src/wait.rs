@@ -37,6 +37,14 @@ pub struct Launch<'r> {
     pub sandbox: Option<os::Sandbox>,
 }
 
+type CommandAsSet<'s> = &'s dyn Fn(&mut Cx<'_>) -> Result<Vec<String>, Stop>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct StartsSession<'s> {
+    pub worker: &'s dyn Worker,
+    pub command: CommandAsSet<'s>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Watch<'w> {
     pub worker: &'w dyn Worker,
@@ -230,7 +238,7 @@ impl Cx<'_> {
         launch: Launch<'_>,
         time_limit: Option<SignedDuration>,
         github: Option<&crate::Gh>,
-        worker: Option<&dyn Worker>,
+        session: Option<StartsSession<'_>>,
     ) -> Result<Job, Stop> {
         let output_dir = self.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -240,7 +248,7 @@ impl Cx<'_> {
         })?;
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
-        let request = Request {
+        let mut request = Request {
             merge_check: launch.merge_check,
             sandbox: launch.sandbox,
             command: launch.command,
@@ -258,13 +266,21 @@ impl Cx<'_> {
         let mut row: Option<LaneWaitId> = None;
         let mut waited = std::time::Duration::ZERO;
         let launched = loop {
-            if let Some(worker) = worker {
+            if let Some(session) = session {
                 let program = request.command.first().map_or("", String::as_str);
-                if let Err(stop) = self.wait_until_served(worker.plan(), program) {
-                    wait.leave(&stop.to_string(), self.clock.now());
-                    break Err(stop);
+                let command = self
+                    .wait_until_served(session.worker.plan(), program)
+                    .and_then(|()| {
+                        self.end_pause_the_unit_was_resumed_under();
+                        (session.command)(self)
+                    });
+                match command {
+                    Ok(command) => request.command = command,
+                    Err(stop) => {
+                        wait.leave(&stop.to_string(), self.clock.now());
+                        break Err(stop);
+                    }
                 }
-                self.end_pause_the_unit_was_resumed_under();
             }
             if let Some(gh) = github
                 && let Err(error) = gh.before_job(&request, &mut waited)

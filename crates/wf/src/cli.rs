@@ -12,6 +12,7 @@ mod question_command;
 mod report_command;
 mod run_args;
 mod schedule_command;
+mod settings_command;
 mod submit_outcome;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ pub use self::question_command::*;
 pub use self::report_command::*;
 pub use self::run_args::*;
 pub use self::schedule_command::*;
+pub use self::settings_command::*;
 pub use self::submit_outcome::*;
 pub use self::tracker_command::*;
 pub use self::view_args::*;
@@ -133,6 +135,7 @@ impl FactoryCommand {
             FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
             FactoryCommand::GoalLane(command) => return Some(command.owner_act()),
+            FactoryCommand::Settings(command) => return command.owner_act(),
             FactoryCommand::At(args) => return args.owner_act(),
             FactoryCommand::Wf(command) => return command.owner_act(),
             _ => return None,
@@ -220,6 +223,12 @@ pub enum FactoryCommand {
         after_help = "For the one thing that holds a whole run back, such as slow tests. The lane takes only units with its label, beside the lanes `up` and `resize` count, on the run's own program, PATH and settings. The run's keeper starts it, starts it again when it dies, moves it with the run to another wf build, and it ends with the run. Other lanes may still take units with that label.\n\nA first goal is a guess: whoever works for it may find a better one by measuring, and replaces it here with the reason. Every goal, reading, name and reason is kept: log --sql \"SELECT at, event, actor, note, detail FROM state.transition WHERE machine = 'goal_lane'\".\n\nNo grant is needed to use it under --by. `status` shows each such lane apart from the others, with its goal, its first and latest reading and who started it."
     )]
     GoalLane(GoalLaneCommand),
+    #[command(
+        subcommand,
+        about = "Set the model and effort sessions run at, for the open run, a kind of unit or one unit, with nothing to build or restart",
+        after_help = "The narrowest setting counts: the unit's, then its kind's, then the run's, then what the program and the worker name. Model and effort are looked up apart, and at one place a setting for the session's worker comes before one for every worker.\n\nEach session and review reads them as it starts, also one that waited for room or for the plan's usage. One that runs keeps what it started with, and so does a lane that picks it up again. A session you work yourself after take is not changed.\n\nPermission modes are the program's alone. No grant is needed under --by. The log keeps every change as owner.acted, and report decisions lists it."
+    )]
+    Settings(SettingsCommand),
     #[command(
         about = "Plan a command of this factory for a set time, and wf runs it then with nobody there: at 02:00 -- up --lanes 4",
         override_usage = "at [OPTIONS] <TIME> -- <COMMAND>...\n       at list\n       at cancel [OPTIONS] <ID>",
