@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use toy::{Bench, Function, OwnTests, Tests, Verdict};
 
@@ -267,5 +268,49 @@ fn code_that_does_not_load_fails_as_it_would_at_the_gate() {
     assert!(
         matches!(&judged, Verdict::Fail { output } if output.contains("SyntaxError")),
         "{judged:?}"
+    );
+}
+
+const LITTLE_PROCESSOR_TIME: Duration = Duration::from_secs(1);
+
+#[test]
+fn an_implementation_that_loops_for_ever_is_stopped_by_its_processor_time_and_called_wrong() {
+    let bench = Bench {
+        processor_time: LITTLE_PROCESSOR_TIME,
+        ..Bench::default()
+    };
+    let loops = "def roman(number):\n    while True:\n        pass\n";
+    let judged = bench.judge(function("roman"), loops, Tests::Ordinary);
+    assert!(
+        matches!(&judged, Verdict::Fail { output } if output.ends_with("did not end within 1s of processor time")),
+        "{judged:?}"
+    );
+}
+
+#[test]
+fn an_implementation_that_sleeps_for_ever_is_stopped_by_real_time_and_called_wrong() {
+    let bench = Bench {
+        real_time: Duration::from_secs(1),
+        ..Bench::default()
+    };
+    let sleeps = "import time\n\ndef roman(number):\n    while True:\n        time.sleep(3600)\n";
+    let judged = bench.judge(function("roman"), sleeps, Tests::Ordinary);
+    assert!(
+        matches!(&judged, Verdict::Fail { output } if output.ends_with("did not end within 1s of real time")),
+        "{judged:?}"
+    );
+}
+
+#[test]
+fn a_right_implementation_off_the_processor_for_longer_than_its_processor_time_passes() {
+    let bench = Bench {
+        processor_time: LITTLE_PROCESSOR_TIME,
+        ..Bench::default()
+    };
+    let roman = function("roman");
+    let kept_waiting = format!("import time\n\ntime.sleep(2)\n\n{}", roman.right[0].code);
+    assert_eq!(
+        bench.judge(roman, &kept_waiting, Tests::Stricter),
+        Verdict::Pass
     );
 }
