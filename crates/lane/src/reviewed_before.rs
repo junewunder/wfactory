@@ -23,6 +23,13 @@ pub(crate) struct EarlierReview {
     verdict: EarlierVerdict,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixRound {
+    pub attempt: u32,
+    pub commit: String,
+    pub findings: String,
+}
+
 #[derive(Deserialize)]
 struct ReviewedCommit {
     commit: String,
@@ -41,39 +48,104 @@ pub(crate) struct UnderReview<'a> {
     pub whole_diff: &'a str,
 }
 
+struct EndedReview {
+    attempt: u32,
+    commit: String,
+    record: ReviewRecord,
+}
+
 impl Cx<'_> {
-    pub(crate) fn earlier_review(&self, before_seq: u32) -> Result<Option<EarlierReview>, Error> {
-        type Row = (i64, String, String, Option<String>);
+    fn ended_reviews(
+        &self,
+        first_attempt: u32,
+        before_seq: u32,
+    ) -> Result<Vec<EndedReview>, Error> {
+        type Row = (i64, u32, String, String, Option<String>);
         let ended: Vec<Row> = self
             .store
             .sql()?
             .prepare(
-                "SELECT id, input, result, build FROM effect
-                 WHERE unit = ?1 AND attempt = ?2 AND seq < ?3 AND kind = ?4 AND result IS NOT NULL
-                 ORDER BY seq DESC",
+                "SELECT id, attempt, input, result, build FROM effect
+                 WHERE unit = ?1 AND kind = ?2 AND result IS NOT NULL
+                   AND attempt BETWEEN ?3 AND ?4 AND (attempt < ?4 OR seq < ?5)
+                 ORDER BY attempt, seq",
             )?
             .query_map(
-                params![self.unit.id.0, self.attempt, before_seq, REVIEW_STEP],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                params![
+                    self.unit.id.0,
+                    REVIEW_STEP,
+                    first_attempt,
+                    self.attempt,
+                    before_seq
+                ],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )?
             .collect::<Result<_, _>>()?;
         let this = &self.settings.build;
-        for (effect, input, result, began_by) in ended {
+        let mut reviews = Vec::new();
+        for (effect, attempt, input, result, began_by) in ended {
             let began_by = began_by.as_deref();
             let record: Option<ReviewRecord> =
                 read_journaled(effect, "result", &result, began_by, this)?;
-            let verdict = match record.map(|record| record.reviewed) {
-                Some(Reviewed::Pass { .. }) => EarlierVerdict::Passed,
-                Some(Reviewed::Fix { findings }) => EarlierVerdict::AskedForAFix { findings },
-                Some(Reviewed::NoVerdict { .. }) | None => continue,
-            };
             let step: Option<ReviewedCommit> =
                 read_journaled(effect, "input", &input, began_by, this)?;
-            if let Some(ReviewedCommit { commit }) = step {
-                return Ok(Some(EarlierReview { commit, verdict }));
+            if let (Some(record), Some(ReviewedCommit { commit })) = (record, step) {
+                reviews.push(EndedReview {
+                    attempt,
+                    commit,
+                    record,
+                });
             }
         }
-        Ok(None)
+        Ok(reviews)
+    }
+
+    pub(crate) fn earlier_review(&self, before_seq: u32) -> Result<Option<EarlierReview>, Error> {
+        let ended = self.ended_reviews(self.attempt, before_seq)?;
+        Ok(ended.into_iter().rev().find_map(|review| {
+            let verdict = match review.record.reviewed {
+                Reviewed::Pass { .. } => EarlierVerdict::Passed,
+                Reviewed::Fix { findings } => EarlierVerdict::AskedForAFix { findings },
+                Reviewed::NoVerdict { .. } => return None,
+            };
+            Some(EarlierReview {
+                commit: review.commit,
+                verdict,
+            })
+        }))
+    }
+
+    pub(crate) fn fix_rounds(&self) -> Result<Vec<FixRound>, Error> {
+        let mut rounds: Vec<FixRound> = Vec::new();
+        for review in self.ended_reviews(1, self.next_seq)? {
+            let Reviewed::Fix { findings } = review.record.reviewed else {
+                continue;
+            };
+            let round = FixRound {
+                attempt: review.attempt,
+                commit: review.commit,
+                findings,
+            };
+            match rounds.last_mut() {
+                Some(first_answer)
+                    if review.record.what_else.is_some()
+                        && first_answer.attempt == round.attempt
+                        && first_answer.commit == round.commit =>
+                {
+                    *first_answer = round;
+                }
+                _ => rounds.push(round),
+            }
+        }
+        Ok(rounds)
     }
 }
 

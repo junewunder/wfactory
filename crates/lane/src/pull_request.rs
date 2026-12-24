@@ -1458,7 +1458,7 @@ impl Cx<'_> {
         Ok(self
             .next_step_kind()?
             .is_some_and(|kind| kind != REVIEW_STEP)
-            && self.next_later_input()?.is_none())
+            && !self.a_later_input_is_next()?)
     }
 
     fn gate_fix(
