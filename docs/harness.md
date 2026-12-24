@@ -376,6 +376,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
+     Its `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
+     It refuses a `git clean` that would remove more than 200 MB of untracked files, and names files git ignores without copying them.
+     When it cannot copy them in time, the command runs and the session is told that there is no copy.
+     It reads the command's text, so what a script or an alias discards goes uncopied.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
      What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
@@ -383,6 +387,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
+     `looks_again` answers with a `wf::guard::Found`, which carries its own `Refuse` or `Warn`, and `wf::guard::Asked::time_left` says how long it may still take.
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.

@@ -1,0 +1,472 @@
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+use wf::report::shell::{Variables, everything_ran, pipelines};
+
+use super::*;
+use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};
+
+const RAW: &[u8] = b"line\r\nnot utf-8 \xff\0end";
+
+struct Fixture {
+    folder: tempfile::TempDir,
+}
+
+fn now() -> Timestamp {
+    Timestamp::from_second(1_900_000_000).unwrap()
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let fixture = Fixture {
+            folder: tempfile::tempdir().unwrap(),
+        };
+        for name in ["a", "b"] {
+            std::fs::create_dir(fixture.folder.path().join(name)).unwrap();
+            fixture.git_in(name, &["init", "-q", "-b", "main"]);
+            for (key, value) in [
+                ("user.name", "test"),
+                ("user.email", "test@localhost"),
+                ("commit.gpgSign", "false"),
+                ("core.excludesFile", "/dev/null"),
+                ("core.autocrlf", "false"),
+            ] {
+                fixture.git_in(name, &["config", key, value]);
+            }
+            for file in ["both", "staged", "unstaged", "run.sh"] {
+                fixture.write_in(name, file, b"committed");
+            }
+            fixture.write_in(name, ".gitignore", b"*.log\nout/\n");
+            fixture.git_in(name, &["add", "-A"]);
+            fixture.git_in(name, &["commit", "-q", "-m", "first"]);
+        }
+        fixture
+    }
+
+    fn dirty() -> Fixture {
+        let fixture = Fixture::new();
+        fixture.write("staged", b"staged");
+        fixture.write("both", b"both, staged");
+        fixture.write("new/staged", b"new");
+        fixture.git(&["add", "-A"]);
+        fixture.write("both", b"both, unstaged");
+        fixture.write("unstaged", RAW);
+        fixture.write("run.sh", b"#!/bin/sh\n");
+        fixture.permit("run.sh", 0o755);
+        fixture
+    }
+
+    fn with_untracked() -> Fixture {
+        let fixture = Fixture::new();
+        fixture.write("loose", RAW);
+        fixture.write("odd\n\"name\"", b"odd");
+        fixture.write("\"quoted", b"quoted");
+        fixture.write(":(glob)magic", b"magic");
+        fixture.write("deep/er/tool", b"#!/bin/sh\n");
+        fixture.permit("deep/er/tool", 0o755);
+        fixture.write("secret", b"secret");
+        fixture.permit("secret", 0o600);
+        std::os::unix::fs::symlink("nowhere", fixture.at("link")).unwrap();
+        fixture
+    }
+
+    fn top(&self, name: &str) -> PathBuf {
+        self.folder.path().canonicalize().unwrap().join(name)
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.top("a").join(path)
+    }
+
+    fn write_in(&self, name: &str, path: &str, bytes: &[u8]) {
+        let path = self.top(name).join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn write(&self, path: &str, bytes: &[u8]) {
+        self.write_in("a", path, bytes);
+    }
+
+    fn read(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.at(path)).unwrap()
+    }
+
+    fn permit(&self, path: &str, bits: u32) {
+        let permissions = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(self.at(path), permissions).unwrap();
+    }
+
+    fn git_in(&self, name: &str, args: &[&str]) -> String {
+        let mut command = Command::new("git");
+        for variable in proof::POINTS_GIT_ELSEWHERE {
+            command.env_remove(variable);
+        }
+        let output = command
+            .args(args)
+            .current_dir(self.top(name))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        self.git_in("a", args)
+    }
+
+    fn status(&self) -> String {
+        self.git(&["status", "--porcelain", "-z", "--untracked-files=all"])
+    }
+
+    fn asks(&self, command: &str) -> Option<Found> {
+        Call {
+            ran: everything_ran(&pipelines(command), Variables::new()),
+            folder: self.top("a"),
+            session: String::from("s1"),
+            command: command.to_owned(),
+            now: now(),
+        }
+        .answer()
+        .unwrap()
+    }
+
+    fn told(&self, command: &str) -> String {
+        let found = self.asks(command).unwrap();
+        assert_eq!(found.answer, Answer::Warn, "{found:?}");
+        let told = format!("{} {}", found.advice.reason, found.advice.instead);
+        assert_eq!(told.lines().count(), 1, "{told}");
+        told
+    }
+
+    fn copies(&self, name: &str) -> Vec<kept::Copy> {
+        list(&self.top(name)).unwrap()
+    }
+
+    fn restores(&self, only: &[&str]) -> anyhow::Result<Vec<PathBuf>> {
+        let only: Vec<PathBuf> = only.iter().map(PathBuf::from).collect();
+        restore(&self.top("a"), self.copies("a").last().unwrap(), &only)
+    }
+}
+
+#[test]
+fn a_hard_reset_can_be_taken_back_with_staged_and_unstaged_content_and_the_executable_bit() {
+    let fixture = Fixture::dirty();
+    let before = fixture.status();
+    let staged = fixture.git(&["diff", "--cached"]);
+    let told = fixture.told("git reset --hard");
+    let copies = fixture.copies("a");
+    assert_eq!(copies.len(), 1);
+    assert!(
+        told.contains("copied 5 uncommitted files")
+            && told.contains(&format!("kept restore {} --checkout", copies[0].id)),
+        "{told}"
+    );
+    fixture.git(&["reset", "-q", "--hard"]);
+    assert_eq!(fixture.status(), "");
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.status(), before);
+    assert_eq!(fixture.git(&["diff", "--cached"]), staged);
+    assert_eq!(fixture.read("unstaged"), RAW);
+    assert_eq!(fixture.read("both"), b"both, unstaged");
+    assert_eq!(fixture.git(&["show", ":both"]), "both, staged");
+    assert_eq!(fixture.read("new/staged"), b"new");
+    let run = fixture.at("run.sh").metadata().unwrap();
+    assert_eq!(run.permissions().mode() & 0o777, 0o755);
+}
+
+#[test]
+fn a_clean_can_be_taken_back_byte_for_byte_whatever_the_files_are_called() {
+    let fixture = Fixture::with_untracked();
+    let before = fixture.status();
+    fixture.told("git clean -fd");
+    fixture.git(&["clean", "-q", "-fd"]);
+    assert_eq!(fixture.status(), "");
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.status(), before);
+    assert_eq!(fixture.read("loose"), RAW);
+    assert_eq!(fixture.read("odd\n\"name\""), b"odd");
+    assert_eq!(fixture.read("\"quoted"), b"quoted");
+    assert_eq!(fixture.read(":(glob)magic"), b"magic");
+    let link = fixture.at("link").read_link().unwrap();
+    assert_eq!(link, Path::new("nowhere"));
+    for (file, bits) in [("deep/er/tool", 0o755), ("secret", 0o600)] {
+        let metadata = fixture.at(file).metadata().unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, bits, "{file}");
+    }
+}
+
+#[test]
+fn a_filter_or_a_line_ending_setting_changes_no_byte_of_a_copy() {
+    let fixture = Fixture::new();
+    fixture.write(".gitattributes", b"* text=auto eol=lf\n*.up filter=up\n");
+    fixture.git(&["config", "filter.up.clean", "tr a-z A-Z"]);
+    fixture.git(&["config", "filter.up.smudge", "tr A-Z a-z"]);
+    fixture.write("crlf", b"one\r\ntwo\r\n");
+    fixture.write("Mixed.up", b"MiXeD");
+    fixture.told("git clean -fd");
+    fixture.git(&["clean", "-q", "-fd"]);
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.read("crlf"), b"one\r\ntwo\r\n");
+    assert_eq!(fixture.read("Mixed.up"), b"MiXeD");
+}
+
+#[test]
+fn a_clean_checkout_gets_no_copy_and_no_word() {
+    let fixture = Fixture::new();
+    fixture.write("run.log", b"ignored");
+    for command in [
+        "git reset --hard",
+        "git checkout .",
+        "git checkout main",
+        "git checkout $BRANCH",
+        "git restore .",
+        "git clean -fd",
+        "git clean -fdx",
+    ] {
+        assert_eq!(fixture.asks(command), None, "{command}");
+    }
+    assert_eq!(fixture.copies("a"), []);
+}
+
+#[test]
+fn a_call_that_discards_nothing_gets_no_copy_in_a_dirty_checkout() {
+    let fixture = Fixture::dirty();
+    fixture.git(&["branch", "other"]);
+    fixture.write("loose", b"untracked");
+    for command in [
+        "git checkout other",
+        "git clean -n",
+        "git reset",
+        "git restore --staged .",
+        "git checkout -b new $BASE",
+        "git add -A && git checkout other",
+    ] {
+        assert_eq!(fixture.asks(command), None, "{command}");
+    }
+    assert_eq!(fixture.copies("a"), []);
+}
+
+#[test]
+fn status_index_and_stash_are_the_same_after_a_copy() {
+    let fixture = Fixture::dirty();
+    fixture.git(&["stash", "push", "-q", "--", "staged"]);
+    fixture.write("loose", b"untracked");
+    let seen = || {
+        let index = std::fs::read(fixture.at(".git/index")).unwrap();
+        (fixture.git(&["stash", "list"]), index)
+    };
+    let status = fixture.status();
+    let before = seen();
+    assert!(!before.0.is_empty());
+    fixture.told("git reset --hard && git clean -fd");
+    assert_eq!(seen(), before);
+    assert_eq!(fixture.status(), status);
+    assert_eq!(fixture.copies("a").len(), 1);
+}
+
+#[test]
+fn the_copy_is_of_the_checkout_the_command_acts_in() {
+    for command in [
+        "cd ../b && git checkout .",
+        "git -C ../b checkout .",
+        "cd ../b/deep && git checkout ..",
+        "cd ../b/deep && cd $(git rev-parse --show-toplevel) && git checkout .",
+    ] {
+        let fixture = Fixture::dirty();
+        fixture.write_in("b", "deep/file", b"untracked");
+        fixture.write_in("b", "unstaged", b"in b");
+        fixture.told(command);
+        assert_eq!(fixture.copies("a"), [], "{command}");
+        let copies = fixture.copies("b");
+        assert_eq!(copies.len(), 1, "{command}");
+        assert_eq!(copies[0].files, [Path::new("unstaged")], "{command}");
+        assert_eq!(
+            copies[0].before.checkout,
+            fixture.top("b").to_string_lossy()
+        );
+    }
+}
+
+#[test]
+fn a_folder_left_again_in_a_subshell_leaves_no_checkout_uncopied() {
+    for command in [
+        "(cd ../b && git status); git checkout .",
+        "bash -c 'cd ../b'; git checkout .",
+        "cd ../b; cd -; git checkout .",
+    ] {
+        let fixture = Fixture::dirty();
+        fixture.told(command);
+        assert_eq!(fixture.copies("a").len(), 1, "{command}");
+    }
+}
+
+#[test]
+fn a_checkout_the_text_does_not_name_is_told_to_have_no_copy() {
+    let fixture = Fixture::dirty();
+    for command in [
+        "cd \"$SOMEWHERE\" && git reset --hard",
+        "git -C $SOMEWHERE reset --hard",
+    ] {
+        let told = fixture.told(command);
+        assert!(told.contains("made no copy"), "{told}");
+    }
+    assert_eq!(fixture.asks("cd $SOMEWHERE && git checkout main"), None);
+    assert_eq!(fixture.copies("a"), []);
+}
+
+#[test]
+fn a_path_only_the_shell_knows_gets_every_uncommitted_change_copied() {
+    let fixture = Fixture::dirty();
+    fixture.told("for f in unstaged both; do git checkout -- $f; done");
+    let files = &fixture.copies("a")[0].files;
+    assert!(files.contains(&PathBuf::from("unstaged")), "{files:?}");
+    assert!(files.contains(&PathBuf::from("both")), "{files:?}");
+}
+
+#[test]
+fn a_file_the_same_command_stages_before_a_reset_is_in_the_copy() {
+    let fixture = Fixture::new();
+    fixture.write("loose", RAW);
+    let told = fixture.told("git add -A && git reset --hard");
+    assert!(told.contains("copied 1 uncommitted file "), "{told}");
+    fixture.git(&["add", "-A"]);
+    fixture.git(&["reset", "-q", "--hard"]);
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.read("loose"), RAW);
+}
+
+#[test]
+fn an_ignored_file_and_a_repository_inside_are_named_and_not_copied() {
+    let fixture = Fixture::with_untracked();
+    fixture.write("out/x/y", b"ignored");
+    fixture.write("run.log", b"ignored");
+    fixture.write("inner/file", b"in a repository of its own");
+    fixture.git(&["init", "-q", "inner"]);
+    let told = fixture.told("git clean -ffdx");
+    for named in ["inner/.git/", "out/ (ignored)", "run.log (ignored)"] {
+        assert!(told.contains(named), "{told}");
+    }
+    let files = &fixture.copies("a")[0].files;
+    assert!(files.contains(&PathBuf::from("inner/file")), "{files:?}");
+    let left_out = |file: &PathBuf| file.starts_with("out") || file.ends_with("run.log");
+    assert!(!files.iter().any(left_out), "{files:?}");
+}
+
+#[test]
+fn more_untracked_bytes_than_the_limit_are_refused_with_the_largest_named() {
+    let fixture = Fixture::with_untracked();
+    let large = std::fs::File::create(fixture.at("large.bin")).unwrap();
+    large.set_len(MOST_UNTRACKED_BYTES).unwrap();
+    let refused = fixture.asks("git clean -fd").unwrap();
+    assert_eq!(refused.answer, Answer::Refuse);
+    let reason = &refused.advice.reason;
+    assert!(
+        reason.contains("The largest: large.bin (200 MB)"),
+        "{reason}"
+    );
+    assert_eq!(fixture.copies("a"), []);
+    std::fs::write(fixture.at(".git/info/exclude"), "large.bin\n").unwrap();
+    fixture.told("git clean -fdx");
+}
+
+#[test]
+fn a_copy_that_cannot_be_made_is_told_and_does_not_refuse() {
+    let fixture = Fixture::dirty();
+    std::fs::write(fixture.at(".git/refs/wf"), "in the way of refs/wf/kept/").unwrap();
+    let told = fixture.told("git reset --hard");
+    assert!(told.contains("made no copy"), "{told}");
+}
+
+#[test]
+fn a_copy_over_its_time_or_that_panics_is_an_error_to_tell() {
+    let slow = in_time(Duration::from_millis(20), || {
+        std::thread::sleep(Duration::from_millis(500));
+        Ok(())
+    });
+    assert!(slow.unwrap_err().to_string().contains("not done within"));
+    let panics = in_time(Duration::from_mins(1), || -> anyhow::Result<()> {
+        panic!("out of disk")
+    });
+    assert!(panics.unwrap_err().to_string().contains("panicked"));
+    assert_eq!(in_time(Duration::from_mins(1), || Ok(1)).unwrap(), 1);
+}
+
+#[test]
+fn a_restore_writes_nothing_over_newer_uncommitted_changes() {
+    let fixture = Fixture::dirty();
+    fixture.told("git reset --hard");
+    fixture.git(&["reset", "-q", "--hard"]);
+    fixture.write("unstaged", b"newer");
+    let refused = fixture.restores(&[]).unwrap_err().to_string();
+    assert!(
+        refused.contains("nothing was restored: unstaged"),
+        "{refused}"
+    );
+    assert_eq!(fixture.status(), " M unstaged\0");
+    assert_eq!(fixture.read("unstaged"), b"newer");
+
+    fixture.git(&["add", "unstaged"]);
+    fixture.write("new/staged", b"newer and untracked");
+    let refused = fixture.restores(&[]).unwrap_err().to_string();
+    assert!(refused.contains("new/staged, unstaged"), "{refused}");
+
+    fixture.restores(&["both", "run.sh"]).unwrap();
+    assert_eq!(fixture.read("both"), b"both, unstaged");
+    assert_eq!(fixture.read("unstaged"), b"newer");
+    assert_eq!(fixture.read("new/staged"), b"newer and untracked");
+    assert!(fixture.restores(&["nothing"]).is_err());
+}
+
+#[test]
+fn a_restore_after_only_the_unstaged_part_went_keeps_what_is_staged() {
+    let fixture = Fixture::dirty();
+    let before = fixture.status();
+    fixture.told("git checkout .");
+    fixture.git(&["checkout", "-q", "."]);
+    assert_ne!(fixture.status(), before);
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.status(), before);
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.status(), before);
+}
+
+#[test]
+fn a_restore_does_not_write_through_a_link_or_over_a_folder() {
+    let fixture = Fixture::with_untracked();
+    fixture.told("git clean -fd");
+    fixture.git(&["clean", "-q", "-fd"]);
+    std::os::unix::fs::symlink(fixture.top("b"), fixture.at("deep")).unwrap();
+    std::fs::create_dir(fixture.at("loose")).unwrap();
+    let refused = fixture.restores(&[]).unwrap_err().to_string();
+    assert!(refused.contains("deep/er/tool, loose"), "{refused}");
+    assert!(!fixture.top("b").join("er").exists());
+}
+
+#[test]
+fn a_repository_with_no_commit_yet_gets_its_copy_too() {
+    let fixture = Fixture::new();
+    fixture.git(&["update-ref", "-d", "HEAD"]);
+    fixture.told("git reset --hard");
+    fixture.git(&["reset", "-q", "--hard"]);
+    fixture.restores(&[]).unwrap();
+    assert_eq!(fixture.read("both"), b"committed");
+}
+
+#[test]
+fn a_copy_goes_after_its_time_or_when_dropped() {
+    let fixture = Fixture::dirty();
+    let top = fixture.top("a");
+    fixture.told("git reset --hard");
+    let almost = now() + KEPT_FOR - jiff::SignedDuration::from_secs(1);
+    drop_old(&top, almost).unwrap();
+    assert_eq!(fixture.copies("a").len(), 1);
+    drop_old(&top, now() + KEPT_FOR).unwrap();
+    assert_eq!(fixture.copies("a"), []);
+
+    fixture.told("git reset --hard");
+    let id = fixture.copies("a")[0].id.clone();
+    assert!(drop_one(&top, "nothing").is_err());
+    drop_one(&top, &id).unwrap();
+    assert_eq!(fixture.copies("a"), []);
+}

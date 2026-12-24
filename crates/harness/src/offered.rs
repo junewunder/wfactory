@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
+use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::{Hand, JobTarget, SignedDuration};
 
 use crate::{cargo_jobs, check, chosen_tests, test_target};
@@ -81,7 +81,7 @@ fn may_be_offered(asked: &Asked<'_>) -> bool {
 fn what_the_session_was_offered(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
-) -> anyhow::Result<Option<Advice>> {
+) -> anyhow::Result<Option<Found>> {
     let (Some(command), Some(step)) = (asked.command(), asked.event().step) else {
         return Ok(None);
     };
@@ -90,8 +90,10 @@ fn what_the_session_was_offered(
     };
     let takes = test_target::job_target();
     Ok(
-        instead(&session.offered, command, &takes, hand.root().ok())
-            .map(|instead| instead.advice()),
+        instead(&session.offered, command, &takes, hand.root().ok()).map(|instead| Found {
+            answer: Answer::Refuse,
+            advice: instead.advice(),
+        }),
     )
 }
 
