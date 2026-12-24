@@ -92,14 +92,12 @@ pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
     let Some((target, word)) = target_and_word(words) else {
         bail!("{:?} is not one target: {NAME_ONE_TARGET}", words.join(" "));
     };
-    let shape = Shape {
-        at_once: 1,
-        threads: std::thread::available_parallelism()?.get(),
-        limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
-    };
+    let cores = std::thread::available_parallelism()?.get();
+    let shape = Shape::of_one_target(cores);
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
     let one = OneTarget {
+        shape_of_the_check: Shape::of(cores),
         budgets: Budgets::of(root, RefusedIn::this_check(root)?)?,
         managers: Managers::here(),
         folder: workspace.target_folder.clone(),
@@ -112,6 +110,7 @@ pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
 }
 
 struct OneTarget {
+    shape_of_the_check: Shape,
     budgets: Budgets,
     managers: Managers,
     folder: PathBuf,
@@ -152,7 +151,7 @@ impl OneTarget {
             root,
             (ran, docs),
             args,
-            shape,
+            &self.shape_of_the_check,
             &self.managers,
             &self.budgets,
             say,
@@ -164,17 +163,17 @@ fn settle(
     root: &Path,
     (mut ran, docs): (Vec<Ran<'_>>, Docs),
     args: &[&str],
-    shape: &Shape,
+    shape_of_the_check: &Shape,
     managers: &Managers,
     budgets: &Budgets,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, managers, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape_of_the_check, managers, say);
     let over_their_budget = budgets.refused(
         root,
         &ran,
         args.is_empty(),
-        |executable| pool::run(executable, &shape.of_the_check(), managers, args),
+        |executable| pool::run(executable, shape_of_the_check, managers, args),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
@@ -618,6 +617,7 @@ mod tests {
 
         fn judged_as_one_target(&self, shape: &Shape) -> anyhow::Result<()> {
             let one = OneTarget {
+                shape_of_the_check: Shape::of(24),
                 budgets: self.budgets(),
                 managers: self.managers(),
                 folder: self.target.path().to_path_buf(),
@@ -1375,12 +1375,9 @@ mod tests {
     }
 
     #[test]
-    fn a_target_that_costs_too_much_only_on_every_core_is_within_its_budget() {
-        let on_every_core = Shape {
-            at_once: 1,
-            threads: 24,
-            limit: TWO_AT_ONCE.limit,
-        };
+    fn a_target_that_costs_too_much_only_on_more_threads_than_the_check_gives_is_within_its_budget()
+    {
+        let by_itself = Shape::of_one_target(24);
         for (cheap_up_to, passes) in [(3, true), (2, false)] {
             let mut programs = Programs::new().with(
                 "crowds",
@@ -1388,7 +1385,7 @@ mod tests {
             );
             programs.with_no_line = FAR_LESS_THAN_THE_BURN;
             programs.changed_by_a_unit = Some([String::from("crowds/src/lib.rs")].into());
-            let judged = programs.judged_as_one_target(&on_every_core);
+            let judged = programs.judged_as_one_target(&by_itself);
             assert_eq!(judged.is_ok(), passes, "{judged:?}");
         }
     }

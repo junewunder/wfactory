@@ -21,11 +21,11 @@
 "examples/py-to-rs-factory/tests/port.rs" = 45
 "examples/py-to-rs-factory/tests/port_again.rs" = 47
 "examples/py-to-rs-factory/tests/port_library.rs" = 43
-"examples/py-to-rs-factory/tests/two_libraries.rs" = 37
+"examples/py-to-rs-factory/tests/two_libraries.rs" = 26
 "examples/question-factory/tests/questions.rs" = 26
 "examples/synthetic/tests/rehearse.rs" = 17
 "examples/toy/tests/toy.rs" = 50
-"examples/toy/tests/up.rs" = 26
+"examples/toy/tests/up.rs" = 37
 "examples/two-trackers/tests/two_trackers.rs" = 38
 "xtask/src/main.rs" = 24
 most_together = 1013
