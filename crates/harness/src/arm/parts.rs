@@ -16,6 +16,7 @@ impl Arm {
             wording,
             guides,
             plan_first,
+            checked_by,
         } = self;
         let mut parts = each_that_differs(
             "job",
@@ -52,6 +53,7 @@ impl Arm {
                     self.worker_but_for_a_hidden_tool() != other.worker_but_for_a_hidden_tool(),
                 ),
                 ("time limit", *time_limit != other.time_limit),
+                ("way it is checked", *checked_by != other.checked_by),
             ]
             .into_iter()
             .filter(|(_, differs)| *differs)

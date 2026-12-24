@@ -37,6 +37,8 @@ const HARNESS_TOOLS: Writer = Writer::PrivateCodeIn("crates/wf/src/mcp.rs");
 const LANES_SPENT: &str = "StateLog::marks in crates/mining/src/lanes_spent.rs, which counts a lane's idle time by reason";
 const LANE_LIVES: &str = "StateLog::lives, runs and marks in crates/mining/src/lanes_spent.rs";
 const LANE_WORK: &str = "crates/lane/src/work.rs";
+const LANDINGS: &str = "landings in crates/mining/src/spent_trend.rs, which times a pull request from finished to merged";
+const PULL_REQUESTS: Writer = Writer::PrivateCodeIn("crates/lane/src/pull_request.rs");
 const OWNER_SERVER: &str = "crates/wf/src/factory/mcp.rs";
 
 const fn reason_of_a_lane(name: &'static str, file: &'static str) -> ReadEvent {
@@ -178,6 +180,18 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["unit", "attempt", "fingerprint"],
         writer: Writer::PrivateCodeIn("crates/harness/src/arm.rs"),
         reader: "StateLog::arms_given in crates/mining/src/given.rs",
+    },
+    ReadEvent {
+        name: "fence.ready_for_review",
+        fields: &["unit"],
+        writer: PULL_REQUESTS,
+        reader: LANDINGS,
+    },
+    ReadEvent {
+        name: "pull_request.merged",
+        fields: &["unit"],
+        writer: PULL_REQUESTS,
+        reader: LANDINGS,
     },
     reason_of_a_lane("lane.waiting", LANE_WORK),
     reason_of_a_lane("lane.blocked", LANE_WORK),

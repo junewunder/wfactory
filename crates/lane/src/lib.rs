@@ -214,12 +214,13 @@ pub use crate::preview::{
 };
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
-    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, FIX_HEADING, FailedCheck, Gh, MergeMethod, MergedFiles,
-    Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
-    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest,
-    RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
-    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg,
-    pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
+    CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FIX_HEADING, FailedCheck, FixGate,
+    GateOrWhyNone, Gh, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE,
+    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP,
+    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
+    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
+    ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
+    pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
@@ -254,7 +255,7 @@ pub use crate::stack_check::{
 };
 pub use crate::stack_lander::{
     DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
-    STACK_LANDER_TREE, StackLanded, StackLander, StackRound, ToGate, fence_around,
+    STACK_LANDER_TREE, StackGate, StackLanded, StackLander, StackRound, ToGate, fence_around,
 };
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
@@ -602,6 +603,7 @@ pub struct Cx<'a> {
     attempt: u32,
     next_seq: u32,
     later_input: Option<gather::LaterInput>,
+    gates_fixes: Option<pull_request::GatesFixes>,
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
@@ -635,6 +637,7 @@ impl<'a> Cx<'a> {
             attempt: claim.attempt,
             next_seq: 0,
             later_input: None,
+            gates_fixes: None,
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
@@ -676,6 +679,7 @@ impl<'a> Cx<'a> {
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             later_input: None,
+            gates_fixes: None,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,

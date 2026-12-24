@@ -105,7 +105,7 @@ impl Factory {
                         command,
                         state_dir,
                         clock,
-                        self.memory_reserve,
+                        *self.memory_reserve,
                         &crate::commands::FactoryKnows {
                             branch: Some(&tracked),
                             probes: Some(&self.probe_names()),
@@ -133,6 +133,11 @@ impl Factory {
             FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
                 self.install_on_path(out)
             }),
+            FactoryCommand::Describe { group } => Output {
+                json: cli.global.json,
+            }
+            .show(&self.describe(*group))
+            .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Schedule(command) => {
                 crate::run(&cli.global, "schedule", |state_dir, clock, out| {
                     self.schedule(command, state_dir, clock, out)
@@ -154,6 +159,11 @@ impl Factory {
             FactoryCommand::Resize { run, from, to, .. } => {
                 crate::run(&cli.global, "resize", |state_dir, clock, out| {
                     resize(*run, (*from, *to), &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::GoalLane(command) => {
+                crate::run(&cli.global, "goal-lane", |state_dir, clock, out| {
+                    self.goal_lane(command, &acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Grant(args) => {

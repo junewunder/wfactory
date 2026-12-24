@@ -18,11 +18,11 @@ impl Factory {
         let first = plans.next();
         let now = clock();
         let show = |plan: lane::Plan| {
-            crate::usage::shown(Some(plan), &plan.file(&file), self.pause_below, now)
+            crate::usage::shown(Some(plan), &plan.file(&file), *self.pause_below, now)
         };
         let mut usage = first
             .map(show)
-            .unwrap_or_else(|| crate::usage::shown(None, &file, self.pause_below, now));
+            .unwrap_or_else(|| crate::usage::shown(None, &file, *self.pause_below, now));
         for plan in plans {
             if Some(plan) != first && !usage.other_plans.iter().any(|p| p.provider == Some(plan)) {
                 usage.other_plans.push(show(plan));

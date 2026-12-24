@@ -78,6 +78,7 @@ impl Checkout {
             "WFACTORY_CLAUDE_EFFORT",
             "WFACTORY_CODEX_EFFORT",
             "WFACTORY_RED_BASE",
+            "WFACTORY_CHOSEN_TESTS",
         ] {
             command.env_remove(setting);
         }

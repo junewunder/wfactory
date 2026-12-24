@@ -3,14 +3,13 @@ use std::path::Path;
 use cost::Figures;
 use goals::Told;
 use wf::{
-    Ask, Candidate, Check, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest,
-    ReviewAsk, Reviewed, Said, Stop, UnitId, Verdict, WorkerChoice, Workspace,
+    Ask, Candidate, Checked, Cx, Gathered, IssueRef, Judged, Outcome, PullRequest, ReviewAsk,
+    Reviewed, Said, SessionRef, Stop, UnitId, Verdict, WorkerChoice, Workspace,
 };
 
-use super::{
-    GATE_PASSED, Given, NO_NEW_FAILURES, Reported, UPDATES, gathered_in, pull_request, review,
-};
+use super::{Given, Reported, UPDATES, gathered_in, pull_request, review};
 use crate::arm::{Arm, Session, Task};
+use crate::chosen_tests::{self, CheckedBy, Chosen, Gate};
 use crate::guide::CalledFor;
 use crate::intake::{Assignment, news};
 use crate::judge_changes::{self, JudgeChanges};
@@ -39,11 +38,13 @@ impl Began {
 struct Learned {
     report: String,
     told: Option<Told>,
+    chosen: Option<Chosen>,
 }
 
 pub struct Passed {
     candidate: Candidate,
     checked: Checked,
+    gate: Gate,
     learned: Learned,
     observed: Observed,
     reviewer: ReviewAsk,
@@ -65,11 +66,7 @@ impl Passed {
     }
 
     pub fn gate_result(&self) -> &'static str {
-        if self.checked.red_at_base().is_empty() {
-            GATE_PASSED
-        } else {
-            NO_NEW_FAILURES
-        }
+        self.gate.result(!self.checked.red_at_base().is_empty())
     }
 
     pub fn guides_called_for(&self) -> &[CalledFor] {
@@ -77,10 +74,13 @@ impl Passed {
     }
 
     fn report(&self) -> String {
-        self.attempt.body(tell_owner::below(
-            &self.learned.report,
-            self.learned.told.as_ref(),
-        ))
+        let report = &self.learned.report;
+        let report = match &self.learned.chosen {
+            Some(chosen) => chosen.below(report),
+            None => report.clone(),
+        };
+        self.attempt
+            .body(tell_owner::below(&report, self.learned.told.as_ref()))
     }
 
     pub fn pull_request(
@@ -100,7 +100,7 @@ impl Passed {
             },
             &self.observed,
             repo,
-            &self.began.assignment.red_base,
+            &self.gate,
             fix,
             self.reviewer.clone(),
         )
@@ -150,8 +150,9 @@ pub fn rounds(
         None => String::new(),
     };
     let mut ended: fn(String) -> Ended = Ended::Unjudged;
-    let gate = given.gate(&began.assignment.red_base);
-    let mut observed = Observed::begin(&gate, &workspace.path);
+    let red_base = &began.assignment.red_base;
+    let mut gate = given.gate(red_base);
+    let mut observed = Observed::begin(gate.command(), &workspace.path);
     let mut fix_asked_on: Option<String> = None;
     if let Some(plan_first) = &arm.plan_first {
         plan_first.begin(cx, workspace)?;
@@ -178,7 +179,7 @@ pub fn rounds(
         {
             return Ok(Rounds::Ended(split));
         }
-        let (candidate, report) = match work_of(said) {
+        let (candidate, report, session) = match work_of(said) {
             Ok(work) => work,
             Err(outcome) => return Ok(Rounds::Ended(gives_up(cx, Ended::Session(outcome)))),
         };
@@ -199,7 +200,19 @@ pub fn rounds(
             feedback = why;
             continue;
         }
-        let verdict = cx.check(workspace, &candidate, &[Check::Run(gate.clone())])?;
+        if began.assignment.checked_by == CheckedBy::ChosenTests {
+            let Some((chosen_gate, chosen)) =
+                chosen_tests::gate_chosen(cx, workspace, &candidate, &session, red_base)?
+            else {
+                ended = Ended::NothingChosen;
+                feedback = String::from(chosen_tests::NOTHING_CHOSEN);
+                continue;
+            };
+            observed.gated_with(chosen_gate.command());
+            gate = chosen_gate;
+            learned.chosen = Some(chosen);
+        }
+        let verdict = cx.check(workspace, &candidate, &gate.checks)?;
         observed.begin_round();
         observed.gate(candidate.commit(), &verdict);
         let checked = match verdict {
@@ -260,7 +273,11 @@ pub fn rounds(
             ..test_proofs::shown_to_the_reviewer(review(at, given, &judge_changes), base_tests)
         };
         reviewer.read_first.extend(since_review);
-        let reviewed = cx.review(workspace, &candidate, &reviewer)?;
+        let mut asked = reviewer.clone();
+        if let Some(chosen) = &learned.chosen {
+            asked.prompt = format!("{} {}", asked.prompt, chosen.told_to_the_reviewer());
+        }
+        let reviewed = cx.review(workspace, &candidate, &asked)?;
         observed.review(candidate.commit(), &reviewed);
         match reviewed {
             Reviewed::Pass { .. } => {}
@@ -275,6 +292,7 @@ pub fn rounds(
         return Ok(Rounds::Passed(Box::new(Passed {
             candidate,
             checked,
+            gate,
             learned,
             observed,
             reviewer,
@@ -336,12 +354,14 @@ pub const GATE_FAILED: &str = "gate failed";
 pub const ACCEPTANCE_FAILED: &str = "acceptance failed";
 pub const NEW_TESTS_FAILED: &str = "no new test fails without the change";
 pub const NO_PLAN: &str = "no accepted plan";
+pub const NO_TESTS_CHOSEN: &str = "no tests chosen";
 pub const REVIEW_ROUNDS: &str = "review rounds";
 pub const SESSION_ENDED: &str = "session ended";
 
 enum Ended {
     Unjudged(String),
     Plan(String),
+    NothingChosen(String),
     Gate(String),
     Acceptance(String),
     NewTests(String),
@@ -353,6 +373,7 @@ fn named(ended: Ended) -> (Option<&'static str>, Outcome) {
     match ended {
         Ended::Unjudged(why) => (None, Outcome::Cant { why }),
         Ended::Plan(why) => (Some(NO_PLAN), Outcome::Cant { why }),
+        Ended::NothingChosen(why) => (Some(NO_TESTS_CHOSEN), Outcome::Cant { why }),
         Ended::Gate(why) => (Some(GATE_FAILED), Outcome::Cant { why }),
         Ended::Acceptance(why) => (Some(ACCEPTANCE_FAILED), Outcome::Cant { why }),
         Ended::NewTests(why) => (Some(NEW_TESTS_FAILED), Outcome::Cant { why }),
@@ -369,11 +390,13 @@ fn gives_up(cx: &mut Cx<'_>, ended: Ended) -> Outcome {
     outcome
 }
 
-pub fn work_of(said: Said) -> Result<(Candidate, String), Outcome> {
+pub fn work_of(said: Said) -> Result<(Candidate, String, SessionRef), Outcome> {
     Err(match said {
         Said::Done {
-            candidate, report, ..
-        } => return Ok((candidate, report)),
+            candidate,
+            report,
+            session,
+        } => return Ok((candidate, report, session)),
         Said::Cant { why, .. } => Outcome::Cant { why },
         Said::Needs { question, .. } => Outcome::Needs { question },
         Said::HandsBack { why, .. } | Said::Waits { report: why, .. } => {
@@ -399,6 +422,10 @@ mod tests {
             (Some("no accepted plan"), cant())
         );
         assert_eq!(named(Ended::Gate(why())), (Some("gate failed"), cant()));
+        assert_eq!(
+            named(Ended::NothingChosen(why())),
+            (Some("no tests chosen"), cant())
+        );
         assert_eq!(
             named(Ended::Acceptance(why())),
             (Some("acceptance failed"), cant())

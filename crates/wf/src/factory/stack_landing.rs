@@ -65,7 +65,8 @@ impl Factory {
         gate_status: &str,
     ) -> lane::StackLander {
         lane::StackLander::new(self.gh.clone(), self.repo(root), state_dir, gate_status)
-            .most_ignored_bytes(self.stack_lander_keeps)
+            .most_ignored_bytes(*self.stack_lander_keeps)
+            .quick_check_first(self.stack_lander_quick_check.is_some())
             .resolve_with(self.stack_lander_resolvers.clone())
             .home(std::env::var_os("HOME").map(std::path::PathBuf::from))
     }
@@ -83,15 +84,16 @@ impl Factory {
             store,
             os,
             policy: jobs::Policy {
-                memory_reserve: self.memory_reserve,
+                memory_reserve: *self.memory_reserve,
                 machine_file: Some(jobs::machine_file()),
                 ..jobs::Policy::default()
             },
             check,
+            quick_check: self.stack_lander_quick_check.as_ref(),
             same_check: &self.stack_lander_same_check,
             env: self.passed_env(),
             output_dir: state_dir.join(lane::JOBS_DIR),
-            poll: self.poll,
+            poll: *self.poll,
             room_poll: lane::DEFAULT_ROOM_POLL,
             clock,
             ended_by,
@@ -113,18 +115,21 @@ mod tests {
     use super::Factory;
     use crate::factory::up::tests::{asks_no_worker, open_run, up_of};
 
-    fn lands_stacks() -> Factory {
-        let suite = lane::RunCheck {
-            name: String::from("suite"),
-            command: vec![String::from("run-suite")],
+    fn runs(name: &str) -> lane::RunCheck {
+        lane::RunCheck {
+            name: String::from(name),
+            command: vec![format!("run-{name}")],
             time_limit: jiff::SignedDuration::from_mins(5),
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
-        };
-        asks_no_worker().stack_lander(suite, "gate")
+        }
+    }
+
+    fn lands_stacks() -> Factory {
+        asks_no_worker().stack_lander(runs("suite"), "gate")
     }
 
     #[test]
@@ -151,6 +156,29 @@ mod tests {
         let factory = lands_stacks().stack_lander_resolves_with(vec![list.clone()]);
         let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
         assert_eq!(lander.resolvers(), [list]);
+    }
+
+    #[test]
+    fn the_stack_lander_runs_the_quick_check_its_factory_names_and_none_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::open_store(dir.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        let (_signals, ended_by) = std::sync::mpsc::channel();
+        let os = Scripted::new();
+        let quick = runs("quick");
+        for (factory, named) in [
+            (lands_stacks(), None),
+            (
+                lands_stacks().stack_lander_quick_check(quick.clone()),
+                Some(&quick),
+            ),
+        ] {
+            let (check, _) = factory.stack_lander.as_ref().unwrap();
+            let clock = || jiff::Timestamp::UNIX_EPOCH;
+            let jobs = factory.gate_jobs(&mut store, &os, check, dir.path(), &clock, &ended_by);
+            assert_eq!(jobs.quick_check, named);
+            let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
+            assert_eq!(lander.checks_quickly_first(), named.is_some());
+        }
     }
 
     #[test]

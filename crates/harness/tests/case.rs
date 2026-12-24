@@ -33,6 +33,7 @@ fn the_factory_has_the_case_command_and_refuses_a_case_with_no_journal_by_its_ti
         .env_remove("WFACTORY_CLAUDE_EFFORT")
         .env_remove("WFACTORY_CODEX_EFFORT")
         .env_remove("WFACTORY_RED_BASE")
+        .env_remove("WFACTORY_CHOSEN_TESTS")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&ran.stderr);
@@ -93,6 +94,7 @@ fn case_show_prints_the_record_of_a_materialized_case() {
             .env_remove("WFACTORY_CLAUDE_EFFORT")
             .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
+            .env_remove("WFACTORY_CHOSEN_TESTS")
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");
@@ -209,6 +211,7 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
         .env_remove("WFACTORY_CLAUDE_EFFORT")
         .env_remove("WFACTORY_CODEX_EFFORT")
         .env_remove("WFACTORY_RED_BASE")
+        .env_remove("WFACTORY_CHOSEN_TESTS")
         .output()
         .unwrap();
     assert!(ran.status.success(), "{ran:?}");

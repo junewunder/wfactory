@@ -15,6 +15,7 @@ use wf::{
 
 use self::kept::{Kept, Readings, Understood};
 use crate::arm::{self, Arm, fill};
+use crate::chosen_tests::CheckedBy;
 use crate::intake::reading::{ANSWER_FORMAT, Reading, Reference};
 use crate::issue_work::{ASSIGNMENT, assignment, gathered_in};
 use crate::settings;
@@ -194,7 +195,7 @@ fn read(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace_at_tip()?;
     let gh = cx.gh().clone();
     let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
-        assignment(&gh, &tree.path, &at, &red_base)
+        assignment(&gh, &tree.path, &at, &red_base, CheckedBy::WholeCheck)
     })?;
     let given = gathered_in(&workspace, &issue)?;
     let readings = Readings::of_unit(cx.state_dir(), cx.unit());

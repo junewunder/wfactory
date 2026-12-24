@@ -1067,6 +1067,7 @@ impl Cx<'_> {
                 memory_max: run.memory_max,
                 memory_needed: run.memory_needed,
                 slots: run.slots.clone(),
+                merge_check: self.lands_for_every_lane(),
                 sandbox: Some(fenced.sandbox),
             },
         )?;

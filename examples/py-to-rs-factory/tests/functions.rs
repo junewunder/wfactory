@@ -10,15 +10,16 @@ use test_services::command_in_world;
 
 struct Source {
     dir: tempfile::TempDir,
+    text: String,
 }
 
 impl Source {
-    fn of(files: &[(&str, &str)]) -> Source {
+    fn of(files: &[(impl AsRef<Path>, impl AsRef<str>)]) -> Source {
         let dir = tempfile::tempdir().unwrap();
         for (file, text) in files {
             let path = dir.path().join("src").join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+            std::fs::write(path, text.as_ref()).unwrap();
         }
         let made = Command::new("git")
             .args(["init", "-q"])
@@ -26,7 +27,10 @@ impl Source {
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
-        Source { dir }
+        Source {
+            dir,
+            text: text_of(files),
+        }
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -34,8 +38,15 @@ impl Source {
     }
 
     fn listed(&self) -> Names {
-        Names::of(&said(self.run(&["--json", "functions"])))
+        Names::of(&said(self.run(&["--json", "functions"])), &self.text)
     }
+}
+
+fn text_of(files: &[(impl AsRef<Path>, impl AsRef<str>)]) -> String {
+    files
+        .iter()
+        .map(|(file, text)| format!("{}:\n{}\n", file.as_ref().display(), text.as_ref()))
+        .collect()
 }
 
 fn run_in(dir: &Path, args: &[&str]) -> Output {
@@ -52,13 +63,112 @@ fn said(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+struct Cases {
+    texts: Vec<String>,
+    source: Source,
+}
+
+impl Cases {
+    fn in_one_library<Files>(cases: impl IntoIterator<Item = Files>) -> Cases
+    where
+        Files: AsRef<[(&'static str, String)]>,
+    {
+        let mut texts = Vec::new();
+        let mut numbered = Vec::new();
+        for (at, files) in cases.into_iter().enumerate() {
+            let files = files.as_ref();
+            let modules: Vec<&str> = files.iter().map(|(file, _)| module_of(file)).collect();
+            for (file, text) in files {
+                numbered.push((
+                    format!("{}{}.py", module_of(file), mark(at)),
+                    with_marked(&modules, at, text),
+                ));
+            }
+            texts.push(text_of(files));
+        }
+        Cases {
+            texts,
+            source: Source::of(&numbered),
+        }
+    }
+
+    fn listed(&self) -> Vec<Names> {
+        let shown: Value =
+            serde_json::from_str(&said(self.source.run(&["--json", "functions"]))).unwrap();
+        let mut groups = vec![Vec::new(); self.texts.len()];
+        for group in shown["groups"].as_array().unwrap() {
+            let (at, group) = self.unmarked(&group.to_string());
+            groups[at].push(serde_json::from_str::<Value>(&group).unwrap());
+        }
+        groups
+            .into_iter()
+            .zip(&self.texts)
+            .map(|(groups, text)| Names::of(&json!({ "groups": groups }).to_string(), text))
+            .collect()
+    }
+
+    fn words(&self) -> Vec<String> {
+        let shown = said(self.source.run(&["functions"]));
+        let (names, _) = shown.split_once("\n\n").unwrap();
+        let mut words = vec![String::new(); self.texts.len()];
+        let mut at = 0;
+        for line in names.lines() {
+            if !line.starts_with(' ') {
+                (at, _) = self.unmarked(line);
+            }
+            words[at].push_str(&line.replace(&mark(at), ""));
+            words[at].push('\n');
+        }
+        words
+    }
+
+    fn unmarked(&self, shown: &str) -> (usize, String) {
+        let found: Vec<usize> = (0..self.texts.len())
+            .filter(|at| shown.contains(&mark(*at)))
+            .collect();
+        let [at] = found[..] else {
+            let texts: Vec<&String> = found.iter().map(|at| &self.texts[*at]).collect();
+            panic!(
+                "the answer is about {} cases and not one: give a case that changes what is said about the others a library of its own: {shown} of {texts:#?}",
+                found.len()
+            );
+        };
+        (at, shown.replace(&mark(at), ""))
+    }
+}
+
+fn module_of(file: &str) -> &str {
+    file.strip_suffix(".py").unwrap()
+}
+
+fn mark(at: usize) -> String {
+    format!("_case_{at}_")
+}
+
+fn with_marked(modules: &[&str], at: usize, text: &str) -> String {
+    text.split_inclusive(|letter| !is_in_a_word(letter))
+        .map(|piece| {
+            let word = piece.trim_end_matches(|letter| !is_in_a_word(letter));
+            match modules.contains(&word) {
+                true => piece.replacen(word, &format!("{word}{}", mark(at)), 1),
+                false => String::from(piece),
+            }
+        })
+        .collect()
+}
+
+fn is_in_a_word(letter: char) -> bool {
+    letter.is_alphanumeric() || letter == '_'
+}
+
 struct Names {
     groups: Vec<Vec<String>>,
     by_name: BTreeMap<String, Value>,
+    text: String,
 }
 
 impl Names {
-    fn of(shown: &str) -> Names {
+    fn of(shown: &str, text: &str) -> Names {
         let shown: Value = serde_json::from_str(shown).unwrap();
         let mut by_name = BTreeMap::new();
         let mut groups = Vec::new();
@@ -71,7 +181,11 @@ impl Names {
             }
             groups.push(names);
         }
-        Names { groups, by_name }
+        Names {
+            groups,
+            by_name,
+            text: String::from(text),
+        }
     }
 
     fn in_order(&self) -> Vec<&str> {
@@ -81,7 +195,7 @@ impl Names {
     fn get(&self, name: &str) -> &Value {
         self.by_name
             .get(name)
-            .unwrap_or_else(|| panic!("{name} is not in {:?}", self.in_order()))
+            .unwrap_or_else(|| panic!("{name} is not in {:?} of {}", self.in_order(), self.text))
     }
 
     fn whys(&self, name: &str) -> Vec<&str> {
@@ -92,7 +206,12 @@ impl Names {
             .iter()
             .map(|reason| reason["why"].as_str().unwrap())
             .collect();
-        assert_eq!(listed["portable"], whys.is_empty(), "{listed}");
+        assert_eq!(
+            listed["portable"],
+            whys.is_empty(),
+            "{listed} of {}",
+            self.text
+        );
         whys
     }
 
@@ -417,7 +536,7 @@ fn names_that_only_running_a_module_shows_are_listed_as_a_reason() {
 #[test]
 fn a_change_to_all_that_is_not_read_is_listed_and_so_are_the_names_the_module_binds() {
     let price = "def price(x): return x\n";
-    for change in [
+    let within = [
         "def export(f):\n    __all__.append(f.__name__)\n    return f\n@export\n",
         "for n in ['price']: __all__.append(n)\n",
         "for n in ['price']: __all__ += [n]\n",
@@ -429,56 +548,98 @@ fn a_change_to_all_that_is_not_read_is_listed_and_so_are_the_names_the_module_bi
         "names = __all__\nnames.append('price')\n",
         "__all__ = names = []\nnames.append('price')\n",
         "__all__[:] = ['price']\n",
-        "import sys\nsys.modules[__name__].__all__.append('price')\n",
-        "def fill(module): module.__all__.append('price')\nimport named\nfill(named)\n",
-        "def export(f):\n    f.__globals__['__all__'].append(f.__name__)\n    return f\n@export\n",
-    ] {
-        let source = Source::of(&[("named.py", &format!("__all__ = []\n{change}{price}"))]);
-        let listed = source.listed();
-        assert_eq!(listed.whys("named.*")[0], "binds_unread_names", "{change}");
-        assert_eq!(listed.get("named.price")["public"], true, "{change}");
-    }
-    for change in [
+    ];
+    let from_another = [
         "import named\nnamed.__all__.append('price')\n",
         "import named\nnamed.__all__ = ['price']\n",
         "import named\nnamed.__all__ += ['price']\n",
         "from named import __all__ as names\ndef fill(): names.append('price')\n",
         "def fill():\n    from named import __all__ as names\n    names.append('price')\n",
-        "import sys\ndef fill(f): sys.modules[f.__module__].__all__.append(f.__name__)\n",
-    ] {
-        let source = Source::of(&[
+    ];
+    let within_every_module = [
+        "import sys\nsys.modules[__name__].__all__.append('price')\n",
+        "def fill(module): module.__all__.append('price')\nimport named\nfill(named)\n",
+        "def export(f):\n    f.__globals__['__all__'].append(f.__name__)\n    return f\n@export\n",
+    ];
+    let from_another_in_every_module =
+        "import sys\ndef fill(f): sys.modules[f.__module__].__all__.append(f.__name__)\n";
+    let of_one = |change: &str| vec![("named.py", format!("__all__ = []\n{change}{price}"))];
+    let of_two = |change: &str| {
+        vec![
             (
                 "named.py",
-                &format!("__all__ = ['_kept']\ndef _kept(): return 1\n{price}"),
+                format!("__all__ = ['_kept']\ndef _kept(): return 1\n{price}"),
             ),
-            ("other.py", change),
-        ]);
-        let listed = source.listed();
+            ("other.py", String::from(change)),
+        ]
+    };
+    let is_listed_within = |listed: &Names, change: &str| {
+        assert_eq!(
+            listed.whys("named.*").first(),
+            Some(&"binds_unread_names"),
+            "{change}"
+        );
+        assert_eq!(listed.get("named.price")["public"], true, "{change}");
+    };
+    let is_listed_from_another = |listed: &Names, change: &str| {
         assert_eq!(listed.whys("named.*"), ["binds_unread_names"], "{change}");
-        assert_eq!(listed.get("named.*")["reasons"][0]["by"], "other.py");
+        assert_eq!(
+            listed.get("named.*")["reasons"][0]["by"],
+            "other.py",
+            "{change}"
+        );
         for name in ["named.price", "named._kept"] {
             assert_eq!(listed.get(name)["public"], true, "{change}");
         }
-    }
-    let through_a_star = Source::of(&[
+    };
+    let through_a_star = vec![
         (
             "_named.py",
-            "__all__ = []\ndef export(f):\n    __all__.append(f.__name__)\n    return f\n\
+            String::from(
+                "__all__ = []\ndef export(f):\n    __all__.append(f.__name__)\n    return f\n\
              @export\ndef _price(x): return x\n",
+            ),
         ),
-        ("shown.py", "from _named import *\n"),
-    ])
-    .listed();
-    assert_eq!(through_a_star.whys("shown.*"), ["binds_unread_names"]);
-    let read = Source::of(&[
-        ("a.py", "__all__ = ['f']\n__all__ += ['g']\ndef f(): return 1\ndef g(): return 1\ndef h(): return 1\n"),
+        ("shown.py", String::from("from _named import *\n")),
+    ];
+    let read = vec![
+        (
+            "a.py",
+            String::from(
+                "__all__ = ['f']\n__all__ += ['g']\ndef f(): return 1\ndef g(): return 1\ndef h(): return 1\n",
+            ),
+        ),
         (
             "b.py",
-            "import a\nNAMES = a.__all__ + ['x']\nALL = [*a.__all__]\nfor n in a.__all__: pass\n\
+            String::from(
+                "import a\nNAMES = a.__all__ + ['x']\nALL = [*a.__all__]\nfor n in a.__all__: pass\n\
              def has(n): return n in a.__all__\ndef names(): return sorted(a.__all__)\n",
+            ),
         ),
-    ])
-    .listed();
+    ];
+    let mut answers = Cases::in_one_library(
+        (within.iter().map(|change| of_one(change)))
+            .chain(from_another.iter().map(|change| of_two(change)))
+            .chain([through_a_star, read]),
+    )
+    .listed()
+    .into_iter();
+    for change in within {
+        is_listed_within(&answers.next().unwrap(), change);
+    }
+    for change in from_another {
+        is_listed_from_another(&answers.next().unwrap(), change);
+    }
+    for change in within_every_module {
+        is_listed_within(&Source::of(&of_one(change)).listed(), change);
+    }
+    is_listed_from_another(
+        &Source::of(&of_two(from_another_in_every_module)).listed(),
+        from_another_in_every_module,
+    );
+    let through_a_star = answers.next().unwrap();
+    assert_eq!(through_a_star.whys("shown.*"), ["binds_unread_names"]);
+    let read = answers.next().unwrap();
     for name in ["a.*", "a.h", "b.*"] {
         assert!(!read.by_name.contains_key(name), "{name}");
     }
@@ -487,16 +648,27 @@ fn a_change_to_all_that_is_not_read_is_listed_and_so_are_the_names_the_module_bi
 #[test]
 fn an_all_that_is_bound_only_under_a_condition_does_not_hide_the_other_names() {
     let names = "def a(x): return x\ndef b(x): return x\n";
-    for bound in [
+    let conditions = [
         "import sys\nif sys.version_info >= (3, 14):\n    __all__ = ['a']\n",
         "try:\n    import numpy\nexcept ImportError:\n    pass\nelse:\n    __all__ = ['a']\n",
         "if len('a'):\n    __all__ = ['a']\n    __all__ += ['a']\n",
-    ] {
-        let listed = Source::of(&[
-            ("named.py", &format!("{bound}{names}")),
-            ("starred.py", "from named import *\n"),
-        ])
-        .listed();
+    ];
+    let with_a_star = |bound| {
+        vec![
+            ("named.py", format!("{bound}{names}")),
+            ("starred.py", String::from("from named import *\n")),
+        ]
+    };
+    let bound_first = vec![(
+        "named.py",
+        format!("__all__ = ['a']\nif len('a'):\n    __all__ += ['gone']\n{names}"),
+    )];
+    let mut answers =
+        Cases::in_one_library(conditions.map(with_a_star).into_iter().chain([bound_first]))
+            .listed()
+            .into_iter();
+    for bound in conditions {
+        let listed = answers.next().unwrap();
         let whys = listed.whys("named.*");
         assert!(
             whys.iter().all(|why| *why == "binds_unread_names"),
@@ -507,11 +679,7 @@ fn an_all_that_is_bound_only_under_a_condition_does_not_hide_the_other_names() {
             assert_eq!(listed.get(name)["public"], true, "{name}: {bound}");
         }
     }
-    let listed = Source::of(&[(
-        "named.py",
-        &format!("__all__ = ['a']\nif len('a'):\n    __all__ += ['gone']\n{names}"),
-    )])
-    .listed();
+    let listed = answers.next().unwrap();
     assert_eq!(listed.in_order(), ["named.gone", "named.a"]);
 }
 
@@ -524,11 +692,12 @@ fn an_exception_is_plain_only_when_every_constructor_it_can_run_is_listed() {
              {classes}\ndef f(x): raise Late(x)\n"
         )
     };
-    for classes in [
+    let from_http_error = "class Late(urllib.error.HTTPError): pass";
+    let not_plain = [
         "class Late(Base): pass",
         "class Middle(Base): pass\nclass Late(Middle): pass",
         "class Late(ValueError, Base): pass",
-        "class Late(urllib.error.HTTPError): pass",
+        from_http_error,
         "class Late(OSError): pass",
         "class Late(Exception): __init__ = other",
         "class Late(Exception): __new__: object = other",
@@ -541,35 +710,46 @@ fn an_exception_is_plain_only_when_every_constructor_it_can_run_is_listed() {
         "class Late(Exception):\n    __slots__ = ()\ndelattr(Late, '__slots__')",
         "class Late(Exception): pass\ndef patch(call): call(Late)",
         "class Meta(type): pass\nclass Late(Exception, metaclass=Meta): pass",
-    ] {
-        let listed = Source::of(&[("late.py", &source(classes))]).listed();
-        assert_eq!(listed.whys("late.f"), ["calls_unportable"], "{classes}");
-        assert_eq!(listed.get("late.f")["calls"], json!(["late.Late"]));
-    }
-    let outside = Source::of(&[(
-        "late.py",
-        &source("class Late(urllib.error.HTTPError): pass"),
-    )])
-    .listed();
-    assert_eq!(
-        outside.get("late.Late")["reasons"][1]["written"],
-        "urllib.error.HTTPError"
-    );
-    for classes in [
+    ];
+    let plain = [
         "class Late(Exception): pass",
         "class Middle(ValueError):\n    'Why.'\n    code = 3\nclass Late(Middle): ...",
         "class Late(Exception): pass\ndef is_late(kind): return issubclass(kind, Late)",
         "class Late(Exception): pass\ndef tell(call, x): call(isinstance(x, Late))",
-    ] {
-        let listed = Source::of(&[("late.py", &source(classes))]).listed();
+    ];
+    let cases = not_plain.iter().chain(&plain);
+    let mut answers = Cases::in_one_library(cases.map(|classes| [("late.py", source(classes))]))
+        .listed()
+        .into_iter();
+    for classes in not_plain {
+        let listed = answers.next().unwrap();
+        assert_eq!(listed.whys("late.f"), ["calls_unportable"], "{classes}");
+        assert_eq!(
+            listed.get("late.f")["calls"],
+            json!(["late.Late"]),
+            "{classes}"
+        );
+        if classes == from_http_error {
+            assert_eq!(
+                listed.get("late.Late")["reasons"][1]["written"],
+                "urllib.error.HTTPError"
+            );
+        }
+    }
+    for classes in plain {
+        let listed = answers.next().unwrap();
         assert!(listed.whys("late.f").is_empty(), "{classes}");
-        assert_eq!(listed.get("late.f")["raises"][0]["exception"], "late.Late");
+        assert_eq!(
+            listed.get("late.f")["raises"][0]["exception"],
+            "late.Late",
+            "{classes}"
+        );
     }
 }
 
 #[test]
 fn an_import_inside_a_function_is_understood_only_when_its_full_path_is_listed() {
-    for (body, named) in [
+    let not_understood = [
         (
             "try:\n        import numpy\n    except Exception:\n        return False\n    return True",
             "numpy",
@@ -583,20 +763,32 @@ fn an_import_inside_a_function_is_understood_only_when_its_full_path_is_listed()
             "from lazy import gone\n    return x",
             "from lazy import gone",
         ),
-    ] {
-        let listed = Source::of(&[("lazy.py", &format!("def f(x):\n    {body}\n"))]).listed();
-        assert_eq!(listed.whys("lazy.f"), ["not_understood"], "{body}");
-        assert_eq!(listed.get("lazy.f")["reasons"][0]["written"], named);
-    }
-    let listed = Source::of(&[
+    ];
+    let understood = vec![
         (
             "lazy.py",
-            "def f(x):\n    from math import floor\n    return floor(x)\n\
+            String::from(
+                "def f(x):\n    from math import floor\n    return floor(x)\n\
              def g(x):\n    from other import h\n    import other\n    return h(x)\n",
+            ),
         ),
-        ("other.py", "def h(x): return x\n"),
-    ])
-    .listed();
+        ("other.py", String::from("def h(x): return x\n")),
+    ];
+    let mut answers = Cases::in_one_library(
+        not_understood
+            .map(|(body, _)| vec![("lazy.py", format!("def f(x):\n    {body}\n"))])
+            .into_iter()
+            .chain([understood]),
+    )
+    .listed()
+    .into_iter();
+    for (body, named) in not_understood {
+        let listed = answers.next().unwrap();
+        assert_eq!(listed.whys("lazy.f"), ["not_understood"], "{body}");
+        let written = &listed.get("lazy.f")["reasons"][0]["written"];
+        assert_eq!(written, named, "{body}");
+    }
+    let listed = answers.next().unwrap();
     assert!(listed.whys("lazy.f").is_empty());
     assert!(listed.whys("lazy.g").is_empty());
     assert_eq!(listed.get("lazy.g")["calls"], json!(["other.h"]));
@@ -783,7 +975,7 @@ fn a_default_that_a_function_changes_or_uses_up_is_not_settled() {
              SEEN = []\nNAMES = ('a', 'b')\n{function}\n"
         )
     };
-    for function in [
+    let changed = [
         "def f(numbers=itertools.count()): return next(numbers)",
         "def f(x, numbers=itertools.count()): return list(zip(x, numbers))",
         "def f(numbers=(n for n in 'ab')): return list(numbers)",
@@ -798,27 +990,9 @@ fn a_default_that_a_function_changes_or_uses_up_is_not_settled() {
         "def f(x, seen=[]):\n    def add(): seen.append(x)\n    add()\n    return len(seen)",
         "def f(x, seen=[]):\n    def add(to=seen): to.append(x)\n    add()\n    return len(seen)",
         "f = lambda x, seen=[]: seen.append(x) or len(seen)",
-    ] {
-        let source = Source::of(&[("state.py", &source(function))]);
-        let listed = source.listed();
-        let whys = listed.whys("state.f");
-        assert_eq!(whys[0], "changes_its_default", "{function}");
-        assert_eq!(whys.len() > 1, function.contains("heapq"), "{function}");
-        let words = said(source.run(&["functions"]));
-        assert!(words.contains("which Python makes once"), "{words}");
-    }
-    let listed = Source::of(&[(
-        "state.py",
-        &source("def f(x, seen=SEEN): seen.append(x)\ndef read(): return SEEN"),
-    )])
-    .listed();
-    assert_eq!(
-        listed.whys("state.SEEN"),
-        ["value", "changed_while_running"]
-    );
-    assert_eq!(listed.whys("state.f"), ["reads_unsettled"]);
-    assert_eq!(listed.whys("state.read"), ["reads_unsettled"]);
-    for function in [
+    ];
+    let of_the_module = "def f(x, seen=SEEN): seen.append(x)\ndef read(): return SEEN";
+    let unchanged = [
         "def f(x, seen=[1, 2]): return x in seen and len(seen)",
         "def f(x, seen={'a': 1}): return seen.get(x, 0) + seen['a']",
         "def f(x, seen=[1]): seen = seen + [x]; return seen",
@@ -827,11 +1001,34 @@ fn a_default_that_a_function_changes_or_uses_up_is_not_settled() {
         "def f(x, names=NAMES): names = list(names); names.append(x); return names",
         "def f(x, seen=None):\n    seen = [] if seen is None else seen\n    seen.append(x)\n    return seen",
         "def f(x):\n    def add(y, seen=[]): seen.append(y); return len(seen)\n    return add(x)",
-    ] {
-        let listed = Source::of(&[("state.py", &source(function))]).listed();
+    ];
+    let cases = Cases::in_one_library(
+        (changed.iter().chain([&of_the_module]).chain(&unchanged))
+            .map(|function| [("state.py", source(function))]),
+    );
+    let mut answers = cases.listed().into_iter();
+    for (function, words) in changed.into_iter().zip(cases.words()) {
+        let listed = answers.next().unwrap();
+        let whys = listed.whys("state.f");
+        assert_eq!(whys.first(), Some(&"changes_its_default"), "{function}");
+        assert_eq!(whys.len() > 1, function.contains("heapq"), "{function}");
+        assert!(
+            words.contains("which Python makes once"),
+            "{function}: {words}"
+        );
+    }
+    let listed = answers.next().unwrap();
+    assert_eq!(
+        listed.whys("state.SEEN"),
+        ["value", "changed_while_running"]
+    );
+    assert_eq!(listed.whys("state.f"), ["reads_unsettled"]);
+    assert_eq!(listed.whys("state.read"), ["reads_unsettled"]);
+    for function in unchanged {
+        let listed = answers.next().unwrap();
         assert!(
             listed.whys("state.f").is_empty(),
-            "{}",
+            "{function}: {}",
             listed.get("state.f")
         );
         assert_eq!(listed.whys("state.NAMES"), ["value"], "{function}");
@@ -848,7 +1045,7 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
              def read(): return VALUE\n"
         )
     };
-    for (value, change) in [
+    let changed = [
         ("itertools.count()", "return next(VALUE)"),
         ("itertools.count()", "return [n for n, _ in zip(VALUE, x)]"),
         ("(n for n in 'ab')", "return list(VALUE)"),
@@ -887,12 +1084,25 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
             "re.compile('a').finditer('aa')",
             "return [found for found in VALUE]",
         ),
-    ] {
-        let listed = Source::of(&[("state.py", &source(value, change))]).listed();
-        assert_eq!(
-            listed.whys("state.VALUE")[..2],
-            ["value", "changed_while_running"],
-            "{change}"
+    ];
+    let unchanged = [
+        ("[1, 2]", "return next(iter(VALUE))"),
+        ("[1, 2]", "return next(n for n in VALUE if n > x)"),
+        ("[1, 2]", "return sorted(VALUE)[x]"),
+        ("[1, 2]", "return VALUE.index(x)"),
+        ("list(map(str, [1]))", "return x in VALUE"),
+    ];
+    let cases = changed.iter().chain(&unchanged);
+    let mut answers =
+        Cases::in_one_library(cases.map(|(value, change)| [("state.py", source(value, change))]))
+            .listed()
+            .into_iter();
+    for (_, change) in changed {
+        let listed = answers.next().unwrap();
+        let whys = listed.whys("state.VALUE");
+        assert!(
+            whys.starts_with(&["value", "changed_while_running"]),
+            "{change}: {whys:?}"
         );
         assert_eq!(listed.whys("state.read"), ["reads_unsettled"], "{change}");
         assert!(
@@ -900,14 +1110,8 @@ fn a_library_value_changed_or_used_up_by_a_call_is_not_settled() {
             "{change}"
         );
     }
-    for (value, change) in [
-        ("[1, 2]", "return next(iter(VALUE))"),
-        ("[1, 2]", "return next(n for n in VALUE if n > x)"),
-        ("[1, 2]", "return sorted(VALUE)[x]"),
-        ("[1, 2]", "return VALUE.index(x)"),
-        ("list(map(str, [1]))", "return x in VALUE"),
-    ] {
-        let listed = Source::of(&[("state.py", &source(value, change))]).listed();
+    for (_, change) in unchanged {
+        let listed = answers.next().unwrap();
         assert_eq!(listed.whys("state.VALUE"), ["value"], "{change}");
         assert!(listed.whys("state.change").is_empty(), "{change}");
     }
@@ -956,60 +1160,60 @@ fn a_global_name_that_a_function_binds_in_any_way_is_not_settled() {
         "from math import floor as NAME",
         "def other(x): return x\nNAME = other",
     ];
-    let mut sources = Vec::new();
-    for bound in bounds {
-        for change in changes {
-            let text = format!(
-                "{bound}\ndef change(xs):\n    global NAME\n    {change}\ndef read(): return NAME\n"
-            );
-            sources.push((format!("state{}.py", sources.len()), text));
-        }
-    }
-    let files: Vec<(&str, &str)> = sources
+    let mut texts: Vec<String> = bounds
         .iter()
-        .map(|(file, text)| (file.as_str(), text.as_str()))
+        .flat_map(|bound| {
+            changes.map(|change| {
+                format!(
+                    "{bound}\ndef change(xs):\n    global NAME\n    {change}\ndef read(): return NAME\n"
+                )
+            })
+        })
         .collect();
-    let listed = Source::of(&files).listed();
-    for (file, text) in files {
-        let module = file.trim_end_matches(".py");
-        let whys = |name: &str| listed.whys(&format!("{module}.{name}"));
-        assert!(whys("NAME").contains(&"changed_while_running"), "{text}");
-        for name in ["read", "change"] {
+    texts.push(String::from(
+        "NAME = 0\ndef change(xs):\n    global NAME\n    return [NAME for NAME in xs]\n",
+    ));
+    let mut listed =
+        Cases::in_one_library(texts.iter().map(|text| [("state.py", text.clone())])).listed();
+    let own = listed.pop().unwrap();
+    for (listed, text) in listed.iter().zip(&texts) {
+        assert!(
+            listed.whys("state.NAME").contains(&"changed_while_running"),
+            "{text}"
+        );
+        for name in ["state.read", "state.change"] {
             assert!(
-                whys(name)
+                listed
+                    .whys(name)
                     .iter()
                     .any(|why| ["reads_unsettled", "calls_unportable"].contains(why)),
                 "{name}: {text}"
             );
         }
     }
-    let own = Source::of(&[(
-        "state.py",
-        "NAME = 0\ndef change(xs):\n    global NAME\n    return [NAME for NAME in xs]\n",
-    )])
-    .listed();
     assert_eq!(own.whys("state.NAME"), ["value"]);
     assert!(own.whys("state.change").is_empty());
 }
 
 #[test]
 fn a_name_set_on_a_library_module_from_elsewhere_is_listed_or_not_settled() {
-    let listed_with = |change: &str| {
-        Source::of(&[
+    let registered = |change: &str| {
+        [
             (
                 "shop.py",
-                "from _tax import rate\nfrom _deep import *\ndef price(x): return x\n\
+                String::from(
+                    "from _tax import rate\nfrom _deep import *\ndef price(x): return x\n\
                  def other(x): return x\ndef total(x): return price(x)\n\
                  def taxed(x): return rate(x)\ndef deep(x): return depth(x)\n",
+                ),
             ),
-            ("_tax.py", "def rate(x): return x\n"),
-            ("_deep.py", "def depth(x): return x\n"),
+            ("_tax.py", String::from("def rate(x): return x\n")),
+            ("_deep.py", String::from("def depth(x): return x\n")),
             (
                 "register.py",
-                &format!("import shop, sys\ndef g(x): return x\n{change}\n"),
+                format!("import shop, sys\ndef g(x): return x\n{change}\n"),
             ),
-        ])
-        .listed()
+        ]
     };
     let unread = |listed: &Names, change: &str| {
         let reasons = &listed.get("shop.*")["reasons"];
@@ -1017,7 +1221,7 @@ fn a_name_set_on_a_library_module_from_elsewhere_is_listed_or_not_settled() {
         assert_eq!(reasons[0]["by"], "register.py", "{change}");
         assert_eq!(reasons[0]["line"], 3, "{change}");
     };
-    for change in [
+    let adds_a_name = [
         "shop.cost = g",
         "for shop.cost in [g]: pass",
         "setattr(shop, 'cost', g)",
@@ -1025,26 +1229,16 @@ fn a_name_set_on_a_library_module_from_elsewhere_is_listed_or_not_settled() {
         "def fill(): setattr(shop, 'cost', g)",
         "sys.modules['shop'].cost = g",
         "shop.__dict__['cost'] = g",
-    ] {
-        let listed = listed_with(change);
-        unread(&listed, change);
-        assert!(listed.whys("shop.price").is_empty(), "{change}");
-    }
-    for change in [
+    ];
+    let sets_any_name = [
         "def export(f): setattr(shop, f.__name__, f); return f",
         "def drop(name): delattr(shop, name)",
         "def fill(call): call(shop)",
         "def fill(**names): shop.__dict__.update(names)",
-    ] {
-        let listed = listed_with(change);
-        unread(&listed, change);
-        for name in ["price", "other", "total", "taxed", "deep"] {
-            let whys = listed.whys(&format!("shop.{name}"));
-            assert_eq!(whys[0], "changed_while_running", "{name}: {change}");
-        }
-    }
-    for (name, reader) in [("price", "total"), ("rate", "taxed"), ("depth", "deep")] {
-        for change in [
+    ];
+    let set_and_read = [("price", "total"), ("rate", "taxed"), ("depth", "deep")];
+    let sets_a_name = |name: &str| {
+        [
             format!("shop.{name} = g"),
             format!("del shop.{name}"),
             format!("setattr(shop, '{name}', g)"),
@@ -1054,8 +1248,37 @@ fn a_name_set_on_a_library_module_from_elsewhere_is_listed_or_not_settled() {
             format!("shop.__setattr__('{name}', g)"),
             format!("setattr(sys.modules['shop'], '{name}', g)"),
             format!("shop.__dict__['{name}'] = g"),
-        ] {
-            let listed = listed_with(&change);
+        ]
+    };
+    let set_on_a_function = "setattr(shop.price, 'cached', 1)";
+    let only_read = "def pick(name): return getattr(shop, name)";
+    let mut changes: Vec<String> = adds_a_name.map(String::from).to_vec();
+    changes.extend(sets_any_name.map(String::from));
+    changes.extend(set_and_read.iter().flat_map(|(name, _)| sets_a_name(name)));
+    changes.extend([set_on_a_function, only_read].map(String::from));
+    let mut answers = Cases::in_one_library(changes.iter().map(|change| registered(change)))
+        .listed()
+        .into_iter();
+    for change in adds_a_name {
+        let listed = answers.next().unwrap();
+        unread(&listed, change);
+        assert!(listed.whys("shop.price").is_empty(), "{change}");
+    }
+    for change in sets_any_name {
+        let listed = answers.next().unwrap();
+        unread(&listed, change);
+        for name in ["price", "other", "total", "taxed", "deep"] {
+            let whys = listed.whys(&format!("shop.{name}"));
+            assert_eq!(
+                whys.first(),
+                Some(&"changed_while_running"),
+                "{name}: {change}"
+            );
+        }
+    }
+    for (name, reader) in set_and_read {
+        for change in sets_a_name(name) {
+            let listed = answers.next().unwrap();
             let whys = listed.whys(&format!("shop.{name}"));
             assert_eq!(whys, ["changed_while_running"], "{change}");
             assert!(
@@ -1066,11 +1289,11 @@ fn a_name_set_on_a_library_module_from_elsewhere_is_listed_or_not_settled() {
             assert!(!listed.by_name.contains_key("shop.*"), "{change}");
         }
     }
-    let listed = listed_with("setattr(shop.price, 'cached', 1)");
-    assert_eq!(listed.whys("shop.price"), ["changed_while_running"]);
-    let listed = listed_with("def pick(name): return getattr(shop, name)");
-    assert!(listed.whys("shop.price").is_empty());
-    assert!(!listed.by_name.contains_key("shop.*"));
+    let cached = answers.next().unwrap();
+    assert_eq!(cached.whys("shop.price"), ["changed_while_running"]);
+    let picked = answers.next().unwrap();
+    assert!(picked.whys("shop.price").is_empty());
+    assert!(!picked.by_name.contains_key("shop.*"));
 }
 
 #[test]
@@ -1082,7 +1305,7 @@ fn a_name_outside_the_library_is_understood_only_when_its_full_path_is_listed() 
              {function}\n"
         )
     };
-    for (function, named) in [
+    let not_understood = [
         ("def f(n): decimal.setcontext(n)", "decimal.setcontext"),
         (
             "def f(): return decimal.getcontext().prec",
@@ -1122,27 +1345,34 @@ fn a_name_outside_the_library_is_understood_only_when_its_full_path_is_listed() 
         ("def f(): return __debug__", "__debug__"),
         ("def f(xs): return list({x for x in xs})", "{x for x in xs}"),
         ("def f(x): return list({x, 'a'})", "{x, 'a'}"),
-    ] {
-        let source = Source::of(&[("paths.py", &source(function))]);
-        let listed = source.listed();
-        assert_eq!(listed.whys("paths.f"), ["not_understood"], "{function}");
-        let written = &listed.get("paths.f")["reasons"][0]["written"];
-        assert_eq!(written, named, "{function}");
-        let words = said(source.run(&["functions"]));
-        assert!(
-            words.contains("not understood at line ") && words.contains(named),
-            "{words}"
-        );
-    }
-    for function in [
+    ];
+    let understood = [
         "def f(x): return math.floor(x)",
         "def f(x): return Decimal(x) + 1",
         "def f(x): return day.fromisoformat(x).isoformat()",
         "def f(x): return datetime.date.isoformat(x)",
         "def f(xs): return list(map(str.strip, xs))",
         "def f(x): return x in {1, 2}",
-    ] {
-        let listed = Source::of(&[("paths.py", &source(function))]).listed();
+    ];
+    let functions = not_understood.iter().map(|(function, _)| function);
+    let cases = Cases::in_one_library(
+        functions
+            .chain(&understood)
+            .map(|function| [("paths.py", source(function))]),
+    );
+    let mut answers = cases.listed().into_iter();
+    for ((function, named), words) in not_understood.into_iter().zip(cases.words()) {
+        let listed = answers.next().unwrap();
+        assert_eq!(listed.whys("paths.f"), ["not_understood"], "{function}");
+        let written = &listed.get("paths.f")["reasons"][0]["written"];
+        assert_eq!(written, named, "{function}");
+        assert!(
+            words.contains("not understood at line ") && words.contains(named),
+            "{function}: {words}"
+        );
+    }
+    for function in understood {
+        let listed = answers.next().unwrap();
         assert!(listed.whys("paths.f").is_empty(), "{function}");
     }
 }
@@ -1183,7 +1413,8 @@ fn an_attribute_set_on_anything_not_bound_inside_the_function_is_a_reason() {
     let source = |function: &str| {
         format!("import decimal\nclass Shelf: pass\nSHELF = Shelf()\n{function}\n")
     };
-    for (function, set) in [
+    let bound = "def f(x):\n    def inner(): return x\n    inner.count = 1\n    return inner()";
+    let not_bound = [
         (
             "def f(n): decimal.getcontext().prec = n",
             "decimal.getcontext().prec",
@@ -1220,34 +1451,52 @@ fn an_attribute_set_on_anything_not_bound_inside_the_function_is_a_reason() {
             "def f(shelf):\n    def fill(): shelf.size = 1\n    fill()",
             "shelf.size",
         ),
-    ] {
-        let source = Source::of(&[("sets.py", &source(function))]);
-        let listed = source.listed();
-        assert_eq!(listed.whys("sets.f")[0], "sets_an_attribute", "{function}");
-        assert_eq!(listed.get("sets.f")["reasons"][0]["written"], set);
-        let words = said(source.run(&["functions"]));
+    ];
+    let functions = not_bound.iter().map(|(function, _)| *function);
+    let cases = Cases::in_one_library(
+        functions
+            .chain([bound])
+            .map(|function| [("sets.py", source(function))]),
+    );
+    let mut answers = cases.listed().into_iter();
+    for ((function, set), words) in not_bound.into_iter().zip(cases.words()) {
+        let listed = answers.next().unwrap();
+        assert_eq!(
+            listed.whys("sets.f").first(),
+            Some(&"sets_an_attribute"),
+            "{function}"
+        );
+        let written = &listed.get("sets.f")["reasons"][0]["written"];
+        assert_eq!(written, set, "{function}");
         assert!(
             words.contains(&format!("sets {set}, an attribute of something")),
-            "{words}"
+            "{function}: {words}"
         );
     }
-    let bound = "def f(x):\n    def inner(): return x\n    inner.count = 1\n    return inner()";
-    let listed = Source::of(&[("sets.py", &source(bound))]).listed();
+    let listed = answers.next().unwrap();
     assert!(listed.whys("sets.f").is_empty(), "{}", listed.get("sets.f"));
 }
 
 #[test]
 fn a_public_module_lists_each_library_name_it_imports_that_is_not_listed_already() {
     let private = "def each(total, n): return total / n\ndef _hidden(x): return x\n";
-    for import in ["from _price import *", "from _price import each"] {
-        let listed =
-            Source::of(&[("_price.py", private), ("price.py", &format!("{import}\n"))]).listed();
+    let imports = ["from _price import *", "from _price import each"];
+    let mut answers = Cases::in_one_library(imports.map(|import| {
+        [
+            ("_price.py", String::from(private)),
+            ("price.py", format!("{import}\n")),
+        ]
+    }))
+    .listed()
+    .into_iter();
+    for import in imports {
+        let listed = answers.next().unwrap();
         assert_eq!(listed.in_order(), ["_price.each", "price.each"], "{import}");
         assert_eq!(listed.whys("price.each"), ["other_name_for"], "{import}");
         assert_eq!(listed.get("price.each")["signature"], import);
-        assert_eq!(listed.get("price.each")["public"], true);
-        assert_eq!(listed.get("_price.each")["public"], false);
-        assert!(listed.whys("_price.each").is_empty());
+        assert_eq!(listed.get("price.each")["public"], true, "{import}");
+        assert_eq!(listed.get("_price.each")["public"], false, "{import}");
+        assert!(listed.whys("_price.each").is_empty(), "{import}");
     }
     let listed = Source::of(&[
         ("_price.py", private),
@@ -1302,7 +1551,10 @@ fn a_package_given_as_the_library_is_an_error_that_names_the_folder_that_holds_i
         error.contains("it is itself a package: name the folder that holds it, src"),
         "{error}"
     );
-    let holder = Names::of(&said(source.run(&["--json", "functions", "src"])));
+    let holder = Names::of(
+        &said(source.run(&["--json", "functions", "src"])),
+        &source.text,
+    );
     assert_eq!(holder.in_order(), ["catalogue.f"]);
 }
 
@@ -1326,7 +1578,10 @@ fn a_library_that_cannot_be_read_is_an_error_and_lists_nothing() {
 fn the_seeded_library_can_be_ported_except_the_function_that_reads_the_clock() {
     let dir = tempfile::tempdir().unwrap();
     let seeded = py_to_rs_factory::seed(dir.path()).unwrap();
-    let listed = Names::of(&said(run_in(&seeded.repo, &["--json", "functions"])));
+    let listed = Names::of(
+        &said(run_in(&seeded.repo, &["--json", "functions"])),
+        "the seeded library",
+    );
     for function in &FUNCTIONS {
         let name = format!("catalogue.{0}.{0}", function.name);
         assert_eq!(

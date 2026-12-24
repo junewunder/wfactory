@@ -31,7 +31,7 @@ const STRICT: IssueQueue = IssueQueue {
 fn gates(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
     let said = cx.session_until_settled(&workspace, &support::ask("say hello"), 1)?;
-    let (candidate, _) = crate::work_of(said).unwrap();
+    let (candidate, ..) = crate::work_of(said).unwrap();
     let gate = Check::Run(crate::gate(&compare()));
     let judged = cx.check(&workspace, &candidate, &[gate])?;
     assert!(matches!(judged, Verdict::Pass(_)), "{judged:?}");

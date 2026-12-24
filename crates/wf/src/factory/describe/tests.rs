@@ -1,0 +1,579 @@
+use std::collections::BTreeSet;
+
+use jiff::SignedDuration;
+use serde_json::{Value, json};
+
+use super::Factory;
+use crate::describe::Group;
+use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn};
+use crate::output::Render;
+
+type Sets = fn(Factory) -> Factory;
+
+const EXAMPLES: [(&str, Sets); 48] = [
+    ("name", |f| Factory {
+        name: String::from("other"),
+        ..f
+    }),
+    ("programs", |f| f.program("fold", works_nothing)),
+    ("named_workers", |f| {
+        f.named_worker("second", lane::Codex::new("m"))
+    }),
+    ("worker", |f| f.worker(lane::Codex::new("m"))),
+    ("remote", |f| f.remote("upstream", "main")),
+    ("branch", |f| f.remote("origin", "trunk")),
+    ("max_attempts", |f| f.max_attempts(71)),
+    ("max_sessions", |f| f.max_sessions(72)),
+    ("max_refusals", |f| f.max_refusals(73)),
+    ("checks_run_again", |f| f.checks_run_again(74)),
+    ("queue_cap", |f| f.queue_cap(75)),
+    ("lease", |f| f.lease(SignedDuration::from_secs(76))),
+    ("owner_lease", |f| {
+        f.owner_lease(SignedDuration::from_secs(77))
+    }),
+    ("lander", |f| f.lander(lane::serial)),
+    ("session_tools", |f| f.session_tools(false)),
+    ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
+    ("ground_rules", |f| f.ground_rules("Fold by hand.")),
+    ("owner_jobs", |f| {
+        f.owner_job(lane::Run::from(&check("fold")))
+    }),
+    ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("proves_new_tests", Factory::proves_new_tests),
+    ("job_targets", |f| f.job_target(target("fold"))),
+    ("env", |f| f.env("FOLD_MODE", "tight")),
+    ("prepare", |f| f.prepare(|_| Ok(()))),
+    ("memory_reserve", |f| f.memory_reserve(78 << 30)),
+    ("poll", |f| {
+        f.looks_at_jobs_every(SignedDuration::from_secs(79))
+    }),
+    ("idle", |f| {
+        f.looks_for_work_every(SignedDuration::from_secs(80))
+    }),
+    ("scheduled", |f| {
+        f.every("sweep", SignedDuration::from_secs(81), |_| Ok(()))
+    }),
+    ("probes", |f| {
+        f.probe("tide", SignedDuration::from_secs(82), said_nothing)
+    }),
+    ("expects", |f| {
+        f.expects("fold", SignedDuration::from_secs(83))
+    }),
+    ("on_down", |f| f.on_down(|_| Ok(()))),
+    ("pause_below", |f| f.pause_below(84)),
+    ("holds_takes_while_paused", |f| {
+        f.holds_takes_while_paused(true)
+    }),
+    ("kinds", |f| f.queued_lane("folds", &["fold"])),
+    ("gh", |f| {
+        f.gh(lane::Gh {
+            words_from: lane::WordsFrom::Nobody,
+            ..lane::Gh::default()
+        })
+    }),
+    ("pull_requests_every", |f| Factory {
+        pull_requests_every: Some(SignedDuration::from_secs(85)),
+        ..f
+    }),
+    ("news_tiers", |f| {
+        f.news_tier(tracker::NewsKind::Landed, tracker::Tier::Wake)
+    }),
+    ("builds_kept_unused", |f| {
+        f.builds_kept_unused(SignedDuration::from_secs(86))
+    }),
+    ("scopes", |f| {
+        f.scope(
+            lane::Scope::shared(["src/**"])
+                .unwrap()
+                .check(check("shared")),
+        )
+    }),
+    ("scope_of", |f| {
+        f.scope_of(|_| String::from(lane::SHARED_SCOPE))
+    }),
+    ("built_from", |f| f.built_from("fold/Cargo.toml", "fold")),
+    ("requires", |f| f.requires("folder")),
+    ("needs_github_sign_in", Factory::needs_github_sign_in),
+    ("stack_lander", |f| f.stack_lander(check("stacked"), "gate")),
+    ("stack_lander_quick_check", |f| {
+        f.stack_lander_quick_check(check("quick"))
+    }),
+    ("stack_lander_same_check", |f| {
+        f.stack_lander_takes_passes_of(check("unit"))
+    }),
+    ("stack_lander_keeps", |f| {
+        f.stack_lander_keeps_at_most(87 << 30)
+    }),
+    ("stack_lander_resolvers", |f| {
+        f.stack_lander_resolves_with(vec![
+            lane::Resolver::new("list", ["list.txt"], |_, _| Ok(())).unwrap(),
+        ])
+    }),
+    ("undoes_with", |f| f.undoes_with("unfold")),
+];
+
+const NOT_SHOWN: [(&str, &str); 2] = [
+    (
+        "commands",
+        "--help lists each of the factory's commands with its about",
+    ),
+    (
+        "scoped",
+        "main makes it from scopes and scope_of, which are shown",
+    ),
+];
+
+fn works_nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcome, lane::Stop> {
+    Ok(lane::Outcome::Cant { why: String::new() })
+}
+
+fn said_nothing(_: &str) -> Result<tracker::Probing, String> {
+    Err(String::from("nothing"))
+}
+
+fn check(name: &str) -> lane::RunCheck {
+    lane::RunCheck {
+        name: name.to_owned(),
+        command: vec![format!("run-{name}")],
+        time_limit: SignedDuration::from_mins(7),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: None,
+        red_at_base: None,
+    }
+}
+
+fn tool(name: &str, description: &str) -> SessionTool {
+    fn answers(_: &Checkout<'_>, _: &Value) -> Result<String, String> {
+        Ok(String::new())
+    }
+    SessionTool {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: json!({ "type": "object" }),
+        call: ToolFn::Anywhere(answers),
+    }
+}
+
+fn target(job: &str) -> JobTarget {
+    JobTarget {
+        job: job.to_owned(),
+        description: String::from("a map. Any map does."),
+        args: |_, _| Ok(Vec::new()),
+    }
+}
+
+fn fields_of_factory() -> BTreeSet<String> {
+    let source = syn::parse_file(include_str!("../../factory.rs")).unwrap();
+    source
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            syn::Item::Struct(found) if found.ident == "Factory" => Some(found.fields),
+            _ => None,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|field| field.ident.unwrap().to_string())
+        .collect()
+}
+
+fn json_of(factory: &Factory) -> Value {
+    serde_json::to_value(factory.describe(None)).unwrap()
+}
+
+fn human_of(factory: &Factory) -> String {
+    factory.describe(None).human()
+}
+
+#[test]
+fn every_setting_of_a_factory_changes_what_describe_says_or_is_listed_with_a_reason() {
+    let fields = fields_of_factory();
+    let answered: BTreeSet<String> = EXAMPLES
+        .iter()
+        .map(|(field, _)| *field)
+        .chain(NOT_SHOWN.iter().map(|(field, _)| *field))
+        .map(str::to_owned)
+        .collect();
+    let unanswered: Vec<_> = fields.difference(&answered).collect();
+    assert!(
+        unanswered.is_empty(),
+        "Factory has {unanswered:?}, which describe is not known to show: show each in factory/describe.rs and add to EXAMPLES a call that sets it, or add it to NOT_SHOWN with the reason"
+    );
+    let gone: Vec<_> = answered.difference(&fields).collect();
+    assert!(
+        gone.is_empty(),
+        "Factory no longer has {gone:?}: take each out of EXAMPLES or NOT_SHOWN"
+    );
+    assert_eq!(answered.len(), EXAMPLES.len() + NOT_SHOWN.len());
+
+    let plain = Factory::new("f");
+    let (json, human) = (json_of(&plain), human_of(&plain));
+    for (field, sets) in EXAMPLES {
+        let set = sets(Factory::new("f"));
+        assert_ne!(json_of(&set), json, "describe --json does not show {field}");
+        if field != "name" {
+            assert_ne!(human_of(&set), human, "describe does not show {field}");
+        }
+    }
+}
+
+#[test]
+fn a_limit_is_wfs_until_the_factory_sets_it_even_to_the_same_value() {
+    let limits = |factory: &Factory| json_of(factory)["limits"].as_array().unwrap().clone();
+    let chosen_by = |limits: &[Value], name: &str| {
+        let limit = limits.iter().find(|limit| limit["limit"] == name).unwrap();
+        (limit["value"].clone(), limit["chosen_by"].clone())
+    };
+    let plain = limits(&Factory::new("f"));
+    assert!(
+        plain.iter().all(|limit| limit["chosen_by"] == "wf"),
+        "{plain:?}"
+    );
+    let default = tracker::DEFAULT_MAX_ATTEMPTS;
+    let set = limits(&Factory::new("f").max_attempts(default));
+    assert_eq!(
+        chosen_by(&plain, "max_attempts"),
+        (json!(default), json!("wf"))
+    );
+    assert_eq!(
+        chosen_by(&set, "max_attempts"),
+        (json!(default), json!("factory"))
+    );
+    assert_eq!(chosen_by(&set, "max_refusals").1, "wf");
+}
+
+#[test]
+fn defaults_say_in_words_that_they_are_wfs() {
+    let line_with = |factory: &Factory, start: &str| {
+        let human = human_of(factory);
+        human
+            .lines()
+            .find(|line| line.trim_start().starts_with(start))
+            .unwrap_or_else(|| panic!("no line starts with {start}:\n{human}"))
+            .to_owned()
+    };
+    let plain = Factory::new("f");
+    let set = Factory::new("f")
+        .worker(lane::ClaudeCode::new("opus").permission_mode(lane::PermissionMode::default()))
+        .remote("origin", "main")
+        .lander(lane::serial)
+        .queued_lane("queue", &["fold"])
+        .session_tools(true)
+        .gh(lane::Gh {
+            program: "other-gh".into(),
+            words_from: lane::WordsFrom::Nobody,
+            ..lane::Gh::default()
+        })
+        .queue_cap(10);
+    for start in [
+        "unless a step names one",
+        "branch",
+        "lander",
+        "queue ",
+        "queue_cap",
+        "Lanes' sessions get tools",
+        "GitHub",
+    ] {
+        let default = line_with(&plain, start);
+        assert!(default.contains("wf's default"), "{default}");
+        let own = line_with(&set, start);
+        assert!(!own.contains("wf's default"), "{own}");
+    }
+}
+
+#[test]
+fn a_part_the_factory_left_alone_is_wfs_though_the_factory_gave_the_rest() {
+    let factory = Factory::new("f")
+        .worker(lane::ClaudeCode::new("haiku"))
+        .named_worker("second", lane::Codex::new("m"))
+        .named_worker(
+            "third",
+            lane::ClaudeCode::new("m").permission_mode(lane::PermissionMode::default()),
+        )
+        .gh(lane::Gh {
+            words_from: lane::WordsFrom::Nobody,
+            ..lane::Gh::default()
+        });
+    let said = json_of(&factory);
+    let workers: Vec<_> = said["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|worker| {
+            assert_eq!(worker["permission_mode"], "accept_edits");
+            (
+                worker["chosen_by"].as_str().unwrap(),
+                worker["permission_mode_chosen_by"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        workers,
+        [("factory", "wf"), ("factory", "wf"), ("factory", "factory")]
+    );
+    let setup = &said["setup"];
+    assert_eq!(setup["gh_chosen_by"], Value::Null);
+    assert_eq!(setup["reads_github_words_from_chosen_by"], "factory");
+    let human = human_of(&factory);
+    for line in [
+        "model haiku, permission mode accept_edits (wf's default)",
+        "runs gh (the same as wf's default), reads words from nobody\n",
+    ] {
+        assert!(human.contains(line), "{line} not in {human}");
+    }
+    let plain = human_of(&Factory::new("f"));
+    let both = "model opus (wf's default), permission mode accept_edits (wf's default)";
+    assert!(plain.contains(both), "{plain}");
+}
+
+#[test]
+fn a_text_that_describe_shows_has_a_type_that_only_unprinted_makes() {
+    let never_from_a_setting = [
+        "limit",
+        "name",
+        "not_listed",
+        "says",
+        "sets_without_showing",
+    ];
+    let raw: Vec<&str> = include_str!("../../describe.rs")
+        .lines()
+        .filter(|line| line.starts_with("    pub ") && !line.contains(" fn "))
+        .filter(|line| {
+            let field = line.trim_start().trim_start_matches("pub ");
+            let (name, kind) = field.split_once(':').unwrap_or((field, ""));
+            kind.contains("String")
+                || (kind.contains("&'static str") && !never_from_a_setting.contains(&name))
+        })
+        .collect();
+    assert!(
+        raw.is_empty(),
+        "{raw:?} could print a value of the environment or the path of a secret file: make each a Printable, from a method of Unprinted, or add a &'static str that no setting chooses to never_from_a_setting"
+    );
+}
+
+#[test]
+fn a_workers_effort_and_permission_mode_name_the_variable_that_holds_the_same_word() {
+    let worker = |factory: Factory| {
+        factory.worker(
+            lane::ClaudeCode::new("m")
+                .effort(lane::Effort::High)
+                .permission_mode(lane::PermissionMode::AcceptEdits),
+        )
+    };
+    let declared = worker(
+        Factory::new("f")
+            .env("CLAUDE_EFFORT", lane::Effort::High.name())
+            .env("CLAUDE_MODE", lane::PermissionMode::AcceptEdits.name()),
+    );
+    let said = &json_of(&declared)["workers"][0];
+    assert_eq!(said["effort"], "$CLAUDE_EFFORT");
+    assert_eq!(said["permission_mode"], "$CLAUDE_MODE");
+    let human = human_of(&declared);
+    let named = "effort $CLAUDE_EFFORT, permission mode $CLAUDE_MODE\n";
+    assert!(human.contains(named), "{human}");
+    let human = human_of(&worker(Factory::new("f")));
+    let fixed = "effort high, permission mode accept_edits\n";
+    assert!(human.contains(fixed), "{human}");
+}
+
+#[test]
+fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sentence() {
+    let factory = Factory::new("f")
+        .program("fold", works_nothing)
+        .program("alone", works_nothing)
+        .queued_lane("folds", &["fold", "unprogrammed"])
+        .lane("outside", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)))
+        .owner_check(check("folded"))
+        .owner_job(lane::Run::from(&check("press")))
+        .job_target(target("press"))
+        .job_target(target("only_in_a_program"))
+        .tool(tool("fold_map", "Fold a map. Use it often."))
+        .every("sweep", SignedDuration::from_mins(5), |_| Ok(()));
+    let said = json_of(&factory);
+    let kinds = said["kinds"].as_array().unwrap();
+    assert_eq!(
+        kinds
+            .iter()
+            .map(|kind| (
+                kind["kind"].as_str().unwrap(),
+                kind["has_program"] == true,
+                kind["lanes"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("alone", true, json!([])),
+            ("fold", true, json!(["folds"])),
+            ("unprogrammed", false, json!(["folds"])),
+        ]
+    );
+    assert_eq!(kinds[0]["lanes_that_may_take_it"], json!(["outside"]));
+    assert_eq!(
+        said["checks"],
+        json!([{
+            "check": "folded",
+            "command": "run-folded",
+            "time_limit": "7m",
+            "run_by": "an owner's session",
+            "new_tests_target": null,
+        }])
+    );
+    assert_eq!(
+        said["jobs"],
+        json!([
+            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map."},
+            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map."},
+        ])
+    );
+    assert_eq!(said["tools"]["list"][0]["says"], "Fold a map.");
+    assert_eq!(
+        said["functions"],
+        json!([{"name": "sweep", "every": "5m", "chosen_by": "factory"}])
+    );
+}
+
+#[test]
+fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
+    let factory = Factory::new("f")
+        .owner_check(check("folded"))
+        .job_target(target("folded"))
+        .proves_new_tests();
+    let said = json_of(&factory);
+    assert_eq!(said["checks"][0]["new_tests_target"], "a map.");
+    assert_eq!(said["jobs"], json!([]));
+    let human = human_of(&factory);
+    let line = "run-folded; new_tests needs a target: a map.\n";
+    assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn only_the_kind_that_undoes_landed_units_says_so() {
+    let factory = Factory::new("f")
+        .program("fold", works_nothing)
+        .program("unfold", works_nothing)
+        .undoes_with("unfold");
+    let said = json_of(&factory);
+    let undoes: Vec<_> = said["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| (kind["kind"].clone(), kind["undoes_landed_units"].clone()))
+        .collect();
+    assert_eq!(
+        undoes,
+        [
+            (json!("fold"), json!(false)),
+            (json!("unfold"), json!(true))
+        ]
+    );
+    let human = human_of(&factory);
+    let shown = "; tracker undo adds units of it";
+    let lines: Vec<&str> = human.lines().filter(|line| line.contains(shown)).collect();
+    assert!(
+        matches!(lines[..], [line] if line.trim_start().starts_with("unfold ")),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_group_is_shown_alone_and_all_of_them_together_make_the_whole() {
+    use clap::ValueEnum;
+
+    let factory = Factory::new("f");
+    let keys = |only: Option<Group>| -> BTreeSet<String> {
+        let said = serde_json::to_value(factory.describe(only)).unwrap();
+        said.as_object().unwrap().keys().cloned().collect()
+    };
+    let mut together = BTreeSet::new();
+    for group in Group::value_variants() {
+        let shown = keys(Some(*group));
+        let name = group.to_possible_value().unwrap().get_name().to_owned();
+        assert!(shown.contains(&name), "{name}: {shown:?}");
+        let already: Vec<_> = shown
+            .intersection(&together)
+            .filter(|key| !["factory", "not_listed"].contains(&key.as_str()))
+            .collect();
+        assert!(already.is_empty(), "{name} repeats {already:?}");
+        together.extend(shown);
+    }
+    assert_eq!(together, keys(None));
+}
+
+#[test]
+fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_printed() {
+    let (value, folder) = ("made-up-value", "/run/made-up-place");
+    let holds = |name: &str| lane::RunCheck {
+        command: vec![
+            String::from("send"),
+            format!("--as={value}"),
+            format!("{folder}/secrets/{name}.pem"),
+        ],
+        ..check(name)
+    };
+    let sentence = format!("Send as {value} with {folder}/api-token");
+    let short = "rel-7";
+    let secret_file = "deploy/secrets/prod.env";
+    let factory = Factory::new(&format!("f {value}"))
+        .env("SENDS_AS", value)
+        .env("RELEASE", short)
+        .program(&format!("kind {value}"), works_nothing)
+        .queued_lane(&format!("lane {value}"), &[&format!("queued {value}")])
+        .every(
+            &format!("every {value}"),
+            SignedDuration::from_mins(5),
+            |_| Ok(()),
+        )
+        .named_worker(&format!("worker {value}"), lane::Codex::new(value))
+        .named_worker("short", lane::Codex::new(short))
+        .stack_lander_resolves_with(vec![
+            lane::Resolver::new("list", [secret_file], |_, _| Ok(())).unwrap(),
+        ])
+        .worker(lane::ClaudeCode::new("m").settings(&format!("{folder}/{value}.json")))
+        .named_worker(
+            "scripted",
+            lane::Script {
+                command: vec![format!("{folder}/{value}")],
+            },
+        )
+        .remote(&format!("https://me:{value}@example.com/r.git"), short)
+        .owner_check(holds("owners"))
+        .owner_job(lane::Run::from(&holds("job")))
+        .stack_lander(holds("stack"), &format!("gate {short}"))
+        .stack_lander_quick_check(holds("quick"))
+        .stack_lander_takes_passes_of(holds("same"))
+        .scope(
+            lane::Scope::shared([secret_file, &format!("out/{short}/**")])
+                .unwrap()
+                .check(holds("scope")),
+        )
+        .tool(tool("send", &sentence))
+        .job_target(JobTarget {
+            description: sentence.clone(),
+            ..target("job")
+        })
+        .requires(&format!("{folder}/.ssh/{value}"))
+        .built_from(&format!("{folder}/credentials/Cargo.toml"), "f")
+        .ground_rules(&sentence);
+    let json = json_of(&factory).to_string();
+    let human = human_of(&factory);
+    for said in [&json, &human] {
+        for hidden in [value, folder, short, "deploy/secrets"] {
+            assert!(!said.contains(hidden), "{hidden} in {said}");
+        }
+        for named in [
+            "SENDS_AS",
+            "--as=$SENDS_AS",
+            "<path of owners.pem>",
+            "<path of quick.pem>",
+            "<path of same.pem>",
+            "<path of prod.env>",
+            "out/$RELEASE/**",
+            "gate $RELEASE",
+            "kind $SENDS_AS",
+            "settings",
+        ] {
+            assert!(said.contains(named), "{named} not in {said}");
+        }
+    }
+}

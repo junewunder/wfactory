@@ -63,7 +63,7 @@ fn claim_rules(store: &mut Store, factory: &FactoryKnows<'_>) -> anyhow::Result<
     }
     let mut kinds_by_lane = BTreeMap::new();
     if let Some(run) = Runs::new(store).open_run()? {
-        for lane in 1..=run.lanes {
+        for lane in run.wanted_lanes() {
             let kind = match run.kind_of(lane) {
                 None => factory.lane_kinds.first(),
                 Some(name) => factory.lane_kinds.iter().find(|kind| kind.name() == name),

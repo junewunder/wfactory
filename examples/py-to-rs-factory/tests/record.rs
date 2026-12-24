@@ -191,17 +191,23 @@ fn every_way_to_read_the_clock_is_unstable() {
             "datetime.now(UTC).year",
         ),
     ];
-    std::thread::scope(|scope| {
-        for (import, reads) in ways {
-            scope.spawn(move || {
-                let desk = Desk::holding(&format!(
-                    "{import}\n\ndef asked(given: int):\n    return {reads}\n"
-                ));
-                desk.record(&["--cases", "3"]).exits(0).with("unstable: ");
-                assert_eq!(desk.recording("asked:asked").cases, [], "{reads}");
-            });
-        }
-    });
+    let desk = Desk::empty();
+    for (at, (import, reads)) in ways.iter().enumerate() {
+        desk.write(
+            &format!("src/case_{at}.py"),
+            &format!("{import}\n\ndef asked(given: int):\n    return {reads}\n"),
+        );
+    }
+    let said = desk.record(&["--cases", "3"]).exits(0);
+    for (at, (_, reads)) in ways.iter().enumerate() {
+        let original = format!("case_{at}:asked");
+        assert!(
+            said.words.contains(&format!("unstable: {original} ")),
+            "{reads}: {}",
+            said.words
+        );
+        assert_eq!(desk.recording(&original).cases, [], "{reads}");
+    }
 }
 
 #[test]
@@ -364,13 +370,21 @@ fn asked_in_linked(files: &[(&str, &str)], links: &[(&str, &str)]) -> Described 
     for (link, target) in links {
         std::os::unix::fs::symlink(target, desk.path(&format!("src/{link}"))).unwrap();
     }
+    the_function(&described_in(&desk), "kit.asked:asked").clone()
+}
+
+fn described_in(desk: &Desk) -> Vec<Described> {
     Bench::default()
         .describe(&desk.path("src"))
         .unwrap()
         .functions
-        .into_iter()
-        .find(|function| function.original() == "kit.asked:asked")
-        .unwrap()
+}
+
+fn the_function<'a>(functions: &'a [Described], original: &str) -> &'a Described {
+    functions
+        .iter()
+        .find(|function| function.original() == original)
+        .unwrap_or_else(|| panic!("{original} is not in {functions:?}"))
 }
 
 fn files_named(files: &[(&str, &str)]) -> Vec<String> {
@@ -412,19 +426,33 @@ fn an_import_counts_wherever_it_is_and_however_it_is_written() {
         "def late():\n    from .numbers import double\n",
         "class Held:\n    def late(self):\n        import kit.numbers\n",
     ];
-    for import in imports {
-        assert_eq!(
-            files_named(&[
-                ("kit/__init__.py", ""),
-                ("kit/numbers.py", NUMBERS),
-                ("kit/unrelated.py", ""),
-                (
-                    "kit/asked.py",
-                    &format!("{import}\ndef asked(given: int):\n    return given\n"),
+    let desk = Desk::empty();
+    for (at, import) in imports.iter().enumerate() {
+        let kit = format!("case_{at}");
+        for (file, contents) in [
+            ("__init__.py", ""),
+            ("numbers.py", NUMBERS),
+            ("unrelated.py", ""),
+            (
+                "asked.py",
+                &format!(
+                    "{}\ndef asked(given: int):\n    return given\n",
+                    import.replace("kit", &kit)
                 ),
-            ]),
-            ["kit/__init__.py", "kit/asked.py", "kit/numbers.py"],
-            "{import}"
+            ),
+        ] {
+            desk.write(&format!("src/{kit}/{file}"), contents);
+        }
+    }
+    let functions = described_in(&desk);
+    for (at, import) in imports.iter().enumerate() {
+        let files = &the_function(&functions, &format!("case_{at}.asked:asked")).files;
+        let reached = ["__init__.py", "asked.py", "numbers.py"];
+        assert!(
+            files
+                .keys()
+                .eq(&reached.map(|file| format!("case_{at}/{file}"))),
+            "{import}: {files:?}"
         );
     }
 }

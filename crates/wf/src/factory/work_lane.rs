@@ -66,7 +66,7 @@ impl Factory {
             store: &mut store,
             os: &os,
             clock: &clock,
-            worker: &*self.worker,
+            worker: &**self.worker,
             named_workers: self.named_workers.clone(),
             repo,
             state_dir: state_dir.to_path_buf(),
@@ -94,11 +94,11 @@ impl Factory {
             loop {
                 if let Some(run) = run {
                     let found = tracker::Runs::new(setup.store).get(run)?;
-                    setup.settings.labels = tracker::LabelFilter {
-                        only: found.only.clone(),
-                        not: args.not.clone(),
-                    };
                     let seat = tracker::lane_of_holder(&args.name).unwrap_or(u32::MAX);
+                    setup.settings.labels = tracker::LabelFilter {
+                        not: args.not.clone(),
+                        ..found.labels_of(seat)
+                    };
                     kind = self.kind_named(found.kind_of(seat).or(args.kind.as_deref()))?;
                     if lane::stops_claiming(&args.name, &found, clock.now()).is_some()
                         && Tracker::new(setup.store).held_by(&args.name)?.is_empty()
@@ -123,14 +123,14 @@ impl Factory {
                     && !ran_scheduled
                     && lane::claims_held(state_dir, clock.now()).is_some()
                 {
-                    clock.sleep(args.idle.unwrap_or(self.idle).min(lane::HELD_RELOOK));
+                    clock.sleep(args.idle.unwrap_or(*self.idle).min(lane::HELD_RELOOK));
                     continue;
                 }
                 if args.once || (settled.is_empty() && !ran_scheduled && args.until_empty) {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if settled.is_empty() && !ran_scheduled {
-                    clock.sleep(args.idle.unwrap_or(self.idle));
+                    clock.sleep(args.idle.unwrap_or(*self.idle));
                 }
             }
         };

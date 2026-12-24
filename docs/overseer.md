@@ -39,10 +39,11 @@ If it can't be undone, or the owner forbade the change outright, ask the same da
 ## Step back
 
 News says what happened, never what is getting slower.
+The `trend:` of each wake does: it puts each machine's last hours beside the day before, and leaves the judging to you.
 At least every four hours, and whenever landing slows, find what holds the whole run back:
 
 1. **Measure**, now against yesterday: changes landed per hour, time from finished to landed, what a full check costs in processor time, and work done twice.
-   `spent lanes`, `spent jobs`, `friction news` and `log --sql` have it.
+   `spent trend` prints these as the wake does; `spent lanes`, `spent jobs`, `friction news` and `log --sql` say where they come from.
 2. **Ask a fresh agent** what it would change if it could change anything.
    Give it the goal, the numbers and the log, but not your explanation: you have been defending the plan, and it hasn't.
 3. **Test the best answer** before building it: replay recorded days, or try it on one machine for an hour.
@@ -68,8 +69,9 @@ The owner wants you to start threads and lanes for such problems, so you need no
 - **Give it whatever does the work.**
   That can be a lane of its own, a group of agents, a script, or a small factory written for it.
   Heavy commands go through `job start`, so the machine's memory holds for everyone.
-- **A lane of its own** is `lane --name NAME --only LABEL`, run as a user service from the program under `.wf/run/` with the PATH and settings of the run's keeper.
-  The run doesn't move it: stop it before `up` changes the build, and start it again after.
+- **A lane of its own** is `goal-lane start NAME --label LABEL --goal GOAL --note WHY`.
+  The run keeps it and moves it to each new build.
+  `goal-lane --help` has the commands to record readings, replace the goal and end it.
 - **End it** when the number is reached or two tries in a row don't move it, and say what the number did.
 
 ## The loop
