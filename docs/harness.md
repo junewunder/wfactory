@@ -321,7 +321,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.
    The label does not cover the text: an issue written or last edited by an account outside `Gh::words_from` is held back, also from an owner's take, until the owner copies it into an issue of their own.
    A blocker must be closed as completed or its link removed.
-   Approval never spreads to prerequisites.
+   wf never spreads approval, neither to prerequisites nor to sub-issues.
+   A factory's own program may approve what it files.
+   This repo's does so when a session splits an approved issue: once the blockers between the pieces are in place, each piece with no question for the owner gets the label if the split issue still has it, and a piece with a question stays `proposed`.
+   A piece may be split again by the same rule, and one whose approval the owner removed is not approved again.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
    To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns reasons by issue number.

@@ -53,10 +53,25 @@ pub fn two_pieces() -> Value {
     })
 }
 
+pub fn three_pieces_the_last_with_a_question() -> Value {
+    let mut split = two_pieces();
+    split["pieces"][1]["question"] = json!(null);
+    let mut asks = split["pieces"][0].clone();
+    asks["key"] = json!("returning");
+    asks["title"] = json!("Greet a returning reader");
+    asks["question"] = json!("Should a returning reader be greeted too?");
+    split["pieces"].as_array_mut().unwrap().push(asks);
+    split
+}
+
 pub fn check(split: Value) -> Result<CheckedSplit, String> {
+    check_against(split, &assignment())
+}
+
+pub fn check_against(split: Value, assignment: &Assignment) -> Result<CheckedSplit, String> {
     serde_json::from_value::<Split>(split)
         .unwrap()
-        .check(&assignment())
+        .check(assignment)
 }
 
 fn refused(change: impl FnOnce(&mut Value)) -> String {
