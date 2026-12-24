@@ -5,12 +5,13 @@ use crate::check::{Check, Checked};
 use crate::git::Git;
 use crate::land::{Landed, Refusal};
 use crate::lander_of::LanderOf;
+use crate::plan_try::give_back;
 use crate::preview::{Fate, fate_of_end, fate_reached};
 use crate::review::Reviewed;
 use crate::scope::Scopes;
 use crate::session::{Candidate, SaidRecord};
 use crate::usage::{USAGE_RECHECK, Unserved};
-use crate::work::{Mode, expire_lapsed, record_pause, tidy, usage_pause};
+use crate::work::{Mode, expire_lapsed, record_pause, tidy, tries_the_plan, usage_pause};
 use crate::workspace::{Workspace, hold_trees, remove_work_tree};
 use crate::{Cx, Error, Setup, Stop, base_tree, candidate_ref, landing_tree, unit_branch};
 
@@ -241,8 +242,9 @@ pub fn land_queue(
         let resumed = Tracker::new(setup.store).landing(&takes)?;
         let (batch, fresh) = if resumed.is_empty() {
             let now = setup.clock.now();
-            if let Some(pause) = usage_pause(setup, now) {
-                record_pause(setup, Some(&pause));
+            let pause = usage_pause(setup, now);
+            record_pause(setup, pause.as_ref());
+            if let Some(pause) = pause.filter(|_| !tries_the_plan(setup, now)) {
                 let wake = pause
                     .until
                     .duration_since(now)
@@ -254,8 +256,8 @@ pub fn land_queue(
                     Mode::Once | Mode::UntilEmpty => return Ok(settled),
                 }
             }
-            record_pause(setup, None);
             if let Some(wait) = crate::outage::wait(setup, now) {
+                give_back(setup);
                 setup.clock.sleep(wait);
                 continue;
             }
@@ -269,8 +271,12 @@ pub fn land_queue(
             };
             let now = setup.clock.now();
             match Tracker::new(setup.store).take(now, tip.as_deref(), &takes)? {
-                Some(taken) => (vec![taken], true),
+                Some(taken) => {
+                    record_pause(setup, None);
+                    (vec![taken], true)
+                }
                 None => {
+                    give_back(setup);
                     match mode {
                         Mode::Once => return Ok(settled),
                         Mode::UntilEmpty if of.is_quiet(setup.store, setup.clock.now())? => {
@@ -286,6 +292,7 @@ pub fn land_queue(
             (resumed, false)
         };
         settled.extend(land_batch(setup, lander, &of, batch, fresh, &mut branch));
+        give_back(setup);
         if mode == Mode::Once {
             return Ok(settled);
         }

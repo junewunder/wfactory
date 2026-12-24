@@ -1,4 +1,5 @@
 mod compare;
+mod keep_found;
 mod land_recordings;
 mod list_functions;
 mod port;
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
             env!("CARGO_BIN_NAME"),
         )
         .program(port::KIND, port::port);
-    let factory = list_functions::register(compare::register(factory));
+    let factory = list_functions::register(compare::register(keep_found::register(factory)));
     let factory = stale::register(record::register(factory));
     let factory = port_library::register(land_recordings::register(factory));
     let factory = match std::env::var(WORKER_ENV) {

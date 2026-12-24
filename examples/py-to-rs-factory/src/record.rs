@@ -1,11 +1,8 @@
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use py_to_rs_factory::{
-    AskedTwice, Bench, Described, GENERATOR, Library, Original, Recording, draw,
-};
+use py_to_rs_factory::{AskedTwice, Bench, Described, GENERATOR, Library, Original, Recording};
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
@@ -100,12 +97,7 @@ struct Recorder<'a> {
 
 impl Recorder<'_> {
     fn record(&self, function: &Described) -> Result<Recording, String> {
-        let kinds = function.takes()?;
-        let mut seen = BTreeSet::new();
-        let inputs: Vec<_> = draw(&kinds, self.seed, self.drawn)
-            .into_iter()
-            .filter(|input| seen.insert(py_to_rs_factory::written_input(input)))
-            .collect();
+        let inputs = function.drawn_inputs(self.seed, self.drawn)?;
         let original = Original {
             library: self.library,
             module: &function.module,
@@ -193,17 +185,7 @@ fn asked_for<'a>(matches: &ArgMatches, library: &'a Library) -> anyhow::Result<V
         return Ok(public);
     };
     originals
-        .map(|(module, name)| {
-            library
-                .functions
-                .iter()
-                .find(|function| function.module == *module && function.name == *name)
-                .with_context(|| {
-                    format!(
-                        "{module}.py in the library defines no function {name} at its top level"
-                    )
-                })
-        })
+        .map(|(module, name)| library.function(module, name).map_err(anyhow::Error::msg))
         .collect()
 }
 

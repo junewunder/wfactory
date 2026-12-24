@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, Row, params};
+use rusqlite::{Connection, OpenFlags, Row, ToSql, params};
 use serde_json::{Number, Value};
 use tracing::Level;
 
@@ -75,39 +75,12 @@ impl Reader {
     }
 
     pub fn events(&self, filter: &Filter) -> Result<Vec<EventRow>, Error> {
+        let levels = levels_at_or_above(filter.level);
+        let (sql, asked) = asks_for(filter, &levels);
         let mut rows = self
             .conn
-            .prepare(
-                "WITH RECURSIVE about_unit(id) AS (
-                   SELECT id FROM span WHERE ?2 IS NOT NULL AND COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')) = ?2
-                   UNION SELECT span.id FROM span JOIN about_unit ON span.parent = about_unit.id
-                 )
-                 SELECT id, at, level, target, name, span, invocation, fields FROM event
-                 WHERE (?1 IS NULL OR name = ?1)
-                   AND (?2 IS NULL OR (json_extract(fields, '$.machine') IN ('unit', 'task')
-                                       AND json_extract(fields, '$.id') = ?2)
-                                   OR COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')) = ?2
-                                   OR span IN (SELECT id FROM about_unit))
-                   AND (?6 IS NULL OR (json_extract(fields, '$.machine') = 'job'
-                                       AND json_extract(fields, '$.id') = ?6))
-                   AND (?3 IS NULL OR at >= ?3)
-                   AND (?7 IS NULL OR at <= ?7)
-                   AND (?4 IS NULL OR instr(?4, ',' || level || ',') > 0)
-                 ORDER BY at DESC, id DESC
-                 LIMIT ?5",
-            )?
-            .query_map(
-                params![
-                    filter.name,
-                    filter.unit,
-                    filter.since_micros,
-                    levels_at_or_above(filter.level),
-                    filter.limit,
-                    filter.job,
-                    filter.until_micros
-                ],
-                event_row,
-            )?
+            .prepare(&sql)?
+            .query_map(&*asked, event_row)?
             .collect::<Result<Vec<_>, _>>()?;
         rows.reverse();
         Ok(rows)
@@ -126,6 +99,72 @@ impl Reader {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Table { columns, rows })
     }
+}
+
+const SPANS_ABOUT_THE_UNIT: &str = "WITH RECURSIVE about_unit(id) AS (
+  SELECT id FROM span WHERE COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')) = :unit
+  UNION SELECT span.id FROM span JOIN about_unit ON span.parent = about_unit.id
+) ";
+const ABOUT_THE_UNIT: &str = "((json_extract(fields, '$.machine') IN ('unit', 'task')
+    AND json_extract(fields, '$.id') = :unit)
+  OR COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')) = :unit
+  OR span IN (SELECT id FROM about_unit))";
+const ABOUT_THE_JOB: &str =
+    "(json_extract(fields, '$.machine') = 'job' AND json_extract(fields, '$.id') = :job)";
+
+type Asked<'a> = Vec<(&'static str, &'a dyn ToSql)>;
+
+fn asks_for<'a>(filter: &'a Filter, levels: &'a Option<String>) -> (String, Asked<'a>) {
+    let given: [(&'static str, Option<&dyn ToSql>, &'static str); 6] = [
+        (
+            ":name",
+            filter.name.as_ref().map(|name| name as _),
+            "name = :name",
+        ),
+        (
+            ":since",
+            filter.since_micros.as_ref().map(|at| at as _),
+            "at >= :since",
+        ),
+        (
+            ":until",
+            filter.until_micros.as_ref().map(|at| at as _),
+            "at <= :until",
+        ),
+        (
+            ":levels",
+            levels.as_ref().map(|levels| levels as _),
+            "instr(:levels, ',' || level || ',') > 0",
+        ),
+        (
+            ":unit",
+            filter.unit.as_ref().map(|unit| unit as _),
+            ABOUT_THE_UNIT,
+        ),
+        (
+            ":job",
+            filter.job.as_ref().map(|job| job as _),
+            ABOUT_THE_JOB,
+        ),
+    ];
+    let mut asked: Asked<'a> = vec![(":limit", &filter.limit)];
+    let mut holds = Vec::new();
+    for (name, value, condition) in given {
+        if let Some(value) = value {
+            asked.push((name, value));
+            holds.push(condition);
+        }
+    }
+    let spans = filter.unit.map_or("", |_| SPANS_ABOUT_THE_UNIT);
+    let wanted = if holds.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {} ", holds.join(" AND "))
+    };
+    let sql = format!(
+        "{spans}SELECT id, at, level, target, name, span, invocation, fields FROM event {wanted}ORDER BY at DESC, id DESC LIMIT :limit"
+    );
+    (sql, asked)
 }
 
 fn event_row(row: &Row<'_>) -> rusqlite::Result<EventRow> {
@@ -158,7 +197,46 @@ fn json(value: ValueRef<'_>) -> Value {
 mod tests {
     use tracing::Level;
 
-    use super::levels_at_or_above;
+    use super::{Filter, asks_for, levels_at_or_above};
+
+    #[test]
+    fn events_of_one_name_are_found_by_the_index_and_never_by_reading_the_whole_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = crate::schema::open(&dir.path().join("log.db")).unwrap();
+        let named = Filter {
+            name: Some(String::from("issue.taken")),
+            limit: u32::MAX,
+            ..Filter::default()
+        };
+        let since = Filter {
+            since_micros: Some(1),
+            ..named.clone()
+        };
+        let narrowed = Filter {
+            until_micros: Some(2),
+            level: Some(Level::WARN),
+            unit: Some(3),
+            job: Some(4),
+            ..since.clone()
+        };
+        for filter in [named, since, narrowed] {
+            let levels = levels_at_or_above(filter.level);
+            let (sql, asked) = asks_for(&filter, &levels);
+            let plan: Vec<String> = log
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(&*asked, |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|step| step.starts_with("SEARCH event USING INDEX event_name (name=?"))
+                    && !plan.iter().any(|step| step.starts_with("SCAN event")),
+                "status reads the log by name four times, and a scan of a cold log of 500 MB took over a minute on a busy machine: {plan:#?}"
+            );
+        }
+    }
 
     #[test]
     fn a_level_takes_itself_and_everything_more_severe() {

@@ -79,6 +79,8 @@ impl Checkout {
             "WFACTORY_CODEX_EFFORT",
             "WFACTORY_RED_BASE",
             "WFACTORY_CHOSEN_TESTS",
+            "WFACTORY_SECOND_ARM",
+            "WFACTORY_SECOND_ARM_SHARE",
         ] {
             command.env_remove(setting);
         }

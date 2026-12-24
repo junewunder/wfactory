@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::base_commits::of_the_merge_under_way;
 use crate::check::Globs;
 use crate::git::{AUTHOR, Git, ToolError, ran_with_limit};
+use crate::numbered::NumberedFiles;
 use crate::pull_request::{LOG_TAIL_CHARS, Synced, merging, tail, unmerged};
 use crate::session::shell_join;
 use crate::workspace::Workspace;
@@ -25,6 +26,7 @@ pub struct Resolver {
 enum How {
     Settles { files: Globs, resolve: ResolveFn },
     WritesAgain(WrittenFile),
+    Numbers(NumberedFiles),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,7 @@ impl PartialEq for Resolver {
                     },
                 ) => files == other_files && std::ptr::fn_addr_eq(*resolve, *other_resolve),
                 (How::WritesAgain(file), How::WritesAgain(other)) => file == other,
+                (How::Numbers(files), How::Numbers(other)) => files == other,
                 _ => false,
             }
     }
@@ -89,6 +92,13 @@ impl Resolver {
         }
     }
 
+    pub fn numbers(name: impl Into<String>, directory: impl AsRef<str>) -> Resolver {
+        Resolver {
+            name: name.into(),
+            how: How::Numbers(NumberedFiles::in_directory(directory.as_ref())),
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -97,6 +107,7 @@ impl Resolver {
         match &self.how {
             How::Settles { files, .. } => files.patterns(),
             How::WritesAgain(file) => std::slice::from_ref(&file.path),
+            How::Numbers(files) => std::slice::from_ref(files.pattern()),
         }
     }
 
@@ -104,6 +115,7 @@ impl Resolver {
         match &self.how {
             How::Settles { files, .. } => files.matches(path),
             How::WritesAgain(file) => file.path == path,
+            How::Numbers(files) => files.holds(path),
         }
     }
 
@@ -114,15 +126,33 @@ impl Resolver {
                 file.takes_the_base_side(work_tree)?;
                 file.write(work_tree).map_err(NotWritten::why)
             }
-            How::WritesAgain(_) => Ok(()),
+            How::Numbers(files) if conflicted.iter().any(|path| files.holds(path)) => {
+                let git = Git::limited_to(crate::DEFAULT_GIT_LIMIT);
+                files
+                    .after_those_of("MERGE_HEAD", &git, work_tree)
+                    .and_then(|given| put(&git, work_tree, &given.files))
+                    .map_err(|why| why.to_string())
+            }
+            How::WritesAgain(_) | How::Numbers(_) => Ok(()),
         }
     }
 
     fn written(&self) -> Option<&WrittenFile> {
         match &self.how {
-            How::Settles { .. } => None,
             How::WritesAgain(file) => Some(file),
+            How::Settles { .. } | How::Numbers(_) => None,
         }
+    }
+
+    pub(crate) fn numbered(&self) -> Option<&NumberedFiles> {
+        match &self.how {
+            How::Numbers(files) => Some(files),
+            How::Settles { .. } | How::WritesAgain(_) => None,
+        }
+    }
+
+    fn needs_only_the_conflicted_files(&self) -> bool {
+        matches!(self.how, How::Settles { .. })
     }
 }
 
@@ -185,21 +215,34 @@ impl WrittenFile {
     }
 }
 
-pub(crate) fn write_again_after_a_merge(
+pub(crate) struct CleanMerge<'a> {
+    pub(crate) before: &'a str,
+    pub(crate) merged_in: &'a str,
+    pub(crate) base: Option<&'a str>,
+}
+
+pub(crate) fn mend_a_clean_merge(
     git: &Git<'_>,
     path: &Path,
-    before: &str,
-    merged_in: &str,
+    merge: &CleanMerge<'_>,
     resolvers: &[Resolver],
 ) -> Result<Option<NotWritten>, ToolError> {
-    if !resolvers.iter().any(|by| by.written().is_some()) {
+    if resolvers
+        .iter()
+        .all(Resolver::needs_only_the_conflicted_files)
+    {
         return Ok(None);
     }
-    let (merged, parents) = head_and_parents(git, path)?;
-    let merged_in = git.run(path, &["rev-parse", "--verify", merged_in])?;
-    if parents != [before, &merged_in] {
+    let (_, parents) = head_and_parents(git, path)?;
+    let merged_in = git.run(path, &["rev-parse", "--verify", merge.merged_in])?;
+    if parents != [merge.before, &merged_in] {
         return Ok(None);
     }
+    if let Some(base) = merge.base {
+        number_after_the_base(git, path, base, resolvers)?;
+        amend_with_what_is_staged(git, path)?;
+    }
+    let merged = git.head(path)?;
     for resolver in resolvers {
         let Some(file) = resolver.written() else {
             continue;
@@ -212,16 +255,43 @@ pub(crate) fn write_again_after_a_merge(
             return Ok(Some(why));
         }
     }
-    let staged = ["diff", "--cached", "--quiet"];
-    if git.ran(path, &staged)?.code != Some(0) {
-        let mut amend: Vec<&str> = AUTHOR.to_vec();
-        amend.extend(["commit", "-q", "--amend", "--no-edit"]);
-        git.run(path, &amend)?;
-        tracing::info!(name: "merge.wrote_again", merged, amended = git.head(path)?, "merge.wrote_again");
-    }
+    amend_with_what_is_staged(git, path)?;
     let written = git.head(path)?;
     git.restore(path, &written)?;
     Ok(None)
+}
+
+pub(crate) fn number_after_the_base(
+    git: &Git<'_>,
+    path: &Path,
+    base: &str,
+    resolvers: &[Resolver],
+) -> Result<(), ToolError> {
+    for resolver in resolvers {
+        let Some(files) = resolver.numbered() else {
+            continue;
+        };
+        let given = files.after_those_of(base, git, path)?;
+        if given.files.is_empty() {
+            continue;
+        }
+        put(git, path, &given.files)?;
+        tracing::info!(name: "merge.numbered_again", resolver = resolver.name(), base, renamed = given.renamed.join(", "), "merge.numbered_again");
+    }
+    Ok(())
+}
+
+fn amend_with_what_is_staged(git: &Git<'_>, path: &Path) -> Result<(), ToolError> {
+    let staged = ["diff", "--cached", "--quiet"];
+    if git.ran(path, &staged)?.code == Some(0) {
+        return Ok(());
+    }
+    let merged = git.head(path)?;
+    let mut amend: Vec<&str> = AUTHOR.to_vec();
+    amend.extend(["commit", "-q", "--amend", "--no-edit"]);
+    git.run(path, &amend)?;
+    tracing::info!(name: "merge.wrote_again", merged, amended = git.head(path)?, "merge.wrote_again");
+    Ok(())
 }
 
 fn head_and_parents(git: &Git<'_>, path: &Path) -> Result<(String, Vec<String>), ToolError> {
@@ -257,19 +327,38 @@ pub(crate) struct Settlement {
     pub(crate) not_written: Option<String>,
 }
 
-struct Settled {
-    file: String,
-    staged: Option<Staged>,
+pub(crate) struct Settled {
+    pub(crate) file: String,
+    pub(crate) staged: Option<Staged>,
 }
 
-struct Staged {
-    mode: String,
-    object: String,
+#[derive(Clone)]
+pub(crate) struct Staged {
+    pub(crate) mode: String,
+    pub(crate) object: String,
+}
+
+pub(crate) fn put(git: &Git<'_>, path: &Path, settled: &[Settled]) -> Result<(), ToolError> {
+    for Settled { file, staged } in settled {
+        match staged {
+            Some(Staged { mode, object }) => {
+                let entry = format!("{mode},{object},{file}");
+                git.run(path, &["update-index", "--add", "--cacheinfo", &entry])?;
+                git.run(path, &["checkout-index", "-q", "-f", "--", file])?;
+            }
+            None => {
+                let remove = ["--literal-pathspecs", "rm", "-q", "-f", "--", file];
+                git.run(path, &remove)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 const WRITE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const NOT_MERGING: &str = "it left no merge in progress";
 const UNMERGED: &str = "it left the file unmerged: stage it with git add, or git rm to delete it";
+const CHANGED_ON_BOTH_SIDES: &str = "a file the base branch already has was changed, renamed or deleted on one side and changed on the other";
 const MARKERS: &str = "it staged the file with conflict markers";
 const MARKER_SIZE: usize = 7;
 const SUBMODULE_MODE: &str = "160000";
@@ -351,7 +440,10 @@ impl Merge<'_> {
     ) -> Result<Settlement, ToolError> {
         let mut settled: Vec<Settled> = Vec::new();
         let mut conflicted = self.start_with(&settled)?;
-        for resolver in resolvers.iter().filter(|by| by.written().is_none()) {
+        for resolver in resolvers
+            .iter()
+            .filter(|by| by.needs_only_the_conflicted_files())
+        {
             let handed: Vec<String> = conflicted
                 .iter()
                 .filter(|file| resolver.settles(file))
@@ -387,6 +479,9 @@ impl Merge<'_> {
             });
             conflicted = self.start_with(&settled)?;
         }
+        if self.number_after_the_base(resolvers, &conflicted, &mut settled, &told)? {
+            conflicted = unmerged(&self.git, self.path)?;
+        }
         let not_written = self.write_again(resolvers, &conflicted, &mut settled, &told)?;
         if resolvers.iter().any(|by| by.written().is_some()) {
             conflicted = self.start_with(&settled)?;
@@ -395,6 +490,43 @@ impl Merge<'_> {
             conflicted,
             not_written,
         })
+    }
+
+    fn number_after_the_base(
+        &self,
+        resolvers: &[Resolver],
+        conflicted: &[String],
+        settled: &mut Vec<Settled>,
+        told: &impl Fn(&ResolverRan<'_>),
+    ) -> Result<bool, ToolError> {
+        let before = settled.len();
+        for resolver in resolvers {
+            let Some(files) = resolver.numbered() else {
+                continue;
+            };
+            let handed: Vec<&str> = conflicted
+                .iter()
+                .map(String::as_str)
+                .filter(|path| files.holds(path))
+                .collect();
+            let given = files.after_those_of(self.base, &self.git, self.path)?;
+            if given.files.is_empty() && handed.is_empty() {
+                continue;
+            }
+            put(&self.git, self.path, &given.files)?;
+            told(&ResolverRan {
+                resolver: resolver.name(),
+                handed: handed.join(", "),
+                settled: given.files.len(),
+                left: String::from(if given.files.is_empty() {
+                    CHANGED_ON_BOTH_SIDES
+                } else {
+                    ""
+                }),
+            });
+            settled.extend(given.files);
+        }
+        Ok(settled.len() > before)
     }
 
     fn write_again(
@@ -502,23 +634,7 @@ impl Merge<'_> {
         if !merging(&self.git, self.path)? {
             return Err(crate::git::failed(self.path, &args, &ran));
         }
-        for Settled { file, staged } in settled {
-            match staged {
-                Some(Staged { mode, object }) => {
-                    let entry = format!("{mode},{object},{file}");
-                    self.git
-                        .run(self.path, &["update-index", "--add", "--cacheinfo", &entry])?;
-                    self.git
-                        .run(self.path, &["checkout-index", "-q", "-f", "--", file])?;
-                }
-                None => {
-                    self.git.run(
-                        self.path,
-                        &["--literal-pathspecs", "rm", "-q", "-f", "--", file],
-                    )?;
-                }
-            }
-        }
+        put(&self.git, self.path, settled)?;
         unmerged(&self.git, self.path)
     }
 
@@ -581,7 +697,7 @@ fn holds_markers(content: &[u8], size: usize) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{Resolver, holds_markers, write_again_after_a_merge};
+    use super::{CleanMerge, Resolver, holds_markers, mend_a_clean_merge};
     use crate::git::{AUTHOR, Git};
 
     const LISTING: &str = "listing.txt";
@@ -630,9 +746,18 @@ mod tests {
         )];
         let written_again = |merged_in: &str| {
             assert!(
-                write_again_after_a_merge(&git, dir, &ours, merged_in, &writes)
-                    .unwrap()
-                    .is_none()
+                mend_a_clean_merge(
+                    &git,
+                    dir,
+                    &CleanMerge {
+                        before: &ours,
+                        merged_in,
+                        base: None
+                    },
+                    &writes
+                )
+                .unwrap()
+                .is_none()
             );
             git.head(dir).unwrap()
         };

@@ -9,6 +9,7 @@ use crate::arm::{Arm, Built, CURRENT, Catalog, Session, THEN, Task, bases, how_t
 use crate::effort;
 use crate::guide::Moment;
 use crate::issue_work::ASSIGNMENT;
+use crate::second_arm::compare::{self, Compare};
 use crate::three_plans::Plans;
 use crate::worker;
 
@@ -23,6 +24,7 @@ enum ArmCommand {
     )]
     List,
     Show(Show),
+    Compare(Compare),
 }
 
 #[derive(Args)]
@@ -66,6 +68,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
             let shown = Shown::of(&show.arm()?)?;
             hand.show(&shown.human(), &json!(shown))
         }
+        ArmCommand::Compare(asked) => compare::run(asked, hand),
     }
 }
 

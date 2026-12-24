@@ -4,6 +4,7 @@ use tracker::UnitId;
 
 use crate::Error;
 use crate::review::{REVIEW_STEP, ReviewRecord, Reviewed};
+use crate::what_else::WhatElse;
 
 const ASKED: &str = "
 SELECT effect.id, effect.unit, unit.title, effect.attempt, effect.result, effect.ended_at
@@ -18,6 +19,7 @@ pub struct FixAsked {
     pub unit_title: String,
     pub attempt: i64,
     pub findings: String,
+    pub when_asked_what_else: bool,
     pub ended_at: Timestamp,
 }
 
@@ -36,10 +38,17 @@ pub fn fixes_asked(store: &Connection) -> Result<Vec<FixAsked>, Error> {
         };
         let Ok(ReviewRecord {
             reviewed: Reviewed::Fix { findings },
+            what_else,
             ..
         }) = serde_json::from_str(&result)
         else {
             return Err(corrupt("result", result));
+        };
+        let when_asked_what_else = what_else.is_some();
+        let findings = match what_else {
+            None => findings,
+            Some(WhatElse::More { findings }) => findings,
+            Some(WhatElse::NothingMore | WhatElse::NoAnswer { .. }) => continue,
         };
         asked.push(FixAsked {
             step,
@@ -47,6 +56,7 @@ pub fn fixes_asked(store: &Connection) -> Result<Vec<FixAsked>, Error> {
             unit_title: row.get(2)?,
             attempt: row.get(3)?,
             findings,
+            when_asked_what_else,
             ended_at: Timestamp::from_millisecond(ended_at_ms)
                 .map_err(|_| corrupt("ended_at", ended_at_ms.to_string()))?,
         });
