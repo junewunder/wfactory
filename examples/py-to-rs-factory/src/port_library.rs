@@ -27,6 +27,7 @@ struct Seen {
     to_record: BTreeMap<String, String>,
     recorded_from: String,
     waived: BTreeMap<String, String>,
+    has_a_port: BTreeSet<String>,
     cannot_be_ported: Vec<LeftOut>,
     labels: Vec<String>,
     priority: i64,
@@ -93,7 +94,7 @@ fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         });
     }
     Ok(Outcome::Finished {
-        note: note(&filed, &ended, &now.waived, now.left_out(asked_last)),
+        note: note(&filed, &ended, &now, now.left_out(asked_last)),
     })
 }
 
@@ -166,7 +167,7 @@ fn file_port(
 fn note(
     filed: &BTreeMap<&str, UnitId>,
     ended: &[Standing],
-    waived: &BTreeMap<String, String>,
+    now: &Seen,
     mut left_out: Vec<String>,
 ) -> String {
     let mut ported = Vec::new();
@@ -176,9 +177,13 @@ fn note(
             .find(|standing| standing.on == On::Unit(*id))
             .map(|standing| &standing.stands);
         match stands {
-            Some(Stands::Done { .. }) => match waived.get(*function) {
+            Some(Stands::Done { .. }) => match now.waived.get(*function) {
                 Some(waiver) => left_out.push(format!("{function}: {waiver}")),
-                None => ported.push(*function),
+                None if now.has_a_port.contains(*function) => ported.push(*function),
+                None => left_out.push(format!(
+                    "{function}: unit {id} ended, but {} is not there",
+                    port_path(function)
+                )),
             },
             Some(other) => left_out.push(format!("{function}: its port is {other}")),
             None => left_out.push(format!("{function}: its port has not ended")),
@@ -212,6 +217,7 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
     let mut to_port = Vec::new();
     let mut to_record = BTreeMap::new();
     let mut waived = BTreeMap::new();
+    let mut has_a_port = BTreeSet::new();
     let mut cannot_be_ported = Vec::new();
     let mut recorded_from = BTreeMap::new();
     for listed in listing.names().filter(|listed| can_be_a_function(listed)) {
@@ -246,6 +252,9 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
                 if let Some(waiver) = waiver {
                     waived.insert(function.clone(), waiver);
                 }
+                if tree.join(port_path(&function)).is_file() {
+                    has_a_port.insert(function.clone());
+                }
                 to_port.push(ToPort {
                     calls: listed.calls.iter().map(|name| original(name)).collect(),
                     recording: digest(written.as_bytes()),
@@ -269,6 +278,7 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
         to_record,
         recorded_from: digest(recorded_from.to_string().as_bytes()),
         waived,
+        has_a_port,
         cannot_be_ported,
         labels: unit.labels.clone(),
         priority: unit.priority,

@@ -524,6 +524,36 @@ fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_i
 }
 
 #[test]
+fn a_function_whose_waiver_is_taken_out_after_its_unit_ended_is_not_named_as_ported() {
+    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[]);
+    world.waive(PAGE_COUNT, "the shop counts by hand");
+    world.recorded_and_ports_filed();
+    let ports_ended = || {
+        let units = world.units();
+        let mut ports = units.iter().filter(|unit| unit["kind"] == "port");
+        ports.all(|unit| unit["state"] == "done")
+    };
+    for _ in 0..6 {
+        if !ports_ended() {
+            world.lane();
+            world.lander();
+        }
+    }
+    assert!(ports_ended());
+    assert_ne!(world.state(PARENT), "done");
+    let ruling = format!("rulings/{}", PAGE_COUNT.replace(':', "."));
+    std::fs::remove_file(world.repo.join(ruling)).unwrap();
+    world.push("the owner took the waiver out");
+
+    let finished = world.finish();
+    assert_eq!(world.asked(), [TEXT_KEY]);
+    let ported = format!("ported {TEXT_KEY}\\nnot ported:\\n- {PAGE_COUNT}: unit ");
+    assert!(finished.contains(&ported), "{finished}");
+    let missing = format!(" ended, but {} is not there", port_of(PAGE_COUNT));
+    assert!(finished.contains(&missing), "{finished}");
+}
+
+#[test]
 fn a_function_that_was_not_recorded_is_named_with_the_unit_whose_note_says_why() {
     let listed = "def boxed(count: int) -> int:\n    return [count]\n";
     let world = World::of(&[PAGE_COUNT], &[("src/catalogue/boxed.py", listed)]);
