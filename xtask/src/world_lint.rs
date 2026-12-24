@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
+
+use crate::files;
 use crate::program_lint::is_crate_or_example;
 use crate::test_items::words;
 
@@ -87,6 +90,18 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<StartedAt>> {
                 })
         })
         .collect())
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for started in &found {
+        eprintln!("{}:{}", started.path.display(), started.line);
+    }
+    bail!(MESSAGE)
 }
 
 #[cfg(test)]

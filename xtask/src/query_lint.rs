@@ -1,16 +1,19 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
+
+use crate::files;
 use crate::test_items::words;
 
 const GIVES_A_FIELD: [&str; 4] = ["--raw-field=", "--field=", "-f", "-F"];
 const OPERATIONS: [&str; 3] = ["query", "mutation", "subscription"];
 
-pub const MESSAGE: &str = "a GraphQL query has no name, and the log names a query in place of its text, so two queries without one look alike there: write the operation and a name of its own at the start of the same string, as in \"query=query IssueRecords($owner:String!){...}\"";
+const MESSAGE: &str = "a GraphQL query has no name, and the log names a query in place of its text, so two queries without one look alike there: write the operation and a name of its own at the start of the same string, as in \"query=query IssueRecords($owner:String!){...}\"";
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Unnamed {
-    pub path: PathBuf,
-    pub line: usize,
+struct Unnamed {
+    path: PathBuf,
+    line: usize,
 }
 
 fn is_a_query_without_a_name(literal: &str) -> bool {
@@ -35,7 +38,7 @@ fn is_a_query_without_a_name(literal: &str) -> bool {
         })
 }
 
-pub fn queries_without_a_name(source: &str) -> Vec<usize> {
+fn queries_without_a_name(source: &str) -> Vec<usize> {
     words(source)
         .iter()
         .filter(|word| is_a_query_without_a_name(word.text))
@@ -43,7 +46,19 @@ pub fn queries_without_a_name(source: &str) -> Vec<usize> {
         .collect()
 }
 
-pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<Unnamed>> {
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for unnamed in &found {
+        eprintln!("{}:{}", unnamed.path.display(), unnamed.line);
+    }
+    bail!(MESSAGE)
+}
+
+fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<Unnamed>> {
     let mut found = Vec::new();
     for path in files {
         let relative = path.strip_prefix(root).unwrap_or(path);

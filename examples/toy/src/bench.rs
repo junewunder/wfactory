@@ -1,5 +1,7 @@
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 use crate::Function;
 
@@ -38,6 +40,8 @@ pub enum Verdict {
 pub struct Bench {
     pub python: PathBuf,
     pub scratch_in: PathBuf,
+    pub processor_time: Duration,
+    pub real_time: Duration,
 }
 
 impl Default for Bench {
@@ -45,12 +49,19 @@ impl Default for Bench {
         Bench {
             python: PathBuf::from("python3"),
             scratch_in: std::env::temp_dir(),
+            processor_time: Duration::from_secs(20),
+            real_time: Duration::from_secs(5 * 60),
         }
     }
 }
 
-const RUN_THE_TESTS: &str = "import signal, unittest
-signal.alarm(20)
+const SIGALRM: i32 = 14;
+const SIGPROF: i32 = 27;
+
+const RUN_THE_TESTS: &str = "import signal, sys, unittest
+processor_time, real_time = map(float, sys.argv[1:])
+signal.setitimer(signal.ITIMER_REAL, real_time)
+signal.setitimer(signal.ITIMER_PROF, processor_time)
 unittest.main(module=None, argv=['toy', 'discover', '-s', 'tests'])
 ";
 
@@ -85,6 +96,9 @@ impl Bench {
             .map_err(|error| format!("{}: {error}", scratch.path().display()))?;
         let ran = Command::new(&self.python)
             .args(["-I", "-B", "-c", RUN_THE_TESTS])
+            .args(
+                [self.processor_time, self.real_time].map(|limit| limit.as_secs_f64().to_string()),
+            )
             .env("NO_COLOR", "1")
             .current_dir(scratch.path())
             .stdin(Stdio::null())
@@ -96,11 +110,25 @@ impl Bench {
             Ok(Verdict::Pass)
         } else if ran.status.code() == Some(1) && summary.starts_with("FAILED (") {
             Ok(Verdict::Fail { output })
+        } else if let Some(limit) = self.limit_that_ended(ran.status) {
+            Ok(Verdict::Fail {
+                output: format!("{output}\nthe tests did not end within {limit}")
+                    .trim_start()
+                    .to_owned(),
+            })
         } else {
             Err(format!(
                 "the tests gave no verdict ({}): {output}",
                 ran.status
             ))
+        }
+    }
+
+    fn limit_that_ended(&self, status: ExitStatus) -> Option<String> {
+        match status.signal()? {
+            SIGPROF => Some(format!("{:?} of processor time", self.processor_time)),
+            SIGALRM => Some(format!("{:?} of real time", self.real_time)),
+            _ => None,
         }
     }
 }

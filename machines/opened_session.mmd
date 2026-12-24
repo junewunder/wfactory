@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> open
+    open --> ended: end
+    open --> unknown: go_silent
+    unknown --> ended: end
+    unknown --> open: return
+    ended --> open: return

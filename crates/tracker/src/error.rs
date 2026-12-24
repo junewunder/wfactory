@@ -329,6 +329,12 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error("opened session {id}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptOpenedSession {
+        id: i64,
+        column: &'static str,
+        value: String,
+    },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]

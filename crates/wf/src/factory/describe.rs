@@ -384,6 +384,12 @@ impl Factory {
                 |limits| time(&limits.stops),
             ),
             limit(
+                "hook_limits.session_ends",
+                "time they get when a session ends",
+                &self.hook_limits,
+                |limits| time(&limits.session_ends),
+            ),
+            limit(
                 "start_text_bytes",
                 "bytes of the text a session is told at its start",
                 &self.start_text_bytes,
@@ -439,6 +445,10 @@ impl Factory {
                     settles: settings(resolver.patterns()),
                 })
                 .collect(),
+            stack_lander_settles_conflicts_with: self
+                .stack_lander_settles_with
+                .as_ref()
+                .map(|command| unprinted.prose(&command.name)),
         }
     }
 

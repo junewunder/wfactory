@@ -1,0 +1,3 @@
+What changed: Factory::stack_lander_settles_conflicts_with names a command that settles a conflict no resolver settles. The stack lander runs it beside its check, in a work tree with the merge under way, and puts what it settled in the next stack. While it does, a unit does not resume for a conflict until the stack lander leaves that one to it.
+
+What to do: Nothing, unless a factory lands stacks and its conflicts wait long for a lane's session. Then name a command that settles the unmerged files of the merge under way in its directory, stages them, commits nothing, and fails when it cannot keep both sides. Have it compile and review what it settled: the full check that follows sees no lost line that no test holds.

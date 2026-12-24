@@ -1,8 +1,13 @@
+#[cfg(test)]
+mod additions;
 mod budgets;
+mod declarations;
 mod entries;
 mod machines;
 mod manifest;
 mod names;
+mod prose;
+mod syntax;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -15,21 +20,23 @@ use wf::{Resolver, Stop};
 
 use names::Rendered;
 
-const LISTS_OF_LINES: [&str; 5] = [
+const LISTS_OF_LINES: &[&str] = &[
     "crates/store/src/schema.rs",
     machines::FILE,
     "crates/harness/src/main.rs",
+    "crates/harness/tests/support/mod.rs",
     "xtask/src/main.rs",
     FRICTION_SUBCOMMANDS,
 ];
 const FRICTION_SUBCOMMANDS: &str = "crates/mining/src/subcommands.rs";
 const LISTS_OF_NAMES: &str = "**/*.rs";
+const GUIDES: [&str; 2] = ["docs/harness.md", "docs/overseer.md"];
 const REASONS_NOW_IN_COMMIT_MESSAGES: &str = "docs/decisions.md";
 
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
-        manifest::IN_WORKSPACE.into_iter().chain([
+        manifest::IN_WORKSPACE.into_iter().chain(GUIDES).chain([
             REASONS_NOW_IN_COMMIT_MESSAGES,
             budgets::FILE,
             LISTS_OF_NAMES,
@@ -61,16 +68,19 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
         return Ok(());
     };
     let sides = [base.as_str(), ancestor.as_str(), pr.as_str()];
-    let merged = if file == budgets::FILE {
+    if path.extension().is_some_and(|extension| extension == "rs") {
+        return settle_code(tree, file, sides);
+    }
+    let settled = if GUIDES.contains(&file) {
+        prose::merged(tree, sides)?
+    } else if file == budgets::FILE {
         merged_by_entry(sides, |sides| {
             budgets::merged(sides, |test| tree.join(test).is_file())
         })
-    } else if path.ends_with(manifest::FILE_NAME) {
-        merged_by_entry(sides, manifest::merged)
     } else {
-        return settle_code(tree, file, sides);
+        merged_by_entry(sides, manifest::merged)
     };
-    match merged {
+    match settled {
         Some(settled) => {
             fs::write(&path, settled)?;
             stage(tree, file)
@@ -109,8 +119,31 @@ fn settle_lines(
     tree: &Path,
     file: &str,
     sides: [&str; 3],
-    fewest_conflicts: i32,
+    fewest_conflicts: usize,
 ) -> io::Result<()> {
+    let of_lines = LISTS_OF_LINES.contains(&file);
+    let Some(pieces) = conflicts(tree, sides)? else {
+        return Ok(());
+    };
+    let conflicts = pieces
+        .iter()
+        .filter(|piece| matches!(piece, Piece::Conflict { .. }))
+        .count();
+    if conflicts < fewest_conflicts {
+        return Ok(());
+    }
+    if let Some(by_lines) = joined(pieces)
+        && formatted_and_staged(tree, file, sides, &by_lines)?
+    {
+        return Ok(());
+    }
+    if let Some(by_name) = declarations::merged(tree, sides, of_lines)? {
+        formatted_and_staged(tree, file, sides, &by_name)?;
+    }
+    Ok(())
+}
+
+fn conflicts(tree: &Path, sides: [&str; 3]) -> io::Result<Option<Vec<Piece>>> {
     let [base, ancestor, pr] = sides.map(|side| stored(tree, side));
     let merged = Command::new("git")
         .current_dir(tree)
@@ -130,30 +163,28 @@ fn settle_lines(
             &pr?,
         ])
         .output()?;
-    let Some(count) = merged
-        .status
-        .code()
-        .filter(|count| (fewest_conflicts..=127).contains(count))
-    else {
-        return Ok(());
-    };
-    let Ok(content) = String::from_utf8(merged.stdout) else {
-        return Ok(());
-    };
-    let Some(joined) =
-        pieces(&content, count).and_then(|pieces| joined(pieces, LISTS_OF_LINES.contains(&file)))
-    else {
-        return Ok(());
-    };
-    if !names::hold_in_whole_file(&joined.text, sides) {
-        return Ok(());
+    let count = merged.status.code().filter(|count| *count <= 127);
+    let content = String::from_utf8(merged.stdout).ok();
+    Ok(count
+        .zip(content)
+        .and_then(|(count, content)| pieces(&content, count)))
+}
+
+fn formatted_and_staged(
+    tree: &Path,
+    file: &str,
+    sides: [&str; 3],
+    merged: &Rendered,
+) -> io::Result<bool> {
+    if !names::hold_in_whole_file(&merged.text, sides) {
+        return Ok(false);
     }
-    let newline_style = match content.split_inclusive('\n').next() {
+    let newline_style = match sides[0].split_inclusive('\n').next() {
         Some(first) if first.ends_with("\r\n") => "Windows",
         _ => "Unix",
     };
     let path = tree.join(file);
-    fs::write(&path, joined.text)?;
+    fs::write(&path, &merged.text)?;
     if !Command::new("rustfmt")
         .current_dir(tree)
         .args(["--edition", "2024", "--config"])
@@ -162,17 +193,18 @@ fn settle_lines(
         .status()?
         .success()
     {
-        return Ok(());
+        return Ok(false);
     }
     let formatted = fs::read_to_string(path)?;
-    if joined
+    if merged
         .unformatted
         .iter()
         .any(|line| formatted.contains(line))
     {
-        return Ok(());
+        return Ok(false);
     }
-    stage(tree, file)
+    stage(tree, file)?;
+    Ok(true)
 }
 
 fn keep_deleted(tree: &Path, file: &str) -> io::Result<()> {
@@ -281,15 +313,11 @@ fn pieces(content: &str, mut count: i32) -> Option<Vec<Piece>> {
     (count == 0).then_some(pieces)
 }
 
-fn joined(pieces: Vec<Piece>, of_lines: bool) -> Option<Rendered> {
+fn joined(pieces: Vec<Piece>) -> Option<Rendered> {
     let mut joined = Rendered {
         text: String::new(),
         unformatted: Vec::new(),
     };
-    let only_additions = pieces.iter().all(|piece| match piece {
-        Piece::Agreed(_) => true,
-        Piece::Conflict { ancestor, .. } => ancestor.is_empty(),
-    });
     let mut pieces = VecDeque::from(pieces);
     while let Some(piece) = pieces.pop_front() {
         let (base, ancestor, pr) = match piece {
@@ -299,18 +327,12 @@ fn joined(pieces: Vec<Piece>, of_lines: bool) -> Option<Rendered> {
             }
             Piece::Conflict { base, ancestor, pr } => (base, ancestor, pr),
         };
-        if let Some(list) = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces) {
-            joined.text.truncate(list.start);
-            joined.text.push_str(&list.rendered.text);
-            joined.unformatted.extend(list.rendered.unformatted);
-            pieces.drain(..list.pieces_used);
-            pieces.push_front(Piece::Agreed(list.rest));
-        } else if of_lines && only_additions {
-            joined.text.push_str(&base);
-            joined.text.push_str(&pr);
-        } else {
-            return None;
-        }
+        let list = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces)?;
+        joined.text.truncate(list.start);
+        joined.text.push_str(&list.rendered.text);
+        joined.unformatted.extend(list.rendered.unformatted);
+        pieces.drain(..list.pieces_used);
+        pieces.push_front(Piece::Agreed(list.rest));
     }
     Some(joined)
 }
@@ -619,21 +641,9 @@ mod tests {
                 "use a::{B, D};\n\nfn f() {\n    three();\n}\n",
             ),
             (
-                "names and a constant",
-                "use a::B;\n",
-                "use a::{B, C};\nconst X: u8 = 1;\n",
-                "use a::{B, D};\n",
-            ),
-            (
                 "a comment",
                 "use a::B;\n",
                 "use a::{B, C}; // why\n",
-                "use a::{B, D};\n",
-            ),
-            (
-                "groups with a blank line between them",
-                "use a::B;\n",
-                "use a::{B, C};\n\nuse e::F;\n",
                 "use a::{B, D};\n",
             ),
             (
@@ -669,8 +679,9 @@ mod tests {
                 ancestor,
                 "pub use lane::git::Git;\npub use lane::store::Store;\n",
                 moved,
-            )?,
-            None
+            )?
+            .as_deref(),
+            Some("pub use lane::Error;\npub use lane::git::Git;\npub use lane::store::Store;\n")
         );
         assert_eq!(
             settled(
@@ -687,19 +698,101 @@ mod tests {
     }
 
     #[test]
-    fn added_lines_are_both_kept_only_in_a_file_where_no_hunk_changed_a_line() -> io::Result<()> {
+    fn statements_both_sides_added_are_both_kept_only_in_a_file_that_lists_them() -> io::Result<()>
+    {
         let with_worker = |names: &str, worker: &str| {
             format!("use wf::{names};\n\nfn f() {{\n    one();\n{worker}    two();\n}}\n")
         };
-        for (base_names, pr_names, both_kept) in [("B", "B", true), ("{B, C}", "{B, D}", false)] {
+        for (names, merged) in [(["B", "B"], "B"), (["{B, C}", "{B, D}"], "{B, C, D}")] {
+            for (file, is_a_list) in [(LISTED_WITH_LINES, true), (LISTED, false)] {
+                assert_eq!(
+                    settled_in(
+                        file,
+                        &with_worker("B", ""),
+                        &with_worker(names[0], "    worker(1);\n"),
+                        &with_worker(names[1], "    worker(2);\n"),
+                    )?,
+                    is_a_list.then(|| with_worker(merged, "    worker(1);\n    worker(2);\n")),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_listed_file_would_run_twice_or_in_another_order_is_left_to_the_session()
+    -> io::Result<()> {
+        let statements = |added: &str| format!("fn f() {{\n    one();\n{added}}}\n");
+        let arms = |added: &str| {
+            format!(
+                "fn f() {{\n    match both {{\n        (A, B) => 1,\n{added}        _ => 0,\n    }}\n}}\n"
+            )
+        };
+        let chain = |added: &str| {
+            format!(
+                "fn f() {{\n    let made = the_first_of_a_long_chain(1)\n        .the_second_of_a_long_chain(2)\n{added}        .the_last_of_a_long_chain(3);\n    last(made);\n}}\n"
+            )
+        };
+        assert_eq!(
+            settled_in(
+                LISTED_WITH_LINES,
+                &chain(""),
+                &chain("        .tool(1)\n"),
+                &chain("        .tool(2)\n"),
+            )?,
+            Some(chain("        .tool(1)\n        .tool(2)\n"))
+        );
+        for (what, ancestor, base, pr) in [
+            (
+                "a call both sides added",
+                statements(""),
+                statements("    tool(1);\n    tool(2);\n"),
+                statements("    tool(1);\n    tool(3);\n"),
+            ),
+            (
+                "a call both sides added within a block",
+                statements("    if ready {\n        two();\n    }\n"),
+                statements(
+                    "    if ready {\n        two();\n        tool(1);\n        tool(2);\n    }\n",
+                ),
+                statements(
+                    "    if ready {\n        two();\n        tool(1);\n        tool(3);\n    }\n",
+                ),
+            ),
+            (
+                "a link of a chain both sides added",
+                chain(""),
+                chain("        .tool(1)\n        .tool(2)\n"),
+                chain("        .tool(1)\n        .tool(3)\n"),
+            ),
+            (
+                "arms that match one value",
+                arms(""),
+                arms("        (Ready, _) => 1,\n"),
+                arms("        (_, Cancel) => 2,\n"),
+            ),
+        ] {
             assert_eq!(
-                settled_in(
-                    LISTED_WITH_LINES,
-                    &with_worker("B", ""),
-                    &with_worker(base_names, "    worker(1);\n"),
-                    &with_worker(pr_names, "    worker(2);\n"),
-                )?,
-                both_kept.then(|| with_worker("B", "    worker(1);\n    worker(2);\n")),
+                settled_in(LISTED_WITH_LINES, &ancestor, &base, &pr)?,
+                None,
+                "{what}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_lists_lines_counts_none_of_them() -> io::Result<()> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in LISTS_OF_LINES {
+            let text = fs::read_to_string(source.join(file))?;
+            let counted = text.lines().find(|line| {
+                let is_a_list = line.contains("const ") && line.ends_with("] = [");
+                is_a_list && line.contains("; ")
+            });
+            assert_eq!(
+                counted, None,
+                "two changes that each add an entry both rewrite the count in {file}: declare the list as a slice, `&[T] = &[`"
             );
         }
         Ok(())
@@ -1128,7 +1221,7 @@ mod tests {
             [
                 "other/Cargo.toml",
                 "crates/any/fixture/Cargo.toml",
-                "docs/harness.md",
+                "docs/other.md",
             ]
             .iter()
             .all(|file| !resolver.settles(file))
