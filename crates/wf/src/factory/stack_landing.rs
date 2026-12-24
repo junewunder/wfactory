@@ -24,10 +24,16 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
         let kept_by = match args.run {
-            Some(run) => Some(crate::stack_lander::KeptBy {
-                run: tracker::RunId(run),
-                build: os::Build::running()?,
-            }),
+            Some(run) => {
+                let run = tracker::RunId(run);
+                let os = Systemd::new();
+                let member = lane::Member::StackLander;
+                Some(crate::stack_lander::KeptBy {
+                    run,
+                    build: os::Build::running()?,
+                    started_at: lane::member_started_at(&mut store, &os, run, &member)?,
+                })
+            }
             None => None,
         };
         let _held = match crate::stack_lander::hold(
@@ -56,6 +62,25 @@ impl Factory {
             ..self.gate_jobs(&mut store, &os, check, &state_dir, clock, &ended_by)
         };
         crate::stack_lander::land(&mut lander, &mut gate, args, out)
+    }
+
+    pub(crate) fn hand_over(
+        &self,
+        pull_request: u64,
+        now: Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let root = crate::logging::main_checkout()?;
+        let repo = self
+            .hands_over_to(root)
+            .context(crate::stack_lander::NOT_SET_UP)?;
+        let handed = lane::hand_over(&self.gh, &repo, pull_request, now)?;
+        out.show(&handed.map_err(anyhow::Error::msg)?)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn hands_over_to(&self, root: std::path::PathBuf) -> Option<lane::Repo> {
+        self.stack_lander.as_ref().map(|_| self.repo(root))
     }
 
     fn lander_of_stacks(

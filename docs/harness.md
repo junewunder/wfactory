@@ -112,6 +112,12 @@ Everything it promises nothing about is the factory's own Rust.
   It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
+  A pull request that no unit made is handed over with `<factory> hand-over NUMBER`, or by an owner's session with the tool `hand_over`, instead of being merged by hand.
+  It needs no full check first, waits like a unit's and lands in a stack with the others.
+  Handing over sets the commit status `wf/handed-over` on the pull request's head, so a later push does not land until it is handed over again.
+  One that conflicts with the branch, or fails the check twice alone, gets a comment with the reason and a failed `wf/stack-lander` status, and starts no unit.
+  A stack lander that stays says every 5 minutes, in a ref on the remote, that it runs, so `hand-over` on any machine can tell when none does.
+  A merge by hand throws away the check that runs: the log names it as `stack_lander.merged_by_hand`, with the time from the start of that stack's check in `checked_ms`.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
   The pull request says so, and `status` and `news` report the branch broken.
@@ -218,6 +224,8 @@ Everything it promises nothing about is the factory's own Rust.
   A session begun by another wf build keeps going under the input it began with when only its prompt or what it reads first changed, and the new words apply from the next session; any other step another build asks otherwise hands the attempt back.
   `up` replays each unit in flight on the new build without doing any step and lists what happens to it, and moves no lane while one would be handed back or diverge unless given `--hand-back`.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
+  Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
+  A changed `PATH` does the same without being named.
   It lists landings too, replayed through the factory's lander; one that would be put back stops the move only if its landing began a session or review, or if that put-back is counted and the last it may have, so it would go stuck.
   `up --when-quiet 2h` waits up to that long for none to be in the way, then moves the lanes; a unit that waits for the owner's answer is waited for like any other.
   With `--hold-claims` lanes claim nothing new during that wait, except a queued unit that one in flight waits for, so a busy run gets to that moment.
