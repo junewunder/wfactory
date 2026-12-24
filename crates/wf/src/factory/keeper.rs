@@ -56,6 +56,7 @@ impl Factory {
                 root: Some(root.clone()),
                 gh: self.gh.clone(),
                 scopes: self.scoped.clone(),
+                owner_checks: self.owner_checks.clone(),
                 out,
             };
             hook(&mut hand)

@@ -1,0 +1,113 @@
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use serde_json::Value;
+
+use crate::line::{Line, Said, Sender, Usage};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub at: Timestamp,
+    pub by_subagent: bool,
+    pub headless: Option<bool>,
+    pub what: What,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum What {
+    Message {
+        from: Sender,
+    },
+    Answer {
+        ends_the_turn: bool,
+    },
+    Call {
+        id: Option<String>,
+        tool: String,
+        input: Value,
+        cwd: Option<PathBuf>,
+    },
+    Result {
+        call: Option<String>,
+        failed: bool,
+        refused: bool,
+        exit: Option<i32>,
+        said: String,
+    },
+    Tokens {
+        reply: Option<String>,
+        model: Option<String>,
+        used: Option<Usage>,
+    },
+    Compaction,
+    Interruption,
+    ProviderError,
+}
+
+pub(crate) fn events_of(line: Line) -> Vec<Event> {
+    let (head, what) = match line {
+        Line::User(user) => {
+            let mut what: Vec<What> = user
+                .answers()
+                .map(|answered| What::Result {
+                    call: answered.call,
+                    failed: answered.failed,
+                    refused: answered.refused,
+                    exit: answered.exit,
+                    said: answered.said,
+                })
+                .collect();
+            if user.interrupts() {
+                what.push(What::Interruption);
+            } else {
+                what.extend(user.sender().map(|from| What::Message { from }));
+            }
+            (user.head, what)
+        }
+        Line::Attachment(attached) => {
+            let what = attached.sender().map(|from| What::Message { from });
+            (attached.head, what.into_iter().collect())
+        }
+        Line::System(system) => {
+            let what = if system.compacts() {
+                Some(What::Compaction)
+            } else {
+                system
+                    .tells_of_a_provider_error()
+                    .then_some(What::ProviderError)
+            };
+            (system.head, what.into_iter().collect())
+        }
+        Line::Assistant(assistant) if assistant.is_a_provider_error() => {
+            (assistant.head, vec![What::ProviderError])
+        }
+        Line::Assistant(assistant) if assistant.is_a_turn() => {
+            let ends_the_turn = assistant.ends_the_turn();
+            let head = assistant.head.clone();
+            let mut what = vec![What::Tokens {
+                reply: assistant.reply().map(str::to_owned),
+                model: assistant.model().map(str::to_owned),
+                used: assistant.usage().cloned(),
+            }];
+            what.extend(assistant.into_said().into_iter().map(|said| match said {
+                Said::Text => What::Answer { ends_the_turn },
+                Said::Call { id, tool, input } => What::Call {
+                    id,
+                    tool,
+                    input,
+                    cwd: head.cwd.clone(),
+                },
+            }));
+            (head, what)
+        }
+        Line::Assistant(_) | Line::Other => return Vec::new(),
+    };
+    what.into_iter()
+        .map(|what| Event {
+            at: head.timestamp,
+            by_subagent: head.is_sidechain,
+            headless: head.headless(),
+            what,
+        })
+        .collect()
+}

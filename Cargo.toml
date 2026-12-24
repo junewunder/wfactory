@@ -28,6 +28,7 @@ cost = { path = "crates/cost" }
 jobs = { path = "crates/jobs" }
 lane = { path = "crates/lane" }
 experiments = { path = "crates/experiments" }
+facts = { path = "crates/facts" }
 follow-ups = { path = "crates/follow-ups" }
 globset = "0.4.18"
 goals = { path = "crates/goals" }
