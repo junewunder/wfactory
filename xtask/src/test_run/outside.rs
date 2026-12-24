@@ -253,9 +253,19 @@ impl Reader<'_> {
                     .iter()
                     .find_map(|read| Some((*read, read.source.lists_the_current_folder.as_ref()?)))
             };
+            let beside_a_file = || {
+                let mut all = own.iter().chain(linked.iter().map(|(read, _)| read));
+                let up = all.find_map(|read| Some((read, read.source.goes_up_at?)));
+                let (read, line) = up?;
+                let up = self.told(&read.path, line, "goes up from a path");
+                let given = self.names_a_file(package, &of_the_package, in_its_process)?;
+                Some(format!("{given}, {up}"))
+            };
             let looks = by_itself.or_else(where_it_runs).or_else(by_a_library);
             let looks = looks.map(|(read, looks)| self.told(&read.path, looks.line, &looks.how));
-            let looks = looks.or_else(|| self.folder_handed_out(own, linked))?;
+            let looks = looks
+                .or_else(|| self.folder_handed_out(own, linked))
+                .or_else(beside_a_file)?;
             Some(format!(
                 "may find a script in its package: {looks}, and {any}"
             ))
@@ -281,6 +291,26 @@ impl Reader<'_> {
             .filter_map(names_one)
             .next()
             .or_else(looks_into_its_folder))
+    }
+
+    fn names_a_file(
+        &self,
+        package: &Path,
+        of_the_package: &[&Read],
+        in_its_process: &[&Read],
+    ) -> Option<String> {
+        let from_the_package = of_the_package.iter().find_map(|read| {
+            let line = read.source.names_its_own_package_at?;
+            Some(self.told(&read.path, line, "names a path of its package"))
+        });
+        from_the_package.or_else(|| {
+            in_its_process.iter().find_map(|read| {
+                let mut paths = read.source.relative_paths.iter();
+                let named = paths.find(|named| named.is_a_path_of(package))?;
+                let how = format!("names {}", named.path);
+                Some(self.told(&read.path, named.line, &how))
+            })
+        })
     }
 
     fn way_up_through_a_helper(&self, own: &[&Read], linked: &[(&Read, bool)]) -> Option<String> {
@@ -539,6 +569,17 @@ mod tests {
             r#"fn a() { read_dir("steps"); }"#,
             r#"fn a() { read_dir("."); }"#,
             r#"fn a() { each_in(Path::new("")); }"#,
+            r#"fn a() { each_in(PathBuf::from("")); }"#,
+            "fn a() { each_in(PathBuf::new()); }",
+            r#"fn a() { kit::a("greet", "."); }"#,
+            r#"fn a() { kit::a("greet", "./"); }"#,
+            r#"fn a() { kit::a(&["greet", "."]); }"#,
+            r#"fn a() { let here = "."; kit::a("greet", here); }"#,
+            r#"const HERE: &str = "."; fn a() { kit::a("greet", HERE); }"#,
+            r#"fn a() { kit::a("greet", given.unwrap_or_else(|| ".")); }"#,
+            r#"fn a() { let mut given = Vec::new(); given.push("."); kit::a(given); }"#,
+            r#"fn a() { kit::a("greet", "tests/.."); }"#,
+            r#"fn a() { each_in(Path::new("tests").parent().unwrap()); }"#,
             r#"fn a() { each_in(&std::env::current_dir().unwrap()); }"#,
             r#"fn a() { each_in(Path::new(env!("CARGO_MANIFEST_DIR"))); }"#,
             r#"fn a() { Command::new("sh").arg(given).status(); }"#,
@@ -567,24 +608,53 @@ mod tests {
 
     #[test]
     fn a_library_that_looks_for_a_script_finds_it_only_in_the_folder_it_is_given() {
-        for library in [
+        const TAKES_A_FOLDER: [&str; 2] = [
             r#"pub fn a(at: &Path) { sh(at.join("leads.sh")); }"#,
-            r#"pub const LEADS: &str = "leads.sh"; pub fn a(at: &Path) { sh(at.with_file_name(LEADS)); }"#,
-        ] {
-            for (test, is_found) in [
-                (
-                    r#"fn a() { kit::a(Path::new(env!("CARGO_MANIFEST_DIR"))); }"#,
-                    true,
-                ),
-                (r#"fn a() { kit::a(Path::new(".")); }"#, true),
-                ("fn a() { kit::a(folder.path()); }", false),
-            ] {
+            r#"pub fn a(at: &str) { Command::new("sh").arg(Path::new(at).join("leads.sh")).status(); }"#,
+        ];
+        const TAKES_A_FILE: [&str; 4] = [
+            r#"pub fn a(file: &Path) { sh(file.with_file_name("leads.sh")); }"#,
+            r#"pub fn a(file: &Path) { let mut at = file.to_owned(); at.set_file_name("leads.sh"); sh(at); }"#,
+            r#"pub fn a(file: &Path) { let at = file.parent().unwrap(); sh(at.join("leads.sh")); }"#,
+            r#"pub const LEADS: &str = "leads.sh"; pub fn a(file: &Path) { sh(file.with_file_name(LEADS)); }"#,
+        ];
+        const HANDS_OVER_A_FOLDER: [&str; 5] = [
+            r#"fn a() { kit::a(Path::new(env!("CARGO_MANIFEST_DIR"))); }"#,
+            r#"fn a() { kit::a(Path::new(".")); }"#,
+            r#"fn a() { kit::a("greet", "."); }"#,
+            r#"fn a() { let here = "."; kit::a("greet", here); }"#,
+            r#"const HERE: &str = "."; fn a() { kit::a("greet", HERE); }"#,
+        ];
+        const HANDS_OVER_A_FILE: [&str; 5] = [
+            r#"fn a() { kit::a(&Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")); }"#,
+            r#"fn a() { kit::a(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")); }"#,
+            r#"fn a() { kit::a(Path::new("Cargo.toml")); }"#,
+            r#"fn a() { kit::a("tests/key.txt"); }"#,
+            r#"fn a() { let file = PathBuf::from("Cargo.toml"); kit::a(&file); }"#,
+        ];
+        const HANDS_OVER_NOTHING_OF_ITS_PACKAGE: [&str; 5] = [
+            "fn a() { kit::a(folder.path()); }",
+            r#"fn a() { kit::a(&folder.path().join("tests/key.txt")); }"#,
+            r#"fn a() { kit::a(&folder.path().join(Path::new("Cargo.toml"))); }"#,
+            r#"fn a() { kit::a(folder.path()); assert!(shown == "." || shown.replace("x", ".").is_empty()); }"#,
+            r#"fn a() { kit::a(folder.path()); assert_eq!(steps, ["tests", "greeting.txt", "a. b"]); }"#,
+        ];
+        let is_found = |test: &str, library: &str| way_out_by_a_script(test, library).is_some();
+        for library in TAKES_A_FOLDER.into_iter().chain(TAKES_A_FILE) {
+            for test in HANDS_OVER_A_FOLDER {
+                assert!(is_found(test, library), "{test} beside {library}");
+            }
+            for test in HANDS_OVER_NOTHING_OF_ITS_PACKAGE {
                 let found = way_out_by_a_script(test, library);
-                assert_eq!(
-                    found.is_some(),
-                    is_found,
-                    "{test} beside {library}: {found:?}"
-                );
+                assert_eq!(found, None, "{test} beside {library}");
+            }
+        }
+        for test in HANDS_OVER_A_FILE {
+            for library in TAKES_A_FILE {
+                assert!(is_found(test, library), "{test} beside {library}");
+            }
+            for library in TAKES_A_FOLDER {
+                assert!(!is_found(test, library), "{test} beside {library}");
             }
         }
     }
@@ -617,10 +687,16 @@ mod tests {
         let package =
             r#"pub fn package() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }"#;
         let here = "pub fn here() -> PathBuf { std::env::current_dir().unwrap() }";
+        let root = r#"fn package() -> PathBuf { env!("CARGO_MANIFEST_DIR").into() } pub fn root() -> PathBuf { var_os("ROOT").map_or_else(package, PathBuf::from) }"#;
         let named = r#"fn a() { git(Path::new(env!("CARGO_MANIFEST_DIR"))); }"#;
         for (test, library, is_of_the_same_package) in [
             (grep("door::package()"), package, true),
             (grep("&kit::here()"), here, false),
+            (
+                String::from("fn a() { kit::root().parent(); }"),
+                root,
+                false,
+            ),
             (named.to_owned(), GIT, true),
             (named.to_owned(), GIT, false),
         ] {

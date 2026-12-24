@@ -69,7 +69,7 @@ const TELLS_A_PERSON: [&str; 7] = [
     "long_about",
     "long_help",
 ];
-const ONLY_ADDS_TO_WHAT_IT_HAS: [&str; 3] = ["arg", "join", "push"];
+const ONLY_ADDS_TO_WHAT_IT_HAS: [&str; 2] = ["arg", "join"];
 const ENDS_A_PATH: [char; 13] = [
     '"', '\'', '`', '=', ';', ':', ',', '|', '<', '>', '&', '\\', '#',
 ];
@@ -143,7 +143,7 @@ pub struct Found {
 pub struct Source {
     linked: bool,
     climbing: Vec<Found>,
-    names_its_own_package_at: Option<usize>,
+    pub names_its_own_package_at: Option<usize>,
     reaches: Vec<Found>,
     pub names_what_a_build_script_wrote_at: Option<usize>,
     pub looks_around: Option<Found>,
@@ -161,9 +161,17 @@ pub struct Source {
     pub names_the_current_folder: Option<Found>,
     pub starts_anything_here: Option<Found>,
     pub lists_the_current_folder: Option<Found>,
+    pub relative_paths: Vec<RelativePath>,
     pub scripts: Vec<NamedScript>,
     pub constants: BTreeSet<String>,
     pub constants_handed_on: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+pub struct RelativePath {
+    pub line: usize,
+    pub path: String,
+    pub is_made_a_path: bool,
 }
 
 #[derive(Debug)]
@@ -185,6 +193,14 @@ pub struct Given {
 pub struct Module {
     pub name: String,
     pub at: Option<String>,
+}
+
+impl RelativePath {
+    pub fn is_a_path_of(&self, package: &Path) -> bool {
+        let at = package.join(&self.path);
+        let is_more_than_a_word = self.path.contains('/');
+        self.is_made_a_path || at.is_file() || (is_more_than_a_word && at.exists())
+    }
 }
 
 impl Source {
@@ -220,6 +236,7 @@ impl Source {
             names_a_folder_to_start_in: first(&|at| code.names_a_folder_to_start_in(at)),
             asks_where_it_is: first(&|at| code.asks_where_it_is(at)),
             takes_the_current_folder: first(&|at| code.takes_the_current_folder(at)),
+            relative_paths: code.relative_paths(),
             modules: code.modules(),
             ..Source::default()
         };
@@ -327,6 +344,26 @@ fn is_a_text_to_write(literal: &str) -> bool {
     literal.contains(char::is_whitespace) || literal.contains("\\n")
 }
 
+fn is_named_like_a_file(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension);
+    extension.is_some_and(|extension| IS_A_FILE.contains(&extension))
+}
+
+fn written_in(literal: &str) -> &str {
+    let after = literal.split_once('"').map_or(literal, |(_, after)| after);
+    after.rsplit_once('"').map_or(after, |(within, _)| within)
+}
+
+fn is_a_way_to_the_current_folder(path: &str) -> bool {
+    let is_relative = !path.is_empty() && !path.starts_with('/');
+    let mut parts = path.split('/');
+    is_relative
+        && !is_a_text_to_write(path)
+        && !is_named_like_a_file(path)
+        && (parts.clone().any(|part| part == "..")
+            || parts.all(|part| part.is_empty() || part == "."))
+}
+
 struct Function<'a> {
     name: &'a str,
     signature: Range<usize>,
@@ -423,11 +460,7 @@ impl<'a> Code<'a> {
             last = self.words[at].text.trim_matches('"');
             at += 1;
         }
-        let file = last.rsplit('/').next().unwrap_or(last);
-        file != CARGO_LOOKS_UP_FROM
-            && file
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| IS_A_FILE.contains(&extension))
+        last.rsplit('/').next() != Some(CARGO_LOOKS_UP_FROM) && is_named_like_a_file(last)
     }
 
     fn asks_where_it_is(&self, at: usize) -> bool {
@@ -438,20 +471,90 @@ impl<'a> Code<'a> {
         let is_handed_on = (self.is(at, "\".\"") || self.is(at, "\"./\""))
             && at >= 2
             && self.is(at - 1, "(")
-            && !ONLY_LOOKS_AT_TEXT.contains(&self.words[at - 2].text)
-            && !ONLY_ADDS_TO_WHAT_IT_HAS.contains(&self.words[at - 2].text);
+            && !self.is_given_to(at, &ONLY_LOOKS_AT_TEXT)
+            && !self.is_given_to(at, &ONLY_ADDS_TO_WHAT_IT_HAS)
+            && !self.is_given_to(at, &["push"]);
         is_handed_on || self.asks_where_it_is(at)
     }
 
+    fn is_given_to(&self, at: usize, names: &[&str]) -> bool {
+        at >= 2 && self.is(at - 1, "(") && names.contains(&self.words[at - 2].text)
+    }
+
+    fn is_read_as_text(&self, at: usize) -> bool {
+        let opens = self.opened_around(at);
+        opens.is_some_and(|opens| {
+            opens >= 2
+                && self.is(opens, "(")
+                && self.is(opens - 2, ".")
+                && ONLY_LOOKS_AT_TEXT.contains(&self.words[opens - 1].text)
+        })
+    }
+
+    fn opened_around(&self, at: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        (0..at).rev().find(|before| {
+            let word = self.words[*before].text;
+            let is_around = depth == 0 && OPENS.contains(&word);
+            depth += usize::from(CLOSES.contains(&word));
+            depth = depth.saturating_sub(usize::from(OPENS.contains(&word)));
+            is_around
+        })
+    }
+
+    fn is_only_compared(&self, at: usize) -> bool {
+        let before = |back: usize, text: &str| at >= back && self.is(at - back, text);
+        let is_compared = before(1, "=") && (before(2, "=") || before(2, "!"));
+        let is_an_arm = self.is(at + 1, "=") && self.is(at + 2, ">");
+        let is_another_pattern = before(1, "|") && at >= 2 && self.is_literal(at - 2);
+        is_compared || is_an_arm || is_another_pattern || self.is(at + 1, "|")
+    }
+
+    fn is_made_a_path(&self, at: usize) -> bool {
+        let is_made_by = |name: &str, of: &str| {
+            at >= 5 && self.is(at - 1, "(") && self.is(at - 2, name) && self.is(at - 5, of)
+        };
+        is_made_by("new", "Path") || is_made_by("from", "PathBuf")
+    }
+
     fn is_an_empty_path(&self, at: usize) -> bool {
-        self.is(at, "\"\"")
-            && at >= 5
-            && self.is(at - 1, "(")
-            && (self.is(at - 2, "read_dir") || self.is(at - 5, "Path"))
+        let is_written =
+            self.is(at, "\"\"") && (self.is_made_a_path(at) || self.is_given_to(at, &["read_dir"]));
+        let is_made = at >= 3
+            && self.is(at - 3, "PathBuf")
+            && (self.is_called(at, "new") || self.is_called(at, "default"));
+        is_written || is_made
+    }
+
+    fn relative_paths(&self) -> Vec<RelativePath> {
+        let all = 0..self.words.len();
+        all.filter(|at| self.is_literal(*at))
+            .filter_map(|at| {
+                let path = written_in(self.words[at].text);
+                let is_relative = !path.is_empty() && !path.starts_with('/');
+                let is_made_a_path = self.is_made_a_path(at);
+                let may_be_handed_on = is_relative
+                    && !is_a_text_to_write(path)
+                    && !self.is_only_compared(at)
+                    && !self.is_read_as_text(at)
+                    && !self.is_given_to(at, &LOOKS_IN_A_GIVEN_FOLDER)
+                    && !(is_made_a_path && self.is_given_to(at - 5, &LOOKS_IN_A_GIVEN_FOLDER));
+                may_be_handed_on.then(|| RelativePath {
+                    line: self.words[at].line_in(self.text),
+                    path: path.to_owned(),
+                    is_made_a_path,
+                })
+            })
+            .collect()
     }
 
     fn names_the_current_folder(&self, at: usize) -> bool {
-        self.takes_the_current_folder(at) || self.is_an_empty_path(at)
+        let is_handed_on = self.is_literal(at)
+            && is_a_way_to_the_current_folder(written_in(self.words[at].text))
+            && !self.is_only_compared(at)
+            && !self.is_read_as_text(at)
+            && !self.is_given_to(at, &ONLY_ADDS_TO_WHAT_IT_HAS);
+        is_handed_on || self.asks_where_it_is(at) || self.is_an_empty_path(at)
     }
 
     fn stays_where_it_is(&self, after: usize) -> bool {
@@ -550,12 +653,8 @@ impl<'a> Code<'a> {
         {
             return false;
         }
-        let before = |back: usize, text: &str| at >= back && self.is(at - back, text);
-        let is_compared = before(1, "=") && (before(2, "=") || before(2, "!"));
-        let is_a_pattern = before(1, "|") || self.is(at + 1, "|");
-        let is_looked_for =
-            before(1, "(") && at >= 2 && ONLY_LOOKS_AT_TEXT.contains(&self.words[at - 2].text);
-        is_compared || is_a_pattern || is_looked_for
+        let comes_after_a_bar = at > 0 && self.is(at - 1, "|");
+        comes_after_a_bar || self.is_only_compared(at) || self.is_given_to(at, &ONLY_LOOKS_AT_TEXT)
     }
 
     fn paths_named(&self, found: &mut Source) {
@@ -653,7 +752,6 @@ impl<'a> Code<'a> {
                 others.into_iter().partition(|(_, given, parameters)| {
                     self.first(given.clone(), |at| {
                         let is_a_helper = helpers.contains(self.words[at].text)
-                            && self.uses_an_item(at)
                             && !self.is_one_of(parameters, at);
                         names_it(at) || is_a_helper
                     })
@@ -1031,9 +1129,16 @@ fn new() -> World { World(env!("CARGO_MANIFEST_DIR")) }
 fn log(package: &Path) -> PathBuf { package.join("log") }
 fn listed(mut keys: Vec<PathBuf>, here: &Path) -> PathBuf { sorted(keys).join(here) }
 fn beside(package: &Path) -> PathBuf { apart::package().join(package) }
+fn root() -> PathBuf { var_os("ROOT").map_or_else(package, PathBuf::from) }
+fn either(at: Option<PathBuf>) -> PathBuf { let other = package; at.unwrap_or_else(other) }
 "#;
         let helpers = of_a_test(source).helpers_that_name_a_folder;
         let helpers: Vec<&str> = helpers.iter().map(String::as_str).collect();
-        assert_eq!(helpers, ["HERE", "beside", "keys", "package", "running"]);
+        assert_eq!(
+            helpers,
+            [
+                "HERE", "beside", "either", "keys", "package", "root", "running"
+            ]
+        );
     }
 }
