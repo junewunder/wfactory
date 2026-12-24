@@ -11,6 +11,7 @@ use wait4::{ResUse, Wait4};
 
 use super::build::Executable;
 use super::managers::{Manager, Managers};
+use super::silence::Silence;
 use super::times::Times;
 use super::unfinished::{Unfinished, end_with_its_children, not_finished};
 
@@ -79,6 +80,7 @@ pub struct Ran<'a> {
     pub took: Duration,
     pub used: Duration,
     pub counts_its_jobs: bool,
+    pub silences: Vec<Silence>,
 }
 
 pub struct Docs {
@@ -291,7 +293,8 @@ pub fn run_command<'a>(
         asked = manager.holding(&asked);
     }
     let before = manager.as_ref().map(Manager::used);
-    let done = output_of(&mut asked, beside, limit);
+    let (done, silences) =
+        managers.silences_during(manager.as_ref(), || output_of(&mut asked, beside, limit));
     let after = manager.as_ref().map(Manager::used);
     let with_its_jobs = match (before, after) {
         (Some(Ok(before)), Some(Ok(after))) => Some(after.saturating_sub(before)),
@@ -339,6 +342,7 @@ pub fn run_command<'a>(
         took: began.elapsed(),
         used: with_its_jobs.unwrap_or(by_itself),
         counts_its_jobs: with_its_jobs.is_some(),
+        silences,
     }
 }
 
@@ -559,6 +563,7 @@ mod tests {
                 took: Duration::ZERO,
                 used: Duration::from_secs(seconds),
                 counts_its_jobs: true,
+                silences: Vec::new(),
             })
             .collect();
         let told = told_of_the_processor_time(Path::new("/w"), &ran);

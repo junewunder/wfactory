@@ -373,6 +373,7 @@ mod tests {
             took: Duration::ZERO,
             used: Duration::from_secs(seconds),
             counts_its_jobs: true,
+            silences: Vec::new(),
         };
         let mut said = String::new();
         let (alone_ended, alone_used) = alone;
