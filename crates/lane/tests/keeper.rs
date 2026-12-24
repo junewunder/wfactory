@@ -131,6 +131,22 @@ fn keep_on(harness: &Harness, build: &os::Build, installed: &os::Build) -> Kept 
     .unwrap()
 }
 
+fn keep_passing_on(harness: &Harness, environment: &str) -> Kept {
+    let mut store = harness.store();
+    let launch = launch_for(harness);
+    Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &support::installed_first_build,
+    )
+    .passing_on(Some(environment.repeat(64)))
+    .keep(&mut || Ok(()))
+    .unwrap()
+}
+
 fn keep_with_file_unread(harness: &Harness) -> Kept {
     let mut store = harness.store();
     let launch = launch_for(harness);
@@ -856,6 +872,101 @@ fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_membe
         "two moves within minutes are not deaths: {:?}",
         run.left_down
     );
+}
+
+#[test]
+fn a_keeper_given_another_environment_starts_every_member_again_once_and_its_successor_finishes_that()
+ {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| None);
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(2),
+            ..Up::default()
+        },
+    );
+    for _ in 0..3 {
+        assert_eq!(keep_passing_on(&harness, "a"), Kept::Keeping(run.id));
+        harness.clock.advance(SignedDuration::from_mins(1));
+    }
+    assert_eq!(
+        (started(&harness), stopped(&harness)),
+        (vec![1, 1, 1], 0),
+        "the same environment restarts nothing"
+    );
+    let on_first = Runs::new(&mut harness.store()).get(run.id).unwrap();
+
+    Runs::new(&mut harness.store())
+        .pass_on(&on_first, &"b".repeat(64), || harness.clock.now())
+        .unwrap();
+    harness.clock.advance(SignedDuration::from_mins(1));
+    let left = |run: &Run| {
+        lane::lanes_left_from_before_the_move(&mut harness.store(), &*harness.os, run).unwrap()
+    };
+    let changed = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert_eq!((left(&on_first), left(&changed)), (0, 2));
+    keep_passing_on(&harness, "b");
+    assert_eq!(
+        stopped(&harness),
+        3,
+        "a keeper that died once it had recorded the change leaves the restarts to the next one"
+    );
+    assert_eq!(left(&changed), 0);
+    let lane = member_jobs(&harness, "lane-1").pop().unwrap();
+    let store = harness.store();
+    let why: String = store
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'job' AND event = 'stop' AND subject = ?1",
+            [lane.id.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        why.contains("changed the environment") && why.contains("sessions keep running"),
+        "{why}"
+    );
+    for member in MEMBERS {
+        let stopping = member_jobs(&harness, member).pop().unwrap();
+        assert_eq!(stopping.state, machines::job::State::Stopping, "{member}");
+        harness
+            .os
+            .set(&stopping.name, ended(How::Signaled { signal: 15 }));
+    }
+    for _ in 0..3 {
+        harness.clock.advance(SignedDuration::from_secs(2));
+        keep_passing_on(&harness, "b");
+        assert_eq!(
+            (started(&harness), stopped(&harness)),
+            (vec![2, 2, 2], 3),
+            "each member is started again once"
+        );
+    }
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert_eq!(run.build, on_first.build, "the run is on the same wf build");
+    assert!(run.left_down.is_empty(), "{:?}", run.left_down);
+}
+
+#[test]
+fn a_run_that_passes_on_another_environment_leaves_the_stack_lander_to_end_itself() {
+    let harness = Harness::new();
+    let run = a_run_with_a_stack_lander(&harness);
+    keep_passing_on(&harness, "a");
+    harness.clock.advance(SignedDuration::from_mins(1));
+    keep_passing_on(&harness, "b");
+    assert_eq!(latest_state(&harness, STACK), machines::job::State::Running);
+    let started_at = lane::member_started_at(
+        &mut harness.store(),
+        &*harness.os,
+        run.id,
+        &Member::StackLander,
+    )
+    .unwrap();
+    let changed = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert!(started_at.unwrap() < changed.environment.unwrap().since);
 }
 
 #[test]
