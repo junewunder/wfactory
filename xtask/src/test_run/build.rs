@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -58,6 +58,24 @@ impl Executable {
 
     pub fn command(&self, threads: usize) -> Command {
         self.command_from(std::env::vars_os().map(|(variable, _)| variable), threads)
+    }
+
+    pub fn tests_listed(&self, args: &[&str]) -> anyhow::Result<Vec<String>> {
+        let output = self
+            .command(1)
+            .args(["--list", "--format=terse"])
+            .args(args)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{} could not list its tests",
+            self.title
+        );
+        Ok(String::from_utf8(output.stdout)?
+            .lines()
+            .filter_map(|line| line.strip_suffix(": test"))
+            .map(String::from)
+            .collect())
     }
 
     fn command_from(
