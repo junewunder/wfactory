@@ -1,3 +1,4 @@
+mod committed;
 mod compare;
 mod keep_found;
 mod land_recordings;

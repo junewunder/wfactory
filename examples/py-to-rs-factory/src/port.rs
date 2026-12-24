@@ -1,18 +1,19 @@
 use std::fs::File;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use py_to_rs_factory::{Case, Recording, SOURCES, written_input};
 use serde::{Deserialize, Serialize};
-use wf::anyhow::{self, Context, bail};
+use wf::anyhow::{self, Context};
 use wf::{
     Ask, Check, Cx, Findings, Gathered, Outcome, PreviousRefusal, Ran, Rebase, Refusal, Run,
     RunCheck, Said, SignedDuration, Stop, Unit, Verdict, Workspace,
 };
 
+use crate::committed::Committed;
 use crate::compare::{
-    FOUND, IF_WRITTEN, LIBRARY_AT, SEED, module_and_function, seed_shown_in, usable_recording,
+    FOUND, IF_WRITTEN, LIBRARY_AT, RECORDING_AT, SEED, module_and_function, seed_shown_in,
+    usable_recording,
 };
 use crate::keep_found::{INPUT, KEEP_FOUND, PORT_AT};
 use crate::record::{RECORDED, file_name};
@@ -22,6 +23,7 @@ pub const PAYLOAD_EXAMPLE: &str = r#"{"function":"catalogue.text_key:text_key"}"
 
 const ROUNDS: usize = 3;
 const COMPARISON: &str = "comparison";
+const ORIGINAL_AS_RECORDED: &str = "original as recorded";
 const WRITTEN: &str = "port written";
 const FOUND_HELD: &str = "found cases held";
 const FOUND_COMPARISON: &str = "found cases";
@@ -54,84 +56,6 @@ struct Kept {
 struct Refused<'a> {
     seed: u64,
     port_at: &'a str,
-}
-
-pub struct Committed<'a> {
-    pub tree: &'a Path,
-    pub commit: &'a str,
-}
-
-impl Committed<'_> {
-    pub fn landed(workspace: &Workspace) -> Committed<'_> {
-        Committed {
-            tree: &workspace.path,
-            commit: &workspace.base,
-        }
-    }
-
-    pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(self.tree)
-            .output()
-            .context("git")?;
-        if !output.status.success() {
-            bail!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        String::from_utf8(output.stdout).with_context(|| format!("git {}", args.join(" ")))
-    }
-
-    pub fn read_if_there(&self, path: &str) -> anyhow::Result<Option<String>> {
-        if self
-            .git(&["ls-tree", "--name-only", self.commit, "--", path])?
-            .is_empty()
-        {
-            return Ok(None);
-        }
-        self.git(&["cat-file", "blob", &format!("{}:{path}", self.commit)])
-            .map(Some)
-    }
-
-    pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {
-        let stays_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
-        if !Path::new(folder).components().all(stays_inside) {
-            bail!("{folder} is not a path in the repo: write it from the repo's root, such as src");
-        }
-        let packed = into.join("committed.tar");
-        let output = format!("--output={}", packed.display());
-        self.git(&[
-            "archive",
-            "--format=tar",
-            &output,
-            self.commit,
-            "--",
-            folder,
-        ])?;
-        let unpacked = Command::new("tar")
-            .arg("-xf")
-            .arg(&packed)
-            .arg("-C")
-            .arg(into)
-            .output()
-            .context("tar")?;
-        if !unpacked.status.success() {
-            bail!(
-                "tar could not unpack {folder} of {}: {}",
-                self.commit,
-                String::from_utf8_lossy(&unpacked.stderr).trim()
-            );
-        }
-        Ok(into.join(folder))
-    }
-
-    fn read(&self, path: &str) -> anyhow::Result<String> {
-        self.read_if_there(path)?
-            .with_context(|| format!("{} holds no {path}", self.commit))
-    }
 }
 
 impl Wanted {
@@ -246,7 +170,7 @@ impl Wanted {
         ];
         let mut checks = vec![
             check(WRITTEN, written.map(String::from).to_vec()),
-            self.compare(COMPARISON, &["--recording", &self.recording()])?,
+            self.compare_asking_the_original(COMPARISON, &["--recording", &self.recording()])?,
         ];
         if let Some(cases) = found {
             let held = [
@@ -339,6 +263,37 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
         }
     }
 
+    fn why_no_port_can_be_judged(
+        &self,
+        cx: &mut Cx<'_>,
+        workspace: &Workspace,
+    ) -> Result<Option<String>, Stop> {
+        let command = [
+            &*this_factory()?,
+            "compare",
+            &self.original(),
+            "--library",
+            SOURCES,
+            &format!("--{LIBRARY_AT}"),
+            &workspace.base,
+            "--recording",
+            &self.recording(),
+            &format!("--{RECORDING_AT}"),
+            &workspace.base,
+        ];
+        let command = command.map(String::from).to_vec();
+        let ran = cx.run(workspace, run(ORIGINAL_AS_RECORDED, command))?;
+        if ran.succeeded() {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "no port of {} can be judged now ({}):\n{}",
+            self.original(),
+            ran.how,
+            ran.output_tail()?.trim_end()
+        )))
+    }
+
     fn prompt(&self, unit: &Unit) -> String {
         let Wanted { function, .. } = self;
         let context = match unit.body.trim() {
@@ -419,6 +374,9 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         }
     }
     let mut read_first = gathered(cx, &workspace, &wanted)?;
+    if let Some(why) = wanted.why_no_port_can_be_judged(cx, &workspace)? {
+        return Ok(Outcome::HandedBack { why });
+    }
     let mut prompt = wanted.prompt(unit);
     if let Some(commit) = last_try {
         prompt.push_str("\n\nWhat the last try committed conflicts with what has landed since, so the work tree is at the branch's tip again, without it.");
@@ -529,6 +487,11 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 feedback = format!("\n\nThe last try did not pass: {}", told(&findings, &kept));
             }
             Verdict::NoVerdict { check, why } => {
+                if check == COMPARISON
+                    && let Some(why) = wanted.why_no_port_can_be_judged(cx, &workspace)?
+                {
+                    return Ok(Outcome::HandedBack { why });
+                }
                 return Ok(Outcome::HandedBack {
                     why: format!("{check} gave no verdict: {why}"),
                 });
