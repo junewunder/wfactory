@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use py_to_rs_factory::{FUNCTIONS, seed};
-use serde_json::Value;
+use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
@@ -280,9 +280,11 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     let clock =
         "from datetime import date\n\n\ndef today(day: str) -> int:\n    return date.today().day\n";
     let untyped = "def doubled(count):\n    return count * 2\n";
+    let rebound = "import functools\n\nHALF = 2\nif HALF:\n    QUARTER = 4\n\n\ndef halved(count: int) -> int:\n    return count // HALF\n\n\nhalved = functools.lru_cache(halved)\n";
     let world = World::of(
         &[PAGE_COUNT, PRICE_EACH, COST_PER_PAGE],
         &[
+            ("src/catalogue/halved.py", rebound),
             ("src/catalogue/today.py", clock),
             ("src/catalogue/doubled.py", untyped),
         ],
@@ -340,8 +342,13 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     for named in [
         "catalogue.today:today: not understood at line 5",
         "catalogue.doubled:doubled: its argument count has no type",
+        "it is bound more than once, at lines 8, 12",
+        "\\n- catalogue.halved:halved: ",
     ] {
         assert!(finished.contains(named), "{finished}");
+    }
+    for value in ["catalogue.halved:HALF", "catalogue.halved:QUARTER"] {
+        assert!(!finished.contains(value), "{finished}");
     }
 }
 
@@ -449,4 +456,45 @@ fn a_changed_function_that_nobody_recorded_again_is_recorded_again_and_ported_fr
         world.landed(&port_of(PAGE_COUNT)),
         right(PAGE_COUNT).replace(FILLED, "items")
     );
+}
+
+#[test]
+fn a_parent_given_another_priority_and_label_while_it_waits_carries_on() {
+    let world = World::of(&[PAGE_COUNT], &[]);
+    world.lane();
+    assert_eq!(world.filed("recordings").len(), 1);
+    world.json(&["tracker", "prioritize", "1", "5"]);
+    world.json(&["tracker", "label", "1", "+urgent"]);
+    world.lane();
+    world.lander();
+    world.lane();
+    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
+    world.json(&["tracker", "prioritize", "1", "7"]);
+    world.json(&["tracker", "label", "1", "-urgent"]);
+
+    world.finish();
+    assert_eq!(world.unit(PARENT)["unit"]["attempt"], 1);
+    assert_eq!(world.asked(), [PAGE_COUNT]);
+    let filed_with = |kind: &str| {
+        let units = world.units();
+        let unit = units.iter().find(|unit| unit["kind"] == kind).unwrap();
+        (unit["priority"].clone(), unit["labels"].clone())
+    };
+    assert_eq!(filed_with("recordings"), (json!(0), json!([])));
+    assert_eq!(filed_with("port"), (json!(5), json!(["urgent"])));
+}
+
+#[test]
+fn a_function_that_was_not_recorded_is_named_with_the_unit_whose_note_says_why() {
+    let listed = "def boxed(count: int) -> int:\n    return [count]\n";
+    let world = World::of(&[PAGE_COUNT], &[("src/catalogue/boxed.py", listed)]);
+    let finished = world.finish();
+    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
+    let named = "catalogue.boxed:boxed: recording it gave no recording to port by: ";
+    assert!(finished.contains(named), "{finished}");
+    let (_, after) = finished.split_once("; the note of unit ").unwrap();
+    let (id, _) = after.split_once(' ').unwrap();
+    let recorder = world.unit(id.parse().unwrap()).to_string();
+    let why = "not recorded: catalogue.boxed:boxed: the original ended without an answer";
+    assert!(recorder.contains(why), "{recorder}");
 }

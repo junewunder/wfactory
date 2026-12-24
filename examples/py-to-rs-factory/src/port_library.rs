@@ -26,6 +26,13 @@ struct Seen {
     to_record: BTreeMap<String, String>,
     recorded_from: String,
     cannot_be_ported: Vec<LeftOut>,
+    labels: Vec<String>,
+    priority: i64,
+}
+
+struct Recorded {
+    seen: Seen,
+    asked_last: Option<UnitId>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,27 +59,30 @@ impl Seen {
         self.to_port == other.to_port && self.recorded_from == other.recorded_from
     }
 
-    fn left_out(&self) -> Vec<String> {
+    fn left_out(&self, recorded_by: Option<UnitId>) -> Vec<String> {
+        let details = recorded_by.map_or_else(String::new, |id| {
+            format!("; the note of unit {id} says how recording it went")
+        });
         let cannot = self
             .cannot_be_ported
             .iter()
             .map(|LeftOut { name, why }| format!("{name}: {why}"));
         let unrecorded = self.to_record.iter().map(|(function, why)| {
-            format!("{function}: recording it gave no recording to port by: {why}")
+            format!("{function}: recording it gave no recording to port by: {why}{details}")
         });
         cannot.chain(unrecorded).collect()
     }
 }
 
 fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let seen = with_recordings_landed(cx, unit)?;
+    let Recorded { seen, asked_last } = with_recordings_landed(cx, unit)?;
     let mut filed: BTreeMap<&str, UnitId> = BTreeMap::new();
     for wanted in &seen.to_port {
-        let id = file_port(cx, unit, wanted, &filed)?;
+        let id = file_port(cx, &seen, wanted, &filed)?;
         filed.insert(&wanted.function, id);
     }
     let ended = cx.wait_for_all(filed.values().copied().map(On::Unit))?;
-    let now = see_the_tip(cx)?;
+    let now = see_the_tip(cx, unit)?;
     if !now.asks_for_the_same_work_as(&seen) {
         return Ok(Outcome::HandedBack {
             why: String::from(
@@ -81,16 +91,17 @@ fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         });
     }
     Ok(Outcome::Finished {
-        note: note(&filed, &ended, now.left_out()),
+        note: note(&filed, &ended, now.left_out(asked_last)),
     })
 }
 
-fn with_recordings_landed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Seen, Stop> {
+fn with_recordings_landed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Recorded, Stop> {
+    let mut asked_last = None;
     let mut asked = BTreeSet::new();
     loop {
-        let seen = see_the_tip(cx)?;
+        let seen = see_the_tip(cx, unit)?;
         if seen.to_record.is_empty() || !asked.insert(seen.recorded_from.clone()) {
-            return Ok(seen);
+            return Ok(Recorded { seen, asked_last });
         }
         let payload = json!(land_recordings::Payload {
             functions: seen.to_record.keys().cloned().collect(),
@@ -101,18 +112,19 @@ fn with_recordings_landed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Seen, Stop> {
                 title: "Record what the library's functions answer",
                 kind: land_recordings::KIND,
                 payload: Some(&payload),
-                labels: &unit.labels,
-                priority: unit.priority,
+                labels: &seen.labels,
+                priority: seen.priority,
                 ..NewUnit::default()
             },
         )?;
+        asked_last = Some(id);
         cx.wait_for_all([On::Unit(id)])?;
     }
 }
 
 fn file_port(
     cx: &mut Cx<'_>,
-    unit: &Unit,
+    seen: &Seen,
     wanted: &ToPort,
     filed: &BTreeMap<&str, UnitId>,
 ) -> Result<UnitId, Stop> {
@@ -142,8 +154,8 @@ fn file_port(
             payload: Some(&json!(port::Payload {
                 function: wanted.function.clone(),
             })),
-            labels: &unit.labels,
-            priority: unit.priority,
+            labels: &seen.labels,
+            priority: seen.priority,
             ..NewUnit::default()
         },
     )
@@ -172,14 +184,14 @@ fn note(filed: &BTreeMap<&str, UnitId>, ended: &[Standing], mut left_out: Vec<St
     note
 }
 
-fn see_the_tip(cx: &mut Cx<'_>) -> Result<Seen, Stop> {
+fn see_the_tip(cx: &mut Cx<'_>, unit: &Unit) -> Result<Seen, Stop> {
     let workspace = cx.workspace_at_tip()?;
     cx.observe(&workspace, "the library", |workspace| {
-        see(&workspace.path).map_err(shown)
+        see(&workspace.path, unit).map_err(shown)
     })
 }
 
-fn see(tree: &Path) -> anyhow::Result<Seen> {
+fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
     let sources = tree.join(SOURCES);
     let bench = Bench::default();
     let listing = Listing::of(&sources, &bench.python).map_err(anyhow::Error::from_boxed)?;
@@ -191,7 +203,7 @@ fn see(tree: &Path) -> anyhow::Result<Seen> {
     let mut to_record = BTreeMap::new();
     let mut cannot_be_ported = Vec::new();
     let mut recorded_from = BTreeMap::new();
-    for listed in listing.names().filter(|listed| is_a_function(listed)) {
+    for listed in listing.names().filter(|listed| can_be_a_function(listed)) {
         let function = original(&listed.name);
         let described = match recordable(listed, &function, &library) {
             Ok(described) => described,
@@ -239,14 +251,17 @@ fn see(tree: &Path) -> anyhow::Result<Seen> {
         to_record,
         recorded_from: digest(recorded_from.to_string().as_bytes()),
         cannot_be_ported,
+        labels: unit.labels.clone(),
+        priority: unit.priority,
     })
 }
 
-fn is_a_function(listed: &Listed) -> bool {
-    !listed
-        .reasons
-        .iter()
-        .any(|reason| matches!(reason, Reason::Value | Reason::OtherNameFor { .. }))
+fn can_be_a_function(listed: &Listed) -> bool {
+    let because = |is: fn(&Reason) -> bool| listed.reasons.iter().any(is);
+    let is_another_name = because(|reason| matches!(reason, Reason::OtherNameFor { .. }));
+    let is_a_value = because(|reason| matches!(reason, Reason::Value));
+    let is_bound_again = because(|reason| matches!(reason, Reason::BoundMoreThanOnce { .. }));
+    !is_another_name && (!is_a_value || is_bound_again)
 }
 
 fn recordable<'library>(
