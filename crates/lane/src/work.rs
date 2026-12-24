@@ -3,7 +3,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{JobId, Jobs};
+use jobs::{Job, JobId, Jobs};
 use machines::Machine;
 use machines::unit::{State, holds_a_candidate};
 use rusqlite::{OptionalExtension, params};
@@ -11,6 +11,7 @@ use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::claim_hold::{ClaimsHeld, HELD_RELOOK, claims_held};
+use crate::files_copy::FilesCopy;
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
@@ -199,12 +200,60 @@ impl std::fmt::Display for SessionJobTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCopyTag {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub effect: i64,
+    pub run: u32,
+}
+
+impl SessionCopyTag {
+    pub fn parse(tag: &str) -> Option<SessionCopyTag> {
+        let (unit, attempt, effect) = SessionCopyTag::session_named_in(tag)?;
+        let run = tag.strip_prefix(&SessionCopyTag::of_session((unit, attempt, effect)))?;
+        Some(SessionCopyTag {
+            unit,
+            attempt,
+            effect,
+            run: run.parse().ok()?,
+        })
+    }
+
+    pub(crate) fn session_named_in(name: &str) -> Option<(UnitId, u32, i64)> {
+        let (unit, rest) = name.strip_prefix('t')?.split_once(".a")?;
+        let (attempt, rest) = rest.split_once(".e")?;
+        let (effect, _) = rest.split_once(".n")?;
+        Some((
+            UnitId(unit.parse().ok()?),
+            attempt.parse().ok()?,
+            effect.parse().ok()?,
+        ))
+    }
+
+    pub fn of_session((unit, attempt, effect): (UnitId, u32, i64)) -> String {
+        format!("t{unit}.a{attempt}.e{effect}.n")
+    }
+}
+
+impl std::fmt::Display for SessionCopyTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}",
+            SessionCopyTag::of_session((self.unit, self.attempt, self.effect)),
+            self.run
+        )
+    }
+}
+
 pub fn attempt_of_job(tag: &str) -> Option<(UnitId, u32)> {
     StepTag::parse(tag)
         .map(|step| (step.unit, step.attempt))
         .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
         .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
         .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
+        .or_else(|| SessionCopyTag::parse(tag).map(|copy| (copy.unit, copy.attempt)))
 }
 
 pub fn ended_by_its_silence_limit(store: &Store, tag: &str) -> Result<bool, Error> {
@@ -303,6 +352,14 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             } else {
                 continue;
             }
+        } else if let Some(copy) = tag.and_then(SessionCopyTag::parse) {
+            if !live(&units, copy.unit, copy.attempt) {
+                (copy.unit, copy.attempt, CLAIM_NOT_LIVE)
+            } else if !open_sessions.contains(&copy.effect) {
+                (copy.unit, copy.attempt, SESSION_ENDED)
+            } else {
+                continue;
+            }
         } else if let Some(started) = tag.and_then(SessionJobTag::parse) {
             if !live(&units, started.unit, started.attempt) {
                 (started.unit, started.attempt, CLAIM_NOT_LIVE)
@@ -360,7 +417,33 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 })
         })
         .collect();
+    let running: Vec<Job> = jobs
+        .list(None)?
+        .into_iter()
+        .filter(|job| !job.state.is_final())
+        .collect();
     drop(jobs);
+    let copies = FilesCopy::of_units(&setup.state_dir)?;
+    let open_once_listed = self::open_sessions(setup.store)?;
+    for copy in copies {
+        let Some((unit, attempt, effect)) = copy.session() else {
+            continue;
+        };
+        let open = live(&units, unit, attempt) && open_once_listed.contains(&effect);
+        if open || running.iter().any(|job| copy.is_worked_by(job)) {
+            continue;
+        }
+        copy.remove(&setup.repo.root)?;
+        tracing::info!(
+            name: "tidy.removed",
+            unit = unit.0,
+            attempt,
+            effect,
+            path = %copy.dir().display(),
+            "tidy.removed"
+        );
+        tidied.removed.push(copy.dir());
+    }
     for (run, path) in session_places(&setup.state_dir)? {
         let prefix = match &run {
             Place::Check(run) => {
@@ -1272,7 +1355,7 @@ fn unheld(file: File, path: PathBuf) -> Result<bool, Error> {
     }
 }
 
-fn name_lock(state_dir: &Path, under: &str, holder: &str) -> PathBuf {
+pub(crate) fn name_lock(state_dir: &Path, under: &str, holder: &str) -> PathBuf {
     state_dir.join(under).join(format!("{holder}.lock"))
 }
 
@@ -1380,7 +1463,9 @@ mod tests {
     use machines::unit::State;
     use tracker::{Unit, UnitId};
 
-    use super::{CheckRunTag, SessionJobTag, StepTag, being_landed, live, work_tree_of};
+    use super::{
+        CheckRunTag, SessionCopyTag, SessionJobTag, StepTag, being_landed, live, work_tree_of,
+    };
 
     #[test]
     fn dropping_a_name_guard_releases_the_lock_even_with_an_inherited_descriptor() {
@@ -1429,6 +1514,7 @@ mod tests {
             CheckRunTag::of_check(unit, claim.attempt, 9, 0) + "1",
             SessionJobTag::of_offered(unit, claim.attempt, 9, 0) + "1",
             crate::session_build::SessionBuildTag::of_key(unit, claim.attempt, 9, "k") + "1",
+            SessionCopyTag::of_session((unit, claim.attempt, 9)) + "1",
         ];
         let mut id = 0;
         for tag in &tags {

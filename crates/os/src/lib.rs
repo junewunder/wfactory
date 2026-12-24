@@ -11,6 +11,7 @@ mod disk;
 mod disk_use;
 mod executable;
 mod fence;
+mod followed;
 mod held;
 mod kept_digests;
 mod launch;

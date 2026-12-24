@@ -182,6 +182,111 @@ fn sleep_runs_with_a_pid_until_stopped() {
     );
 }
 
+const WAITS_FOR_THE_WORD: &str = "until [ -e go ]; do sleep 0.05; done";
+
+fn counts_calls(unit: &mut Unit) -> std::path::PathBuf {
+    let calls = unit.dir.path().join("calls");
+    let counting = unit.dir.path().join("systemctl");
+    let script = format!(
+        "#!/bin/sh\necho \"$2\" >> '{}'\nexec systemctl \"$@\"\n",
+        calls.display()
+    );
+    os::write_program(&counting, script).unwrap();
+    unit.os = unit.os.clone().with_systemctl(counting);
+    calls
+}
+
+#[test]
+fn however_often_a_running_job_is_looked_at_systemd_is_asked_no_more_until_it_ends() {
+    let mut unit = Unit::new("followed");
+    let calls = counts_calls(&mut unit);
+    unit.start(&["sh", "-c", &format!("{WAITS_FOR_THE_WORD}; exit 3")]);
+    let Observed::Running { pid, .. } = unit.until(|seen| matches!(seen, Observed::Running { .. }))
+    else {
+        panic!("not running");
+    };
+    let asked_to_find_it_running = std::fs::read_to_string(&calls).unwrap();
+    for _ in 0..50 {
+        let seen = unit.observe();
+        assert!(
+            matches!(seen, Observed::Running { pid: same, memory_in_use: Some(InUse { with_files: 1.., held: Some(1..) }) } if same == pid),
+            "{seen:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        asked_to_find_it_running,
+        "systemd's user manager answers all jobs of the machine one at a time: look at the main process it named, and ask again once that is gone"
+    );
+    std::fs::write(unit.dir.path().join("go"), "").unwrap();
+    assert_eq!(unit.ended().how, How::Exited { code: 3 });
+}
+
+#[test]
+fn a_followed_job_ends_as_one_who_never_followed_it_sees_it_end() {
+    let kill = |unit: &Unit, pid: u32| {
+        let pid = pid.to_string();
+        std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .current_dir(unit.dir.path())
+            .status()
+            .unwrap()
+    };
+    let word = |unit: &Unit, _: u32| std::fs::write(unit.dir.path().join("go"), "").unwrap();
+    let nothing = |_: &Unit, _: u32| {};
+    let limited = |unit: &Unit| JobSpec {
+        time_limit: Some(Duration::from_secs(1)),
+        ..unit.spec(&["sleep", "60"])
+    };
+    let greedy = |unit: &Unit| JobSpec {
+        memory_max: Some(20 << 20),
+        ..unit.spec(&[
+            "sh",
+            "-c",
+            &format!("{WAITS_FOR_THE_WORD}; exec tail /dev/zero"),
+        ])
+    };
+    let sleeps = |unit: &Unit| unit.spec(&["sleep", "60"]);
+    let ended = |what: &str,
+                 spec: &dyn Fn(&Unit) -> JobSpec,
+                 act: &dyn Fn(&Unit, u32),
+                 is: &dyn Fn(&End) -> bool| {
+        let unit = Unit::new(what);
+        unit.os.start(&spec(&unit)).unwrap();
+        let first_seen =
+            unit.until(|seen| matches!(seen, Observed::Running { .. } | Observed::Ended(_)));
+        if let Observed::Running { pid, .. } = first_seen {
+            act(&unit, pid);
+        }
+        let end = unit.ended();
+        assert!(is(&end), "{what}: {end:?}");
+        assert_eq!(
+            Systemd::new().observe(&unit.name),
+            Observed::Ended(end),
+            "{what}"
+        );
+    };
+    ended(
+        "killed",
+        &sleeps,
+        &|unit, pid| assert!(kill(unit, pid).success()),
+        &|end| end.how == How::Signaled { signal: 9 },
+    );
+    ended("limited", &limited, &nothing, &|end| end.timed_out);
+    ended("greedy", &greedy, &word, &|end| end.how == How::OutOfMemory);
+}
+
+#[test]
+fn a_followed_job_someone_else_stops_is_seen_gone() {
+    let unit = Unit::new("elsewhere");
+    unit.start(&["sleep", "60"]);
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let elsewhere = Systemd::new();
+    elsewhere.stop(&unit.name).unwrap();
+    unit.until(|seen| *seen == Observed::Absent);
+    until(&elsewhere, &unit.name, |seen| *seen == Observed::Absent);
+}
+
 #[test]
 fn a_shell_that_kills_itself_is_signaled_9_so_dollars_reach_it() {
     let unit = Unit::new("kill9");

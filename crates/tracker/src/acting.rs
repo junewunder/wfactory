@@ -3,8 +3,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use strum::{Display, EnumIter};
 
 use crate::{
-    Error, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR, Question,
-    Run, STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
+    Error, Exemption, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR,
+    Question, Run, STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
 };
 
 pub const OWNER_ACTED_EVENT: &str = "owner.acted";
@@ -30,6 +30,8 @@ pub enum OwnerAction {
     SetLaneGoal,
     ReadLaneGoal,
     EndGoalLane,
+    Exempt,
+    Unexempt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +132,7 @@ pub(crate) enum Stood<'a> {
         before: Option<&'a GoalLane>,
         after: &'a GoalLane,
     },
+    Exemption(&'a Exemption),
 }
 
 pub(crate) fn log_owner_action(
@@ -145,12 +148,14 @@ pub(crate) fn log_owner_action(
             .collect::<Vec<_>>()
             .join(" ")
     });
-    let (mut unit, mut question, mut run, mut goal_lane) = (None, None, None, None);
+    let (mut unit, mut question, mut run, mut goal_lane, mut exemption) =
+        (None, None, None, None, None);
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
         Stood::Run { before, after } => run = Some((*before, *after)),
         Stood::GoalLane { before, after } => goal_lane = Some((*before, *after)),
+        Stood::Exemption(stood) => exemption = Some(*stood),
     }
     let goal_before = goal_lane.and_then(|(before, _)| before);
     let goal_after = goal_lane.map(|(_, after)| after);
@@ -166,14 +171,19 @@ pub(crate) fn log_owner_action(
         action = %action,
         reason,
         grant,
-        unit = unit.map(|unit| unit.id.0),
+        unit = unit
+            .map(|unit| unit.id)
+            .or(exemption.and_then(|exemption| exemption.unit))
+            .map(|unit| unit.0),
+        key = exemption.map(|exemption| exemption.key.as_str()),
         question = question.map(|question| question.id.0),
         run = after
             .map(|run| run.id.0)
             .or(goal_after.map(|lane| lane.run.0)),
         title = unit
             .map(|unit| unit.title.as_str())
-            .or(question.map(|question| question.title.as_str())),
+            .or(question.map(|question| question.title.as_str()))
+            .or(exemption.and_then(|exemption| exemption.title.as_deref())),
         state = unit.map(|unit| unit.state.to_string()),
         latest_note = unit.and_then(|unit| unit.latest_note.as_deref()),
         lanes_before = before.map(|run| run.lanes),

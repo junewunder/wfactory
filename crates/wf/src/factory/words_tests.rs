@@ -120,7 +120,6 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
             repo: lane::Repo::new(dir),
-            copies: lane::OwnerCopies::new(),
             session_lock: None,
             opened: None,
             hands_over_to: None,
@@ -141,7 +140,8 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         unanswered: lane::Unanswered::new(),
         prepare: None,
         instructions_unheard: false,
-        new_tests_command: Vec::new(),
+        copies: lane::FilesCopies::new(),
+        proving: crate::new_tests::Proving::default(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();

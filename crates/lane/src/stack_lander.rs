@@ -654,9 +654,10 @@ impl StackLander {
 
     fn say_nothing_is_checked(&self) {
         let conflicts = self.conflicts.as_ref();
-        let news = conflicts.is_some_and(Conflicts::has_news);
+        let now = (self.read_clock)();
+        let news = conflicts.is_some_and(|conflicts| conflicts.has_news(now));
         let all_said = conflicts.is_some_and(|conflicts| !conflicts.a_stack_is_checked())
-            && (self.read_clock)() < self.say_again_at.get();
+            && now < self.say_again_at.get();
         if news || (self.may_have_said_so.get() && !all_said) {
             self.say_what_is_checked(&[]);
         }
@@ -666,8 +667,10 @@ impl StackLander {
         if let Some(said) = self.says_it_runs.get() {
             self.say_it_runs(said.looks_every);
         }
-        let news = self.conflicts.as_ref().is_some_and(Conflicts::has_news);
-        let due = !on.is_empty() && (self.read_clock)() >= self.say_again_at.get();
+        let now = (self.read_clock)();
+        let conflicts = self.conflicts.as_ref();
+        let news = conflicts.is_some_and(|conflicts| conflicts.has_news(now));
+        let due = !on.is_empty() && now >= self.say_again_at.get();
         if news || due {
             self.say_what_is_checked(on);
         }
@@ -1482,9 +1485,8 @@ impl StackLander {
         let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
         let mut body = format!(
-            "body=The stack lander merged {} onto {} at {base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
-            one.head(),
-            self.repo.branch,
+            "body={}{base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
+            merged_onto_the_branch(one.head(), &self.repo.branch),
             output.trim_end()
         );
         if one.is_handed_over() {
@@ -1564,6 +1566,19 @@ impl StackLander {
             None => output,
         }
     }
+}
+
+fn merged_onto_the_branch(head: &str, branch: &str) -> String {
+    format!("The stack lander merged {head} onto {branch} at ")
+}
+
+pub(crate) fn failed_onto<'c>(comment: &'c str, head: &str, branch: &str) -> Option<&'c str> {
+    let (base, _) = comment
+        .strip_prefix(&merged_onto_the_branch(head, branch))?
+        .split_once(", and the gate failed there")?;
+    base.bytes()
+        .all(|byte| byte.is_ascii_hexdigit())
+        .then_some(base)
 }
 
 fn to_try_again(first: &str, number: u64) -> String {

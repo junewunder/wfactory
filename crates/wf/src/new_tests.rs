@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    CopyAsk, CopyRun, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NEW_TESTS_TOOL, OwnerCopies, OwnerCopy,
-    OwnerScope, Run, Unanswered, shell_join,
+    CopiedFor, CopyAsk, CopyRun, DEFAULT_CHECK_WAIT, FilesCopies, FilesCopy, MAX_CHECK_WAIT,
+    NEW_TESTS_TOOL, Run, Unanswered, shell_join,
 };
 use proof::{NewTests, Reading, new_tests, readings_table, tests_added};
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ pub fn prove_in_a_copy(
     command: &[OsString],
 ) -> anyhow::Result<ExitCode> {
     let dir = std::env::current_dir().context("cannot read the current directory")?;
-    let copy = OwnerCopy::at(state_dir, &dir).with_context(|| {
+    let copy = FilesCopy::at(state_dir, &dir).with_context(|| {
         format!(
             "{} is no copy the {NEW_TESTS_TOOL} tool made, and this command removes the tree it runs in: call the tool instead",
             dir.display()
@@ -88,11 +88,41 @@ pub fn prove_in_a_copy(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
-    let checks = scope.check_names();
+#[derive(Debug, Clone, Default)]
+pub struct Proving {
+    pub command: Vec<String>,
+    pub in_owners_sessions: bool,
+    pub remote: String,
+    pub branch: String,
+}
+
+fn names(may_prove: &[Run]) -> Vec<&str> {
+    may_prove.iter().map(|run| run.name.as_str()).collect()
+}
+
+pub fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
+    let may_prove = copied_for.may_prove();
+    let checks = names(&may_prove);
+    let (files, base) = match copied_for {
+        CopiedFor::Owner(_) => (
+            "This checkout",
+            json!({
+                "type": "string",
+                "default": THE_LAST_COMMIT,
+                "description": "The revision the change is counted from. Left out, it is the last commit, so the change is what is uncommitted. For work already committed, give the commit before it"
+            }),
+        ),
+        CopiedFor::Unit(_) => (
+            "The work tree",
+            json!({
+                "type": "string",
+                "description": "The revision the change is counted from. Left out, it is where this unit's own changes begin, so the change is all of the unit's work, committed or not"
+            }),
+        ),
+    };
     let mut tool = json!({
         "name": NEW_TESTS_TOOL,
-        "description": "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change. It runs the check's command twice on a copy of this checkout's files as they stand, uncommitted ones included, once as they are and once with everything but the tests taken back to base, and answers with a reading for each new test. This checkout, its index and its stash are not touched, so go on working meanwhile. It reads Rust tests, from output lines such as `test NAME ... ok`. With no new test it runs nothing. If still running, call new_tests again with the same check, target and base to keep waiting. Never poll with sleep in Bash.",
+        "description": format!("Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change. It runs the check's command twice on a copy of the files as they stand, uncommitted ones included, once as they are and once with everything but the tests taken back to base, and answers with a reading for each new test. {files}, its index and its stash are not touched, so go on working meanwhile, and never take your change out by hand to see a test fail. It reads Rust tests, from output lines such as `test NAME ... ok`. With no new test it runs nothing. If still running, call new_tests again with the same check, target and base to keep waiting. Never poll with sleep in Bash."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -101,11 +131,7 @@ pub fn tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
                     "enum": checks,
                     "description": "The check whose command runs the new tests. The command must go on after a failure, as cargo test does with --no-fail-fast"
                 },
-                "base": {
-                    "type": "string",
-                    "default": THE_LAST_COMMIT,
-                    "description": "The revision the change is counted from. Left out, it is the last commit, so the change is what is uncommitted. For work already committed, give the commit before it"
-                },
+                "base": base,
                 "wait_seconds": {
                     "type": "integer",
                     "minimum": 0,
@@ -138,6 +164,17 @@ pub fn tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
 }
 
 impl Server<'_> {
+    pub(crate) fn proves_new_tests_for(&self) -> Option<CopiedFor> {
+        match &self.session {
+            Served::Lane(scope) if scope.ask.may_prove.is_empty() => None,
+            Served::Lane(scope) => Some(CopiedFor::Unit(scope.clone())),
+            Served::Owner(owner) => self
+                .proving
+                .in_owners_sessions
+                .then(|| CopiedFor::Owner(Box::new(owner.scope.clone()))),
+        }
+    }
+
     pub(crate) fn new_tests(&mut self, arguments: Value) -> Answer {
         match self.hold() {
             Ok(None) => {}
@@ -149,39 +186,35 @@ impl Server<'_> {
             }
             Err(text) => return Answer::refused(text),
         }
-        let Served::Owner(owner) = &mut self.session else {
-            return Answer::refused(format!("{NEW_TESTS_TOOL} is for a session with no unit"));
+        let Some(copied_for) = self.proves_new_tests_for() else {
+            return Answer::refused(format!("{NEW_TESTS_TOOL} is not offered to this session"));
         };
-        let scope = owner.scope.clone();
-        let mut copies = std::mem::take(&mut owner.copies);
+        let mut copies = std::mem::take(&mut self.copies);
         let mut unanswered = std::mem::take(&mut self.unanswered);
-        let answer = self.new_tests_in(&scope, &mut copies, &mut unanswered, arguments);
+        let answer = self.new_tests_in(&copied_for, &mut copies, &mut unanswered, arguments);
         self.unanswered = unanswered;
-        if let Served::Owner(owner) = &mut self.session {
-            owner.copies = copies;
-        }
+        self.copies = copies;
         answer.unwrap_or_else(Answer::refused)
     }
 
     fn new_tests_in(
         &mut self,
-        scope: &OwnerScope,
-        copies: &mut OwnerCopies,
+        scope: &CopiedFor,
+        copies: &mut FilesCopies,
         unanswered: &mut Unanswered,
         arguments: Value,
     ) -> Result<Answer, String> {
+        let may_prove = scope.may_prove();
         let shape = format!(
             "{NEW_TESTS_TOOL} takes check, one of: {}; target, for a check that needs one; base, a revision; wait_seconds, from 0 to {}; and restart, true or false",
-            scope.check_names().join(", "),
+            names(&may_prove).join(", "),
             MAX_CHECK_WAIT.as_secs()
         );
         let args: NewTestsArgs =
             serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
         let wait = crate::owner_take::waited(args.wait_seconds, &shape)?;
-        let check = scope
-            .may_run
+        let check = may_prove
             .iter()
-            .map(|check| &check.run)
             .find(|check| check.name == args.check)
             .ok_or_else(|| format!("{shape}: {:?} is no check here", args.check))?;
         let more = target_args(
@@ -192,9 +225,8 @@ impl Server<'_> {
                 name: &args.check,
                 target: args.target.as_deref(),
             },
-            &scope.checkout,
+            scope.files_in(),
         )?;
-        let base = args.base.as_deref().unwrap_or(THE_LAST_COMMIT);
         let command = [check.command.clone(), more].concat();
         let shown = shell_join(&command);
         let mut run = Run {
@@ -208,7 +240,7 @@ impl Server<'_> {
             .collect::<Vec<_>>()
             .join(" "),
             time_limit: check.time_limit.saturating_mul(RUNS_OF_THE_COMMAND),
-            ..Run::from(check)
+            ..check.clone()
         };
         let asked = serde_json::to_string(&args).map_err(|error| error.to_string())?;
         let lane_error = |error: lane::Error| error.to_string();
@@ -232,14 +264,27 @@ impl Server<'_> {
                         .map_err(lane_error)?;
                 }
                 let files = scope.files_as_they_stand().map_err(lane_error)?;
-                let added = tests_added(&scope.checkout, base, &files)
+                let base = match (&args.base, scope) {
+                    (Some(base), _) => base.clone(),
+                    (None, CopiedFor::Owner(_)) => THE_LAST_COMMIT.to_owned(),
+                    (None, CopiedFor::Unit(session)) => session
+                        .own_changes_start(&self.proving.remote, &self.proving.branch)
+                        .map_err(lane_error)?,
+                };
+                let added = tests_added(scope.files_in(), &base, &files)
                     .map_err(|error| format!("{error:#}"))?;
                 if added.tests == 0 {
+                    let committed = match (&args.base, scope) {
+                        (None, CopiedFor::Unit(_)) => "",
+                        _ => {
+                            " For tests that are committed already, give base the commit before them."
+                        }
+                    };
                     return Ok(Answer::ok(format!(
-                        "The files as they stand add no test to {base}, so nothing was run. For tests that are committed already, give base the commit before them."
+                        "The files as they stand add no test to {base}, so nothing was run.{committed}"
                     )));
                 }
-                run.command = [self.new_tests_command.clone(), vec![added.base]].concat();
+                run.command = [self.proving.command.clone(), vec![added.base]].concat();
                 run.command.push(String::from("--"));
                 run.command.extend(command);
                 scope.run_in_a_copy(
@@ -265,7 +310,7 @@ impl Server<'_> {
         };
         let since = match (read_on, scope.files_as_they_stand()) {
             (Some(files), Ok(now)) if now != *files => {
-                " The checkout's files have changed since the copy was made, and this says nothing about the change."
+                " The files have changed since the copy was made, and this says nothing about the change."
             }
             _ => "",
         };
