@@ -1137,6 +1137,56 @@ fn a_second_conflict_keeps_its_files_still_until_it_lands_and_only_those_files()
 }
 
 #[test]
+fn conflicts_github_names_count_where_nothing_settles_them() {
+    let queue = Queue::new();
+    let mut lander = queue.plain_lander();
+    let mut round = || queue.round(&mut lander, &mut || {});
+    let (repaired, _) = queue.adds("repaired");
+    queue.main_adds("moved");
+    assert!(round().did_nothing());
+    queue.repairs_adding(repaired, "repaired");
+    queue.main_adds("moved again");
+    let text = format!("newer\n{}\n", queue.file(LIST));
+    let (newer, _) = queue.finishes("newer", LIST, &text);
+    let (beside, _) = queue.finishes("beside", "other.txt", "other");
+    assert_eq!(round().landed[0].pull_requests, [beside]);
+    assert!(round().landed.is_empty());
+    queue.repairs_adding(repaired, "repaired");
+    assert_eq!(round().landed[0].pull_requests, [repaired]);
+    assert_eq!(round().landed[0].pull_requests, [newer]);
+}
+
+#[test]
+fn one_set_apart_holds_nothing_back_in_the_lander_or_the_settler() {
+    let queue = Queue::new();
+    let repaired = queue.conflicts_on_two_heads("repaired");
+    let clock = || Timestamp::UNIX_EPOCH;
+    let mut lander = queue.lander().reads_clock_with(clock);
+    let mut settler = queue.settler();
+    queue.round(&mut lander, &mut || {});
+    let (newer, _) = queue.adds("newer");
+    let round = queue.round(&mut lander, &mut || {});
+    assert!(!round.conflicts.contains_key(&newer), "it is held back");
+    queue.repairs_adding(repaired, "repaired");
+    let killed_with_it = |asked: &ToGate<'_>| {
+        Ok::<_, Error>(if asked.pull_requests.is_empty() {
+            Gated::Passed { job: JobId(1) }
+        } else {
+            let why = String::from("killed for memory");
+            Gated::NoVerdict { why }
+        })
+    };
+    let round = lander.round(&mut { killed_with_it }).unwrap();
+    assert!(round.without_a_verdict.contains_key(&repaired), "{round:?}");
+    let settled = Turn::Settled {
+        pull_request: newer,
+    };
+    assert_eq!(turn(&mut settler, keeps_both), settled);
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [newer]);
+}
+
+#[test]
 fn closing_the_repaired_one_or_the_limit_lets_those_held_back_land() {
     for closed in [true, false] {
         let queue = Queue::new();
@@ -1257,4 +1307,32 @@ fn a_file_a_resolver_settles_is_not_kept_still() {
     let round = queue.round(&mut resolves(), &mut || {});
     assert_eq!(round.landed[0].pull_requests, [listing]);
     assert_eq!(queue.gh.state_of(list), "OPEN");
+}
+
+#[test]
+fn a_conflict_only_in_files_a_resolver_settles_keeps_nothing_still() {
+    let queue = Queue::new();
+    let origin = &queue.harness.origin;
+    let fails = Resolver::writes_again("listing", LISTING, "sh", ["-c", "exit 1"]);
+    let mut lander = queue.lander().resolve_with(vec![fails]);
+    support::push_elsewhere(origin, LISTING, "old\n");
+    let branch = "chat/listed";
+    let mut tip = support::remote_head(&queue.harness);
+    support::commits_straight_to(origin, branch, &tip, LISTING, "mine\n");
+    let handed = queue.gh.opened(branch, "listed");
+    let repo = Repo::new(&queue.harness.root);
+    for moved in ["moved", "moved again"] {
+        lane::hand_over(&queue.gh.shared(), &repo, handed, Timestamp::UNIX_EPOCH)
+            .unwrap()
+            .unwrap();
+        support::push_elsewhere(origin, LISTING, &format!("{moved}\n"));
+        let round = queue.round(&mut lander, &mut || {});
+        assert_eq!(round.sent_back, [handed], "{round:?}");
+        tip = support::remote_head(&queue.harness);
+        let text = format!("{moved} mine\n");
+        support::commits_straight_to(origin, branch, &tip, LISTING, &text);
+    }
+    let (newer, _) = queue.finishes("newer", LISTING, "newer\n");
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [newer]);
 }

@@ -705,6 +705,7 @@ impl StackLander {
                     (Base::Passes | Base::Fails, Gated::NoVerdict { why }) => {
                         tracing::warn!(name: "stack_lander.set_apart", pull_request = one.number(), head = one.head(), base = stack.base, why, "stack_lander.set_apart");
                         self.set_apart.insert(one.key(), stack.base.clone());
+                        self.frees_what_is_set_apart(one.number());
                         if let Some(conflicts) = &self.conflicts {
                             conflicts.sets_apart(one.head());
                         }
@@ -1143,6 +1144,7 @@ impl StackLander {
         let (finished, not_finished) = self.finished_and_not()?;
         let open = finished.iter().chain(&not_finished);
         self.frees_what_closed(&open.map(Finished::number).collect());
+        self.counts_conflicts_github_names(&not_finished)?;
         self.still_to_land = Some(finished.iter().map(Finished::key).collect());
         let (apart, others): (Vec<_>, Vec<_>) = finished
             .into_iter()
@@ -1222,11 +1224,16 @@ impl StackLander {
         Ok(top.code == Some(0) && Path::new(top.stdout.trim_end()) == at)
     }
 
-    fn at_the_branch(&self) -> Result<(PathBuf, String), Error> {
+    fn fetched_tip(&self) -> Result<String, ToolError> {
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
-        let base = self.git.run(root, &["rev-parse", "--verify", &tip])?;
+        self.git.run(root, &["rev-parse", "--verify", &tip])
+    }
+
+    fn at_the_branch(&self) -> Result<(PathBuf, String), Error> {
+        let root = &self.repo.root;
+        let base = self.fetched_tip()?;
         let tree = self.tree();
         if !self.is_a_work_tree(&tree)? {
             let trees = hold_trees(&self.state_dir)?;

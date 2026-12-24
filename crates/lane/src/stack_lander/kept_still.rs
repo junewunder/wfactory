@@ -173,13 +173,61 @@ impl StackLander {
     }
 
     pub(super) fn conflicts_at_this_head(&mut self, one: &Finished, conflicted: &[String]) {
-        let settles = |file: &&String| self.resolvers.iter().any(|by| by.settles(file));
+        let settles = |file: &str| self.resolvers.iter().any(|by| by.settles(file));
         let mut files = conflicted.to_vec();
-        files.retain(|file| !settles(&file));
-        if files.is_empty() {
-            files = conflicted.to_vec();
+        files.retain(|file| !settles(file));
+        if files.is_empty() || self.set_apart.contains_key(&one.key()) {
+            return;
         }
         self.change_kept_still(|kept, now| kept.conflicts(one.key(), files, now));
+    }
+
+    pub(super) fn counts_conflicts_github_names(
+        &mut self,
+        not_finished: &[Finished],
+    ) -> Result<(), Error> {
+        let only_conflicts = |one: &&Finished| {
+            let mut but_for_its_conflict = (*one).clone();
+            but_for_its_conflict.a_merge_tells_whether_it_conflicts();
+            !self.may_land(one) && self.may_land(&but_for_its_conflict)
+        };
+        let conflicting: Vec<&Finished> = not_finished.iter().filter(only_conflicts).collect();
+        if conflicting.is_empty() {
+            return Ok(());
+        }
+        let base = self.fetched_tip()?;
+        for one in conflicting {
+            let conflicted = self.conflicts_onto(&base, one.head())?;
+            self.conflicts_at_this_head(one, &conflicted);
+        }
+        Ok(())
+    }
+
+    fn conflicts_onto(&self, base: &str, head: &str) -> Result<Vec<String>, Error> {
+        let root = &self.repo.root;
+        let commit = format!("{head}^{{commit}}");
+        if self.git.ran(root, &["cat-file", "-e", &commit])?.code != Some(0) {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["merge-tree", "--write-tree", "--name-only"];
+        args.extend(["--no-messages", "-z", base, head]);
+        let ran = self.git.ran(root, &args)?;
+        match ran.code {
+            Some(0) => Ok(Vec::new()),
+            Some(1) => {
+                let tree_then_files = ran.stdout.split_terminator('\0');
+                Ok(tree_then_files.skip(1).map(str::to_owned).collect())
+            }
+            _ => Err(crate::git::failed(root, &args, &ran).into()),
+        }
+    }
+
+    pub(super) fn frees_what_is_set_apart(&mut self, pull_request: u64) {
+        self.change_kept_still(|kept, now| {
+            kept.ends(now, |one| {
+                (one.pull_request == pull_request).then_some(Event::SetApart)
+            });
+        });
     }
 
     pub(super) fn frees_what_closed(&mut self, open: &BTreeSet<u64>) {

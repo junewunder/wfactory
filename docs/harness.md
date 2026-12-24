@@ -32,7 +32,7 @@ The person the factory works for is its **owner**.
   The stack lander leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   The command named with `Factory::stack_lander_settles_conflicts_with` settles the rest beside the check, for the next stack: it runs in a work tree of its own with the merge under way, onto the stack being checked, and leaves both sides kept and staged.
   A command that exits 3, or leaves markers or unstaged files, leaves that conflict to the pull request's lane.
-  Once a pull request was left out for conflicts at two different heads, the stack lander holds back every other one that changes the files it conflicted in, until it lands, is closed or an hour has passed; the rest land meanwhile.
+  Once a pull request was left out for conflicts at two different heads, the stack lander holds back every other one that changes the files it conflicted in, until it lands, is closed or set apart for getting no verdict alone, or an hour has passed; the rest land meanwhile.
   Files a resolver settles hold nothing back, and of two that conflict so, the first goes first.
   `stack_lander.held_back` in the log names what waits, behind which one and until when.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
