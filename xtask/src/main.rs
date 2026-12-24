@@ -29,6 +29,7 @@ mod worth;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
+use std::thread::ScopedJoinHandle;
 
 use anyhow::{Context, bail};
 use clap::Parser;
@@ -348,27 +349,53 @@ fn run_steps<'a>(
     steps: impl IntoIterator<Item = &'a Step>,
     passed_quickly: Option<&ReliedOn>,
 ) -> anyhow::Result<()> {
-    let mut failed = Vec::new();
-    for step in steps {
-        if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
-            println!(
-                "xtask {verb}: {}: not run again, it passed in {}",
-                step.name,
-                relied_on.told()
-            );
-            continue;
+    let failed = std::thread::scope(|scope| {
+        let mut failed = Vec::new();
+        let mut beside_a_build = Vec::new();
+        for step in steps {
+            if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
+                println!(
+                    "xtask {verb}: {}: not run again, it passed in {}",
+                    step.name,
+                    relied_on.told()
+                );
+                continue;
+            }
+            if step.does == Does::Builds && !failed.is_empty() {
+                break;
+            }
+            println!("xtask {verb}: {}", step.name);
+            if step.does == Does::TestsWithoutABuild {
+                beside_a_build.push((step, scope.spawn(|| step.run(root))));
+                continue;
+            }
+            if let Err(error) = step.run(root) {
+                failed.push((step, error));
+            }
+            if step.does == Does::Builds {
+                failed.extend(failures_of(&mut beside_a_build));
+            }
         }
-        if step.does == Does::Builds && !failed.is_empty() {
-            break;
-        }
-        println!("xtask {verb}: {}", step.name);
-        if let Err(error) = step.run(root) {
-            failed.push((step, error));
-        }
-    }
+        failed.extend(failures_of(&mut beside_a_build));
+        failed
+    });
     reported_together(failed)?;
     println!("xtask {verb}: all passed");
     Ok(())
+}
+
+type RunsBeside<'a, 'scope> = (&'a Step, ScopedJoinHandle<'scope, anyhow::Result<()>>);
+
+fn failures_of<'a>(beside: &mut Vec<RunsBeside<'a, '_>>) -> Vec<(&'a Step, anyhow::Error)> {
+    beside
+        .drain(..)
+        .filter_map(|(step, running)| {
+            let ended = running
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            ended.err().map(|error| (step, error))
+        })
+        .collect()
 }
 
 fn reported_together(failed: Vec<(&Step, anyhow::Error)>) -> anyhow::Result<()> {
@@ -456,6 +483,9 @@ fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
     use super::*;
 
     const LEFT_BY_A_BUILD: &str = "built";
@@ -707,6 +737,38 @@ mod tests {
             Step::tests_without_a_build("bridge test", leaves_a_build),
         ]);
         assert!(error.is_some() && ran_the_test, "{error:?}");
+    }
+
+    #[test]
+    fn a_test_that_needs_no_build_runs_beside_the_first_build_and_its_failure_stops_the_next() {
+        static BUILD_BEGAN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+        fn build_begins(_: &Path) -> anyhow::Result<()> {
+            *BUILD_BEGAN.0.lock().unwrap() = true;
+            BUILD_BEGAN.1.notify_all();
+            Ok(())
+        }
+        fn fails_once_the_build_began(_: &Path) -> anyhow::Result<()> {
+            let began = BUILD_BEGAN.0.lock().unwrap();
+            let (began, _) = BUILD_BEGAN
+                .1
+                .wait_timeout_while(began, Duration::from_secs(20), |began| !*began)
+                .unwrap();
+            if *began {
+                bail!("the bridge is broken")
+            }
+            bail!("no build began beside the test")
+        }
+        let (error, tests_ran) = ran(&[
+            Step::tests_without_a_build("bridge test", fails_once_the_build_began),
+            Step::builds("cargo clippy", build_begins),
+            Step::builds("tests", leaves_a_build),
+        ]);
+        let error = error.unwrap().to_string();
+        assert!(
+            error.contains("bridge test: the bridge is broken"),
+            "{error}"
+        );
+        assert!(!tests_ran, "the tests ran after a failed bridge test");
     }
 
     #[test]
