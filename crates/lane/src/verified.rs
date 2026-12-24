@@ -77,6 +77,13 @@ pub enum RanTo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettledNothing {
+    pub why: String,
+    pub at: Timestamp,
+    pub run: Option<KeptRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum NotCheckedSince {
     NeverRan,
@@ -84,6 +91,12 @@ pub enum NotCheckedSince {
         ran: RanTo,
         at: Timestamp,
         files_changed_since: Option<usize>,
+        run: Option<KeptRun>,
+    },
+    RanOnFilesFromElsewhere {
+        ran: RanTo,
+        at: Timestamp,
+        files_that_differ: Option<usize>,
         run: Option<KeptRun>,
     },
     RanOnUnknownFiles {
@@ -103,6 +116,7 @@ pub enum NotCheckedSince {
     PassSetAside {
         at: Timestamp,
         run: Option<KeptRun>,
+        later: Option<SettledNothing>,
     },
     NotHeardYet {
         job: JobId,

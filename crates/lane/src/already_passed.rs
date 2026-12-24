@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use jobs::{JobId, load_job};
+use jobs::{Job, JobId, load_job};
 use os::Os;
 use rusqlite::params;
 use store::Store;
@@ -103,13 +103,14 @@ fn latest_session_verdict(
 ) -> Result<Option<LatestVerdict>, Error> {
     let runs = session_runs(store, check, |started_on| started_on == tree)?;
     Ok(latest_of(runs.into_iter().filter_map(|run| {
-        let failed = matches!(run.judged, Judged::Fail { .. });
+        let (at, judged) = run.ended?;
+        let failed = matches!(judged, Judged::Fail { .. });
         (run.passed_on_its_files || failed).then_some(LatestVerdict {
             passed: run.passed_on_its_files,
             run: EarlierPass {
                 unit: run.unit,
-                job: Some(run.job),
-                at: run.at,
+                job: Some(run.job.id),
+                at,
             },
         })
     })))
@@ -117,11 +118,10 @@ fn latest_session_verdict(
 
 pub(crate) struct SessionRun {
     pub(crate) unit: UnitId,
-    pub(crate) job: JobId,
+    pub(crate) job: Job,
     pub(crate) started_on: String,
     pub(crate) passed_on_its_files: bool,
-    pub(crate) judged: Judged,
-    pub(crate) at: Timestamp,
+    pub(crate) ended: Option<(Timestamp, Judged)>,
 }
 
 pub(crate) fn session_runs(
@@ -146,17 +146,22 @@ pub(crate) fn session_runs(
             continue;
         }
         let job = load_job(store.sql()?, JobId(job))?;
-        let Some(at) = job.ended_at else {
-            continue;
+        let ended = match job.ended_at {
+            None => None,
+            Some(at) => {
+                let (ending, stopped_past_limit) = ended_job(&job, store)?;
+                Some((
+                    at,
+                    verdict_of(&ending, stopped_past_limit, check.time_limit),
+                ))
+            }
         };
-        let (ending, stopped_past_limit) = ended_job(&job, store)?;
         runs.push(SessionRun {
             unit: UnitId(unit),
-            job: job.id,
+            job,
             started_on,
             passed_on_its_files,
-            judged: verdict_of(&ending, stopped_past_limit, check.time_limit),
-            at,
+            ended,
         });
     }
     Ok(runs)

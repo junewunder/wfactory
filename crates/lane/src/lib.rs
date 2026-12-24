@@ -331,7 +331,7 @@ pub use crate::usage::{
 };
 pub use crate::verified::{
     AskedAbout, CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo,
-    VERIFIED_PARTS, Verified, VerifiedLine, VerifiedPart,
+    SettledNothing, VERIFIED_PARTS, Verified, VerifiedLine, VerifiedPart,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};

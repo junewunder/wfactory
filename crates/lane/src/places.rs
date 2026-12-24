@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -9,7 +10,7 @@ const THE_CHECKOUT: &str = "the checkout";
 const LINE_BREAKS: [char; 7] = [
     '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
 ];
-const QUOTES: [char; 3] = ['"', '\'', '`'];
+const CLIMBS_OUT: &str = "../";
 const ENDS_A_SENTENCE_OR_EMPHASIS: [char; 5] = ['.', '!', '?', '*', '_'];
 const LEADS_IN: [char; 3] = ['*', '_', '+'];
 
@@ -132,8 +133,8 @@ impl Places {
             return Some((shown, path.len() - inside.len()));
         }
         let quoted = before
-            .filter(|before| QUOTES.contains(before))
-            .and_then(|quote| path.find(quote));
+            .and_then(closing)
+            .and_then(|quote| to_its_closing(path, quote).or_else(|| path.find(quote)));
         Some((PATH_OUTSIDE_THE_CHECKOUT, quoted.unwrap_or(named.len())))
     }
 
@@ -161,6 +162,70 @@ impl Places {
         let rest = &in_state[tree.end()..];
         (rest.starts_with('/') || !self.goes_on(rest)).then_some(rest)
     }
+}
+
+fn closing(quote: char) -> Option<char> {
+    match quote {
+        '"' | '\'' | '`' => Some(quote),
+        '\u{2018}' => Some('\u{2019}'),
+        '\u{201c}' => Some('\u{201d}'),
+        _ => None,
+    }
+}
+
+fn to_its_closing(quoted: &str, closes: char) -> Option<usize> {
+    quoted
+        .match_indices(closes)
+        .map(|(at, _)| at)
+        .find(|at| !quoted[at + closes.len_utf8()..].starts_with(char::is_alphanumeric))
+}
+
+fn quoted_around(line: &str, at: usize) -> Option<Range<usize>> {
+    let mut closed = Vec::new();
+    let mut around = None;
+    for (opens, quote) in line[..at].char_indices() {
+        let Some(closes) = closing(quote) else {
+            continue;
+        };
+        if closed.contains(&opens) || line[..opens].ends_with(char::is_alphanumeric) {
+            continue;
+        }
+        let start = opens + quote.len_utf8();
+        let end = to_its_closing(&line[start..], closes).map_or(line.len(), |end| start + end);
+        closed.push(end);
+        if end > at {
+            around = Some(start..end);
+        }
+    }
+    around
+}
+
+fn word_around(line: &str, at: usize) -> Range<usize> {
+    let parts_words = |(space, _): &(usize, &str)| !line[..*space].ends_with('\\');
+    let start = line[..at]
+        .rmatch_indices(' ')
+        .find(parts_words)
+        .map_or(0, |(space, _)| space + 1);
+    let end = line
+        .match_indices(' ')
+        .filter(|(space, _)| *space > at)
+        .find(parts_words)
+        .map_or(line.len(), |(space, _)| space);
+    start..end
+}
+
+pub(crate) fn without_climbing_paths(line: &str) -> String {
+    let mut said = String::new();
+    let mut told = 0;
+    while let Some(ahead) = line[told..].find(CLIMBS_OUT) {
+        let climbs = told + ahead;
+        let path = quoted_around(line, climbs).unwrap_or_else(|| word_around(line, climbs));
+        said.push_str(&line[told..path.start.max(told)]);
+        said.push_str(PATH_OUTSIDE_THE_CHECKOUT);
+        told = path.end;
+    }
+    said.push_str(&line[told..]);
+    said
 }
 
 fn named_part(path: &str) -> &str {

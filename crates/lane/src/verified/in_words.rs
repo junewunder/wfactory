@@ -1,11 +1,13 @@
 use jiff::{SignedDuration, Timestamp};
 
-use super::{CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo, Verified};
+use super::{
+    CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo, SettledNothing,
+    Verified,
+};
 use crate::needed_checks::{FilesOfRun, PATHS_NAMED_PER_CHECK};
-use crate::places::{PATH_OUTSIDE_THE_CHECKOUT, Places};
+use crate::places::{Places, without_climbing_paths};
 
-const CLIMBS_OUT: &str = "../";
-const HEADING: &str = "**What was checked, from wf's own record**";
+const SOURCE: &str = "This is from wf's own record.";
 
 enum Reader<'a> {
     AtThisMachine,
@@ -17,19 +19,9 @@ impl Reader<'_> {
         let Reader::OfThePullRequest(places) = self else {
             return text.to_owned();
         };
-        let told = places
-            .first_line_without_paths(text)
-            .split(' ')
-            .map(|word| {
-                if word.contains(CLIMBS_OUT) {
-                    PATH_OUTSIDE_THE_CHECKOUT
-                } else {
-                    word
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        in_code(&told)
+        in_code(&without_climbing_paths(
+            &places.first_line_without_paths(text),
+        ))
     }
 
     fn file(&self, path: &str) -> String {
@@ -162,6 +154,26 @@ impl NotCheckedSince {
                     reader.output_of(run.as_ref())
                 )
             }
+            NotCheckedSince::RanOnFilesFromElsewhere {
+                ran,
+                at,
+                files_that_differ,
+                run,
+            } => {
+                let differ = match files_that_differ {
+                    None => String::from(
+                        "which git no longer keeps, so how many files differ is not known",
+                    ),
+                    Some(1) => String::from("1 file differs"),
+                    Some(count) => format!("{count} files differ"),
+                };
+                format!(
+                    "{} at {} on files of neither this checkout nor a commit behind it, {differ}{}",
+                    ran.said(reader),
+                    time(*at),
+                    reader.output_of(run.as_ref())
+                )
+            }
             NotCheckedSince::RanOnUnknownFiles { ran, at, run } => format!(
                 "{} at {}, but which files it ran on is not on record{}",
                 ran.said(reader),
@@ -179,10 +191,31 @@ impl NotCheckedSince {
                 reader.free(why),
                 reader.output_of(run.as_ref())
             ),
-            NotCheckedSince::PassSetAside { at, run } => format!(
+            NotCheckedSince::PassSetAside {
+                at,
+                run,
+                later: None,
+            } => format!(
                 "passed at {}, but a restart set that pass aside and no verdict has come since{}",
                 time(*at),
                 reader.output_of(run.as_ref())
+            ),
+            NotCheckedSince::PassSetAside {
+                at,
+                run,
+                later:
+                    Some(SettledNothing {
+                        why,
+                        at: later_at,
+                        run: later_run,
+                    }),
+            } => format!(
+                "passed at {}, but a restart set that pass aside, and the latest run on these files gave no verdict at {} ({}){}{}",
+                time(*at),
+                time(*later_at),
+                reader.free(why),
+                reader.output_of(run.as_ref()),
+                reader.output_of(later_run.as_ref())
             ),
             NotCheckedSince::NotHeardYet { job, started_on } => {
                 let named = match reader {
@@ -281,13 +314,12 @@ impl Verified {
 
     pub fn for_a_pull_request(&self, places: &Places) -> String {
         if self.changed == 0 {
-            return format!("{HEADING}\n\n{}", self.headline);
+            return format!("**{}**\n\n{SOURCE}", self.headline);
         }
         let mut said = vec![
-            String::from(HEADING),
-            self.headline.clone(),
+            format!("**{}**", self.headline),
             format!(
-                "{} The files as they stand are git tree `{}`.",
+                "{SOURCE} {} The files as they stand are git tree `{}`.",
                 self.change(),
                 self.tree
             ),

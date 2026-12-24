@@ -1,22 +1,38 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use jiff::Timestamp;
 use jobs::{Job, JobId, Jobs, load_job};
 use tracker::{CheckVerdict, RunOnTree, Tracker};
 
-use super::{AskedAbout, KeptRun, RanTo};
+use super::{AskedAbout, KeptRun, RanTo, SettledNothing};
 use crate::already_passed::session_runs;
 use crate::check::{Judged, RunCheck, verdict_of};
 use crate::git::Git;
-use crate::needed_checks::changed_files;
+use crate::needed_checks::{FilesOfRun, changed_files};
 use crate::owner::OwnerJobTag;
+use crate::owner_check::EarlierRun;
 use crate::tools::ended_job;
 use crate::{DEFAULT_GIT_LIMIT, Error};
+
+const PASSED_WHILE_FILES_CHANGED: &str =
+    "passed, but the files changed while it ran, or could not be read when it ended";
 
 pub(super) enum RanOnFiles {
     These,
     Earlier { tree: String },
     Unknown,
+    Elsewhere { tree: String },
+}
+
+impl RanOnFiles {
+    fn nearness(&self) -> u8 {
+        match self {
+            RanOnFiles::These => 2,
+            RanOnFiles::Earlier { .. } | RanOnFiles::Unknown => 1,
+            RanOnFiles::Elsewhere { .. } => 0,
+        }
+    }
 }
 
 pub(super) struct PastRun {
@@ -28,9 +44,15 @@ pub(super) struct PastRun {
     pub(super) failures: Vec<String>,
 }
 
+pub(super) struct NotEnded {
+    launched_at: Timestamp,
+    pub(super) job: JobId,
+    pub(super) started_on: FilesOfRun,
+}
+
 pub(super) enum LastRun {
     Ended(PastRun),
-    NotEnded(JobId),
+    NotEnded(NotEnded),
 }
 
 impl From<Judged> for RanTo {
@@ -43,7 +65,7 @@ impl From<Judged> for RanTo {
     }
 }
 
-fn of_step(run: RunOnTree) -> (String, PastRun) {
+fn of_step(run: RunOnTree, on: RanOnFiles) -> PastRun {
     let why = run
         .why
         .unwrap_or_else(|| String::from("the record gives no reason"));
@@ -52,15 +74,14 @@ fn of_step(run: RunOnTree) -> (String, PastRun) {
         Some(CheckVerdict::Fail) => RanTo::Failed { why },
         None => RanTo::NoVerdict { why },
     };
-    let past = PastRun {
-        on: RanOnFiles::Unknown,
+    PastRun {
+        on,
         files_stayed: true,
         ran,
         at: run.at,
         job: run.job.map(JobId),
         failures: run.failures,
-    };
-    (run.tree, past)
+    }
 }
 
 impl AskedAbout<'_> {
@@ -120,70 +141,143 @@ impl AskedAbout<'_> {
         ))
     }
 
-    pub(super) fn last_run(
+    fn on(&self, tree: String, behind: &BTreeSet<String>, ran_in: Option<&Path>) -> RanOnFiles {
+        if tree == self.tree {
+            RanOnFiles::These
+        } else if behind.contains(&tree) || ran_in.is_some_and(|dir| self.is_this_checkout(dir)) {
+            RanOnFiles::Earlier { tree }
+        } else {
+            RanOnFiles::Elsewhere { tree }
+        }
+    }
+
+    fn is_this_checkout(&self, dir: &Path) -> bool {
+        dir == self.checkout
+            || dir
+                .canonicalize()
+                .is_ok_and(|dir| self.checkout.canonicalize().is_ok_and(|here| here == dir))
+    }
+
+    fn runs_of(
         &mut self,
         check: &RunCheck,
         behind: &BTreeSet<String>,
-    ) -> Result<Option<LastRun>, Error> {
-        let here = self.tree;
-        let bears_on_this = |tree: &str| tree == here || behind.contains(tree);
-        let on = |tree: String| {
-            if tree == here {
-                RanOnFiles::These
-            } else {
-                RanOnFiles::Earlier { tree }
-            }
-        };
-        let mut runs: Vec<PastRun> = Tracker::new(self.store)
-            .runs_on_trees(&check.name, &check.command)?
-            .into_iter()
-            .map(of_step)
-            .filter(|(tree, _)| bears_on_this(tree))
-            .map(|(tree, run)| PastRun {
-                on: on(tree),
-                ..run
-            })
-            .collect();
-        for run in session_runs(self.store, check, bears_on_this)? {
+    ) -> Result<(Vec<PastRun>, Option<NotEnded>), Error> {
+        let mut runs = Vec::new();
+        let mut not_ended = Vec::new();
+        let newest_first = Tracker::new(self.store).runs_on_trees(&check.name, &check.command)?;
+        for run in newest_first.into_iter().rev() {
+            let ran_in = match run.job {
+                Some(job) => Some(load_job(self.store.sql()?, JobId(job))?.spec.dir),
+                None => None,
+            };
+            let on = self.on(run.tree.clone(), behind, ran_in.as_deref());
+            runs.push(of_step(run, on));
+        }
+        for run in session_runs(self.store, check, |_| true)? {
+            let on = self.on(run.started_on, behind, Some(&run.job.spec.dir));
+            let Some((at, judged)) = run.ended else {
+                let started_on = match on {
+                    RanOnFiles::These => FilesOfRun::AsTheyStand,
+                    RanOnFiles::Earlier { .. } => FilesOfRun::ChangedSince,
+                    RanOnFiles::Unknown | RanOnFiles::Elsewhere { .. } => continue,
+                };
+                not_ended.push(NotEnded {
+                    launched_at: run.job.launched_at,
+                    job: run.job.id,
+                    started_on,
+                });
+                continue;
+            };
             runs.push(PastRun {
                 files_stayed: run.passed_on_its_files,
-                on: on(run.started_on),
-                ran: run.judged.into(),
-                at: run.at,
-                job: Some(run.job),
+                on,
+                ran: judged.into(),
+                at,
+                job: Some(run.job.id),
                 failures: Vec::new(),
             });
         }
-        let mut not_ended = None;
         for job in Jobs::new(self.store, self.os).tagged_from(OwnerJobTag::PREFIX)? {
             let of_a_session = job.tag.as_deref().and_then(OwnerJobTag::parse).is_some();
-            if !of_a_session || job.spec.dir != self.checkout || job.spec.command != check.command {
+            if !of_a_session
+                || job.spec.command != check.command
+                || !self.is_this_checkout(&job.spec.dir)
+            {
                 continue;
             }
             let Some(at) = job.ended_at else {
-                not_ended = Some((job.launched_at, job.id)).max(not_ended);
+                not_ended.push(NotEnded {
+                    launched_at: job.launched_at,
+                    job: job.id,
+                    started_on: FilesOfRun::Unknown,
+                });
                 continue;
             };
             let ended_on = self.known.ended_on(job.id);
             runs.push(PastRun {
                 files_stayed: ended_on.is_some_and(|ended| ended.files_stayed),
-                on: ended_on.map_or(RanOnFiles::Unknown, |ended| on(ended.tree.clone())),
+                on: ended_on.map_or(RanOnFiles::Unknown, |ended| {
+                    self.on(ended.tree.clone(), behind, Some(&job.spec.dir))
+                }),
                 ran: self.judged(&job, check)?,
                 at,
                 job: Some(job.id),
                 failures: Vec::new(),
             });
         }
+        let not_ended = not_ended
+            .into_iter()
+            .max_by_key(|run| (run.launched_at, run.job));
+        Ok((runs, not_ended))
+    }
+
+    pub(super) fn last_run(
+        &mut self,
+        check: &RunCheck,
+        behind: &BTreeSet<String>,
+    ) -> Result<Option<LastRun>, Error> {
+        let (runs, not_ended) = self.runs_of(check, behind)?;
         let ended = runs
             .into_iter()
-            .max_by_key(|run| (matches!(run.on, RanOnFiles::These), run.at));
+            .max_by_key(|run| (run.on.nearness(), run.at));
         Ok(match (not_ended, ended) {
-            (Some((launched_at, job)), ended)
-                if ended.as_ref().is_none_or(|ended| ended.at <= launched_at) =>
+            (Some(not_ended), ended)
+                if ended.as_ref().is_none_or(|ended| {
+                    matches!(ended.on, RanOnFiles::Elsewhere { .. })
+                        || ended.at <= not_ended.launched_at
+                }) =>
             {
-                Some(LastRun::NotEnded(job))
+                Some(LastRun::NotEnded(not_ended))
             }
             (_, ended) => ended.map(LastRun::Ended),
         })
+    }
+
+    pub(super) fn settled_nothing_since(
+        &mut self,
+        check: &RunCheck,
+        pass: &EarlierRun,
+    ) -> Result<Option<SettledNothing>, Error> {
+        let (runs, _) = self.runs_of(check, &BTreeSet::new())?;
+        let latest = runs
+            .into_iter()
+            .filter(|run| {
+                matches!(run.on, RanOnFiles::These) && (run.at, run.job) > (pass.at, Some(pass.job))
+            })
+            .max_by_key(|run| (run.at, run.job));
+        let Some(latest) = latest else {
+            return Ok(None);
+        };
+        let why = match latest.ran {
+            RanTo::NoVerdict { why } => why,
+            RanTo::Passed if !latest.files_stayed => String::from(PASSED_WHILE_FILES_CHANGED),
+            RanTo::Passed | RanTo::Failed { .. } => return Ok(None),
+        };
+        Ok(Some(SettledNothing {
+            why,
+            at: latest.at,
+            run: self.kept(latest.job)?,
+        }))
     }
 }

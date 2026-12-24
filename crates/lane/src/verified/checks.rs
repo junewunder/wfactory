@@ -9,7 +9,7 @@ use super::{
 };
 use crate::Error;
 use crate::check::RunCheck;
-use crate::needed_checks::{FilesOfRun, OnTheseFiles};
+use crate::needed_checks::OnTheseFiles;
 use crate::owner_check::EarlierRun;
 use crate::wait::run_ms;
 
@@ -39,6 +39,7 @@ pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Err
             OnTheseFiles::PassSetAside(run) => not_checked(NotCheckedSince::PassSetAside {
                 at: run.at,
                 run: Some(kept(run)),
+                later: about.settled_nothing_since(check, run)?,
             }),
             OnTheseFiles::NotHeardYet { job, started_on } => {
                 not_checked(NotCheckedSince::NotHeardYet {
@@ -53,9 +54,9 @@ pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Err
                 };
                 match about.last_run(check, behind)? {
                     None => not_checked(NotCheckedSince::NeverRan),
-                    Some(LastRun::NotEnded(job)) => not_checked(NotCheckedSince::NotHeardYet {
-                        job,
-                        started_on: FilesOfRun::Unknown,
+                    Some(LastRun::NotEnded(run)) => not_checked(NotCheckedSince::NotHeardYet {
+                        job: run.job,
+                        started_on: run.started_on,
                     }),
                     Some(LastRun::Ended(run)) => about.ran_before(check, run)?,
                 }
@@ -103,11 +104,10 @@ impl AskedAbout<'_> {
         let run = self.kept(past.job)?;
         let at = past.at;
         let reason = match (past.on, past.ran) {
-            (RanOnFiles::These | RanOnFiles::Earlier { .. }, RanTo::Passed)
-                if !past.files_stayed =>
-            {
-                NotCheckedSince::PassedWhileFilesChanged { at, run }
-            }
+            (
+                RanOnFiles::These | RanOnFiles::Earlier { .. } | RanOnFiles::Elsewhere { .. },
+                RanTo::Passed,
+            ) if !past.files_stayed => NotCheckedSince::PassedWhileFilesChanged { at, run },
             (RanOnFiles::These, RanTo::Passed) => {
                 return Ok(VerifiedLine::Checked(CheckedLine {
                     what,
@@ -133,6 +133,12 @@ impl AskedAbout<'_> {
                 ran,
                 at,
                 files_changed_since: self.files_changed_since(&tree)?,
+                run,
+            },
+            (RanOnFiles::Elsewhere { tree }, ran) => NotCheckedSince::RanOnFilesFromElsewhere {
+                ran,
+                at,
+                files_that_differ: self.files_changed_since(&tree)?,
                 run,
             },
             (RanOnFiles::Unknown, ran) => NotCheckedSince::RanOnUnknownFiles { ran, at, run },
