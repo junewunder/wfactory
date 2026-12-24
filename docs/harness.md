@@ -28,7 +28,7 @@ The person the factory works for is its **owner**.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   The command named with `Factory::stack_lander_settles_conflicts_with` settles the rest beside the check, for the next stack: it runs in a work tree of its own with the merge under way, onto the stack being checked, and leaves both sides kept and staged.
-  A command that fails, or leaves markers or unstaged files, leaves that conflict to the pull request's lane.
+  A command that exits 3, or leaves markers or unstaged files, leaves that conflict to the pull request's lane.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
   A directory whose files are numbered, such as change notes or migrations, is named with `Resolver::numbers`: a merge keeps the numbers of the files on the base branch and gives the files the pull request adds the numbers after them, whether or not two names clash.
   A conflict that goes to a session is handed over with those files numbered.
@@ -81,6 +81,8 @@ Everything it promises nothing about is the factory's own Rust.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  A failure the stack lander reports on a commit of the branch that the pull request does not hold yet uses neither: those repairs have their own limit, set with `cx.limit_moved_base_rounds`.
+  When the pull request already holds that commit, nothing moved, and the failure uses one of `rounds`.
   Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.
   A fix that failed the gate stays in the tree for the next session in the same way.
   If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.
@@ -113,8 +115,13 @@ Everything it promises nothing about is the factory's own Rust.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
   While the stack lander checks a stack, a unit on any machine whose pull request is in it at its present head does not resume for a conflict GitHub reports.
   It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
-  With `Factory::stack_lander_settles_conflicts_with` no unit resumes for a conflict while the stack lander says it settles them, until it leaves that head to its lane: when the command fails, when the head conflicts again after 3 tries, or when it would not land it anyway, as with a draft.
-  When the machine has no room for the command for 10 minutes, every conflict goes to its lane until one is settled again.
+  With `Factory::stack_lander_settles_conflicts_with` no unit resumes for a conflict while the stack lander says it settles them, until it leaves that head to its lane: when the command cannot keep both sides, when the head conflicts again after 3 tries, or when it would not land it anyway, as with a draft.
+  The command exits 0 when both sides are kept and 3 when it cannot keep them, and running past its time limit counts as 3.
+  Any other end, or no room for it for 10 minutes, says that the command could not run and nothing about the conflict: the conflict waits, no try is used, and `status` shows the standing fault `settle_command` with the reason.
+  Each start then waits longer than the one before, up to 15 minutes, and a stack lander started again tries at once.
+  Once the command could not run for 10 minutes, every conflict goes to its lane until the command judges one.
+  The next try takes another conflict when there is one, and a conflict goes to its lane when the command cannot run for it again after it judged another.
+  The command gets the stack lander's own state directory in `WF_STATE_DIR`.
   A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
   A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge meanwhile wins.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
@@ -266,6 +273,7 @@ Everything it promises nothing about is the factory's own Rust.
   The value covers `github_read`, the reviews and comments a pull request says back, the log of a run another account started or whose code came from a fork, the titles `status` lists for issues with no unit, and issues taken by a queue or `Issues`.
   A program's own gather asks `Gh::trusted` with the ids of what it read, using `cx.gh()`.
   What wf leaves out it counts, and never quotes or names.
+  When the state directory holds `kept-github-texts.json`, as a trial's does when its case keeps texts, `github_read` answers from that file alone and never runs `gh`.
   If gh's account cannot be told, the step fails.
   Under any setting, a pull request from a fork, or one opened inside another repository, is never taken for a unit's own, even from a branch of the same name.
   A text counts as its writer's and its last editor's.
@@ -323,6 +331,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - an assignment spread across a tracker and its discussion → gather it once per attempt with `cx.gather` and give it to the initial and repair sessions through `Ask::read_first`.
      Use `cx.gather_after_first_session` for updates.
      Each later session and review reads the new input when it has content.
+     To give them every finding the unit's reviews had, over all its attempts, use `cx.gather_after_fixes`, which starts at the number of fixes asked for that you name, also in the first session of a new attempt.
      Replay restores the recorded bytes.
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
@@ -330,8 +339,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit, as an `OwnerCheck` that names the paths it covers if only some changes call for it;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
-   - a test written after its fix, which nobody has seen fail → `Factory::proves_new_tests`, which gives an owner's session with no unit the tool `new_tests`.
-     It runs one of the owner's checks on a copy of the checkout, so give `Factory::owner_check` a check that runs the tests and goes on after a failure, and `Factory::job_target` its name if it needs a target;
+   - a test written after its fix, which nobody has seen fail → the tool `new_tests`, which runs a command that runs the tests and goes on after a failure, on a copy of the session's files.
+     Name the command in `Ask::may_prove` for a lane's session.
+     For an owner's session with no unit, set `Factory::proves_new_tests` and name it as a `Factory::owner_check`.
+     Give `Factory::job_target` its name if it needs a target;
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
@@ -405,7 +416,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A hook that must never idle a lane leaves one of those free.
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.
    An owner's take by key passes such a hold.
+   To let `tracker exempt` pass it too, leave out the issues `tracker::exemptions` returns and still count them as left to take.
+   A scheduled function that hands the queued units it holds to `Tracker::watch_held` gets news once the first in line has been held for more than an hour.
    A hook that fails holds nothing and logs `issue.holds_failed`.
+   What `IssueQueue::listing` returns then has `holds_failed` set: do not hand it to `Tracker::watch_held`, or every hold counts as lifted.
    A queued unit whose issue was closed or lost the label stays queued, and no lane takes it: `status` calls it stale, next to the units held elsewhere by an open pull request, those waiting on prerequisites and the listed issues held back by their blockers or by the factory, and an idle lane's line says which of these left it nothing to take.
    Park or drop stale units.
    Done when a take claims the item the owner expects.

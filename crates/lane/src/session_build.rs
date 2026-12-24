@@ -19,8 +19,8 @@ use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
 use crate::tools::{
-    Budget, CheckRun, CheckRunner, OwnTree, SESSION_ACTOR, SessionScope, past_its_limit, resolve,
-    runs_not_ended,
+    Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
+    resolve, runs_not_ended,
 };
 use crate::{BUILDER_LOST, DEFAULT_GIT_LIMIT, Error, LANDER_HOLDER, PrepareTree};
 
@@ -491,7 +491,7 @@ impl SessionScope {
             &Run::from(build),
             tag.to_string(),
             building.budget,
-            Some(OwnTree { tree, sandbox }),
+            RunIn::Fenced(OwnTree { tree, sandbox }),
         )? {
             Ok(job) => job,
             Err(no_room) => {

@@ -285,3 +285,24 @@ fn decisions_json_keeps_its_documented_shape() {
         path.display()
     );
 }
+
+#[test]
+fn an_exemption_is_listed_by_its_issue_until_that_has_a_unit() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    fixture.act(10, FIRST, "it ends the conflicts", |store, acting| {
+        Tracker::new(store)
+            .acting(acting)
+            .exempt("github:o/r#7", at(10))
+            .unwrap();
+    });
+    let said = fixture.said(&["report", "decisions"]);
+    let line = said.lines().last().unwrap();
+    assert_eq!(
+        line.split_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" "),
+        "overseer-1 exempt github:o/r#7 it ends the conflicts"
+    );
+}

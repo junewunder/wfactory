@@ -879,6 +879,10 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
 }
 
 fn stack_check_faults(fixture: &Fixture, now: Timestamp) -> Vec<crate::status::Fault> {
+    faults(fixture, now, "stack_check")
+}
+
+fn faults(fixture: &Fixture, now: Timestamp, key: &str) -> Vec<crate::status::Fault> {
     let landers = crate::status::Landers {
         branch: "main",
         scopes: None,
@@ -886,7 +890,7 @@ fn stack_check_faults(fixture: &Fixture, now: Timestamp) -> Vec<crate::status::F
     let mut store = fixture.store();
     let shown = crate::status::status(&mut store, &fixture.os, now, None, &landers, None);
     let mut faults = shown.unwrap().faults;
-    faults.retain(|fault| fault.key == "stack_check");
+    faults.retain(|fault| fault.key == key);
     faults
 }
 
@@ -1038,8 +1042,12 @@ fn a_round_says_why_a_pull_request_whose_file_could_not_be_written_again_was_lef
 }
 
 fn settles(fixture: &Fixture) -> Settling {
+    settles_by(fixture, &now)
+}
+
+fn settles_by(fixture: &Fixture, clock: &dyn Fn() -> Timestamp) -> Settling {
     fixture
-        .jobs(&mut fixture.store(), &now)
+        .jobs(&mut fixture.store(), clock)
         .settle(&ToSettle {
             tree: fixture.dir.path(),
             pull_request: 3,
@@ -1068,21 +1076,52 @@ fn a_conflict_is_settled_by_a_job_in_its_tree_that_gets_no_more_of_the_processor
 }
 
 #[test]
-fn a_conflict_whose_job_fails_or_dies_is_not_settled_and_says_why() {
-    for (how, says) in [
-        (How::Exited { code: 1 }, "CANNOT keep both"),
-        (How::OutOfMemory, "memory"),
-    ] {
+fn only_a_command_that_judged_a_conflict_says_it_is_not_settled_and_any_other_end_says_it_could_not_run()
+ {
+    let judged = i32::from(lane::NOT_SETTLED_EXIT);
+    for how in [judged, 1, 75, 101, 127]
+        .map(|code| How::Exited { code })
+        .into_iter()
+        .chain([How::OutOfMemory, How::Signaled { signal: 9 }])
+    {
         let fixture = Fixture::new();
         fixture.os.on_start(move |spec| {
-            std::fs::write(&spec.output, "CANNOT keep both\n").unwrap();
+            std::fs::write(&spec.output, "what it printed\n").unwrap();
             vec![ended(how)]
         });
-        let Settling::NotSettled { why } = settles(&fixture) else {
-            panic!("a job that ended {how:?} settled a conflict");
+        let (was_judged, why) = match settles(&fixture) {
+            Settling::NotSettled { why } => (true, why),
+            Settling::CouldNotRun { why } => (false, why),
+            other => panic!("a job that ended {how:?} gave {other:?}"),
         };
-        assert!(why.contains(says), "{why}");
+        assert_eq!(was_judged, how == How::Exited { code: judged }, "{how:?}");
+        assert!(why.contains("what it printed"), "{why}");
     }
+}
+
+#[test]
+fn a_command_stopped_at_its_time_limit_has_not_settled_the_conflict() {
+    let mut fixture = Fixture::new();
+    fixture.check.time_limit = SignedDuration::from_mins(3);
+    fixture.os.on_start(|_| {
+        vec![Observed::Ended(End {
+            how: How::Signaled { signal: TERM },
+            ended_at: None,
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: true,
+        })]
+    });
+    let minutes = Cell::new(0);
+    let clock = || {
+        minutes.set(minutes.get() + 3);
+        now() + SignedDuration::from_mins(minutes.get())
+    };
+    let settling = settles_by(&fixture, &clock);
+    let Settling::NotSettled { why } = settling else {
+        panic!("{settling:?}");
+    };
+    assert!(why.contains("stopped at its limit of 3m"), "{why}");
 }
 
 #[test]
@@ -1189,6 +1228,11 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
         })
         .expect("no conflict was handed on within a minute");
     assert!(start.dir.ends_with("stack-lander/conflicts"));
+    assert_eq!(
+        start.env.get(lane::WF_STATE_DIR).map(Path::new),
+        Some(fixture.dir.path()),
+        "a command that opens the default state meets another run's"
+    );
     let merged = std::fs::read_to_string(start.dir.join("list.txt")).unwrap();
     assert!(merged.contains("<<<<<<<"), "{merged}");
     drop(beside);
@@ -1214,17 +1258,8 @@ fn a_conflict_the_machine_has_no_room_for_waits_no_longer_than_it_says() {
         minutes.set(minutes.get() + 1);
         now() + SignedDuration::from_mins(minutes.get())
     };
-    let settling = fixture
-        .jobs(&mut fixture.store(), &clock)
-        .settle(&ToSettle {
-            tree: fixture.dir.path(),
-            pull_request: 3,
-            head: COMMIT,
-            onto: FILES,
-            conflicted: &[String::from("list.txt")],
-        })
-        .unwrap();
-    let Settling::NoRoom { why } = settling else {
+    let settling = settles_by(&fixture, &clock);
+    let Settling::CouldNotRun { why } = settling else {
         panic!("{settling:?}");
     };
     assert!(why.contains("no room for it for 10m"), "{why}");
@@ -1244,4 +1279,31 @@ fn a_job_that_outlived_its_failed_look_is_stopped_before_the_next_look_touches_t
     let left = gate_left_under(&fixture, &mut other_store, CONFLICT_TAG);
     assert!(jobs.settles_the_next(&mut settler).is_err());
     assert_stopped(&fixture, &mut other_store, left, LEFT_BY_A_FAILED_ROUND);
+}
+
+#[test]
+fn status_says_why_the_command_that_settles_conflicts_cannot_run_until_the_lander_ends() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|spec| {
+        std::fs::write(&spec.output, "cannot open the state\n").unwrap();
+        vec![ended(How::Exited { code: 1 })]
+    });
+    let (mut store, repo) = (fixture.store(), fixture.path("repo"));
+    let lander = lander_of_finished(&fixture, 1).reads_clock_with(now);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("part-1.txt"), "another").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "another"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let mut settler = lane::ConflictSettler::new(lander, lane::Conflicts::new());
+    let turned = fixture
+        .jobs(&mut store, &now)
+        .settles_the_next(&mut settler);
+    assert!(matches!(turned, Ok(lane::Turn::CouldNotRun { .. })));
+    let standing = faults(&fixture, now(), "settle_command");
+    assert_eq!(standing.len(), 1);
+    let reason = &standing[0].reason;
+    assert!(reason.contains("cannot open the state"), "{reason}");
+    drop(settler);
+    assert_eq!(faults(&fixture, now(), "settle_command"), []);
 }

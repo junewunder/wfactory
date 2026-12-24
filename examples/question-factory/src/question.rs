@@ -218,6 +218,7 @@ fn land_a_record(
             slots: Vec::new(),
             may_run: work.checks.clone(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: work.read_first.clone(),
             worker: None,
             continues: continues.take(),

@@ -8,8 +8,8 @@ use wf::{RunCheck, Timestamp};
 use crate::issue_work::{gate, post_status};
 use crate::red_base::RedBase;
 use crate::{
-    FULL_CHECK_SLOT, acceptance, cargo_jobs, check, chosen_tests, stack_gate, stack_quick_check,
-    trial,
+    FULL_CHECK_SLOT, acceptance, cargo_jobs, check, chosen_tests, runs_new_tests, stack_gate,
+    stack_quick_check, trial,
 };
 
 struct Machine {
@@ -115,6 +115,7 @@ fn only_the_full_check_takes_its_slot() {
     ]
     .map(|check| (check.name, check.slots))
     .into_iter()
+    .chain([runs_new_tests()].map(|run| (run.name, run.slots)))
     .chain(cargo_jobs().into_iter().map(|job| (job.name, job.slots)));
     for (name, slots) in others {
         assert!(

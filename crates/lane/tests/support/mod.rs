@@ -798,6 +798,7 @@ pub fn ask(prompt: &str) -> Ask {
         slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,

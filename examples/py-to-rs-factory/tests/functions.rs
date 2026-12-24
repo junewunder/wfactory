@@ -307,8 +307,8 @@ fn a_name_has_its_signature_its_calls_and_each_raise_with_its_line() {
     assert_eq!(
         plain["raises"],
         json!([
-            { "line": 9, "exception": "ValueError", "written": "raise ValueError('count')" },
-            { "line": 13, "exception": null, "written": "raise" },
+            { "line": 9, "column": 8, "exception": "ValueError", "written": "raise ValueError('count')" },
+            { "line": 13, "column": 8, "exception": null, "written": "raise" },
         ])
     );
     for caller in ["Shelf", "kept", "later", "half", "double"] {
