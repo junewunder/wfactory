@@ -121,6 +121,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             checks: lane::OwnerChecks::new(),
             copies: lane::OwnerCopies::new(),
             session_lock: None,
+            hands_over_to: None,
         })),
         state_dir: dir.join("state"),
         store: crate::commands::open_store(&dir.join("state"), Timestamp::UNIX_EPOCH).unwrap(),

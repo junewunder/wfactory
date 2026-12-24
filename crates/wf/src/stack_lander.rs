@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, Jobs, Policy, Request};
 use lane::{
     Gated, Judged, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck,
-    STACK_GATE_TAG, StackGate, StackLander, StackRound, ToGate,
+    STACK_GATE_TAG, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
 };
 use machines::Machine;
 use os::Os;
@@ -263,6 +263,9 @@ fn land_until_told(
     gate.stop_every_gate(LEFT_BY_AN_EARLIER_LANDER)?;
     let mut said = StackRound::default();
     loop {
+        if !args.once {
+            lander.say_it_runs(args.idle);
+        }
         let round = gate.round(lander);
         let until = round.as_ref().ok().and_then(|_| lander.waits_until());
         let again = match round {
@@ -307,6 +310,7 @@ fn land_until_told(
             if let Some(why) = gate.let_go()? {
                 return Ok(ended_between_gates(why));
             }
+            lander.say_it_runs(args.idle);
             wait = args.idle.min(left);
         }
     }
@@ -318,6 +322,26 @@ fn named(pull_requests: &[u64]) -> String {
         .map(|number| format!("#{number}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+impl Render for lane::HandedOver {
+    fn human(&self) -> String {
+        let onto = &self.onto;
+        let mut said = format!(
+            "#{} waits for the stack lander at {}. It lands on {onto} once a check of it with the others passes: do not merge it yourself. A new push does not land until it is handed over again. If it conflicts or fails the check, a comment on it says why.",
+            self.pull_request, self.head
+        );
+        match &self.stack_lander {
+            StackLanderSeen::Runs => {}
+            StackLanderSeen::Nowhere => said.push_str(&format!(
+                "\nNo stack lander runs for {onto} on any machine, so it lands only once one starts: run up --stack-lander on one machine. If one runs from a wf build older than this command, move it to this one."
+            )),
+            StackLanderSeen::CannotTell { why } => said.push_str(&format!(
+                "\nWhether a stack lander runs for {onto} could not be read: {why}"
+            )),
+        }
+        said
+    }
 }
 
 impl Render for StackRound {
@@ -335,7 +359,7 @@ impl Render for StackRound {
             .collect();
         if !self.sent_back.is_empty() {
             said.push(format!(
-                "sent back {}, which fail the gate alone",
+                "sent back {}, with the reason in a comment on each",
                 named(&self.sent_back)
             ));
         }
