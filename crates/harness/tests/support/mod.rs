@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod chooses_tests;
 pub mod github;
 pub mod runner;
 pub mod synthetic_case;

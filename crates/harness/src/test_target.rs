@@ -141,6 +141,30 @@ pub fn with_their_files(
         .collect()
 }
 
+pub fn of_files(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
+    let workspace = workspace(root)?;
+    let mut targets = files
+        .iter()
+        .map(|file| {
+            let source = workspace.workspace_root.join(file);
+            workspace
+                .packages
+                .iter()
+                .find_map(|package| {
+                    let target = package.targets.iter().find(|one| one.src_path == source)?;
+                    Some(format!(
+                        "{STARTS_A_TARGET} {} {}",
+                        package.name,
+                        target.flags()?
+                    ))
+                })
+                .ok_or_else(|| format!("no test target of this workspace is {file}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    targets.sort();
+    Ok(targets)
+}
+
 fn workspace(root: &Path) -> Result<Workspace, String> {
     let metadata = Command::new("cargo")
         .current_dir(root)

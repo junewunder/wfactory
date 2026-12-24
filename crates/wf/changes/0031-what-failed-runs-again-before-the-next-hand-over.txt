@@ -1,0 +1,2 @@
+What changed: Cx::run_again_what_failed and Cx::with_what_failed are new. With the first, a check that failed on a pull request runs again on each later head until one passes it, also when a conflict came too. A fix session for a conflict is now shown the checks that failed on that head as well, with or without them.
+What to do: nothing, unless your gate runs less than the check that judges the merge. Then name what to run after a failure with Cx::run_again_what_failed, and gate a candidate with Cx::with_what_failed before Cx::land_by_pull_request.

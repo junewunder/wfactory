@@ -9,6 +9,7 @@ mod defect_reports;
 mod earlier_findings;
 mod effort;
 mod experiment;
+mod failed_there;
 mod flaky_tests;
 #[cfg(test)]
 mod full_check_slot;

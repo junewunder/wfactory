@@ -80,6 +80,9 @@ Everything it promises nothing about is the factory's own Rust.
   That covers what wf lands: a session allowed the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.
   A pull request's gate runs on every head wf pushes to it, so a gate check that posts a commit status covers them all.
   To gate a fix with checks its own session chose, give `cx.gate_fixes_with` a function that is told the candidate and the session that handed it in, and answers with the checks and what the fix's reviewer is told of them; when it answers `Err` with why there is none, nothing is checked and the next fix session is given that reason.
+  To have a failed check of a pull request run again before the next head is handed over, give `cx.run_again_what_failed` a function that is told the work tree and what was found, and answers with the checks; it stays asked for, also in later attempts and when a conflict came too, until a head has passed them.
+  A failure of the stack lander then needs no session when merging the base alone passes them, unless the last such pass was followed by a failure with the same checks.
+  A program that gates its candidate itself adds them with `cx.with_what_failed`.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
   The unit lands either way, and the program decides what a difference means.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.

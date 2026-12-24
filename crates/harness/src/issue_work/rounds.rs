@@ -249,8 +249,9 @@ pub fn rounds(
                 feedback = String::from(chosen_tests::NOTHING_CHOSEN);
                 continue;
             };
-            observed.gated_with(chosen_gate.command());
             gate = chosen_gate;
+            gate.checks = cx.with_what_failed(workspace, &candidate, &gate.checks)?;
+            observed.gated_with(gate.command());
             learned.chosen = Some(chosen);
         }
         let verdict = cx.check(workspace, &candidate, &gate.checks)?;

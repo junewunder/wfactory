@@ -1778,6 +1778,7 @@ fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl C
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
+fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::scope_gate(&self) -> Result<Vec<Check>, Stop>, in impl<'a> Cx<'a>
 fn Cx::session(&mut self, &Workspace, &Ask) -> Result<Said, Stop>, in impl<'a> Cx<'a>
@@ -1789,6 +1790,7 @@ fn Cx::unit(&self) -> UnitId, in impl<'a> Cx<'a>
 fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>, in impl Cx<'_>
 fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>, in impl Cx<'_>
 fn Cx::went_on_without_observing(&self, &str) -> Result<bool, Stop>, in impl Cx<'_>
+fn Cx::with_what_failed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Vec<Check>, Stop>, in impl Cx<'_>
 fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
