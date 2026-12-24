@@ -1,3 +1,4 @@
+pub(crate) mod checked_line;
 mod claude_code;
 pub(crate) mod hearing;
 pub(crate) mod issue_news;
@@ -111,6 +112,18 @@ impl App {
     pub(crate) fn shell_command(self, call: &Call) -> Option<&str> {
         match self {
             App::ClaudeCode => claude_code::shell_command(call),
+        }
+    }
+
+    pub(crate) fn only_reads(self, call: &Call) -> bool {
+        match self {
+            App::ClaudeCode => claude_code::only_reads(call),
+        }
+    }
+
+    pub(crate) fn shows_the_person_a_line_at_a_stop(self) -> bool {
+        match self {
+            App::ClaudeCode => true,
         }
     }
 

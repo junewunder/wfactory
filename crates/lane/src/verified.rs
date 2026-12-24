@@ -1,3 +1,4 @@
+mod at_a_stop;
 mod checks;
 mod in_words;
 mod runs;
@@ -14,6 +15,7 @@ use store::Store;
 use crate::needed_checks::{FilesOfRun, NeededChecks};
 use crate::owner::OwnerScope;
 use crate::owner_check::OwnerChecks;
+use crate::tools::tree_as_it_stands;
 use crate::{Error, Repo};
 
 pub const VERIFIED_PARTS: [VerifiedPart; 2] = [checks::lines, uncovered::lines];
@@ -138,6 +140,10 @@ pub struct Verified {
 }
 
 impl OwnerScope {
+    pub fn files_as_they_stand(&self) -> Result<String, Error> {
+        tree_as_it_stands(&self.checkout, &format!("{}-stands", self.server))
+    }
+
     pub fn verified(
         &self,
         store: &mut Store,

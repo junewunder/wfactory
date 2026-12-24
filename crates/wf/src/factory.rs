@@ -655,6 +655,13 @@ impl Factory {
         crate::job::job_env(&self.env)
     }
 
+    fn default_branch(&self) -> crate::hand::DefaultBranch {
+        crate::hand::DefaultBranch {
+            remote: self.remote.clone(),
+            name: self.branch.clone(),
+        }
+    }
+
     fn repo(&self, root: std::path::PathBuf) -> Repo {
         Repo {
             root,

@@ -82,6 +82,14 @@ impl From<Source> for StartedBy {
 
 const SHELL: &str = "Bash";
 const WRITE: &str = "Write";
+const ONLY_READ: [&str; 6] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+];
 
 pub fn call_that_runs(command: &str) -> Call {
     Call {
@@ -104,6 +112,10 @@ pub fn shell_command(call: &Call) -> Option<&str> {
         SHELL => call.input["command"].as_str(),
         _ => None,
     }
+}
+
+pub fn only_reads(call: &Call) -> bool {
+    ONLY_READ.contains(&call.tool.as_str())
 }
 
 pub fn edited_file(call: &Call) -> Option<&Path> {

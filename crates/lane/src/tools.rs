@@ -1059,6 +1059,15 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     }))
 }
 
+fn copy_with_its_time(index: &Path, scratch: &Path) -> std::io::Result<()> {
+    let written = index.metadata()?.modified()?;
+    std::fs::copy(index, scratch)?;
+    std::fs::File::options()
+        .write(true)
+        .open(scratch)?
+        .set_modified(written)
+}
+
 pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
     let real = PathBuf::from(git.run(
@@ -1070,7 +1079,7 @@ pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, E
         uuid::Uuid::now_v7().simple()
     ));
     if real.exists() {
-        std::fs::copy(&real, &scratch).map_err(|source| Error::Io {
+        copy_with_its_time(&real, &scratch).map_err(|source| Error::Io {
             what: "copy",
             path: real.clone(),
             source,

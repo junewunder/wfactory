@@ -1678,6 +1678,7 @@ field wf::cli::report_command::DecisionsAsked::run: Option<i64>
 field wf::install::HooksInstalled::done: wf::install::Written
 field wf::install::HooksInstalled::launcher: std::path::PathBuf
 field wf::install::HooksInstalled::path: std::path::PathBuf
+field wf::install::McpInstalled::checked_line: Option<String>
 field wf::install::McpInstalled::done: wf::install::Written
 field wf::install::McpInstalled::hooks: wf::install::HooksInstalled
 field wf::install::McpInstalled::launcher: std::path::PathBuf
@@ -1827,6 +1828,7 @@ fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
+fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory

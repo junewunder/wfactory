@@ -262,6 +262,7 @@ impl Factory {
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
             owner_checks: self.owner_checks.clone(),
+            default_branch: self.default_branch(),
             out,
         }
     }

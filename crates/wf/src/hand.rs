@@ -16,7 +16,24 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) gh: lane::Gh,
     pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) owner_checks: Vec<lane::OwnerCheck>,
+    pub(crate) default_branch: DefaultBranch,
     pub(crate) out: Output,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DefaultBranch {
+    pub remote: String,
+    pub name: String,
+}
+
+impl DefaultBranch {
+    pub fn of(&self, checkout: &Path) -> lane::Repo {
+        lane::Repo {
+            root: checkout.to_path_buf(),
+            remote: self.remote.clone(),
+            branch: self.name.clone(),
+        }
+    }
 }
 
 impl<S> Hand<'_, S> {
@@ -142,6 +159,7 @@ impl Hand<'_, ()> {
             gh: self.gh,
             scopes: self.scopes,
             owner_checks: self.owner_checks,
+            default_branch: self.default_branch,
             out: self.out,
         })
     }
