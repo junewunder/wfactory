@@ -908,6 +908,14 @@ pub fn remote_file(harness: &Harness, file: &str) -> String {
 }
 
 pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
+    push_change_elsewhere(origin, file, |path| std::fs::write(path, content).unwrap());
+}
+
+pub fn push_deletion_elsewhere(origin: &Path, file: &str) {
+    push_change_elsewhere(origin, file, |path| std::fs::remove_file(path).unwrap());
+}
+
+fn push_change_elsewhere(origin: &Path, file: &str, change: impl Fn(&Path)) {
     let other = origin.with_file_name("elsewhere");
     if other.exists() {
         git(&other, &["pull", "-q", "--rebase"]);
@@ -917,7 +925,7 @@ pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
             &["clone", "-q", origin.to_str().unwrap(), "elsewhere"],
         );
     }
-    std::fs::write(other.join(file), content).unwrap();
+    change(&other.join(file));
     git(&other, &["add", "-A"]);
     git(
         &other,

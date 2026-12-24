@@ -340,6 +340,7 @@ impl<'h> Lane<'h> {
                 .with("factory-gated", factory_merges_gated_for_breaks)
                 .with("factory-rechecks", factory_rechecks_a_moved_base)
                 .with("factory-resolves", factory_resolves)
+                .with("keeps-deleted", factory_that_keeps_the_list_deleted)
                 .with("falls-short", factory_with_resolvers_that_fall_short)
                 .with("red-base", gated_by_a_suite_red_at_the_base)
                 .with("red-base-by-exit", gated_by_a_suite_compared_by_exit)
@@ -4407,6 +4408,18 @@ fn factory_resolves(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     lands_with_resolvers(cx, unit, vec![Resolver::new("list", [LIST], settles)?])
 }
 
+fn keeps_it_deleted(dir: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(dir, &["rm", "-q", "-f", "--", file]);
+    }
+    Ok(())
+}
+
+fn factory_that_keeps_the_list_deleted(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let deletes = Resolver::new("deleted", [LIST], keeps_it_deleted)?;
+    lands_with_resolvers(cx, unit, vec![deletes])
+}
+
 fn factory_with_resolvers_that_fall_short(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let resolvers = vec![
         Resolver::new("markers", ["*.txt"], stages_the_markers)?,
@@ -4460,6 +4473,32 @@ fn a_conflict_in_a_file_a_resolver_settles_is_pushed_gated_and_merged_with_no_se
         !listed.contains("stray.txt"),
         "a resolver changes only the files it was handed: {listed}"
     );
+}
+
+#[test]
+fn a_change_to_a_file_the_branch_deleted_merges_with_no_session_when_a_resolver_deletes_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    support::push_elsewhere(&harness.origin, LIST, "first\n");
+    let id = add(&harness, "keeps-deleted");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(LIST, "first\nours\n")
+    });
+    lane.work(Mode::Once);
+    assert_eq!(origin_file(&harness, &gh.head_of(1), LIST), "first\nours");
+    support::push_deletion_elsewhere(&harness.origin, LIST);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    let head = gh.head_of(1);
+    let files = support::git(&harness.origin, &["ls-tree", "--name-only", &head]);
+    assert!(!files.lines().any(|file| file == LIST), "{files}");
+    assert_eq!(origin_file(&harness, &head, GREETING), "hello, world");
 }
 
 #[test]

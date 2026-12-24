@@ -293,7 +293,7 @@ fn a_gates_message_groups_whatever_paths_numbers_and_quoted_text_it_holds() {
         )
     };
     let mut journal = Journal::of_units(2);
-    journal.fails(1, &long("docs/decisions.md", "An issue's end", 164));
+    journal.fails(1, &long("docs/harness.md", "An issue's end", 164));
     journal.fails(2, &long("AGENTS.md", "It's \\\"one\\\"", 121));
     assert_eq!(
         journal.rows(),

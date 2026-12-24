@@ -53,8 +53,20 @@ impl Stacks {
     }
 
     fn pushes(&self, branch: &str, from: &str, file: &str, content: &str) -> String {
+        self.pushes_change(branch, from, file, |path| {
+            std::fs::write(path, content).unwrap();
+        })
+    }
+
+    fn pushes_change(
+        &self,
+        branch: &str,
+        from: &str,
+        file: &str,
+        change: impl Fn(&Path),
+    ) -> String {
         support::git(&self.writer, &["checkout", "-q", "-B", branch, from]);
-        std::fs::write(self.writer.join(file), content).unwrap();
+        change(&self.writer.join(file));
         support::git(&self.writer, &["add", "-A"]);
         support::git(&self.writer, &["commit", "-q", "-m", file]);
         support::git(&self.writer, &["push", "-q", "origin", branch]);
@@ -63,10 +75,21 @@ impl Stacks {
 
     fn opens(&self, branch: &str, file: &str, content: &str) -> (u64, String) {
         let head = self.pushes(branch, "origin/main", file, content);
+        (self.opens_pull_request(branch, file), head)
+    }
+
+    fn opens_deleting(&self, branch: &str, file: &str) -> (u64, String) {
+        let head = self.pushes_change(branch, "origin/main", file, |path| {
+            std::fs::remove_file(path).unwrap();
+        });
+        (self.opens_pull_request(branch, file), head)
+    }
+
+    fn opens_pull_request(&self, branch: &str, title: &str) -> u64 {
         self.gh.run(&[
-            "pr", "create", "--base", "main", "--head", branch, "--title", file, "--body", "",
+            "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body", "",
         ]);
-        (u64::try_from(self.gh.pull_requests().len()).unwrap(), head)
+        u64::try_from(self.gh.pull_requests().len()).unwrap()
     }
 
     fn finishes(&self, file: &str) -> u64 {
@@ -466,6 +489,33 @@ fn two_that_each_add_a_line_to_one_list_land_in_one_stack_with_the_base_branchs_
     assert_eq!(of_main("main^2"), added[1].1);
     assert_eq!(of_main("main^1^2"), added[0].1);
     assert_eq!(of_main("main^1^1"), base);
+}
+
+fn keeps_it_deleted(tree: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(tree, &["rm", "-q", "-f", "--", file]);
+    }
+    Ok(())
+}
+
+#[test]
+fn one_that_changed_a_file_another_in_its_stack_deletes_lands_without_it_when_a_resolver_deletes_it()
+ {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    let (deletes, head) = stacks.opens_deleting("wf/deletes", LIST);
+    stacks.gh.status(&head, GATE, "success");
+    let (changes, _) = stacks.finishes_adding("zebra");
+    let round = stacks.round_of(&mut stacks.lander_with(keeps_it_deleted));
+    assert!(round.conflicts.is_empty(), "{round:?}");
+    assert_eq!(
+        round.landed[0].pull_requests,
+        [deletes, changes],
+        "{round:?}"
+    );
+    stacks.assert_merged(changes);
+    let files = support::git(&stacks.harness.origin, &["ls-tree", "--name-only", "main"]);
+    assert!(!files.lines().any(|file| file == LIST), "{files}");
 }
 
 #[test]

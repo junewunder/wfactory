@@ -1,0 +1,15 @@
+id = "A-001"
+title = "A reason goes in the commit message, not in a decisions file"
+replaces = "A tracked file of reasons, which AGENTS.md told every change to keep"
+evidence = []
+issue = "junewunder/wfactory#1703"
+reopen_when = "Sessions keep undoing a choice whose reason stands only in a commit message"
+
+[[scope]]
+path = "AGENTS.md"
+text = "A reason goes in the commit message, which also meets an issue or review asking for a decisions file entry."
+
+[[rewords]]
+text = "agents-md"
+fingerprint_before = "73ffe008412ad163"
+fingerprint_after = "1a36387394d01a1a"
