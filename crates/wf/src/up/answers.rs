@@ -6,7 +6,7 @@ use tracker::Run;
 
 use super::fates::in_flight_lines;
 use super::preview::InFlightLine;
-use super::settings::{SettingChange, setting_lines};
+use super::settings::{SettingChange, beside_settings_line, setting_lines};
 use super::sign_ins::{SignInLine, local_time, sign_in_lines};
 use crate::output::Render;
 
@@ -19,9 +19,12 @@ pub struct UpLine {
     pub lingering: Lingering,
     pub build: os::Build,
     pub moves: bool,
+    pub restarts: bool,
     pub unit_scopes: Vec<String>,
     pub no_stack_lander: bool,
     pub settings: Vec<SettingChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub beside_settings: Vec<&'static str>,
     pub in_flight: Vec<Preview>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
@@ -58,6 +61,11 @@ impl Render for UpLine {
                 shown_build(self.run.build.as_ref().map(|run| &run.build))
             ));
         }
+        if self.restarts {
+            text.push_str(
+                "\nthe environment the run passes on changed, so the keeper starts each lane and lander again with it; sessions keep running",
+            );
+        }
         if let Some(way_back) = &self.way_back {
             text.push_str(&format!("\n{}", way_back.line()));
         }
@@ -71,10 +79,11 @@ impl Render for UpLine {
         }
         if !self.settings.is_empty() {
             text.push_str(&format!(
-                "\nthese settings of the run changed, and each lane takes them once it next starts:{}",
+                "\nthese settings of the run changed:{}",
                 setting_lines(&self.settings)
             ));
         }
+        text.extend(beside_settings_line(&self.beside_settings));
         text.push_str(&in_flight_lines(&self.in_flight, self.now));
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));

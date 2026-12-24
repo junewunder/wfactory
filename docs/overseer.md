@@ -108,9 +108,11 @@ The owner wants you to start threads and lanes for such problems, so you need no
   A seat with no next try needs `up` from the run's own build.
 - **Exactly one machine keeps the stack lander.**
   Hand it over with `--stack-lander=false` first; two waste checks.
-- **Moving to a new build** can hand back every unit in flight: run `up --dry-run` first.
+- **Moving to a new build** is yours or the owner's to do, about once a day on a long run: a run never moves itself.
+  An hour of partly idle lanes per machine is fine.
+  It can hand back every unit in flight: run `up --dry-run` first.
   `up --when-quiet 2h --hold-claims` waits for a good moment.
-  `up --back` undoes a move that broke the run.
+  `up --back` undoes a bad move but stops sessions begun since.
 - **The main checkout** is what lanes and tools are built from.
   Leave it on its branch and build nothing there.
 - **A refused sign-in** is the owner's to fix: tell them at once, and requeue nothing.

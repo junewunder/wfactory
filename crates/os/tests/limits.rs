@@ -362,3 +362,42 @@ fn a_changed_unit_whose_reload_failed_is_reloaded_on_the_next_install() {
         "the second install of the changed unit reloads again"
     );
 }
+
+#[test]
+fn an_unchanged_unit_is_reloaded_only_while_systemd_still_has_an_earlier_file_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let stale = dir.path().join("stale");
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "echo \"$*\" >> {calls}\ncase \"$*\" in *NeedDaemonReload*) if [ -e {stale} ]; then echo NeedDaemonReload=yes; else echo NeedDaemonReload=no; fi;; *daemon-reload*) rm -f {stale};; esac\nexit 0",
+            calls = calls.display(),
+            stale = stale.display()
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_runtime_systemd_unit_dir(dir.path().join("units"));
+    let keeper = service("/bin/keeper", dir.path());
+    let reloads = || {
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("daemon-reload"))
+            .count()
+    };
+    assert_eq!(os.install_service(&keeper).unwrap(), Installed::New);
+    assert_eq!(os.install_service(&keeper).unwrap(), Installed::Unchanged);
+    assert_eq!(reloads(), 0, "systemd has the unit as it stands");
+    std::fs::write(&stale, "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(os.install_service(&keeper).unwrap(), Installed::Unchanged);
+        assert_eq!(
+            reloads(),
+            1,
+            "an install cut off before its reload is finished by the next one"
+        );
+    }
+}

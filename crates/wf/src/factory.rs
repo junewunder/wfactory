@@ -9,6 +9,7 @@ mod install;
 mod keeper;
 mod landing;
 mod mcp;
+mod needed_checks;
 mod news;
 mod run_changes;
 mod schedule;
@@ -57,7 +58,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
-    owner_checks: Vec<lane::RunCheck>,
+    owner_checks: Vec<lane::OwnerCheck>,
     proves_new_tests: bool,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
@@ -88,6 +89,7 @@ pub struct Factory {
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
+    guards: Vec<crate::guard::Guard>,
     hooks: Vec<crate::hook::hearing::Hooked>,
     hook_limits: Chosen<crate::hook::Limits>,
     start_lines: Vec<StartLine>,
@@ -148,6 +150,7 @@ impl Factory {
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             hooks: Vec::new(),
+            guards: Vec::new(),
             hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
             start_lines: Vec::new(),
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
@@ -460,8 +463,8 @@ impl Factory {
         self
     }
 
-    pub fn owner_check(mut self, check: lane::RunCheck) -> Factory {
-        self.owner_checks.push(check);
+    pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
+        self.owner_checks.push(check.into());
         self
     }
 
@@ -476,7 +479,7 @@ impl Factory {
                 "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
-        for (n, check) in self.owner_checks.iter().enumerate() {
+        for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
             let name = &check.name;
             if check.keyed.is_some() {
                 return Err(format!(
@@ -490,7 +493,7 @@ impl Factory {
             }
             if self.owner_checks[..n]
                 .iter()
-                .any(|earlier| earlier.name == *name)
+                .any(|earlier| earlier.run.name == *name)
             {
                 return Err(format!(
                     "two of the owner's checks are named {name:?}: rename one"

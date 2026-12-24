@@ -5,13 +5,14 @@ use serde_json::{Value, json};
 
 use super::Factory;
 use crate::describe::Group;
+use crate::guard::{self, Advice, Examples, Guard, Pattern};
 use crate::hook::{Answer, Handler, Limits};
 use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn};
 use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 52] = [
+const EXAMPLES: [(&str, Sets); 53] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -37,6 +38,7 @@ const EXAMPLES: [(&str, Sets); 52] = [
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
+    ("guards", |f| f.guard(guard("no-fold"))),
     ("hook_limits", |f| {
         f.hook_limits(Limits {
             stops: SignedDuration::from_secs(88),
@@ -143,6 +145,20 @@ fn said_nothing(_: &str) -> Result<tracker::Probing, String> {
 
 fn greets() -> Handler {
     Handler::WithoutStore(|_, _| Ok(Answer::Nothing))
+}
+
+fn guard(name: &str) -> Guard {
+    Guard {
+        name: name.to_owned(),
+        stops: Pattern::Runs(Vec::new()),
+        answer: guard::Answer::Refuse,
+        advice: Advice {
+            reason: String::from("Folding is for hands."),
+            instead: String::from("Fold by hand."),
+        },
+        examples: Examples::default(),
+        looks_again: None,
+    }
 }
 
 fn check(name: &str) -> lane::RunCheck {
@@ -430,6 +446,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "command": "run-folded",
             "time_limit": "7m",
             "run_by": "an owner's session",
+            "covers": null,
             "new_tests_target": null,
         }])
     );
@@ -458,6 +475,21 @@ fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
     assert_eq!(said["jobs"], json!([]));
     let human = human_of(&factory);
     let line = "run-folded; new_tests needs a target: a map.\n";
+    assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn the_paths_a_check_covers_are_shown_with_it() {
+    let folded = lane::OwnerCheck::from(check("folded"))
+        .covers(["maps/**", "*.fold"])
+        .unwrap();
+    let factory = Factory::new("f").owner_check(folded);
+    assert_eq!(
+        json_of(&factory)["checks"][0]["covers"],
+        json!(["maps/**", "*.fold"])
+    );
+    let human = human_of(&factory);
+    let line = "run-folded; covers maps/**, *.fold\n";
     assert!(human.contains(line), "{human}");
 }
 
@@ -569,6 +601,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         .requires(&format!("{folder}/.ssh/{value}"))
         .built_from(&format!("{folder}/credentials/Cargo.toml"), "f")
         .on_hook(&format!("hook {value}"), greets())
+        .guard(guard(&format!("guard {value}")))
         .ground_rules(&sentence);
     let json = json_of(&factory).to_string();
     let human = human_of(&factory);
@@ -587,6 +620,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             "gate $RELEASE",
             "kind $SENDS_AS",
             "hook $SENDS_AS",
+            "guard $SENDS_AS",
             "settings",
         ] {
             assert!(said.contains(named), "{named} not in {said}");

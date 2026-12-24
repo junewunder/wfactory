@@ -1,0 +1,3 @@
+What changed: `ToolFn` has a third kind, `ToolFn::OnWork`. A tool of this kind is called on the unit as one of `ToolFn::OnUnit` is, and no review is offered it.
+
+What to do: Add an arm for `ToolFn::OnWork` where the factory matches a `ToolFn` exhaustively. Make a tool `OnWork` when a review should not call it, for example one that writes to GitHub.

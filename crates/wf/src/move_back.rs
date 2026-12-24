@@ -16,6 +16,7 @@ use crate::output::Render;
 use crate::way_back::WayBack;
 
 pub const SET_ASIDE_DIR: &str = "set-aside";
+const RUN_ENVIRONMENT: &str = "run_environment";
 const PREPARED_PREFIX: &str = ".going-back-";
 const STOPS_WITHIN: SignedDuration = SignedDuration::from_mins(1);
 const LOOKS_EVERY: SignedDuration = SignedDuration::from_millis(20);
@@ -384,7 +385,7 @@ impl Going<'_> {
             .service_env(&self.keeper)?
             .unwrap_or_else(|| self.ground.passed_env.clone());
         let exe = image.publish()?.to_path_buf();
-        let service = crate::up::KeeperService {
+        let mut service = crate::up::KeeperService {
             factory: self.ground.factory,
             exe: &exe.to_string_lossy(),
             state_dir: self.ground.state_dir,
@@ -392,6 +393,9 @@ impl Going<'_> {
             env,
         }
         .service(self.keeper.clone());
+        if self.kept_schema < store::schema_with(RUN_ENVIRONMENT)? {
+            service.env.remove(crate::up::ENVIRONMENT_ENV);
+        }
         os.install_service(&service)?;
         Ok(exe)
     }

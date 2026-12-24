@@ -11,6 +11,7 @@ mod given;
 mod journal;
 mod known;
 mod leaks;
+mod left_running;
 mod linked;
 mod list;
 mod manifest;
@@ -38,8 +39,10 @@ pub use check::{Candidate, Checked, check};
 pub use cut::{Cut, CutCase, cut};
 pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
+pub use journal::{Choice, Kept};
 pub use known::{known_title, recorded_answer, refuse_held_out, sealed_paths, trial_gate};
-pub use leaks::{Answer, Bounds, Leak, Reached, Reason, bounds_of, reached};
+pub use leaks::{Answer, Bounds, Reached, Reason, Tried, bounds_of, reached};
+pub use left_running::NotStopped;
 pub use linked::{Linked, LinkedIssue, Listed, Parent};
 pub use materialize::{
     ASSIGNMENT_DIR, CASES_DIR, Materialized, REPO_DIR, materialize, materialize_at,

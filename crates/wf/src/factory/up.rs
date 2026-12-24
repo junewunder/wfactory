@@ -138,11 +138,11 @@ impl Factory {
         if let Some(refused) = settings.refused.as_ref().filter(|_| !args.dry_run) {
             anyhow::bail!(refused.clone());
         }
-        let look = |changes: Vec<crate::up::SettingChange>| {
-            let replays = args.dry_run || !changes.is_empty();
+        let look = |changes: crate::up::EnvironmentChanges| {
+            let replays = args.dry_run || !changes.settings.is_empty();
             let in_flight = self.in_flight(&state_dir, root, &build, replays)?;
             anyhow::Ok(crate::up::InFlight {
-                settings: changes,
+                changes,
                 ..in_flight
             })
         };
@@ -168,7 +168,7 @@ impl Factory {
             Err(error) if args.hand_back => {
                 tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
                 crate::up::InFlight {
-                    settings: settings.changes,
+                    changes: settings.changes,
                     ..crate::up::InFlight::default()
                 }
             }
@@ -274,19 +274,21 @@ impl Factory {
                 Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
             }?;
             let name = crate::up::keeper_name(&store)?;
+            let env = self.passed_env();
+            let environment = crate::up::environment_sha256(&env);
             let keeper = crate::up::KeeperService {
                 factory: &self.name,
                 exe: &image.publish()?.to_string_lossy(),
                 state_dir: &state_dir,
                 root,
-                env: self.passed_env(),
+                env,
             };
             leaving.may_have_left();
             let started =
                 crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
-            anyhow::Ok((opened, name, started, store))
+            anyhow::Ok((opened, name, started, environment, store))
         })();
-        let (opened, name, started, mut store) = match moved {
+        let (opened, name, started, environment, mut store) = match moved {
             Ok(moved) => moved,
             Err(error) => {
                 leaving.failed();
@@ -301,7 +303,7 @@ impl Factory {
                     &mut store,
                     os,
                     &opened.run,
-                    &build,
+                    (&build, &environment),
                     clock,
                 )
             {
@@ -309,7 +311,7 @@ impl Factory {
                     name: "up.lanes_not_seen_moved",
                     run = opened.run.id.0,
                     why = %format!("{error:#}"),
-                    "up.lanes_not_seen_moved: a lane on the old wf build may claim before it is stopped"
+                    "up.lanes_not_seen_moved: a lane started before this up may claim before it is stopped"
                 );
             }
             drop(claims);
@@ -317,6 +319,7 @@ impl Factory {
         let sign_ins = sign_ins_until(opened.run.until);
         Ok(Upped::Opened(Box::new(crate::up::UpLine {
             moves: !opened.new && !opened.run.on_build(&build),
+            restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
             no_stack_lander: self.lacks_a_stack_lander(&opened.run),
             run: opened.run,
             new: opened.new,
@@ -325,7 +328,8 @@ impl Factory {
             lingering,
             build,
             unit_scopes: self.unit_scopes(),
-            settings: in_flight.settings,
+            settings: in_flight.changes.settings,
+            beside_settings: in_flight.changes.beside_settings,
             in_flight: in_flight.units,
             sign_ins,
             way_back,

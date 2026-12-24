@@ -17,6 +17,7 @@ const ASK_THE_ORIGINAL: &str = include_str!("../drivers/original.py");
 const CLOCK: &str = include_str!("../drivers/clock.rs");
 const LATER: Duration = Duration::from_secs(500 * 24 * 60 * 60 + 5 * 60 * 60 + 7 * 60 + 11);
 const RAISES: &str = "raises ";
+pub(crate) const GAVE_NO_ANSWER: &str = "gave no answer";
 const STDERR: &str = "stderr";
 const STDERR_SHOWN_CHARACTERS: usize = 600;
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
@@ -24,6 +25,7 @@ const RUNS_ALWAYS_ASKED: Range<u32> = 0..2;
 const RUNS_BEFORE_IT_IS_CALLED_CHANGED: Range<u32> = 2..5;
 const RUSTC_FOUND_ERRORS: i32 = 1;
 const SIGKILL: i32 = 9;
+const WHAT_STD_STARTS_A_PROGRAM_WITH: [&[u8]; 2] = [b"\0execvp\0", b"\0posix_spawnp\0"];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Original<'a> {
@@ -84,6 +86,14 @@ pub enum Verdict {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Linked {
+    StartsNoProgram,
+    CanStartAProgram,
+    NoPort,
+    NotWithoutUnsafe { output: String },
+}
+
 pub struct Bench {
     pub python: PathBuf,
     pub rustc: PathBuf,
@@ -127,6 +137,29 @@ impl Bench {
             self.ask_the_port(self.scratch()?.path(), function, port, &heard)
         };
         judged().unwrap_or_else(|why| Verdict::CouldNotRun { why })
+    }
+
+    pub fn link_without_unsafe(&self, function: &str, port: &Path) -> Result<Linked, String> {
+        let Some(port) = code_of(port)? else {
+            return Ok(Linked::NoPort);
+        };
+        let scratch = self.scratch()?;
+        let dir = scratch.path();
+        let program = format!(
+            "#![forbid(unsafe_code)]\nmod port;\n\nfn main() {{\n    std::hint::black_box(port::r#{function} as *const ());\n}}\n"
+        );
+        write(&dir.join("port.rs"), &port)?;
+        if let Some(output) = self.build_program(dir, &program)? {
+            return Ok(Linked::NotWithoutUnsafe { output });
+        }
+        let linked = dir.join(PROGRAM);
+        let linked =
+            std::fs::read(&linked).map_err(|error| format!("{}: {error}", linked.display()))?;
+        let names = |symbol: &&[u8]| linked.windows(symbol.len()).any(|bytes| bytes == *symbol);
+        Ok(match WHAT_STD_STARTS_A_PROGRAM_WITH.iter().any(names) {
+            true => Linked::CanStartAProgram,
+            false => Linked::StartsNoProgram,
+        })
     }
 
     pub fn ask_twice(
@@ -217,12 +250,8 @@ impl Bench {
         heard: &Heard,
     ) -> Result<Verdict, String> {
         let arguments = arguments_of_each(heard.answers.iter().map(|case| case.input.as_slice()))?;
-        let port = match std::fs::read(port) {
-            Ok(code) => code,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return heard.every_input_answered().map(|()| Verdict::NoPort);
-            }
-            Err(error) => return Err(format!("{}: {error}", port.display())),
+        let Some(port) = code_of(port)? else {
+            return heard.every_input_answered().map(|()| Verdict::NoPort);
         };
         let dir = folder_in(scratch, "port")?;
         if let Some(output) = self.build(&dir, function, arguments, &port)? {
@@ -326,7 +355,7 @@ impl Bench {
         tempfile::tempdir_in(&within).map_err(|error| format!("{}: {error}", within.display()))
     }
 
-    fn load_the_original(
+    pub(crate) fn load_the_original(
         &self,
         scratch: &Path,
         original: &Original<'_>,
@@ -377,7 +406,7 @@ impl Bench {
         ))
     }
 
-    fn build(
+    pub(crate) fn build(
         &self,
         dir: &Path,
         function: &str,
@@ -394,7 +423,11 @@ impl Bench {
         write(&dir.join("driver.rs"), DRIVER.as_bytes())?;
         write(&dir.join("exchange.rs"), EXCHANGE.as_bytes())?;
         write(&dir.join("port.rs"), port)?;
-        let built = self.compile(dir, PROGRAM, &program, &[])?;
+        self.build_program(dir, &program)
+    }
+
+    fn build_program(&self, dir: &Path, program: &str) -> Result<Option<String>, String> {
+        let built = self.compile(dir, PROGRAM, program, &[])?;
         if built.status.success() {
             return Ok(None);
         }
@@ -445,7 +478,7 @@ impl Bench {
     }
 }
 
-const PROGRAM: &str = "asks";
+pub(crate) const PROGRAM: &str = "asks";
 
 struct Heard {
     answers: Vec<Case>,
@@ -470,7 +503,15 @@ fn arguments_of_each<'a>(inputs: impl Iterator<Item = &'a [Exchanged]>) -> Resul
     }
 }
 
-fn folder_in(scratch: &Path, name: &str) -> Result<PathBuf, String> {
+fn code_of(port: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(port) {
+        Ok(code) => Ok(Some(code)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", port.display())),
+    }
+}
+
+pub(crate) fn folder_in(scratch: &Path, name: &str) -> Result<PathBuf, String> {
     let dir = scratch.join(name);
     std::fs::create_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     Ok(dir)
@@ -485,7 +526,7 @@ pub(crate) fn stderr_of(ran: &Output) -> String {
 }
 
 #[derive(Debug)]
-enum Silence {
+pub(crate) enum Silence {
     StoppedAfter(Duration),
     Killed,
     Ended { how: String },
@@ -497,7 +538,7 @@ impl Display for Silence {
             Silence::StoppedAfter(limit) => {
                 write!(
                     f,
-                    "gave no answer within {} seconds and was stopped",
+                    "{GAVE_NO_ANSWER} within {} seconds and was stopped",
                     limit.as_secs_f64()
                 )
             }
@@ -510,7 +551,7 @@ impl Display for Silence {
     }
 }
 
-struct Side {
+pub(crate) struct Side {
     child: Child,
     channel: BufReader<UnixStream>,
     limit: Duration,
@@ -518,7 +559,7 @@ struct Side {
 }
 
 impl Side {
-    fn start(mut command: Command, dir: &Path) -> Result<Side, String> {
+    pub(crate) fn start(mut command: Command, dir: &Path) -> Result<Side, String> {
         let stderr = dir.join(STDERR);
         let program = Path::new(command.get_program()).to_path_buf();
         let failed = |error: std::io::Error| format!("{}: {error}", program.display());
@@ -545,7 +586,7 @@ impl Side {
         }
     }
 
-    fn answers_within(&mut self, limit: Duration) -> Result<(), String> {
+    pub(crate) fn answers_within(&mut self, limit: Duration) -> Result<(), String> {
         self.limit = limit;
         let channel = self.channel.get_ref();
         channel
@@ -554,7 +595,7 @@ impl Side {
             .map_err(|error| format!("a time limit of {limit:?}: {error}"))
     }
 
-    fn ask(&mut self, input: &str) -> Result<String, Silence> {
+    pub(crate) fn ask(&mut self, input: &str) -> Result<String, Silence> {
         let sent = self
             .channel
             .get_mut()

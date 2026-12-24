@@ -7,18 +7,36 @@ use crate::Repo;
 use crate::git::{Git, ToolError};
 
 pub const BEING_CHECKED_REFS: &str = "refs/wf/being-checked/";
+pub const STACK_LANDER_RUNS_REFS: &str = "refs/wf/stack-lander-runs/";
 pub const BEING_CHECKED_FOR: SignedDuration = SignedDuration::from_mins(15);
 pub const SAID_AGAIN_EVERY: SignedDuration = SignedDuration::from_mins(5);
 const SAYING_LIMIT: Duration = Duration::from_secs(60);
 
-fn refs_of_the_branch(repo: &Repo) -> String {
-    format!("{BEING_CHECKED_REFS}{}/", repo.branch)
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Says {
+    BeingChecked,
+    StackLanderRuns,
 }
 
-pub(crate) fn say_only(repo: &Repo, heads: &[&str], until: Timestamp) -> Result<(), ToolError> {
+impl Says {
+    fn refs(self, repo: &Repo) -> String {
+        let under = match self {
+            Says::BeingChecked => BEING_CHECKED_REFS,
+            Says::StackLanderRuns => STACK_LANDER_RUNS_REFS,
+        };
+        format!("{under}{}/", repo.branch)
+    }
+}
+
+pub(crate) fn say_only(
+    says: Says,
+    repo: &Repo,
+    heads: &[&str],
+    until: Timestamp,
+) -> Result<(), ToolError> {
     let git = Git::limited_to(SAYING_LIMIT);
     let Repo { root, remote, .. } = repo;
-    let refs = refs_of_the_branch(repo);
+    let refs = says.refs(repo);
     let listed = git.run(root, &["for-each-ref", "--format=%(refname)", &refs])?;
     let until = until.as_second();
     let now_said: Vec<(&str, String)> = heads
@@ -72,8 +90,24 @@ pub(crate) fn is_being_checked(
     head: &str,
     now: Timestamp,
 ) -> Result<bool, ToolError> {
-    let pattern = format!("{}{head}/*", refs_of_the_branch(repo));
-    let listed = git.run(dir, &["ls-remote", &repo.remote, &pattern])?;
+    let pattern = format!("{}{head}/*", Says::BeingChecked.refs(repo));
+    still_said(git, dir, repo, &pattern, now)
+}
+
+pub(crate) fn stack_lander_runs(repo: &Repo, now: Timestamp) -> Result<bool, ToolError> {
+    let git = Git::limited_to(SAYING_LIMIT);
+    let pattern = format!("{}*", Says::StackLanderRuns.refs(repo));
+    still_said(&git, &repo.root, repo, &pattern, now)
+}
+
+fn still_said(
+    git: &Git,
+    dir: &Path,
+    repo: &Repo,
+    pattern: &str,
+    now: Timestamp,
+) -> Result<bool, ToolError> {
+    let listed = git.run(dir, &["ls-remote", &repo.remote, pattern])?;
     Ok(listed
         .lines()
         .filter_map(|line| line.rsplit_once('/')?.1.parse::<i64>().ok())

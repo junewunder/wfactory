@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
-    MAX_CHECK_WAIT, NEW_TESTS_TOOL, OwnerChecks, OwnerCopies, OwnerQuestion, OwnerScope,
-    PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL,
-    SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead,
+    HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, OwnerChecks,
+    OwnerCopies, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
+    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
+    TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -23,6 +24,7 @@ use crate::tool_answer::Answer;
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
+const HAND_OVER_RULE: &str = "Never merge a pull request yourself, with `gh pr merge`, a push or on GitHub: call hand_over with its number once it is ready. The stack lander checks it with the others and lands it, so it needs no full check first, while a merge by hand throws away the check the stack lander is running.";
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
@@ -32,12 +34,22 @@ pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 #[derive(Debug, Clone, Copy)]
 pub enum ToolFn {
     OnUnit(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
+    OnWork(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     Anywhere(fn(&Checkout<'_>, &Value) -> Result<String, String>),
 }
 
 impl ToolFn {
     pub fn needs_a_unit(self) -> bool {
-        matches!(self, ToolFn::OnUnit(_))
+        matches!(self, ToolFn::OnUnit(_) | ToolFn::OnWork(_))
+    }
+
+    fn is_offered_to(self, session: &Served) -> bool {
+        match session {
+            Served::Lane(scope) => {
+                scope.submitter == Submitter::Session || !matches!(self, ToolFn::OnWork(_))
+            }
+            Served::Owner(owner) => owner.taking.is_some() || !self.needs_a_unit(),
+        }
     }
 }
 
@@ -72,8 +84,10 @@ pub struct OwnerSession {
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
     pub checks: OwnerChecks,
+    pub repo: lane::Repo,
     pub copies: OwnerCopies,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
+    pub hands_over_to: Option<lane::Repo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +184,12 @@ struct RpcError {
 #[serde(deny_unknown_fields)]
 struct GithubReadArgs {
     kind: GithubRead,
+    number: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandOverArgs {
     number: u64,
 }
 
@@ -513,10 +533,28 @@ impl Server<'_> {
             Served::Lane(scope) => self.lane_tools(scope),
             Served::Owner(owner) => self.owner_tools(owner),
         };
+        tools.extend(self.factory_tools().map(factory_tool_json));
         if let Served::Owner(owner) = &self.session
             && self.offers(NEW_TESTS_TOOL)
         {
             tools.push(crate::new_tests::tool(&owner.scope, self.job_targets));
+        }
+        if self.offers(NEEDED_CHECKS_TOOL) {
+            tools.push(crate::needed_checks::tool());
+        }
+        if self.offers(HAND_OVER_TOOL) {
+            tools.push(json!({
+                "name": HAND_OVER_TOOL,
+                "description": "Hand an open pull request to the stack lander, instead of merging it. It merges the pull request with the others that wait, checks them together and lands them, so run no full check first. Push every commit before the call: a later push does not land until it is handed over again. The answer says when no stack lander runs. If the pull request conflicts or fails the check, a comment on it says why, and no unit fixes it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "number": {"type": "integer", "minimum": 1, "description": "The pull request's number"}
+                    },
+                    "required": ["number"],
+                    "additionalProperties": false
+                }
+            }));
         }
         tools.push(json!({
             "name": GITHUB_READ_TOOL,
@@ -532,6 +570,12 @@ impl Server<'_> {
             }
         }));
         tools
+    }
+
+    fn factory_tools(&self) -> impl Iterator<Item = &SessionTool> {
+        self.tools
+            .iter()
+            .filter(|tool| tool.call.is_offered_to(&self.session))
     }
 
     fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
@@ -561,12 +605,6 @@ impl Server<'_> {
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ));
         }
-        tools.extend(
-            self.tools
-                .iter()
-                .filter(|tool| !tool.call.needs_a_unit())
-                .map(factory_tool_json),
-        );
         tools
     }
 
@@ -582,7 +620,7 @@ impl Server<'_> {
                 owner_checks_words(&owner.scope)
             ),
         };
-        let mut tools = vec![
+        vec![
             take_tool(),
             owners_submit_tool(),
             run_check_tool(
@@ -608,9 +646,7 @@ impl Server<'_> {
             job_tool(
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ),
-        ];
-        tools.extend(self.tools.iter().map(factory_tool_json));
-        tools
+        ]
     }
 
     fn lane_tools(&self, scope: &SessionScope) -> Vec<Value> {
@@ -715,7 +751,6 @@ impl Server<'_> {
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
             ));
         }
-        tools.extend(self.tools.iter().map(factory_tool_json));
         tools
     }
 
@@ -796,11 +831,13 @@ impl Server<'_> {
         if name == NEW_TESTS_TOOL {
             return matches!(self.session, Served::Owner(_)) && !self.new_tests_command.is_empty();
         }
-        let factory_tool = |anywhere_only: bool| {
-            self.tools
-                .iter()
-                .any(|tool| tool.name == name && !(anywhere_only && tool.call.needs_a_unit()))
-        };
+        if name == NEEDED_CHECKS_TOOL {
+            return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
+        }
+        if name == HAND_OVER_TOOL {
+            return matches!(&self.session, Served::Owner(owner) if owner.hands_over_to.is_some());
+        }
+        let factory_tool = || self.factory_tools().any(|tool| tool.name == name);
         match &self.session {
             Served::Lane(scope) => match name {
                 SUBMIT_TOOL => true,
@@ -808,20 +845,20 @@ impl Server<'_> {
                 READ_INPUTS_TOOL => !scope.ask.read_first.is_empty(),
                 ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => scope.submitter == Submitter::Session,
                 START_JOB_TOOL | JOB_TOOL => offers_jobs(scope),
-                _ => factory_tool(false),
+                _ => factory_tool(),
             },
             Served::Owner(owner) if owner.taking.is_some() => match name {
                 TAKE_TOOL | SUBMIT_TOOL | RUN_CHECK_TOOL | READ_INPUTS_TOOL | PAST_ANSWERS_TOOL
                 | START_JOB_TOOL | JOB_TOOL => true,
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(false),
+                _ => factory_tool(),
             },
             Served::Owner(owner) => match name {
                 PAST_ANSWERS_TOOL => true,
                 RUN_CHECK_TOOL => !owner.scope.may_run.is_empty(),
                 START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(true),
+                _ => factory_tool(),
             },
         }
     }
@@ -866,6 +903,7 @@ impl Server<'_> {
         let owners = matches!(self.session, Served::Owner(_));
         let answer = match name.as_str() {
             GITHUB_READ_TOOL => self.github_read(arguments),
+            HAND_OVER_TOOL => self.hand_over(arguments),
             TAKE_TOOL => self.take(arguments),
             SUBMIT_TOOL if owners => self.owners_submit(arguments),
             SUBMIT_TOOL => self.submit(arguments),
@@ -876,6 +914,7 @@ impl Server<'_> {
             START_JOB_TOOL => self.start_job(arguments),
             JOB_TOOL => self.job(arguments),
             NEW_TESTS_TOOL => self.new_tests(arguments),
+            NEEDED_CHECKS_TOOL => self.needed_checks(),
             _ => self.factory_tool(&name, &arguments),
         }
         .within_limit();
@@ -1332,6 +1371,28 @@ impl Server<'_> {
         }
     }
 
+    fn hand_over(&self, arguments: Value) -> Answer {
+        let args: HandOverArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                return Answer::refused(format!(
+                    "hand_over takes number, the pull request's: {error}"
+                ));
+            }
+        };
+        let Served::Owner(owner) = &self.session else {
+            return Answer::refused(String::from("only a session outside any unit hands over"));
+        };
+        let Some(repo) = &owner.hands_over_to else {
+            return Answer::refused(crate::stack_lander::NOT_SET_UP.to_owned());
+        };
+        match lane::hand_over(&self.gh, repo, args.number, self.clock.now()) {
+            Ok(Ok(handed)) => Answer::ok(handed.human()),
+            Ok(Err(why)) => Answer::refused(why),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
     fn past_answers(&mut self, arguments: Value) -> Answer {
         let args: PastAnswersArgs = match serde_json::from_value(arguments) {
             Ok(args) => args,
@@ -1467,7 +1528,7 @@ impl Server<'_> {
             return Answer::refused(format!("no tool named {name:?}"));
         };
         let answered = match (tool.call, &self.session) {
-            (ToolFn::OnUnit(call), _) => self.unit_scope().map_or_else(
+            (ToolFn::OnUnit(call) | ToolFn::OnWork(call), _) => self.unit_scope().map_or_else(
                 |text| Err(format!("{name} {text}")),
                 |scope| {
                     let answers = self
@@ -1511,10 +1572,11 @@ pub struct OwnerRules<'a> {
     pub state_dir: &'a Path,
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
-    pub checks: &'a [lane::RunCheck],
+    pub checks: &'a [lane::OwnerCheck],
     pub ground_rules: &'a [String],
     pub takes: Takes,
     pub other_code: Option<String>,
+    pub hands_over: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1573,14 +1635,17 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     }
     if !rules.checks.is_empty() {
         lines.push(format!(
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: {}.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: {}.",
             rules
                 .checks
                 .iter()
-                .map(|check| check.name.as_str())
+                .map(|check| check.run.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if rules.hands_over {
+        lines.push(String::from(HAND_OVER_RULE));
     }
     match rules.takes {
         Takes::NoPrograms => {}
@@ -1701,9 +1766,13 @@ fn unit_checks_words(checks: &str) -> String {
 }
 
 fn owner_checks_words(scope: &OwnerScope) -> String {
-    let runs: Vec<lane::Run> = scope.may_run.iter().map(lane::Run::from).collect();
+    let runs: Vec<lane::Run> = scope
+        .may_run
+        .iter()
+        .map(|check| lane::Run::from(&check.run))
+        .collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check passed in this session on the files as they stand, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, in this session or for a unit, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -1866,8 +1935,8 @@ mod tests {
     use tracker::{Unit, UnitId};
 
     use super::{
-        MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn, ToolScope,
-        check_tools, owner_instructions, some_variables_missing,
+        Checkout, MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn,
+        ToolScope, check_tools, owner_instructions, some_variables_missing,
     };
     use crate::describe::{OwnersSession, wf_tools};
     use crate::owner_take::Taking;
@@ -1983,8 +2052,10 @@ mod tests {
             }),
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo: Repo::new("/repo"),
             copies: lane::OwnerCopies::new(),
             session_lock: None,
+            hands_over_to: takes.then(|| Repo::new("/repo")),
         }))
     }
 
@@ -2146,6 +2217,7 @@ mod tests {
                 has_checks: true,
                 has_jobs: true,
                 proves_new_tests: true,
+                hands_over: kind == "an owner's session that can take",
             });
             for tool in &described {
                 let said = match kind {
@@ -2193,6 +2265,7 @@ mod tests {
             has_checks: true,
             has_jobs: true,
             proves_new_tests: true,
+            hands_over: true,
         }) {
             let opening = tool.says.trim_end_matches('.');
             assert!(
@@ -2202,6 +2275,27 @@ mod tests {
                 "describe says of {} what no session is told: give wf_tools in describe.rs the first sentence of its description",
                 tool.name
             );
+        }
+    }
+
+    #[test]
+    fn a_tool_for_work_is_offered_to_every_session_one_on_a_unit_is_but_a_review() {
+        let anywhere = |_: &Checkout<'_>, _: &Value| Ok(String::new());
+        let kinds = [
+            ToolFn::OnUnit(nothing),
+            ToolFn::OnWork(nothing),
+            ToolFn::Anywhere(anywhere),
+        ];
+        for (session, offered) in [
+            (lane_session(Submitter::Session, Vec::new()), [true; 3]),
+            (
+                lane_session(Submitter::Review, Vec::new()),
+                [true, false, true],
+            ),
+            (owner_session(true), [true; 3]),
+            (owner_session(false), [false, false, true]),
+        ] {
+            assert_eq!(kinds.map(|kind| kind.is_offered_to(&session)), offered);
         }
     }
 
@@ -2216,6 +2310,7 @@ mod tests {
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: None,
+            hands_over: false,
         });
         assert_eq!(
             said.lines().collect::<Vec<_>>(),
@@ -2242,8 +2337,29 @@ mod tests {
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: Some(String::from("This server is of other code.")),
+            hands_over: false,
         });
         assert_eq!(said.lines().nth(1), Some("This server is of other code."));
+    }
+
+    #[test]
+    fn an_owners_session_hands_over_instead_of_merging_only_where_a_stack_lander_lands() {
+        for hands_over in [true, false] {
+            let said = owner_instructions(&OwnerRules {
+                factory: "plain",
+                state_dir: Path::new("/repo/.wf"),
+                command: "plain",
+                jobs: &[],
+                checks: &[],
+                ground_rules: &[],
+                takes: super::Takes::NoPrograms,
+                other_code: None,
+                hands_over,
+            });
+            let told = said.contains("Never merge a pull request yourself")
+                && said.contains("call hand_over");
+            assert_eq!(told, hands_over, "{said}");
+        }
     }
 
     #[test]

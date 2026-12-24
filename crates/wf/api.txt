@@ -47,6 +47,7 @@ const start::UNCOMMITTED: start::StartLine
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
+enum CallRefused, open
 enum Cause, open
 enum Check, open
 enum CheckVerdict, open
@@ -92,6 +93,9 @@ enum UnitState, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
+enum guard::Answer, open
+enum guard::Example, open
+enum guard::Pattern, open
 enum hook::Answer, open
 enum hook::App
 enum hook::Ended, open
@@ -240,6 +244,7 @@ field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
 field FlakyTest::test: String
 field FlakyTest::times: u32
+field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
@@ -342,6 +347,7 @@ field Outside::labels: Vec<String>
 field Outside::payload: Option<serde_json::Value>
 field Outside::priority: i64
 field Outside::title: String
+field OwnerCheck::run: RunCheck
 field Parent::key: String
 field Parent::unit: Unit
 field Pause::next_try: Option<jiff::Timestamp>
@@ -537,6 +543,7 @@ field Took::Claimed::0: Box<tracker::types::Claim>
 field Took::Nothing::0: TakeWait
 field ToolCall::input: String
 field ToolCall::name: String
+field ToolCall::refusals: std::collections::BTreeSet<CallRefused>
 field ToolError::Failed::args: String
 field ToolError::Failed::code: String
 field ToolError::Failed::dir: std::path::PathBuf
@@ -557,6 +564,7 @@ field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
 field ToolScope::attempt: u32
 field ToolScope::session: &'a str
@@ -631,6 +639,23 @@ field Workspace::head: String
 field Workspace::held_by: Option<String>
 field Workspace::path: std::path::PathBuf
 field executable::ExecutableUnknown::why: String
+field guard::Advice::instead: String
+field guard::Advice::reason: String
+field guard::CommandLine::arguments_in_order: Vec<String>
+field guard::CommandLine::program: String
+field guard::Example::Edits::0: std::path::PathBuf
+field guard::Example::Runs::0: String
+field guard::Examples::let_through: Vec<guard::Example>
+field guard::Examples::stopped: Vec<guard::Example>
+field guard::Guard::advice: guard::Advice
+field guard::Guard::answer: guard::Answer
+field guard::Guard::examples: guard::Examples
+field guard::Guard::looks_again: Option<guard::LooksAgain>
+field guard::Guard::name: String
+field guard::Guard::stops: guard::Pattern
+field guard::Pattern::Edits::0: Vec<String>
+field guard::Pattern::Runs::0: Vec<guard::CommandLine>
+field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForPerson::0: String
 field hook::Answer::Refusal::0: String
@@ -788,6 +813,9 @@ field lane::Setup::store: &'a mut store::Store
 field lane::Setup::taken_by: Option<lane::taken_by::TakenBy>
 field lane::Setup::watched: lane::work::Watched
 field lane::Setup::worker: &'a dyn Worker
+field lane::error::Error::BadCoveredPattern::check: String
+field lane::error::Error::BadCoveredPattern::pattern: String
+field lane::error::Error::BadCoveredPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
@@ -1553,6 +1581,8 @@ fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, CacheError>, in impl Cache
 fn Cache::open(&std::path::Path) -> Result<Cache, CacheError>, in impl Cache
 fn Cache::try_claim(&mut self, &Key) -> Result<Option<cache::cache::Claim>, CacheError>, in impl Cache
 fn Cache::wait(&mut self, &str) -> Result<Option<Hit<'_>>, CacheError>, in impl Cache
+fn CallRefused::as_logged(&str) -> std::collections::BTreeSet<CallRefused>, in impl CallRefused
+fn CallRefused::name(self) -> &'static str, in impl CallRefused
 fn Candidate::commit(&self) -> &str, in impl Candidate
 fn Cause::brings_back() -> Cause, in impl Cause
 fn Cause::is_machine_wide(&self) -> bool, in impl Cause
@@ -1627,6 +1657,8 @@ fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
+fn Factory::guard(self, guard::Guard) -> Factory, in impl Factory
+fn Factory::guards(&self) -> &[guard::Guard], in impl Factory
 fn Factory::holds_takes_while_paused(self, bool) -> Factory, in impl Factory
 fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
@@ -1647,7 +1679,7 @@ fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
-fn Factory::owner_check(self, RunCheck) -> Factory, in impl Factory
+fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
@@ -1683,6 +1715,7 @@ fn Gathered::bytes(&self) -> usize, in impl Gathered
 fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
+fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
@@ -1690,6 +1723,7 @@ fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
+fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
@@ -1796,6 +1830,8 @@ fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
+fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
+fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -2006,6 +2042,16 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
+fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
+fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
+fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
+fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
+fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
@@ -2184,6 +2230,7 @@ impl Clone for BaseMoved
 impl Clone for Build
 impl Clone for Built
 impl Clone for BuiltEntry
+impl Clone for CallRefused
 impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
@@ -2240,6 +2287,7 @@ impl Clone for On
 impl Clone for OpenPullRequest
 impl Clone for Outcome
 impl Clone for Outside
+impl Clone for OwnerCheck
 impl Clone for Parent
 impl Clone for Pause
 impl Clone for PayloadMisfit
@@ -2302,6 +2350,13 @@ impl Clone for WordsFrom
 impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
+impl Clone for guard::Advice
+impl Clone for guard::Answer
+impl Clone for guard::CommandLine
+impl Clone for guard::Example
+impl Clone for guard::Examples
+impl Clone for guard::Guard
+impl Clone for guard::Pattern
 impl Clone for hook::Answer
 impl Clone for hook::App
 impl Clone for hook::Call
@@ -2452,6 +2507,7 @@ impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
 impl Copy for BaseMoved
+impl Copy for CallRefused
 impl Copy for CandidateId
 impl Copy for CheckVerdict
 impl Copy for Checkout
@@ -2480,6 +2536,7 @@ impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
 impl Copy for WordsFrom
+impl Copy for guard::Answer
 impl Copy for hook::App
 impl Copy for hook::Handler
 impl Copy for hook::Limits
@@ -2525,6 +2582,7 @@ impl Default for Transcript
 impl Default for Wait
 impl Default for WordsFrom
 impl Default for WorkerChoice
+impl Default for guard::Examples
 impl Default for hook::Limits
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
@@ -2555,6 +2613,7 @@ impl Eq for BaseMoved
 impl Eq for Build
 impl Eq for Built
 impl Eq for BuiltEntry
+impl Eq for CallRefused
 impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
@@ -2604,6 +2663,7 @@ impl Eq for NoVerdictRun
 impl Eq for On
 impl Eq for OpenPullRequest
 impl Eq for Outcome
+impl Eq for OwnerCheck
 impl Eq for Parent
 impl Eq for Pause
 impl Eq for PayloadMisfit
@@ -2662,6 +2722,11 @@ impl Eq for WordsFrom
 impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
+impl Eq for guard::Advice
+impl Eq for guard::Answer
+impl Eq for guard::CommandLine
+impl Eq for guard::Example
+impl Eq for guard::Examples
 impl Eq for hook::Answer
 impl Eq for hook::App
 impl Eq for hook::Limits
@@ -2794,6 +2859,7 @@ impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
+impl From<RunCheck> for OwnerCheck
 impl From<String> for TakeFailed
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
@@ -2833,6 +2899,7 @@ impl From<store::error::Error> for tracker::error::Error
 impl From<tracker::error::Error> for TakeFailed
 impl From<tracker::error::Error> for lane::error::Error
 impl From<tracker::grants::NotGranted> for tracker::error::Error
+impl Ord for CallRefused
 impl Ord for CandidateId
 impl Ord for Effort
 impl Ord for JobId
@@ -2857,6 +2924,7 @@ impl PartialEq for BaseMoved
 impl PartialEq for Build
 impl PartialEq for Built
 impl PartialEq for BuiltEntry
+impl PartialEq for CallRefused
 impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
@@ -2907,6 +2975,7 @@ impl PartialEq for On
 impl PartialEq for OpenPullRequest
 impl PartialEq for Outcome
 impl PartialEq for Outside
+impl PartialEq for OwnerCheck
 impl PartialEq for Parent
 impl PartialEq for Pause
 impl PartialEq for PayloadMisfit
@@ -2965,6 +3034,11 @@ impl PartialEq for WordsFrom
 impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for guard::Advice
+impl PartialEq for guard::Answer
+impl PartialEq for guard::CommandLine
+impl PartialEq for guard::Example
+impl PartialEq for guard::Examples
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
@@ -3106,6 +3180,7 @@ impl PartialEq for tracker::when::When
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
+impl PartialOrd for CallRefused
 impl PartialOrd for CandidateId
 impl PartialOrd for Effort
 impl PartialOrd for JobId
@@ -3380,6 +3455,7 @@ impl std::fmt::Debug for Build
 impl std::fmt::Debug for Built
 impl std::fmt::Debug for BuiltEntry
 impl std::fmt::Debug for CacheError
+impl std::fmt::Debug for CallRefused
 impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
@@ -3436,6 +3512,7 @@ impl std::fmt::Debug for On
 impl std::fmt::Debug for OpenPullRequest
 impl std::fmt::Debug for Outcome
 impl std::fmt::Debug for Outside
+impl std::fmt::Debug for OwnerCheck
 impl std::fmt::Debug for Parent
 impl std::fmt::Debug for Pause
 impl std::fmt::Debug for PayloadMisfit
@@ -3501,6 +3578,13 @@ impl std::fmt::Debug for WordsFrom
 impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
+impl std::fmt::Debug for guard::Advice
+impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::CommandLine
+impl std::fmt::Debug for guard::Example
+impl std::fmt::Debug for guard::Examples
+impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
 impl std::fmt::Debug for hook::Call
@@ -3692,6 +3776,7 @@ impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
+impl std::fmt::Display for guard::Answer
 impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
@@ -3735,6 +3820,7 @@ impl std::fmt::Display for tracker::types::Needed
 impl std::fmt::Display for tracker::types::Probed
 impl std::fmt::Display for tracker::types::Resolved
 impl std::fmt::Display for tracker::waits::StalledIn
+impl std::hash::Hash for CallRefused
 impl std::hash::Hash for CandidateId
 impl std::hash::Hash for Input
 impl std::hash::Hash for InputKind
@@ -3768,6 +3854,7 @@ impl strum::EnumIter for UnitState
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
+impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
 struct Answer, open
@@ -3820,6 +3907,7 @@ struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OpenPullRequest, open
 struct Outside, open
+struct OwnerCheck
 struct Parent, open
 struct Pause, open
 struct PayloadMisfit, open
@@ -3865,6 +3953,11 @@ struct Workspace, open
 struct Writer<'c>
 struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
+struct guard::Advice, open
+struct guard::Asked<'a>
+struct guard::CommandLine, open
+struct guard::Examples, open
+struct guard::Guard, open
 struct hook::Call, open
 struct hook::Event, open
 struct hook::Limits, open
@@ -4012,6 +4105,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
 type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator
@@ -4046,6 +4140,9 @@ variant CacheError::Sqlite(), open
 variant CacheError::Store(), open
 variant CacheError::UnnamedKey, open
 variant CacheError::WritesOutsideTree {}, open
+variant CallRefused::GhInATrial, open
+variant CallRefused::GitInATrial, open
+variant CallRefused::NotPermitted, open
 variant Cause::AnotherBuild, open
 variant Cause::BaseKeptMoving, open
 variant Cause::ConflictRounds, open
@@ -4222,6 +4319,7 @@ variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::OnUnit(), open
+variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
 variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open
@@ -4264,6 +4362,13 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant guard::Answer::Refuse, open
+variant guard::Answer::Warn, open
+variant guard::Example::Edits(), open
+variant guard::Example::Runs(), open
+variant guard::Pattern::Edits(), open
+variant guard::Pattern::Runs(), open
+variant guard::Pattern::Where(), open
 variant hook::Answer::ForAgent(), open
 variant hook::Answer::ForPerson(), open
 variant hook::Answer::Nothing, open
@@ -4318,6 +4423,7 @@ variant jobs::types::Ended::Signaled {}
 variant jobs::types::Ended::Stopped
 variant lane::Between::NothingDue
 variant lane::Between::Ran()
+variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}

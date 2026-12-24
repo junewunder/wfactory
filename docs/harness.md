@@ -112,6 +112,12 @@ Everything it promises nothing about is the factory's own Rust.
   It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
+  A pull request that no unit made is handed over with `<factory> hand-over NUMBER`, or by an owner's session with the tool `hand_over`, instead of being merged by hand.
+  It needs no full check first, waits like a unit's and lands in a stack with the others.
+  Handing over sets the commit status `wf/handed-over` on the pull request's head, so a later push does not land until it is handed over again.
+  One that conflicts with the branch, or fails the check twice alone, gets a comment with the reason and a failed `wf/stack-lander` status, and starts no unit.
+  A stack lander that stays says every 5 minutes, in a ref on the remote, that it runs, so `hand-over` on any machine can tell when none does.
+  A merge by hand throws away the check that runs: the log names it as `stack_lander.merged_by_hand`, with the time from the start of that stack's check in `checked_ms`.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
   The pull request says so, and `status` and `news` report the branch broken.
@@ -178,7 +184,11 @@ Everything it promises nothing about is the factory's own Rust.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
+  The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
   So a machine that went to sleep with the stack lander shows on the others.
+- A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
+  Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
+  A systemd older than version 254 knows no growing wait and starts it every five seconds.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
   The owner's commands and tool servers still use their checkout.
@@ -215,6 +225,8 @@ Everything it promises nothing about is the factory's own Rust.
   A session begun by another wf build keeps going under the input it began with when only its prompt or what it reads first changed, and the new words apply from the next session; any other step another build asks otherwise hands the attempt back.
   `up` replays each unit in flight on the new build without doing any step and lists what happens to it, and moves no lane while one would be handed back or diverge unless given `--hand-back`.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
+  Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
+  A changed `PATH` does the same without being named.
   It lists landings too, replayed through the factory's lander; one that would be put back stops the move only if its landing began a session or review, or if that put-back is counted and the last it may have, so it would go stuck.
   `up --when-quiet 2h` waits up to that long for none to be in the way, then moves the lanes; a unit that waits for the owner's answer is waited for like any other.
   With `--hold-claims` lanes claim nothing new during that wait, except a queued unit that one in flight waits for, so a busy run gets to that moment.
@@ -303,8 +315,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Replay restores the recorded bytes.
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
-   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit;
-   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
+   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit and `ToolFn::OnWork` when no review should call it;
+   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit, as an `OwnerCheck` that names the paths it covers if only some changes call for it;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
    - a test written after its fix, which nobody has seen fail → `Factory::proves_new_tests`, which gives an owner's session with no unit the tool `new_tests`.
@@ -320,18 +332,30 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
      If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
-     A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
+     A handler that needs no store is still heard when the state cannot be opened.
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
      After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
      Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
-     `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
+     `crates/guards` holds ready-made ones.
+     What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
+     In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
+     All guards are asked at once, beside the handlers, under the same `hook_limits`.
+     The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
+     A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
+     It is asked again at the next call, however often it failed.
+     Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
+
+   `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+   A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.
@@ -397,7 +421,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.
-   Once proposing is switched on, the scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
+   The scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
 
 ## Working inside a harness
 
@@ -459,10 +483,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 An owner's session should get what a lane's does.
 Today it does not, in these ways:
 
-- **Only the checks named for it, and passes only it remembers.**
+- **Only the checks named for it, and runs only it remembers.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
+  `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
-  The session's server keeps those passes in memory: a restarted or replaced server, another session and a unit's gate run the check again.
+  A unit's pass of the same check on the same files counts here too.
+  `restart` sets such a pass aside, whoever ran it, until a run gives a new verdict.
+  The session's server keeps its own runs in memory: a restarted or replaced server, another session, the command and a unit's gate do not see them.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
@@ -498,6 +525,7 @@ A unit it takes is worked in that unit's own work tree under the state directory
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
 A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
 A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
+Nor does one named in `faults_not_over`, such as a late pull request a lane has taken back: it wakes nobody when it waits again.
 Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.

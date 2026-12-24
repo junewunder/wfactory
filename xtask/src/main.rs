@@ -14,6 +14,7 @@ mod machine_list;
 mod migration_lint;
 mod pinned_texts;
 mod program_lint;
+mod query_lint;
 mod revision_lint;
 mod sentence_lines;
 mod state_lint;
@@ -57,6 +58,7 @@ const STEPS: &[Step] = &[
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", check_programs),
     Step::reads("test world lint", check_worlds),
+    Step::reads("query name lint", check_queries),
     Step::reads("checked-out commit lint", check_revisions),
     Step::reads("store migration lint", check_migrations),
     Step::reads("docs lint", check_docs),
@@ -251,7 +253,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget is run once more alone, and fails the check if it does so again. A file with a number fails the check when it takes less than half of it, so that the saving is written down. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -368,7 +370,16 @@ const CARGO_REMEDY: &str = "install cargo or set CARGO to its executable";
 fn cargo(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.args(args).current_dir(root);
+    #[cfg(test)]
+    build_in_a_folder_of_its_own(&mut command, root);
     command
+}
+
+#[cfg(test)]
+fn build_in_a_folder_of_its_own(command: &mut Command, root: &Path) {
+    for folder in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+        command.env(folder, root.join("target"));
+    }
 }
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
@@ -425,6 +436,18 @@ fn check_worlds(root: &Path) -> anyhow::Result<()> {
         eprintln!("{}:{}", started.path.display(), started.line);
     }
     bail!(world_lint::MESSAGE)
+}
+
+fn check_queries(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = query_lint::scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for unnamed in &found {
+        eprintln!("{}:{}", unnamed.path.display(), unnamed.line);
+    }
+    bail!(query_lint::MESSAGE)
 }
 
 fn check_revisions(root: &Path) -> anyhow::Result<()> {

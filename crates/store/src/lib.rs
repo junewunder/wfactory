@@ -23,7 +23,7 @@ pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut
 pub use crate::error::{Error, install_wf};
 pub use crate::revision::{Revision, wfactory_rev};
 pub use crate::schema::{
-    BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
+    BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION, schema_with,
 };
 #[cfg(feature = "older-stores")]
 pub use crate::schema::{create_as_of, rewrite_as_of};

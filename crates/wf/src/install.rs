@@ -677,7 +677,7 @@ impl HooksInstalled {
             }
         };
         format!(
-            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook and start_line reaches every Claude Code session started at the top of a checkout from now on; commit both files\n"
+            "{did} wf's hooks in {path}, answered by {launcher}: what the factory registers with on_hook, guard and start_line reaches every Claude Code session started at the top of a checkout from now on; commit both files\n"
         )
     }
 }
@@ -729,7 +729,7 @@ impl McpJsonDrift {
                 "the repo's {MCP_JSON} has a {MCP_SERVER} server other than the one install writes"
             ),
             Found::OtherLauncher => format!(
-                "the {LAUNCHER} the repo's {MCP_JSON} starts is missing or is not the one install writes"
+                "the launcher the repo's {MCP_JSON} starts is missing or is not the one install writes"
             ),
         };
         format!(

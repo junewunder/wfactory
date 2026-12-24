@@ -15,7 +15,7 @@ use anyhow::bail;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use budgets::Budgets;
+use budgets::{Budgets, RefusedIn};
 use build::{Executable, Workspace};
 use keys::Digests;
 use outside::Seen;
@@ -41,7 +41,8 @@ pub fn run_every_test(root: &Path) -> anyhow::Result<()> {
 
 fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
     let shape = Shape::of(std::thread::available_parallelism()?.get());
-    run_in(root, &shape, every_test, now(), &mut |text| {
+    let refused_in = RefusedIn::this_check(root)?;
+    run_in(root, &shape, every_test, refused_in, now(), &mut |text| {
         print!("{text}")
     })
 }
@@ -122,12 +123,13 @@ fn run_in(
     root: &Path,
     shape: &Shape,
     every_test: bool,
+    refused_in: RefusedIn,
     now: Timestamp,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
-    let budgets = Budgets::of(root)?;
+    let budgets = Budgets::of(root, refused_in)?;
     let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
@@ -176,14 +178,14 @@ fn run_them(
         ));
     }
     rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
-    let over_or_under = kept.budgets.refused(
+    let over_their_budget = kept.budgets.refused(
         root,
         &ran,
         |executable| pool::run(executable, shape.threads, &[]),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
-    judge(root, &ran, &docs, over_or_under, say)
+    judge(root, &ran, &docs, over_their_budget, say)
 }
 
 fn in_parallel<T: Ord + Send + Sync, R: Send>(
@@ -289,7 +291,7 @@ impl Kept {
         for ran in ran {
             let test = in_the_workspace(root, ran.executable);
             let key = keys.get(&ran.executable.path);
-            if ran.ended != Ended::Passed || !self.budgets.holds(&test, ran.used) {
+            if ran.ended != Ended::Passed || !self.budgets.keep_a_pass_of(root, ran) {
                 passes.remove_all_of(&test);
             } else if let Some(key) = key
                 && afterwards.get(&ran.executable.path) == Some(key)
@@ -315,11 +317,11 @@ fn judge(
     root: &Path,
     ran: &[Ran<'_>],
     docs: &Docs,
-    outside_their_budget: Vec<String>,
+    over_their_budget: Vec<String>,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let mut tests = Vec::new();
-    let mut without_a_test = outside_their_budget;
+    let mut without_a_test = over_their_budget;
     for ran in ran {
         let test = in_the_workspace(root, ran.executable);
         match &ran.ended {
@@ -407,6 +409,7 @@ mod tests {
         executables: Vec<Executable>,
         with_no_line: Duration,
         listed: BTreeMap<String, u32>,
+        changed_by_a_unit: Option<BTreeSet<String>>,
     }
 
     impl Programs {
@@ -419,6 +422,7 @@ mod tests {
                 executables: Vec::new(),
                 with_no_line: Duration::from_secs(3600),
                 listed: BTreeMap::new(),
+                changed_by_a_unit: None,
             }
         }
 
@@ -486,6 +490,10 @@ mod tests {
                 budgets: Budgets {
                     with_no_line: self.with_no_line,
                     listed: self.listed.clone(),
+                    refused_in: self
+                        .changed_by_a_unit
+                        .clone()
+                        .map_or(RefusedIn::NoPackage, RefusedIn::PackagesOf),
                 },
             };
             let mut said = String::new();
@@ -864,12 +872,47 @@ mod tests {
     }
 
     #[test]
+    fn a_made_up_workspace_is_built_in_its_own_folder_where_cargo_is_told_to_share_one() {
+        let root = workspace();
+        let shared = tempfile::tempdir().unwrap();
+        let config = root.path().join(".cargo/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let folder = shared.path().display();
+        std::fs::write(
+            config,
+            format!("[build]\ntarget-dir = \"{folder}\"\nbuild-dir = \"{folder}\"\n"),
+        )
+        .unwrap();
+        let metadata = crate::cargo(
+            root.path(),
+            &["metadata", "--no-deps", "--format-version", "1"],
+        )
+        .output()
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        for kept_in in ["target_directory", "build_directory"] {
+            assert_eq!(
+                metadata[kept_in].as_str().map(Path::new),
+                Some(root.path().join("target").as_path()),
+                "{kept_in}: in a shared folder the tests that build overwrite each other's times and programs, so crate::cargo must set it under test"
+            );
+        }
+    }
+
+    #[test]
     fn the_tests_run_are_those_cargo_test_runs_and_a_real_one_that_fails_once_is_flaky() {
         let root = workspace();
         let mut said = String::new();
-        run_in(root.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
-            said.push_str(text);
-        })
+        run_in(
+            root.path(),
+            &TWO_AT_ONCE,
+            false,
+            RefusedIn::NoPackage,
+            NOON,
+            &mut |text| {
+                said.push_str(text);
+            },
+        )
         .unwrap();
         let flaky: Vec<&str> = said
             .lines()
@@ -916,9 +959,16 @@ mod tests {
         )
         .unwrap();
         let mut said = String::new();
-        let judged = run_in(root.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
-            said.push_str(text);
-        });
+        let judged = run_in(
+            root.path(),
+            &TWO_AT_ONCE,
+            false,
+            RefusedIn::NoPackage,
+            NOON,
+            &mut |text| {
+                said.push_str(text);
+            },
+        );
         assert_eq!(
             judged.unwrap_err().to_string(),
             "2 failed:\none/tests/outside.rs: fails_once\na doc test, shown above"
@@ -1063,8 +1113,7 @@ mod tests {
     const BURNS_IN_A_CHILD: &str = "sh -c 'i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done'";
     const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(50);
 
-    #[test]
-    fn a_file_over_its_budget_fails_the_check_again_until_it_costs_less() {
+    fn that_burn_until_trimmed() -> Programs {
         let mut programs = Programs::new()
             .with(
                 "burns",
@@ -1077,13 +1126,25 @@ mod tests {
                 &format!("[ -e \"$0.ran\" ] || {BURNS_IN_A_CHILD}\ntouch \"$0.ran\"\n"),
             );
         programs.with_no_line = FAR_LESS_THAN_THE_BURN;
-        let docs = || Docs {
-            passed: true,
-            output: String::new(),
-        };
+        programs
+    }
+
+    const NO_DOCS: fn() -> Docs = || Docs {
+        passed: true,
+        output: String::new(),
+    };
+
+    #[test]
+    fn a_unit_that_changes_a_package_is_refused_again_until_its_file_costs_less() {
+        let mut programs = that_burn_until_trimmed();
+        programs.changed_by_a_unit = Some(
+            ["burns/src/lib.rs", "once/tests/once.rs"]
+                .map(String::from)
+                .into(),
+        );
         let burns = programs.executables[0].path.display().to_string();
         for round in 1..=2 {
-            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
             let why = judged.unwrap_err().to_string();
             assert!(
                 why.starts_with("1 failed:\nburns/tests/burns.rs: took "),
@@ -1093,7 +1154,7 @@ mod tests {
             assert_eq!(starts.lines().count(), 2 * round, "{said}");
         }
         std::fs::write(format!("{burns}.trimmed"), "").unwrap();
-        let (judged, _) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+        let (judged, _) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
         judged.unwrap();
         assert_eq!(
             programs.passed_before_at(NOON),
@@ -1102,29 +1163,52 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_file_that_costs_less_than_half_fails_the_check_unless_it_did_not_run() {
+    fn a_file_over_its_budget_passes_the_merge_and_a_unit_of_another_package_and_runs_once() {
+        for changed in [None, Some([String::from("burns-more/src/lib.rs")].into())] {
+            let mut programs = that_burn_until_trimmed();
+            programs.changed_by_a_unit = changed;
+            let burns = programs.executables[0].path.display().to_string();
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &NO_DOCS);
+            judged.unwrap();
+            assert!(
+                said.contains("     Over its budget: burns/tests/burns.rs: took "),
+                "{said}"
+            );
+            assert_eq!(
+                programs.passed_before_at(NOON),
+                ["tests/burns.rs", "tests/once.rs"]
+            );
+            let starts = std::fs::read_to_string(format!("{burns}.starts")).unwrap();
+            assert_eq!(starts.lines().count(), 1, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_got_cheaper_fails_nothing_and_keeps_its_pass() {
         let mut programs = Programs::new().with("cheap", "true\n");
-        assert!(programs.passed_before_at(NOON).is_empty());
         programs
             .listed
             .insert(String::from("cheap/tests/cheap.rs"), 60);
+        programs.changed_by_a_unit = Some([String::from("cheap/tests/cheap.rs")].into());
+        let (judged, said) = programs.judged(&TWO_AT_ONCE);
+        judged.unwrap();
+        assert!(said.contains("less than half the 60s"), "{said}");
         assert_eq!(programs.passed_before_at(NOON), ["tests/cheap.rs"]);
-        let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
-        assert!(why.contains("less than half the 60s"), "{why}");
-        assert!(programs.passed_before_at(NOON).is_empty());
     }
 
     #[test]
     fn beside_a_file_over_its_budget_no_failed_test_is_listed_as_if_that_were_all() {
         let mut programs = Programs::new()
-            .with("cheap", "true\n")
+            .with("burns", BURNS_IN_A_CHILD)
             .with("fails", &failing(&["a"], FAILS_ALONE));
         programs
             .listed
-            .insert(String::from("cheap/tests/cheap.rs"), 60);
+            .insert(String::from("fails/tests/fails.rs"), 60);
+        programs.with_no_line = FAR_LESS_THAN_THE_BURN;
+        programs.changed_by_a_unit = Some([String::from("burns/Cargo.toml")].into());
         let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
         assert!(
-            why.starts_with("2 failed:\nfails/tests/fails.rs: a\ncheap/"),
+            why.starts_with("2 failed:\nfails/tests/fails.rs: a\nburns/"),
             "{why}"
         );
     }
@@ -1225,9 +1309,16 @@ mod tests {
 
         fn checked(&self) -> (anyhow::Result<()>, Vec<String>, String) {
             let mut said = String::new();
-            let judged = run_in(self.0.path(), &TWO_AT_ONCE, false, NOON, &mut |text| {
-                said.push_str(text);
-            });
+            let judged = run_in(
+                self.0.path(),
+                &TWO_AT_ONCE,
+                false,
+                RefusedIn::NoPackage,
+                NOON,
+                &mut |text| {
+                    said.push_str(text);
+                },
+            );
             let mut ran: Vec<String> = said
                 .lines()
                 .filter_map(|line| {
@@ -1372,6 +1463,78 @@ fn grepped() { assert_eq!(git(Path::new(env!("CARGO_MANIFEST_DIR")), &["grep", "
             let why = judged.map_or_else(|error| error.to_string(), |()| String::from("passed"));
             assert!(why.contains(listed), "{only}: {why}\n{said}");
             checkout.write(only, "one\n");
+            checkout.checked().0.unwrap();
+        }
+    }
+
+    #[test]
+    fn a_script_that_reads_outside_its_package_runs_again_only_the_tests_that_reach_it() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let runs = |test: &str, script: &str| {
+            format!(
+                "#[test]\nfn {test}() {{ assert!(std::process::Command::new(\"sh\").arg(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{script}\")).current_dir(\"/\").status().unwrap().success()) }}\n"
+            )
+        };
+        const LEADS: &str = "! grep -q broken \"$(dirname \"$0\")/../README.md\"\n";
+        for (path, contents) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver = \"3\"\nmembers = [\"apart\", \"kit\"]\n",
+            ),
+            ("kit/Cargo.toml", &manifest_of_a_package("kit", "")),
+            (
+                "kit/src/lib.rs",
+                "pub fn leads() -> bool { std::process::Command::new(\"sh\").arg(\"leads.sh\").status().unwrap().success() }\n",
+            ),
+            (
+                "apart/Cargo.toml",
+                &manifest_of_a_package("apart", "kit = { path = \"../kit\" }\n"),
+            ),
+            ("apart/leads.sh", LEADS),
+            ("apart/first.sh", "sh \"$(dirname \"$0\")/leads.sh\"\n"),
+            ("apart/tests/reads.rs", &runs("named", "leads.sh")),
+            ("apart/tests/by_a_script.rs", &runs("relayed", "first.sh")),
+            (
+                "apart/tests/by_a_library.rs",
+                "#[test]\nfn helped() { assert!(kit::leads()) }\n",
+            ),
+            (
+                "apart/tests/by_its_folder.rs",
+                "#[test]\nfn listed() { for found in std::fs::read_dir(\".\").unwrap() { let found = found.unwrap().path(); if found.extension().is_some_and(|of| of == \"sh\") { assert!(std::process::Command::new(\"sh\").arg(found).status().unwrap().success()) } } }\n",
+            ),
+            (
+                "apart/tests/by_nobody.rs",
+                "#[test]\nfn unnamed() { assert!(!std::fs::read_to_string(\"src/lib.rs\").unwrap().is_empty()) }\n",
+            ),
+        ] {
+            checkout.write(path, contents);
+        }
+        let reach_it = [
+            "by_a_library.rs: helped",
+            "by_a_script.rs: relayed",
+            "by_its_folder.rs: listed",
+            "reads.rs: named",
+        ];
+        checkout.checked().0.unwrap();
+        let (judged, ran, said) = checkout.checked();
+        judged.unwrap();
+        assert_eq!(
+            ran,
+            reach_it.map(|test| format!("tests/{}", test.split_once(':').unwrap().0)),
+            "{said}"
+        );
+        for (changed, broken, mended) in [
+            ("README.md", "broken\n", "one\n"),
+            ("apart/leads.sh", "exit 1\n", LEADS),
+        ] {
+            checkout.write(changed, broken);
+            let (judged, _, said) = checkout.checked();
+            let why = judged.unwrap_err().to_string();
+            assert_eq!(why.lines().count(), 1 + reach_it.len(), "{why}\n{said}");
+            for test in reach_it {
+                assert!(why.contains(test), "{changed}: {why}");
+            }
+            checkout.write(changed, mended);
             checkout.checked().0.unwrap();
         }
     }

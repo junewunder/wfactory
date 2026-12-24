@@ -20,6 +20,8 @@ impl Factory {
             Ok(store) => store,
             Err(error) => return Ok(ExitCode::from(crate::up::keeper_cannot_open(error)?)),
         };
+        let environment =
+            crate::up::environment_the_keeper_started_with(|name| std::env::var(name).ok());
         let passed_env = self.passed_env();
         let state = state_dir.to_string_lossy().into_owned();
         let scoped = self.scoped.is_some();
@@ -67,10 +69,16 @@ impl Factory {
             os::Build::running()?,
             &file_build,
         )
-        .with_scopes(self.scoped.as_ref());
-        let kept = crate::up::keep(&mut keeper, &mut down_store, &mut run_on_down, |store| {
-            crate::run_image::tidy(state_dir, &exe, store, &os)
-        })?;
+        .with_scopes(self.scoped.as_ref())
+        .passing_on(environment);
+        let service = crate::up::keeper_name(&down_store)?;
+        let kept = crate::up::keep(
+            &mut keeper,
+            &mut down_store,
+            &mut run_on_down,
+            |store| crate::run_image::tidy(state_dir, &exe, store, &os),
+            || os.forget_failed_starts(&service),
+        )?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
     }

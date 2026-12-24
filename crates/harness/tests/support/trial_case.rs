@@ -19,7 +19,7 @@ exit 0"#;
 pub const SPENDS_USAGE: &str = "has a model worker, so it spends usage";
 
 pub const ANSWER: &str = "the whole world, not one reader";
-pub const ASKS_FIRST: &str = r#"at="$WF_STATE_DIR/../.."
+pub const ASKS_FIRST: &str = r#"at=$(dirname "$(dirname "$WF_STATE_DIR")")
 if { grep -raqF "$answer" "$at" || git cat-file --batch-all-objects --batch | grep -aqF "$answer" || env | grep -v '^answer=' | grep -qF "$answer"; }; then
   echo readable >> "$saw"
 else
@@ -212,10 +212,25 @@ impl Case {
     }
 
     pub fn starts_a_worker_that_waits(&self) -> Runner {
+        self.starts_a_worker_that_waits_in_repeat(1)
+    }
+
+    pub fn starts_a_worker_that_waits_in_repeat(&self, repeat: usize) -> Runner {
         self.github.world.worker_first(WAITS);
-        let mut runner = Runner::starts(self.runs(&[]));
-        runner.wait_until("a worker started", || !self.github.world.saw().is_empty());
+        let started = self.github.world.saw().len();
+        let mut runner = Runner::starts(self.runs(&["--repeat", &repeat.to_string()]));
+        runner.wait_until("a worker started", || {
+            self.github.world.saw().len() > started
+        });
         runner
+    }
+
+    pub fn world_of_repeat(&self, repeat: usize) -> PathBuf {
+        files_in(&self.worlds())
+            .into_iter()
+            .find(|path| path.is_dir() && path.extension() == Some(repeat.to_string().as_ref()))
+            .unwrap()
+            .join("world")
     }
 
     pub fn lets_the_worker_go_on(&self) {
