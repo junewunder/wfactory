@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
-use lane::{Cx, Outcome, ReviewAsk, Said, Settle, Stop, Verdict, WorkerChoice};
+use lane::{Cx, Handing, Outcome, Resolver, ReviewAsk, Said, Settle, Stop, Verdict, WorkerChoice};
 use machines::Machine;
 use os::Observed;
 use support::{
@@ -273,5 +273,56 @@ fn a_resumed_landing_whose_lease_lapses_stops_before_it_resets_its_tree() {
         std::fs::read_to_string(tree(&harness).join(GREETING)).unwrap(),
         "half rebased",
         "the reset waits for the lock and finds the claim ended"
+    );
+}
+
+#[test]
+fn an_owners_session_whose_claim_ends_after_it_submits_has_no_file_numbered_in_its_tree() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let taken = harness.owners_session();
+    let held: Held = Arc::new(Mutex::new(None));
+    let holding = held.clone();
+    let handover = taken.handover.clone();
+    let state_dir = harness.state_dir.clone();
+    let db = harness.db.clone();
+    harness.clock.on_sleep(move |now| {
+        let mut held = holding.lock().unwrap();
+        let Handing::Prompt(prompted) = handover.now() else {
+            return;
+        };
+        if held.is_some() {
+            return;
+        }
+        let notes = prompted.workspace.join("notes");
+        std::fs::create_dir(&notes).unwrap();
+        std::fs::write(notes.join("0002-ours.txt"), "ours").unwrap();
+        support::git(&prompted.workspace, &["add", "-A"]);
+        support::git(&prompted.workspace, &["commit", "-q", "-m", "ours"]);
+        *held = Some(lock_the_trees(&state_dir));
+        lane::submit(
+            &mut store::Store::open(&db, uuid::Uuid::from_u128(support::STORE_ID)).unwrap(),
+            prompted.unit.id,
+            prompted.attempt,
+            prompted.effect,
+            lane::Submitted::Done,
+            "the note is written",
+            now,
+        )
+        .unwrap();
+    });
+    let submitted = || matches!(taken.handover.now(), Handing::Running { .. });
+    let settled = lapse_while_blocked(&harness, &held, submitted, || {
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.taken_by = Some(taken.clone());
+        setup.settings.resolvers = vec![Resolver::numbers("notes", "notes")];
+        lane::run(&mut setup, fix_and_check, &claim)
+    });
+    assert!(matches!(settled.ended, Err(Stop::ClaimLost)), "{settled:?}");
+    assert_eq!(
+        support::git(&tree(&harness), &["ls-files", "notes"]),
+        "notes/0002-ours.txt",
+        "a lane without the claim commits nothing in the tree"
     );
 }

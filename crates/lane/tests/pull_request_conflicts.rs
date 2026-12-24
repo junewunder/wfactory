@@ -13,9 +13,9 @@ use lane::{
 };
 use machines::unit::State;
 use pull_requests::{
-    CONFLICT_ROUNDS, EVERY, LIST, Lane, NO_BREAKS, PASSED_TEST, add, gated, landed_alone,
-    landed_files, no_breaks_check, on_pull_request, pull_request, resolver_runs, says_conflicting,
-    stuck_on, unit, waits_on, writes_the_list,
+    CONFLICT_ROUNDS, EVERY, FAILED_TEST, LIST, Lane, NO_BREAKS, PASSED_TEST, add, gated,
+    landed_alone, landed_files, no_breaks_check, on_pull_request, pull_request, resolver_runs,
+    says_conflicting, stuck_on, unit, waits_on, writes_the_list,
 };
 use support::fake_gh::FakeGh;
 use support::{GREETING, Harness, SessionPlan, fix_and_gate, prompt_of, starts_of};
@@ -802,4 +802,58 @@ fn a_session_that_merges_the_base_branch_itself_has_its_file_numbered_before_the
         ]
     );
     assert_eq!(origin_file(&harness, &head, OUR_NOTE_AFTER_THEIRS), "ours");
+}
+
+fn base_gains_their_note_and_the_owner_updates_the_branch(origin: &std::path::Path, branch: &str) {
+    support::push_elsewhere(origin, "notes/0002-theirs.txt", "theirs");
+    let dir = origin.parent().unwrap();
+    let from = origin.to_str().unwrap();
+    support::git(dir, &["clone", "-q", "-b", branch, from, "owners"]);
+    let owners = dir.join("owners");
+    support::git(&owners, &["merge", "-q", "--no-edit", "origin/main"]);
+    support::git(&owners, &["push", "-q", "origin", branch]);
+}
+
+#[test]
+fn a_newer_base_that_came_in_with_the_pull_requests_branch_during_a_fix_keeps_its_file_numbers() {
+    for the_session_merges_the_branch in [false, true] {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = lane_that_numbers(&harness, &gh);
+        no_breaks_check(&harness, &gh);
+        starts_the_notes(&harness);
+        add(&harness, "owner");
+        harness.plan(writes_our_note());
+        lane.work(Mode::Once);
+        let branch = gh.branch_of(1);
+        gh.checks_on_head(1, FAILED_TEST);
+        let origin = harness.origin.clone();
+        harness.sessions_know_their_unit(move |_, spec| {
+            base_gains_their_note_and_the_owner_updates_the_branch(&origin, &branch);
+            if the_session_merges_the_branch {
+                support::git(&spec.dir, &["fetch", "-q", "origin", &branch]);
+                support::git(&spec.dir, &["merge", "-q", "--no-edit", "FETCH_HEAD"]);
+            }
+            SessionPlan::writes("fix.txt", "fixed")
+        });
+        harness.clock.advance(EVERY);
+        lane.work(Mode::Once);
+        assert_eq!(starts_of(&harness, "claude").len(), 2);
+        let head = gh.head_of(1);
+        assert_eq!(origin_file(&harness, &head, "fix.txt"), "fixed");
+        assert_eq!(
+            notes_at(&harness, &head),
+            [
+                "notes/0001-first.txt",
+                "notes/0002-theirs.txt",
+                OUR_NOTE_AFTER_THEIRS
+            ],
+            "the session merged the branch: {the_session_merges_the_branch}"
+        );
+        assert_eq!(
+            origin_file(&harness, &head, "notes/0002-theirs.txt"),
+            "theirs"
+        );
+        assert_eq!(origin_file(&harness, &head, OUR_NOTE_AFTER_THEIRS), "ours");
+    }
 }

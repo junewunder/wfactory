@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::resolver::{Settled, Staged, put};
+use crate::workspace::TreesHeld;
 use crate::{Cx, Error};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,25 +207,25 @@ impl Cx<'_> {
         Ok((found.code == Some(0)).then(|| found.stdout.trim().to_owned()))
     }
 
-    pub(crate) fn number_what_a_session_left(&self, path: &Path) -> Result<(), Error> {
-        let mut numbers = self
-            .settings
-            .resolvers
-            .iter()
-            .filter_map(|by| Some((by.name(), by.numbered()?)))
-            .peekable();
-        if numbers.peek().is_none() {
-            return Ok(());
-        }
-        let Some(base) = self.base_branch_in(path)? else {
-            return Ok(());
-        };
+    pub(crate) fn number_what_a_session_left(
+        &self,
+        _trees: &TreesHeld,
+        path: &Path,
+    ) -> Result<(), Error> {
         let git = self.git();
-        for (name, files) in numbers {
-            let given = files.after_those_of(&base, &git, path)?;
+        for by in &self.settings.resolvers {
+            let Some(files) = by.numbered() else {
+                continue;
+            };
+            if self.numbers_left_in(files, path)?.renamed.is_empty() {
+                continue;
+            }
+            git.run(path, &["fetch", "-q", &self.repo.remote])?;
+            let given = self.numbers_left_in(files, path)?;
             if given.renamed.is_empty() {
                 continue;
             }
+            let name = by.name();
             put(&git, path, &given.files)?;
             let renamed = given.renamed.join(", ");
             let message = format!(
@@ -245,6 +246,17 @@ impl Cx<'_> {
             );
         }
         Ok(())
+    }
+
+    fn numbers_left_in(
+        &self,
+        files: &NumberedFiles,
+        path: &Path,
+    ) -> Result<GivenNumbers, ToolError> {
+        match self.base_branch_in(path)? {
+            Some(base) => files.after_those_of(&base, &self.git(), path),
+            None => Ok(GivenNumbers::default()),
+        }
     }
 }
 

@@ -1765,6 +1765,7 @@ impl Cx<'_> {
                 && let Some(theirs) = &theirs
                 && !is_ancestor(&git, path, theirs, &ours)?
             {
+                git.run(path, &["fetch", "-q", remote])?;
                 let mut args: Vec<&str> = AUTHOR.to_vec();
                 args.extend(["merge", "-q", "--no-edit", theirs.as_str()]);
                 let ran = git.ran(path, &args)?;

@@ -266,11 +266,11 @@ impl Cx<'_> {
         let report = submission.report;
         let said = match submission.outcome {
             Submitted::Done => {
-                self.number_what_a_session_left(&workspace.path)?;
-                SaidRecord::Done {
-                    commit: self.git().head(&workspace.path).map_err(Error::from)?,
-                    report,
-                }
+                let trees = self.hold_tree_while_claimed()?;
+                self.number_what_a_session_left(&trees, &workspace.path)?;
+                let commit = self.git().head(&workspace.path).map_err(Error::from)?;
+                drop(trees);
+                SaidRecord::Done { commit, report }
             }
             Submitted::Cant => SaidRecord::Cant { why: report },
             Submitted::HandsBack => SaidRecord::HandsBack { why: report },
