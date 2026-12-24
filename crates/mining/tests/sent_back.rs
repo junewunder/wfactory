@@ -319,6 +319,18 @@ fn a_gates_message_groups_whatever_paths_numbers_and_quoted_text_it_holds() {
 }
 
 #[test]
+fn a_failed_lint_counts_under_its_own_message_and_not_under_the_hint_after_it() {
+    let sample = include_str!("../../../xtask/src/failed_lint.txt");
+    assert_eq!(
+        titles(sample),
+        [
+            "gate: docs lint: <path>: <text> is <n> words, over the <n> an entry may hold: keep the reason, cut the rest."
+        ],
+        "the gate must end its error with a blank line before it says anything else: see told in xtask/src/main.rs"
+    );
+}
+
+#[test]
 fn a_step_with_no_exit_code_counts_under_the_reason_wf_recorded() {
     let mut journal = Journal::of_units(2);
     let over = |why: &str| json!({"check": GATE, "verdict": "fail", "exit": null, "why": why, "output_tail": "error: a\n"});
