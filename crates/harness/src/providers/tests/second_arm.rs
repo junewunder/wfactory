@@ -7,7 +7,8 @@ use wf::json;
 use super::arms::without_commits;
 use super::support::{self, Capture, Readings, SessionPlan, captured};
 use super::{
-    CHOSEN_TESTS, Factory, SECOND_ARM, finds, passes, queue, stops, wrote, wrote_repaired_and_fixed,
+    ASKED_WHAT_ELSE, CHOSEN_TESTS, Factory, SECOND_ARM, finds, passes, queue, stops, wrote,
+    wrote_repaired_and_fixed,
 };
 use crate::arm::CURRENT;
 use crate::chosen_tests::ChosenTests;
@@ -228,7 +229,7 @@ fn a_fix_under_the_second_arm_is_told_the_issue_it_must_read() {
     SECOND_ARM.set(Some(second(50)));
     let factory = Factory::new(&[], None);
     wrote_repaired_and_fixed(&factory);
-    let fix = &prompts(&factory)[4];
+    let fix = &prompts(&factory)[4 + ASKED_WHAT_ELSE];
     assert!(fix.contains("What the pull request needs"), "{fix}");
     assert!(!fix.contains(crate::ASSIGNMENT), "{fix}");
     assert!(
