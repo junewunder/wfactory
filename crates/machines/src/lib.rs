@@ -107,6 +107,8 @@ machines! {
     pub mod stand_in;
     pub mod hook_handler;
     pub mod opened_session;
+    pub mod hold_exemption;
+    pub mod held_watch;
 }
 
 #[cfg(test)]

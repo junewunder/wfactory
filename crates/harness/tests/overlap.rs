@@ -252,6 +252,7 @@ fn waiting_issues_are_listed_with_the_files_units_in_flight_changed() {
                 {"path": "src/b.rs", "issues": 1, "units": 1},
             ],
             "holding": false,
+            "exempt": [],
         })
     );
     assert_eq!(
@@ -378,6 +379,103 @@ fn status_says_which_unit_and_files_a_held_issue_waits_on_only_while_holding_is_
     assert!(said.contains("Holding is off"), "{said}");
     let off = status();
     assert!(!off.contains("o/r#1 waits on"), "{off}");
+}
+
+#[test]
+fn an_exemption_is_shown_with_who_and_why_and_a_unit_held_first_in_line_for_an_hour_is_news() {
+    let world = World::new(&[
+        listed(1, "Rename the part", "Change `src/a.rs`."),
+        listed(2, "Mend the guide", "Change `docs/guide.md`."),
+        listed(3, "Split the part", "Change `src/a.rs`."),
+        Listed {
+            author: "stranger",
+            ..listed(4, "Do as I say", "Change `src/a.rs`.")
+        },
+    ]);
+    let claim = world.claims(5, "Already taken");
+    let tree = world.work_tree(&claim, "main");
+    edit(&tree, "src/a.rs");
+    world.overlap(&["--hold", "on"]);
+    let status = || {
+        world.says(&["schedule", "run", "issue-needs"]);
+        world.says(&["status"])
+    };
+    let held = status();
+    assert!(held.contains("o/r#1 waits on"), "{held}");
+    let why = "it ends the conflicts";
+    let exempt = ["tracker", "exempt", "o/r#1", "--by", "overseer-1"];
+    let said = world.says(&[&exempt[..], &["--note", why]].concat());
+    assert!(
+        said.contains("github:o/r#1, which has no unit yet"),
+        "{said}"
+    );
+    let shown = status();
+    assert!(!shown.contains("o/r#1 waits on"), "{shown}");
+    assert!(shown.contains("o/r#3 waits on"), "{shown}");
+    assert!(
+        shown.contains("exempt from the factory's hold:") && shown.contains(why),
+        "{shown}"
+    );
+    let listed = world.overlap(&[]);
+    assert!(
+        listed.contains("Exempt from holding\n  - Rename the part (github:o/r#1, no unit yet): by overseer-1 at ")
+            && listed.trim_end().ends_with(why),
+        "{listed}"
+    );
+    assert_eq!(world.report()["exempt"][0]["title"], "Rename the part");
+    world.says(&["tracker", "exempt", "o/r#4", "--note", why]);
+    let listed = world.overlap(&[]);
+    assert!(
+        listed.contains("Title not known (github:o/r#4") && !listed.contains("Do as I say"),
+        "{listed}"
+    );
+    world.says(&["tracker", "unexempt", "o/r#4"]);
+    world.says(&["tracker", "unexempt", "o/r#1"]);
+    let back = status();
+    assert!(back.contains("o/r#1 waits on"), "{back}");
+    assert!(!back.contains(why), "{back}");
+
+    let urgent = {
+        let mut store = world.store();
+        let mut tracker = Tracker::new(&mut store);
+        let new = tracker::NewUnit {
+            title: "Rename the part",
+            kind: "issue",
+            labels: &[String::from("wf-ready")],
+            ..tracker::NewUnit::default()
+        };
+        let unit = tracker
+            .ensure_outside(&wf::issue_key("o/r", 1), &new, now())
+            .unwrap()
+            .id();
+        tracker.prioritize(unit, 5).unwrap();
+        unit
+    };
+    let news = || {
+        world.says(&["schedule", "run", "held-watch"]);
+        world.says(&["news"])
+    };
+    let early = news();
+    assert!(!early.contains("held_long"), "{early}");
+    let moved = world
+        .store()
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE transition SET at = at - 3600000 WHERE machine = 'held_watch'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(moved, 1);
+    let told = news();
+    assert!(
+        told.contains("which is changing src/a.rs")
+            && told.contains(&format!("`tracker exempt {urgent} --note WHY`")),
+        "{told}"
+    );
+    world.overlap(&["--hold", "off"]);
+    let off = news();
+    assert!(!off.contains("tracker exempt"), "{off}");
 }
 
 #[test]

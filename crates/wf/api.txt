@@ -940,6 +940,7 @@ field lane::issue_queue::IssueListing::complete: bool
 field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, String>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
 field lane::issue_queue::IssueListing::holds: std::collections::BTreeMap<u64, Vec<String>>
+field lane::issue_queue::IssueListing::holds_failed: bool
 field lane::issue_queue::IssueListing::open: Vec<Issue>
 field lane::issue_queue::IssueListing::pull_requests: Vec<OpenPullRequest>
 field lane::issues::Assignee::login: String
@@ -1244,6 +1245,9 @@ field tracker::checks::VerdictRun::job: Option<i64>
 field tracker::checks::VerdictRun::unit: UnitId
 field tracker::checks::VerdictRun::verdict: CheckVerdict
 field tracker::error::Error::ActingWithoutReason::0: String
+field tracker::error::Error::AlreadyExempt::by: String
+field tracker::error::Error::AlreadyExempt::key: String
+field tracker::error::Error::AlreadyExempt::why: String
 field tracker::error::Error::AlreadyNeeds::id: UnitId
 field tracker::error::Error::AlreadyNeeds::on: On
 field tracker::error::Error::AlreadyResolved::first: String
@@ -1303,6 +1307,8 @@ field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
 field tracker::error::Error::DropWithNoRunOpen::0: String
 field tracker::error::Error::EmptyResolutionNote::0: &'static str
+field tracker::error::Error::ExemptsNothing::id: UnitId
+field tracker::error::Error::ExemptsNothing::title: String
 field tracker::error::Error::GoalLaneAfterStopTime::0: tracker::runs::RunId
 field tracker::error::Error::GoalLaneExists::name: String
 field tracker::error::Error::GoalLaneExists::run: tracker::runs::RunId
@@ -1349,6 +1355,8 @@ field tracker::error::Error::NobodyAttends::name: String
 field tracker::error::Error::NobodyAttends::run: tracker::runs::RunId
 field tracker::error::Error::NotACommitId::0: String
 field tracker::error::Error::NotACursor::0: String
+field tracker::error::Error::NotExempt::has: String
+field tracker::error::Error::NotExempt::key: String
 field tracker::error::Error::NotGranted::0: tracker::grants::NotGranted
 field tracker::error::Error::NotLanding::candidate: CandidateId
 field tracker::error::Error::NotLanding::id: UnitId
@@ -1386,6 +1394,12 @@ field tracker::error::KeyMisfit::kind: String
 field tracker::error::KeyMisfit::parent: UnitId
 field tracker::error::KeyMisfit::payload: String
 field tracker::error::KeyMisfit::title: String
+field tracker::exemptions::Exemption::at: jiff::Timestamp
+field tracker::exemptions::Exemption::by: String
+field tracker::exemptions::Exemption::key: String
+field tracker::exemptions::Exemption::title: Option<String>
+field tracker::exemptions::Exemption::unit: Option<UnitId>
+field tracker::exemptions::Exemption::why: String
 field tracker::fences::FencePullRequest::number: u64
 field tracker::fences::FencePullRequest::url: String
 field tracker::fences::NewFence::claim: String
@@ -1929,6 +1943,8 @@ fn Tracker::ensure_outside(&mut self, &str, &NewUnit<'_>, jiff::Timestamp) -> Re
 fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::exempt(&mut self, &str, jiff::Timestamp) -> Result<tracker::exemptions::Exemption, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::exemptions(&self) -> Result<Vec<tracker::exemptions::Exemption>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
@@ -1988,6 +2004,7 @@ fn Tracker::take(&mut self, jiff::Timestamp, Option<&str>, &tracker::lander_take
 fn Tracker::take_unit(&mut self, UnitId, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<Result<tracker::types::Claim, tracker::take_unit::NotTaken>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undoes(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::undone_by(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::unexempt(&mut self, &str, jiff::Timestamp) -> Result<tracker::exemptions::Exemption, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::unit_named(&self, &str) -> Result<Option<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::unneed(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::unpark(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -1998,6 +2015,7 @@ fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitI
 fn Tracker::verdict_under(&self, &str) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::wait_of(&self, UnitId, jiff::Timestamp) -> Result<Option<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::watch_held(&mut self, &std::collections::BTreeMap<UnitId, String>, Option<UnitId>, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::when(&self, &[UnitId], &tracker::when::ClaimRules, jiff::Timestamp) -> Result<tracker::when::When, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -2470,6 +2488,7 @@ impl Clone for store::Transition
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
 impl Clone for tracker::checks::VerdictRun
+impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
 impl Clone for tracker::flaky_tests::PassingOutput
@@ -2814,6 +2833,7 @@ impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
 impl Eq for tracker::checks::VerdictRun
+impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
 impl Eq for tracker::flaky_tests::PassingOutput
@@ -3140,6 +3160,7 @@ impl PartialEq for store::Transition
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
 impl PartialEq for tracker::checks::VerdictRun
+impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
 impl PartialEq for tracker::flaky_tests::PassingOutput
@@ -3387,6 +3408,7 @@ impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
+impl serde::Serialize for tracker::exemptions::Exemption
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
@@ -3699,6 +3721,7 @@ impl std::fmt::Debug for tracker::branch_turns::TurnId
 impl std::fmt::Debug for tracker::checks::VerdictRun
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
+impl std::fmt::Debug for tracker::exemptions::Exemption
 impl std::fmt::Debug for tracker::fences::FencePullRequest
 impl std::fmt::Debug for tracker::fences::NewFence
 impl std::fmt::Debug for tracker::flaky_tests::PassingOutput
@@ -4044,6 +4067,7 @@ struct tracker::acting::Acting, unnamed
 struct tracker::branch_turns::TurnId, unnamed
 struct tracker::checks::VerdictRun, unnamed
 struct tracker::error::KeyMisfit, unnamed
+struct tracker::exemptions::Exemption, unnamed
 struct tracker::fences::FencePullRequest, unnamed
 struct tracker::fences::NewFence, unnamed
 struct tracker::flaky_tests::PassingOutput, unnamed
@@ -4199,6 +4223,7 @@ variant NewsKind::ConflictsAgain, open
 variant NewsKind::Finished, open
 variant NewsKind::FlakyTest, open
 variant NewsKind::HandedBack, open
+variant NewsKind::HeldLong, open
 variant NewsKind::Landed, open
 variant NewsKind::LandingStalled, open
 variant NewsKind::LaneLeftDown, open
@@ -4564,6 +4589,7 @@ variant store::error::Error::Sqlite()
 variant store::error::Error::StillRead
 variant store::error::Error::SwapOfAnOpenStore
 variant tracker::error::Error::ActingWithoutReason()
+variant tracker::error::Error::AlreadyExempt {}
 variant tracker::error::Error::AlreadyNeeds {}
 variant tracker::error::Error::AlreadyResolved {}
 variant tracker::error::Error::AnswerNeedsKey {}
@@ -4597,6 +4623,8 @@ variant tracker::error::Error::EmptyKind
 variant tracker::error::Error::EmptyQuestionTitle
 variant tracker::error::Error::EmptyResolutionNote()
 variant tracker::error::Error::EmptyTitle
+variant tracker::error::Error::ExemptionWithoutReason
+variant tracker::error::Error::ExemptsNothing {}
 variant tracker::error::Error::FirstUpNeedsLanes
 variant tracker::error::Error::GoalLaneAfterStopTime()
 variant tracker::error::Error::GoalLaneExists {}
@@ -4627,6 +4655,7 @@ variant tracker::error::Error::NoSuchUnit()
 variant tracker::error::Error::NobodyAttends {}
 variant tracker::error::Error::NotACommitId()
 variant tracker::error::Error::NotACursor()
+variant tracker::error::Error::NotExempt {}
 variant tracker::error::Error::NotGranted()
 variant tracker::error::Error::NotLanding {}
 variant tracker::error::Error::OneOption()
