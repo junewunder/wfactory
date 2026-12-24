@@ -306,14 +306,22 @@ fn left_in_words(left: Option<u64>, margin: u64) -> String {
 }
 
 fn why_counted(promise: &Promise) -> String {
-    let basis = &promise.expected.basis;
+    let basis = promise.expected.why();
     if promise.return_not_held == 0 {
-        return basis.to_string();
+        return basis;
     }
     format!(
         "{basis}; the {} it is below that is not held, as only the {RETURNS_HELD} settled jobs furthest below their own peaks have that held",
         bytes_in_words(promise.return_not_held)
     )
+}
+
+fn peak_in_words(promise: &Promise) -> String {
+    match (promise.peak, promise.expected.own_peak_at_least) {
+        (None, _) => String::from("-"),
+        (Some(peak), None) => bytes_in_words(peak),
+        (Some(peak), Some(_)) => format!("at least {}", bytes_in_words(peak)),
+    }
 }
 
 fn memory_in_words(memory: &Memory) -> String {
@@ -380,7 +388,8 @@ impl Render for RoomShown {
                 String::from("ID"),
                 String::from("TAG"),
                 String::from("DECLARED"),
-                String::from("IN USE"),
+                String::from("HOLDS"),
+                String::from("WITH FILES"),
                 String::from("PEAK"),
                 String::from("COUNTED ON"),
                 String::from("HELD BACK"),
@@ -395,9 +404,8 @@ impl Render for RoomShown {
                     promise.tag.clone().unwrap_or_else(|| String::from("-")),
                     bytes_in_words(promise.needed),
                     memory_in_words(&promise.held),
-                    promise
-                        .peak
-                        .map_or_else(|| String::from("-"), bytes_in_words),
+                    memory_in_words(&promise.with_files.in_use),
+                    peak_in_words(promise),
                     bytes_in_words(promise.expected.size),
                     bytes_in_words(promise.held_back),
                     why_counted(promise),
@@ -498,7 +506,7 @@ impl Render for RoomShown {
 mod tests {
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
-    use os::{Admits, Cores, JobName, Memory, Promised};
+    use os::{Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, Promised, WithFiles};
 
     use serde_json::json;
 
@@ -524,9 +532,24 @@ mod tests {
                 started: true,
                 memory_needed: Some(needed),
                 slots: Vec::new(),
+                with_files: WithFiles {
+                    in_use: match held {
+                        Memory::Known { bytes } => Memory::Known { bytes: 4 * bytes },
+                        Memory::Unknown { .. } => held.clone(),
+                    },
+                    peak: peak.map(|peak| 4 * peak),
+                },
                 held,
-                peak,
-                earlier_peak,
+                held_unread: None,
+                peak: peak.map(|bytes| HeldPeak {
+                    bytes,
+                    read_at: now,
+                    had_gap: false,
+                }),
+                earlier_peak: earlier_peak.map(|bytes| EarlierPeak {
+                    bytes,
+                    counts_files: false,
+                }),
                 earlier_curve: None,
                 launched_at,
             };
@@ -627,12 +650,12 @@ mod tests {
             r#"available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
 held back for running jobs that named a need: 5.5 GiB
-JOB      ID                 TAG       DECLARED  IN USE                 PEAK     COUNTED ON  HELD BACK  WHY
-wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                2.0 GiB  2.0 GiB     1.0 GiB    it has peaked at 2.0 GiB
-wf-1-7   7                  t2.a1.s5  2.0 GiB   unknown (not started)  -        2.0 GiB     2.0 GiB    its memory cannot be read, so its declared need: not started
-wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                100 MiB  1.0 GiB     924 MiB    earlier runs of its command peaked at 1.0 GiB
-wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need
-wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    started by a wf that records no launch time, so its declared need
+JOB      ID                 TAG       DECLARED  HOLDS                  WITH FILES             PEAK              COUNTED ON  HELD BACK  WHY
+wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                4.0 GiB                2.0 GiB           2.0 GiB     1.0 GiB    it has peaked at 2.0 GiB
+wf-1-7   7                  t2.a1.s5  2.0 GiB   unknown (not started)  unknown (not started)  -                 2.0 GiB     2.0 GiB    its memory cannot be read, so its declared need: not started
+wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                400 MiB                100 MiB           1.0 GiB     924 MiB    earlier runs of its command peaked at 1.0 GiB
+wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                800 MiB                at least 200 MiB  1.0 GiB     824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need (its own peak is at least 200 MiB and may be higher, as it was not read at least every 10s since its launch)
+wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                800 MiB                at least 200 MiB  1.0 GiB     824 MiB    started by a wf that records no launch time, so its declared need (its own peak is at least 200 MiB and may be higher, as it was not read at least every 10s since its launch)
 one margin for any running job outgrowing what it has shown: 1.0 GiB, half the 2.0 GiB that wf-1-4 has shown, the most any running job has shown
 left to admit into: 6.4 GiB, for a command whose own margin is within the 1.0 GiB above: a first run asks for none, a command run before for half its earlier peak and at least 512 MiB, and what a larger one asks over the 1.0 GiB comes out of this
 disk at the state directory: 14.0 GiB free of 900.0 GiB, below the 20.0 GiB warning floor
@@ -650,6 +673,50 @@ gpu    unset, admits all  -"#
     }
 
     #[test]
+    fn a_job_whose_control_group_cannot_be_read_is_shown_with_its_files_and_why() {
+        let launched = Timestamp::from_second(1_800_000_000).unwrap();
+        let service = Promised {
+            name: JobName::new("wf-1-1").unwrap(),
+            started: true,
+            memory_needed: Some(GIB),
+            slots: Vec::new(),
+            held: Memory::Known { bytes: 4 * GIB },
+            held_unread: Some(String::from("cannot read memory.stat")),
+            peak: None,
+            with_files: WithFiles {
+                in_use: Memory::Known { bytes: 4 * GIB },
+                peak: Some(5 * GIB),
+            },
+            earlier_peak: None,
+            earlier_curve: None,
+            launched_at: Some(launched),
+        };
+        let now = launched + SignedDuration::from_mins(5);
+        let room = Room {
+            disk: os::Disk {
+                free: 90 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 3 * GIB,
+            promised: vec![Promise::of(&service, GIB, now, DEFAULT_MEMORY_SETTLE)],
+            slots: Vec::new(),
+            unseen: None,
+        };
+        let cores = Cores::Known {
+            count: 24,
+            load_one_minute: 10.5,
+        };
+        let queue = Ok(Queue::default());
+        let shown = RoomShown::new(room, cores, &Admits::WithTheMachine, queue, now).human();
+        assert!(
+            shown.contains("1.0 GiB    it has peaked at 5.0 GiB (the files the system keeps in memory for it are counted too, as what it holds without them cannot be read: cannot read memory.stat)"),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn a_job_whose_return_to_its_peak_is_not_held_says_how_much_and_why() {
         let launched = Timestamp::from_second(1_800_000_000).unwrap();
         let service = |id: i64| Promised {
@@ -658,7 +725,16 @@ gpu    unset, admits all  -"#
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },
-            peak: Some(3 * GIB),
+            held_unread: None,
+            peak: Some(HeldPeak {
+                bytes: 3 * GIB,
+                read_at: Timestamp::MAX,
+                had_gap: false,
+            }),
+            with_files: WithFiles {
+                in_use: Memory::Known { bytes: GIB },
+                peak: Some(3 * GIB),
+            },
             earlier_peak: None,
             earlier_curve: None,
             launched_at: Some(launched),

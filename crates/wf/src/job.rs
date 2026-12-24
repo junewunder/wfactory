@@ -530,7 +530,12 @@ impl Render for Shown {
         if let Some(ending) = &job.ending {
             let mut usage = Vec::new();
             if let Some(peak) = ending.memory_peak {
-                usage.push(format!("memory peak {peak} bytes"));
+                usage.push(format!(
+                    "memory peak {peak} bytes with the files the system kept in memory for it"
+                ));
+            }
+            if let Some(held) = ending.memory_held_peak {
+                usage.push(format!("held at most {held} bytes without them"));
             }
             if let Some(cpu) = ending.cpu_ns {
                 usage.push(format!(

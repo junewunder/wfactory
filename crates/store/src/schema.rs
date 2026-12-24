@@ -1348,6 +1348,11 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "job_memory_held",
+        sql: "ALTER TABLE job_memory ADD COLUMN held INTEGER CHECK (held IS NULL OR held >= 0);",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

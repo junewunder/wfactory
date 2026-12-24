@@ -107,6 +107,7 @@ enum hook::StartedBy, open
 enum jobs::disk::DiskSpace, unnamed
 enum jobs::error::Error, unnamed
 enum jobs::types::Basis, unnamed
+enum jobs::types::CountsFiles, unnamed
 enum jobs::types::Ended, unnamed
 enum lane::Between, unnamed
 enum lane::error::Error, unnamed
@@ -730,14 +731,18 @@ field jobs::types::Basis::Settling::until: jiff::Timestamp
 field jobs::types::Basis::Shown::peak: u64
 field jobs::types::Basis::ShownUnrecorded::peak: u64
 field jobs::types::Basis::Unread::why: String
+field jobs::types::CountsFiles::HeldUnread::why: String
 field jobs::types::Ended::Exited::code: i32
 field jobs::types::Ended::Lost::why: String
 field jobs::types::Ended::Signaled::signal: i32
 field jobs::types::Ending::cpu_ns: Option<u64>
 field jobs::types::Ending::ended: jobs::types::Ended
+field jobs::types::Ending::memory_held_peak: Option<u64>
 field jobs::types::Ending::memory_peak: Option<u64>
 field jobs::types::Expected::basis: jobs::types::Basis
+field jobs::types::Expected::counts_files: Option<jobs::types::CountsFiles>
 field jobs::types::Expected::margin: u64
+field jobs::types::Expected::own_peak_at_least: Option<u64>
 field jobs::types::Expected::size: u64
 field jobs::types::NoRoom::expected: Option<jobs::types::Expected>
 field jobs::types::NoRoom::lock_busy: Option<String>
@@ -754,6 +759,7 @@ field jobs::types::Promise::peak: Option<u64>
 field jobs::types::Promise::return_not_held: u64
 field jobs::types::Promise::settled: bool
 field jobs::types::Promise::tag: Option<String>
+field jobs::types::Promise::with_files: os::held::WithFiles
 field jobs::types::Room::available: os::memory::Memory
 field jobs::types::Room::disk: jobs::disk::DiskSpace
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
@@ -1073,7 +1079,7 @@ field os::JobSpec::dir: std::path::PathBuf
 field os::JobSpec::env: std::collections::BTreeMap<String, String>
 field os::JobSpec::launched_at: jiff::Timestamp
 field os::JobSpec::memory_earlier_curve: Option<os::promised::Curve>
-field os::JobSpec::memory_earlier_peak: Option<u64>
+field os::JobSpec::memory_earlier_peak: Option<os::held::EarlierPeak>
 field os::JobSpec::memory_max: Option<u64>
 field os::JobSpec::memory_needed: Option<u64>
 field os::JobSpec::name: os::name::JobName
@@ -1083,7 +1089,7 @@ field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
 field os::Observed::Ended::0: os::End
-field os::Observed::Running::memory_in_use: Option<u64>
+field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
 field os::Observed::Unknown::why: String
 field os::Sandbox::hidden: Vec<std::path::PathBuf>
@@ -1104,20 +1110,31 @@ field os::cores::Cores::Known::load_one_minute: f64
 field os::cores::Cores::Unknown::why: String
 field os::disk::Disk::free: u64
 field os::disk::Disk::total: u64
+field os::held::EarlierPeak::bytes: u64
+field os::held::EarlierPeak::counts_files: bool
+field os::held::HeldPeak::bytes: u64
+field os::held::HeldPeak::had_gap: bool
+field os::held::HeldPeak::read_at: jiff::Timestamp
+field os::held::InUse::held: Option<u64>
+field os::held::InUse::with_files: u64
+field os::held::WithFiles::in_use: os::memory::Memory
+field os::held::WithFiles::peak: Option<u64>
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
 field os::promised::NotAdmitted::LockBusy::why: String
 field os::promised::NotAdmitted::Unreachable::0: os::Unreachable
 field os::promised::Promised::earlier_curve: Option<os::promised::Curve>
-field os::promised::Promised::earlier_peak: Option<u64>
+field os::promised::Promised::earlier_peak: Option<os::held::EarlierPeak>
 field os::promised::Promised::held: os::memory::Memory
+field os::promised::Promised::held_unread: Option<String>
 field os::promised::Promised::launched_at: Option<jiff::Timestamp>
 field os::promised::Promised::memory_needed: Option<u64>
 field os::promised::Promised::name: os::name::JobName
-field os::promised::Promised::peak: Option<u64>
+field os::promised::Promised::peak: Option<os::held::HeldPeak>
 field os::promised::Promised::slots: Vec<String>
 field os::promised::Promised::started: bool
+field os::promised::Promised::with_files: os::held::WithFiles
 field os::reservation::Reserved::at: jiff::Timestamp
 field os::reservation::Reserved::launcher_gone: bool
 field os::reservation::Reserved::promised: os::promised::Promised
@@ -2089,6 +2106,7 @@ fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSp
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::types::Ended::how(&self) -> &'static str, in impl jobs::types::Ended
 fn jobs::types::Ending::succeeded(&self) -> bool, in impl jobs::types::Ending
+fn jobs::types::Expected::why(&self) -> String, in impl jobs::types::Expected
 fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
 fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>, in impl jobs::types::Room
@@ -2141,7 +2159,9 @@ fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
+fn os::Os::held_peak(&self, &os::name::JobName) -> Option<os::held::HeldPeak>
 fn os::Os::install_service(&self, &os::service::Service) -> Result<os::service::Installed, os::service::InstallError>
+fn os::Os::keep_held_peak(&self, &os::name::JobName, Option<os::held::HeldPeak>) -> Result<(), os::Unreachable>
 fn os::Os::lingering(&self) -> os::service::Lingering
 fn os::Os::manager_answers(&self) -> Result<(), os::Unreachable>
 fn os::Os::memory_available(&self) -> os::memory::Memory
@@ -2399,6 +2419,7 @@ impl Clone for hook::StartedBy
 impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
 impl Clone for jobs::types::Basis
+impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
 impl Clone for jobs::types::Ending
 impl Clone for jobs::types::Expected
@@ -2455,6 +2476,10 @@ impl Clone for os::build::BuildUnread
 impl Clone for os::build::ThisBuild
 impl Clone for os::cores::Cores
 impl Clone for os::disk::Disk
+impl Clone for os::held::EarlierPeak
+impl Clone for os::held::HeldPeak
+impl Clone for os::held::InUse
+impl Clone for os::held::WithFiles
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
@@ -2581,6 +2606,9 @@ impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
 impl Copy for os::How
 impl Copy for os::disk::Disk
+impl Copy for os::held::EarlierPeak
+impl Copy for os::held::HeldPeak
+impl Copy for os::held::InUse
 impl Copy for os::service::Installed
 impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
@@ -2762,6 +2790,7 @@ impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
 impl Eq for jobs::types::Basis
+impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
 impl Eq for jobs::types::Ending
 impl Eq for jobs::types::Expected
@@ -2813,6 +2842,10 @@ impl Eq for os::Unreachable
 impl Eq for os::build::Build
 impl Eq for os::build::ThisBuild
 impl Eq for os::disk::Disk
+impl Eq for os::held::EarlierPeak
+impl Eq for os::held::HeldPeak
+impl Eq for os::held::InUse
+impl Eq for os::held::WithFiles
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
@@ -3079,6 +3112,7 @@ impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
 impl PartialEq for jobs::types::Basis
+impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
 impl PartialEq for jobs::types::Ending
 impl PartialEq for jobs::types::Expected
@@ -3133,6 +3167,10 @@ impl PartialEq for os::build::Build
 impl PartialEq for os::build::ThisBuild
 impl PartialEq for os::cores::Cores
 impl PartialEq for os::disk::Disk
+impl PartialEq for os::held::EarlierPeak
+impl PartialEq for os::held::HeldPeak
+impl PartialEq for os::held::InUse
+impl PartialEq for os::held::WithFiles
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
@@ -3383,6 +3421,7 @@ impl serde::Serialize for WorkerChoice
 impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
 impl serde::Serialize for jobs::types::Basis
+impl serde::Serialize for jobs::types::CountsFiles
 impl serde::Serialize for jobs::types::Ended
 impl serde::Serialize for jobs::types::Ending
 impl serde::Serialize for jobs::types::Expected
@@ -3400,6 +3439,9 @@ impl serde::Serialize for os::How
 impl serde::Serialize for os::Sandbox
 impl serde::Serialize for os::build::Build
 impl serde::Serialize for os::cores::Cores
+impl serde::Serialize for os::held::EarlierPeak
+impl serde::Serialize for os::held::HeldPeak
+impl serde::Serialize for os::held::WithFiles
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
 impl serde::Serialize for os::promised::Curve
@@ -3625,6 +3667,7 @@ impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
 impl std::fmt::Debug for jobs::machine::BadMachineFile
 impl std::fmt::Debug for jobs::types::Basis
+impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
 impl std::fmt::Debug for jobs::types::Ending
 impl std::fmt::Debug for jobs::types::Expected
@@ -3686,6 +3729,10 @@ impl std::fmt::Debug for os::build::BuildUnread
 impl std::fmt::Debug for os::build::ThisBuild
 impl std::fmt::Debug for os::cores::Cores
 impl std::fmt::Debug for os::disk::Disk
+impl std::fmt::Debug for os::held::EarlierPeak
+impl std::fmt::Debug for os::held::HeldPeak
+impl std::fmt::Debug for os::held::InUse
+impl std::fmt::Debug for os::held::WithFiles
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
@@ -3809,6 +3856,7 @@ impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
 impl std::fmt::Display for jobs::types::Basis
+impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
 impl std::fmt::Display for jobs::types::NoRoom
 impl std::fmt::Display for jobs::wait::Lacks
@@ -4041,6 +4089,10 @@ struct os::Unreachable, unnamed
 struct os::build::Build, unnamed
 struct os::build::BuildUnread, unnamed
 struct os::disk::Disk, unnamed
+struct os::held::EarlierPeak, unnamed
+struct os::held::HeldPeak, unnamed
+struct os::held::InUse, unnamed
+struct os::held::WithFiles, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
 struct os::promised::Admission, unnamed
@@ -4443,6 +4495,9 @@ variant jobs::types::Basis::Settling {}
 variant jobs::types::Basis::Shown {}
 variant jobs::types::Basis::ShownUnrecorded {}
 variant jobs::types::Basis::Unread {}
+variant jobs::types::CountsFiles::EarlierRunsNotReadCloselyEnough
+variant jobs::types::CountsFiles::HeldUnread {}
+variant jobs::types::CountsFiles::NotReadCloselyEnough
 variant jobs::types::Ended::Exited {}
 variant jobs::types::Ended::Lost {}
 variant jobs::types::Ended::OutOfMemory
