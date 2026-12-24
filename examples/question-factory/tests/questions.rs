@@ -109,22 +109,51 @@ impl Shop {
         serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
     }
 
+    fn ask_one(&self, name: &str) {
+        let asks = format!("What about {name}?");
+        self.add(&json!({"name": name, "asks": asks}), &asks);
+        self.work();
+    }
+
+    fn add(&self, payload: &Value, asks: &str) {
+        let payload = payload.to_string();
+        let kind = ["--kind", "question", "--payload", &payload];
+        self.factory(&[&["tracker", "add"], &kind[..], &[asks]].concat());
+    }
+
     fn ask(&self, smaller: &[&str]) {
         let smaller: Vec<Value> = smaller
             .iter()
             .map(|name| json!({"name": name, "asks": format!("What about {name}?")}))
             .collect();
         let payload = json!({"name": "bad-prices", "asks": ASKS, "splits_into": smaller});
-        self.factory(&[
-            "tracker",
-            "add",
-            "--kind",
-            "question",
-            "--payload",
-            &payload.to_string(),
-            ASKS,
-        ]);
+        self.add(&payload, ASKS);
+        self.work();
+    }
+
+    fn asks_again(&self) -> usize {
+        let before = self.states().len();
+        self.factory(&["schedule", "run", "ask-again"]);
+        self.states().len() - before
+    }
+
+    fn work(&self) {
         self.factory(&["lane", "--name", "t", "--idle", "200ms", "--until-empty"]);
+    }
+
+    fn change(&self, path: &str, text: &str) -> String {
+        git(&self.repo, &["pull", "-q", "origin", "main"]);
+        std::fs::write(self.repo.join(path), text).unwrap();
+        git(&self.repo, &["add", "."]);
+        git(&self.repo, &["commit", "-q", "-m", "a change"]);
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+        git(&self.repo, &["rev-parse", "HEAD"])
+    }
+
+    fn unit(&self, id: i64) -> Value {
+        let units = self.factory(&["tracker", "list"]);
+        let units = units.as_array().unwrap();
+        units.iter().find(|unit| unit["id"] == id).unwrap().clone()
     }
 
     fn states(&self) -> Vec<String> {
@@ -144,7 +173,10 @@ impl Shop {
 
     fn landed(&self, name: &str) -> (String, toml::Table) {
         let path = format!("questions/{name}.toml");
-        let commit = git(&self.origin, &["log", "--format=%H", "main", "--", &path]);
+        let commit = git(
+            &self.origin,
+            &["log", "-1", "--format=%H", "main", "--", &path],
+        );
         let text = git(&self.origin, &["show", &format!("main:{path}")]);
         (commit, toml::from_str(&text).unwrap())
     }
@@ -391,4 +423,133 @@ fn a_question_that_names_one_record_twice_gets_stuck_before_any_smaller_one_is_a
     let shop = Shop::new(&[]);
     shop.ask(&["till", "till"]);
     assert_eq!(shop.states(), ["stuck"]);
+}
+
+const TILL_NOW: &str = "pub fn total(text: &str) -> u64 {\n    parse_price(text).unwrap_or(1)\n}\n";
+
+fn till_and_more() -> String {
+    format!(
+        "{}[[observed]]\nname = \"reads\"\nsays = \"It calls the parser\"\nevidence.quote = {{ path = \"src/till.rs\", lines = \"pub fn total(text: &str) -> u64 {{\" }}\n[[inferred]]\nname = \"free\"\nsays = \"It is sold for nothing\"\nrests_on = [\"zero\"]\n",
+        till()
+    )
+}
+
+fn zero_now(at: &str) -> String {
+    format!(
+        "[[observed]]\nname = \"one\"\nsays = \"The till takes it as 1\"\nat = \"{at}\"\nreplaces = [\"zero\"]\nevidence.quote = {{ path = \"src/till.rs\", lines = \"    parse_price(text).unwrap_or(1)\" }}\n"
+    )
+}
+
+#[test]
+fn a_change_asks_again_once_about_the_due_claims_only_and_keeps_what_they_said() {
+    let shop = Shop::new(&[("till.1", &till_and_more())]);
+    shop.ask_one("till");
+    assert_eq!(shop.states(), ["done"]);
+    let (_, before) = shop.landed("till");
+    shop.change("src/rent.rs", "fn rent() {}\n");
+    assert_eq!(shop.asks_again(), 0, "nothing cited changed");
+    let changed = shop.change("src/till.rs", TILL_NOW);
+    assert_eq!(shop.asks_again(), 1);
+    assert_eq!(shop.asks_again(), 0, "the question is open");
+    let asked = shop.unit(2);
+    assert_eq!(asked["kind"], "question");
+    let due: Vec<&str> = asked["payload"]["asks_again"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|due| due["claim"].as_str().unwrap())
+        .collect();
+    assert_eq!(due, ["free", "zero"]);
+    let kept = git(&shop.origin, &["show", "main:questions/till.toml"]);
+    let half = format!("{kept}\n{}", zero_now(&changed));
+    let whole = format!(
+        "{half}[[inferred]]\nname = \"paid\"\nsays = \"It is sold for 1\"\nrests_on = [\"one\"]\nreplaces = [\"free\"]\n"
+    );
+    for (round, record) in [("till.2", &half), ("till.3", &whole)] {
+        std::fs::write(shop.root.join("script").join(round), record).unwrap();
+    }
+    shop.work();
+    assert_eq!(shop.states(), ["done", "done"]);
+    let told = shop.seen("till.session.2");
+    for words in [
+        "Claim \"zero\" is due: src/till.rs no longer holds",
+        "Claim \"free\" is due: it rests on \"zero\"",
+        "The till takes it as 0",
+        &format!("Changed by {changed}: a change"),
+    ] {
+        assert!(told.contains(words), "{words}: {told}");
+    }
+    assert!(!told.contains("It calls the parser"), "{told}");
+    let told = shop.seen("till.session.3");
+    assert!(
+        told.contains("claim \"free\" rests on \"zero\", which this record holds as replaced"),
+        "{told}"
+    );
+    let review = shop.seen("till.review.2");
+    assert!(review.contains("new ones replace them"), "{review}");
+    let (_, after) = shop.landed("till");
+    for kind in ["observed", "inferred"] {
+        let (old, new) = (&before[kind], &after[kind]);
+        let (old, new) = (old.as_array().unwrap(), new.as_array().unwrap());
+        assert!(old.iter().all(|claim| new.contains(claim)), "{new:?}");
+        assert_eq!(new.len(), old.len() + 1);
+    }
+    assert_eq!(shop.asks_again(), 0, "what replaced them holds");
+}
+
+#[test]
+fn a_question_whose_change_is_undone_before_it_is_worked_finishes_without_a_session() {
+    let shop = Shop::new(&[("till.1", &till())]);
+    shop.ask_one("till");
+    shop.change("src/till.rs", TILL_NOW);
+    assert_eq!(shop.asks_again(), 1);
+    shop.change("src/till.rs", TILL);
+    shop.work();
+    assert_eq!(shop.states(), ["done", "done"]);
+    assert_eq!(shop.sessions("till"), 1);
+    shop.change("src/till.rs", TILL_NOW);
+    assert_eq!(shop.asks_again(), 1, "it changed again");
+}
+
+#[test]
+fn a_dropped_question_is_not_asked_again_until_something_else_changes() {
+    let shop = Shop::new(&[("till.1", &till_and_more())]);
+    shop.ask_one("till");
+    shop.change("src/till.rs", TILL_NOW);
+    assert_eq!(shop.asks_again(), 1);
+    shop.factory(&["tracker", "drop", "2", "--note", "it does not matter"]);
+    assert_eq!(shop.asks_again(), 0);
+    shop.change("src/till.rs", "// closed\n");
+    assert_eq!(shop.asks_again(), 1);
+}
+
+#[test]
+fn a_record_that_cites_a_due_claim_waits_until_the_record_it_cites_has_answered_again() {
+    let shop = Shop::new(&[
+        ("till.1", &till()),
+        ("bad-prices.1", &record(ASKS, &zero())),
+    ]);
+    shop.ask(&["till"]);
+    assert_eq!(shop.states(), ["done", "done"]);
+    let changed = shop.change("src/till.rs", TILL_NOW);
+    assert_eq!(shop.asks_again(), 2);
+    let kept = |name: &str| {
+        let shown = format!("main:questions/{name}.toml");
+        git(&shop.origin, &["show", &shown])
+    };
+    let till = format!("{}\n{}", kept("till"), zero_now(&changed));
+    std::fs::write(shop.root.join("script/till.2"), till).unwrap();
+    let whole = format!(
+        "{}\n[[cited]]\nname = \"one\"\nsays = \"The till takes it as 1\"\nheld_as = \"observed\"\nrecord = \"questions/till.toml\"\ncommit = \"@AT@\"\nclaim = \"one\"\nat = \"@AT@\"\nreplaces = [\"zero\"]\n",
+        kept("bad-prices")
+    );
+    std::fs::write(shop.root.join("script/bad-prices.2"), whole).unwrap();
+    shop.work();
+    assert_eq!(shop.states(), ["done"; 4]);
+    let told = shop.seen("bad-prices.session.2");
+    assert!(
+        told.contains("which has replaced that with \"one\""),
+        "{told}"
+    );
+    assert_eq!(shop.asks_again(), 0);
 }

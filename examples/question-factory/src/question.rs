@@ -8,7 +8,8 @@ use wf::{
     json,
 };
 
-use crate::record::{EXAMPLE, SPLIT_EXAMPLE, record_path};
+use crate::drift::{Drift, DueClaim, Reads, due};
+use crate::record::{EXAMPLE, RENEWED_EXAMPLE, SPLIT_EXAMPLE, is_record_path, record_path};
 use crate::searches::searches_help;
 use crate::snapshot::Snapshot;
 
@@ -18,6 +19,8 @@ pub const PAYLOAD_EXAMPLE: &str = r#"{"name": "bad-prices", "asks": "What does t
 const ROUNDS: usize = 4;
 const SMALLER_RECORDS: &str = "smaller-questions.md";
 const EVIDENCE_CHECK: &str = "evidence";
+const RENEWS_CHECK: &str = "renews";
+const CHANGED_CLAIMS: &str = "changed-claims";
 const ANSWERS_CHECK: &str = "answers";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,10 +30,12 @@ pub struct Question {
     pub asks: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub splits_into: Vec<Question>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks_again: Vec<DueClaim>,
 }
 
 impl Question {
-    fn path(&self) -> String {
+    pub fn path(&self) -> String {
         record_path(&self.name)
     }
 
@@ -45,7 +50,17 @@ impl Question {
         self.with_smaller().into_iter().find_map(|question| {
             let Question { name, asks, .. } = question;
             let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-            if name.is_empty() || !name.chars().all(plain) {
+            let again = !question.asks_again.is_empty();
+            if again && !question.splits_into.is_empty() {
+                Some(format!(
+                    "the question {name} asks again about some claims and splits into smaller questions: do one, since a record that is asked again keeps its other claims"
+                ))
+            } else if again && !is_record_path(&question.path()) {
+                Some(format!(
+                    "the question {name:?} asks again about a record, and {} is no record's path",
+                    question.path()
+                ))
+            } else if !again && (name.is_empty() || !name.chars().all(plain)) {
                 Some(format!(
                     "a question is named {name:?}: its record's file has that name, so use lowercase letters, digits and dashes"
                 ))
@@ -77,6 +92,9 @@ pub fn answer(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     if let Some(why) = question.refusal() {
         return Ok(Outcome::Cant { why });
     }
+    if !question.asks_again.is_empty() {
+        return answer_again(cx, &question);
+    }
     let smaller = answers_to_smaller(cx, unit, &question)?;
     let workspace = cx.workspace()?;
     let read_first = if smaller.is_empty() {
@@ -86,27 +104,123 @@ pub fn answer(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             smaller_records(workspace, &smaller)
         })?]
     };
-    let checks = record_checks(&question, &smaller, &workspace.base)?;
+    let work = Work {
+        prompt: prompt(&question, unit, &smaller, &workspace.base),
+        checks: record_checks(&question, &smaller, &workspace.base)?,
+        review: review_ask(&question, &read_first),
+        read_first,
+    };
+    land_a_record(cx, &question, &workspace, &work)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Changed {
+    due: Vec<ChangedClaim>,
+    unknown: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ChangedClaim {
+    name: String,
+    why: String,
+    toml: String,
+}
+
+fn answer_again(cx: &mut Cx<'_>, question: &Question) -> Result<Outcome, Stop> {
+    let path = question.path();
+    let workspace = cx.workspace()?;
+    let changed = cx.observe(&workspace, CHANGED_CLAIMS, |workspace| {
+        changed_claims(workspace, &path).map_err(|error| format!("{error:#}"))
+    })?;
+    if changed.due.is_empty() {
+        let base = &workspace.base;
+        return Ok(Outcome::Finished {
+            note: match changed.unknown {
+                0 => format!("nothing to ask again: every claim in {path} holds at {base}"),
+                unknown => format!(
+                    "nothing to ask again: no claim in {path} is due at {base}, and {unknown} could not be checked there"
+                ),
+            },
+        });
+    }
+    let work = Work {
+        prompt: prompt_again(question, &changed.due, &workspace.base),
+        checks: vec![
+            evidence_check(question)?,
+            record_command(
+                RENEWS_CHECK,
+                vec![
+                    String::from("renews"),
+                    path.clone(),
+                    format!("--at={}", workspace.base),
+                ],
+            )?,
+        ],
+        review: review_again(question, &changed.due),
+        read_first: Vec::new(),
+    };
+    land_a_record(cx, question, &workspace, &work)
+}
+
+fn changed_claims(workspace: &Workspace, path: &str) -> anyhow::Result<Changed> {
+    let mut drift = Drift::at(&workspace.path, &workspace.base)?;
+    let record = drift
+        .record(path)?
+        .map_err(|why| anyhow::anyhow!("cannot ask again about {why}"))?;
+    let read = drift.claims_read(&record);
+    let unknown = read
+        .values()
+        .filter(|reads| matches!(reads, Reads::Unknown(_)))
+        .count();
+    let due = due(read)
+        .into_iter()
+        .map(|due| {
+            let claim = record
+                .claims()
+                .find(|claim| claim.name() == due.claim)
+                .with_context(|| format!("{path} holds no claim {:?}", due.claim))?;
+            Ok(ChangedClaim {
+                toml: claim.as_toml()?,
+                name: due.claim,
+                why: due.why,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(Changed { due, unknown })
+}
+
+struct Work {
+    prompt: String,
+    read_first: Vec<Gathered>,
+    checks: Vec<RunCheck>,
+    review: ReviewAsk,
+}
+
+fn land_a_record(
+    cx: &mut Cx<'_>,
+    question: &Question,
+    workspace: &Workspace,
+    work: &Work,
+) -> Result<Outcome, Stop> {
     let mut gate = vec![Check::may_change([question.path()])?];
-    gate.extend(checks.iter().cloned().map(Check::Run));
-    let asked = prompt(&question, unit, &smaller, &workspace.base);
+    gate.extend(work.checks.iter().cloned().map(Check::Run));
     let mut feedback = String::new();
     let mut continues = None;
     for _ in 0..ROUNDS {
         let ask = Ask {
-            prompt: format!("{asked}{feedback}"),
+            prompt: format!("{}{feedback}", work.prompt),
             time_limit: SignedDuration::from_mins(30),
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
-            may_run: checks.clone(),
+            may_run: work.checks.clone(),
             may_start: Vec::new(),
-            read_first: read_first.clone(),
+            read_first: work.read_first.clone(),
             worker: None,
             continues: continues.take(),
             silent_after: None,
         };
-        let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
+        let candidate = match cx.session_until_settled(workspace, &ask, 2)? {
             Said::Done {
                 candidate, session, ..
             } => {
@@ -125,7 +239,7 @@ pub fn answer(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             }
             Said::Lost { how } => return Ok(Outcome::HandedBack { why: how }),
         };
-        let checked = match cx.check(&workspace, &candidate, &gate)? {
+        let checked = match cx.check(workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => checked,
             Verdict::Fail(findings) => {
                 feedback = format!("\n\nThe last try did not pass: {findings}");
@@ -137,7 +251,7 @@ pub fn answer(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 });
             }
         };
-        match cx.review(&workspace, &candidate, &review_ask(&question, &read_first))? {
+        match cx.review(workspace, &candidate, &work.review)? {
             Reviewed::Pass { .. } => {}
             Reviewed::Fix { findings } => {
                 feedback = format!(
@@ -151,8 +265,8 @@ pub fn answer(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 });
             }
         }
-        let landing = [Check::Run(evidence_check(&question)?)];
-        return Ok(match cx.land(&workspace, checked, &landing)? {
+        let landing = [Check::Run(evidence_check(question)?)];
+        return Ok(match cx.land(workspace, checked, &landing)? {
             Ok(landed) => Outcome::Landed(landed),
             Err(refusal) => Outcome::HandedBack {
                 why: format!("the record did not land: {}", refusal.describe()),
@@ -348,6 +462,45 @@ fn review_ask(question: &Question, read_first: &[Gathered]) -> ReviewAsk {
     }
 }
 
+fn claims_shown(due: &[ChangedClaim]) -> String {
+    let shown: Vec<String> = due
+        .iter()
+        .map(|claim| {
+            format!(
+                "Claim {:?} is due: {}\n\n````toml\n{}\n````",
+                claim.name,
+                claim.why,
+                claim.toml.trim_end()
+            )
+        })
+        .collect();
+    shown.join("\n\n")
+}
+
+fn prompt_again(question: &Question, due: &[ChangedClaim], at: &str) -> String {
+    let path = question.path();
+    format!(
+        "{path} records what an investigation of this question about this repository found:\n\n{}\n\nThe repository changed since. Find out again only what these claims say, and add what holds now to {path}. Change no other file.\n\n{}\n\nNo other claim's evidence was found to have changed, so do not look into those again.\n- Keep all that the record holds word for word, the claims above included, and its `question` and `commit` too.\n- For each claim above, write what holds now as a new claim beside it, with a name of its own and `replaces` naming the old one. When it still holds and only its evidence changed, the new claim says the same with new evidence. When you cannot find out what holds now, an [[unknown]] with `replaces` takes its place.\n- Take all new evidence from commit {at}, and give each new claim that has evidence `at = \"{at}\"`.\n- Rest a new inferred claim on claims that still stand, never on a replaced one.\n- Where a claim cites a record that has replaced what it cites, cite what replaced it, with {at} as the citation's `commit`.\n\n{}\n\nThe format, in a record about another repository whose claims were replaced:\n\n```toml\n{RENEWED_EXAMPLE}```",
+        question.asks,
+        claims_shown(due),
+        searches_help(),
+    )
+}
+
+fn review_again(question: &Question, due: &[ChangedClaim]) -> ReviewAsk {
+    ReviewAsk {
+        prompt: format!(
+            "Review what was added to {}, the record of what an investigation of this question found: {}\n\nThe evidence of these claims changed, and new ones replace them:\n\n{}\n\nChecks already hold that each old claim is kept as it was, that each of these is replaced, and that each quote, search result and citation is what the record says it is. Judge only the new claims, and what checks cannot:\n- Does each say what holds now of what the claim it replaces was about?\n- Does each new [[inferred]] claim follow from the claims it rests on alone?\n- Does a new [[observed]] or [[absent]] claim say more than its evidence shows?\n- Is a new [[unknown]] one that the repository could settle?\n\nIn your report, name each new inferred claim and say whether its evidence supports it.",
+            question.path(),
+            question.asks,
+            claims_shown(due),
+        ),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(15),
+        worker: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PAYLOAD_EXAMPLE, Question};
@@ -386,5 +539,20 @@ mod tests {
             let refusal = question(payload).refusal().unwrap();
             assert!(refusal.contains(words), "{refusal}");
         }
+    }
+
+    #[test]
+    fn a_question_asked_again_takes_the_name_its_record_has_and_does_not_split() {
+        let again = r#""asks_again": [{"claim": "c", "why": "it moved"}]"#;
+        let named = |name: &str, more: &str| {
+            question(&format!(
+                r#"{{"name": "{name}", "asks": "?", {again}{more}}}"#
+            ))
+            .refusal()
+        };
+        assert_eq!(named("Bad_Prices", ""), None);
+        assert!(named("../a", "").unwrap().contains("no record's path"));
+        let split = r#", "splits_into": [{"name": "b", "asks": "?"}]"#;
+        assert!(named("a", split).unwrap().contains("splits into"));
     }
 }

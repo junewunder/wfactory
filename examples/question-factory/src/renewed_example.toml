@@ -1,0 +1,29 @@
+question = "What does the till do with text that is no price?"
+commit = "0000000000000000000000000000000000000000"
+
+[[observed]]
+name = "falls-back-to-zero"
+says = "The till takes text that is no price as 0"
+[observed.evidence.quote]
+path = "src/till.rs"
+lines = "    parse_price(text).unwrap_or(0)"
+
+[[observed]]
+name = "stops-at-bad-text"
+says = "The till stops at text that is no price"
+at = "1111111111111111111111111111111111111111"
+replaces = ["falls-back-to-zero"]
+[observed.evidence.quote]
+path = "src/till.rs"
+lines = "    parse_price(text).expect(\"a price\")"
+
+[[inferred]]
+name = "sells-for-nothing"
+says = "Something with a bad price is sold for nothing"
+rests_on = ["falls-back-to-zero"]
+
+[[inferred]]
+name = "sells-nothing"
+says = "Something with a bad price is not sold"
+rests_on = ["stops-at-bad-text"]
+replaces = ["sells-for-nothing"]
