@@ -1027,6 +1027,106 @@ fn a_named_codex_review_cannot_write_or_resume_and_a_missing_worker_never_launch
     assert!(!starts[0].command.iter().any(|s| s == "resume"));
 }
 
+#[test]
+fn each_session_runs_at_the_effort_it_names_and_a_continued_one_keeps_its_conversation() {
+    use lane::Effort::{High, Low, Max, Medium};
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let worker = harness.worker.clone().effort(Medium);
+    let mut setup = harness.setup(&mut store, &worker);
+    register_codex(&harness, &mut setup);
+    let mut cx = Cx::new(&mut setup, &claim);
+    for text in ["one", "two", "three", "four"] {
+        harness.plan(SessionPlan::done(text));
+    }
+    harness.plan(SessionPlan::says(Submitted::Pass, "right"));
+    let (_, capture) = captured(|| {
+        let tree = cx.workspace().unwrap();
+        let mut quick = ask("a quick edit");
+        quick.worker = Some(WorkerChoice::default().effort(Low));
+        let session = cx.session(&tree, &quick).unwrap().session().cloned();
+        let mut careful = fix_after_review(FINDINGS, session.clone().unwrap());
+        careful.worker = Some(WorkerChoice::model("opus").effort(High));
+        let said = cx.session(&tree, &careful).unwrap();
+        assert_eq!(said.session(), session.as_ref());
+        cx.session(&tree, &ask("no effort named")).unwrap();
+        let mut codex = ask("the other provider");
+        codex.worker = Some(WorkerChoice::named("editor").effort(High));
+        let Said::Done { candidate, .. } = cx.session(&tree, &codex).unwrap() else {
+            panic!("not done");
+        };
+        let mut review = review_ask();
+        review.worker = Some(WorkerChoice::default().effort(Max));
+        cx.review(&tree, &candidate, &review).unwrap();
+    });
+    let logged: Vec<String> = capture
+        .named("worker.selected")
+        .iter()
+        .map(|event| event["effort"].clone())
+        .collect();
+    assert_eq!(logged, ["low", "high", "medium", "high", "max"]);
+    let claude = claude_starts(&harness);
+    let told: Vec<_> = claude
+        .iter()
+        .map(|spec| arg_after(spec, "--effort"))
+        .collect();
+    assert_eq!(
+        told,
+        [Some("low"), Some("high"), Some("medium"), Some("max")]
+    );
+    assert_eq!(
+        arg_after(&claude[1], "--resume"),
+        arg_after(&claude[0], "--session-id")
+    );
+    let codex = &starts_of(&harness, "codex")[0].command;
+    assert!(
+        codex
+            .windows(2)
+            .any(|pair| pair == ["-c", r#"model_reasoning_effort="high""#]),
+        "{codex:?}"
+    );
+}
+
+#[test]
+fn a_session_journaled_before_a_choice_could_name_an_effort_replays_unchanged() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    register_codex(&harness, &mut setup);
+    let mut request = ask("fix it");
+    request.worker = Some(WorkerChoice {
+        name: Some("editor".into()),
+        ..WorkerChoice::model("other").read_only()
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let first = cx.session(&tree, &request).unwrap();
+    let journaled = harness
+        .sql()
+        .execute(
+            "UPDATE effect SET input = json_set(input, '$.worker', json(?1)) WHERE kind = 'session'",
+            [r#"{"name":"editor","model":"other","permission_mode":"read_only"}"#],
+        )
+        .unwrap();
+    assert_eq!(journaled, 1);
+    let mut replay = Cx::new(&mut setup, &claim);
+    let tree = replay.workspace().unwrap();
+    assert_eq!(replay.session(&tree, &request).unwrap(), first);
+    assert_eq!(harness.os.starts().len(), 1);
+    request.worker = request
+        .worker
+        .map(|choice| choice.effort(lane::Effort::Low));
+    let mut replay = Cx::new(&mut setup, &claim);
+    let tree = replay.workspace().unwrap();
+    assert!(matches!(
+        replay.session(&tree, &request),
+        Err(Stop::Diverged { .. })
+    ));
+}
+
 fn register_codex(h: &Harness, setup: &mut lane::Setup<'_>) {
     let mut worker = lane::Codex::new("test");
     worker.sessions = Some(h.dir.path().join("sessions"));

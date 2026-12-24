@@ -68,6 +68,8 @@ pub struct WorkerChoice {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 impl WorkerChoice {
@@ -82,6 +84,13 @@ impl WorkerChoice {
         WorkerChoice {
             model: Some(model.to_owned()),
             ..Self::default()
+        }
+    }
+
+    pub fn effort(self, effort: Effort) -> WorkerChoice {
+        WorkerChoice {
+            effort: Some(effort),
+            ..self
         }
     }
 
@@ -654,7 +663,7 @@ pub trait Worker {
     fn asked_model<'a>(&'a self, _choice: &'a WorkerChoice) -> Option<&'a str> {
         None
     }
-    fn asked_effort(&self) -> Option<Effort> {
+    fn asked_effort(&self, _choice: &WorkerChoice) -> Option<Effort> {
         None
     }
     fn asked_permission_mode(&self, _choice: &WorkerChoice) -> Option<PermissionMode> {
@@ -1117,7 +1126,7 @@ impl<'a> Cx<'a> {
             worker = ask.choice.name.as_deref().unwrap_or("default"),
             provider = worker.provider(),
             model = worker.asked_model(&ask.choice),
-            effort = worker.asked_effort().map(Effort::name),
+            effort = worker.asked_effort(&ask.choice).map(Effort::name),
             permission_mode = worker
                 .asked_permission_mode(&ask.choice)
                 .map(PermissionMode::name),

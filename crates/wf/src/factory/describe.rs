@@ -241,7 +241,7 @@ impl Factory {
                 .asked_model(&choice)
                 .map(|model| unprinted.setting(model)),
             effort: worker
-                .asked_effort()
+                .asked_effort(&choice)
                 .map(|effort| unprinted.setting(effort.name())),
             permission_mode: worker
                 .asked_permission_mode(&choice)
