@@ -28,7 +28,7 @@ use crate::session_build::Ready;
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
 use crate::work::CheckRunTag;
-use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, work_tree};
+use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
@@ -75,6 +75,12 @@ pub fn past_its_limit(time_limit: SignedDuration) -> String {
 pub(crate) struct OwnTree {
     pub(crate) tree: PathBuf,
     pub(crate) sandbox: os::Sandbox,
+}
+
+pub(crate) enum RunIn {
+    WorkTree,
+    Copy(PathBuf),
+    Fenced(OwnTree),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +512,17 @@ impl SessionScope {
             .collect()
     }
 
+    pub fn own_changes_start(&self, remote: &str, branch: &str) -> Result<String, Error> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let head = git.head(&self.workspace)?;
+        let repo = Repo {
+            root: self.workspace.clone(),
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        };
+        Ok(repo.own_changes_start_with(&git, &head, &head)?)
+    }
+
     pub fn run_check(
         &self,
         runner: &mut CheckRunner<'_>,
@@ -623,7 +640,7 @@ impl SessionScope {
                     Ready::Placed(placed) => placed,
                     Ready::Answer(answer) => return Ok(self.answered(answer, unanswered)),
                 };
-                let own_tree = match &check.keyed {
+                let run_in = match &check.keyed {
                     Some(keyed) => {
                         let place = self.keyed_place(runner, &tag);
                         let tree = resolve(place.tree())?;
@@ -650,7 +667,7 @@ impl SessionScope {
                             return Ok(answer);
                         }
                         match self.keyed_tree(runner, &place, keyed, &placed, &tag.to_string())? {
-                            Ok(own) => Some(own),
+                            Ok(own) => RunIn::Fenced(own),
                             Err(why) => {
                                 return Ok(self.answered(
                                     CheckRun::NotRun {
@@ -662,15 +679,9 @@ impl SessionScope {
                             }
                         }
                     }
-                    None => None,
+                    None => RunIn::WorkTree,
                 };
-                match self.start_run(
-                    runner,
-                    &Run::from(check),
-                    tag.to_string(),
-                    budget,
-                    own_tree,
-                )? {
+                match self.start_run(runner, &Run::from(check), tag.to_string(), budget, run_in)? {
                     Ok(job) => {
                         if let Some(started_on) = started_on {
                             runner.store.sql()?.execute(
@@ -918,7 +929,7 @@ impl SessionScope {
         run: &Run,
         tag: String,
         budget: Budget,
-        own_tree: Option<OwnTree>,
+        run_in: RunIn,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -927,7 +938,7 @@ impl SessionScope {
             source,
         })?;
         let mut env = runner.passed_env.clone();
-        if own_tree.is_none() {
+        if !matches!(run_in, RunIn::Fenced(_)) {
             env.extend([
                 (
                     String::from(WF_STATE_DIR),
@@ -937,9 +948,10 @@ impl SessionScope {
                 (String::from(WF_ATTEMPT), self.attempt.to_string()),
             ]);
         }
-        let (dir, sandbox) = match own_tree {
-            Some(own) => (own.tree, Some(own.sandbox)),
-            None => (self.workspace.clone(), None),
+        let (dir, sandbox) = match run_in {
+            RunIn::WorkTree => (self.workspace.clone(), None),
+            RunIn::Copy(tree) => (tree, None),
+            RunIn::Fenced(own) => (own.tree, Some(own.sandbox)),
         };
         let request = Request {
             merge_check: false,

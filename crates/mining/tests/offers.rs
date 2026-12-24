@@ -57,6 +57,7 @@ fn ask(checks: &[&str], jobs: &[&str], inputs: &[&str]) -> Value {
                 slots: Vec::new(),
             })
             .collect(),
+        may_prove: Vec::new(),
         read_first: inputs.iter().map(|name| gathered(name)).collect(),
         worker: None,
         continues: None,

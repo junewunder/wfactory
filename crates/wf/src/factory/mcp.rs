@@ -11,6 +11,7 @@ use super::{Factory, SystemClock};
 use crate::cli::McpArgs;
 use crate::commands::open_store;
 use crate::mcp::{CallAfterTheMove, Ended, OwnerSession, Served, Server, check_tools, send};
+use crate::new_tests::Proving;
 use crate::output::Render;
 use crate::session_input::{Incoming, SessionInput};
 use crate::takeover::{HandedOver, NextServer, StartedBefore};
@@ -136,7 +137,8 @@ impl Factory {
                 || handed
                     .as_ref()
                     .is_some_and(|handed| handed.instructions_unheard),
-            new_tests_command: self.new_tests_command()?,
+            copies: lane::FilesCopies::new(),
+            proving: self.proving()?,
         };
         let Served::Owner(owner) = &server.session else {
             return Ok(
@@ -304,14 +306,16 @@ impl Factory {
         })
     }
 
-    fn new_tests_command(&self) -> anyhow::Result<Vec<String>> {
-        Ok(match self.proves_new_tests {
-            true => vec![
+    fn proving(&self) -> anyhow::Result<Proving> {
+        Ok(Proving {
+            command: vec![
                 Factory::exe()?,
                 String::from(crate::new_tests::IN_A_COPY),
                 String::from("--base"),
             ],
-            false => Vec::new(),
+            in_owners_sessions: self.proves_new_tests,
+            remote: self.remote.clone(),
+            branch: self.branch.clone(),
         })
     }
 
@@ -543,7 +547,6 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
-            copies: lane::OwnerCopies::new(),
             session_lock,
         })
     }

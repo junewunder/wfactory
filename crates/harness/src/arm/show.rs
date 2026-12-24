@@ -140,6 +140,8 @@ struct Shown {
     checks: Vec<ShownRun>,
     jobs_bytes: usize,
     jobs: Vec<ShownRun>,
+    proves_bytes: usize,
+    proves: Vec<ShownRun>,
     first_inputs_bytes: usize,
     first_inputs: ShownInputs,
     guides: Vec<ShownGuide>,
@@ -266,6 +268,12 @@ impl Shown {
                 .iter()
                 .map(|job| shown_run(job, adds(&|ask| ask.may_start.retain(|kept| kept != job))))
                 .collect(),
+            proves_bytes: adds(&|ask| ask.may_prove.clear()),
+            proves: ask
+                .may_prove
+                .iter()
+                .map(|run| shown_run(run, adds(&|ask| ask.may_prove.retain(|kept| kept != run))))
+                .collect(),
             first_inputs_bytes: adds(&|ask| ask.read_first.clear()),
             first_inputs: ShownInputs {
                 work: arm
@@ -316,6 +324,7 @@ impl Shown {
         for (what, bytes, runs) in [
             ("Checks", self.checks_bytes, &self.checks),
             ("Jobs", self.jobs_bytes, &self.jobs),
+            ("Commands new_tests runs", self.proves_bytes, &self.proves),
         ] {
             parts.push(section(
                 format!("{what}, adding {bytes} bytes to the prompt"),

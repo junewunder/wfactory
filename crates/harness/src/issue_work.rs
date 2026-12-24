@@ -589,6 +589,8 @@ mod tests {
             "Leave worker unset so every session gets the model CLAUDE_MODEL pins"
         );
         assert_eq!(pr.fix.may_start, initial.may_start);
+        assert_eq!(pr.fix.may_prove, initial.may_prove);
+        assert!(initial.may_prove.iter().any(|run| run.name == "test"));
         assert!(initial.may_start.iter().any(|job| job.name == "build"));
         assert_eq!(
             pr.merges,

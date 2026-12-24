@@ -13,7 +13,7 @@ use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::session::shell_join;
 use crate::tools::{
-    Budget, CheckRunner, SESSION_ACTOR, SessionScope, Unanswered, ended_job, past_its_limit,
+    Budget, CheckRunner, RunIn, SESSION_ACTOR, SessionScope, Unanswered, ended_job, past_its_limit,
 };
 use crate::wait::run_ms;
 use crate::work::SessionJobTag;
@@ -482,7 +482,7 @@ impl SessionScope {
         };
         let budget = Budget::start(runner.clock, wait_for_room);
         Ok(
-            match self.start_run(runner, &run, tag.to_string(), budget, None)? {
+            match self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)? {
                 Ok(job) => {
                     tracing::info!(
                         name: "job.started_by_session",

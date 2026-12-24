@@ -72,6 +72,7 @@ fn each_part_of_current_is_shown_with_its_size() {
     }
     for part in [
         "xtask_check  cargo xtask check  limit 30m",
+        "test  cargo test --no-fail-fast  limit 30m",
         "a work session: assignment.json, corrections.json, previous.json",
         "a fix session: assignment.json, corrections.json\n",
         "machine-first  never given",

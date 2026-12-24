@@ -139,6 +139,7 @@ field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
 field Ask::continues: Option<SessionRef>
+field Ask::may_prove: Vec<Run>
 field Ask::may_run: Vec<RunCheck>
 field Ask::may_start: Vec<Run>
 field Ask::memory_max: Option<u64>

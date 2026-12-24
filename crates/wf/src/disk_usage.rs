@@ -16,7 +16,12 @@ pub const LARGEST_KEPT: usize = 20;
 pub const LARGEST_SHOWN: usize = 5;
 
 const UNIT_TREES: [&str; 3] = [lane::WORK_DIR, lane::LANDING_DIR, lane::BASE_DIR];
-const OTHER_TREES: [&str; 3] = [lane::KEPT_DIR, lane::KEYED_DIR, lane::OWNER_COPIES_DIR];
+const OTHER_TREES: [&str; 4] = [
+    lane::KEPT_DIR,
+    lane::KEYED_DIR,
+    lane::OWNER_COPIES_DIR,
+    lane::UNIT_COPIES_DIR,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {

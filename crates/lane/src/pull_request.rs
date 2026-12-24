@@ -1170,6 +1170,10 @@ impl Cx<'_> {
             };
             let ask = Ask {
                 prompt: format!("{}\n\n{FIX_HEADING}\n\n{found}", pull_request.fix.prompt),
+                may_prove: match synced.conflicted.is_empty() {
+                    true => pull_request.fix.may_prove.clone(),
+                    false => Vec::new(),
+                },
                 ..pull_request.fix.clone()
             };
             let said = self.session_until_settled(workspace, &ask, pull_request.rounds)?;

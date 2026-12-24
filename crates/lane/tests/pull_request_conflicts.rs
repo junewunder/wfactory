@@ -659,3 +659,61 @@ fn a_lane_writes_a_file_a_merge_left_stale_again_before_its_check_and_starts_no_
 fn a_merge_without_a_conflict_goes_to_the_check_as_it_is_when_its_file_cannot_be_written() {
     assert_eq!(lands_a_part_beside_a_moved_list("broken\n", false), "main");
 }
+
+fn tests_run() -> lane::Run {
+    lane::Run {
+        name: String::from("tests"),
+        command: vec![String::from("tests")],
+        time_limit: SignedDuration::from_mins(5),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+fn offers_new_tests(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => {
+            let asked = pull_request(Merges::Factory);
+            let fix = lane::Ask {
+                may_prove: vec![tests_run()],
+                ..asked.fix.clone()
+            };
+            cx.land_by_pull_request(&workspace, checked, &PullRequest { fix, ..asked })
+        }
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_session_that_merges_a_conflict_is_not_offered_new_tests_and_the_fix_after_it_is() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: offers_new_tests,
+        ..Lane::new(&harness, &gh)
+    };
+    add(&harness, "owner");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    base_moves_into_a_conflict_at_each_merge(&harness, &gh, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::done("merged, but wrong"));
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let store = harness.store();
+    let sql = store.sql().unwrap();
+    let asked: Vec<(bool, bool)> = sql
+        .prepare("SELECT input FROM effect WHERE kind = 'session' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|input| {
+            let ask: lane::Ask = serde_json::from_str(&input.unwrap()).unwrap();
+            (
+                ask.prompt.contains(lane::CONFLICT_FINDINGS),
+                !ask.may_prove.is_empty(),
+            )
+        })
+        .collect();
+    assert_eq!(asked, [(false, false), (true, false), (false, true)]);
+}

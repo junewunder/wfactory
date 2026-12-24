@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
-    MAX_CHECK_WAIT, NEW_TESTS_TOOL, OwnerChecks, OwnerCopies, OwnerQuestion, OwnerScope,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, GITHUB_READ_TOOL,
+    GithubRead, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL, OwnerChecks, OwnerQuestion, OwnerScope,
     PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL,
     SUBMIT_TOOL, SessionScope, Submitted, Submitter, TAKE_TOOL, TOOLS_SERVER, Unanswered,
 };
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use store::Store;
 use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
 
+use crate::new_tests::Proving;
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
 use crate::tool_answer::Answer;
@@ -72,7 +73,6 @@ pub struct OwnerSession {
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
     pub checks: OwnerChecks,
-    pub copies: OwnerCopies,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
 }
 
@@ -158,7 +158,8 @@ pub struct Server<'a> {
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
     pub instructions_unheard: bool,
-    pub new_tests_command: Vec<String>,
+    pub copies: FilesCopies,
+    pub proving: Proving,
 }
 
 struct RpcError {
@@ -378,8 +379,8 @@ impl Server<'_> {
     }
 
     pub fn remove_copies_left(&mut self) {
-        if let Served::Owner(owner) = &mut self.session {
-            owner.copies = OwnerCopies::new();
+        if let Served::Owner(owner) = &self.session {
+            self.copies = FilesCopies::new();
             let scope = owner.scope.clone();
             if let Err(error) = scope.remove_copies_left(&mut self.runner()) {
                 tracing::warn!(name: "mcp.copies_not_removed", error = %error, "mcp.copies_not_removed");
@@ -513,10 +514,8 @@ impl Server<'_> {
             Served::Lane(scope) => self.lane_tools(scope),
             Served::Owner(owner) => self.owner_tools(owner),
         };
-        if let Served::Owner(owner) = &self.session
-            && self.offers(NEW_TESTS_TOOL)
-        {
-            tools.push(crate::new_tests::tool(&owner.scope, self.job_targets));
+        if let Some(copied_for) = self.proves_new_tests_for() {
+            tools.push(crate::new_tests::tool(&copied_for, self.job_targets));
         }
         tools.push(json!({
             "name": GITHUB_READ_TOOL,
@@ -794,7 +793,7 @@ impl Server<'_> {
             return true;
         }
         if name == NEW_TESTS_TOOL {
-            return matches!(self.session, Served::Owner(_)) && !self.new_tests_command.is_empty();
+            return self.proves_new_tests_for().is_some();
         }
         let factory_tool = |anywhere_only: bool| {
             self.tools
@@ -1907,6 +1906,7 @@ mod tests {
                 memory_needed: None,
                 slots: Vec::new(),
                 may_run,
+                may_prove: may_start.clone(),
                 may_start,
                 read_first,
                 worker: None,
@@ -1937,7 +1937,6 @@ mod tests {
             }),
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
-            copies: lane::OwnerCopies::new(),
             session_lock: None,
         }))
     }
@@ -2005,7 +2004,11 @@ mod tests {
                 unanswered: Unanswered::new(),
                 prepare: None,
                 instructions_unheard: false,
-                new_tests_command: vec![String::from("prove")],
+                copies: lane::FilesCopies::new(),
+                proving: crate::new_tests::Proving {
+                    in_owners_sessions: true,
+                    ..crate::new_tests::Proving::default()
+                },
             };
             let listed = server.tool_list();
             let described = wf_tools(&OwnersSession {

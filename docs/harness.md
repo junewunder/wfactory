@@ -297,8 +297,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
-   - a test written after its fix, which nobody has seen fail → `Factory::proves_new_tests`, which gives an owner's session with no unit the tool `new_tests`.
-     It runs one of the owner's checks on a copy of the checkout, so give `Factory::owner_check` a check that runs the tests and goes on after a failure, and `Factory::job_target` its name if it needs a target;
+   - a test written after its fix, which nobody has seen fail → the tool `new_tests`, which runs a command that runs the tests and goes on after a failure, on a copy of the session's files.
+     Name the command in `Ask::may_prove` for a lane's session.
+     For an owner's session with no unit, set `Factory::proves_new_tests` and name it as a `Factory::owner_check`.
+     Give `Factory::job_target` its name if it needs a target;
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
