@@ -19,6 +19,7 @@ jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
 os.workspace = true
+proof.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
