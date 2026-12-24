@@ -10,6 +10,11 @@ const READINGS_OF_LOCKS: usize = 4;
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
 
+const _: () = assert!(
+    READINGS_OF_LOCKS > 1,
+    "the kernel hands /proc/locks over a page at a time, so one reading can miss a process that holds a lock: keep READINGS_OF_LOCKS above 1"
+);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FlockHolders {
     pub holding: Vec<u32>,
