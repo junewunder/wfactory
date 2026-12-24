@@ -1,0 +1,2 @@
+What changed: Every factory has a command `update --check`. It says how many merges the wf commit the factory's manifest pins is behind the newest one, with the date of each, and status repeats the last answer while the pin is behind.
+What to do: A factory with a command of its own named update must rename it, or it is refused when it starts.

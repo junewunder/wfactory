@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
-pub(crate) use whose::withheld_from_a_session;
+pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
 
 pub const MCP_JSON: &str = ".mcp.json";
 pub const MCP_SERVER: &str = "wf";

@@ -117,6 +117,9 @@ impl Factory {
             ),
         }
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
+        shown.wf_behind = part("wf_behind", || {
+            self.wf_behind(look.checkout(), state_dir, now)
+        });
         let (seen, not_read) = self.queue_seen(look, state_dir, now);
         shown.not_read = not_read;
         shown.not_read.extend(os.not_read());
