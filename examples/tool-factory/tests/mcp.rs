@@ -148,12 +148,17 @@ impl Session {
     }
 
     fn open_review(&self, seq: i64) {
+        self.open_review_offering(seq, None);
+    }
+
+    fn open_review_offering(&self, seq: i64, another_approach: Option<wf::AnotherApproach>) {
         let review = ReviewAsk {
             prompt: String::from("Review the word count."),
             read_first: Vec::new(),
             time_limit: SignedDuration::from_mins(10),
             worker: None,
             asks_what_else: false,
+            another_approach,
         };
         let mut input = serde_json::to_value(&review).unwrap();
         input["commit"] = json!("0123abcd");
@@ -1126,6 +1131,12 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
     assert_eq!(session.submission(3), None);
     let (refused, text) = mcp.call(
         "submit",
+        json!({"outcome": "another_approach", "report": "start over"}),
+    );
+    assert!(refused, "{text}");
+    assert_eq!(session.submission(3), None);
+    let (refused, text) = mcp.call(
+        "submit",
         json!({"outcome": "fix", "report": "count_lines miscounts a last line with no newline"}),
     );
     assert!(refused, "{text}");
@@ -1154,6 +1165,36 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
             String::from("fix"),
             String::from("count_lines miscounts a last line with no newline")
         ))
+    );
+}
+
+#[test]
+fn a_review_is_offered_another_approach_only_where_its_program_allows_it() {
+    let session = Session::new();
+    session.open_review_offering(
+        3,
+        Some(wf::AnotherApproach {
+            must_choose_after_fixes: 2,
+        }),
+    );
+    let mut mcp = session.mcp(3);
+    let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();
+    assert_eq!(
+        tools[0]["inputSchema"]["properties"]["outcome"]["enum"],
+        json!(["pass", "fix", "another_approach"])
+    );
+    let why = "It counts by hand. A new try has to use the file's own count.";
+    let (refused, text) = mcp.call("submit", json!({"outcome": "another_approach"}));
+    assert!(refused, "{text}");
+    assert_eq!(session.submission(3), None);
+    let (refused, text) = mcp.call(
+        "submit",
+        json!({"outcome": "another_approach", "report": why}),
+    );
+    assert!(!refused, "{text}");
+    assert_eq!(
+        session.submission(3),
+        Some((String::from("another_approach"), why.to_owned()))
     );
 }
 

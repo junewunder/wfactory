@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use jobs::JobId;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
 use tracker::{Question, QuestionRef, UnitId};
 
@@ -18,6 +18,7 @@ pub enum Submitted {
     Waits,
     Pass,
     Fix,
+    AnotherApproach,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,27 +154,45 @@ impl Submitter {
 
     pub fn outcomes(self) -> &'static [Submitted] {
         match self {
-            Submitter::Session => &Submitted::OF_A_SESSION,
-            Submitter::Review => &Submitted::OF_A_REVIEW,
+            Submitter::Session => Submitted::OF_A_SESSION,
+            Submitter::Review => Submitted::OF_A_REVIEW,
         }
     }
 
     pub fn offered(self) -> String {
-        let names: Vec<&str> = self
-            .outcomes()
-            .iter()
-            .map(|outcome| outcome.stored())
-            .collect();
-        match names.split_last() {
-            Some((last, [])) => (*last).to_owned(),
-            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-            None => String::new(),
-        }
+        in_words(self.outcomes())
     }
 }
 
+fn in_words(offered: &[Submitted]) -> String {
+    let names: Vec<&str> = offered.iter().map(|outcome| outcome.stored()).collect();
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+fn offered_by(
+    sql: &Connection,
+    effect: i64,
+    submitter: Submitter,
+) -> Result<Vec<Submitted>, Error> {
+    let another_approach: bool = sql.query_row(
+        "SELECT json_extract(input, '$.another_approach') IS NOT NULL FROM effect WHERE id = ?1",
+        [effect],
+        |row| row.get(0),
+    )?;
+    Ok(submitter
+        .outcomes()
+        .iter()
+        .copied()
+        .filter(|outcome| *outcome != Submitted::AnotherApproach || another_approach)
+        .collect())
+}
+
 impl Submitted {
-    pub const ALL: [Submitted; 7] = [
+    pub const ALL: &[Submitted] = &[
         Submitted::Done,
         Submitted::Cant,
         Submitted::Needs,
@@ -181,15 +200,17 @@ impl Submitted {
         Submitted::Waits,
         Submitted::Pass,
         Submitted::Fix,
+        Submitted::AnotherApproach,
     ];
-    pub const OF_A_SESSION: [Submitted; 5] = [
+    pub const OF_A_SESSION: &[Submitted] = &[
         Submitted::Done,
         Submitted::Cant,
         Submitted::Needs,
         Submitted::HandsBack,
         Submitted::Waits,
     ];
-    pub const OF_A_REVIEW: [Submitted; 2] = [Submitted::Pass, Submitted::Fix];
+    pub const OF_A_REVIEW: &[Submitted] =
+        &[Submitted::Pass, Submitted::Fix, Submitted::AnotherApproach];
 
     pub fn stored(self) -> &'static str {
         match self {
@@ -200,12 +221,14 @@ impl Submitted {
             Submitted::Waits => "waits",
             Submitted::Pass => "pass",
             Submitted::Fix => "fix",
+            Submitted::AnotherApproach => "another_approach",
         }
     }
 
     pub fn from_stored(text: &str) -> Option<Submitted> {
         Submitted::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|outcome| outcome.stored() == text)
     }
 }
@@ -309,11 +332,12 @@ fn record(
     let change = store.change()?;
     refuse_once_acted_on(change.sql(), (unit, attempt, effect))?;
     let submitter = open_step(&change, unit, attempt, effect)?;
-    if !submitter.outcomes().contains(&outcome) {
+    let offered = offered_by(change.sql(), effect, submitter)?;
+    if !offered.contains(&outcome) {
         return Err(Error::NotThisStepsOutcome {
             outcome: outcome.stored(),
             step: submitter.kind(),
-            offered: submitter.offered(),
+            offered: in_words(&offered),
         });
     }
     if let Some(job) = job {

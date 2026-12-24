@@ -187,7 +187,14 @@ impl Log {
                 run.answered = answer.is_some_and(|answer| {
                     matches!(
                         answer.as_str(),
-                        "done" | "cant" | "needs" | "hands_back" | "waits" | "pass" | "fix"
+                        "done"
+                            | "cant"
+                            | "needs"
+                            | "hands_back"
+                            | "waits"
+                            | "pass"
+                            | "fix"
+                            | "another_approach"
                     )
                 });
             }

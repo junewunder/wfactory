@@ -18,6 +18,7 @@ jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
+machines.workspace = true
 mining.workspace = true
 os.workspace = true
 experiments.workspace = true

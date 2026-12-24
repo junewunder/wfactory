@@ -3,10 +3,11 @@ pub mod rounds;
 use std::path::Path;
 
 use wf::{
-    Ask, Cause, Check, Cx, Gathered, Gh, IssueRef, MergeMethod, Merges, Outcome, PullRequest,
-    Resolver, ReviewAsk, RunCheck, SignedDuration, Stop, Unit, UnitId, Workspace,
+    AnotherApproach, Ask, Cause, Check, Cx, Gathered, Gh, IssueRef, MergeMethod, Merges, Outcome,
+    PullRequest, Resolver, ReviewAsk, RunCheck, SignedDuration, Stop, Unit, UnitId, Workspace,
 };
 
+use crate::approach::{self, After};
 use crate::arm::{self, Arm, Session, Task};
 use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate, RunAs};
 use crate::intake::{
@@ -151,39 +152,48 @@ pub fn maintain_under(
         files_pieces_with: Some(gh.clone()),
     };
     further_findings::file_under(cx, gh, &at, &unit.title);
-    let gh = gh.clone();
-    let claimed = at.clone();
-    let passed = match rounds(
-        cx,
-        arm,
-        workspace,
-        &at,
-        &given,
-        share.as_ref(),
-        move |root| read_issue(&gh, root, &claimed),
-    )? {
-        Rounds::Passed(passed) => passed,
-        Rounds::Ended(outcome) => return Ok(outcome),
-    };
-    let fix = arm.ask(Session {
-        unit: cx.unit(),
-        attempt: cx.attempt(),
-        task: Task::Fix { issue: &at.key() },
-        picked_worker: passed.writer(),
-        issue: given.issue,
-        pictures: &given.pictures,
-        corrections: given.corrections,
-        previous: None,
-        guides_called_for: passed.guides_called_for(),
-        plans: passed.plans(),
-    });
-    let status = post_status(&at.repo, passed.gate_result());
-    if let Some(ended) = cx.check_reviewed(workspace, passed.candidate(), &[Check::Run(status)])? {
-        return Ok(ended);
+    let (reads_with, claimed) = (gh.clone(), at.clone());
+    let latest = move |root: &Path| read_issue(&reads_with, root, &claimed);
+    loop {
+        let passed = match rounds(
+            cx,
+            arm,
+            workspace,
+            &at,
+            &given,
+            share.as_ref(),
+            latest.clone(),
+        )? {
+            Rounds::Passed(passed) => passed,
+            Rounds::Ended(outcome) => return Ok(outcome),
+        };
+        let mut fix = arm.ask(Session {
+            unit: cx.unit(),
+            attempt: cx.attempt(),
+            task: Task::Fix { issue: &at.key() },
+            picked_worker: passed.writer(),
+            issue: given.issue.clone(),
+            pictures: &given.pictures,
+            corrections: given.corrections.clone(),
+            previous: None,
+            guides_called_for: passed.guides_called_for(),
+            plans: passed.plans(),
+        });
+        fix.read_first.extend(passed.earlier_tries().cloned());
+        let status = post_status(&at.repo, passed.gate_result());
+        if let Some(ended) =
+            cx.check_reviewed(workspace, passed.candidate(), &[Check::Run(status)])?
+        {
+            return approach::with_every_try(cx, workspace, ended);
+        }
+        let usage = unit_usage::observe(cx, workspace)?;
+        let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;
+        let outcome = cx.land_by_pull_request(workspace, passed.checked().clone(), &pr)?;
+        match approach::after_landing(cx, workspace, outcome)? {
+            After::StartsOver => {}
+            After::Ends(outcome) => return Ok(outcome),
+        }
     }
-    let usage = unit_usage::observe(cx, workspace)?;
-    let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;
-    cx.land_by_pull_request(workspace, passed.checked().clone(), &pr)
 }
 
 fn approved_twice(at: &IssueRef) -> String {
@@ -309,6 +319,9 @@ pub fn review(at: &IssueRef, given: &Given, judge_changes: &Gathered) -> ReviewA
         time_limit: SignedDuration::from_mins(40),
         worker: None,
         asks_what_else: true,
+        another_approach: Some(AnotherApproach {
+            must_choose_after_fixes: approach::FIXES_BEFORE_A_REVIEW_CHOOSES,
+        }),
     }
 }
 

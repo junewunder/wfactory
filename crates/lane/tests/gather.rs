@@ -388,6 +388,7 @@ fn asks_for_two_fixes(cx: &mut Cx<'_>, gathers: &Arc<AtomicUsize>) -> lane::Work
             time_limit: SignedDuration::from_mins(10),
             worker: None,
             asks_what_else: true,
+            another_approach: None,
         };
         cx.review(&workspace, &candidate, &review).unwrap();
         assert!(!workspace.path.join(".wf-gathered").join(FIXES).exists());

@@ -56,6 +56,12 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   Once a review passes, the function you give files what was set aside since the last one that did; without it every finding holds.
   This repo's factory files them as one proposed issue under the unit's own.
   The log counts them: `review.sorted` by kind and round, and `further_findings` on `pull_request.merged` and `land.ended` says how many a landed attempt filed.
+  With `ReviewAsk::another_approach`, a reviewer may also answer that the design is wrong, saying why repairing the code will not do and what a new try has to do differently.
+  Once reviews have sent the same try back `must_choose_after_fixes` times, the reviewer is told to choose: name the last fixes that finish the work, or ask for another approach.
+  `cx.tries` gives each try of the unit over all its attempts, with its reports, the fixes asked of it and why it was refused, and `cx.start_over` puts the work tree back to where the unit's own changes began and answers with the workspace to go on in.
+  The refused commit stays in the branch's history, and the next review reads the new try as a first review does.
+  This repo's factory starts over at most twice for a unit, in a new session, and hands the sessions, planners and reviewers of each later try the account of the earlier ones in `earlier-tries.md`.
+  Asked for another approach once more, it leaves the unit stuck with the account of every try, and a requeue does not give the two back.
   A session or review whose tool server died, so that its last call to it got no answer, and that then ends without submitting, is resumed once in the same attempt with its tools back.
   A reviewer that changed the work tree is not resumed: its review counts for nothing.
   The turn cut short does not count against `Factory::max_sessions`; the resumed one does.
@@ -99,6 +105,7 @@ Everything it promises nothing about is the factory's own Rust.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  When the review that uses the last of `rounds` was told to choose between the last fixes and another approach, and named fixes, one more session makes them.
   A failure the stack lander reports on a commit of the branch that the pull request does not hold yet uses neither: those repairs have their own limit, set with `cx.limit_moved_base_rounds`.
   When the pull request already holds that commit, nothing moved, and the failure uses one of `rounds`.
   Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.

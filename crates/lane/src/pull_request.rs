@@ -1154,6 +1154,7 @@ impl Cx<'_> {
         let mut gated = (!checked.checks().is_empty()).then(|| checked.commit().to_owned());
         let mut merges = pull_request.merges;
         let mut fixes = 0;
+        let mut rounds = pull_request.rounds;
         let mut conflicts = 0;
         let mut moved_bases = 0;
         let mut undecided = 0;
@@ -1367,7 +1368,7 @@ impl Cx<'_> {
                     "pull_request.failed_on_a_moved_base"
                 );
             } else {
-                if fixes == pull_request.rounds {
+                if fixes == rounds {
                     if let Fix::Said(said) = &said {
                         self.keep_what_failed(workspace, &opened, &head, said)?;
                     }
@@ -1623,6 +1624,12 @@ impl Cx<'_> {
                 match self.review(workspace, &candidate, &review)? {
                     Reviewed::Pass { .. } => {}
                     Reviewed::Fix { findings: asked } => {
+                        if fixes == rounds
+                            && rounds == pull_request.rounds
+                            && self.has_named_the_last_fixes(&review)?
+                        {
+                            rounds += 1;
+                        }
                         let fix = RefusedFix {
                             commit: candidate.commit().to_owned(),
                             gate: gate.clone(),
@@ -1631,6 +1638,14 @@ impl Cx<'_> {
                         findings = Some(Fix::Findings(fix.findings()));
                         refused = Some(fix);
                         continue;
+                    }
+                    Reviewed::AnotherApproach { why } => {
+                        return Ok(Outcome::Cant {
+                            why: format!(
+                                "the review of the fix for pull request {} asked for another approach: {why}",
+                                opened.url
+                            ),
+                        });
                     }
                     Reviewed::NoVerdict { why } => {
                         return Ok(Outcome::HandedBack {

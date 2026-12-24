@@ -29,6 +29,13 @@ pub struct ReviewAsk {
     pub worker: Option<WorkerChoice>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asks_what_else: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub another_approach: Option<AnotherApproach>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnotherApproach {
+    pub must_choose_after_fixes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +77,7 @@ impl ReviewStep {
 pub enum Reviewed {
     Pass { report: String },
     Fix { findings: String },
+    AnotherApproach { why: String },
     NoVerdict { why: String },
 }
 
@@ -78,6 +86,7 @@ impl Reviewed {
         match self {
             Reviewed::Pass { .. } => "pass",
             Reviewed::Fix { .. } => "fix",
+            Reviewed::AnotherApproach { .. } => "another_approach",
             Reviewed::NoVerdict { .. } => "no_verdict",
         }
     }
@@ -144,7 +153,7 @@ Avoid running `gh` in the shell. It bypasses the wait every factory shares when 
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by running exactly one of these commands, then stop:
 - `{submit} --outcome pass --report \"<what you checked>\"` if the work is right as it is.
 - `{submit} --outcome fix --finding \"<kind>: <where, what is wrong, and why>\"` if it needs changes before it lands, with a --finding of its own for each finding. {kinds}
-Submitting ends the review: once you have submitted, do nothing more and stop.";
+{another}Submitting ends the review: once you have submitted, do nothing more and stop.";
 
 pub const REVIEW_TOOLS_FOOTER: &str = "
 
@@ -152,21 +161,59 @@ pub const REVIEW_TOOLS_FOOTER: &str = "
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
 - `pass` if the work is right as it is; `report` says what you checked.
 - `fix` if it needs changes before it lands; `findings` gives each finding by itself, with where, what is wrong, and why. {kinds}
-Submitting ends the review: once you have submitted, do nothing more and stop.";
+{another}Submitting ends the review: once you have submitted, do nothing more and stop.";
 
-pub(crate) fn review_footer(tools: bool, submit_command: &[String]) -> String {
+const ANOTHER_APPROACH_WITH_TOOLS: &str =
+    "- `another_approach` if the design is wrong; `report` says {what_it_says}\n";
+const ANOTHER_APPROACH_WITH_COMMANDS: &str = "- `{submit} --outcome another-approach --report \"<reasons>\"` if the design is wrong. The reasons say {what_it_says}\n";
+const WHAT_ANOTHER_APPROACH_SAYS: &str = "why repairing this code will not do, and what a new try has to do differently. The work then starts over from the base branch in a new session, which gets your words and not this code. A list of small faults, however long, is a `fix`.";
+const MUST_CHOOSE: &str = "Reviews have sent this work back {times} times. If you would send it back again, choose. Either name, as a `fix`, the last fixes that finish it: all of them, since they are the last. Or ask for another approach, and say why.\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewChoice {
+    PassOrFix,
+    AnotherApproachToo,
+    MustChooseAfter { fixes: usize },
+}
+
+impl ReviewChoice {
+    fn told(self, one_of_the_outcomes: &str) -> String {
+        let offered = one_of_the_outcomes.replace("{what_it_says}", WHAT_ANOTHER_APPROACH_SAYS);
+        match self {
+            ReviewChoice::PassOrFix => String::new(),
+            ReviewChoice::AnotherApproachToo => offered,
+            ReviewChoice::MustChooseAfter { fixes } => {
+                offered + &MUST_CHOOSE.replace("{times}", &fixes.to_string())
+            }
+        }
+    }
+}
+
+pub(crate) fn review_footer(
+    choice: ReviewChoice,
+    tools: bool,
+    submit_command: &[String],
+) -> String {
     match tools {
         true => REVIEW_TOOLS_FOOTER
+            .replace("{another}", &choice.told(ANOTHER_APPROACH_WITH_TOOLS))
             .replace("{submit_tool}", &served_name(SUBMIT_TOOL))
             .replace("{kinds}", KINDS_FOR_TOOLS),
         false => REVIEW_FOOTER
+            .replace("{another}", &choice.told(ANOTHER_APPROACH_WITH_COMMANDS))
             .replace("{submit}", &shell_join(submit_command))
             .replace("{kinds}", KINDS_FOR_COMMANDS),
     }
 }
 
-pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
-    let footer = review_footer(tools, submit_command);
+pub fn review_prompt(
+    asked: &str,
+    change: &str,
+    choice: ReviewChoice,
+    tools: bool,
+    submit_command: &[String],
+) -> String {
+    let footer = review_footer(choice, tools, submit_command);
     format!("{asked}{change}{footer}")
 }
 
@@ -283,9 +330,10 @@ impl Cx<'_> {
             )?,
         };
         let submit_command = self.settings.submit_command.clone();
+        let choice = self.choice_of(&step.ask)?;
         let ask = WorkerAsk {
             worker,
-            prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
+            prompt: &|tools| review_prompt(&asked, &change, choice, tools, &submit_command),
             time_limit: step.ask.time_limit,
             memory_max: None,
             memory_needed: None,
@@ -302,13 +350,8 @@ impl Cx<'_> {
             .reviewer_changed(dir, &step.commit, in_flight.seq)?
             .map(|_| REVIEWER_CHANGED_THE_TREE);
         let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed);
-        let reviewed = self.submitted_by_reviewer(
-            dir,
-            &step.commit,
-            &worked,
-            step.ask.time_limit,
-            in_flight.seq,
-        )?;
+        let reviewed =
+            self.submitted_by_reviewer(dir, step, &worked, step.ask.time_limit, in_flight.seq)?;
         let record = ReviewRecord {
             diffed_from: Some(diffed_from),
             lost_tools,
@@ -318,14 +361,34 @@ impl Cx<'_> {
         Ok(record)
     }
 
+    pub(crate) fn choice_of(&self, ask: &ReviewAsk) -> Result<ReviewChoice, Error> {
+        let Some(another) = ask.another_approach else {
+            return Ok(ReviewChoice::PassOrFix);
+        };
+        let fixes = self.fix_rounds()?.len();
+        Ok(if fixes < another.must_choose_after_fixes as usize {
+            ReviewChoice::AnotherApproachToo
+        } else {
+            ReviewChoice::MustChooseAfter { fixes }
+        })
+    }
+
+    pub(crate) fn has_named_the_last_fixes(&self, ask: &ReviewAsk) -> Result<bool, Error> {
+        let Some(another) = ask.another_approach else {
+            return Ok(false);
+        };
+        Ok(self.fix_rounds()?.len() > another.must_choose_after_fixes as usize)
+    }
+
     pub(crate) fn submitted_by_reviewer(
         &mut self,
         dir: &Path,
-        commit: &str,
+        step: &ReviewStep,
         worked: &Worked,
         time_limit: SignedDuration,
         seq: u32,
     ) -> Result<Reviewed, Stop> {
+        let commit = step.commit.as_str();
         let changed = self.reviewer_changed(dir, commit, seq)?;
         Ok(if let Some(changed) = changed {
             let trees = self.hold_tree_while_claimed()?;
@@ -348,6 +411,9 @@ impl Cx<'_> {
                 Some((Submitted::Fix, findings)) => Reviewed::Fix {
                     findings: findings.clone(),
                 },
+                Some((Submitted::AnotherApproach, why)) if step.ask.another_approach.is_some() => {
+                    Reviewed::AnotherApproach { why: why.clone() }
+                }
                 Some((other, _)) => Reviewed::NoVerdict {
                     why: format!("the reviewer submitted {}, not pass or fix", other.stored()),
                 },
@@ -495,12 +561,12 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{change_section, review_prompt};
+    use super::{ReviewChoice, change_section, review_prompt};
 
     #[test]
     fn the_review_prompt_offers_only_pass_and_fix_and_says_it_only_reads() {
         let change = change_section("abc", "def", "```diff\n+x\n```");
-        let tools = review_prompt("Review it.", &change, true, &[]);
+        let tools = review_prompt("Review it.", &change, ReviewChoice::PassOrFix, true, &[]);
         assert!(
             tools.contains("calling the `submit` tool (mcp__wf__submit)"),
             "{tools}"
@@ -510,14 +576,48 @@ mod tests {
             "{tools}"
         );
         assert!(!tools.contains("`done`"), "{tools}");
+        assert!(!tools.contains("another"), "{tools}");
         assert!(tools.contains("```diff\n+x\n```"), "{tools}");
         let words = vec![String::from("wf"), String::from("submit")];
-        let command = review_prompt("Review it.", &change, false, &words);
+        let command = review_prompt(
+            "Review it.",
+            &change,
+            ReviewChoice::PassOrFix,
+            false,
+            &words,
+        );
         assert!(
             command.contains("`wf submit --outcome fix --finding"),
             "{command}"
         );
         assert!(command.contains("not changing it"), "{command}");
         assert!(!command.contains('{'), "{command}");
+    }
+
+    #[test]
+    fn a_review_that_must_choose_is_told_how_often_the_work_was_sent_back() {
+        let words = vec![String::from("wf"), String::from("submit")];
+        for (tools, names_it) in [
+            (true, "`another_approach` if the design is wrong"),
+            (
+                false,
+                "`wf submit --outcome another-approach --report \"<reasons>\"`",
+            ),
+        ] {
+            let may = review_prompt(
+                "Review it.",
+                "",
+                ReviewChoice::AnotherApproachToo,
+                tools,
+                &words,
+            );
+            assert!(may.contains(names_it), "{may}");
+            assert!(!may.contains("sent this work back"), "{may}");
+            let must = ReviewChoice::MustChooseAfter { fixes: 2 };
+            let must = review_prompt("Review it.", "", must, tools, &words);
+            assert!(must.contains(names_it), "{must}");
+            assert!(must.contains("sent this work back 2 times"), "{must}");
+            assert!(!must.contains('{'), "{must}");
+        }
     }
 }

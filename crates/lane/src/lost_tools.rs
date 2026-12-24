@@ -138,6 +138,7 @@ impl Cx<'_> {
     ) -> Result<ReviewRecord, Stop> {
         let dir = &workspace.path;
         let submit_command = self.settings.submit_command.clone();
+        let choice = self.choice_of(&step.ask)?;
         let worked = self.run_worker(
             dir,
             &WorkerAsk {
@@ -146,7 +147,7 @@ impl Cx<'_> {
                     format!(
                         "{}{}",
                         tools_are_back(REVIEW_STANDS),
-                        review_footer(tools, &submit_command)
+                        review_footer(choice, tools, &submit_command)
                     )
                 },
                 time_limit: step.ask.time_limit,
@@ -162,13 +163,8 @@ impl Cx<'_> {
             },
             in_flight,
         )?;
-        let reviewed: Reviewed = self.submitted_by_reviewer(
-            dir,
-            &step.commit,
-            &worked,
-            step.ask.time_limit,
-            in_flight.seq,
-        )?;
+        let reviewed: Reviewed =
+            self.submitted_by_reviewer(dir, step, &worked, step.ask.time_limit, in_flight.seq)?;
         let record = ReviewRecord {
             diffed_from,
             ..self.sorted_review(reviewed, &worked, None, in_flight)?

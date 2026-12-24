@@ -998,7 +998,11 @@ impl<'a> Cx<'a> {
                     .map_err(Error::from)?,
             },
             Some((Submitted::HandsBack, why, _)) => SaidRecord::HandsBack { why },
-            Some((other @ (Submitted::Pass | Submitted::Fix), report, _)) => SaidRecord::Lost {
+            Some((
+                other @ (Submitted::Pass | Submitted::Fix | Submitted::AnotherApproach),
+                report,
+                _,
+            )) => SaidRecord::Lost {
                 how: format!(
                     "submitted {}, an outcome of a review, not of a session: {report}",
                     other.stored()

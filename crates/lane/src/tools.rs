@@ -78,6 +78,7 @@ pub(crate) enum RunIn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
     pub submitter: Submitter,
+    pub may_ask_for_another_approach: bool,
     pub unit: Unit,
     pub attempt: u32,
     pub effect: i64,
@@ -119,11 +120,15 @@ pub fn session_scope(
             .map_or_else(|| running.to_owned(), |build| build.to_string()),
         why,
     };
+    let mut may_ask_for_another_approach = false;
     let read = match submitter {
         Submitter::Session => serde_json::from_str::<crate::session::Selected<Ask>>(&input)
             .map(|ask| (serde_json::to_value(&ask), ask.input)),
         Submitter::Review => serde_json::from_str::<crate::session::Selected<ReviewStep>>(&input)
-            .map(|review| (serde_json::to_value(&review), review.input.as_ask())),
+            .map(|review| {
+                may_ask_for_another_approach = review.input.ask.another_approach.is_some();
+                (serde_json::to_value(&review), review.input.as_ask())
+            }),
     };
     let ask = match (read, from_another_build) {
         (Ok((_, ask)), None) => ask,
@@ -162,6 +167,7 @@ pub fn session_scope(
     };
     Ok(SessionScope {
         submitter,
+        may_ask_for_another_approach,
         workspace,
         unit,
         attempt,

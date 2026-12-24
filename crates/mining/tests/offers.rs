@@ -72,6 +72,7 @@ fn review_ask(inputs: &[&str]) -> Value {
         time_limit: LIMIT,
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     })
     .unwrap();
     asked["commit"] = json!("abc");
