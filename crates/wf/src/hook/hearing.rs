@@ -23,6 +23,7 @@ pub struct Surroundings {
     pub gh: lane::Gh,
     pub scopes: Option<lane::Scopes>,
     pub owner_checks: Vec<lane::OwnerCheck>,
+    pub owner_jobs: Vec<lane::Run>,
 }
 
 impl Surroundings {
@@ -35,6 +36,7 @@ impl Surroundings {
             gh: self.gh.clone(),
             scopes: self.scopes.clone(),
             owner_checks: self.owner_checks.clone(),
+            owner_jobs: self.owner_jobs.clone(),
             out: Output::ASIDE,
         }
     }

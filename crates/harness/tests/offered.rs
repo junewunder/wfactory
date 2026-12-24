@@ -2,8 +2,9 @@
 
 mod support;
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 use support::{logged, told};
 use tracing_subscriber::layer::SubscriberExt;
@@ -11,6 +12,10 @@ use wf::{Value, json};
 
 const TYPED: &str = "cargo test -p lane --test pull_request_lands";
 const STEP: [&str; 3] = ["1", "2", "7"];
+const NAMES_THE_SESSION_AROUND: [&str; 3] =
+    ["T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"];
+const BUILD: &str = "cargo build --workspace --all-targets";
+const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
 const SKIPS_THE_HOOKS: &str = "cd a && git push --no-verify";
 
 fn job(name: &str, command: &str) -> Value {
@@ -40,7 +45,11 @@ fn checkout() -> PathBuf {
 }
 
 fn in_the_shell_of(state: &Path, step: Option<[&str; 3]>, command: &str) -> Command {
-    support::in_the_shell_of(&checkout(), state, step, command)
+    let mut shell = support::in_the_shell_of(&checkout(), state, step, command);
+    for name in NAMES_THE_SESSION_AROUND {
+        shell.env_remove(name);
+    }
+    shell
 }
 
 fn typed(command: &str) -> Value {
@@ -80,7 +89,11 @@ fn answers(state: &Path, step: Option<[&str; 3]>, input: &Value) -> Vec<Value> {
 }
 
 fn refused(state: &Path, step: [&str; 3], command: &str) -> String {
-    let answers = answers(state, Some(step), &typed(command));
+    refused_in(state, Some(step), command)
+}
+
+fn refused_in(state: &Path, step: Option<[&str; 3]>, command: &str) -> String {
+    let answers = answers(state, step, &typed(command));
     let [answer] = answers.as_slice() else {
         panic!("not one answer to {command:?}: {answers:#?}");
     };
@@ -193,8 +206,8 @@ fn unreadable_input_and_an_unknown_session_pass() {
     for input in [json!("cargo test"), json!({"tool_input": {}})] {
         passes(state.path(), Some(STEP), &input);
     }
-    for step in [None, Some(["1", "2", "8"]), Some(["1", "2", "seven"])] {
-        passes(state.path(), step, &typed(TYPED));
+    for step in [["1", "2", "8"], ["1", "2", "seven"]] {
+        passes(state.path(), Some(step), &typed(TYPED));
     }
 }
 
@@ -343,5 +356,160 @@ fn each_shape_a_command_is_refused_in_is_counted_by_friction_too() {
             "{command}"
         );
         assert_eq!(logged(state.path(), "guard.failed"), [Value::Null; 0]);
+    }
+}
+
+struct ToolServer(Child);
+
+impl ToolServer {
+    fn of(world: &support::World, session: &str) -> ToolServer {
+        let mut command = world.usual(&["mcp"]);
+        for name in NAMES_THE_SESSION_AROUND {
+            command.env_remove(name);
+        }
+        let mut server = command
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        writeln!(server.stdin.as_mut().unwrap(), "{list}").unwrap();
+        let mut said = String::new();
+        BufReader::new(server.stdout.as_mut().unwrap())
+            .read_line(&mut said)
+            .unwrap();
+        assert!(said.contains("start_job"), "{said}");
+        ToolServer(server)
+    }
+}
+
+impl Drop for ToolServer {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+fn state_sql(state: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(state.join(wf::DATABASE_FILE)).unwrap()
+}
+
+#[test]
+fn a_session_someone_opened_is_told_the_tool_and_target_and_its_refusal_logs_no_unit() {
+    let world = support::World::new();
+    let state = world.at("state");
+    let _server = ToolServer::of(&world, "s1");
+    let tree = checkout().display().to_string();
+    let command =
+        format!("cd {tree} && cargo test -p lane --test pull_request_lands 2>&1 | tail -20");
+    let said = refused_in(&state, None, &command);
+    assert!(
+        said.starts_with("Nothing of this call has run")
+            && said.contains("start_job (mcp__wf__start_job) with name test and target -p lane --test pull_request_lands,"),
+        "{said}"
+    );
+    let logged = fired(&state);
+    let [logged] = logged.as_slice() else {
+        panic!("not one refusal in the log: {logged:#?}");
+    };
+    assert_eq!(logged["session"], "s1");
+    for of_a_unit in ["unit", "attempt", "effect"] {
+        assert!(logged[of_a_unit].is_null(), "{logged}");
+    }
+    let said = refused_in(&state, None, "cargo xtask check");
+    assert!(said.contains("with check xtask_check,"), "{said}");
+    for let_through in [
+        "cargo xtask quick",
+        &format!("ssh host 'cd {tree} && {TYPED}'"),
+        &format!("cd /tmp && {TYPED}"),
+    ] {
+        passes(&state, None, &typed(let_through));
+    }
+}
+
+#[test]
+fn with_no_tool_server_the_answer_is_a_shell_command_that_starts_the_job_and_is_let_through() {
+    let world = support::World::new();
+    let state = world.at("state");
+    let gate = refused_in(&state, None, "cargo xtask check");
+    assert!(
+        gate.contains("--slot full-check -- cargo xtask check`"),
+        "{gate}"
+    );
+    let said = refused_in(&state, None, &format!("{TYPED} | tail"));
+    assert!(!said.contains("mcp__wf__"), "{said}");
+    let start = said.split('`').nth(1).unwrap();
+    assert!(
+        start.contains(" job start --wait 8h ") && start.ends_with(&format!(" -- {TYPED}")),
+        "{said}"
+    );
+    passes(&state, None, &typed(start));
+    let mut shell = in_the_shell_of(&state, None, start);
+    let usual = world.usual(&[]);
+    shell.envs(
+        usual
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    let started = support::succeeds(shell);
+    let shown = support::answers(world.usual(&["--json", "job", "list"]));
+    assert!(
+        shown.to_string().contains("pull_request_lands"),
+        "{started:?}: {shown}"
+    );
+}
+
+#[test]
+fn a_session_that_was_cleared_still_has_the_server_its_process_started() {
+    let world = support::World::new();
+    let state = world.at("state");
+    let _server = ToolServer::of(&world, "before");
+    let sql = state_sql(&state);
+    sql.execute("DELETE FROM opened_session", []).unwrap();
+    for session in ["before", "s1"] {
+        sql.execute(
+            "INSERT INTO opened_session (app, session, checkout, state, reached_by, started_at, seen_at, pid, process_started)
+             VALUES ('claude-code', ?1, '/w', 'open', 'both', 0, 0, 7, 7)",
+            [session],
+        )
+        .unwrap();
+    }
+    let said = refused_in(&state, None, BUILD);
+    assert!(said.contains("with name build,"), "{said}");
+}
+
+#[test]
+fn a_session_that_took_a_unit_is_told_the_tool_only_where_the_tool_would_run_the_command() {
+    let world = support::World::new();
+    let state = world.at("state");
+    wf::add_unit(&state, "Fix the login", "", "issue").unwrap();
+    let _server = ToolServer::of(&world, "s1");
+    let ask = json!({"may_run": [], "may_start": [job("build", BUILD)]});
+    support::session_began(&state, 7, 1, &ask);
+    state_sql(&state)
+        .execute(
+            "UPDATE unit SET state = 'claimed', attempt = 2, holder = 'claude-session-s1', lease_until = 9000000000000 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    let tree = lane::work_tree(&state, tracker::UnitId(1), 2);
+    std::fs::create_dir_all(tree.join(".git")).unwrap();
+    let in_its_tree = |command: &str| format!("cd {} && {command}", tree.display());
+
+    let said = refused_in(&state, None, &in_its_tree(BUILD));
+    assert!(said.contains("with name build,"), "{said}");
+    passes(&state, None, &typed(&in_its_tree(CLIPPY)));
+
+    let said = refused_in(&state, None, CLIPPY);
+    assert!(said.contains("with name clippy,"), "{said}");
+    for shadowed in [BUILD, "cargo xtask check"] {
+        let said = refused_in(&state, None, shadowed);
+        assert!(
+            said.contains("the tree of the unit this session holds")
+                && said.contains(&format!("--dir {} ", checkout().display())),
+            "{said}"
+        );
     }
 }
