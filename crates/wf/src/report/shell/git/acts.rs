@@ -856,16 +856,15 @@ const BRANCH: Options = Options(&[
     "recurse-submodules!",
     "format=",
 ]);
-const LISTS: [&str; 8] = [
+const LISTS: [&str; 6] = [
     "list",
     "contains",
-    "no-contains",
     "merged",
-    "no-merged",
     "forked",
     "points-at",
     "show-current",
 ];
+const LISTS_WHEN_TURNED_OFF: [&str; 2] = ["contains", "merged"];
 
 const LAST_WORD_DEFAULTS_TO_HEAD: [&str; 4] =
     ["--contains", "--no-contains", "--merged", "--no-merged"];
@@ -882,9 +881,10 @@ fn with_the_value_git_assumes(args: &[String]) -> Vec<String> {
 }
 
 fn lists(words: &Words) -> bool {
-    LISTS
-        .iter()
-        .any(|name| words.has(name) || words.turns_off(name))
+    words.has_any(&LISTS)
+        || LISTS_WHEN_TURNED_OFF
+            .iter()
+            .any(|name| words.turns_off(name))
         || words.operands().is_empty()
 }
 

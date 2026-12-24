@@ -1186,6 +1186,7 @@ field report::shell::Pipeline::text: String
 field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
 field report::shell::PublicCommand::text: String
 field report::shell::Ran::args: Vec<String>
+field report::shell::Ran::args_as_sh_splits_them: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>

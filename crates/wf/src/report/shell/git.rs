@@ -93,22 +93,40 @@ pub fn what_git_would_do(ran: &Ran, folder: &Path) -> anyhow::Result<Option<GitC
     if ran.program != GIT {
         return Ok(None);
     }
-    let args = with_home(&ran.args, std::env::home_dir().as_deref());
+    let whole = call(&ran.args, folder)?;
+    if ran.args_as_sh_splits_them == ran.args {
+        return Ok(Some(whole));
+    }
+    let split = call(&ran.args_as_sh_splits_them, folder)?;
+    Ok(Some(if split == whole {
+        whole
+    } else {
+        GitCall {
+            checkout: whole
+                .checkout
+                .filter(|checkout| split.checkout.as_ref() == Some(checkout)),
+            does: Does::Unknown,
+        }
+    }))
+}
+
+fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
+    let args = with_home(args, std::env::home_dir().as_deref());
     let Some((for_git, words)) = before_the_subcommand(&args) else {
-        return Ok(Some(GitCall {
+        return Ok(GitCall {
             checkout: None,
             does: Does::Unknown,
-        }));
+        });
     };
     let look = Look::at(folder, for_git)?;
     let does = match words.split_first() {
         None => Does::OnlyReads,
         Some((name, args)) => does(look.as_ref(), name, args)?,
     };
-    Ok(Some(GitCall {
+    Ok(GitCall {
         checkout: look.map(|look| look.checkout),
         does,
-    }))
+    })
 }
 
 fn does(look: Option<&Look>, name: &str, args: &[String]) -> anyhow::Result<Does> {
@@ -188,7 +206,7 @@ fn names_no_program(setting: &str) -> bool {
         .to_ascii_lowercase();
     SETTINGS_THAT_NAME_NO_PROGRAM.contains(&key.as_str())
         || key.starts_with("branch.")
-        || (key.starts_with("remote.") && key.ends_with(".push"))
+        || (key.starts_with("remote.") && (key.ends_with(".push") || key.ends_with(".mirror")))
 }
 
 fn before_the_subcommand(args: &[String]) -> Option<(Vec<String>, &[String])> {

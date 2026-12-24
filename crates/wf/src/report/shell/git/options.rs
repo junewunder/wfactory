@@ -178,7 +178,7 @@ fn the_shell_changes(word: &str) -> bool {
             .split_once('}')
             .is_some_and(|(inside, _)| inside.contains(',') || inside.contains(".."))
     });
-    expands_a_variable || is_several_words || word.contains('`')
+    expands_a_variable || is_several_words || word.contains(['`', '\\'])
 }
 
 impl Words {
@@ -290,6 +290,7 @@ mod tests {
             "$(cat list)",
             "`cat list`",
             "src/{a,b}.rs",
+            r"src/a.rs\nsrc/b.rs",
         ] {
             assert_eq!(read(line), None, "{line}");
         }

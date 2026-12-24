@@ -29,24 +29,64 @@ struct Word {
 struct VariableUse {
     name: String,
     at: Range<usize>,
+    in_double_quotes: bool,
 }
 
 pub type Variables = BTreeMap<String, String>;
 
 impl Word {
-    fn expanded(&self, variables: &Variables) -> String {
-        let mut expanded = String::new();
+    fn parts<'a>(&'a self, variables: &'a Variables) -> Vec<Part<'a>> {
+        let mut parts = Vec::new();
         let mut copied = 0;
         for used in &self.variables {
             if let Some(value) = variables.get(&used.name) {
-                expanded.push_str(&self.text[copied..used.at.start]);
-                expanded.push_str(value);
+                parts.push(Part::Whole(&self.text[copied..used.at.start]));
+                parts.push(if used.in_double_quotes {
+                    Part::Whole(value)
+                } else {
+                    Part::SplitBySh(value)
+                });
                 copied = used.at.end;
             }
         }
-        expanded.push_str(&self.text[copied..]);
-        expanded
+        parts.push(Part::Whole(&self.text[copied..]));
+        parts
     }
+
+    fn expanded(&self, variables: &Variables) -> String {
+        self.parts(variables)
+            .into_iter()
+            .map(|(Part::Whole(text) | Part::SplitBySh(text))| text)
+            .collect()
+    }
+
+    fn split_by_sh(&self, variables: &Variables) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = self.quoted.then(String::new);
+        for part in self.parts(variables) {
+            let pieces: Vec<&str> = match part {
+                Part::Whole(text) => vec![text],
+                Part::SplitBySh(value) => value.split(SH_SPLITS_AT).collect(),
+            };
+            for (at, piece) in pieces.into_iter().enumerate() {
+                if at > 0 {
+                    words.extend(word.take());
+                }
+                if !piece.is_empty() {
+                    word.get_or_insert_default().push_str(piece);
+                }
+            }
+        }
+        words.extend(word);
+        words
+    }
+}
+
+const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
+
+enum Part<'a> {
+    Whole(&'a str),
+    SplitBySh(&'a str),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -173,7 +213,7 @@ impl Lexer {
                     }
                 }
                 '`' => self.take_backticks(),
-                '$' => self.take_dollar(),
+                '$' => self.take_dollar(true),
                 c => {
                     self.at += 1;
                     self.word().text.push(c);
@@ -211,7 +251,7 @@ impl Lexer {
         word.substitutions.push(script);
     }
 
-    fn take_dollar(&mut self) {
+    fn take_dollar(&mut self, in_double_quotes: bool) {
         if self.peek(1) == Some('(') {
             self.take_substitution();
             return;
@@ -240,6 +280,7 @@ impl Lexer {
         word.variables.push(VariableUse {
             name,
             at: start..word.text.len(),
+            in_double_quotes,
         });
     }
 
@@ -417,7 +458,7 @@ impl Lexer {
                 }
                 '`' => self.take_backticks(),
                 '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
-                '$' => self.take_dollar(),
+                '$' => self.take_dollar(false),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
@@ -1071,6 +1112,7 @@ const TEST_CLOSES: &str = "]]";
 pub struct Ran {
     pub program: String,
     pub args: Vec<String>,
+    pub args_as_sh_splits_them: Vec<String>,
     pub paths_named: Vec<String>,
     pub read_from: Vec<String>,
 }
@@ -1121,6 +1163,10 @@ impl Simple {
                     paths_named: paths_among(&program, rest, variables),
                     program,
                     args: rest.iter().map(|word| word.expanded(variables)).collect(),
+                    args_as_sh_splits_them: rest
+                        .iter()
+                        .flat_map(|word| word.split_by_sh(variables))
+                        .collect(),
                     read_from: self
                         .redirects
                         .iter()
@@ -1507,6 +1553,27 @@ mod tests {
             "a variable not set yet stays as written"
         );
         assert_eq!(args("f=/a cat $f; cat $f"), ["$f", "$f"]);
+    }
+
+    #[test]
+    fn a_variable_is_split_where_sh_would_split_it() {
+        for command in [
+            "f='a b'; printf '<%s>' $f",
+            "f='a b'; printf '<%s>' \"$f\" '$f'",
+            "f=' a  b\n\tc '; printf '<%s>' x$f\"y z\"$f",
+            "f='a b'; printf '<%s>' \"$f\"$f'c d'",
+            "f=; printf '<%s>' x $f \"$f\" ''$f \"\"",
+            "f=a; printf '<%s>' $f/b ${f}c \"a b\"",
+        ] {
+            let ran = super::everything_ran(&pipelines(command), super::Variables::new());
+            let words = &ran[0].args_as_sh_splits_them[1..];
+            let split: String = words.iter().map(|word| format!("<{word}>")).collect();
+            let by_sh = std::process::Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .unwrap();
+            assert_eq!(split, String::from_utf8(by_sh.stdout).unwrap(), "{command}");
+        }
     }
 
     #[test]

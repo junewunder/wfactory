@@ -149,6 +149,20 @@ impl Fixture {
         }
     }
 
+    fn pushed_by_git(&self, command: &str) -> Vec<(char, String)> {
+        let command = format!("{command} --dry-run --porcelain");
+        let output = run("sh", &self.a(), &["-c", &command]);
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let (flag, rest) = line.split_once('\t')?;
+                let (_, to) = rest.split('\t').next()?.rsplit_once(':')?;
+                Some((flag.chars().next()?, to.to_owned()))
+            })
+            .collect()
+    }
+
     fn files(&self) -> BTreeMap<PathBuf, String> {
         let top = self.a();
         let mut left = vec![top.clone()];
@@ -509,6 +523,170 @@ fn a_push_says_where_it_goes_and_whether_it_is_forced() {
 }
 
 #[test]
+fn a_push_of_a_named_branch_goes_where_the_settings_send_it() {
+    let fixture = Fixture::with_a_remote();
+    fixture.in_a(&["push", "-q", "origin", "main:topic"]);
+    fixture.in_a(&["checkout", "-q", "-b", "topic", "other"]);
+    fixture.write("later", "diverged");
+    fixture.commit("diverged");
+    fixture.in_a(&["branch", "-q", "--set-upstream-to=origin/main"]);
+    fixture.in_a(&["tag", "v1"]);
+    let (main, topic) = ("refs/heads/main", "refs/heads/topic");
+    let upstream = "-c push.default=upstream";
+    let every = "-c 'remote.origin.push=+refs/heads/*:refs/heads/*'";
+    for (settings, push, to, force) in [
+        ("", "-f origin topic", topic, Force::Outright),
+        (upstream, "-f origin topic", main, Force::Outright),
+        (upstream, "origin topic", main, Force::No),
+        (upstream, "origin heads/topic", main, Force::No),
+        (upstream, "", main, Force::No),
+        (upstream, "origin +topic", topic, Force::Outright),
+        (upstream, "-f origin HEAD", topic, Force::Outright),
+        (upstream, "origin topic:topic", topic, Force::No),
+        (upstream, "origin tag v1", "refs/tags/v1", Force::No),
+        ("-c push.default=tracking", "origin topic", main, Force::No),
+        (every, "origin topic", topic, Force::Outright),
+        (every, "origin HEAD", topic, Force::No),
+        (every, "../remote topic", topic, Force::No),
+        (
+            "-c push.default=upstream -c remote.origin.push=refs/heads/t*c:refs/heads/mai*",
+            "origin topic",
+            "refs/heads/maiopi",
+            Force::No,
+        ),
+        (
+            "-c remote.origin.push=+refs/heads/topic:refs/heads/main",
+            "origin topic",
+            main,
+            Force::Outright,
+        ),
+        (
+            "-c remote.origin.push=+topic:main",
+            "origin topic",
+            topic,
+            Force::No,
+        ),
+        (
+            "-c remote.origin.push=+refs/heads/topic",
+            "origin topic",
+            topic,
+            Force::No,
+        ),
+    ] {
+        let command = format!("git {settings} push {push}");
+        let pushes = match &fixture.acts(&command)[..] {
+            [Act::Pushes(push)] => push.refs.clone(),
+            other => panic!("{command}: {other:?}"),
+        };
+        let named: Vec<(&str, Force)> = pushes
+            .iter()
+            .map(|pushed| match &pushed.change {
+                RefChange::Updates { force, .. } => (pushed.on_the_remote.as_str(), *force),
+                RefChange::Deletes => panic!("{command}: {pushed:?}"),
+            })
+            .collect();
+        assert_eq!(named, [(to, force)], "{command}");
+        let by_git = fixture.pushed_by_git(&command);
+        let [(flag, pushed_to)] = &by_git[..] else {
+            panic!("{command}: {by_git:?}");
+        };
+        assert_eq!(pushed_to, to, "{command}");
+        assert_eq!(*flag == '+', force == Force::Outright, "{command}: {flag}");
+    }
+    let without_topic = "-c remote.origin.push=^refs/heads/topic";
+    assert_eq!(
+        fixture.does(&format!("git {without_topic} {every} push origin topic")),
+        Does::Unknown
+    );
+    fixture.in_a(&["config", "--add", "branch.topic.merge", "refs/heads/theirs"]);
+    assert_eq!(
+        fixture.does(&format!("git {upstream} push origin topic")),
+        Does::Unknown
+    );
+}
+
+#[test]
+fn a_push_to_a_remote_set_to_mirror_forces_every_ref() {
+    let fixture = Fixture::with_a_remote();
+    let mirrored = fixture.acts("git push --mirror");
+    assert_eq!(
+        fixture.acts("git -c remote.origin.mirror=true push"),
+        mirrored
+    );
+    fixture.in_a(&["config", "remote.origin.mirror", "true"]);
+    for command in ["git push", "git push origin", "git push --no-mirror"] {
+        assert_eq!(fixture.acts(command), mirrored, "{command}");
+        let by_git = fixture.pushed_by_git(command);
+        assert!(
+            by_git.contains(&('-', String::from("refs/heads/theirs"))),
+            "{command}: {by_git:?}"
+        );
+    }
+    let [Act::Pushes(push)] = &mirrored[..] else {
+        panic!("{mirrored:?}");
+    };
+    assert!(push.mirrors);
+    assert!(push.refs.iter().all(|pushed| matches!(
+        pushed.change,
+        RefChange::Updates {
+            force: Force::Outright,
+            ..
+        }
+    )));
+    for refused in ["git push origin main", "git push -d origin main"] {
+        assert_eq!(fixture.does(refused), Does::Unknown, "{refused}");
+        assert_eq!(fixture.pushed_by_git(refused), [], "{refused}");
+    }
+    let deletes_theirs = ('-', String::from("refs/heads/theirs"));
+    for picks_refs in [
+        "git push --all",
+        "git push --tags",
+        "git -c remote.origin.push=refs/heads/other push",
+    ] {
+        assert_eq!(fixture.does(picks_refs), Does::Unknown, "{picks_refs}");
+        let by_git = fixture.pushed_by_git(picks_refs);
+        assert!(by_git.contains(&deletes_theirs), "{picks_refs}: {by_git:?}");
+    }
+}
+
+#[test]
+fn a_variable_that_may_be_several_words_is_never_said_to_touch_nothing() {
+    let fixture = Fixture::dirty();
+    fixture.write("sp ace", "1");
+    fixture.in_a(&["add", "sp ace"]);
+    fixture.write("sp ace", "unstaged");
+    for command in [
+        "FILES=\"src/one src/two\"; git checkout -- $FILES",
+        "FILES='src/one\nsrc/two'; git checkout $FILES",
+        "FILES=$'src/one\\nsrc/two'; git checkout -- $FILES",
+        "FILES='src/one src/two'; git checkout HEAD -- $FILES",
+        "FILES='src/one src/two'; git restore $FILES",
+        "FILES='src/one src/two'; git add $FILES",
+        "FILES='src/one src/two'; git rm -f $FILES",
+        "FILES='src/one src/two'; git stash push -- $FILES",
+        "FILES='gone loose'; git clean -f $FILES",
+        "KEEP='gone loose'; git clean -f -e $KEEP",
+        "SAID='take top'; git commit -m $SAID",
+        "FILES='sp ace'; git checkout -- $FILES",
+        "ARGS='--stat --output=top'; git diff $ARGS",
+        "ELSEWHERE='.. -C a'; git -C $ELSEWHERE reset --hard",
+    ] {
+        assert_eq!(fixture.does(command), Does::Unknown, "{command}");
+    }
+    for (command, named) in [
+        ("FILES='sp ace'; git checkout -- \"$FILES\"", "sp ace"),
+        ("git checkout -- 'sp ace'", "sp ace"),
+        ("FILES=src/two; git checkout -- $FILES", "src/two"),
+    ] {
+        assert_eq!(fixture.acts(command), [discards(&[named])], "{command}");
+    }
+    assert_eq!(
+        fixture.does("FILES='src/one src/two'; git diff -- $FILES"),
+        Does::OnlyReads
+    );
+}
+
+#[test]
 fn staging_and_committing_name_the_files_they_take() {
     let fixture = Fixture::dirty();
     let loose = ["gone", "heap/deep/loose", "loose", "odd \"name\"\t"];
@@ -605,6 +783,8 @@ fn only_a_command_known_to_read_is_said_to_only_read() {
         "git branch",
         "git branch -vv --contains",
         "git branch --merged main",
+        "git branch --no-contains HEAD",
+        "git branch --no-merged main",
         "git tag -l 'v*'",
         "git remote -v",
         "git config --get user.name",
@@ -631,6 +811,10 @@ fn only_a_command_known_to_read_is_said_to_only_read() {
         "git checkout -- $FILES",
         "git checkout --recurse-submodules other",
         "git branch new",
+        "git branch --no-list new",
+        "git branch --no-show-current new",
+        "git branch --no-points-at new",
+        "git tag --no-list v2",
         "git branch -m new",
         "git tag v2",
         "git fetch",

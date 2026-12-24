@@ -61,11 +61,14 @@ const PUSH: Options = Options(&[
     "ipv6/6",
 ]);
 
+const PUSHES_TO_THE_UPSTREAM: [&str; 2] = ["upstream", "tracking"];
+
 struct Pushing<'a> {
     look: &'a Look,
     words: &'a Words,
     remote: String,
     branch: Option<String>,
+    mirrors: bool,
 }
 
 pub(super) fn push(look: &Look, args: &[String]) -> Acts {
@@ -85,11 +88,13 @@ pub(super) fn push(look: &Look, args: &[String]) -> Acts {
         Some(remote) => remote.to_owned(),
         None => remote_pushed_to(look, branch.as_deref())?,
     };
+    let mirrors = words.has("mirror") || look.is_turned_on(&format!("remote.{remote}.mirror"))?;
     let pushing = Pushing {
         look,
         words: &words,
         remote,
         branch,
+        mirrors,
     };
     let named = words.operands().get(1..).unwrap_or_default();
     let Some(refs) = pushing.refs(named)? else {
@@ -97,7 +102,7 @@ pub(super) fn push(look: &Look, args: &[String]) -> Acts {
     };
     Ok(Some(vec![Act::Pushes(Push {
         remote: pushing.remote,
-        mirrors: words.has("mirror"),
+        mirrors,
         refs,
     })]))
 }
@@ -126,8 +131,15 @@ type Refs = anyhow::Result<Option<Vec<PushedRef>>>;
 
 impl Pushing<'_> {
     fn refs(&self, named: &[String]) -> Refs {
-        if self.words.has("mirror") {
-            return self.each_of("refs/").map(Some);
+        if self.mirrors {
+            let picks_refs = !named.is_empty()
+                || self.words.has_any(&["all", "branches", "tags", "delete"])
+                || !self.configured()?.is_empty();
+            return if picks_refs {
+                Ok(None)
+            } else {
+                self.each_of("refs/").map(Some)
+            };
         }
         if self.words.has("delete") {
             if named.is_empty() || named.iter().any(|name| name.contains(':')) {
@@ -142,7 +154,10 @@ impl Pushing<'_> {
         if self.words.has_any(&["all", "branches"]) {
             refs.extend(self.each_of(BRANCHES)?);
         } else if !named.is_empty() {
-            let Some(named) = self.refspecs(named)? else {
+            let Some(mapped) = self.as_configured(named)? else {
+                return Ok(None);
+            };
+            let Some(named) = self.refspecs(&mapped)? else {
                 return Ok(None);
             };
             refs.extend(named);
@@ -155,10 +170,63 @@ impl Pushing<'_> {
         Ok(Some(refs))
     }
 
-    fn refs_by_default(&self) -> Refs {
-        let configured = self
+    fn configured(&self) -> anyhow::Result<Vec<String>> {
+        self.look.settings(&format!("remote.{}.push", self.remote))
+    }
+
+    fn as_configured(&self, named: &[String]) -> anyhow::Result<Option<Vec<String>>> {
+        let configured = self.configured()?;
+        let to_upstream = self
             .look
-            .settings(&format!("remote.{}.push", self.remote))?;
+            .setting("push.default")?
+            .is_some_and(|default| PUSHES_TO_THE_UPSTREAM.contains(&default.as_str()));
+        let mut mapped = Vec::new();
+        let mut named = named.iter();
+        while let Some(refspec) = named.next() {
+            if refspec == "tag" {
+                let Some(tag) = named.next() else {
+                    return Ok(None);
+                };
+                mapped.push(format!("{TAGS}{tag}"));
+                continue;
+            }
+            let Some(full) = self.ref_called(refspec)? else {
+                mapped.push(refspec.clone());
+                continue;
+            };
+            if configured.iter().any(|refspec| refspec.starts_with('^')) {
+                return Ok(None);
+            }
+            if let Some(refspec) = configured.iter().find_map(|by| mapped_by(by, &full)) {
+                mapped.push(refspec);
+                continue;
+            }
+            let upstreams = match full.strip_prefix(BRANCHES) {
+                Some(branch) if to_upstream => {
+                    self.look.settings(&format!("branch.{branch}.merge"))?
+                }
+                _ => Vec::new(),
+            };
+            mapped.push(match &upstreams[..] {
+                [] => full,
+                [upstream] => format!("{full}:{upstream}"),
+                _ => return Ok(None),
+            });
+        }
+        Ok(Some(mapped))
+    }
+
+    fn ref_called(&self, name: &str) -> anyhow::Result<Option<String>> {
+        let full = self.look.full_name(name)?;
+        Ok(full.filter(|full| {
+            ["", "refs/", TAGS, BRANCHES, REMOTE_BRANCHES]
+                .iter()
+                .any(|before| full.strip_prefix(before) == Some(name))
+        }))
+    }
+
+    fn refs_by_default(&self) -> Refs {
+        let configured = self.configured()?;
         if !configured.is_empty() {
             return self.refspecs(&configured);
         }
@@ -172,7 +240,7 @@ impl Pushing<'_> {
         let from = format!("{BRANCHES}{branch}");
         let to = match default.as_deref() {
             Some("nothing") => return Ok(None),
-            Some("upstream" | "tracking") => {
+            Some(default) if PUSHES_TO_THE_UPSTREAM.contains(&default) => {
                 match self.look.setting(&format!("branch.{branch}.merge"))? {
                     Some(upstream) => upstream,
                     None => return Ok(None),
@@ -208,20 +276,8 @@ impl Pushing<'_> {
 
     fn refspecs(&self, named: &[String]) -> Refs {
         let mut refs = Vec::new();
-        let mut named = named.iter();
-        while let Some(refspec) = named.next() {
-            if refspec == "tag" {
-                let Some(tag) = named.next() else {
-                    return Ok(None);
-                };
-                let full = format!("{TAGS}{tag}");
-                refs.push(self.updates(full.clone(), full, false));
-                continue;
-            }
-            let (plus, plain) = match refspec.strip_prefix('+') {
-                Some(plain) => (true, plain),
-                None => (false, refspec.as_str()),
-            };
+        for refspec in named {
+            let (plus, plain) = without_the_plus(refspec);
             match plain.rsplit_once(':') {
                 _ if plain.is_empty() || plain.starts_with('^') => return Ok(None),
                 Some(("", "")) => refs.extend(self.matching(plus)?),
@@ -264,7 +320,7 @@ impl Pushing<'_> {
     }
 
     fn updates(&self, from: String, to: String, plus: bool) -> PushedRef {
-        let force = if plus || self.words.has_any(&["force", "mirror"]) {
+        let force = if plus || self.mirrors || self.words.has("force") {
             Force::Outright
         } else if self.has_a_lease_on(&to) {
             Force::WithALease
@@ -287,6 +343,27 @@ impl Pushing<'_> {
                 > self.words.values("force-with-lease").count()
                 || self.words.values("force-with-lease").any(names_it))
     }
+}
+
+fn without_the_plus(refspec: &str) -> (bool, &str) {
+    match refspec.strip_prefix('+') {
+        Some(plain) => (true, plain),
+        None => (false, refspec),
+    }
+}
+
+fn mapped_by(configured: &str, full: &str) -> Option<String> {
+    let (plus, plain) = without_the_plus(configured);
+    let (from, to) = plain.rsplit_once(':')?;
+    let to = match from.split_once('*') {
+        None => (from == full).then(|| to.to_owned())?,
+        Some((before, after)) => {
+            let matched = full.strip_prefix(before)?.strip_suffix(after)?;
+            to.replacen('*', matched, 1)
+        }
+    };
+    let plus = if plus { "+" } else { "" };
+    Some(format!("{plus}{full}:{to}"))
 }
 
 fn full_name(named: &str, kind: &str) -> String {

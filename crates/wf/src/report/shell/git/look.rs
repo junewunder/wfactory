@@ -196,9 +196,16 @@ impl Look {
             .unwrap_or_default())
     }
 
+    fn switched(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.answer(&["config", "--type=bool", "--get", key])
+    }
+
     pub(super) fn is_turned_off(&self, key: &str) -> anyhow::Result<bool> {
-        let value = self.answer(&["config", "--type=bool", "--get", key])?;
-        Ok(value.as_deref() == Some("false"))
+        Ok(self.switched(key)?.as_deref() == Some("false"))
+    }
+
+    pub(super) fn is_turned_on(&self, key: &str) -> anyhow::Result<bool> {
+        Ok(self.switched(key)?.as_deref() == Some("true"))
     }
 
     fn object(&self, revision: &str, kind: &str) -> anyhow::Result<Option<String>> {
