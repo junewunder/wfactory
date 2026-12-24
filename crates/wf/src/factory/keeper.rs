@@ -58,6 +58,7 @@ impl Factory {
                 scopes: self.scoped.clone(),
                 owner_checks: self.owner_checks.clone(),
                 owner_jobs: self.owner_jobs.clone(),
+                issue_queues: self.issue_queues(),
                 out,
             };
             hook(&mut hand)

@@ -120,6 +120,7 @@ impl Factory {
                             expects: Some(&self.expects),
                             kinds: Some(&self.program_kinds()),
                             names_within: self.names_within,
+                            machine_file: Some(&jobs::machine_file()),
                             undoes_with: self.undoes_with.as_deref(),
                         },
                         &acting,
@@ -263,6 +264,7 @@ impl Factory {
             scopes: self.scoped.clone(),
             owner_checks: self.owner_checks.clone(),
             owner_jobs: self.owner_jobs.clone(),
+            issue_queues: self.issue_queues(),
             out,
         }
     }

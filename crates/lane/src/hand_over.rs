@@ -2,6 +2,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::being_checked::stack_lander_runs;
+use crate::latest_checks::latest_of;
 use crate::pull_request::{Author, MERGED_WITHOUT_COMMIT, PrSaid, Standing, Viewed, said_of_open};
 use crate::{Error, Gh, Merges, Repo};
 
@@ -153,9 +154,8 @@ fn refusal(gh: &Gh, repo: &Repo, asked: &Asked) -> Result<Option<String>, Error>
             author.unwrap_or("nobody GitHub names")
         )));
     }
-    let failed: Vec<String> = viewed
-        .status_check_rollup
-        .iter()
+    let failed: Vec<String> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
         .filter(|check| check.standing() == Standing::Failed)
         .map(|check| check.named())
         .collect();

@@ -113,6 +113,7 @@ machines! {
     pub mod hold_exemption;
     pub mod held_watch;
     pub mod folder_wait;
+    pub mod agent_call;
 }
 
 #[cfg(test)]

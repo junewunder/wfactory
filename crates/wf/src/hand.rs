@@ -16,6 +16,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) gh: lane::Gh,
     pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) owner_checks: Vec<lane::OwnerCheck>,
+    pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) out: Output,
 }
@@ -47,6 +48,20 @@ impl<S> Hand<'_, S> {
 
     pub fn owner_checks(&self) -> &[lane::OwnerCheck] {
         &self.owner_checks
+    }
+
+    pub fn unit_named(&self, name: &crate::UnitName) -> anyhow::Result<tracker::UnitId> {
+        if let Some(id) = name.id() {
+            return Ok(id);
+        }
+        let mut store = Store::open_to_read(&self.state_dir.join(crate::DATABASE_FILE))?;
+        name.unit(
+            &Tracker::new(&mut store),
+            crate::unit_name::Repositories {
+                issue_queues: &self.issue_queues,
+                root: self.root.as_deref(),
+            },
+        )
     }
 
     pub fn owner_jobs(&self) -> &[lane::Run] {
@@ -147,6 +162,7 @@ impl Hand<'_, ()> {
             gh: self.gh,
             scopes: self.scopes,
             owner_checks: self.owner_checks,
+            issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
             out: self.out,
         })

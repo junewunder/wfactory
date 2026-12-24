@@ -6,7 +6,7 @@ why = "The keeper starts the lane again and it resumes its claim from the journa
 
 [[tests]]
 file = "examples/toy/tests/up.rs"
-function = "a_killed_lane_is_started_again_and_resumes_its_claim"
+function = "a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_session_and_goes_back"
 
 [[tests]]
 file = "crates/lane/tests/keeper.rs"
