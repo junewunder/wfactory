@@ -13,6 +13,8 @@ const DESCRIBE: &str = include_str!("../drivers/describe.py");
 pub struct Library {
     pub python: String,
     pub unicode: String,
+    pub files: BTreeMap<String, String>,
+    pub unparsed: BTreeMap<String, String>,
     pub functions: Vec<Described>,
 }
 
@@ -66,6 +68,17 @@ impl Described {
 
 impl Bench {
     pub fn describe(&self, library: &Path) -> Result<Library, String> {
+        let described = self.describe_what_parses(library)?;
+        match described.unparsed.first_key_value() {
+            None => Ok(described),
+            Some((file, why)) => Err(format!(
+                "the source of {} could not be read: {file}: {why}",
+                library.display()
+            )),
+        }
+    }
+
+    pub fn describe_what_parses(&self, library: &Path) -> Result<Library, String> {
         let library = library
             .canonicalize()
             .map_err(|error| format!("{}: {error}", library.display()))?;

@@ -575,6 +575,7 @@ mod tests {
 
         fn launch(&mut self, tag: &str) -> jobs::JobId {
             let request = Request {
+                merge_check: false,
                 command: vec![String::from("member")],
                 dir: self.dir.path().to_owned(),
                 env: BTreeMap::new(),

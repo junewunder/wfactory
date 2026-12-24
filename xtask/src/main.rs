@@ -32,6 +32,7 @@ use anyhow::{Context, bail};
 const CHECK: &str = "check";
 const LINT: &str = "lint";
 const QUICK: &str = "quick";
+const TEST: &str = "test";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -39,6 +40,7 @@ const VERBS: &[Verb] = &[
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
     Verb::new("lint", lint),
+    Verb::new(TEST, test),
     Verb::new("api", api_notes::write),
     Verb::new("api-listing", api_notes::write_listing),
     Verb::new(QUICK, quick),
@@ -257,6 +259,14 @@ fn quick(root: &Path) -> anyhow::Result<()> {
 
 fn before_the_tests() -> &'static [Step] {
     STEPS.split_last().map_or(&[], |(_, before)| before)
+}
+
+fn test(root: &Path) -> anyhow::Result<()> {
+    let words: Vec<String> = std::env::args().skip(2).collect();
+    println!("xtask {TEST}: {}", words.join(" "));
+    test_run::run_target(root, &words)?;
+    println!("xtask {TEST}: all passed");
+    Ok(())
 }
 
 fn only_reading(steps: &[Step]) -> impl Iterator<Item = &Step> {

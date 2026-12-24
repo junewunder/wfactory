@@ -263,6 +263,7 @@ fn an_unlanded_pull_request_keeps_its_first_pass_through_a_fix_and_ends_at_the_a
 fn keeper_looks(harness: &Harness, run: tracker::RunId) -> Option<tracker::StalledLanding> {
     let mut store = harness.store();
     let launch = |member: lane::Member, _: &tracker::Run| jobs::Request {
+        merge_check: false,
         sandbox: None,
         command: vec![String::from("member"), member.to_string()],
         dir: harness.root.clone(),

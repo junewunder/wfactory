@@ -105,6 +105,7 @@ impl Manager {
 
     fn spec(&self, what: &str, command: &[&str]) -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             sandbox: None,
             name: self.name(what),
             command: command.iter().map(|word| (*word).to_owned()).collect(),
@@ -413,6 +414,7 @@ fn both_run_a_job_in_its_folder_with_its_environment_and_tell_what_it_promised()
             String::from("GREETS"),
             String::from("a \"b\" $HOME WF_SLOTS=none"),
         );
+        spec.cpu_weight = Some(400);
         spec.memory_needed = Some(1024);
         spec.slots = vec![String::from("heavy"), String::from("gpu")];
         manager.os.start(&spec).unwrap();

@@ -601,6 +601,12 @@ pub trait Worker {
     fn asked_permission_mode(&self, _choice: &WorkerChoice) -> Option<PermissionMode> {
         None
     }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        false
+    }
+    fn sets_without_showing(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
 
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
@@ -1021,6 +1027,7 @@ impl<'a> Cx<'a> {
                         memory_max: ask.memory_max,
                         memory_needed: ask.memory_needed,
                         slots: ask.slots.to_vec(),
+                        merge_check: false,
                     },
                     None,
                     None,

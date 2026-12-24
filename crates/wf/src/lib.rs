@@ -6,6 +6,7 @@ mod changes;
 mod checks;
 mod cli;
 mod commands;
+mod describe;
 mod disk_usage;
 mod factory;
 mod hand;
@@ -68,17 +69,17 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
-    ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered,
-    Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
-    Keyed, Landed, Lander, LanderOf, LaneKind, ListedIssues, MayChange, Measured, MergeMethod,
-    MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome,
-    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
-    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver,
-    ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script,
-    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
-    Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase,
-    Woke, WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
-    parse_issue, sent_prompt_path,
+    ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, GITHUB_KEY_PREFIX,
+    GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues,
+    Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf, LaneKind, ListedIssues, MayChange,
+    Measured, MergeMethod, MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
+    OpenPullRequest, Outcome, Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree,
+    PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase,
+    Refusal, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope,
+    ScopeOf, Scopes, Script, SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands,
+    Started, Stop, Submitter, Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted,
+    Verdict, Wait, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace, fence_around,
+    issue_in_output, issue_key, parse_issue, sent_prompt_path,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;

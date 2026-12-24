@@ -224,6 +224,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
         .unwrap();
     assert!(matches!(&gated, Gated::Failed { why, .. } if why.starts_with("quick: ")));
     assert_eq!(fixture.os.starts()[0].command, ["run-quick"]);
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
     let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
     assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
 }
@@ -233,6 +234,16 @@ fn a_gate_killed_for_memory_gives_no_verdict() {
     let fixture = Fixture::new();
     fixture.os.on_start(|_| vec![ended(How::OutOfMemory)]);
     assert!(matches!(fixture.gate(&now), Gated::NoVerdict { .. }));
+}
+
+#[test]
+fn a_gate_gets_more_of_the_processor_than_other_jobs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
 }
 
 #[test]
@@ -532,6 +543,7 @@ fn a_gate_that_outlived_its_failed_round_is_stopped_before_the_next_round_touche
 
 fn gate_left_under(fixture: &Fixture, store: &mut Store, tag: &str) -> jobs::JobId {
     let request = Request {
+        merge_check: false,
         sandbox: None,
         command: fixture.check.command.clone(),
         dir: fixture.dir.path().to_path_buf(),
@@ -872,6 +884,7 @@ fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
         dir: fixture.dir.path().to_path_buf(),
         env: BTreeMap::new(),
         output_dir: fixture.path("jobs"),
+        merge_check: false,
         memory_max: None,
         memory_needed: None,
         slots: Vec::new(),

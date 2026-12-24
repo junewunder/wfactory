@@ -4,6 +4,7 @@ use std::path::Path;
 use wf::{PullRequest, Value};
 
 use super::*;
+use crate::chosen_tests::Gate;
 use crate::guide::tests::{all_called_for, names as guide_names};
 use crate::observed::Observed;
 use crate::red_base::RedBase;
@@ -352,9 +353,9 @@ fn every_arm_keeps_the_limits_permissions_gate_review_and_pull_request_settings(
                 report: "report".into(),
                 usage: None,
             },
-            &Observed::begin(&check(), Path::new("/made/up/tree")),
+            &Observed::begin(check().command.join(" "), Path::new("/made/up/tree")),
             &at.repo,
-            &RedBase::Strict,
+            &Gate::whole(check(), &RedBase::Strict),
             fix,
             crate::review(&at, &given, &gathered(judge_changes::GATHERED, 9)),
         )
