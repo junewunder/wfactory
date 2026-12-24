@@ -62,11 +62,10 @@ impl Issues<'_> {
                 Some((named, issue))
             })
             .collect();
-        let ids: Vec<&str> = claimed
+        let texts = claimed
             .iter()
-            .map(|(_, issue)| issue.node_id.as_str())
-            .collect();
-        let trusted = self.gh.trusted(self.root, &ids)?;
+            .map(|(_, issue)| (issue.number, issue.node_id.as_str()));
+        let trusted = self.gh.trusted_among(self.root, "issue", texts)?;
         claimed.retain(|(_, issue)| trusted.text(&issue.node_id));
         claimed.sort_by_key(|(_, issue)| issue.number);
         Ok(claimed)

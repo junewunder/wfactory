@@ -2,6 +2,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
+use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
 use wf::hook::{Answer, Event, Handler, Limits, Moment};
 use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
@@ -33,6 +34,11 @@ fn main() -> ExitCode {
     };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
+        declared_guards().into_iter().fold(factory, Factory::guard)
     } else {
         factory
     };
@@ -163,6 +169,60 @@ fn leaves_and_panics(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<A
     panics(event, hand)
 }
 
+fn declared_guards() -> [Guard; 3] {
+    [
+        Guard {
+            name: String::from("no-shred"),
+            stops: Pattern::Runs(vec![CommandLine::new("shred", &["--all"])]),
+            answer: guard::Answer::Refuse,
+            advice: Advice {
+                reason: String::from("Shredded paper cannot be put back."),
+                instead: String::from("Name the sheets, as in shred SHEET."),
+            },
+            examples: Examples {
+                stopped: vec![Example::runs("cd office && shred --all")],
+                let_through: vec![Example::runs("shred draft")],
+            },
+            looks_again: None,
+        },
+        Guard {
+            name: String::from("generated"),
+            stops: Pattern::Edits(vec![String::from("generated/**")]),
+            answer: guard::Answer::Warn,
+            advice: Advice {
+                reason: String::from("The next build writes this file again."),
+                instead: String::from("Edit what it is generated from."),
+            },
+            examples: Examples {
+                stopped: vec![Example::edits("generated/a/b.rs")],
+                let_through: vec![Example::edits("src/generated.rs")],
+            },
+            looks_again: None,
+        },
+        Guard {
+            name: String::from("jams"),
+            stops: Pattern::Where(|asked| match asked.command() {
+                Some("jam") => unreachable!("the printer is jammed"),
+                Some("shred --all; stick") => {
+                    std::thread::sleep(std::time::Duration::from_mins(1));
+                    false
+                }
+                _ => asked.ran().iter().any(|ran| ran.program == "print"),
+            }),
+            answer: guard::Answer::Warn,
+            advice: Advice {
+                reason: String::from("The printer is slow."),
+                instead: String::from("Read it on the screen."),
+            },
+            examples: Examples {
+                stopped: vec![Example::runs("print draft")],
+                let_through: vec![Example::runs("ls")],
+            },
+            looks_again: None,
+        },
+    ]
+}
+
 fn greets(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
     hand.say("a handler's own words are no answer")?;
     let unit = event.step.map(|step| step.unit.0);
@@ -266,4 +326,12 @@ fn traced(hand: &mut Hand<'_>) -> Result<(), String> {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(millis));
     line("end")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_guard_is_whole_and_right_about_its_own_examples() {
+        assert_eq!(wf::guard::faults(&super::declared_guards()), [""; 0]);
+    }
 }

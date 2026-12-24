@@ -40,6 +40,12 @@ impl World {
         command
     }
 
+    fn guarded(&self) -> Command {
+        let mut hook = self.hook();
+        hook.env_remove("HOOK_HANDLERS").env("HOOK_GUARDS", "1");
+        hook
+    }
+
     fn hook(&self) -> Command {
         self.command(&self.state_dir(), &["hook", "claude-code"])
     }
@@ -234,6 +240,138 @@ fn a_state_directory_or_input_it_cannot_read_refuses_nothing_and_a_guard_without
         told(hook(), &before("forbidden"))["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
+}
+
+#[test]
+fn a_call_no_guard_matches_is_quiet_and_a_lanes_leaves_no_state_directory() {
+    let world = World::new();
+    for in_a_lane in [true, false] {
+        for input in [
+            before("shred draft"),
+            before("echo 'shred --all'"),
+            at("Stop", json!({})),
+            at(
+                "PostToolUse",
+                json!({"tool_name": "Bash", "tool_input": {"command": "shred --all"}}),
+            ),
+        ] {
+            let mut hook = world.guarded();
+            if in_a_lane {
+                hook.env("WF_UNIT", "7");
+            }
+            let output = answer(hook, &input.to_string());
+            assert!(
+                output.stdout.is_empty() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+        }
+        assert_eq!(world.state_dir().exists(), !in_a_lane);
+    }
+}
+
+#[test]
+fn a_guard_answers_beside_the_handlers_and_logs_whose_call_it_was() {
+    let world = World::new();
+    let mut call = before("cd office && shred --all; print draft");
+    call["agent_id"] = json!("a1");
+    let mut hook = world.guarded();
+    hook.env("HOOK_HANDLERS", "greets,counts")
+        .env("WF_UNIT", "7")
+        .env("WF_ATTEMPT", "2")
+        .env("WF_EFFECT", "9");
+    assert_eq!(
+        told(hook, &call),
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": "greets s1 of unit Some(7)\n\ncounts 0 units",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Shredded paper cannot be put back. Name the sheets, as in shred SHEET.\n\nThe printer is slow. Read it on the screen.",
+            }
+        })
+    );
+    let fired: Vec<Value> = world
+        .logged("guard.fired")
+        .iter()
+        .map(|row| {
+            let fields = &row["fields"];
+            json!([
+                fields["guard"],
+                fields["answer"],
+                fields["session"],
+                fields["subagent"],
+                fields["unit"],
+            ])
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            json!(["no-shred", "refuse", "s1", "a1", 7]),
+            json!(["jams", "warn", "s1", "a1", 7]),
+        ]
+    );
+}
+
+#[test]
+fn an_edit_is_warned_about_by_where_it_is_in_the_checkout() {
+    let world = World::new();
+    let edit = |file: &str| {
+        at(
+            "PreToolUse",
+            json!({"tool_name": "Edit", "tool_input": {"file_path": file}}),
+        )
+    };
+    let warned = told(world.guarded(), &edit("/repo/generated/a.rs"));
+    let said = &warned["hookSpecificOutput"];
+    assert_eq!(
+        said["additionalContext"],
+        "The next build writes this file again. Edit what it is generated from."
+    );
+    assert!(said["permissionDecision"].is_null(), "{said}");
+    let output = answer(world.guarded(), &edit("/repo/src/a.rs").to_string());
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn why_the_one_guard_failed(world: &World) -> String {
+    let failed = world.logged("guard.failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["fields"]["guard"], "jams");
+    failed[0]["fields"]["error"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_guard_whose_function_panics_lets_the_call_through_and_the_log_says_where_it_was() {
+    let world = World::new();
+    let output = answer(world.guarded(), &before("jam").to_string());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = why_the_one_guard_failed(&world);
+    assert!(
+        error.contains("main.rs:") && !error.contains("the printer is jammed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_guard_that_hangs_costs_the_limit_and_the_others_and_the_handlers_still_answer() {
+    for handlers in [None, Some("greets")] {
+        let world = World::new();
+        let mut hook = world.guarded();
+        hook.env("HOOK_LIMIT_MS", "1000");
+        if let Some(handlers) = handlers {
+            hook.env("HOOK_HANDLERS", handlers);
+        }
+        let (reply, took) = timed(|| told(hook, &before("shred --all; stick")));
+        let said = &reply["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "deny", "{reply}");
+        assert_eq!(
+            said["additionalContext"],
+            handlers.map_or(Value::Null, |_| json!(GREETED))
+        );
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        let error = why_the_one_guard_failed(&world);
+        assert!(error.contains("no answer within 1s"), "{error}");
+    }
 }
 
 const GREETED: &str = "greets s1 of unit None";

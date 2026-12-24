@@ -493,6 +493,11 @@ impl Factory {
                 .iter()
                 .map(|hooked| unprinted.prose(&hooked.name))
                 .collect(),
+            guards: self
+                .guards
+                .iter()
+                .map(|guard| unprinted.prose(&format!("{} ({})", guard.name, guard.answer)))
+                .collect(),
             start_lines: self
                 .start_lines
                 .iter()

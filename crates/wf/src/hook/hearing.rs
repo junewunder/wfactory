@@ -3,7 +3,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Answer, Event, Handler};
 use crate::hand::Hand;
@@ -24,6 +24,22 @@ pub struct Surroundings {
     pub scopes: Option<lane::Scopes>,
 }
 
+impl Surroundings {
+    pub fn hand(&self) -> Hand<'_, ()> {
+        Hand {
+            store: (),
+            state_dir: &self.state_dir,
+            clock: &crate::now,
+            root: self.root.clone(),
+            gh: self.gh.clone(),
+            scopes: self.scopes.clone(),
+            out: Output::ASIDE,
+        }
+    }
+}
+
+pub type Ask<T> = Box<dyn FnOnce() -> anyhow::Result<T> + Send>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     Error(String),
@@ -32,9 +48,9 @@ pub enum Failure {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Said {
+pub struct Said<T = Answer> {
     pub handler: String,
-    pub answer: Result<Answer, Failure>,
+    pub answer: Result<T, Failure>,
     pub took: Duration,
 }
 
@@ -71,63 +87,88 @@ pub fn hear(
     surroundings: &Surroundings,
     limit: Duration,
 ) -> Hearing {
-    let began = os::call_began();
-    let (sender, receiver) = mpsc::channel();
-    let mut said: Vec<Said> = Vec::new();
-    for (n, hooked) in hooked.iter().enumerate() {
+    let asked = hooked.iter().map(|hooked| {
         let handler = hooked.handler;
         let event = Arc::clone(event);
         let surroundings = surroundings.clone();
-        let sender = sender.clone();
-        let span = tracing::Span::current();
-        let started = std::thread::Builder::new()
-            .name(hooked.name.replace('\0', ""))
-            .spawn(move || {
-                let _entered = span.enter();
-                let answer = ask(handler, &event, surroundings);
-                let _ = sender.send((n, answer, began.elapsed()));
-            });
-        let answer = match started {
-            Ok(_) => Err(Failure::OverTime),
-            Err(error) => Err(Failure::Error(format!("cannot start its thread: {error}"))),
-        };
-        said.push(Said {
-            handler: hooked.name.clone(),
-            answer,
-            took: limit,
+        let ask: Ask<Answer> = Box::new(move || {
+            os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+                handler.call(&event, surroundings.hand())
+            })
         });
-    }
-    drop(sender);
-    while let Ok((n, answer, took)) = receiver.recv_timeout(limit.saturating_sub(began.elapsed())) {
-        if let Some(said) = said.get_mut(n) {
-            said.answer = answer;
-            said.took = took;
-        }
-    }
+        (hooked.name.clone(), ask)
+    });
+    let asking = Asking::all_at_once(asked, limit);
+    let began = asking.began;
     Hearing {
-        said,
+        said: asking.said(),
         together: began.elapsed(),
     }
 }
 
-fn ask(handler: Handler, event: &Event, surroundings: Surroundings) -> Result<Answer, Failure> {
-    let Surroundings {
-        state_dir,
-        root,
-        gh,
-        scopes,
-    } = surroundings;
-    let hand = Hand {
-        store: (),
-        state_dir: &state_dir,
-        clock: &crate::now,
-        root,
-        gh,
-        scopes,
-        out: Output::ASIDE,
-    };
-    let answers = || os::busy_for_at_most(WAITS_FOR_THE_STORE, || handler.call(event, hand));
-    match catch_unwind(AssertUnwindSafe(answers)) {
+pub struct Asking<T> {
+    said: Vec<Said<T>>,
+    answers: mpsc::Receiver<(usize, Result<T, Failure>, Duration)>,
+    began: Instant,
+    limit: Duration,
+}
+
+impl<T: Send + 'static> Asking<T> {
+    pub fn all_at_once(
+        asked: impl IntoIterator<Item = (String, Ask<T>)>,
+        limit: Duration,
+    ) -> Asking<T> {
+        let began = os::call_began();
+        let (sender, answers) = mpsc::channel();
+        let mut said = Vec::new();
+        for (n, (handler, ask)) in asked.into_iter().enumerate() {
+            let sender = sender.clone();
+            let span = tracing::Span::current();
+            let started = std::thread::Builder::new()
+                .name(handler.replace('\0', ""))
+                .spawn(move || {
+                    let _entered = span.enter();
+                    let _ = sender.send((n, answer(ask), began.elapsed()));
+                });
+            let answer = match started {
+                Ok(_) => Err(Failure::OverTime),
+                Err(error) => Err(Failure::Error(format!("cannot start its thread: {error}"))),
+            };
+            said.push(Said {
+                handler,
+                answer,
+                took: limit,
+            });
+        }
+        Asking {
+            said,
+            answers,
+            began,
+            limit,
+        }
+    }
+
+    pub fn said(self) -> Vec<Said<T>> {
+        let Asking {
+            mut said,
+            answers,
+            began,
+            limit,
+        } = self;
+        while let Ok((n, answer, took)) =
+            answers.recv_timeout(limit.saturating_sub(began.elapsed()))
+        {
+            if let Some(said) = said.get_mut(n) {
+                said.answer = answer;
+                said.took = took;
+            }
+        }
+        said
+    }
+}
+
+fn answer<T>(ask: Ask<T>) -> Result<T, Failure> {
+    match catch_unwind(AssertUnwindSafe(ask)) {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(error)) => Err(Failure::Error(format!("{error:#}"))),
         Err(_) => Err(Failure::Panicked {

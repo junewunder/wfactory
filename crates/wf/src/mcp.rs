@@ -33,12 +33,22 @@ pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 #[derive(Debug, Clone, Copy)]
 pub enum ToolFn {
     OnUnit(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
+    OnWork(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     Anywhere(fn(&Checkout<'_>, &Value) -> Result<String, String>),
 }
 
 impl ToolFn {
     pub fn needs_a_unit(self) -> bool {
-        matches!(self, ToolFn::OnUnit(_))
+        matches!(self, ToolFn::OnUnit(_) | ToolFn::OnWork(_))
+    }
+
+    fn is_offered_to(self, session: &Served) -> bool {
+        match session {
+            Served::Lane(scope) => {
+                scope.submitter == Submitter::Session || !matches!(self, ToolFn::OnWork(_))
+            }
+            Served::Owner(owner) => owner.taking.is_some() || !self.needs_a_unit(),
+        }
     }
 }
 
@@ -537,6 +547,7 @@ impl Server<'_> {
             Served::Lane(scope) => self.lane_tools(scope),
             Served::Owner(owner) => self.owner_tools(owner),
         };
+        tools.extend(self.factory_tools().map(factory_tool_json));
         if let Served::Owner(owner) = &self.session
             && self.offers(NEW_TESTS_TOOL)
         {
@@ -556,6 +567,12 @@ impl Server<'_> {
             }
         }));
         tools
+    }
+
+    fn factory_tools(&self) -> impl Iterator<Item = &SessionTool> {
+        self.tools
+            .iter()
+            .filter(|tool| tool.call.is_offered_to(&self.session))
     }
 
     fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
@@ -585,12 +602,6 @@ impl Server<'_> {
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ));
         }
-        tools.extend(
-            self.tools
-                .iter()
-                .filter(|tool| !tool.call.needs_a_unit())
-                .map(factory_tool_json),
-        );
         tools
     }
 
@@ -606,7 +617,7 @@ impl Server<'_> {
                 owner_checks_words(&owner.scope)
             ),
         };
-        let mut tools = vec![
+        vec![
             take_tool(),
             owners_submit_tool(),
             run_check_tool(
@@ -632,9 +643,7 @@ impl Server<'_> {
             job_tool(
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ),
-        ];
-        tools.extend(self.tools.iter().map(factory_tool_json));
-        tools
+        ]
     }
 
     fn lane_tools(&self, scope: &SessionScope) -> Vec<Value> {
@@ -739,7 +748,6 @@ impl Server<'_> {
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
             ));
         }
-        tools.extend(self.tools.iter().map(factory_tool_json));
         tools
     }
 
@@ -820,11 +828,7 @@ impl Server<'_> {
         if name == NEW_TESTS_TOOL {
             return matches!(self.session, Served::Owner(_)) && !self.new_tests_command.is_empty();
         }
-        let factory_tool = |anywhere_only: bool| {
-            self.tools
-                .iter()
-                .any(|tool| tool.name == name && !(anywhere_only && tool.call.needs_a_unit()))
-        };
+        let factory_tool = || self.factory_tools().any(|tool| tool.name == name);
         match &self.session {
             Served::Lane(scope) => match name {
                 SUBMIT_TOOL => true,
@@ -832,20 +836,20 @@ impl Server<'_> {
                 READ_INPUTS_TOOL => !scope.ask.read_first.is_empty(),
                 ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => scope.submitter == Submitter::Session,
                 START_JOB_TOOL | JOB_TOOL => offers_jobs(scope),
-                _ => factory_tool(false),
+                _ => factory_tool(),
             },
             Served::Owner(owner) if owner.taking.is_some() => match name {
                 TAKE_TOOL | SUBMIT_TOOL | RUN_CHECK_TOOL | READ_INPUTS_TOOL | PAST_ANSWERS_TOOL
                 | START_JOB_TOOL | JOB_TOOL => true,
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(false),
+                _ => factory_tool(),
             },
             Served::Owner(owner) => match name {
                 PAST_ANSWERS_TOOL => true,
                 RUN_CHECK_TOOL => !owner.scope.may_run.is_empty(),
                 START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(true),
+                _ => factory_tool(),
             },
         }
     }
@@ -1492,7 +1496,7 @@ impl Server<'_> {
             return Answer::refused(format!("no tool named {name:?}"));
         };
         let answered = match (tool.call, &self.session) {
-            (ToolFn::OnUnit(call), _) => self.unit_scope().map_or_else(
+            (ToolFn::OnUnit(call) | ToolFn::OnWork(call), _) => self.unit_scope().map_or_else(
                 |text| Err(format!("{name} {text}")),
                 |scope| {
                     let answers = self
@@ -1891,8 +1895,8 @@ mod tests {
     use tracker::{Unit, UnitId};
 
     use super::{
-        MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn, ToolScope,
-        check_tools, owner_instructions, some_variables_missing,
+        Checkout, MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn,
+        ToolScope, check_tools, owner_instructions, some_variables_missing,
     };
     use crate::describe::{OwnersSession, wf_tools};
     use crate::owner_take::Taking;
@@ -2228,6 +2232,27 @@ mod tests {
                 "describe says of {} what no session is told: give wf_tools in describe.rs the first sentence of its description",
                 tool.name
             );
+        }
+    }
+
+    #[test]
+    fn a_tool_for_work_is_offered_to_every_session_one_on_a_unit_is_but_a_review() {
+        let anywhere = |_: &Checkout<'_>, _: &Value| Ok(String::new());
+        let kinds = [
+            ToolFn::OnUnit(nothing),
+            ToolFn::OnWork(nothing),
+            ToolFn::Anywhere(anywhere),
+        ];
+        for (session, offered) in [
+            (lane_session(Submitter::Session, Vec::new()), [true; 3]),
+            (
+                lane_session(Submitter::Review, Vec::new()),
+                [true, false, true],
+            ),
+            (owner_session(true), [true; 3]),
+            (owner_session(false), [false, false, true]),
+        ] {
+            assert_eq!(kinds.map(|kind| kind.is_offered_to(&session)), offered);
         }
     }
 

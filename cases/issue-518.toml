@@ -1,0 +1,59 @@
+title = "List an experiment's trials and count their verdicts by arm and case"
+unit = "github:junewunder/wfactory#518"
+goal = "github:junewunder/wfactory#344"
+attempt = 1
+base = "88ea1e274c6c840546d2c93d549ccb2ec68714b1"
+landed = "f95648e4add80584a5f49afe8c9110f9503ede0e"
+split = "held-out"
+also_told = "The first line is the experiment's title. Two tables follow, with one empty line between them. Column padding is free.\n\n- The summary's header is `ARM CASE TRIALS VERDICTS`. Its rows read:\n  - `plain [123456789abc] total 5 2 of 3 passed, 1 failed, 2 no verdict`\n  - `plain [123456789abc] second 2 0 passed, 0 failed, 2 no verdict` (no trial was judged, so there is no `of`)\n- `failed` and `no verdict` are printed also when 0.\n- Arms are sorted by name, then fingerprint. An arm's total row comes first, then its cases sorted by name.\n- The trials' header is `CASE ARM REPEAT VERDICT SESSIONS DURATION EVIDENCE`. Its rows are in the order recorded and read:\n  - `first reminded [123456789abc] 1 fail 2 (one, two) 30m /made-up/evidence`\n  - `second plain [123456789abc] 2 no verdict: check unavailable 0 30m /made-up/evidence`\n- A line break in a no verdict's reason is printed as a space.\n- An arm is printed as its name and, in brackets, the first 12 characters of its fingerprint, or as many more as it takes to tell two arms of one name apart.\n- With no trials the whole output is the title and the line `no trials recorded`.\n- `--json` prints one object with the keys `title`, `summary` and `trials`, the last two `[]` when there are none.\n- A `summary` entry has exactly the keys `arm` (`{\"name\", \"fingerprint\"}`, the whole fingerprint), `case` (`null` in a total), `trials`, `passes`, `fails` and `no_verdict`, in the order of the printed rows.\n- A `trials` entry is the trial's record as it was written, with `duration_ms` added.\n"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "experiment",
+    "-p",
+    "wfactory",
+]
+time_limit = "30m"
+files = ["crates/harness/tests/experiment.rs"]
+
+[sealed_check.results]
+names = [
+    "a_close_names_every_missing_or_blank_flag_at_once_and_leaves_the_file_unchanged",
+    "a_command_that_would_write_a_long_text_or_a_path_outside_the_repo_writes_nothing",
+    "a_comparison_prints_each_case_by_title_and_id_and_says_when_there_are_too_few",
+    "a_complete_start_is_logged_once_and_a_running_or_closed_record_is_not_started",
+    "a_missing_flag_a_bad_goal_and_an_unknown_id_are_refused_naming_the_fix",
+    "a_plan_lists_the_trials_in_one_order_and_marks_those_that_have_a_record",
+    "a_plan_of_an_experiment_started_without_arms_or_cases_does_not_say_to_edit_it_in_place",
+    "a_record_with_an_unknown_key_is_refused_by_show_and_list_naming_the_file_and_the_key",
+    "a_refuted_experiment_shows_each_finding_the_uncertainty_and_the_next_question",
+    "a_renamed_experiment_is_found_by_its_first_name_and_that_name_is_not_given_again",
+    "a_replaced_experiment_names_its_replacement_from_the_new_records_file_alone",
+    "a_start_with_fields_missing_names_each_flag_at_once_and_leaves_the_file_as_it_was",
+    "a_trial_is_kept_beside_the_shared_state_and_leaves_the_checkout_clean",
+    "an_experiment_lives_in_the_work_tree_it_was_started_in_and_not_beside_the_shared_state",
+    "every_command_refuses_a_checkout_with_a_problem_in_any_record",
+    "every_outcome_closes_an_open_or_running_experiment_the_same_way",
+    "new_numbers_experiments_and_show_and_list_name_each_with_its_status_and_goal",
+    "only_a_closed_experiment_is_replaced_and_only_once",
+    "relate_changes_the_one_link_and_refuses_a_loop_naming_the_records_on_it",
+    "show_prints_each_finding_on_a_line_and_the_keys_of_a_table_after_its_name",
+    "show_prints_the_chain_from_the_first_ancestor_down_and_then_the_children",
+    "trials_counts_only_judged_runs_in_the_pass_rate_and_lists_every_record",
+    "trials_distinguishes_an_empty_experiment_from_an_unknown_one",
+    "trials_distinguishes_old_arms_even_when_their_short_fingerprints_would_match",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:8e4ef46c2d5baf5bda46132e3637dd86d6e87a66adadd7aaa83dbb3be8a55aad"
+assignment = "sha256:926c29eb06a17ba641ab7a0b8ba9c84e9299741a7d883f7c42ecd2bcebb61807"
+given = "sha256:afe23cc2951c0517b55e177857af9066846c8c21cb7d527834f4683ea36a7ce7"
+base_tree = "sha256:b7d40e303a8f44907931092da6afe909955b9a275ee06e982339ac12cadbddce"
+sealed_check = "sha256:74464068783bf925479aa8e35980aaa2112ef778ebcc5ac5148aa6c3dd444862"

@@ -3,7 +3,7 @@ pub(crate) mod hearing;
 mod limits;
 pub(crate) mod standing;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tracker::UnitId;
@@ -89,6 +89,32 @@ impl Handler {
                 hand.with_a_store_whose_move_is_an_error(|hand| run(event, hand))
             }
             Handler::WithoutStore(run) => run(event, &hand),
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn call_that_runs(self, command: &str) -> Call {
+        match self {
+            App::ClaudeCode => claude_code::call_that_runs(command),
+        }
+    }
+
+    pub(crate) fn call_that_edits(self, file: &Path) -> Call {
+        match self {
+            App::ClaudeCode => claude_code::call_that_edits(file),
+        }
+    }
+
+    pub(crate) fn shell_command(self, call: &Call) -> Option<&str> {
+        match self {
+            App::ClaudeCode => claude_code::shell_command(call),
+        }
+    }
+
+    pub(crate) fn edited_file(self, call: &Call) -> Option<&Path> {
+        match self {
+            App::ClaudeCode => claude_code::edited_file(call),
         }
     }
 }

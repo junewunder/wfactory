@@ -15,7 +15,7 @@ const PARENT_BY_ANOTHER_ACCOUNT: &str =
     "another account wrote its text or edited it last, so it is left out";
 const PARENT_BODY_BLANK: &str = "its body is blank, so it states no reason";
 pub const ASSOCIATION_QUERY: &str =
-    "query=query($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
+    "query=query CommentAssociation($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

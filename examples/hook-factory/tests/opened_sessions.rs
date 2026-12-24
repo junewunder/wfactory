@@ -58,6 +58,7 @@ impl World {
             .env("CLAUDE_PID", std::process::id().to_string())
             .env("CLAUDE_CODE_SESSION_ID", SESSION)
             .env_remove("HOOK_HANDLERS")
+            .env_remove("HOOK_GUARDS")
             .env_remove("HOOK_START_LINES")
             .env_remove("HOOK_LIMIT_MS")
             .env_remove("WF_UNIT")
@@ -431,6 +432,40 @@ fn an_event_within_a_minute_of_the_last_write_opens_no_store() {
     world.a_minute_passes();
     world.uses_a_tool(SESSION);
     assert!(database.exists(), "a minute later it is written again");
+}
+
+#[test]
+fn a_guard_refuses_in_a_recorded_session_and_a_call_it_lets_through_opens_no_store() {
+    let world = World::new();
+    let runs = |command: &str| {
+        let mut hook = world.command(&["hook", "claude-code"]);
+        hook.env("HOOK_GUARDS", "1").env("HOOK_LIMIT_MS", "60000");
+        let call = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        heard(hook, SESSION, "PreToolUse", call)
+    };
+    let assert_refused = |output: &Output| {
+        let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(told["hookSpecificOutput"]["permissionDecision"], "deny");
+    };
+    assert_refused(&runs("shred --all"));
+    let id = world.only_record().id;
+    let database = world.state_dir().join("state.db");
+    std::fs::rename(&database, world.dir.path().join("aside.db")).unwrap();
+    assert_quiet(&runs("shred draft"));
+    assert!(!database.exists(), "the hook opened the store to look");
+    assert_refused(&runs("shred --all"));
+    let log = rusqlite::Connection::open(world.state_dir().join("log.db")).unwrap();
+    let logged: Vec<Option<i64>> = log
+        .prepare(
+            "SELECT json_extract(span.fields, '$.opened_session')
+             FROM event JOIN span ON span.id = event.span WHERE event.name = 'guard.fired'",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(logged, [Some(id), Some(id)]);
 }
 
 #[test]

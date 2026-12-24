@@ -1,0 +1,39 @@
+title = "Say which landed units the running factory does not have yet"
+unit = "github:junewunder/wfactory#594"
+goal = "github:junewunder/wfactory#353"
+attempt = 1
+base = "695696c0d377260a4b90f5b7055e9dcb66f5c0f2"
+landed = "3402293007bc08f19a01047b354be823df42b0b2"
+split = "held-out"
+also_told = "- `active --landed` takes no commit.\n- It exits 0 when it lists no unit, 1 when every listed answer is not held, and 75 when a listed answer is cannot tell or no run is open.\n- For people, a listed unit's line holds `Count the files (unit 3)  COMMIT  not held`: title, id, the full commit and the answer, with two spaces between the three parts.\n- With no run open it prints `no run is open` and nothing else, and with `--json` exactly `{\"run\": null, \"without\": []}`.\n- With a run open, `--json` prints one object with exactly these keys:\n  - `run`: the open run's id;\n  - `since`: when that run began, as a timestamp;\n  - `revision`: the full revision the run's copy was built from;\n  - `landed`: how many units landed since then;\n  - `without`: the listed units, in the order they landed.\n- Each entry of `without` has exactly the keys `unit` (id), `title`, `at` (when it landed), `commit` and `answer`, and `why` when it cannot tell.\n- `answer` and `why` read as they do in `active --json COMMIT`: `not_held` or `cannot_tell`.\n- The `why` of a landed unit for which the store holds no commit is `the store has no landed commit for it`.\n"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "active",
+    "-p",
+    "wfactory",
+]
+time_limit = "30m"
+files = ["crates/harness/tests/active.rs"]
+
+[sealed_check.results]
+names = [
+    "active_exits_0_when_held_1_when_not_and_75_when_it_cannot_tell",
+    "landed_lists_only_the_unit_the_copy_lacks_even_if_it_landed_before_the_last_up",
+    "landed_lists_what_it_cannot_tell_about_with_the_reason",
+    "landed_says_so_when_no_run_is_open",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:5ffa18282c65046f3b8e1db4c9741d8a699c62ab8310469c82297c49bde53214"
+assignment = "sha256:64dc879cc8036cfb2784f4cd94f6c5c95de8799389276775c0f565eda5662a21"
+given = "sha256:55cb8d85a7c944fcb9b6fc820f0a95d4ecaa81a978440c3e48c938b8c650de64"
+base_tree = "sha256:e233aeffe8d145c71cd6feae54378f22bb13b438301aeef8b88009916c71e50b"
+sealed_check = "sha256:992a39be2e58e0d9c7bcd2b9e741db3fe1bac119c41efe3fc305b2928c0b3883"

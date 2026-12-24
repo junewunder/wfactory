@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -78,6 +78,41 @@ impl From<Source> for StartedBy {
             Source::New => StartedBy::New,
         }
     }
+}
+
+const SHELL: &str = "Bash";
+const WRITE: &str = "Write";
+
+pub fn call_that_runs(command: &str) -> Call {
+    Call {
+        id: None,
+        tool: SHELL.to_owned(),
+        input: json!({ "command": command }),
+    }
+}
+
+pub fn call_that_edits(file: &Path) -> Call {
+    Call {
+        id: None,
+        tool: WRITE.to_owned(),
+        input: json!({ "file_path": file }),
+    }
+}
+
+pub fn shell_command(call: &Call) -> Option<&str> {
+    match call.tool.as_str() {
+        SHELL => call.input["command"].as_str(),
+        _ => None,
+    }
+}
+
+pub fn edited_file(call: &Call) -> Option<&Path> {
+    let file = match call.tool.as_str() {
+        "Edit" | "MultiEdit" | WRITE => &call.input["file_path"],
+        "NotebookEdit" => &call.input["notebook_path"],
+        _ => return None,
+    };
+    file.as_str().map(Path::new)
 }
 
 pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
