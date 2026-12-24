@@ -674,6 +674,7 @@ field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow:
 field hook::Limits::after_tool: jiff::SignedDuration
 field hook::Limits::before_tool: jiff::SignedDuration
 field hook::Limits::prompt_sent: jiff::SignedDuration
+field hook::Limits::session_ends: jiff::SignedDuration
 field hook::Limits::session_starts: jiff::SignedDuration
 field hook::Limits::stops: jiff::SignedDuration
 field hook::Moment::AfterTool::call: hook::Call
@@ -1268,6 +1269,9 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptOpenedSession::column: &'static str
+field tracker::error::Error::CorruptOpenedSession::id: i64
+field tracker::error::Error::CorruptOpenedSession::value: String
 field tracker::error::Error::CorruptProbe::column: &'static str
 field tracker::error::Error::CorruptProbe::probe: String
 field tracker::error::Error::CorruptProbe::value: String
@@ -1698,6 +1702,7 @@ fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
+fn Factory::stack_lander_settles_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
@@ -4354,6 +4359,7 @@ variant hook::Handler::WithoutStore(), open
 variant hook::Moment::AfterTool {}, open
 variant hook::Moment::BeforeTool(), open
 variant hook::Moment::PromptSent {}, open
+variant hook::Moment::SessionEnds, open
 variant hook::Moment::SessionStarts(), open
 variant hook::Moment::Stops {}, open
 variant hook::StartedBy::Compacted, open
@@ -4563,6 +4569,7 @@ variant tracker::error::Error::Corrupt {}
 variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptProbe {}
 variant tracker::error::Error::CorruptQuestion {}
 variant tracker::error::Error::CorruptRun {}

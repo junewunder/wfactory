@@ -51,6 +51,7 @@ fn main() -> ExitCode {
                 before_tool: limit,
                 after_tool: limit,
                 stops: limit,
+                session_ends: limit,
             })
         }
         _ => factory,

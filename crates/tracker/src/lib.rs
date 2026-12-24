@@ -33,6 +33,7 @@ mod lengths;
 mod made_like;
 mod needs;
 mod news;
+mod opened_sessions;
 mod outside;
 mod plan;
 mod play;
@@ -112,6 +113,10 @@ pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
     SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
     last_run_start, news, news_up_to, run_start_as_of,
+};
+pub use crate::opened_sessions::{
+    OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
+    SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
 pub use crate::outside::{Outside, UnderKey, under_key};
 pub use crate::plan::{
