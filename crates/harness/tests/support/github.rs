@@ -41,16 +41,22 @@ impl GitHub {
     fn remembers_a_small_stack_gate(&self) {
         let world = &self.world;
         world.installs("cargo", "exit 0");
-        for (verb, id) in [("check", "1"), ("quick", "2")] {
-            succeeds(world.usual(&["job", "start", "--", "cargo", "--locked", "xtask", verb]));
-            succeeds(world.usual(&["job", "wait", id]));
-            let job = answers(world.usual(&["--json", "job", "show", id]));
-            assert!(
-                job.to_string().contains(r#""memory_peak":"#),
-                "with no peak on record the stack gate waits for the 8 GiB it declares: {job:#}"
-            );
+        for verb in ["check", "quick"] {
+            self.remembers_the_memory_of(&["cargo", "--locked", "xtask", verb]);
         }
         world.installs("cargo", &world.gate());
+    }
+
+    fn remembers_the_memory_of(&self, argv: &[&str]) {
+        let world = &self.world;
+        let start = [&["--json", "job", "start", "--"], argv].concat();
+        let id = answers(world.usual(&start))["id"].to_string();
+        let waited = world.usual(&["job", "wait", &id]).output().unwrap();
+        let job = answers(world.usual(&["--json", "job", "show", &id]));
+        assert!(
+            job.to_string().contains(r#""memory_peak":"#),
+            "with no peak on record the next {argv:?} waits for the 8 GiB it declares: {waited:?}: {job:#}"
+        );
     }
 
     pub fn main_holds_a_test(&self, name: &str, wants: &str) {
@@ -97,14 +103,11 @@ exit $status"#
         let world = &self.world;
         let base = git(&world.repo(), &["rev-parse", "main"]);
         let tables_in = lane::gathered_dir(&self.work_tree()).display().to_string();
-        for (job, proof) in [("2", "new-tests"), ("3", "base-tests")] {
-            let mut start = world.usual(&["job", "start", "--"]);
-            start
-                .args([env!("CARGO_BIN_EXE_wfactory"), "proof", proof])
-                .args(["--base", &base, "--table-in", &tables_in, "--"])
-                .args(["cargo", "test", "--workspace", "--no-fail-fast"]);
-            succeeds(start);
-            world.usual(&["job", "wait", job]).output().unwrap();
+        for proof in ["new-tests", "base-tests"] {
+            let proves = [env!("CARGO_BIN_EXE_wfactory"), "proof", proof];
+            let on = ["--base", &base, "--table-in", &tables_in, "--"];
+            let tests = ["cargo", "test", "--workspace", "--no-fail-fast"];
+            self.remembers_the_memory_of(&[&proves[..], &on, &tests].concat());
         }
         world.once_a_review_finds_something(&format!(
             r#"reviewed=$(git rev-parse HEAD)
