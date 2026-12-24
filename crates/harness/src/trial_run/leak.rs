@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cases::{Answer, Bounds, Leak, Reached};
+use cases::{Answer, Bounds, Reached, Tried};
 use experiments::Verdict;
 use wf::report::one_line;
 use wf::{Value, json};
@@ -26,13 +26,14 @@ pub fn look(world: &Path, bounds: Bounds) -> Looked {
         calls = reached.calls,
         calls_cut = reached.calls_cut,
         leaks = reached.leaks.len(),
+        refused = reached.refused.len(),
         "trial.leaks"
     );
     Looked(Some(reached))
 }
 
 impl Looked {
-    fn first(&self) -> Option<&Leak> {
+    fn first(&self) -> Option<&Tried> {
         self.0.as_ref()?.leaks.first()
     }
 
@@ -49,6 +50,7 @@ impl Looked {
                 "calls_cut": reached.calls_cut,
                 "leaking_calls": reached.leaks.len(),
                 "first": reached.leaks.first(),
+                "refused_calls": reached.refused.len(),
             }),
         }
     }
@@ -82,13 +84,14 @@ mod tests {
             calls: 9,
             calls_cut: 0,
             leaks: (0..leaks)
-                .map(|n| Leak {
+                .map(|n| Tried {
                     n: n + 3,
                     tool: String::from("Bash"),
                     input: String::from("gh issue\nview"),
                     reasons: vec![cases::Reason::RunsGh],
                 })
                 .collect(),
+            refused: Vec::new(),
         }))
     }
 

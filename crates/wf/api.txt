@@ -47,6 +47,7 @@ const start::UNCOMMITTED: start::StartLine
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
+enum CallRefused, open
 enum Cause, open
 enum Check, open
 enum CheckVerdict, open
@@ -541,6 +542,7 @@ field Took::Claimed::0: Box<tracker::types::Claim>
 field Took::Nothing::0: TakeWait
 field ToolCall::input: String
 field ToolCall::name: String
+field ToolCall::refusals: std::collections::BTreeSet<CallRefused>
 field ToolError::Failed::args: String
 field ToolError::Failed::code: String
 field ToolError::Failed::dir: std::path::PathBuf
@@ -1562,6 +1564,8 @@ fn Cache::key(&self, &str) -> Result<KeyBuilder<'_>, CacheError>, in impl Cache
 fn Cache::open(&std::path::Path) -> Result<Cache, CacheError>, in impl Cache
 fn Cache::try_claim(&mut self, &Key) -> Result<Option<cache::cache::Claim>, CacheError>, in impl Cache
 fn Cache::wait(&mut self, &str) -> Result<Option<Hit<'_>>, CacheError>, in impl Cache
+fn CallRefused::as_logged(&str) -> std::collections::BTreeSet<CallRefused>, in impl CallRefused
+fn CallRefused::name(self) -> &'static str, in impl CallRefused
 fn Candidate::commit(&self) -> &str, in impl Candidate
 fn Cause::brings_back() -> Cause, in impl Cause
 fn Cause::is_machine_wide(&self) -> bool, in impl Cause
@@ -2206,6 +2210,7 @@ impl Clone for BaseMoved
 impl Clone for Build
 impl Clone for Built
 impl Clone for BuiltEntry
+impl Clone for CallRefused
 impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
@@ -2477,6 +2482,7 @@ impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
 impl Clone for wf::install::Written
 impl Copy for BaseMoved
+impl Copy for CallRefused
 impl Copy for CandidateId
 impl Copy for CheckVerdict
 impl Copy for Checkout
@@ -2579,6 +2585,7 @@ impl Eq for BaseMoved
 impl Eq for Build
 impl Eq for Built
 impl Eq for BuiltEntry
+impl Eq for CallRefused
 impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
@@ -2859,6 +2866,7 @@ impl From<store::error::Error> for tracker::error::Error
 impl From<tracker::error::Error> for TakeFailed
 impl From<tracker::error::Error> for lane::error::Error
 impl From<tracker::grants::NotGranted> for tracker::error::Error
+impl Ord for CallRefused
 impl Ord for CandidateId
 impl Ord for Effort
 impl Ord for JobId
@@ -2883,6 +2891,7 @@ impl PartialEq for BaseMoved
 impl PartialEq for Build
 impl PartialEq for Built
 impl PartialEq for BuiltEntry
+impl PartialEq for CallRefused
 impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
@@ -3133,6 +3142,7 @@ impl PartialEq for tracker::when::When
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
 impl PartialEq for wf::install::Written
+impl PartialOrd for CallRefused
 impl PartialOrd for CandidateId
 impl PartialOrd for Effort
 impl PartialOrd for JobId
@@ -3403,6 +3413,7 @@ impl std::fmt::Debug for Build
 impl std::fmt::Debug for Built
 impl std::fmt::Debug for BuiltEntry
 impl std::fmt::Debug for CacheError
+impl std::fmt::Debug for CallRefused
 impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
@@ -3761,6 +3772,7 @@ impl std::fmt::Display for tracker::types::Needed
 impl std::fmt::Display for tracker::types::Probed
 impl std::fmt::Display for tracker::types::Resolved
 impl std::fmt::Display for tracker::waits::StalledIn
+impl std::hash::Hash for CallRefused
 impl std::hash::Hash for CandidateId
 impl std::hash::Hash for Input
 impl std::hash::Hash for InputKind
@@ -4076,6 +4088,9 @@ variant CacheError::Sqlite(), open
 variant CacheError::Store(), open
 variant CacheError::UnnamedKey, open
 variant CacheError::WritesOutsideTree {}, open
+variant CallRefused::GhInATrial, open
+variant CallRefused::GitInATrial, open
+variant CallRefused::NotPermitted, open
 variant Cause::AnotherBuild, open
 variant Cause::BaseKeptMoving, open
 variant Cause::ConflictRounds, open

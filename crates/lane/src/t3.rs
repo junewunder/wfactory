@@ -231,7 +231,11 @@ fn call_of(kind: &str, item: &Value) -> Option<ToolCall> {
         ),
         _ => return None,
     };
-    Some(ToolCall { name, input })
+    Some(ToolCall {
+        name,
+        input,
+        ..ToolCall::default()
+    })
 }
 
 #[cfg(test)]
@@ -282,6 +286,7 @@ mod tests {
         ToolCall {
             name: name.to_owned(),
             input: input.to_owned(),
+            ..ToolCall::default()
         }
     }
 
