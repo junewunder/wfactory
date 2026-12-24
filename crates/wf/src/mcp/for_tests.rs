@@ -1,0 +1,153 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
+use lane::{Ask, Gh, OwnerScope, Repo, Run, RunCheck, SessionScope, Submitter, Unanswered};
+use serde_json::{Value, json};
+use tracker::{Unit, UnitId};
+
+use super::{OwnerSession, Served, Server};
+use crate::new_tests::Proving;
+use crate::owner_take::Taking;
+
+pub(crate) fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served {
+    let limit = SignedDuration::from_mins(1);
+    let (may_run, read_first) = match submitter {
+        Submitter::Review => Default::default(),
+        Submitter::Session => (
+            vec![gate()],
+            vec![serde_json::from_value(json!({"name": "assignment.json", "bytes": 2})).unwrap()],
+        ),
+    };
+    Served::Lane(Box::new(SessionScope {
+        submitter,
+        unit: Unit {
+            id: UnitId(1),
+            title: String::from("a unit"),
+            body: String::new(),
+            kind: String::from("unit"),
+            state: machines::unit::State::Claimed,
+            attempt: 1,
+            holder: None,
+            lease_until: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            refusals: 0,
+            candidate: None,
+            starts_from: None,
+            payload: Value::Null,
+            key: None,
+            labels: Vec::new(),
+            priority: 0,
+        },
+        attempt: 1,
+        effect: 1,
+        session: String::from("a session"),
+        ask: Ask {
+            prompt: String::new(),
+            time_limit: limit,
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            may_run,
+            may_prove: may_start.clone(),
+            may_start,
+            read_first,
+            worker: None,
+            continues: None,
+            silent_after: None,
+        },
+        workspace: PathBuf::from("/work"),
+    }))
+}
+
+pub(crate) fn owner_session(takes: bool) -> Served {
+    Served::Owner(Box::new(OwnerSession {
+        scope: OwnerScope::new(PathBuf::from("/repo"), vec![job()], None).with_checks(vec![gate()]),
+        instructions: String::new(),
+        taking: takes.then(|| Taking {
+            holder: None,
+            lease: SignedDuration::from_mins(1),
+            max_attempts: 1,
+            handover: Arc::default(),
+            program: None,
+            no_program: None,
+            kinds: Vec::new(),
+            repo: Repo::new("/repo"),
+            git_limit: Duration::from_secs(1),
+            gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
+            held_while_paused: None,
+        }),
+        started: Vec::new(),
+        checks: lane::OwnerChecks::new(),
+        repo: Repo::new("/repo"),
+        session_lock: None,
+        opened: None,
+        hands_over_to: takes.then(|| Repo::new("/repo")),
+    }))
+}
+
+pub(crate) fn gate() -> RunCheck {
+    RunCheck {
+        name: String::from("gate"),
+        command: vec![String::from("true")],
+        time_limit: SignedDuration::from_mins(1),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: None,
+        red_at_base: None,
+    }
+}
+
+pub(crate) fn job() -> Run {
+    Run {
+        name: String::from("build"),
+        command: vec![String::from("true")],
+        time_limit: SignedDuration::from_mins(1),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+pub(crate) fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
+    Server {
+        gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
+        factory: "f",
+        session,
+        state_dir: state_dir.to_path_buf(),
+        store: crate::commands::open_store(state_dir, Timestamp::UNIX_EPOCH).unwrap(),
+        os,
+        clock: &crate::SystemClock,
+        tools: &[],
+        job_targets: &[],
+        passed_env: BTreeMap::new(),
+        memory_reserve: 0,
+        machine_file: None,
+        stop_timeout: Duration::from_secs(1),
+        poll: SignedDuration::from_secs(1),
+        room_poll: SignedDuration::from_secs(1),
+        max_attempts: 1,
+        unanswered: Unanswered::new(),
+        prepare: None,
+        instructions_unheard: false,
+        copies: lane::FilesCopies::new(),
+        proving: Proving {
+            in_owners_sessions: true,
+            ..Proving::default()
+        },
+    }
+}
+
+pub(crate) fn every_job_runs() -> os::Scripted {
+    let os = os::Scripted::new();
+    os.on_start(|_| {
+        vec![os::Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }]
+    });
+    os
+}

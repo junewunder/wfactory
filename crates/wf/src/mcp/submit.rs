@@ -1,0 +1,181 @@
+use lane::{SUBMIT_TOOL, SessionScope, Submitted, Submitter};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::start_job::offers_jobs;
+use super::{NEEDS_A_UNIT, Served, Server};
+use crate::output::Render;
+use crate::tool_answer::Answer;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitArgs {
+    outcome: String,
+    report: String,
+    #[serde(default)]
+    job: Option<i64>,
+}
+
+impl Server<'_> {
+    pub(super) fn submit_tool(&self, scope: &SessionScope) -> Value {
+        let outcomes: Vec<&str> = outcomes(scope).into_iter().map(Submitted::stored).collect();
+        match scope.submitter {
+            Submitter::Session if offers_jobs(scope) => json!({
+                "name": SUBMIT_TOOL,
+                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. Leave the final commit to the harness after done.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outcome": {
+                            "type": "string",
+                            "enum": outcomes,
+                            "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later. waits: nothing is left to do until the job named by job ends; the session is continued then."
+                        },
+                        "report": {
+                            "type": "string",
+                            "description": "What was done, why it cannot be done, the question for the owner, why to try later, or what you will do with the job's result"
+                        },
+                        "job": {
+                            "type": "integer",
+                            "description": "For waits only: the id of the job this session started to wait on"
+                        }
+                    },
+                    "required": ["outcome", "report"],
+                    "additionalProperties": false
+                }
+            }),
+            Submitter::Session => json!({
+                "name": SUBMIT_TOOL,
+                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. Leave the final commit to the harness after done.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outcome": {
+                            "type": "string",
+                            "enum": outcomes,
+                            "description": "done: the work is done. cant: it cannot be done. needs: the owner must decide something first. hands_back: try it again later."
+                        },
+                        "report": {
+                            "type": "string",
+                            "description": "What was done, why it cannot be done, the question for the owner, or why to try later"
+                        }
+                    },
+                    "required": ["outcome", "report"],
+                    "additionalProperties": false
+                }
+            }),
+            Submitter::Review => json!({
+                "name": SUBMIT_TOOL,
+                "description": "End this review: record its verdict, then stop. Call it once, as your last action: once it is called the review is over. A review only reads: a change to the work tree is undone and the review counts for nothing.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outcome": {
+                            "type": "string",
+                            "enum": outcomes,
+                            "description": "pass: the work is right as it is. fix: it needs changes before it lands."
+                        },
+                        "report": {
+                            "type": "string",
+                            "description": "For pass, what you checked; for fix, each finding: where, what is wrong, and why"
+                        }
+                    },
+                    "required": ["outcome", "report"],
+                    "additionalProperties": false
+                }
+            }),
+        }
+    }
+
+    pub(super) fn submit(&mut self, arguments: Value) -> Answer {
+        let Served::Lane(scope) = &self.session else {
+            return Answer::refused(String::from(NEEDS_A_UNIT));
+        };
+        let outcomes = outcomes(scope);
+        let names: Vec<&str> = outcomes.iter().map(|outcome| outcome.stored()).collect();
+        let offered = match names.split_last() {
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        let shape = match offers_jobs(scope) {
+            true => format!(
+                "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
+            ),
+            false => format!(
+                "submit takes outcome, one of {offered}, and report, the text for that outcome"
+            ),
+        };
+        let args: SubmitArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => return Answer::refused(format!("{shape}: {error}")),
+        };
+        let Some(outcome) =
+            Submitted::from_stored(&args.outcome).filter(|outcome| outcomes.contains(outcome))
+        else {
+            return Answer::refused(format!("{shape}: {:?} is not an outcome", args.outcome));
+        };
+        match (outcome, args.job) {
+            (Submitted::Waits, None) => {
+                return Answer::refused(format!("{shape}: waits names the job to wait on"));
+            }
+            (Submitted::Waits, Some(job)) => {
+                return match lane::submit_waits(
+                    &mut self.store,
+                    scope.unit.id,
+                    scope.attempt,
+                    scope.effect,
+                    jobs::JobId(job),
+                    &args.report,
+                    self.clock.now(),
+                ) {
+                    Ok(()) => Answer::ok(format!(
+                        "recorded waits on job {job} for unit {} at attempt {}: the session is over, so stop now. The job keeps running, and this session is continued once it ends.",
+                        scope.unit.id, scope.attempt
+                    )),
+                    Err(error) => Answer::refused(error.to_string()),
+                };
+            }
+            (_, Some(_)) => {
+                return Answer::refused(format!(
+                    "{shape}: job goes with waits only, not with {}",
+                    outcome.stored()
+                ));
+            }
+            (_, None) => {}
+        }
+        match lane::submit(
+            &mut self.store,
+            scope.unit.id,
+            scope.attempt,
+            scope.effect,
+            outcome,
+            &args.report,
+            self.clock.now(),
+        ) {
+            Ok(waits_on) => Answer::ok(
+                crate::commands::Submitted {
+                    unit: scope.unit.id,
+                    attempt: scope.attempt,
+                    outcome: outcome.stored(),
+                    waits_on: waits_on
+                        .iter()
+                        .map(crate::commands::SubmittedQuestion::of)
+                        .collect(),
+                }
+                .human(),
+            ),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+}
+
+fn outcomes(scope: &SessionScope) -> Vec<Submitted> {
+    scope
+        .submitter
+        .outcomes()
+        .iter()
+        .copied()
+        .filter(|outcome| *outcome != Submitted::Waits || offers_jobs(scope))
+        .collect()
+}
