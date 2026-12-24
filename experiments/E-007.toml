@@ -22,6 +22,7 @@ learned = [
     "Both setups passed the sealed check of all four cases tried, each in one work session and one review.",
     "The minimal setup cost 8% less at list price (cost ratios 0.76, 0.92, 1.02 and 1.03), under the quarter set beforehand as worth a change, so the second half did not run.",
     "Five of nine trials read no verdict because the worker asked GitHub for an issue its own refers to; every such call was refused, so the sealed check was counted, for both arms alike.",
+    "The standing question whether the harness was re-examined for this model was open on neither machine, so there was nothing to answer: this record is the re-examination.",
 ]
 uncertain = "Four cases put the cost ratio anywhere from 0.74 to 1.16, and with every trial passing they say nothing about which setup does better on harder work."
 next = "Keep today's setup. Compare setups again only on cases that some trials fail, and look for savings in what a session does rather than in what it is told."
