@@ -73,7 +73,7 @@ const A_LINT: Change = Change {
         },
         Addition {
             file: XTASK,
-            after: "    Step::reads(\"wf API notes\", api_notes::check),\n",
+            after: "    Step::reads_commits_too(\"wf API notes\", api_notes::check),\n",
             line: |name| format!("    Step::reads(\"{name} lint\", {name}::check),\n"),
         },
     ],

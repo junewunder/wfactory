@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use super::test_run::build::Workspace;
 
 const MEMBER_PARENTS: [&str; 2] = ["crates", "examples"];
 
@@ -29,31 +30,18 @@ fn without_manifest(root: &Path) -> Vec<String> {
 }
 
 fn outside_workspace(root: &Path) -> Vec<String> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
-    let root_manifest = root.join("Cargo.toml").canonicalize().unwrap();
+    let workspace = Workspace::of(root).unwrap();
     member_directories(root)
         .iter()
-        .filter_map(|directory| {
-            let located = Command::new(&cargo)
-                .args(["locate-project", "--workspace", "--message-format", "plain"])
-                .arg("--manifest-path")
-                .arg(root.join(directory).join("Cargo.toml"))
-                .current_dir(root)
-                .output()
-                .unwrap();
-            let answer = String::from_utf8(located.stdout).unwrap();
-            let is_member = located.status.success()
-                && Path::new(answer.trim())
-                    .canonicalize()
-                    .is_ok_and(|found| found == root_manifest);
-            (!is_member).then(|| {
-                format!(
-                    "{} is not a workspace member: name it by a pattern in members under [workspace] in the root Cargo.toml. cargo said: {}{}",
-                    directory.display(),
-                    answer.trim(),
-                    String::from_utf8_lossy(&located.stderr).trim()
-                )
-            })
+        .filter(|directory| {
+            let manifest = workspace.root.join(directory).join("Cargo.toml");
+            !workspace.needs.contains_key(&manifest)
+        })
+        .map(|directory| {
+            format!(
+                "{} is not a workspace member: name it by a pattern in members under [workspace] in the root Cargo.toml",
+                directory.display()
+            )
         })
         .collect()
 }

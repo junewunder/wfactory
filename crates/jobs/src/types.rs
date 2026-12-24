@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::job::State;
-use os::{JobName, Memory, Promised, Sandbox};
+use os::{EarlierPeak, JobName, Memory, Promised, Sandbox, WithFiles};
 use serde::{Deserialize, Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -129,6 +129,8 @@ pub struct Ending {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_peak: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_held_peak: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ns: Option<u64>,
 }
 
@@ -170,6 +172,7 @@ pub const DEFAULT_MEMORY_SETTLE: SignedDuration = SignedDuration::from_mins(2);
 pub const MARGIN_FLOOR: u64 = 512 << 20;
 pub const EARLIER_RUNS: usize = 5;
 pub const RETURNS_HELD: usize = 2;
+pub const READINGS_APART: SignedDuration = SignedDuration::from_secs(10);
 
 impl Default for Policy {
     fn default() -> Policy {
@@ -263,11 +266,105 @@ impl Display for Basis {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "because", rename_all = "snake_case")]
+pub enum CountsFiles {
+    HeldUnread { why: String },
+    EarlierRunsNotReadCloselyEnough,
+    NotReadCloselyEnough,
+}
+
+impl Display for CountsFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const COUNTED: &str = "the files the system keeps in memory for it are counted too";
+        match self {
+            CountsFiles::HeldUnread { why } => {
+                write!(
+                    f,
+                    "{COUNTED}, as what it holds without them cannot be read: {why}"
+                )
+            }
+            CountsFiles::EarlierRunsNotReadCloselyEnough => write!(
+                f,
+                "{COUNTED}, as none of those runs was read at least every {READINGS_APART:#} from launch to end"
+            ),
+            CountsFiles::NotReadCloselyEnough => write!(
+                f,
+                "{COUNTED}, as it was not read at least every {READINGS_APART:#} since its launch"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Expected {
     pub size: u64,
     pub margin: u64,
     #[serde(flatten)]
     pub basis: Basis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts_files: Option<CountsFiles>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_peak_at_least: Option<u64>,
+}
+
+struct Reading {
+    held: Memory,
+    peak: Option<u64>,
+    counts_files: Option<CountsFiles>,
+    had_gap: bool,
+}
+
+impl Reading {
+    fn of(service: &Promised, now: Timestamp, settle: SignedDuration) -> Reading {
+        let with_files = |because: CountsFiles| Reading {
+            held: service.with_files.in_use.clone(),
+            peak: service.with_files.peak,
+            counts_files: Some(because),
+            had_gap: false,
+        };
+        if let Some(why) = &service.held_unread {
+            return with_files(CountsFiles::HeldUnread { why: why.clone() });
+        }
+        if service.earlier_peak.is_some_and(|peak| peak.counts_files) {
+            return with_files(CountsFiles::EarlierRunsNotReadCloselyEnough);
+        }
+        let last_read = service
+            .peak
+            .map(|peak| peak.read_at)
+            .or(service.launched_at);
+        let had_gap = service.peak.is_some_and(|peak| peak.had_gap)
+            || last_read.is_none_or(|read_at| now.duration_since(read_at) > READINGS_APART);
+        let peak = service.peak.map(|peak| peak.bytes);
+        let counted_at_its_own_peak = service.earlier_curve.is_none()
+            && service
+                .launched_at
+                .is_some_and(|launched_at| now >= settled_at(launched_at, settle));
+        let return_to = |peak: u64, held: &Memory| peak.saturating_sub(held.known().unwrap_or(0));
+        let files_cover_the_return = service.with_files.peak.is_some_and(|with_files| {
+            return_to(with_files, &service.with_files.in_use)
+                >= return_to(peak.unwrap_or(0), &service.held)
+        });
+        if counted_at_its_own_peak && had_gap && files_cover_the_return {
+            return with_files(CountsFiles::NotReadCloselyEnough);
+        }
+        Reading {
+            held: service.held.clone(),
+            peak,
+            counts_files: None,
+            had_gap,
+        }
+    }
+
+    fn own_peak_at_least(&self) -> Option<u64> {
+        self.held
+            .known()
+            .filter(|_| self.had_gap)
+            .map(|current| self.peak.unwrap_or(current).max(current))
+    }
+}
+
+fn settled_at(launched_at: Timestamp, settle: SignedDuration) -> Timestamp {
+    launched_at.checked_add(settle).unwrap_or(Timestamp::MAX)
 }
 
 pub fn margin_for(shown: u64) -> u64 {
@@ -280,6 +377,8 @@ impl Expected {
             size: needed,
             margin: 0,
             basis,
+            counts_files: None,
+            own_peak_at_least: None,
         }
     }
 
@@ -288,13 +387,33 @@ impl Expected {
             size: shown,
             margin: margin_for(shown),
             basis,
+            counts_files: None,
+            own_peak_at_least: None,
         }
     }
 
-    pub fn incoming(needed: u64, earlier_peak: Option<u64>) -> Expected {
+    pub fn why(&self) -> String {
+        match (&self.counts_files, self.own_peak_at_least) {
+            (Some(counts_files), _) => format!("{} ({counts_files})", self.basis),
+            (None, Some(bytes)) => format!(
+                "{} (its own peak is at least {} and may be higher, as it was not read at least every {READINGS_APART:#} since its launch)",
+                self.basis,
+                bytes_in_words(bytes)
+            ),
+            (None, None) => self.basis.to_string(),
+        }
+    }
+
+    pub fn incoming(needed: u64, earlier_peak: Option<EarlierPeak>) -> Expected {
         match earlier_peak {
             None => Expected::declared(needed, Basis::FirstRun),
-            Some(peak) => Expected::shown(peak, Basis::EarlierRuns { peak }),
+            Some(EarlierPeak {
+                bytes: peak,
+                counts_files,
+            }) => Expected {
+                counts_files: counts_files.then_some(CountsFiles::EarlierRunsNotReadCloselyEnough),
+                ..Expected::shown(peak, Basis::EarlierRuns { peak })
+            },
         }
     }
 
@@ -304,7 +423,22 @@ impl Expected {
         now: Timestamp,
         settle: SignedDuration,
     ) -> Expected {
-        let current = match &service.held {
+        let reading = Reading::of(service, now, settle);
+        Expected {
+            counts_files: reading.counts_files.clone(),
+            own_peak_at_least: reading.own_peak_at_least(),
+            ..Expected::by_reading(needed, service, &reading, now, settle)
+        }
+    }
+
+    fn by_reading(
+        needed: u64,
+        service: &Promised,
+        reading: &Reading,
+        now: Timestamp,
+        settle: SignedDuration,
+    ) -> Expected {
+        let current = match &reading.held {
             Memory::Known { bytes } => *bytes,
             Memory::Unknown { why } => {
                 return Expected::declared(needed, Basis::Unread { why: why.clone() });
@@ -313,10 +447,11 @@ impl Expected {
         let Some(launched_at) = service.launched_at else {
             return Expected::declared(needed, Basis::NoLaunchTime);
         };
-        let until = launched_at.checked_add(settle).unwrap_or(Timestamp::MAX);
-        let peak = service.peak.unwrap_or(current).max(current);
+        let until = settled_at(launched_at, settle);
+        let earlier_peak = service.earlier_peak.map(|peak| peak.bytes);
+        let peak = reading.peak.unwrap_or(current).max(current);
         if now < until {
-            return match service.earlier_peak {
+            return match earlier_peak {
                 None => Expected::declared(needed, Basis::Settling { until }),
                 Some(earlier) if earlier > peak => {
                     Expected::shown(earlier, Basis::EarlierRuns { peak: earlier })
@@ -324,7 +459,7 @@ impl Expected {
                 Some(_) => Expected::shown(peak, Basis::Shown { peak }),
             };
         }
-        match (&service.earlier_curve, service.earlier_peak) {
+        match (&service.earlier_curve, earlier_peak) {
             (Some(curve), earlier) if peak <= earlier.unwrap_or_default().max(curve.peak()) => {
                 let minute =
                     u32::try_from(now.duration_since(launched_at).as_mins()).unwrap_or(u32::MAX);
@@ -356,6 +491,7 @@ pub struct Promise {
     pub needed: u64,
     pub held: Memory,
     pub peak: Option<u64>,
+    pub with_files: WithFiles,
     pub expected: Expected,
     pub settled: bool,
     pub held_back: u64,
@@ -365,7 +501,8 @@ pub struct Promise {
 impl Promise {
     pub fn of(service: &Promised, needed: u64, now: Timestamp, settle: SignedDuration) -> Promise {
         let expected = Expected::running(needed, service, now, settle);
-        let held_back = match service.held {
+        let Reading { held, peak, .. } = Reading::of(service, now, settle);
+        let held_back = match held {
             Memory::Known { bytes } => expected.size.saturating_sub(bytes),
             Memory::Unknown { .. } => expected.size,
         };
@@ -374,12 +511,13 @@ impl Promise {
             ours: None,
             tag: None,
             needed,
-            held: service.held.clone(),
-            peak: service.peak.or(service.held.known()),
+            peak: peak.max(held.known()),
+            held,
+            with_files: service.with_files.clone(),
             expected,
-            settled: service.launched_at.is_some_and(|launched_at| {
-                now >= launched_at.checked_add(settle).unwrap_or(Timestamp::MAX)
-            }),
+            settled: service
+                .launched_at
+                .is_some_and(|launched_at| now >= settled_at(launched_at, settle)),
             held_back,
             return_not_held: 0,
         }
@@ -395,6 +533,7 @@ impl Promise {
             needed,
             held: reserved.held.clone(),
             peak: None,
+            with_files: reserved.with_files.clone(),
             held_back: expected.size,
             expected,
             settled: false,
@@ -436,6 +575,16 @@ pub struct Room {
 }
 
 impl Room {
+    pub(crate) fn unname_all_but(&mut self, own_prefix: &str) {
+        let promised = self.promised.iter_mut().map(|promise| &mut promise.name);
+        let holders = self.slots.iter_mut().flat_map(|slot| &mut slot.held_by);
+        for name in promised.chain(holders) {
+            if !name.as_str().starts_with(own_prefix) {
+                *name = JobName::of_another_factory();
+            }
+        }
+    }
+
     pub fn holding_only_the_largest_returns(mut self) -> Room {
         let mut returning: Vec<&mut Promise> = self
             .promised
@@ -556,7 +705,12 @@ impl Display for NoRoom {
                     "it declared {} and needs {} free, as {}",
                     bytes_in_words(declared),
                     bytes_in_words(expected.size),
-                    expected.basis
+                    expected.why()
+                ),
+                _ if expected.counts_files.is_some() => format!(
+                    "it needs {} free, as {}",
+                    bytes_in_words(expected.size),
+                    expected.why()
                 ),
                 _ => format!("it needs {} free", bytes_in_words(expected.size)),
             };

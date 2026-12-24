@@ -98,6 +98,7 @@ Everything it promises nothing about is the factory's own Rust.
   With `Merges::StackLander` no unit merges its own: `Factory::stack_lander` names the check that gates a stack and the commit status to look for, and the command `stack-lander` pushes only a commit that check passed, and only while the branch is still at the tip the stack was built on.
   A pull request alone on the branch is not checked when the latest pass or fail on this machine of that check, on exactly the files the merge gives, is a pass: it lands, and the `stack_lander.gated` line names the job it relied on.
   A unit's pass counts there when its check has the same name and command, or is one the factory names with `Factory::stack_lander_takes_passes_of`.
+  The pass of an owner's session that held no unit does not count there, but its failure ends an earlier pass.
   wf takes the factory's word that the two judge alike: name only a check that is as strict, a stale lock file included.
   A failure let through by `red_at_base` stays a failure there.
   A stack of several, and the branch by itself, are always checked.
@@ -106,7 +107,13 @@ Everything it promises nothing about is the factory's own Rust.
   A pull request that lands on an earlier pass of the full check skips the quick one too.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
   Those left out are tried again on what landed, and go back only for failing twice alone there.
-  Only a commit the full check passed is pushed.
+  Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
+  A pull request that gets new commits during the check still lands as it was checked, with the stack.
+  When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
+  One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a status or a review speaks against the head that was checked.
+  The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
+  When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
+  wf cannot see whether the toolchain or the check itself changed in between: a check that leaves something out has to find that out.
   This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
@@ -114,7 +121,7 @@ Everything it promises nothing about is the factory's own Rust.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
   While the stack lander checks a stack, a unit on any machine whose pull request is in it at its present head does not resume for a conflict GitHub reports.
   It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
-  With `Factory::stack_lander_settles_conflicts_with` no unit resumes for a conflict while the stack lander says it settles them, until it leaves that head to its lane: when the command cannot keep both sides, when the head conflicts again after 3 tries, or when it would not land it anyway, as with a draft.
+  With `Factory::stack_lander_settles_conflicts_with` no unit resumes for a conflict while the stack lander says it settles them, until it leaves that head to its lane: when the command cannot keep both sides, when the head conflicts again after 8 tries, or when it would not land it anyway, as with a draft.
   The command exits 0 when both sides are kept and 3 when it cannot keep them, and running past its time limit counts as 3.
   Any other end, or no room for it for 10 minutes, says that the command could not run and nothing about the conflict: the conflict waits, no try is used, and `status` shows the standing fault `settle_command` with the reason.
   Each start then waits longer than the one before, up to 15 minutes, and a stack lander started again tries at once.
@@ -122,7 +129,7 @@ Everything it promises nothing about is the factory's own Rust.
   The next try takes another conflict when there is one, and a conflict goes to its lane when the command cannot run for it again after it judged another.
   The command gets the stack lander's own state directory in `WF_STATE_DIR`.
   A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
-  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge meanwhile wins.
+  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge before a stack with it is checked wins.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
   The full check judges a stack with settled merges as it does any other.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
@@ -174,13 +181,15 @@ Everything it promises nothing about is the factory's own Rust.
   wf knows only the units in its own store, so a later change another machine's lanes landed on the same files is not named.
 - A check runs once on the same files for a unit.
   The check step takes a pass of the same check and command on the candidate's commit, or a session's `run_check` pass whose work tree, with ignored files left out as a commit leaves them, was the commit's tree both when the run started and when the session saw it pass, under a time limit and memory cap no looser than the gate's.
+  That session is one of the unit's own, or an owner's that held no unit; another unit's session does not count here.
+  A pass followed by a failure of the same check and command on the same files, by any unit or session, is not taken.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.
   Any other change runs it again.
   A check in its own tree (`reads`) is reused by its key instead.
   When wf needs the verdict at a branch's commit, for `red_at_base` or to tell whether the branch is broken, it takes the latest pass or fail of the same check and command on any commit with the same tree.
   The unit being judged does not vouch for the branch by its tree: its own runs count only at that very commit.
   So a merge commit that adds nothing to a checked head needs no run of its own.
-  A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit, is a pass: it names that run, and `restart` runs it anyway.
+  A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit or by an owner's session with none, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
 - A check that gives no verdict is run again on the same commit, in the same attempt, after pauses of 1, 2 and 4 minutes.
   `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
@@ -237,7 +246,11 @@ Everything it promises nothing about is the factory's own Rust.
   A lock file a killed git left is removed when it blocks a git command wf retries: at once in the work tree of an attempt that only lanes held and that has no running job, and once older than the git time limit in the shared repository.
   In the work tree of an attempt an owner's session held, wf leaves the lock, since the session's own git may hold it, and keeps the tree until the lock is gone: if that git was killed, delete the lock by hand.
   The index lock of the owner's checkout is never touched.
-  A session begun by another wf build keeps going under the input it began with when only its prompt or what it reads first changed, and the new words apply from the next session; any other step another build asks otherwise hands the attempt back.
+  A session or review begun by another wf build stands, finished or running, under the input it began with when that build only added settings it began without; the new input applies from the next one.
+  A session stands too when its prompt or what it reads first changed, but a review does not, since its prompt says what was reviewed.
+  Either is handed back when a setting it began with is asked otherwise or no longer asked, when it is about another commit, or when the new build names a worker, a provider or a session to continue that it began without.
+  Where an attempt went on past a merge conflict before a resolver for the file existed, it does not go back for one; a program does the same for a reading it adds, by asking `cx.went_on_without_observing` first.
+  Any other step another build asks otherwise hands the attempt back.
   `up` replays each unit in flight on the new build without doing any step and lists what happens to it, and moves no lane while one would be handed back or diverge unless given `--hand-back`.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
   Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
@@ -365,6 +378,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
      When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
@@ -378,6 +392,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
+   - people who ask a session about an issue a lane already has → `Factory::tells_of_named_issues`, in a factory with an issue lane.
+     A prompt that names an issue, as `#812` or by a link to it, brings one line on each whose unit is held, paused, waiting to land, landing, done or stuck.
+     A unit whose pull request is open waits to land, unless GitHub's answer or a fix under way says otherwise.
+     It reads wf's store and asks GitHub nothing, so an issue with no unit, or one only queued, brings nothing.
+     A number in code, a quote, a link to another repository or what looks like a program's output is passed over.
+     The same session hears of an issue again only when the line on it changed, and never of a unit it holds itself.
+     A lane's own session is told nothing, since its unit brought it the issue.
 
    `mcp --install` sets the hooks for Claude Code; other apps get none yet.
    A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
@@ -491,7 +512,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 - Name the need from a peak you measured, or guess and say so.
   Never copy the cap or another command's number.
   wf replaces it with what the job shows after the settle time.
-- After the settle time, a job is held at the most its command's earlier runs used from that minute of their runs on, or at what it uses now if that is more.
+- A job counts for the memory it holds, not for the files the system keeps in memory for it while there is room.
+  `job show` gives both peaks: name a need from the one without files, and a cap from the one with them.
+  The kernel records no peak without files, so wf takes it from readings at most 10 seconds apart, by a lane or a `job wait` from launch to end.
+  A run with a longer gap counts with its files, unless another of its command's last five runs was read closely, and `job room` says when files are counted.
+  A running job with such a gap still counts for no less than the most it was read to hold, and `job room` then shows its peak as at least that.
+- After the settle time, a job is held at the most its command's earlier runs used from that minute of their runs on, or at what it holds now if that is more.
   wf learns this only from runs followed from launch to end, by their lane or a `job wait`; a command with no such run is held at its own peak.
   Of the settled jobs held at their own peak, only the two furthest below it hold the difference back, so a fan-out of commands that each run once does not fill the room with peaks already past.
 - wf fills memory, not cores.
@@ -508,13 +534,15 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 An owner's session should get what a lane's does.
 Today it does not, in these ways:
 
-- **Only the checks named for it, and runs only it remembers.**
+- **Only the checks named for it.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
   `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
-  A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
+  The store keeps each run: its limits, its verdict, and the files, uncommitted ones included and ignored ones left out, at its start and when a session saw it end.
+  A pass counts when those files are the same at both moments and no later run failed on them: every session with the same files is answered with it, also in another work tree or after the server that ran it is gone, and a unit's gate takes it as it takes a pass of its own session.
+  A run that ended with no server watching keeps no pass, but its failure counts.
   A unit's pass of the same check on the same files counts here too.
   `restart` sets such a pass aside, whoever ran it, until a run gives a new verdict.
-  The session's server keeps its own runs in memory: a restarted or replaced server, another session, the command and a unit's gate do not see them.
+  The session's server keeps that in memory: another session, a restarted or replaced server, the command and a unit's gate still count the pass.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**

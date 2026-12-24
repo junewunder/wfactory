@@ -233,6 +233,7 @@ pub struct Setup {
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
+    pub tells_of_named_issues: bool,
     pub news_moved: Vec<NewsMoved>,
 }
 
@@ -803,6 +804,12 @@ impl Setup {
                     "{}, the lowest rank left out first",
                     listed(&self.start_lines)
                 ),
+            ));
+        }
+        if self.tells_of_named_issues {
+            rows.push(fact(
+                "named issues",
+                "a session whose prompt names an issue is told where its unit stands",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

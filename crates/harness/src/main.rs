@@ -215,6 +215,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
     factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    factory = factory.tells_of_named_issues();
     factory = factory.tool(defect_reports::tool());
     factory = factory.tool(splitting::tool());
     factory
@@ -406,6 +407,15 @@ mod tests {
             "Keep --locked in the xtask alias: without it a unit's check rewrites a stale Cargo.lock and passes, and the stack lander would land the stale one on that pass"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_full_check_reads_the_quick_pass_where_the_stack_lander_names_it() {
+        let read = format!("const PASSED_ON: &str = {:?};", lane::QUICK_CHECK_PASSED_ON);
+        assert!(
+            include_str!("../../../xtask/src/quick_pass.rs").contains(&read),
+            "Write `{read}` in xtask/src/quick_pass.rs: under another name cargo xtask check never hears of a quick pass, and the stack lander's full check repeats every step of the quick one"
+        );
     }
 
     #[test]
