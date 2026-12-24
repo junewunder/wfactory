@@ -105,6 +105,15 @@ pub fn parse_grace(text: &str) -> Result<SignedDuration, String> {
     }
 }
 
+pub fn parse_hold_length(text: &str) -> Result<SignedDuration, String> {
+    match SignedDuration::from_str(text) {
+        Ok(length) if length > SignedDuration::ZERO => Ok(length),
+        _ => Err(format!(
+            "{text:?} is not a length to hold for: give one such as 1h, or leave --for out to hold until go-on"
+        )),
+    }
+}
+
 pub fn parse_when_quiet(text: &str) -> Result<SignedDuration, String> {
     match SignedDuration::from_str(text) {
         Ok(limit) if limit > SignedDuration::ZERO => Ok(limit),

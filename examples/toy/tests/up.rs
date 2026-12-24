@@ -1283,6 +1283,38 @@ fn up_hands_a_session_back_only_when_told_and_one_killed_while_it_holds_claims_l
 }
 
 #[test]
+fn a_session_runs_on_and_lands_during_a_hold_and_the_free_lane_claims_again_after_go_on() {
+    let kept = Kept::new(&["slugify", "clamp"]);
+    kept.json(&["tracker", "park", "2"]);
+    let first = kept.json(&["up", "--lanes", "2"]);
+    works_its_first_session(&kept, &first);
+    let held = kept.json(&["hold", "--for", "1h", "--note", "a game"]);
+    assert_eq!(
+        (&held["by"], &held["why"]),
+        (&"owner".into(), &"a game".into())
+    );
+    kept.json(&["tracker", "unpark", "2"]);
+    until(&kept, "the free lane runs", || kept.member(2).is_some());
+    let free = kept.running_member(2);
+    until(&kept, "the free lane looks twice at the hold", || {
+        kept.output_of(&free).matches("lane.claims_held").count() >= 2
+    });
+    kept.release_only("slugify");
+    until(&kept, "the unit in flight lands during the hold", || {
+        kept.is_done(1)
+    });
+    assert_eq!((kept.sessions_of(1), kept.attempt_of(1)), (1, 1));
+    assert_eq!(kept.state_of(2), "queued", "{}", kept.outputs());
+    assert_eq!(kept.status()["held_by_hand"]["why"], "a game");
+    kept.json(&["go-on"]);
+    until(&kept, "a lane claims the queued unit", || {
+        kept.started("clamp")
+    });
+    assert!(kept.status()["held_by_hand"].is_null());
+    assert_eq!(kept.running_member(2), free, "the hold restarted no lane");
+}
+
+#[test]
 fn a_lane_for_one_goal_takes_only_its_label_and_leaves_the_rest_to_others_once_it_is_ended() {
     let kept = Kept::new(&["slugify", "clamp", "chunks"]);
     let [other, unlabelled, labelled] = ["slugify", "clamp", "chunks"].map(|f| kept.id_of(f));

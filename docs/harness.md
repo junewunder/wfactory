@@ -343,6 +343,9 @@ Everything it promises nothing about is the factory's own Rust.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
+- `hold` keeps lanes from claiming a unit none has started, until `go-on` or for the length given with `--for`, and everything started goes on and lands.
+  Unlike `--hold-claims`, it leaves a unit that was never started in the queue also when one in flight waits for it.
+  Lanes claim once neither hold stands, and a hold ends with its run.
 - `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
   The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
   It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.

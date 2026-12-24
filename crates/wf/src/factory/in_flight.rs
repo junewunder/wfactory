@@ -183,7 +183,7 @@ mod tests {
     }
 
     fn held(dir: &Path, now: jiff::Timestamp) -> Option<lane::ClaimsHeld> {
-        lane::claims_held(&dir.join("state"), now)
+        lane::claim_holds(&dir.join("state"), None, now).by_up
     }
 
     #[test]

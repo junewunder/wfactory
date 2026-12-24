@@ -77,6 +77,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A crash loses nothing",
     },
     Promise {
+        name: "a-hold-starts-no-new-unit",
+        opening: "`hold` keeps lanes from claiming a unit none has started",
+    },
+    Promise {
         name: "a-message-to-a-session-is-given-once",
         opening: "`tracker tell UNIT TEXT` reaches the session or review running on a unit",
     },

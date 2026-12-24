@@ -1,0 +1,2 @@
+What changed: Every factory has the commands hold and go-on. hold keeps the open run's lanes from claiming units no lane has started, until go-on or for the length given with --for, and status shows it, as held_by_hand with --json. lane::Error has the variant NotHeldByHand.
+What to do: Nothing, unless your factory has a command of its own named hold or go-on: give it another name, or matches every variant of lane::Error: give it an arm for the new one.

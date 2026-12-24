@@ -41,6 +41,7 @@ mod gh_log;
 mod git;
 mod github;
 mod give_back;
+mod hand_hold;
 mod hand_off;
 mod hand_over;
 mod ignored_files;
@@ -175,8 +176,8 @@ pub use crate::check_again::{
 };
 pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
-    CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
-    claims_held, last_claim_hold,
+    CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES,
+    THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
@@ -219,6 +220,7 @@ pub use crate::github::{
     share_github_file,
 };
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
+pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
 pub use crate::in_flight_sessions::{SessionInFlight, sessions_in_flight};

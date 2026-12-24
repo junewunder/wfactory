@@ -352,6 +352,11 @@ impl<'a> Keeper<'a> {
             }
             _ => run,
         };
+        if let Err(why) =
+            crate::hand_hold::end_a_hand_hold_that_is_over(self.store.state_dir(), run.id, now)
+        {
+            tracing::warn!(name: "keeper.hand_hold_not_ended", run = run.id.0, why = %why, "keeper.hand_hold_not_ended");
+        }
         let mut seen = self.members(&run, now)?;
         let run = self.settle_seats(run, &seen, now)?;
         self.move_members(&run, &mut seen, now)?;

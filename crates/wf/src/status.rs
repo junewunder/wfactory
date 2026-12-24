@@ -641,6 +641,8 @@ pub struct Status {
     pub run: Option<Run>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claims_held: Option<lane::ClaimsHeld>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_by_hand: Option<lane::HeldByHand>,
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
@@ -843,11 +845,32 @@ impl Status {
             .unwrap_or_default()
     }
 
+    fn holds_claims(&self) -> bool {
+        self.claims_held.is_some() || self.held_by_hand.is_some()
+    }
+
+    fn why_claims_are_held(&self) -> Option<String> {
+        let by_hand = self.held_by_hand.as_ref().map(|held| {
+            format!(
+                "{} holds new claims {} ({})",
+                held.by,
+                crate::up::until_go_on(held),
+                why_held(held)
+            )
+        });
+        let by_up = self
+            .claims_held
+            .as_ref()
+            .map(|held| format!("{} ({})", held_until(held), held.why));
+        let both: Vec<_> = by_hand.into_iter().chain(by_up).collect();
+        (!both.is_empty()).then(|| both.join(", and "))
+    }
+
     fn say_why_lanes_idle(&mut self) {
         let labels = self.labels_of_the_run();
         let why = |line: &LaneLine, labels: &tracker::LabelFilter| {
-            line.is_idle().then(|| match &self.claims_held {
-                Some(held) => format!("{} ({})", held_until(held), held.why),
+            line.is_idle().then(|| match self.why_claims_are_held() {
+                Some(why) => why,
                 None => self
                     .takes_nothing_because(&line.lane, labels)
                     .unwrap_or_else(|| self.queue.idle_because(labels)),
@@ -907,6 +930,14 @@ impl WorkForLanes {
             ),
             _ => String::new(),
         }
+    }
+}
+
+fn why_held(held: &lane::HeldByHand) -> &str {
+    if held.why.trim().is_empty() {
+        "no reason given"
+    } else {
+        &held.why
     }
 }
 
@@ -1130,6 +1161,15 @@ impl Render for Status {
                 crate::up::describe(run, &self.unit_scopes)
             )),
             None => text.push_str("no run is open\n"),
+        }
+        if let Some(held) = &self.held_by_hand {
+            text.push_str(&format!(
+                "  {} holds new claims {}, since {}: {}. What is started goes on and lands\n",
+                held.by,
+                crate::up::until_go_on(held),
+                crate::up::local_time(held.since),
+                why_held(held)
+            ));
         }
         if let Some(held) = &self.claims_held {
             text.push_str(&format!(
@@ -1694,6 +1734,9 @@ pub fn status(
             held_until: unit.lease_until,
         });
     }
+    let holds = run.as_ref().map_or_else(lane::ClaimHolds::default, |run| {
+        lane::claim_holds(store.state_dir(), Some(run.id), now)
+    });
     let running = match &run {
         Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
         None => Running::default(),
@@ -1760,9 +1803,8 @@ pub fn status(
         failed_stack: tracker::last_failed_stack(store.sql()?)?,
         lingering: run.as_ref().map(|_| os.lingering()),
         sign_in_lost_at_reboot: None,
-        claims_held: run
-            .as_ref()
-            .and_then(|_| lane::claims_held(store.state_dir(), now)),
+        claims_held: holds.by_up,
+        held_by_hand: holds.by_hand,
         run,
         unit_scopes: landers
             .scopes

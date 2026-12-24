@@ -8,7 +8,7 @@ use jiff::Timestamp;
 
 use super::Factory;
 use super::news::attend;
-use super::run_changes::{grant, resize};
+use super::run_changes::{go_on, grant, hold, resize};
 use crate::cli::{FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
 use crate::output::{self, Output};
@@ -204,6 +204,16 @@ impl Factory {
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
                     self.down(&crate::up::systemd(), args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Hold(args) => {
+                crate::run(&cli.global, "hold", |state_dir, clock, out| {
+                    hold(args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::GoOn { .. } => {
+                crate::run(&cli.global, "go-on", |state_dir, clock, out| {
+                    go_on(&acting, state_dir, clock, out)
                 })
             }
             FactoryCommand::Clean(args) => {

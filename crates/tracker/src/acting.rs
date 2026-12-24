@@ -5,8 +5,8 @@ use strum::{Display, EnumIter};
 use crate::session_settings::in_words;
 use crate::{
     Error, Exemption, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR,
-    PlannedCommand, Question, Run, STACK_LANDER_ACTOR, SettingPlace, SettingsChanged, TIMER_ACTOR,
-    TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
+    PlannedCommand, Question, Run, RunId, STACK_LANDER_ACTOR, SettingPlace, SettingsChanged,
+    TIMER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
 };
 
 pub const OWNER_ACTED_EVENT: &str = "owner.acted";
@@ -28,6 +28,8 @@ pub enum OwnerAction {
     Resize,
     Up,
     Down,
+    Hold,
+    GoOn,
     MoveBack,
     StartGoalLane,
     SetLaneGoal,
@@ -145,6 +147,7 @@ pub(crate) enum Stood<'a> {
     Exemption(&'a Exemption),
     PlannedCommand(&'a PlannedCommand),
     MachineLimit(&'a LimitChanged),
+    ClaimHold(&'a HoldChanged),
     Settings(&'a SettingsChanged),
 }
 
@@ -165,6 +168,23 @@ pub fn log_limit_changed(acting: &Acting, action: OwnerAction, changed: &LimitCh
     );
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldChanged {
+    pub run: RunId,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+pub fn log_hold_changed(acting: &Acting, action: OwnerAction, changed: &HoldChanged) {
+    log_owner_action(
+        acting.name(),
+        action,
+        acting.reason(),
+        &[],
+        &Stood::ClaimHold(changed),
+    );
+}
+
 pub(crate) fn log_owner_action(
     actor: &str,
     action: OwnerAction,
@@ -180,7 +200,7 @@ pub(crate) fn log_owner_action(
     });
     let (mut unit, mut question, mut run, mut goal_lane, mut exemption, mut planned) =
         (None, None, None, None, None, None);
-    let (mut machine_limit, mut settings) = (None, None);
+    let (mut machine_limit, mut settings, mut hold) = (None, None, None);
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
@@ -189,6 +209,7 @@ pub(crate) fn log_owner_action(
         Stood::Exemption(stood) => exemption = Some(*stood),
         Stood::PlannedCommand(stood) => planned = Some(*stood),
         Stood::MachineLimit(changed) => machine_limit = Some(*changed),
+        Stood::ClaimHold(changed) => hold = Some(*changed),
         Stood::Settings(changed) => settings = Some(*changed),
     }
     let (run_set, unit_set) = match settings.map(|changed| &changed.place) {
@@ -220,7 +241,8 @@ pub(crate) fn log_owner_action(
         run = after
             .map(|run| run.id.0)
             .or(goal_after.map(|lane| lane.run.0))
-            .or(run_set.map(|run| run.0)),
+            .or(run_set.map(|run| run.0))
+            .or(hold.map(|hold| hold.run.0)),
         title = unit
             .map(|unit| unit.title.as_str())
             .or(question.map(|question| question.title.as_str()))
@@ -243,6 +265,8 @@ pub(crate) fn log_owner_action(
         limit = machine_limit.map(|changed| changed.limit.as_str()),
         limit_before = machine_limit.and_then(|changed| changed.before.as_deref()),
         limit_after = machine_limit.and_then(|changed| changed.after.as_deref()),
+        hold_until_before = hold.and_then(|hold| hold.before.as_deref()),
+        hold_until_after = hold.and_then(|hold| hold.after.as_deref()),
         settings_of = settings.map(|changed| changed.place.to_string()),
         settings_before = settings.and_then(|changed| in_words(&changed.before)),
         settings_after = settings.and_then(|changed| in_words(&changed.after)),
