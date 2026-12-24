@@ -115,6 +115,7 @@ machines! {
     pub mod held_watch;
     pub mod folder_wait;
     pub mod agent_call;
+    pub mod look;
 }
 
 #[cfg(test)]

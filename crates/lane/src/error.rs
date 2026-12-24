@@ -365,6 +365,16 @@ impl Error {
         }
     }
 
+    pub(crate) fn is_a_failed_github_call(&self) -> bool {
+        match self {
+            Error::Tool(error) => error.is_a_failed_github_call(),
+            Error::GhAnswer { .. } | Error::SignedInUnknown { .. } | Error::Unanswered { .. } => {
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_the_stores_own_trouble(&self) -> bool {
         self.sqlite_code()
             .is_some_and(|code| THE_STORES_OWN_TROUBLE.contains(&code))

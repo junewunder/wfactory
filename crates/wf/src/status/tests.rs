@@ -4942,3 +4942,151 @@ fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it(
         );
     }
 }
+
+const FIRST_KIND: &str = "issues";
+
+fn with_looks(store: &mut Store, second: i64, cap: u32) -> super::Status {
+    let mut shown = running_lanes(store, second);
+    shown.with_looks(store, FIRST_KIND, cap).unwrap();
+    shown
+}
+
+fn the_last_look_failed(store: &Store, signed_out_of: Option<&str>, since: i64, last: i64) {
+    let failed = lane::FailedLook {
+        since: at(since),
+        at: at(last),
+        in_a_row: 3,
+        why: String::from("gh api failed with exit code 4:\nno sign-in"),
+        signed_out_of: signed_out_of.map(String::from),
+    };
+    std::fs::write(
+        store.state_dir().join(lane::LOOKS_FILE),
+        json!({ "failed": { FIRST_KIND: failed } }).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn status_names_a_failed_look_its_error_and_the_sign_in_to_restore_until_a_look_succeeds() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 2, 1);
+    the_last_look_failed(&store, Some("git.example.test"), 20, 650);
+    let shown = with_looks(&mut store, 661, 8);
+    let since = super::clock_time(at(20));
+    let text = crate::output::Render::human(&shown);
+    for said in [
+        String::from("the last look for work of kind issues failed at"),
+        format!(
+            "3 failures in a row since {since}) and leaves lane-1, lane-2 idle: gh api failed with exit code 4: no sign-in"
+        ),
+        format!("idle: its looks for work fail since {since}: gh api failed"),
+        format!("waits on the owner:\n  since {since}, gh has no sign-in for git.example.test"),
+        String::from("gh auth login --hostname git.example.test"),
+    ] {
+        assert!(text.contains(&said), "{said:?} in\n{text}");
+    }
+    assert!(!text.contains("at its next look"), "{text}");
+    assert!(reason_of(&shown, "idle_with_work").contains("exit code 4: no sign-in"));
+    assert_eq!(
+        shown
+            .faults
+            .iter()
+            .find(|fault| fault.key == "sign_in:github")
+            .map(|fault| fault.since),
+        Some(at(20))
+    );
+
+    the_last_look_failed(&store, None, 20, 655);
+    let without = with_looks(&mut store, 661, 8);
+    assert!(without.needs_the_owner.github_sign_in.is_none());
+    assert!(reason_of(&without, "idle_with_work").contains("no sign-in"));
+
+    std::fs::write(store.state_dir().join(lane::LOOKS_FILE), "{\"failed\":{}}").unwrap();
+    let cleared = with_looks(&mut store, 661, 8);
+    let text = crate::output::Render::human(&cleared);
+    assert!(text.contains("nothing waits on the owner"), "{text}");
+    assert!(text.contains("a lane takes one at its next look"), "{text}");
+    assert!(cleared.failed_looks.is_empty());
+    assert!(!reason_of(&cleared, "idle_with_work").contains("look"));
+}
+
+#[test]
+fn a_failed_look_names_only_the_lanes_it_keeps_idle_and_is_shown_when_there_is_none() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 3, 1);
+    claimed(&mut store, "Repair parser", 2);
+    add(&mut store, "Repair printer", &[], 3);
+    the_last_look_failed(&store, Some("github.com"), 20, 650);
+    let mut shown = running_lanes(&mut store, 661);
+    shown.lanes[2].running = false;
+    shown.with_looks(&mut store, FIRST_KIND, 8).unwrap();
+    assert!(shown.lanes[0].unit.is_some());
+    assert_eq!(shown.failed_looks[0].lanes, ["lane-2"]);
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains(") and leaves lane-2 idle: gh api"), "{text}");
+    let reason = reason_of(&shown, "idle_with_work");
+    assert!(reason.contains("which leaves lane-2 idle"), "{reason}");
+
+    shown.lanes[1].running = false;
+    shown.with_looks(&mut store, FIRST_KIND, 8).unwrap();
+    assert!(shown.failed_looks[0].lanes.is_empty());
+    assert!(shown.needs_the_owner.github_sign_in.is_some());
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains("kind issues failed at"), "{text}");
+    assert!(!text.contains("and leaves"), "{text}");
+    assert!(text.contains("gh auth login --hostname github.com"));
+}
+
+#[test]
+fn a_failed_look_of_an_earlier_run_or_of_a_kind_no_lane_has_is_not_shown() {
+    let db = Db::new();
+    let mut store = db.store();
+    the_last_look_failed(&store, Some("github.com"), 20, 30);
+    assert!(with_looks(&mut store, 40, 8).failed_looks.is_empty());
+    up_with_lanes(&mut store, 1, 50);
+    assert!(with_looks(&mut store, 60, 8).failed_looks.is_empty());
+    the_last_look_failed(&store, Some("github.com"), 20, 55);
+    let mut shown = with_looks(&mut store, 60, 8);
+    assert_eq!(shown.failed_looks.len(), 1);
+    shown.with_looks(&mut store, "another", 8).unwrap();
+    assert!(shown.failed_looks.is_empty());
+    assert!(shown.needs_the_owner.github_sign_in.is_none());
+}
+
+#[test]
+fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    passes_and_waits(&mut store, "open a pull request", "merged", 1);
+    ready_to_land(&mut store, "hand over a candidate", None, 10);
+    add(&mut store, "Repair parser", &[], 11);
+    let full = with_looks(&mut store, 700, 2);
+    let held = "held by 1 open pull request and 1 candidate for the lander";
+    let text = crate::output::Render::human(&full);
+    assert!(
+        text.contains(&format!(
+            "the cap of 2 allows: the landing queue is full, {held}"
+        )),
+        "{text}"
+    );
+    assert!(full.lanes[0].idle.as_ref().unwrap().contains(held));
+    assert!(!text.contains("at its next look"), "{text}");
+    assert!(reason_of(&full, "idle_with_work").contains(held));
+    let json = serde_json::to_value(&full).unwrap();
+    assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
+    assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
+
+    let room = with_looks(&mut store, 700, 3);
+    assert!(room.landing_queue_full.is_none());
+    assert!(
+        room.lanes[0]
+            .idle
+            .as_ref()
+            .unwrap()
+            .contains("a lane takes one at its next look")
+    );
+}

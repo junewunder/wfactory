@@ -23,6 +23,7 @@ mod attended;
 mod faults;
 mod held_back;
 mod look;
+mod looks;
 mod not_written;
 mod outside;
 mod page;
@@ -31,6 +32,7 @@ mod queue;
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
 pub use look::Look;
+pub use looks::{FailedLookLine, GithubSignIn, LandingQueueFull};
 pub use not_written::{LOG_LIMIT, NotWritten};
 pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
@@ -106,6 +108,8 @@ impl StrandedRun {
 pub struct NeedsTheOwner {
     pub stranded_run: Option<StrandedRun>,
     pub low_disk: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_sign_in: Option<GithubSignIn>,
     pub questions: Vec<AskedLine>,
     pub stuck: Vec<StuckLine>,
 }
@@ -127,6 +131,10 @@ pub struct LaneLine {
 }
 
 impl LaneLine {
+    pub(super) fn is_idle(&self) -> bool {
+        self.running && self.unit.is_none()
+    }
+
     fn does(&self) -> String {
         let mut text = String::from(if self.running { ": running" } else { ": down" });
         if let (Some(unit), Some(attempt)) = (self.unit, self.attempt) {
@@ -614,6 +622,10 @@ pub struct Status {
     pub github: Option<GithubLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_outage: Option<GithubLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_looks: Vec<FailedLookLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing_queue_full: Option<LandingQueueFull>,
     pub needs_the_owner: NeedsTheOwner,
     pub disk: jobs::DiskSpace,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -782,28 +794,45 @@ impl Status {
     }
 
     pub fn with_queue(&mut self, mut queue: Queue) {
-        let labels = self
-            .run
+        let labels = self.labels_of_the_run();
+        queue.runs_dry = self.runs_dry(&queue, &labels);
+        queue.order_only(&labels);
+        self.queue = queue;
+        self.say_why_lanes_idle();
+        self.judge_faults();
+    }
+
+    fn labels_of_the_run(&self) -> tracker::LabelFilter {
+        self.run
             .as_ref()
             .map(|run| tracker::LabelFilter::only(&run.only))
-            .unwrap_or_default();
-        queue.runs_dry = self.runs_dry(&queue, &labels);
-        let idle = match &self.claims_held {
-            Some(held) => format!("{} ({})", held_until(held), held.why),
-            None => queue.idle_because(&labels),
+            .unwrap_or_default()
+    }
+
+    fn say_why_lanes_idle(&mut self) {
+        let labels = self.labels_of_the_run();
+        let why = |line: &LaneLine, labels: &tracker::LabelFilter| {
+            line.is_idle().then(|| match &self.claims_held {
+                Some(held) => format!("{} ({})", held_until(held), held.why),
+                None => self
+                    .takes_nothing_because(&line.lane, labels)
+                    .unwrap_or_else(|| self.queue.idle_because(labels)),
+            })
         };
-        for GoalLaneLine { goal, line } in &mut self.goal_lanes {
-            line.idle = (line.running && line.unit.is_none()).then(|| match &self.claims_held {
-                Some(_) => idle.clone(),
-                None => queue.idle_because(&tracker::LabelFilter::only([&goal.label])),
-            });
+        let lanes: Vec<_> = self.lanes.iter().map(|line| why(line, &labels)).collect();
+        let goal_lanes: Vec<_> = self
+            .goal_lanes
+            .iter()
+            .map(|GoalLaneLine { goal, line }| {
+                why(line, &tracker::LabelFilter::only([&goal.label]))
+            })
+            .collect();
+        for (line, idle) in self.lanes.iter_mut().zip(lanes) {
+            line.idle = idle;
         }
-        queue.order_only(&labels);
-        for lane in &mut self.lanes {
-            lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
+        for (goal, idle) in self.goal_lanes.iter_mut().zip(goal_lanes) {
+            goal.line.idle = idle;
         }
-        self.queue = queue;
-        self.judge_faults();
     }
 }
 
@@ -966,11 +995,15 @@ impl Render for Status {
         if let Some(outage) = &self.github_outage {
             text.push_str(&outage.outage());
         }
+        for failed in &self.failed_looks {
+            text.push_str(&failed.line());
+        }
         text.push_str(
             if owner.stranded_run.is_none()
                 && owner.questions.is_empty()
                 && owner.stuck.is_empty()
                 && !owner.low_disk
+                && owner.github_sign_in.is_none()
             {
                 "nothing waits on the owner\n"
             } else {
@@ -982,6 +1015,9 @@ impl Render for Status {
         }
         if let Some(stranded) = &owner.stranded_run {
             text.push_str(&stranded.line());
+        }
+        if let Some(sign_in) = &owner.github_sign_in {
+            text.push_str(&sign_in.line());
         }
         for asked in &owner.questions {
             text.push_str(&format!(
@@ -1131,6 +1167,9 @@ impl Render for Status {
                 work.running_lanes(),
                 work.lasts()
             ));
+        }
+        if let Some(full) = &self.landing_queue_full {
+            text.push_str(&format!("{}\n", full.says()));
         }
         self.queue.human(&mut text);
         let waits = &self.waits;
@@ -1331,6 +1370,7 @@ fn needs_the_owner(
         questions,
         stuck,
         low_disk,
+        github_sign_in: None,
     })
 }
 
@@ -1633,6 +1673,8 @@ pub fn status(
         way_back: crate::way_back::newest(store.state_dir())?,
         github: None,
         github_outage: None,
+        failed_looks: Vec::new(),
+        landing_queue_full: None,
         needs_the_owner,
         disk,
         disk_usage: None,
