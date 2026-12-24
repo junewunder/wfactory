@@ -28,6 +28,7 @@ fn now() -> Instant {
 }
 
 pub const LONGER_THAN_ANY_TEST_PROGRAM: Duration = Duration::from_secs(600);
+const MOST_THREADS: usize = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shape {
@@ -46,10 +47,11 @@ impl Shape {
         }
     }
 
-    pub fn of_the_check(&self) -> Shape {
+    pub fn of_one_target(cores: usize) -> Shape {
         Shape {
-            limit: self.limit,
-            ..Shape::of(self.at_once * self.threads)
+            at_once: 1,
+            threads: cores.clamp(1, MOST_THREADS),
+            limit: LONGER_THAN_ANY_TEST_PROGRAM,
         }
     }
 
@@ -487,17 +489,20 @@ mod tests {
     }
 
     #[test]
-    fn what_a_target_run_by_itself_costs_is_judged_with_the_threads_the_check_gives_it() {
-        for cores in 1..=64 {
-            let check = Shape::of(cores);
-            let one_target = Shape {
-                at_once: 1,
-                threads: cores,
-                limit: check.limit,
-            };
-            assert_eq!(one_target.of_the_check(), check);
-            assert_eq!(check.of_the_check().threads, check.threads);
+    fn a_target_run_by_itself_gets_the_threads_cargo_test_gives_it_and_never_one_for_each_core_of_many()
+     {
+        for (cores, threads) in [(1, 1), (4, 4), (6, 6), (24, 6), (128, 6)] {
+            assert_eq!(
+                Shape::of_one_target(cores).threads,
+                threads,
+                "{cores} cores"
+            );
         }
+        assert!(
+            include_str!("../../../.cargo/config.toml")
+                .contains(&format!("RUST_TEST_THREADS = \"{MOST_THREADS}\"\n")),
+            "give RUST_TEST_THREADS in .cargo/config.toml and MOST_THREADS the same number: with a thread for each core, the programs that start many processes take several times the processor time and no less time on the clock"
+        );
     }
 
     #[test]
