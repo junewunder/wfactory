@@ -61,6 +61,16 @@ pub(crate) fn latest_of(checks: &[CheckState]) -> Vec<&CheckState> {
     latest
 }
 
+pub(crate) fn an_earlier_run_failed_or_was_held(
+    checks: &[CheckState],
+    latest: &CheckState,
+) -> bool {
+    checks.iter().any(|run| {
+        run.is_of_the_same_check_as(latest)
+            && matches!(run.standing(), Standing::Failed | Standing::NeedsApproval)
+    })
+}
+
 pub(crate) fn holding_a_landing(checks: &[CheckState]) -> Vec<&CheckState> {
     let ended_badly = |check: &CheckState| {
         matches!(
@@ -125,6 +135,11 @@ pub(crate) mod tests {
             (
                 "passed, then cancelled",
                 vec![run(LATE, "CANCELLED"), run(EARLY, "SUCCESS")],
+                Expected::Waits("test (its latest run was cancelled"),
+            ),
+            (
+                "failed, then cancelled",
+                vec![run(LATE, "CANCELLED"), run(EARLY, "FAILURE")],
                 Expected::Waits("test (its latest run was cancelled"),
             ),
             (
