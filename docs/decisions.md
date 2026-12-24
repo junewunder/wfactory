@@ -1218,6 +1218,14 @@ A look with no answer ends the launch: a stall that long cannot be told from a m
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
 
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
+
 ### A read of the service manager is asked twice, the second time for longer
 
 A read changes nothing, so asking again is safe, and a short first try finds a call that was lost.
