@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use wf::anyhow;
 
 use crate::committed::Committed;
-use crate::port::{port_path, recording_path};
+use crate::port::{port_path, recording_path, rulings_path};
 use crate::{Case, Recording, Ruled, Rulings, written_input};
 
 type Answers = BTreeMap<String, String>;
@@ -41,6 +41,33 @@ impl SincePorted {
             ported_at,
         };
         Ok((since.wanted != since.before).then_some(since))
+    }
+
+    pub fn wanted_from(
+        &self,
+        landed: &Committed<'_>,
+        original: &str,
+        rulings: &Rulings,
+    ) -> anyhow::Result<[Option<String>; 2]> {
+        let path = recording_path(original);
+        let mut recorded_from = None;
+        for commit in landed.changes_to(std::slice::from_ref(&path))? {
+            let then = Committed {
+                tree: landed.tree,
+                commit: &commit,
+            }
+            .read_if_there(&path)?;
+            let answered_the_same = then
+                .as_deref()
+                .and_then(|then| Recording::read(then).ok())
+                .is_some_and(|then| wanted(rulings, &then.cases) == self.wanted);
+            if !answered_the_same {
+                break;
+            }
+            recorded_from = Some(commit);
+        }
+        let ruled_from = landed.changes_to(&[rulings_path(original)])?;
+        Ok([recorded_from, ruled_from.into_iter().next()])
     }
 
     pub fn told(&self) -> String {

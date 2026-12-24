@@ -2,13 +2,17 @@
 
 mod support;
 
-use py_to_rs_factory::{FUNCTIONS, Recording, written_input};
-use serde_json::Value;
-use support::{ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, SOURCE, World, git, right};
+use py_to_rs_factory::{Bench, FUNCTIONS, Recording, written_input};
+use serde_json::{Value, json};
+use support::{
+    ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, RULED, RULINGS, SOURCE, World, forged, git,
+    right,
+};
 
 const TEXT_KEY: &str = "catalogue.text_key:text_key";
 const TEXT_KEY_PORT: &str = "ports/catalogue.text_key.text_key.rs";
 const FILLED: &str = "(items + per_page - 1)";
+const REWRITTEN: &str = "(per_page + items - 1) // per_page";
 const LAST_LINE: &str = "Ok(toward_zero)\n";
 
 fn ported() -> World {
@@ -128,6 +132,42 @@ fn a_rewrite_that_keeps_its_answers_lands_a_new_header_and_starts_no_session() {
 }
 
 #[test]
+fn a_change_that_is_taken_back_and_made_again_is_recorded_each_time() {
+    let world = ported();
+    let first = world.landed(RECORDING);
+    change_answers(&world, PAGES, REWRITTEN);
+    record_again(&world);
+    let second = world.landed(RECORDING);
+    assert_ne!(second, first);
+    change_answers(&world, REWRITTEN, PAGES);
+    record_again(&world);
+    assert_eq!(world.landed(RECORDING), first, "the first state again");
+
+    change_answers(&world, PAGES, REWRITTEN);
+    record_again(&world);
+    stand(&world, &[(RECORDED_AGAIN, "done"); 3]);
+    assert_eq!(world.landed(RECORDING), second);
+    assert_eq!(standing(&world, PAGE_COUNT), "proven");
+}
+
+#[test]
+fn a_change_that_was_away_while_its_unit_ran_is_recorded_when_it_returns() {
+    let world = ported();
+    change_answers(&world, PAGES, REWRITTEN);
+    look(&world);
+    change_answers(&world, REWRITTEN, PAGES);
+    world.lane();
+    stand(&world, &[(RECORDED_AGAIN, "done")]);
+
+    change_answers(&world, PAGES, REWRITTEN);
+    look(&world);
+    stand(
+        &world,
+        &[(RECORDED_AGAIN, "done"), (RECORDED_AGAIN, "queued")],
+    );
+}
+
+#[test]
 fn one_changed_answer_files_one_port_told_the_input_and_both_answers_and_no_other() {
     let world = ported();
     let recording = Recording::read(&world.landed(RECORDING)).unwrap();
@@ -226,7 +266,7 @@ fn a_port_of_older_answers_does_not_land_and_the_next_is_told_what_changed_since
 }
 
 #[test]
-fn a_queued_port_is_not_filed_twice_when_the_library_changes_again_and_ends_if_it_changes_back() {
+fn a_queued_port_is_filed_once_ends_if_the_library_changes_back_and_is_filed_anew_if_it_returns() {
     let world = ported();
     change_answers(&world, PAGES, ONE_MORE_PAGE);
     record_again(&world);
@@ -235,20 +275,55 @@ fn a_queued_port_is_not_filed_twice_when_the_library_changes_again_and_ends_if_i
     change_answers(&world, ONE_MORE_PAGE, PAGES);
     look(&world);
     let (record, port) = (RECORDED_AGAIN, PORTED_AGAIN);
-    stand(
-        &world,
-        &[(record, "done"), (port, "queued"), (record, "queued")],
-    );
-    let without_the_port = ["lane", "--name", "t", "--not", "later"];
-    world.once(&without_the_port);
+    let waiting = [(record, "done"), (port, "queued"), (record, "queued")];
+    stand(&world, &waiting);
+    world.once(&["lane", "--name", "t", "--not", "later"]);
     world.lander();
     look(&world);
     world.lane();
-    stand(
-        &world,
-        &[(record, "done"), (port, "done"), (record, "done")],
-    );
+    let ended = [(record, "done"), (port, "done"), (record, "done")];
+    stand(&world, &ended);
+
+    let returned = format!("{ONE_MORE_PAGE}  # as before");
+    change_answers(&world, PAGES, &returned);
+    record_again(&world);
+    look(&world);
+    let again = [(record, "done"), (port, "queued")];
+    stand(&world, &[&ended[..], &again].concat());
     assert_eq!(world.sessions(), 0);
+
+    world.json(&["tracker", "drop", "5", "--note", "not now"]);
+    change_answers(&world, "  # as before", "");
+    record_again(&world);
+    look(&world);
+    let dropped = [(record, "done"), (port, "dropped"), (record, "done")];
+    stand(&world, &[&ended[..], &dropped].concat());
+}
+
+#[test]
+fn a_port_ended_by_a_waiver_is_filed_again_once_the_waiver_is_taken_out() {
+    let world = ported();
+    change_answers(&world, PAGES, ONE_MORE_PAGE);
+    record_again(&world);
+    look(&world);
+    let library = Bench::default().describe(&world.repo.join("src")).unwrap();
+    let function = library.function("catalogue.page_count", "page_count");
+    let source = &function.unwrap().source[..12];
+    let input = world.odd_input();
+    let ruled = forged(&input, RULED).replace("0123456789ab", source);
+    let mut waived: Value = serde_json::from_str(&ruled).unwrap();
+    waived["rulings"][0]["wants"] = json!("waived");
+    change(&world, RULINGS, &waived.to_string());
+    world.lane();
+    let ended = [(RECORDED_AGAIN, "done"), (PORTED_AGAIN, "done")];
+    stand(&world, &ended);
+    look(&world);
+    stand(&world, &ended);
+
+    git(&world.repo, &["rm", "-q", RULINGS]);
+    world.push("README", "page_count needs a port after all");
+    look(&world);
+    stand(&world, &[&ended[..], &[(PORTED_AGAIN, "queued")]].concat());
 }
 
 #[test]

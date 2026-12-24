@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use wf::anyhow;
@@ -184,8 +185,16 @@ impl Tip<'_> {
                         ),
                     });
                 };
+                let read_from: BTreeSet<String> = recording
+                    .files
+                    .keys()
+                    .chain(described.files.keys())
+                    .map(|file| format!("{SOURCES}/{file}"))
+                    .collect();
+                let read_from: Vec<String> = read_from.into_iter().collect();
                 let now = json!({
-                    "recorded": recording.written(),
+                    "recorded_at": self.last_change_to(&[recording_path(function)])?,
+                    "library_changed_at": self.last_change_to(&read_from)?,
                     "files": described.files,
                     "python": self.library.python,
                     "unicode": self.library.unicode,
@@ -198,6 +207,10 @@ impl Tip<'_> {
                 })
             }
         }
+    }
+
+    fn last_change_to(&self, paths: &[String]) -> anyhow::Result<Option<String>> {
+        Ok(self.committed.changes_to(paths)?.into_iter().next())
     }
 
     fn port_due(&self, recording: &Recording) -> anyhow::Result<Due> {
@@ -219,7 +232,8 @@ impl Tip<'_> {
                 ),
             });
         }
-        let state = json!([since.ported_at, since.wanted]);
+        let wanted_from = since.wanted_from(&self.committed, function, &rulings)?;
+        let state = json!([since.ported_at, since.wanted, wanted_from]);
         Ok(Due::Port {
             state: digest(state.to_string().as_bytes()),
         })
