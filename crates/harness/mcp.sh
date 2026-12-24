@@ -10,13 +10,16 @@
 # every later request where the client put it. The one line it holds goes along in a file.
 #
 # With no cargo either, it builds and writes nothing, and says what is missing instead.
+#
+# It works at the top of the checkout it is in, whatever folder it is started from.
+top=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) && cd "$top" || exit 1
 kept=$(git rev-parse --path-format=absolute --git-dir)/wf-build
 mine=$kept/$$
 IFS='
 '
 
 own_builds() {
-  ls -t target/release/wfactory crates/harness/target/release/wfactory 2>/dev/null
+  ls -t "$top"/target/release/wfactory "$top"/crates/harness/target/release/wfactory 2>/dev/null
 }
 
 opens_the_state() {
@@ -74,7 +77,7 @@ start_build() {
   exec 9>>"$kept/lock"
   if flock -w 0.2 9; then
     rm -f "$kept/outcome"
-    setsid sh "$0" build </dev/null >/dev/null 2>&1 &
+    setsid sh "$top/crates/harness/mcp.sh" build </dev/null >/dev/null 2>&1 &
   fi
   exec 9>&-
 }
@@ -175,7 +178,7 @@ say_where_it_stands() {
     ;;
   failed)
     tool=build_harness
-    text="The harness of wfactory could not be built, so this session has none of its tools. The last line of the error is: $why. The whole output is in $kept/log. Run \`cargo build --release --manifest-path crates/harness/Cargo.toml --bin wfactory\` to see it fail, mend what it says, then call build_harness: it builds once more, and the tools come to this session when that is done."
+    text="The harness of wfactory could not be built, so this session has none of its tools. The last line of the error is: $why. The whole output is in $kept/log. Run \`cargo build --release --manifest-path crates/harness/Cargo.toml --bin wfactory\` in $top to see it fail, mend what it says, then call build_harness: it builds once more, and the tools come to this session when that is done."
     ;;
   *)
     text="The harness of wfactory is being built, which can take minutes, and this session has none of its tools until then. They come to this session by themselves when the build is done, and the first answer of one says what this session has to know. Work that needs none of them can start now."

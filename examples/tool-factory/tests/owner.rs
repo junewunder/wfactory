@@ -473,6 +473,35 @@ fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until
 }
 
 #[test]
+fn a_check_asked_for_two_folders_down_runs_at_the_checkouts_top() {
+    let checkout = Checkout::new();
+    installs_its_mcp_files(&checkout);
+    let release = checkout.root.join("target/release/tool-factory");
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(FACTORY, &release).unwrap();
+    let below = checkout.root.join("packages/one");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::write(below.join("notes.txt"), "nothing\n").unwrap();
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(checkout.root.join(".mcp.json")).unwrap())
+            .unwrap();
+    let entry = &file["mcpServers"]["wf"];
+    let mut command = command_in_world(entry["command"].as_str().unwrap(), &checkout.root);
+    command.args(
+        entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap()),
+    );
+    let mut mcp = mcp_from(command, &below, None);
+    let (refused, text) = mcp.call("run_check", json!({"check": "has_notes"}));
+    assert!(!refused, "{text}");
+    assert!(text.starts_with("the check has_notes passed."), "{text}");
+    assert!(text.trim_end().ends_with("four five six"), "{text}");
+}
+
+#[test]
 fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
     let checkout = Checkout::new();
     let mut mcp = checkout.mcp();
@@ -614,12 +643,16 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
     assert!(Path::new(&elsewhere).join("state.db").exists());
 }
 
-fn opened_before_the_build(checkout: &Checkout) -> Mcp {
+fn installs_its_mcp_files(checkout: &Checkout) {
     let manifest = checkout.root.join("examples/tool-factory/Cargo.toml");
     std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     std::fs::write(&manifest, "").unwrap();
     let installed = checkout.factory(&["mcp", "--install"]);
     assert!(installed.status.success(), "{installed:?}");
+}
+
+fn opened_before_the_build(checkout: &Checkout) -> Mcp {
+    installs_its_mcp_files(checkout);
     let bin = checkout.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     os::write_program(
