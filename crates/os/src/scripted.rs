@@ -209,6 +209,7 @@ impl Scripted {
         let peak = HeldPeak {
             bytes,
             read_at: jiff::Timestamp::MAX,
+            had_gap: false,
         };
         self.script().peaks.insert(name.clone(), peak);
     }

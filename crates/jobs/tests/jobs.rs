@@ -1596,6 +1596,14 @@ fn a_running_job_holds_back_up_to_its_peak_from_what_it_holds_not_from_the_files
     assert_eq!(read.held_back, 2 * GIB);
     assert_eq!(read.expected.why(), "it has peaked at 3.0 GiB");
 
+    let below_a_known_peak = &jobs.room(at(150)).unwrap().promised[0];
+    assert_eq!(below_a_known_peak.held_back, 2 * GIB);
+    assert_eq!(
+        below_a_known_peak.expected.why(),
+        "it has peaked at 3.0 GiB (its own peak is at least 3.0 GiB and may be higher, as it was not read at least every 10s since its launch)"
+    );
+
+    fixture.os.set_held(&job.name, gib(3));
     let no_longer_read = &jobs.room(at(150)).unwrap().promised[0];
     assert_eq!(no_longer_read.expected.size, 8 * GIB);
     assert_eq!(no_longer_read.held_back, 0);
@@ -1611,6 +1619,74 @@ fn a_running_job_holds_back_up_to_its_peak_from_what_it_holds_not_from_the_files
     assert_eq!(
         unread.expected.why(),
         "it has peaked at 8.0 GiB (the files the system keeps in memory for it are counted too, as what it holds without them cannot be read: no memory.stat)"
+    );
+}
+
+#[test]
+fn a_job_that_outgrew_its_commands_closely_read_runs_keeps_its_own_peak_through_a_gap_in_its_readings()
+ {
+    const MAY_BE_HIGHER: &str = "(its own peak is at least 6.0 GiB and may be higher, as it was not read at least every 10s since its launch)";
+    for (last_read, settled) in [(60, false), (200, true)] {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os);
+        fixture.os.set_available(gib(31));
+        a_run_read_every(10, &mut jobs, &fixture, 0, |_| 2 * GIB);
+        let job = jobs.launch(&fixture.needing(9), "lane", at(100)).unwrap();
+        let spec = fixture.os.starts().pop().unwrap();
+        assert_eq!(spec.memory_earlier_curve.unwrap().peak(), 2 * GIB);
+        for second in 0..=last_read {
+            let held = if second < 30 { 6 * GIB } else { GIB };
+            fixture.os.set(&job.name, holding(held, 8 * GIB));
+            jobs.observe(job.id, at(100 + second)).unwrap();
+        }
+        fixture.os.set_with_files(&job.name, 8 * GIB, Some(8 * GIB));
+        let seen = |jobs: &mut Jobs<'_>, held: u64, second: i64| {
+            fixture.os.set_held(&job.name, gib(held));
+            let promise = jobs.room(at(100 + second)).unwrap().promised.remove(0);
+            assert_eq!(promise.settled, settled);
+            assert_eq!(promise.peak, Some(6 * GIB));
+            assert_eq!(promise.expected.basis, Basis::Shown { peak: 6 * GIB });
+            assert_eq!(promise.held_back, (6 - held) * GIB);
+            promise.expected.why()
+        };
+        let read_closely = seen(&mut jobs, 1, last_read + 10);
+        assert_eq!(read_closely, "it has peaked at 6.0 GiB");
+
+        let unread = last_read + 11;
+        for held in [1, 3] {
+            let why = seen(&mut jobs, held, unread);
+            assert_eq!(why, format!("it has peaked at 6.0 GiB {MAY_BE_HIGHER}"));
+        }
+        for second in [unread, unread + 1] {
+            fixture.os.set(&job.name, holding(GIB, 8 * GIB));
+            jobs.observe(job.id, at(100 + second)).unwrap();
+            let why = seen(&mut jobs, 1, second);
+            assert_eq!(why, format!("it has peaked at 6.0 GiB {MAY_BE_HIGHER}"));
+        }
+
+        fixture.os.set(&job.name, peaked(8 * GIB, 100 + unread + 2));
+        let ended = jobs.observe(job.id, at(100 + unread + 2)).unwrap();
+        assert_eq!(ended.ending.unwrap().memory_held_peak, None);
+    }
+}
+
+#[test]
+fn a_gap_in_a_jobs_readings_is_told_where_its_commands_earlier_runs_are_what_it_is_counted_on() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    fixture.os.set_available(gib(31));
+    a_run_read_every(10, &mut jobs, &fixture, 0, |_| 4 * GIB);
+    let job = jobs.launch(&fixture.needing(9), "lane", at(100)).unwrap();
+    fixture.os.set(&job.name, holding(2 * GIB, 8 * GIB));
+    jobs.observe(job.id, at(105)).unwrap();
+    fixture.os.set_held(&job.name, gib(1));
+    let promise = &jobs.room(at(120)).unwrap().promised[0];
+    assert_eq!(promise.held_back, 3 * GIB);
+    assert_eq!(
+        promise.expected.why(),
+        "earlier runs of its command peaked at 4.0 GiB (its own peak is at least 2.0 GiB and may be higher, as it was not read at least every 10s since its launch)"
     );
 }
 
@@ -2265,6 +2341,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         peak: Some(HeldPeak {
             bytes: 500 * MIB,
             read_at: Timestamp::MAX,
+            had_gap: false,
         }),
         with_files: WithFiles {
             in_use: Memory::Known { bytes: 500 * MIB },
@@ -2393,6 +2470,7 @@ fn settled(id: u32) -> Promise {
         peak: Some(HeldPeak {
             bytes: PEAK,
             read_at: Timestamp::MAX,
+            had_gap: false,
         }),
         with_files: WithFiles {
             in_use: Memory::Known { bytes: IN_USE },
@@ -2511,6 +2589,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
             peak: Some(HeldPeak {
                 bytes: peak,
                 read_at: Timestamp::MAX,
+                had_gap: false,
             }),
             with_files: WithFiles {
                 in_use: Memory::Known { bytes: GIB },

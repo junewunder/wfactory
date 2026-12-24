@@ -303,12 +303,15 @@ pub struct Expected {
     pub basis: Basis,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counts_files: Option<CountsFiles>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_peak_at_least: Option<u64>,
 }
 
 struct Reading {
     held: Memory,
     peak: Option<u64>,
     counts_files: Option<CountsFiles>,
+    had_gap: bool,
 }
 
 impl Reading {
@@ -317,6 +320,7 @@ impl Reading {
             held: service.with_files.in_use.clone(),
             peak: service.with_files.peak,
             counts_files: Some(because),
+            had_gap: false,
         };
         if let Some(why) = &service.held_unread {
             return with_files(CountsFiles::HeldUnread { why: why.clone() });
@@ -324,22 +328,38 @@ impl Reading {
         if service.earlier_peak.is_some_and(|peak| peak.counts_files) {
             return with_files(CountsFiles::EarlierRunsNotReadCloselyEnough);
         }
-        let peak = service
+        let last_read = service
             .peak
-            .filter(|peak| now.duration_since(peak.read_at) <= READINGS_APART)
-            .map(|peak| peak.bytes);
+            .map(|peak| peak.read_at)
+            .or(service.launched_at);
+        let had_gap = service.peak.is_some_and(|peak| peak.had_gap)
+            || last_read.is_none_or(|read_at| now.duration_since(read_at) > READINGS_APART);
+        let peak = service.peak.map(|peak| peak.bytes);
         let counted_at_its_own_peak = service.earlier_curve.is_none()
             && service
                 .launched_at
                 .is_some_and(|launched_at| now >= settled_at(launched_at, settle));
-        if counted_at_its_own_peak && peak.is_none() && service.with_files.peak.is_some() {
+        let return_to = |peak: u64, held: &Memory| peak.saturating_sub(held.known().unwrap_or(0));
+        let files_cover_the_return = service.with_files.peak.is_some_and(|with_files| {
+            return_to(with_files, &service.with_files.in_use)
+                >= return_to(peak.unwrap_or(0), &service.held)
+        });
+        if counted_at_its_own_peak && had_gap && files_cover_the_return {
             return with_files(CountsFiles::NotReadCloselyEnough);
         }
         Reading {
             held: service.held.clone(),
             peak,
             counts_files: None,
+            had_gap,
         }
+    }
+
+    fn own_peak_at_least(&self) -> Option<u64> {
+        self.held
+            .known()
+            .filter(|_| self.had_gap)
+            .map(|current| self.peak.unwrap_or(current).max(current))
     }
 }
 
@@ -358,6 +378,7 @@ impl Expected {
             margin: 0,
             basis,
             counts_files: None,
+            own_peak_at_least: None,
         }
     }
 
@@ -367,13 +388,19 @@ impl Expected {
             margin: margin_for(shown),
             basis,
             counts_files: None,
+            own_peak_at_least: None,
         }
     }
 
     pub fn why(&self) -> String {
-        match &self.counts_files {
-            None => self.basis.to_string(),
-            Some(counts_files) => format!("{} ({counts_files})", self.basis),
+        match (&self.counts_files, self.own_peak_at_least) {
+            (Some(counts_files), _) => format!("{} ({counts_files})", self.basis),
+            (None, Some(bytes)) => format!(
+                "{} (its own peak is at least {} and may be higher, as it was not read at least every {READINGS_APART:#} since its launch)",
+                self.basis,
+                bytes_in_words(bytes)
+            ),
+            (None, None) => self.basis.to_string(),
         }
     }
 
@@ -399,6 +426,7 @@ impl Expected {
         let reading = Reading::of(service, now, settle);
         Expected {
             counts_files: reading.counts_files.clone(),
+            own_peak_at_least: reading.own_peak_at_least(),
             ..Expected::by_reading(needed, service, &reading, now, settle)
         }
     }
@@ -483,7 +511,7 @@ impl Promise {
             ours: None,
             tag: None,
             needed,
-            peak: peak.or(held.known()),
+            peak: peak.max(held.known()),
             held,
             with_files: service.with_files.clone(),
             expected,

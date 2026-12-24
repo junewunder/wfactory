@@ -217,15 +217,11 @@ pub(crate) fn keep_held_peak(
     };
     let before = os.held_peak(&job.name);
     let last_read = before.map_or(job.launched_at, |peak| peak.read_at);
-    if now.duration_since(last_read) > READINGS_APART {
-        return match before {
-            Some(_) => os.keep_held_peak(&job.name, None),
-            None => Ok(()),
-        };
-    }
+    let gap_now = now.duration_since(last_read) > READINGS_APART;
     let peak = HeldPeak {
         bytes: before.map_or(held, |peak| peak.bytes.max(held)),
         read_at: last_read.max(now),
+        had_gap: gap_now || before.is_some_and(|peak| peak.had_gap),
     };
     os.keep_held_peak(&job.name, Some(peak))
 }
@@ -236,7 +232,11 @@ pub(crate) fn held_peak_of_the_whole_run(
     ended_at: Timestamp,
 ) -> Option<u64> {
     os.held_peak(&job.name)
-        .filter(|peak| peak.bytes > 0 && ended_at.duration_since(peak.read_at) <= READINGS_APART)
+        .filter(|peak| {
+            peak.bytes > 0
+                && !peak.had_gap
+                && ended_at.duration_since(peak.read_at) <= READINGS_APART
+        })
         .map(|peak| peak.bytes)
 }
 

@@ -11,6 +11,8 @@ pub const MEMORY_STAT: &str = "memory.stat";
 const CHARGED: [&str; 4] = ["anon", "file", "kernel", "sock"];
 const GIVEN_BACK_WHEN_NEEDED: [&str; 3] = ["active_file", "inactive_file", "slab_reclaimable"];
 const HELD_PEAKS: &str = "held-peaks";
+const READ_CLOSELY: &str = "read-closely";
+const HAD_GAP: &str = "had-gap";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InUse {
@@ -28,6 +30,7 @@ pub struct WithFiles {
 pub struct HeldPeak {
     pub bytes: u64,
     pub read_at: Timestamp,
+    pub had_gap: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -80,10 +83,11 @@ pub(crate) fn held_peaks_beside(admission_lock: &Path) -> PathBuf {
 
 pub(crate) fn read_held_peak(dir: &Path, name: &JobName) -> Option<HeldPeak> {
     let text = std::fs::read_to_string(dir.join(name.as_str())).ok()?;
-    let (bytes, read_at) = text.trim_end().split_once(' ')?;
+    let mut fields = text.split_whitespace();
     Some(HeldPeak {
-        bytes: bytes.parse().ok()?,
-        read_at: Timestamp::from_millisecond(read_at.parse().ok()?).ok()?,
+        bytes: fields.next()?.parse().ok()?,
+        read_at: Timestamp::from_millisecond(fields.next()?.parse().ok()?).ok()?,
+        had_gap: fields.next()? != READ_CLOSELY,
     })
 }
 
@@ -110,7 +114,14 @@ pub(crate) fn write_held_peak(
         .prefix(".writing-")
         .tempfile_in(dir)
         .map_err(failed)?;
-    writeln!(file, "{} {}", peak.bytes, peak.read_at.as_millisecond()).map_err(failed)?;
+    let read = if peak.had_gap { HAD_GAP } else { READ_CLOSELY };
+    writeln!(
+        file,
+        "{} {} {read}",
+        peak.bytes,
+        peak.read_at.as_millisecond()
+    )
+    .map_err(failed)?;
     file.persist(&path).map_err(|error| failed(error.error))?;
     Ok(())
 }

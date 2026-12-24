@@ -157,11 +157,15 @@ fn a_running_job_is_read_from_its_control_group_and_its_kept_peak_goes_when_it_i
     let peak = HeldPeak {
         bytes: 77,
         read_at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        had_gap: false,
     };
     assert_eq!(os.held_peak(&name), None);
-    os.keep_held_peak(&name, Some(peak)).unwrap();
     let another_factorys = Systemd::new().admitting_apart_in(dir.path());
-    assert_eq!(another_factorys.held_peak(&name), Some(peak));
+    for had_gap in [false, true] {
+        let peak = HeldPeak { had_gap, ..peak };
+        os.keep_held_peak(&name, Some(peak)).unwrap();
+        assert_eq!(another_factorys.held_peak(&name), Some(peak));
+    }
     os.forget(&name, Some(LIMIT)).unwrap();
     assert_eq!(os.held_peak(&name), None);
     os.keep_held_peak(&name, None).unwrap();

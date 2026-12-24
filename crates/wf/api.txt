@@ -709,6 +709,7 @@ field jobs::types::Ending::memory_peak: Option<u64>
 field jobs::types::Expected::basis: jobs::types::Basis
 field jobs::types::Expected::counts_files: Option<jobs::types::CountsFiles>
 field jobs::types::Expected::margin: u64
+field jobs::types::Expected::own_peak_at_least: Option<u64>
 field jobs::types::Expected::size: u64
 field jobs::types::NoRoom::expected: Option<jobs::types::Expected>
 field jobs::types::NoRoom::lock_busy: Option<String>
@@ -1066,6 +1067,7 @@ field os::disk::Disk::total: u64
 field os::held::EarlierPeak::bytes: u64
 field os::held::EarlierPeak::counts_files: bool
 field os::held::HeldPeak::bytes: u64
+field os::held::HeldPeak::had_gap: bool
 field os::held::HeldPeak::read_at: jiff::Timestamp
 field os::held::InUse::held: Option<u64>
 field os::held::InUse::with_files: u64

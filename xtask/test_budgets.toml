@@ -6,7 +6,7 @@
 "crates/lane/tests/lander.rs" = 19
 "crates/lane/tests/pull_request_fix_crash.rs" = 30
 "crates/lane/tests/pull_request_fix_reviews.rs" = 16
-"crates/lane/tests/pull_request_merge_crash.rs" = 52
+"crates/lane/tests/pull_request_merge_crash.rs" = 24
 "crates/lane/tests/pull_request_stack_lander.rs" = 17
 "crates/lane/tests/script_landing.rs" = 17
 "crates/lane/tests/stack_lander.rs" = 101
