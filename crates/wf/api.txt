@@ -1260,6 +1260,7 @@ field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
 field report::shell::git::Act::Discards::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::MovesBranch::branch: Option<String>
@@ -1267,7 +1268,9 @@ field report::shell::git::Act::MovesBranch::leaves: Vec<report::shell::git::Know
 field report::shell::git::Act::Pushes::0: report::shell::git::Push
 field report::shell::git::Act::RemovesUntracked::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Rewrites::commits: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Stages::already_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::Stages::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Stages::untracked: Vec<std::path::PathBuf>
 field report::shell::git::Act::Stashes::0: report::shell::git::Stash
 field report::shell::git::Act::Switches::to: String
 field report::shell::git::Act::Unstages::files: Vec<std::path::PathBuf>
@@ -1286,9 +1289,13 @@ field report::shell::git::PushedRef::on_the_remote: String
 field report::shell::git::RefChange::Updates::force: report::shell::git::Force
 field report::shell::git::RefChange::Updates::from: String
 field report::shell::git::Stash::Applies::entry: Option<String>
+field report::shell::git::Stash::Applies::restores_the_index: bool
 field report::shell::git::Stash::Drops::entry: Option<String>
 field report::shell::git::Stash::Pops::entry: Option<String>
+field report::shell::git::Stash::Pops::restores_the_index: bool
+field report::shell::git::Stash::Puts::come_back_staged: Vec<std::path::PathBuf>
 field report::shell::git::Stash::Puts::files: Vec<std::path::PathBuf>
+field report::shell::git::Stash::Puts::still_staged: Vec<std::path::PathBuf>
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str

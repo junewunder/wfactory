@@ -309,7 +309,7 @@ fn a_name_git_would_read_as_a_pattern_is_offered_as_it_is() {
 }
 
 #[test]
-fn an_earlier_folder_of_twenty_thousand_files_is_refused_within_the_limit() {
+fn a_sweep_of_an_earlier_folder_of_twenty_thousand_files_is_refused_and_names_ten() {
     let world = World::new();
     let repo = world.repo();
     for number in 0..20_000 {
@@ -321,4 +321,131 @@ fn an_earlier_folder_of_twenty_thousand_files_is_refused_within_the_limit() {
     let said = world.refusal("git add -A");
     assert!(said.contains("and 19990 more"), "{said}");
     assert!(said.contains("`git add -- b`"), "{said}");
+}
+
+#[test]
+fn an_earlier_edit_stashed_and_brought_back_in_the_call_is_still_refused() {
+    let world = World::with_a_before_and_b_since();
+    for command in [
+        "git stash && git pull --rebase && git stash pop && git add -A && git commit -m x",
+        "git stash && git stash pop && git commit -am x",
+        "git stash && git stash apply && git add -A",
+        "git stash && git stash pop stash@{0} && git add -A",
+        "git stash && git checkout -- . && git stash pop && git add -A",
+    ] {
+        let said = world.refusal(command);
+        assert!(said.contains("never touched: a."), "{command}: {said}");
+    }
+    for command in [
+        "git stash && git add -A",
+        "git stash && git commit -am x",
+        "git stash && git stash drop && git stash pop && git add -A",
+        "git checkout -- a && git stash && git stash pop && git add -A",
+        "git stash && git stash pop && git commit -m x",
+    ] {
+        world.passes(command);
+    }
+}
+
+#[test]
+fn what_was_staged_before_is_followed_through_a_stash_and_an_unstage_in_the_call() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "a", "theirs\n");
+    git(&repo, &["add", "a"]);
+    world.starts();
+    write(&repo, "b", "mine\n");
+    git(&repo, &["add", "b"]);
+    for command in [
+        "git stash -k && cargo test && git commit -m x",
+        "git stash push --keep-index && git commit -m x",
+        "git stash && git stash pop --index && git commit -m x",
+        "git stash && git stash pop && git add -A && git commit -m x",
+        "git stash && git stash pop && git commit -am x",
+        "git reset -q && git commit -am x",
+        "git restore --staged a && git commit -am x",
+        "git reset -q && git commit -m x -- a",
+        "git reset -q && git add -A",
+    ] {
+        let said = world.refusal(command);
+        assert!(said.contains("never touched: a."), "{command}: {said}");
+    }
+    for command in [
+        "git stash && git commit -m x",
+        "git stash && git stash pop && git commit -m x",
+        "git reset -q && git commit -m x -- b",
+        "git reset -q && git add b && git commit -m x",
+    ] {
+        world.passes(command);
+    }
+}
+
+#[test]
+fn a_new_file_staged_before_is_staged_again_by_a_pop_and_left_by_a_commit_of_tracked_files() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "new", "theirs\n");
+    git(&repo, &["add", "new"]);
+    world.starts();
+    write(&repo, "b", "mine\n");
+    let said = world.refusal("git stash && git stash pop && git commit -m x");
+    assert!(said.contains("never touched: new."), "{said}");
+    world.passes("git reset -q && git commit -am x");
+}
+
+#[test]
+fn with_many_files_of_its_own_a_refused_commit_says_to_name_them_in_the_commit() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "a", "theirs\n");
+    git(&repo, &["add", "a"]);
+    write(&repo, "src/d", "theirs\n");
+    world.starts();
+    let own: Vec<String> = (0..41).map(|number| format!("made/{number}")).collect();
+    for name in &own {
+        write(&repo, name, "mine\n");
+    }
+    let sweep = world.refusal("git add src/d made");
+    assert!(!sweep.contains("git commit --"), "{sweep}");
+    git(&repo, &["add", "made"]);
+    let said = world.refusal("git commit -m x");
+    assert!(said.contains("your own 41 files"), "{said}");
+    assert!(said.contains("after `git commit --`"), "{said}");
+    assert!(said.contains("without `-a`"), "{said}");
+    world.passes(&format!("git commit -m x -- {}", own.join(" ")));
+}
+
+#[test]
+fn a_mixed_file_git_does_not_track_is_to_be_read_itself() {
+    let world = World::new();
+    let repo = world.repo();
+    write(&repo, "a", "theirs\n");
+    write(&repo, "notes.md", "theirs\n");
+    world.starts();
+    write(&repo, "a", "theirs\nmine\n");
+    write(&repo, "notes.md", "theirs\nmine\n");
+    let Said::Warning(said) = world.before("git add notes.md") else {
+        panic!("no warning");
+    };
+    assert!(said.contains("Read the whole of notes.md"), "{said}");
+    assert!(!said.contains("git diff HEAD"), "{said}");
+    let Said::Warning(both) = world.before("git add a notes.md") else {
+        panic!("no warning");
+    };
+    assert!(both.contains("`git diff HEAD -- a`"), "{both}");
+    assert!(both.contains("`git add -N -- notes.md`"), "{both}");
+    world.passes("git add -N -- notes.md");
+    world.runs_the_offer(&said, "git add -N");
+    let shown = git(&repo, &["diff", "HEAD", "--", "notes.md"]);
+    assert!(shown.contains("+mine"), "{shown}");
+}
+
+#[test]
+fn a_new_file_only_marked_is_refused_once_the_call_also_commits() {
+    let world = World::new();
+    write(&world.repo(), "new", "theirs\n");
+    world.starts();
+    world.passes("git add -N new");
+    let said = world.refusal("git add -N new && git commit -am x");
+    assert!(said.contains("never touched: new."), "{said}");
 }

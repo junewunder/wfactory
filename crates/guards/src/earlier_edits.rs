@@ -14,9 +14,12 @@ const COMMITS: &str = "commit";
 const PICKS_LINES: [&str; 2] = ["--patch", "--interactive"];
 const PICKS_LINES_IN_ADD: [&str; 4] = ["-p", "-i", "-e", "--edit"];
 const PICKS_LINES_IN_COMMIT: &str = "-p";
+const MARKS_NEW_FILES: [&str; 2] = ["-N", "--intent-to-add"];
 const ENDS_THE_FLAGS: &str = "--";
 const NAMED_AT_MOST: usize = 10;
 const OFFERED_AT_MOST: usize = 40;
+const HOW_TO_COMMIT_THEM: &str =
+    "with your message before the `--` and without `-a`, which leaves out what else is staged";
 const READ_AS_A_PATTERN: [char; 4] = ['*', '?', '[', '\\'];
 
 pub fn untouched() -> Guard {
@@ -104,36 +107,182 @@ fn takes_whole_files(git_arguments: &[String]) -> bool {
             .any(|word| PICKS_LINES.contains(&word) || picks_here(word))
 }
 
+fn only_marks_new_files(git_arguments: &[String]) -> bool {
+    subcommand(git_arguments).is_some_and(|(name, arguments)| {
+        STAGES.contains(&name)
+            && arguments
+                .iter()
+                .map(String::as_str)
+                .take_while(|word| *word != ENDS_THE_FLAGS)
+                .any(|word| MARKS_NEW_FILES.contains(&word))
+    })
+}
+
+struct PutAway {
+    files: Vec<PathBuf>,
+    were_staged: BTreeSet<PathBuf>,
+    come_back_staged: BTreeSet<PathBuf>,
+}
+
 #[derive(Default)]
 struct Taken {
     staged: BTreeSet<PathBuf>,
     committed: BTreeSet<PathBuf>,
-    unstaged_by_the_call: BTreeSet<PathBuf>,
-    gone_by_the_call: BTreeSet<PathBuf>,
+    untracked: BTreeSet<PathBuf>,
+    marked: BTreeSet<PathBuf>,
+    gone_from_the_index: BTreeSet<PathBuf>,
+    gone_from_the_work_tree: BTreeSet<PathBuf>,
+    put_away: Vec<PutAway>,
 }
 
 impl Taken {
-    fn add(&mut self, act: Act, takes_whole_files: bool) {
+    fn add(&mut self, act: Act, git_arguments: &[String]) {
         match act {
-            Act::Stages { files } if takes_whole_files => {
-                for file in files {
-                    self.unstaged_by_the_call.remove(&file);
-                    if !self.gone_by_the_call.contains(&file) {
-                        self.staged.insert(file);
-                    }
+            Act::Stages {
+                files, untracked, ..
+            } if only_marks_new_files(git_arguments) => {
+                let untracked: BTreeSet<PathBuf> = untracked.into_iter().collect();
+                self.marked
+                    .extend(files.into_iter().filter(|file| untracked.contains(file)));
+            }
+            Act::Stages {
+                files,
+                already_staged,
+                untracked,
+            } if takes_whole_files(git_arguments) => {
+                let staged_again = already_staged
+                    .into_iter()
+                    .filter(|file| self.gone_from_the_index.contains(file));
+                let staged: Vec<PathBuf> = files
+                    .into_iter()
+                    .chain(staged_again)
+                    .filter(|file| !self.gone_from_the_work_tree.contains(file))
+                    .collect();
+                for file in staged {
+                    self.gone_from_the_index.remove(&file);
+                    self.staged.insert(file);
+                }
+                self.untracked.extend(untracked);
+            }
+            Act::Commits {
+                files,
+                only_as_staged,
+            } if takes_whole_files(git_arguments) => {
+                let only_as_staged: BTreeSet<PathBuf> = only_as_staged.into_iter().collect();
+                self.committed.extend(files.into_iter().filter(|file| {
+                    !self.gone_from_the_index.contains(file)
+                        || (!only_as_staged.contains(file)
+                            && !self.gone_from_the_work_tree.contains(file))
+                }));
+                self.staged.append(&mut self.marked);
+            }
+            Act::Unstages { files } => self.gone_from_the_index.extend(files),
+            Act::Discards { files } | Act::RemovesUntracked { files } => {
+                self.gone_from_the_index.extend(files.iter().cloned());
+                self.gone_from_the_work_tree.extend(files);
+            }
+            Act::Stashes(stash) => self.stashes(stash),
+            _ => {}
+        }
+    }
+
+    fn stashes(&mut self, stash: Stash) {
+        match stash {
+            Stash::Puts {
+                files,
+                still_staged,
+                come_back_staged,
+            } => self.puts_away(
+                files,
+                &still_staged.into_iter().collect(),
+                &come_back_staged,
+            ),
+            Stash::Applies {
+                entry,
+                restores_the_index,
+            } => {
+                if let Some(at) = self.place_of(entry.as_deref()) {
+                    self.brings_back(at, restores_the_index);
                 }
             }
-            Act::Commits { files } if takes_whole_files => {
-                self.committed.extend(files.into_iter().filter(|file| {
-                    !self.gone_by_the_call.contains(file)
-                        && !self.unstaged_by_the_call.contains(file)
-                }));
+            Stash::Pops {
+                entry,
+                restores_the_index,
+            } => {
+                if let Some(at) = self.place_of(entry.as_deref()) {
+                    self.brings_back(at, restores_the_index);
+                    self.put_away.remove(at);
+                }
             }
-            Act::Unstages { files } => self.unstaged_by_the_call.extend(files),
-            Act::Discards { files }
-            | Act::RemovesUntracked { files }
-            | Act::Stashes(Stash::Puts { files }) => self.gone_by_the_call.extend(files),
+            Stash::Drops { entry } => {
+                if let Some(at) = self.place_of(entry.as_deref()) {
+                    self.put_away.remove(at);
+                }
+            }
+            Stash::Clears => self.put_away.clear(),
             _ => {}
+        }
+    }
+
+    fn puts_away(
+        &mut self,
+        mut files: Vec<PathBuf>,
+        still_staged: &BTreeSet<PathBuf>,
+        come_back_staged: &[PathBuf],
+    ) {
+        files.retain(|file| {
+            !self.gone_from_the_work_tree.contains(file) || !self.gone_from_the_index.contains(file)
+        });
+        if files.is_empty() {
+            return;
+        }
+        let were_staged: BTreeSet<PathBuf> = files
+            .iter()
+            .filter(|file| !self.gone_from_the_index.contains(*file))
+            .cloned()
+            .collect();
+        self.gone_from_the_work_tree.extend(files.iter().cloned());
+        self.gone_from_the_index.extend(
+            files
+                .iter()
+                .filter(|file| !still_staged.contains(*file))
+                .cloned(),
+        );
+        self.put_away.push(PutAway {
+            come_back_staged: come_back_staged
+                .iter()
+                .filter(|file| were_staged.contains(*file))
+                .cloned()
+                .collect(),
+            were_staged,
+            files,
+        });
+    }
+
+    fn place_of(&self, entry: Option<&str>) -> Option<usize> {
+        let from_the_latest: usize = match entry {
+            None => 0,
+            Some(entry) => entry
+                .strip_prefix("stash@{")?
+                .strip_suffix('}')?
+                .parse()
+                .ok()?,
+        };
+        self.put_away.len().checked_sub(from_the_latest + 1)
+    }
+
+    fn brings_back(&mut self, at: usize, restores_the_index: bool) {
+        let put_away = &self.put_away[at];
+        let staged = if restores_the_index {
+            &put_away.were_staged
+        } else {
+            &put_away.come_back_staged
+        };
+        for file in &put_away.files {
+            self.gone_from_the_work_tree.remove(file);
+        }
+        for file in staged {
+            self.gone_from_the_index.remove(file);
         }
     }
 
@@ -158,7 +307,7 @@ fn taken_by_tree(asked: &Asked<'_>) -> anyhow::Result<BTreeMap<PathBuf, Taken>> 
         if let (Some(tree), Does::Acts(acts)) = (tree, call.does) {
             let taken = trees.entry(tree).or_default();
             for act in acts {
-                taken.add(act, takes_whole_files(&found.ran.args));
+                taken.add(act, &found.ran.args);
             }
         }
     }
@@ -238,10 +387,7 @@ fn warns_of_the_mixed(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<
                 "Changed before this session began, and again by it, so that taking the whole file takes both: {}.",
                 named(&sorted.mixed)
             ),
-            instead: format!(
-                "Read `{}`. If some of it is not yours to commit, stage only your lines with `git add -p`, or tell the person you work for that both went in.",
-                sorted.git(&["diff", "HEAD"], &sorted.mixed[..sorted.mixed.len().min(NAMED_AT_MOST)])
-            ),
+            instead: sorted.how_to_look_at_the_mixed(),
         })
     })
 }
@@ -268,6 +414,41 @@ impl Sorted<'_> {
         shell_join(&words)
     }
 
+    fn how_to_look_at_the_mixed(&self) -> String {
+        let (untracked, tracked): (Vec<&Path>, Vec<&Path>) = self
+            .mixed
+            .iter()
+            .copied()
+            .partition(|file| self.taken.untracked.contains(*file));
+        let mut says = Vec::new();
+        if !tracked.is_empty() {
+            says.push(format!(
+                "Read `{}`.",
+                self.git(
+                    &["diff", "HEAD"],
+                    &tracked[..tracked.len().min(NAMED_AT_MOST)]
+                )
+            ));
+        }
+        if !untracked.is_empty() {
+            says.push(format!(
+                "Read the whole of {}: git does not track it yet, so `git diff` shows nothing of it, and `git add -p` offers its lines only after `{}`.",
+                named(&untracked),
+                self.git(&["add", "-N"], &untracked[..untracked.len().min(NAMED_AT_MOST)])
+            ));
+        }
+        says.push(String::from(
+            "If some of it is not yours to commit, stage only your lines with `git add -p`, or tell the person you work for that both went in.",
+        ));
+        says.join(" ")
+    }
+
+    fn commit_would_take_the_untouched(&self) -> bool {
+        self.untouched
+            .iter()
+            .any(|file| self.taken.committed.contains(*file))
+    }
+
     fn how_to_take_only_its_own(&self) -> String {
         let mut says = Vec::new();
         if self.own.is_empty() {
@@ -280,6 +461,11 @@ impl Sorted<'_> {
                 self.own.len(),
                 named(&self.own)
             ));
+            if self.commit_would_take_the_untouched() {
+                says.push(format!(
+                    "Then commit by naming the same files after `git commit --`, {HOW_TO_COMMIT_THEM}."
+                ));
+            }
         } else {
             says.push(self.the_lines());
         }
@@ -311,14 +497,11 @@ impl Sorted<'_> {
             })
             .collect();
         let adds = self.git(&["add"], &can_be_added);
-        let is_in_the_commit = |file: &&Path| self.taken.committed.contains(*file);
-        if !self.untouched.iter().any(is_in_the_commit) {
+        if !self.commit_would_take_the_untouched() {
             return format!("Take only your own: `{adds}`.");
         }
         let commits = self.git(&["commit"], &self.own);
-        let commits = format!(
-            "`{commits}`, with your message before the `--` and without `-a`, which leaves out what else is staged"
-        );
+        let commits = format!("`{commits}`, {HOW_TO_COMMIT_THEM}");
         if can_be_added.is_empty() {
             format!("Commit only your own: {commits}.")
         } else {

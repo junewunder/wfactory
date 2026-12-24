@@ -404,7 +404,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `crates/guards` holds ready-made ones.
      Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
      They need `first_look::HANDLER` on `Factory::on_hook` and say nothing without its record, about a file whose answer is `NotKnown`, about `git add -p`, or where the shell's folder cannot be told.
-     They read each git command against the files as they are before the call, so a path unstaged and then staged again by a sweep in one call is missed.
+     They read the files as they are before the call and follow what its git commands stash, bring back, unstage and discard from there.
+     A file staged before the session and edited again after that counts as gone once the call discards the later edit with `git checkout --` or `git restore`, though its staged part is still there to commit.
+     They resolve every file a sweep would take, so give `hook_limits.before_tool` more time where large untracked folders lie in the checkout: over the limit the sweep goes through.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, or `ran_in_folders` when the folder a `cd` left it in matters, never by searching its text: a commit message or a heredoc can hold the same words.
      What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
