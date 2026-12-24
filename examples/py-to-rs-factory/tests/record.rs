@@ -352,9 +352,16 @@ const ASKS_TEXTS: &str =
     "from . import texts\n\ndef asked(given: int):\n    return texts.show(given)\n";
 
 fn asked_in(files: &[(&str, &str)]) -> Described {
+    asked_in_linked(files, &[])
+}
+
+fn asked_in_linked(files: &[(&str, &str)], links: &[(&str, &str)]) -> Described {
     let desk = Desk::empty();
     for (path, contents) in files {
         desk.write(&format!("src/{path}"), contents);
+    }
+    for (link, target) in links {
+        std::os::unix::fs::symlink(target, desk.path(&format!("src/{link}"))).unwrap();
     }
     Bench::default()
         .describe(&desk.path("src"))
@@ -497,6 +504,89 @@ fn a_file_that_may_import_by_a_computed_name_counts_every_file_of_the_library() 
                 "vendored/thing.py"
             ],
             "{way}"
+        );
+    }
+}
+
+const ASKS_SHARED: &str =
+    "from shared.numbers import double\n\ndef asked(given: int):\n    return double(given)\n";
+
+#[test]
+fn a_package_behind_a_link_has_its_files_in_the_header_and_an_edit_to_one_changes_its_line() {
+    let with = |numbers: &str| {
+        asked_in_linked(
+            &[
+                ("kit/asked.py", ASKS_SHARED),
+                ("../shared/__init__.py", ""),
+                ("../shared/numbers.py", numbers),
+                ("../shared/unrelated.py", ""),
+            ],
+            &[("shared", "../shared")],
+        )
+    };
+    let before = with(NUMBERS);
+    assert!(
+        before
+            .files
+            .keys()
+            .eq(["kit/asked.py", "shared/__init__.py", "shared/numbers.py"])
+    );
+    let edited = with(&NUMBERS.replace("* 2", "* 3"));
+    assert_eq!(changed(&before, &edited), ["shared/numbers.py"]);
+}
+
+#[test]
+fn a_file_that_may_import_by_a_computed_name_counts_the_files_behind_a_link() {
+    let asked = asked_in_linked(
+        &[
+            (
+                "kit/asked.py",
+                "import importlib\n\ndef asked(given: int):\n    return importlib.import_module('shared.numbers').double(given)\n",
+            ),
+            ("../shared/numbers.py", NUMBERS),
+        ],
+        &[("shared", "../shared")],
+    );
+    assert!(asked.files.keys().eq(["kit/asked.py", "shared/numbers.py"]));
+}
+
+#[test]
+fn a_link_back_to_a_folder_above_it_ends_and_an_import_through_it_counts_every_file() {
+    let with = |asked: &str| -> Vec<String> {
+        asked_in_linked(
+            &[
+                ("kit/asked.py", asked),
+                ("kit/numbers.py", NUMBERS),
+                ("shared/numbers.py", NUMBERS),
+                ("unrelated.py", ""),
+            ],
+            &[
+                ("kit/again", ".."),
+                ("kit/itself", "."),
+                ("shared/up", "../.."),
+            ],
+        )
+        .files
+        .into_keys()
+        .collect()
+    };
+    assert_eq!(with(ASKS_SHARED), ["kit/asked.py", "shared/numbers.py"]);
+    let every_file = [
+        "kit/asked.py",
+        "kit/numbers.py",
+        "shared/numbers.py",
+        "unrelated.py",
+    ];
+    for import in [
+        "from kit.again.shared.numbers import double",
+        "from .itself.numbers import double",
+        "from shared.up.src.shared.numbers import double",
+        "from kit import *",
+    ] {
+        assert_eq!(
+            with(&ASKS_SHARED.replace("from shared.numbers import double", import)),
+            every_file,
+            "{import}"
         );
     }
 }

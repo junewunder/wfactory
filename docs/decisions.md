@@ -901,6 +901,7 @@ When an unstable function gives only exceptions twice alike, those are dropped t
 Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
 So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
 A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Folders behind links count too.
 Data files the library reads, installed packages and environment variables are not covered.
 The cost: an edit to an unrelated function in one of those files asks for the recording again.
 

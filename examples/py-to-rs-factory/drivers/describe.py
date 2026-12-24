@@ -68,13 +68,29 @@ class File:
         return "\n".join(lines).encode()
 
 
+def walked(folder):
+    paths = []
+    links_back = []
+    entered = {folder: {folder.resolve()}}
+    for parent, folders, names in folder.walk(follow_symlinks=True):
+        paths += [parent / name for name in names]
+        inner = [parent / name for name in folders if name != "__pycache__"]
+        links_back += [path for path in inner if path.resolve() in entered[parent]]
+        new = [path for path in inner if path.resolve() not in entered[parent]]
+        entered.update({path: entered[parent] | {path.resolve()} for path in new})
+        folders[:] = [path.name for path in new]
+    return sorted(paths), links_back
+
+
 class Library:
     def __init__(self, folder):
+        paths, links_back = walked(folder)
         self.files = [
             File(folder, path)
-            for path in sorted(folder.rglob("*"))
-            if path.name.endswith(SUFFIXES) and path.is_file() and "__pycache__" not in path.parts
+            for path in paths
+            if path.name.endswith(SUFFIXES) and path.is_file()
         ]
+        self.links_back = {".".join(path.relative_to(folder).parts) for path in links_back}
         self.modules = {}
         for file in self.files:
             if file.module and not file.is_hidden_by_a_package:
@@ -89,11 +105,14 @@ class Library:
             imported = waiting.pop()
             if imported.endswith(EVERY_SUBMODULE):
                 package = imported.removesuffix("*")
-                waiting += [name for name in self.modules if name.startswith(package)]
+                known = [*self.modules, *self.links_back]
+                waiting += [name for name in known if name.startswith(package)]
             for name in with_packages(imported):
                 if name in seen:
                     continue
                 seen.add(name)
+                if name in self.links_back:
+                    return self.files
                 for file in self.modules.get(name, []):
                     if file.may_import_any_file:
                         return self.files
