@@ -59,6 +59,17 @@ fn one_session(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
+fn path_with_the_workers_installed(harness: &Harness) -> String {
+    let programs = harness.dir.path().join("programs");
+    if !programs.exists() {
+        std::fs::create_dir(&programs).unwrap();
+        for worker in ["claude", "codex"] {
+            std::os::unix::fs::symlink("/bin/sh", programs.join(worker)).unwrap();
+        }
+    }
+    programs.display().to_string()
+}
+
 fn work(harness: &Harness, worker: &dyn Worker, mode: Mode) -> Vec<lane::Settled> {
     work_with(harness, worker, mode, one_session)
 }
@@ -73,6 +84,10 @@ fn work_with(
     let mut setup = harness.setup(&mut store, worker);
     setup.settings.usage_file = Some(usage_path(harness));
     setup.settings.tools_command = Some(vec!["wf".into(), "mcp".into()]);
+    setup.passed_env.insert(
+        String::from("PATH"),
+        path_with_the_workers_installed(harness),
+    );
     let programs = Programs::new().with("unit", program);
     lane::work(&mut setup, &programs, mode).unwrap()
 }
@@ -161,7 +176,12 @@ fn first_starts_fail(
     error: impl Fn(&JobSpec) -> StartError + Send + Sync + 'static,
 ) {
     let tried = AtomicUsize::new(0);
+    let installed = path_with_the_workers_installed(harness);
     harness.os.refuse_start(move |spec| {
+        assert_eq!(
+            spec.env["PATH"], installed,
+            "a refused start is read by whether its program is on this PATH, so it must not be the machine's"
+        );
         (tried.fetch_add(1, Ordering::SeqCst) < failing).then(|| error(spec))
     });
 }
