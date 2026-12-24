@@ -67,7 +67,7 @@ const STEPS: &[Step] = &[
     Step::reads("docs lint", docs_lint::check),
     Step::reads("experiment records", experiment_records::check),
     Step::reads("guidance citations", citation_lint::check),
-    Step::reads("pinned texts", pinned_texts::check),
+    Step::reads_commits_too("pinned texts", pinned_texts::check),
     Step::reads("test budgets", test_run::budgets::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
@@ -79,10 +79,10 @@ const STEPS: &[Step] = &[
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds("tests", test_run::run_what_changed),
+    Step::builds_and_reads_commits("tests", test_run::run_what_changed),
 ];
 
-const EVERY_TEST: Step = Step::builds("tests", test_run::run_every_test);
+const EVERY_TEST: Step = Step::builds_and_reads_commits("tests", test_run::run_every_test);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Does {
@@ -134,6 +134,27 @@ impl Step {
             reads_commits: false,
             run,
         }
+    }
+
+    const fn builds_and_reads_commits(
+        name: &'static str,
+        run: fn(&Path) -> anyhow::Result<()>,
+    ) -> Step {
+        Step {
+            reads_commits: true,
+            ..Step::builds(name, run)
+        }
+    }
+
+    fn run(&self, root: &Path) -> anyhow::Result<()> {
+        let (ran, read_commits) = files::and_whether_it_read_commits(|| (self.run)(root));
+        ran?;
+        if read_commits && !self.reads_commits {
+            bail!(
+                "this step reads commits and its line in STEPS does not say so, so a full check would leave it out after a quick pass on the same files at another commit, where it may find something else: write the line in xtask/src/main.rs with Step::reads_commits_too"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -341,7 +362,7 @@ fn run_steps<'a>(
             break;
         }
         println!("xtask {verb}: {}", step.name);
-        if let Err(error) = (step.run)(root) {
+        if let Err(error) = step.run(root) {
             failed.push((step, error));
         }
     }
@@ -554,6 +575,31 @@ mod tests {
             Step::builds("cargo test", leaves_a_build),
         ]);
         assert!(error.is_some() && !built, "{error:?}");
+    }
+
+    #[test]
+    fn a_step_that_reads_commits_is_refused_until_its_line_says_so() {
+        type Reads = fn(&Path) -> anyhow::Result<()>;
+        let reads_commits: [Reads; 3] = [
+            |root| machine_first::default_branch_refs(root).map(drop),
+            |root| machine_first::asked(root, &["show", "main:AGENTS.md"]).map(drop),
+            |root| files::read_git(root, &["status", "--porcelain"]).map(drop),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        files::tests::git(root.path(), &["init", "-q"]).unwrap();
+        let ran = |step: Step| run_steps(root.path(), QUICK, &[step], None);
+        for reads in reads_commits {
+            let refused = ran(Step::reads("made-up lint", reads)).unwrap_err();
+            assert!(
+                refused.to_string().contains("Step::reads_commits_too"),
+                "{refused}"
+            );
+            ran(Step::reads_commits_too("made-up lint", reads)).unwrap();
+        }
+        ran(Step::reads("made-up lint", |root| {
+            files::with_extension(root, "rs").map(drop)
+        }))
+        .unwrap();
     }
 
     const SAMPLE: &[Step] = &[
