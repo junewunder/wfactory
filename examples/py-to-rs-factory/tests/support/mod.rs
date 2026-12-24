@@ -21,6 +21,25 @@ pub const FOUND: &str = "found/catalogue.page_count.page_count";
 pub const SOURCE: &str = "src/catalogue/page_count.py";
 pub const NO_PAGES: &str = "raises ZeroDivisionError";
 
+pub const RULINGS: &str = "rulings/catalogue.page_count.page_count";
+pub const RULED: &str = "whole 0";
+pub const OWNERS_WORDS: &str = "an empty page holds nothing, so there are none";
+
+pub const ASKS: &str = r#"
+opens="$(grep -o '@FUNCTION@ at [0-9a-f]*: ' "$WF_PROMPT_FILE" | head -n 1)"
+{
+cat <<'ASK'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"worker","version":"0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+ASK
+sed "s/@OPENS@/$opens/" <<'ASK'
+@CALL@
+ASK
+} | '@FACTORY@' mcp > "$root/seen/asked.$round"
+eval "$WF_SUBMIT --outcome needs --report 'asked the owner'"
+exit 0
+"#;
+
 pub const WORKER: &str = r#"#!/bin/bash
 set -eu
 root='@ROOT@'
@@ -143,6 +162,17 @@ pub fn table_of(recording: &str) -> String {
     )
 }
 
+pub fn forged(input: &str, answer: &str) -> String {
+    let ruling = json!({
+        "question": 1,
+        "source": "0123456789ab",
+        "chose": "No pages",
+        "words": OWNERS_WORDS,
+        "wants": {"answers": {input: answer}},
+    });
+    json!({"function": PAGE_COUNT, "rulings": [ruling]}).to_string()
+}
+
 impl World {
     pub fn unrecorded() -> World {
         let dir = tempfile::tempdir().unwrap();
@@ -181,15 +211,18 @@ impl World {
         }
     }
 
+    pub fn factory(&self) -> &'static str {
+        match self.left_out {
+            None => FACTORY,
+            Some(_) => FACTORY_WITHOUT_A_CHECK,
+        }
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = match self.left_out {
-            None => command_in_world(FACTORY, &self.root),
-            Some(check) => {
-                let mut command = command_in_world(FACTORY_WITHOUT_A_CHECK, &self.root);
-                command.env(CHECK_LEFT_OUT_ENV, check);
-                command
-            }
-        };
+        let mut command = command_in_world(self.factory(), &self.root);
+        if let Some(check) = self.left_out {
+            command.env(CHECK_LEFT_OUT_ENV, check);
+        }
         command
             .args(args)
             .current_dir(&self.repo)
@@ -373,5 +406,50 @@ impl World {
         lane.kill().unwrap();
         lane.wait().unwrap();
         std::fs::write(self.root.join(format!("passed {point}")), "").unwrap();
+    }
+
+    pub fn odd_input(&self) -> String {
+        let recording = Recording::read(&self.landed(RECORDING)).unwrap();
+        let mut odd = recording.cases.iter();
+        let odd = odd.find(|case| case.answer == NO_PAGES).unwrap();
+        written_input(&odd.input)
+    }
+
+    pub fn asks_about(&self, round: usize, input: &str) {
+        let option = |key: &str, label: &str, changes: &str| json!({"key": key, "label": label, "changes": changes});
+        let options = [
+            option(
+                "original",
+                "Raise as it does",
+                &format!("{input}\t=> {NO_PAGES}"),
+            ),
+            option("none", "No pages", &format!("{input}\t=> {RULED}")),
+            option("waive", "No port", "nothing calls it"),
+        ];
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "ask_owner", "arguments": {
+                "question": "@OPENS@what should it answer?",
+                "detail": format!("{input} raises ZeroDivisionError"),
+                "options": options,
+            }},
+        });
+        self.edit(
+            round,
+            &ASKS
+                .replace("@FUNCTION@", PAGE_COUNT)
+                .replace("@FACTORY@", self.factory())
+                .replace("@CALL@", &call.to_string()),
+        );
+    }
+
+    pub fn asks_and_hears(&self, input: &str, key: &str) {
+        self.asks_about(1, input);
+        self.add(PAGE_COUNT);
+        self.lane();
+        self.stands("waiting");
+        self.json(&["tracker", "answer", "q:1", key, "--note", OWNERS_WORDS]);
     }
 }

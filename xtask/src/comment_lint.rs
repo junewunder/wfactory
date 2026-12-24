@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, strip_shebang, tokenize};
+
+use crate::files;
 
 pub const MESSAGE: &str = "comments are not allowed in this repo. Say it with a name, a type, a test or an error message. The reason for a change goes in its commit message.";
 
@@ -49,6 +52,18 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<CommentAt>> {
         }
     }
     Ok(found)
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for comment in &found {
+        eprintln!("{}:{}", comment.path.display(), comment.line);
+    }
+    bail!(MESSAGE)
 }
 
 #[cfg(test)]

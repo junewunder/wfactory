@@ -974,10 +974,12 @@ pub fn open_after(
     loop {
         match open_once(path, id_if_new, open_run, before) {
             Err(Error::Sqlite(error))
-                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && tried < tries =>
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && tried < tries
+                    && !os::has_waited_long_enough() =>
             {
                 tried += 1;
-                std::thread::sleep(OPEN_RETRY);
+                os::wait_while_busy(OPEN_RETRY);
             }
             opened => return opened,
         }
@@ -1290,6 +1292,32 @@ ALTER TABLE run ADD COLUMN environment TEXT
   CHECK (environment IS NULL OR (length(environment) = 64 AND environment NOT GLOB '*[^0-9a-f]*'));
 ALTER TABLE run ADD COLUMN environment_at INTEGER
   CHECK ((environment IS NULL) = (environment_at IS NULL) AND (environment_at IS NULL OR environment_at >= started_at));
+",
+        then: None,
+    },
+    Migration {
+        name: "opened_session",
+        sql: "
+CREATE TABLE opened_session (
+  id INTEGER PRIMARY KEY,
+  app TEXT NOT NULL CHECK (length(app) > 0),
+  session TEXT NOT NULL CHECK (length(session) > 0),
+  thread TEXT CHECK (thread IS NULL OR length(thread) > 0),
+  checkout TEXT NOT NULL CHECK (length(checkout) > 0),
+  state TEXT NOT NULL,
+  reached_by TEXT NOT NULL CHECK (reached_by IN ('hooks', 'tools', 'both')),
+  started_at INTEGER NOT NULL,
+  seen_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK ((ended_at IS NOT NULL) = (state = 'ended')),
+  pid INTEGER,
+  process_started INTEGER CHECK ((process_started IS NULL) = (pid IS NULL)),
+  UNIQUE (app, session)
+) STRICT;
+CREATE INDEX opened_session_open ON opened_session(pid) WHERE state = 'open';
+CREATE TRIGGER opened_session_keeps_who_it_is BEFORE UPDATE OF id, app, session, started_at ON opened_session
+BEGIN
+  SELECT RAISE(ABORT, 'an opened session keeps its app, its id there and its start: a session with another id is a new row');
+END;
 ",
         then: None,
     },

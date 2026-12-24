@@ -8,7 +8,8 @@ use wf::{Cx, Factory, NewUnit, On, Outcome, Standing, Stands, Stop, Unit, UnitId
 
 use crate::compare::usable_recording;
 use crate::land_recordings;
-use crate::port::{self, port_path, recording_path, shown};
+use crate::port::{self, port_path, recording_path, rulings_path, shown};
+use crate::rulings_said::{read_if_there, usable_rulings};
 use crate::{
     Bench, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
     Standing as RecordingStanding,
@@ -25,6 +26,8 @@ struct Seen {
     to_port: Vec<ToPort>,
     to_record: BTreeMap<String, String>,
     recorded_from: String,
+    waived: BTreeMap<String, String>,
+    has_a_port: BTreeSet<String>,
     cannot_be_ported: Vec<LeftOut>,
     labels: Vec<String>,
     priority: i64,
@@ -91,7 +94,7 @@ fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         });
     }
     Ok(Outcome::Finished {
-        note: note(&filed, &ended, now.left_out(asked_last)),
+        note: note(&filed, &ended, &now, now.left_out(asked_last)),
     })
 }
 
@@ -137,7 +140,7 @@ fn file_port(
     let body = match callees.is_empty() {
         true => String::new(),
         false => format!(
-            "It calls functions whose ports have landed. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
+            "It calls functions whose ports have landed, except that one the owner waived has no port. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
             callees
                 .iter()
                 .map(|(callee, _)| format!("- `{callee}` in {}\n", port_path(callee)))
@@ -161,7 +164,12 @@ fn file_port(
     )
 }
 
-fn note(filed: &BTreeMap<&str, UnitId>, ended: &[Standing], mut left_out: Vec<String>) -> String {
+fn note(
+    filed: &BTreeMap<&str, UnitId>,
+    ended: &[Standing],
+    now: &Seen,
+    mut left_out: Vec<String>,
+) -> String {
     let mut ported = Vec::new();
     for (function, id) in filed {
         let stands = ended
@@ -169,7 +177,14 @@ fn note(filed: &BTreeMap<&str, UnitId>, ended: &[Standing], mut left_out: Vec<St
             .find(|standing| standing.on == On::Unit(*id))
             .map(|standing| &standing.stands);
         match stands {
-            Some(Stands::Done { .. }) => ported.push(*function),
+            Some(Stands::Done { .. }) => match now.waived.get(*function) {
+                Some(waiver) => left_out.push(format!("{function}: {waiver}")),
+                None if now.has_a_port.contains(*function) => ported.push(*function),
+                None => left_out.push(format!(
+                    "{function}: unit {id} ended, but {} is not there",
+                    port_path(function)
+                )),
+            },
             Some(other) => left_out.push(format!("{function}: its port is {other}")),
             None => left_out.push(format!("{function}: its port has not ended")),
         }
@@ -201,6 +216,8 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
     let library = bench.describe(&sources).map_err(anyhow::Error::msg)?;
     let mut to_port = Vec::new();
     let mut to_record = BTreeMap::new();
+    let mut waived = BTreeMap::new();
+    let mut has_a_port = BTreeSet::new();
     let mut cannot_be_ported = Vec::new();
     let mut recorded_from = BTreeMap::new();
     for listed in listing.names().filter(|listed| can_be_a_function(listed)) {
@@ -228,12 +245,22 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
             Path::new(&path),
             &function,
             Path::new(SOURCES),
-        ) {
-            Ok(_) => to_port.push(ToPort {
-                calls: listed.calls.iter().map(|name| original(name)).collect(),
-                recording: digest(written.as_bytes()),
-                function,
-            }),
+        )
+        .and_then(|_| waiver(tree, &function))
+        {
+            Ok(waiver) => {
+                if let Some(waiver) = waiver {
+                    waived.insert(function.clone(), waiver);
+                }
+                if tree.join(port_path(&function)).is_file() {
+                    has_a_port.insert(function.clone());
+                }
+                to_port.push(ToPort {
+                    calls: listed.calls.iter().map(|name| original(name)).collect(),
+                    recording: digest(written.as_bytes()),
+                    function,
+                });
+            }
             Err(why) => cannot_be_ported.push(LeftOut {
                 name: function,
                 why: shown(why),
@@ -250,10 +277,23 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
         to_port,
         to_record,
         recorded_from: digest(recorded_from.to_string().as_bytes()),
+        waived,
+        has_a_port,
         cannot_be_ported,
         labels: unit.labels.clone(),
         priority: unit.priority,
     })
+}
+
+fn waiver(tree: &Path, function: &str) -> anyhow::Result<Option<String>> {
+    let path = rulings_path(function);
+    let rulings = usable_rulings(read_if_there(&tree.join(&path))?, &path, function)?;
+    Ok(rulings.waiver().map(|ruling| {
+        format!(
+            "the owner waived it (q:{}): {:?}",
+            ruling.question, ruling.words
+        )
+    }))
 }
 
 fn can_be_a_function(listed: &Listed) -> bool {

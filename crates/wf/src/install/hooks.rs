@@ -5,13 +5,14 @@ use serde_json::{Map, Value, json};
 use super::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, Install, Planned, Written, read_json_object};
 
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
-const CLAUDE_EVENTS: [&str; 6] = [
+const CLAUDE_EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "PostToolUseFailure",
     "Stop",
+    "SessionEnd",
 ];
 
 impl Install {

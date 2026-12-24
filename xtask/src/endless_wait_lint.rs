@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use anyhow::bail;
 use regex::Regex;
 
+use crate::files;
 use crate::program_lint::{is_crate_or_example, is_test_file};
 use crate::test_items::{Word, regions, words};
 
@@ -143,6 +145,19 @@ pub fn scan(root: &Path, sources: &[PathBuf], scripts: &[PathBuf]) -> anyhow::Re
         }));
     }
     Ok(found)
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let sources = files::with_extension(root, "rs")?;
+    let scripts = files::with_extension(root, "sh")?;
+    let found = scan(root, &sources, &scripts)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for waits in &found {
+        eprintln!("{}:{}", waits.path.display(), waits.line);
+    }
+    bail!(MESSAGE)
 }
 
 #[cfg(test)]

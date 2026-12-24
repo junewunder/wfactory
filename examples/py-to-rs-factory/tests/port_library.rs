@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{FUNCTIONS, seed};
+use py_to_rs_factory::{Bench, FUNCTIONS, Ruling, Rulings, Wants, seed, short_source};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -133,6 +133,28 @@ impl World {
         assert_ne!(changed, source);
         std::fs::write(path, changed).unwrap();
         self.answer(PAGE_COUNT, &right(PAGE_COUNT).replace(FILLED, "items"));
+    }
+
+    fn waive(&self, function: &str, words: &str) {
+        let library = Bench::default().describe(&self.repo.join("src")).unwrap();
+        let described = library
+            .functions
+            .iter()
+            .find(|described| described.original() == function)
+            .unwrap();
+        let mut rulings = Rulings::none(function);
+        rulings.add(Ruling {
+            question: 7,
+            source: short_source(&described.source),
+            chose: String::from("No port"),
+            words: String::from(words),
+            wants: Wants::Waived,
+        });
+        let folder = self.repo.join("rulings");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(function.replace(':', "."));
+        std::fs::write(file, rulings.written().unwrap()).unwrap();
+        self.push("the owner waived a function");
     }
 
     fn write_script(&self, name: &str, script: &str) {
@@ -490,6 +512,53 @@ fn a_parent_given_another_priority_and_label_while_it_waits_carries_on() {
     };
     assert_eq!(filed_with("recordings"), (json!(0), json!([])));
     assert_eq!(filed_with("port"), (json!(5), json!(["urgent"])));
+}
+
+#[test]
+fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_is_ported() {
+    let world = World::of(&[PAGE_COUNT, PRICE_EACH, COST_PER_PAGE], &[]);
+    world.waive(PRICE_EACH, "the shop prices by hand");
+    let finished = world.finish();
+    assert_eq!(world.asked(), [COST_PER_PAGE, PAGE_COUNT]);
+    let note = format!(
+        "ported {COST_PER_PAGE}, {PAGE_COUNT}\\nnot ported:\\n- {PRICE_EACH}: the owner waived it (q:7): "
+    );
+    assert!(finished.contains(&note), "{finished}");
+    let told = std::fs::read_to_string(world.root.join(format!("prompt {COST_PER_PAGE}")));
+    assert!(
+        told.unwrap()
+            .contains("one the owner waived has no port. The port")
+    );
+}
+
+#[test]
+fn a_function_whose_waiver_is_taken_out_after_its_unit_ended_is_not_named_as_ported() {
+    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[]);
+    world.waive(PAGE_COUNT, "the shop counts by hand");
+    world.recorded_and_ports_filed();
+    let ports_ended = || {
+        let units = world.units();
+        let mut ports = units.iter().filter(|unit| unit["kind"] == "port");
+        ports.all(|unit| unit["state"] == "done")
+    };
+    for _ in 0..6 {
+        if !ports_ended() {
+            world.lane();
+            world.lander();
+        }
+    }
+    assert!(ports_ended());
+    assert_ne!(world.state(PARENT), "done");
+    let ruling = format!("rulings/{}", PAGE_COUNT.replace(':', "."));
+    std::fs::remove_file(world.repo.join(ruling)).unwrap();
+    world.push("the owner took the waiver out");
+
+    let finished = world.finish();
+    assert_eq!(world.asked(), [TEXT_KEY]);
+    let ported = format!("ported {TEXT_KEY}\\nnot ported:\\n- {PAGE_COUNT}: unit ");
+    assert!(finished.contains(&ported), "{finished}");
+    let missing = format!(" ended, but {} is not there", port_of(PAGE_COUNT));
+    assert!(finished.contains(&missing), "{finished}");
 }
 
 #[test]

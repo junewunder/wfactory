@@ -1488,13 +1488,20 @@ fn up_holding_claims_moves_a_busy_run_once_its_session_is_through_and_the_new_bu
     until(&kept, "the queued unit lands", || {
         kept.unit(2)["state"] == "done"
     });
-    let worked_by = |unit: i64, build: &Value| {
+    let steps_of_another_build = |steps: &str, build: &Value| {
         kept.sql(&format!(
-            "SELECT count(*) FROM effect WHERE unit = {unit} AND build IS NOT '{}'",
+            "SELECT count(*) FROM effect WHERE {steps} AND build IS NOT '{}'",
             build.as_str().unwrap()
-        )) == 0
+        ))
     };
-    assert!(worked_by(1, &first["build"]) && worked_by(2, &moved["build"]));
+    let until_its_session_is_through =
+        "unit = 1 AND seq <= (SELECT max(seq) FROM effect WHERE unit = 1 AND kind = 'session')";
+    assert_eq!(
+        steps_of_another_build(until_its_session_is_through, &first["build"]),
+        0,
+        "the old build works unit 1 until its session is through; either build may land it"
+    );
+    assert_eq!(steps_of_another_build("unit = 2", &moved["build"]), 0);
     assert_eq!(kept.sql("SELECT count(*) FROM attempt_not_counted"), 0);
     assert!(kept.status()["claims_held"].is_null());
     kept.json(&["down", "--now"]);
