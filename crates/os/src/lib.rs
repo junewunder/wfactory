@@ -61,7 +61,7 @@ pub use crate::promised::{
     PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
-pub use crate::run::{call_began, version_of, version_on_path};
+pub use crate::run::{call_began, run, version_of, version_on_path};
 pub use crate::scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
 };

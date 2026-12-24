@@ -96,6 +96,7 @@ fn holder_from_hex(hex: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerScope {
     pub server: String,
+    pub took_over_from: Vec<String>,
     pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
@@ -115,6 +116,7 @@ impl OwnerScope {
     pub fn new(checkout: PathBuf, may_start: Vec<Run>, holder: Option<String>) -> OwnerScope {
         OwnerScope {
             server: fresh_server_id(),
+            took_over_from: Vec::new(),
             holder,
             checkout,
             may_start,
@@ -124,6 +126,13 @@ impl OwnerScope {
 
     pub fn with_checks(self, may_run: Vec<RunCheck>) -> OwnerScope {
         OwnerScope { may_run, ..self }
+    }
+
+    pub fn taking_over_from(self, servers: Vec<String>) -> OwnerScope {
+        OwnerScope {
+            took_over_from: servers,
+            ..self
+        }
     }
 
     fn offers(&self) -> Vec<Run> {
@@ -317,14 +326,14 @@ impl OwnerScope {
     fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
         let mut started = Vec::new();
         let prefix = match &self.holder {
-            Some(_) => String::from(OwnerJobTag::PREFIX),
-            None => OwnerJobTag::of_server(&self.server),
+            None if self.took_over_from.is_empty() => OwnerJobTag::of_server(&self.server),
+            None | Some(_) => String::from(OwnerJobTag::PREFIX),
         };
         for job in Jobs::new(runner.store, runner.os).tagged_from(&prefix)? {
             let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
                 continue;
             };
-            let ours = tag.server == self.server;
+            let ours = tag.server == self.server || self.took_over_from.contains(&tag.server);
             let taken_over = !ours
                 && self.holder.is_some()
                 && tag.holder == self.holder
