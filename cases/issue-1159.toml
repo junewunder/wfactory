@@ -1,0 +1,133 @@
+title = "A lane whose landing queue is full looks at no issue and makes no claim commit"
+unit = "github:junewunder/wfactory#1159"
+goal = "github:junewunder/wfactory#1145"
+attempt = 1
+base = "7422bd0c1133cd033ad4f4673c1d11f8a0b31d22"
+landed = "9182dbb76c86470e53668d6e18dc70a77abc19a3"
+split = "development"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "issue_fence",
+    "-p",
+    "lane",
+]
+time_limit = "30m"
+files = ["crates/lane/tests/issue_fence.rs"]
+
+[sealed_check.results]
+names = [
+    "a_bad_answer_is_never_shared_and_a_shared_open_issue_is_checked_again_after_claiming",
+    "a_branch_whose_pull_request_was_closed_is_taken_over_by_exactly_one_of_two_takers",
+    "a_branch_with_a_pull_request_the_look_cannot_see_is_passed_over_without_a_unit",
+    "a_claim_merged_in_beside_the_units_own_does_not_outrank_it",
+    "a_claim_pushed_again_in_a_takeover_carries_the_takeovers_date",
+    "a_closed_pull_request_from_a_fork_does_not_give_away_a_young_claim",
+    "a_factorys_own_holds_do_not_replace_the_hold_on_another_accounts_issue",
+    "a_fenced_unit_whose_issue_closed_while_it_waited_in_the_queue_is_set_aside_and_closes_its_draft",
+    "a_fenced_unit_whose_kept_work_conflicted_lands_by_a_push_on_the_first_round",
+    "a_fenced_units_local_work_not_on_its_new_start_is_kept_on_the_branch",
+    "a_fork_that_closes_an_issue_holds_it_but_its_branch_name_is_in_no_refusal_and_no_log",
+    "a_forks_pull_request_from_a_branch_of_the_units_name_is_never_taken_for_the_units_own",
+    "a_holder_whose_claim_another_claim_sits_on_has_lost_the_branch",
+    "a_hook_cannot_write_to_the_store_and_the_lane_still_claims_after_it_tried",
+    "a_hook_that_fails_holds_nothing_and_says_so_in_the_log",
+    "a_lane_finding_the_issue_closed_after_claiming_it_drops_it_before_pushing_or_opening_a_draft",
+    "a_lane_for_queued_units_with_nothing_queued_stops_beside_a_full_landing_queue",
+    "a_lane_idling_beside_an_issue_held_elsewhere_looks_at_it_once_in_the_minute",
+    "a_lane_keeps_the_five_minute_wait_between_the_factorys_single_polls",
+    "a_lane_limited_to_a_label_waits_beside_a_listed_issue_and_finishes_its_unit_once_merged",
+    "a_lane_passes_over_an_issue_with_someone_elses_pull_request_and_works_the_next",
+    "a_lane_passes_over_the_issue_the_factory_holds_and_takes_it_once_the_hook_lets_go",
+    "a_lane_reads_on_only_until_a_page_gives_it_an_issue_to_take",
+    "a_lane_takes_issues_by_their_units_priority_then_by_number",
+    "a_lane_takes_the_branch_off_a_tree_it_does_not_own_and_leaves_the_tree_be",
+    "a_lane_that_loses_the_last_place_during_its_look_claims_nothing",
+    "a_lane_waiting_out_held_issues_looks_again_once_a_queued_unit_is_prioritized",
+    "a_lane_waiting_out_issues_held_elsewhere_takes_a_unit_added_here_at_its_next_idle_poll",
+    "a_lane_whose_every_listed_issue_is_held_elsewhere_asks_github_nothing_more_for_five_minutes",
+    "a_lane_whose_every_listed_issue_is_held_elsewhere_looks_again_after_five_minutes",
+    "a_lane_whose_landing_queue_is_full_looks_at_no_issue_until_a_place_is_free",
+    "a_lane_whose_next_page_fails_looks_again_at_its_next_poll",
+    "a_listing_stops_at_its_limit_of_pages_and_says_it_is_not_complete",
+    "a_listing_to_show_leaves_out_the_titles_and_bodies_other_accounts_wrote",
+    "a_missing_start_escalates_that_unit_and_the_take_goes_on_to_the_next_issue",
+    "a_prioritized_issue_past_the_listing_limit_is_still_taken_first",
+    "a_prioritized_issue_that_is_blocked_or_held_elsewhere_is_passed_over",
+    "a_pull_request_in_another_repository_that_cannot_be_read_is_not_named_in_the_error",
+    "a_pull_request_inside_another_repository_holds_the_issue_and_none_of_its_names_are_shown",
+    "a_push_landing_carries_no_claim_commit_onto_the_factory_branch",
+    "a_push_landing_refused_because_the_factory_branch_moved_lands_on_the_next_round",
+    "a_queue_whose_signed_in_account_is_unknown_offers_nothing_and_says_why",
+    "a_queued_issue_unit_that_cannot_be_fenced_is_escalated_and_the_queue_goes_on",
+    "a_queued_issue_unit_whose_issue_closed_is_set_aside_not_looked_at_again",
+    "a_queued_unit_with_no_fence_taken_through_take_queued_is_fenced_first",
+    "a_queued_unit_with_no_fence_whose_branch_is_held_elsewhere_is_not_run",
+    "a_refused_close_after_drop_is_our_own_to_finish_on_the_next_take",
+    "a_refused_close_after_finishing_is_retried_until_github_answers",
+    "a_refused_close_does_not_count_as_held_elsewhere_or_keep_a_lane_from_the_next_issue",
+    "a_refused_close_keeps_an_unparked_unit_from_adopting_the_draft_being_closed",
+    "a_refused_close_never_closes_a_draft_after_another_claim_took_over",
+    "a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit",
+    "a_refused_close_that_someone_else_finished_is_forgotten",
+    "a_remote_that_refuses_every_push_of_the_claim_is_named_in_the_error",
+    "a_resume_by_ancestry_racing_a_takeover_ends_with_exactly_one_holder",
+    "a_resume_finding_an_open_pull_request_on_a_branch_taken_over_meanwhile_does_not_adopt_it",
+    "a_resumed_claim_on_a_closed_issue_drops_without_looking_up_its_pull_requests",
+    "a_run_after_a_crash_between_the_claim_and_the_push_pushes_the_fence_before_any_work",
+    "a_run_after_a_crash_between_the_push_and_the_pull_request_opens_it_once",
+    "a_run_whose_draft_was_closed_and_branch_taken_over_lands_nothing_by_a_push",
+    "a_run_whose_draft_was_closed_and_branch_taken_over_pushes_nothing_to_its_pull_request",
+    "a_run_whose_fence_another_machine_took_meanwhile_drops_its_unit_and_does_no_work",
+    "a_start_not_on_the_claims_branch_is_merged_into_the_workspace",
+    "a_take_by_key_lists_afresh_even_when_lanes_share_an_empty_answer",
+    "a_unit_from_before_fences_takes_its_own_open_pull_request_again_under_a_new_claim",
+    "a_unit_from_before_fences_that_starts_from_a_commit_is_claimed_on_top_of_it",
+    "a_unit_from_before_fences_whose_branch_holds_another_pull_request_is_kept_and_passed_over",
+    "a_unit_set_aside_because_its_issue_closed_closes_its_draft",
+    "a_unit_whose_key_differs_only_in_case_sees_the_claim_already_on_its_branch",
+    "a_young_claim_with_no_pull_request_yet_is_left_alone_and_an_old_one_is_taken_over",
+    "an_issue_closed_since_it_was_listed_is_not_taken",
+    "an_issue_lane_judges_a_queued_unit_by_the_units_own_labels",
+    "an_issue_unit_landed_by_a_push_closes_the_draft_its_take_opened",
+    "an_issue_unit_lands_through_the_draft_its_take_opened",
+    "an_issue_unit_whose_pull_request_merged_lands_though_its_branch_was_deleted",
+    "an_issue_written_or_edited_by_an_account_the_factory_does_not_read_is_held_back_with_the_way_out",
+    "an_owner_dropping_a_unit_closes_its_draft",
+    "an_owner_takes_a_held_issue_by_key",
+    "an_owner_takes_an_issue_by_key_while_the_landing_queue_is_full",
+    "an_owners_session_hands_back_and_a_lane_works_the_unit_on_the_same_branch",
+    "an_owners_take_by_key_and_a_unit_queued_here_do_not_pass_the_hold_on_another_accounts_issue",
+    "an_owners_take_from_a_checkout_on_its_own_branch_works_in_the_units_own_tree_and_leaves_the_checkout_be",
+    "an_owners_take_from_a_detached_checkout_works_in_the_units_own_tree_and_leaves_the_checkout_be",
+    "an_owners_take_of_an_issue_with_an_open_pull_request_is_refused_naming_it_and_its_age",
+    "an_owners_take_refuses_when_its_checkout_holds_the_units_branch_and_switches_nothing",
+    "another_accounts_issue_stays_held_wherever_its_priority_puts_it",
+    "eight_lanes_share_one_issue_listing_per_program_repo_and_search",
+    "holding_a_claim_and_closing_its_draft_read_only_the_pull_request_state_over_rest",
+    "issues_created_in_one_second_across_a_page_edge_are_listed_once_each",
+    "landing_after_the_owner_closed_the_draft_mid_run_sets_the_unit_aside_and_opens_nothing",
+    "lanes_and_status_share_every_page_until_the_page_before_it_ends_elsewhere",
+    "lanes_share_the_five_minute_wait_for_a_queued_issue_with_a_draft_on_the_same_branch",
+    "local_work_that_conflicts_with_the_claims_branch_is_kept_in_history_only",
+    "retry_and_owner_take_require_fresh_approval_and_completed_blockers",
+    "setting_aside_a_unit_whose_draft_was_closed_logs_the_pull_request_it_forgets",
+    "the_commands_that_leave_a_dropped_commit_out_keep_the_units_claim_on_its_issue",
+    "the_newest_claim_is_the_one_furthest_down_the_history_whatever_the_clocks_said",
+    "two_machines_importing_one_blocker_graph_open_one_draft_per_issue_before_and_after_unblocking",
+    "two_machines_taking_one_issue_at_once_leave_exactly_one_holder",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:f0b721620c4d2c4d66704cb8e6ddf691c670d079e3de228e774a42c32391f71a"
+assignment = "sha256:611124b3e3389db4a9c49493628eee9f0ca0cf8f02d5530955b57a83bb93bc47"
+given = "sha256:b81e7fe99f9f91e8617243392a3195727979cb6647ab3b5a274471211e9678ee"
+base_tree = "sha256:4b97c41aa3beb9c67832b70c399cea33fcd2e01eb42263e5297d0a6de9715433"
+sealed_check = "sha256:f57c01b1986cecdf40a18a75c5bb99245e4442c3324315f844de8cc328c16832"

@@ -41,7 +41,7 @@ impl Gh {
         let env: Vec<(&str, &str)> = env.into_iter().collect();
         let args = ["auth", "token", "--hostname", host];
         let code = ran_with_limit(&self.program, dir, &args, self.limit, &env)?.code;
-        tracing::debug!(name: "gh.run", args = args.join(" "), dir = %dir.display(), code, "gh.run");
+        crate::gh_log::ran(dir, &args, None, code);
         Ok(code == Some(0))
     }
 

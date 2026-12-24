@@ -6,6 +6,7 @@ use std::process::Command;
 
 use cases::{RecordedAnswer, Reply, Resumed, Trial, TrialEnded};
 use jiff::Timestamp;
+use os::Scripted;
 use serde_json::{Value, json};
 use tracker::{Cause, On, QuestionId, QuestionRef, Standing, Stands, UnitId, Waiting};
 use wf::UnitState;
@@ -165,7 +166,9 @@ fn a_runner_that_died_giving_the_answer_gives_the_same_one_when_it_resumes() {
     let begun = cases::begun(&fixture.at("world")).unwrap().unwrap();
     let edited = answer("nobody");
     std::fs::write(fixture.at("world/state/state.db"), "").unwrap();
-    let resumed = fixture.with_trial(Some(&edited), |trial| trial.resume(&begun).unwrap());
+    let resumed = fixture.with_trial(Some(&edited), |trial| {
+        trial.resume(&begun, &Scripted::new()).unwrap()
+    });
     let Resumed::Ended(ended) = resumed else {
         panic!("{resumed:?}");
     };

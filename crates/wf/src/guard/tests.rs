@@ -1,0 +1,258 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::*;
+
+const LONG_ENOUGH: Duration = Duration::from_mins(1);
+
+fn guard(name: &str, answer: Answer, stops: Pattern) -> Guard {
+    Guard {
+        name: name.to_owned(),
+        stops,
+        answer,
+        advice: Advice {
+            reason: format!("{name} forbids it."),
+            instead: format!("Do as {name} says."),
+        },
+        examples: Examples {
+            stopped: vec![Example::runs("fold --wet")],
+            let_through: vec![Example::runs("fold --dry")],
+        },
+        looks_again: None,
+    }
+}
+
+fn runs(program: &str, arguments_in_order: &[&str]) -> Pattern {
+    Pattern::Runs(vec![CommandLine::new(program, arguments_in_order)])
+}
+
+fn never_looks(_: LooksAgain, _: &Asked<'_>) -> anyhow::Result<Option<Advice>> {
+    anyhow::bail!("no guard here looks again")
+}
+
+fn judged(guards: &[Guard], event: Event) -> Judged<'_> {
+    Judging::all_at_once(guards, &Arc::new(event), never_looks, LONG_ENOUGH).judged()
+}
+
+fn answer(guards: &[Guard], example: &Example) -> hook::Answer {
+    judged(guards, example.event()).answer()
+}
+
+fn stops(pattern: &Pattern, example: &Example) -> bool {
+    guard("g", Answer::Refuse, pattern.clone())
+        .matches_example(example)
+        .unwrap()
+}
+
+#[test]
+fn a_program_with_arguments_is_found_wherever_the_shell_runs_it_and_nowhere_it_is_only_named() {
+    let pattern = runs("fold", &["paper", "--wet"]);
+    for (command, stopped) in [
+        ("fold paper --wet", true),
+        ("cd a && /usr/bin/fold -v paper --quick --wet b", true),
+        ("bash -c 'fold paper --wet'", true),
+        ("fold --wet paper", false),
+        ("fold paper", false),
+        ("echo fold paper --wet", false),
+        ("echo 'fold paper --wet'", false),
+        ("cat <<'EOF'\nfold paper --wet\nEOF", false),
+    ] {
+        assert_eq!(
+            stops(&pattern, &Example::runs(command)),
+            stopped,
+            "{command}"
+        );
+    }
+    assert!(!stops(&pattern, &Example::edits("fold paper --wet")));
+}
+
+#[test]
+fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root() {
+    let checkout = tempfile::tempdir().unwrap();
+    let top = checkout.path().canonicalize().unwrap();
+    std::fs::create_dir_all(top.join(".git")).unwrap();
+    std::fs::create_dir_all(top.join("deep/er")).unwrap();
+    let edits = |glob: &str, file: &Path| {
+        let mut event = Example::Edits(file.to_path_buf()).event();
+        event.folder = top.join("deep");
+        let guards = [guard(
+            "g",
+            Answer::Refuse,
+            Pattern::Edits(vec![glob.into()]),
+        )];
+        judged(&guards, event).answer() != hook::Answer::Nothing
+    };
+    for (glob, file, stopped) in [
+        ("deep/*.lock", "a.lock", true),
+        ("deep/*.lock", "er/a.lock", false),
+        ("deep/**", "er/a.lock", true),
+        ("*.lock", "a.lock", false),
+        ("*.lock", "../a.lock", true),
+    ] {
+        std::fs::write(top.join("deep").join(file), "").unwrap();
+        assert_eq!(edits(glob, Path::new(file)), stopped, "{glob} {file}");
+        let absolute = top.join("deep").join(file);
+        assert_eq!(edits(glob, &absolute), stopped, "{glob} {file}");
+    }
+    let of_a_person = Path::new("/somewhere/settings.json");
+    assert!(edits("/somewhere/*.json", of_a_person));
+    assert!(!edits("**/*.json", of_a_person));
+    assert!(stops(
+        &Pattern::Edits(vec!["Cargo.lock".into()]),
+        &Example::edits("Cargo.lock")
+    ));
+    assert!(!stops(
+        &Pattern::Edits(vec!["*".into()]),
+        &Example::runs("touch Cargo.lock")
+    ));
+}
+
+#[test]
+fn one_answer_holds_every_reason_and_a_refusal_wins() {
+    let wet = |name: &str, answer| guard(name, answer, runs("fold", &["--wet"]));
+    let [warns, too, refuses] = [
+        wet("warns", Answer::Warn),
+        wet("too", Answer::Warn),
+        wet("refuses", Answer::Refuse),
+    ];
+    let other = guard("other", Answer::Refuse, runs("cut", &[]));
+    let call = Example::runs("fold --wet");
+    let words = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("{name} forbids it. Do as {name} says."))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    assert_eq!(
+        answer(&[warns.clone(), other.clone(), too.clone()], &call),
+        hook::Answer::ForAgent(words(&["warns", "too"]))
+    );
+    assert_eq!(
+        answer(&[warns, refuses, too], &call),
+        hook::Answer::Refusal(words(&["warns", "refuses", "too"]))
+    );
+    assert_eq!(answer(&[other], &call), hook::Answer::Nothing);
+}
+
+#[test]
+fn a_guard_that_panics_or_fails_lets_the_call_through_and_the_others_still_answer() {
+    let panics = guard(
+        "panics",
+        Answer::Refuse,
+        Pattern::Where(|_| panic!("out of paper")),
+    );
+    let mut fails = guard("fails", Answer::Refuse, runs("fold", &[]));
+    fails.looks_again = Some(|_, _| Ok(None));
+    let warns = guard("warns", Answer::Warn, runs("fold", &[]));
+    let guards = [panics, fails, warns];
+    let event = Example::runs("fold --wet").event();
+    let judged = judged(&guards, event);
+    assert_eq!(
+        judged.answer(),
+        hook::Answer::ForAgent(String::from("warns forbids it. Do as warns says."))
+    );
+    let broken: Vec<(&str, &Failure)> = judged
+        .broken
+        .iter()
+        .map(|broken| (broken.guard.name.as_str(), &broken.failure))
+        .collect();
+    let no_look = Failure::Error(String::from("no guard here looks again"));
+    assert!(
+        matches!(
+            broken.as_slice(),
+            [("panics", Failure::Panicked { .. }), ("fails", failure)] if **failure == no_look
+        ),
+        "{broken:?}"
+    );
+}
+
+#[test]
+fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_last_word() {
+    let mut asks = guard("asks", Answer::Refuse, runs("fold", &["--wet"]));
+    asks.looks_again = Some(|_, _| Ok(None));
+    let looked = Arc::new(AtomicU32::new(0));
+    let judged_as = |command: &str, found: Option<Advice>| {
+        let event = Arc::new(Example::runs(command).event());
+        let counts = Arc::clone(&looked);
+        let look_again = move |_: LooksAgain, _: &Asked<'_>| {
+            counts.fetch_add(1, Ordering::Relaxed);
+            Ok(found.clone())
+        };
+        Judging::all_at_once(std::slice::from_ref(&asks), &event, look_again, LONG_ENOUGH)
+            .judged()
+            .answer()
+    };
+    let found = Advice {
+        reason: String::from("The paper tears."),
+        instead: String::from("Dry it first."),
+    };
+    assert_eq!(
+        judged_as("fold --dry", Some(found.clone())),
+        hook::Answer::Nothing
+    );
+    assert_eq!(looked.load(Ordering::Relaxed), 0);
+    assert_eq!(judged_as("fold --wet", None), hook::Answer::Nothing);
+    assert_eq!(
+        judged_as("fold --wet", Some(found)),
+        hook::Answer::Refusal(String::from("The paper tears. Dry it first."))
+    );
+    assert_eq!(looked.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_guard_with_a_blank_no_example_or_a_wrong_one_is_named_with_what_to_correct() {
+    let whole = guard("whole", Answer::Warn, runs("fold", &["--wet"]));
+    assert_eq!(faults(std::slice::from_ref(&whole)), [""; 0]);
+    let one_fault = |spoil: fn(&mut Guard)| {
+        let mut spoiled = whole.clone();
+        spoil(&mut spoiled);
+        let found = faults(&[spoiled]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].clone()
+    };
+    for (spoil, says) in [
+        (
+            (|guard| guard.name.clear()) as fn(&mut Guard),
+            "has no name",
+        ),
+        (|guard| guard.advice.reason.clear(), "has no reason"),
+        (
+            |guard| guard.advice.instead = String::from(" "),
+            "has no instead",
+        ),
+        (
+            |guard| guard.examples.stopped.clear(),
+            "no example in stopped",
+        ),
+        (
+            |guard| guard.examples.let_through.clear(),
+            "no example in let_through",
+        ),
+        (
+            |guard| guard.examples.stopped.push(Example::runs("cut --wet")),
+            "lets Runs(\"cut --wet\") through",
+        ),
+        (
+            |guard| guard.examples.let_through.push(Example::runs("fold --wet")),
+            "stops Runs(\"fold --wet\")",
+        ),
+        (
+            |guard| {
+                guard.stops = Pattern::Edits(vec![String::from("a[")]);
+                guard.examples = Examples {
+                    stopped: vec![Example::edits("a")],
+                    let_through: vec![Example::runs("a")],
+                };
+            },
+            "cannot read the glob \"a[\"",
+        ),
+    ] {
+        let found = one_fault(spoil);
+        assert!(found.contains(says), "{found:?} lacks {says:?}");
+    }
+    let twice = faults(&[whole.clone(), whole]);
+    assert!(
+        matches!(twice.as_slice(), [one] if one.contains("two guards are named")),
+        "{twice:?}"
+    );
+}

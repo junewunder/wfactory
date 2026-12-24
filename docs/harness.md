@@ -179,6 +179,9 @@ Everything it promises nothing about is the factory's own Rust.
   Nothing in wf refuses a second machine the flag; `up` and `status` on a run without it say that nothing lands unless a stack lander runs somewhere.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
   So a machine that went to sleep with the stack lander shows on the others.
+- A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
+  Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
+  A systemd older than version 254 knows no growing wait and starts it every five seconds.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
   The owner's commands and tool servers still use their checkout.
@@ -303,7 +306,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Replay restores the recorded bytes.
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
-   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit;
+   - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit and `ToolFn::OnWork` when no review should call it;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
@@ -320,18 +323,30 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
      If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
-     A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
+     A handler that needs no store is still heard when the state cannot be opened.
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
      After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
      Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
-     `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
+     `crates/guards` holds ready-made ones.
+     What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
+     In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
+     All guards are asked at once, beside the handlers, under the same `hook_limits`.
+     The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
+     A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
+     It is asked again at the next call, however often it failed.
+     Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
+
+   `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+   A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.
@@ -397,7 +412,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.
-   Once proposing is switched on, the scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
+   The scheduled function `propose-experiments` files such a draft each day, labelled `proposed`, for the most widespread friction that has neither an experiment nor an issue.
 
 ## Working inside a harness
 

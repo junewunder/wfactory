@@ -248,7 +248,7 @@ case "$command" in
             echo "{\"data\":{\"viewer\":$(viewer),\"nodes\":[$nodes]}}"
             exit 0 ;;
         *"node(id:"*authorAssociation*) echo '{"data":{"node":{"authorAssociation":"OWNER"}}}'; exit 0 ;;
-        *"query={viewer{"*) echo "{\"data\":{\"viewer\":$(viewer)}}"; exit 0 ;;
+        *"query SignedInAccount{"*) echo "{\"data\":{\"viewer\":$(viewer)}}"; exit 0 ;;
     esac
     if [[ "$*" == *--cache* ]]; then cat "$S/listing"; else cat "$S/fresh"; fi ;;
 "issue list")
@@ -263,6 +263,22 @@ case "$command" in
     sort -t "$(printf '\t')" -k1,1 -k2,2"${from:+r}" "$S/issues-by-second" | awk -F '\t' -v from="$from" -v limit="$limit" '
         $1 >= from && shown < limit { printf "%s%s", shown++ ? "," : "[", $2 }
         END { print shown ? "]" : "[]" }'
+    ;;
+"issue create")
+    n=$(( $(cat "$S/last_created" 2>/dev/null || echo 99) + 1 ))
+    echo "$n" > "$S/last_created"
+    labels=""
+    before=""
+    for arg in "$@"; do
+        if [ "$before" = --label ]; then labels="${labels:+$labels,}{\"name\":$(json_string "$arg")}"; fi
+        before="$arg"
+    done
+    held=$(or_empty "$S/issues")
+    held="${held%]}"
+    if [ "$held" != "[" ]; then held="$held,"; fi
+    printf '%s{"number":%s,"title":%s,"body":%s,"state":"OPEN","labels":[%s],"createdAt":"%s"}]' \
+        "$held" "$n" "$(json_string "$(flag --title "$@")")" "$(json_string "$(flag --body "$@")")" "$labels" "$(now_iso)" > "$S/issues"
+    echo "https://github.test/o/r/issues/$n"
     ;;
 "issue comment")
     n="$1"
