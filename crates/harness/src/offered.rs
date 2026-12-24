@@ -4,11 +4,17 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
-use wf::{Hand, JobTarget};
+use wf::{Hand, JobTarget, SignedDuration};
 
 use crate::{cargo_jobs, check, chosen_tests, test_target};
 
 const CANNOT_WAIT: &str = "Not run in the shell, where it cannot wait for memory.";
+pub const LONGEST_LOOK: SignedDuration = SignedDuration::from_secs(50);
+const FOR_GIT_AND_CARGO: u64 = 20;
+const _: () = assert!(
+    LONGEST_LOOK.unsigned_abs().as_secs() >= os::SQLITE_BUSY_FOR.as_secs() + FOR_GIT_AND_CARGO,
+    "raise LONGEST_LOOK: the look waits for a locked database, then runs git and cargo metadata, and a look over its limit lets the command run in the shell"
+);
 
 pub fn guard() -> Guard {
     Guard {

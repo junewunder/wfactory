@@ -54,6 +54,7 @@ mod worker;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
+use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
@@ -134,6 +135,10 @@ fn factory_asked_for() -> Result<Factory, String> {
 }
 
 fn guarded(factory: Factory) -> Factory {
+    let factory = factory.hook_limits(Limits {
+        before_tool: offered::LONGEST_LOOK,
+        ..Limits::default()
+    });
     std::iter::once(offered::guard())
         .chain(guards::all())
         .fold(factory, Factory::guard)

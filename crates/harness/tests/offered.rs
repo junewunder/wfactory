@@ -137,6 +137,37 @@ fn a_command_an_offered_job_runs_is_refused_once_naming_the_job_and_logged_once(
 }
 
 #[test]
+fn a_cargo_that_is_slow_to_list_the_test_targets_still_leaves_the_command_refused() {
+    let state = state_with_a_session_offered(&[job("test", "cargo test")]);
+    let bin = state.path().join("bin");
+    let path = std::env::var("PATH").unwrap();
+    let listed = state.path().join("listed");
+    os::write_program(
+        bin.join("cargo"),
+        format!(
+            "#!/bin/sh\nsleep 1\n: > '{}'\nPATH='{path}' exec cargo \"$@\"\n",
+            listed.display()
+        ),
+    )
+    .unwrap();
+    let hooks = hooks_before_a_shell_call();
+    let [hook] = hooks.as_slice() else {
+        panic!("not one hook before a shell call: {hooks:#?}");
+    };
+    let mut shell = in_the_shell_of(state.path(), Some(STEP), hook);
+    shell.env("PATH", format!("{}:{path}", bin.display()));
+    let output = told(shell, &typed(TYPED));
+    let failed = || logged(state.path(), "guard.failed");
+    assert!(!output.stdout.is_empty(), "{:?}", failed());
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        answer["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{answer}"
+    );
+    assert!(listed.exists(), "the slow cargo was never asked");
+}
+
+#[test]
 fn what_the_session_was_not_offered_passes() {
     let state = state_with_a_session_offered(&[job("build", "cargo build")]);
     passes(state.path(), Some(STEP), &typed(TYPED));
