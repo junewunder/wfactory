@@ -111,6 +111,7 @@ impl GateRun {
             Some(Reviewed::Pass { .. }) => Ok(false),
             Some(Reviewed::Fix { .. }) => Ok(true),
             Some(Reviewed::NoVerdict { .. }) => Err(NO_VERDICT),
+            None if self.sent_back == Ok(true) => Ok(true),
             None => Err(NEVER_REVIEWED),
         };
         Ok(())

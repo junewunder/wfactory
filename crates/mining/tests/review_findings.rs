@@ -22,6 +22,7 @@ fn asked(reviews: &[(i64, &str)]) -> Vec<FixAsked> {
             unit_title: format!("Unit {unit}"),
             attempt: 1,
             findings: (*findings).to_owned(),
+            when_asked_what_else: false,
             ended_at: Timestamp::from_second(step).unwrap(),
         })
         .collect()
@@ -84,6 +85,15 @@ fn rounds_of_one_unit_that_repeat_a_finding_count_that_unit_once() {
     let with_another = found(&[(1, first), (1, second), (2, third)]);
     assert_eq!(rows(&with_another), [("<text> gained a comment", 2, 3)]);
     assert_eq!(with_another.matched_no_other_unit, 0);
+}
+
+#[test]
+fn what_a_reviewer_added_when_asked_is_a_finding_of_the_same_review() {
+    let [first, second, _] = COMMENTS;
+    let mut asked = asked(&[(1, first), (1, MISSING_TEST), (2, second)]);
+    asked[1].when_asked_what_else = true;
+    let found = review_findings(&asked, None).unwrap();
+    assert_eq!((found.reviews, found.findings), (2, 3));
 }
 
 #[test]
