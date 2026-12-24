@@ -25,6 +25,7 @@ impl Arm {
             rules,
             checks,
             jobs,
+            proves,
             first_inputs,
             wording: _,
             guides,
@@ -42,6 +43,11 @@ impl Arm {
             "check",
             checks.iter().map(|check| (check.name.as_str(), check)),
             other.checks.iter().map(|it| (it.name.as_str(), it)),
+        ));
+        parts.extend(each_that_differs(
+            "tool",
+            proves.iter().map(|run| (lane::NEW_TESTS_TOOL, run)),
+            other.proves.iter().map(|run| (lane::NEW_TESTS_TOOL, run)),
         ));
         parts.extend(each_that_differs(
             "guide",

@@ -196,6 +196,7 @@ pub struct Landing {
     pub stack_lander_quick_check: Option<Printable>,
     pub stack_lander_takes_passes_of: Vec<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
+    pub stack_lander_settles_conflicts_with: Option<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -323,7 +324,7 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
         (
             lane::NEW_TESTS_TOOL,
             "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
-            false,
+            true,
             owners.proves_new_tests,
         ),
         (
@@ -701,6 +702,12 @@ impl Landing {
             rows.push(fact(
                 "quick check",
                 format!("the stack lander's gate starts on a stack only once this passes: {check}"),
+            ));
+        }
+        if let Some(command) = &self.stack_lander_settles_conflicts_with {
+            rows.push(fact(
+                "settles conflicts",
+                format!("beside the stack lander's check, for the next stack: {command}"),
             ));
         }
         if !self.stack_lander_takes_passes_of.is_empty() {

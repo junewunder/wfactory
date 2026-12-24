@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, bail, ensure};
+use jiff::Timestamp;
 use lane::{Submitted, Submitter};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tracker::{On, PULL_REQUEST_LANDED_STEP, QuestionRef};
+use tracker::{On, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, QuestionRef};
 use wf::UnitId;
 
 use crate::fingerprint::{Fingerprint, digest_of_files};
@@ -39,6 +40,9 @@ pub(crate) struct Worked {
     pub(crate) base: String,
     pub(crate) files: BTreeMap<String, String>,
     pub(crate) landed: Option<String>,
+    pub(crate) took: Timestamp,
+    pub(crate) own_branch: String,
+    pub(crate) own_pull_requests: Vec<u64>,
     pub(crate) choices: Vec<Choice>,
 }
 
@@ -78,6 +82,7 @@ struct Step {
     kind: String,
     input: String,
     result: Option<String>,
+    started_at: i64,
     build: Option<String>,
 }
 
@@ -248,6 +253,7 @@ pub(crate) fn worked(
     let conn = open(&state_dir.join(DATABASE))?;
     let Attempt {
         unit,
+        steps,
         received:
             Received {
                 base,
@@ -255,7 +261,6 @@ pub(crate) fn worked(
                 gathers,
                 ..
             },
-        ..
     } = the_attempt(&conn, key, attempt, base)?;
     Ok(Worked {
         unit_title: conn.query_row("SELECT title FROM unit WHERE id = ?1", [unit], |row| {
@@ -265,8 +270,46 @@ pub(crate) fn worked(
         files,
         landed: landed_since(&conn, unit, attempt)
             .context("cannot read which revision of the unit landed")?,
+        took: took_at(&steps)?,
+        own_branch: tracker::branch_of(&conn, UnitId(unit))?,
+        own_pull_requests: own_pull_requests(&conn, UnitId(unit))
+            .context("cannot read which pull requests are the unit's own")?,
         choices: gathers.choices(),
     })
+}
+
+fn took_at(steps: &[Step]) -> anyhow::Result<Timestamp> {
+    let first = steps
+        .iter()
+        .filter(|step| step.kind == "gather")
+        .map(|step| step.started_at)
+        .min()
+        .context(
+            "the journal holds no gather of the attempt, so when it took its issue is not known",
+        )?;
+    Timestamp::from_millisecond(first).context("the journal has no time for the attempt's gather")
+}
+
+fn own_pull_requests(conn: &Connection, unit: UnitId) -> anyhow::Result<Vec<u64>> {
+    let journaled: Vec<i64> = conn
+        .prepare(
+            "SELECT number FROM (
+               SELECT coalesce(json_extract(result, '$.number'), json_extract(input, '$.number')) AS number
+               FROM effect WHERE unit = ?1 AND kind IN (?2, ?3)
+             ) WHERE number IS NOT NULL",
+        )?
+        .query_map(
+            params![unit.0, PULL_REQUEST_STEP, PULL_REQUEST_LANDED_STEP],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    let mut own = journaled
+        .into_iter()
+        .map(u64::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    let of_its_claim = tracker::fence_of(conn, unit)?.and_then(|fence| fence.pull_request);
+    own.extend(of_its_claim.map(|pull_request| pull_request.number));
+    Ok(own)
 }
 
 fn the_attempt(
@@ -394,7 +437,7 @@ fn units_with_the_attempt(conn: &Connection, key: &str, attempt: u32) -> anyhow:
 fn steps(conn: &Connection, unit: i64, attempt: u32) -> anyhow::Result<Vec<Step>> {
     Ok(conn
         .prepare(
-            "SELECT id, seq, kind, input, result, build FROM effect
+            "SELECT id, seq, kind, input, result, build, started_at FROM effect
              WHERE unit = ?1 AND attempt = ?2 AND kind IN ('workspace', 'gather', 'gather_pictures', 'session') ORDER BY seq",
         )?
         .query_map(params![unit, attempt], |row| {
@@ -405,6 +448,7 @@ fn steps(conn: &Connection, unit: i64, attempt: u32) -> anyhow::Result<Vec<Step>
                 input: row.get(3)?,
                 result: row.get(4)?,
                 build: row.get(5)?,
+                started_at: row.get(6)?,
             })
         })?
         .collect::<Result<_, _>>()?)

@@ -70,6 +70,8 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::SetLaneGoal => &["goal-lane", "goal", "trim-tests", "under 900"],
         OwnerAction::ReadLaneGoal => &["goal-lane", "reading", "trim-tests", "1475"],
         OwnerAction::EndGoalLane => &["goal-lane", "end", "trim-tests"],
+        OwnerAction::Exempt => &["tracker", "exempt", "o/r#7"],
+        OwnerAction::Unexempt => &["tracker", "unexempt", "o/r#7"],
     }
 }
 
@@ -113,6 +115,7 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::SetLaneGoal => goal_lane(Some("under 1475"), "under 900", None),
         OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
         OwnerAction::EndGoalLane => goal_lane(Some("under 1475"), "under 1475", None),
+        OwnerAction::Exempt | OwnerAction::Unexempt => json!({"key": "github:o/r#7"}),
     }
 }
 
@@ -185,6 +188,12 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
         OwnerAction::MoveBack => {
             drop(store);
             super::move_back_tests::moves_to_this_build(state_dir);
+        }
+        OwnerAction::Unexempt => {
+            tracker
+                .acting(&Acting::new("overseer-1", "it mends the conflicts").unwrap())
+                .exempt("github:o/r#7", now())
+                .unwrap();
         }
         _ => {}
     }
@@ -331,6 +340,7 @@ fn the_owner_still_needs_no_reason_where_none_was_asked_for() {
                 | OwnerAction::Withdraw
                 | OwnerAction::StartGoalLane
                 | OwnerAction::SetLaneGoal
+                | OwnerAction::Exempt
         ) {
             continue;
         }

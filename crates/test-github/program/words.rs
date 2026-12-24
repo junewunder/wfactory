@@ -1,0 +1,82 @@
+use std::ffi::OsString;
+
+use crate::{Answer, Refused};
+
+pub struct Words(Vec<String>);
+
+impl Words {
+    pub fn of(given: impl Iterator<Item = OsString>) -> Answer<Words> {
+        let words = given.map(|word| {
+            word.into_string().map_err(|word| {
+                Refused::because(format!("the fake gh reads UTF-8 only, not {word:?}"))
+            })
+        });
+        Ok(Words(words.collect::<Answer<_>>()?))
+    }
+
+    pub fn get(&self, at: usize) -> &str {
+        self.0.get(at).map_or("", String::as_str)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+
+    pub fn joined(&self) -> String {
+        self.0.join(" ")
+    }
+
+    pub fn after(&self, count: usize) -> Words {
+        Words(self.0.iter().skip(count).cloned().collect())
+    }
+
+    pub fn without_how_to_ask_the_api(self) -> Words {
+        if (self.get(0), self.get(1)) != ("api", "--silent") {
+            return self;
+        }
+        let asked = self.after(if self.get(2) == "-X" { 4 } else { 2 });
+        Words([vec![String::from("api")], asked.0].concat())
+    }
+
+    pub fn flag(&self, name: &str) -> Answer<Option<&str>> {
+        let Some(at) = self.iter().position(|word| word == name) else {
+            return Ok(None);
+        };
+        match self.0.get(at + 1) {
+            Some(value) => Ok(Some(value)),
+            None => Err(Refused::because(format!(
+                "the fake gh was given no value for {name}"
+            ))),
+        }
+    }
+
+    pub fn field(&self, name: &str) -> &str {
+        self.fields(name).next().unwrap_or_default()
+    }
+
+    pub fn fields(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.iter().filter_map(move |word| {
+            let (given, value) = word.split_once('=')?;
+            (given == name).then_some(value)
+        })
+    }
+}
+
+pub fn last_part(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+pub fn quoted(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}

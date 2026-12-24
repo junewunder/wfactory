@@ -2151,6 +2151,7 @@ fn a_case_cut_from_the_lanes_journal_holds_its_inputs_and_only_the_landed_work_p
     let made = cases::cut(
         &toy.repo,
         &state_dir,
+        &wf::Gh::default(),
         &cases::Cut {
             unit: "toy/slugify",
             id,

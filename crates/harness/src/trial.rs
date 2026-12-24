@@ -15,7 +15,7 @@ use crate::issue_work::{Given, gathered_in};
 use crate::plan_first;
 use crate::red_base::RedBase;
 use crate::rules;
-use crate::{MAX_SESSIONS, check, github, offered_to_sessions, settings, worker};
+use crate::{MAX_SESSIONS, cargo_jobs, check, github, offered_to_sessions, settings, worker};
 
 pub const TRIAL: &str = "WFACTORY_TRIAL";
 pub const TRIAL_WORKER: &str = "WFACTORY_TRIAL_WORKER";
@@ -140,10 +140,13 @@ impl Trial {
             .owner_check(check())
             .program(KIND, work);
         let factory = self.with_its_arms_tools(factory);
-        offered_to_sessions(match self.worker {
-            Some(program) => worker::register_stand_in(factory, program),
-            None => worker::register(factory.requires("claude")),
-        })
+        offered_to_sessions(
+            match self.worker {
+                Some(program) => worker::register_stand_in(factory, program),
+                None => worker::register(factory.requires("claude")),
+            },
+            cargo_jobs(),
+        )
     }
 }
 

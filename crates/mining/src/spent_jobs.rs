@@ -4,8 +4,8 @@ use std::ops::AddAssign;
 
 use anyhow::Context;
 use lane::{
-    CHECK_STEP, CheckRunTag, REVIEW_STEP, SESSION_STEP, SessionJobTag, StepTag, attempt_of_job,
-    shell_join,
+    CHECK_STEP, CheckRunTag, NEW_TESTS_TOOL, REVIEW_STEP, SESSION_STEP, SessionCopyTag,
+    SessionJobTag, StepTag, attempt_of_job, shell_join,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -105,6 +105,9 @@ pub(crate) fn work_told_by(conn: &Connection, tag: &str) -> anyhow::Result<Optio
     if let Some(job) = SessionJobTag::parse(tag) {
         let name = offered_name(conn, job.effect, "may_start", job.offered)?;
         return Ok(name.map(Work::SessionJob));
+    }
+    if SessionCopyTag::parse(tag).is_some() {
+        return Ok(Some(Work::SessionJob(NEW_TESTS_TOOL.to_owned())));
     }
     Ok(None)
 }

@@ -3905,6 +3905,8 @@ fn an_owner_takes_a_held_issue_by_key() {
 #[test]
 fn a_hook_that_fails_holds_nothing_and_says_so_in_the_log() {
     let held = HeldQueue::new("broken");
+    let listing = listed(&held).unwrap();
+    assert!(listing.holds_failed && listing.factory_holds.is_empty());
     let (worked, log) =
         support::captured(|| [held.work_once(), held.work_once(), held.work_once()]);
     assert_eq!(worked, [1, 1, 1]);
