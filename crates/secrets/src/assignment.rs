@@ -8,6 +8,32 @@ use crate::shape::pattern;
 
 const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
 const KEY: &str = "KEY";
+const TAKES_ONE_ASSIGNMENT: [&str; 24] = [
+    "-e",
+    "-E",
+    "--env",
+    "--setenv",
+    "env",
+    "export",
+    "--build-arg",
+    "--from-literal",
+    "--set",
+    "--set-string",
+    "-v",
+    "--variable",
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-urlencode",
+    "-F",
+    "--form",
+    "--form-string",
+    "-f",
+    "--field",
+    "--raw-field",
+    "-var",
+];
 const LOWER_KEYS: [&str; 5] = ["_key", "-key", ".key", "apikey", "Key"];
 
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
@@ -146,6 +172,16 @@ fn quoted_value(
     (is_literal || !is_a_reference(&text[start..end])).then_some(start..end)
 }
 
+fn holds_one_assignment(text: &str, quote: Quote, opened: usize) -> bool {
+    let is_between_words =
+        |char: char| char.is_whitespace() || matches!(char, '"' | '\'' | '\\' | ',' | '=');
+    text[..opened - quote.len()]
+        .trim_end_matches(is_between_words)
+        .rsplit(|char: char| is_between_words(char) || matches!(char, '[' | '(' | ';' | '`'))
+        .next()
+        .is_some_and(|word| TAKES_ONE_ASSIGNMENT.contains(&word))
+}
+
 fn bare_value(
     text: &str,
     at: usize,
@@ -161,7 +197,11 @@ fn bare_value(
         return None;
     }
     let whole_quote = around
-        .filter(|(_, opened)| written == Written::ToTheShell && *opened == named_at)
+        .filter(|(quote, opened)| {
+            written == Written::ToTheShell
+                && *opened == named_at
+                && holds_one_assignment(text, *quote, *opened)
+        })
         .and_then(|(quote, _)| quote.closes(text, at))
         .map(|end| match ENDS_A_WHOLE_QUOTE.find(&text[at..end]) {
             Some(found) => at + found.start(),

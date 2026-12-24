@@ -107,6 +107,9 @@ fn an_authorization_header_keeps_its_name_and_scheme() {
         "{\"Authorization\": \"token SECRETPLACE\", \"Accept\": \"*/*\"}",
         "\"{\\\"Authorization\\\": \\\"Bearer SECRETPLACE\\\", \\\"b\\\": 1}\"",
         "headers.set(\"Authorization\", \"Bearer SECRETPLACE\"); send()",
+        "headers.set('Proxy-Authorization', 'SECRETPLACE'); send()",
+        "headers.insert(\"Authorization\", HeaderValue::from_static(\"SECRETPLACE\")); send()",
+        "\"headers.set(\\\"Authorization\\\", \\\"Bearer SECRETPLACE\\\"); send()\"",
         "Authorization: Bearer SECRETPLACE\nAccept: */*",
     ] {
         only_the_secret_goes(around, "bWU6aHVudGVyMg==");
@@ -138,6 +141,13 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "don't forget PASSWORD='SECRETPLACE' when you run it",
         "connect(user=me, password=SECRETPLACE, port=1)",
         "password: SECRETPLACE\nuser: me",
+        "bash -c \"DB_PASSWORD=SECRETPLACE cargo run --release\"",
+        "/usr/bin/zsh -lc 'API_TOKEN=SECRETPLACE cargo test && git push'",
+        "{\"command\":\"DB_PASSWORD=SECRETPLACE cargo run --release\"}",
+        "[\"bash\",\"-lc\",\"API_TOKEN=SECRETPLACE cargo test\"]",
+        "ssh host 'API_TOKEN=SECRETPLACE cargo test'",
+        "git commit -m \"API_KEY=SECRETPLACE is no longer read\"",
+        "bash -c \"docker run -e 'API_TOKEN=SECRETPLACE' image && ls\"",
     ] {
         only_the_secret_goes(around, "hunter2");
     }
@@ -145,6 +155,10 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "PASSWORD=\"SECRETPLACE\" run",
         "PASSWORD='SECRETPLACE' run",
         "run -e 'PASSWORD=SECRETPLACE' image",
+        "run --env=\"PASSWORD=SECRETPLACE\" image",
+        "bash -c \"run -e 'PASSWORD=SECRETPLACE' image && ls\"",
+        "[\"run\",\"-e\",\"PASSWORD=SECRETPLACE\",\"image\"]",
+        "env 'PASSWORD=SECRETPLACE' run",
         "{\"password\":\"SECRETPLACE\",\"b\":1}",
     ] {
         only_the_secret_goes(around, "correct horse; battery & staple");
@@ -189,6 +203,10 @@ fn text_that_only_looks_random_or_only_names_a_secret_stays() {
         "bearer of bad news-for-everyone-involved",
         "the task-list-of-things-to-finish-in-2026 is long",
         "Token::Key, if token == other",
+        "add authorization, then run the tests",
+        "git commit -m \"Check authorization, then land\"",
+        "rename \"authorization\", then run the tests",
+        "[\"commit\",\"-m\",\"Check authorization\",\"--amend\"]",
     ] {
         assert_eq!(hide(text), text);
         assert_eq!(hide(&json!(text).to_string()), json!(text).to_string());

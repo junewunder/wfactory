@@ -12,7 +12,13 @@ const SCHEMES_OF_ONE_WORD: [&str; 5] = ["bearer", "basic", "token", "apikey", "n
 const SCHEMES_OF_A_LIST: [&str; 3] = ["digest", "aws4-hmac-sha256", "hmac"];
 
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"(?i)authorization(?:\\*["'`])?\]?[ \t]*(?:=>|[:=,])[ \t]*(?:\[[ \t]*)?"#)
+    pattern(
+        r#"(?xi)
+        \\*["'`] [\w-]*authorization \\*["'`] [\ \t]*,[\ \t]*
+            (?:\[[\ \t]*)? (?:[&\w.:!]+\()* [bfru]{0,2} (?P<quoted_value>\\*["'`])
+        | authorization (?:\\*["'`])? \]? [\ \t]* (?:=>|[:=]) [\ \t]* (?:\[[\ \t]*)?
+        "#,
+    )
 });
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*([A-Za-z][A-Za-z0-9-]*)[ \t]+"));
 static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^[^\s"'`\\<>|&;,()]+"#));
@@ -50,7 +56,6 @@ pub(crate) fn secret_in_whole_value(value: &str) -> Option<Range<usize>> {
 }
 
 fn secret_from(text: &str, at: usize, around: Option<Quote>) -> Option<Range<usize>> {
-    let line = at..at + LINE.find(&text[at..])?.len();
     let own = Quote::at(text, at).filter(|quote| Some(*quote) != around);
     let value = match own {
         Some(quote) => {
@@ -59,7 +64,8 @@ fn secret_from(text: &str, at: usize, around: Option<Quote>) -> Option<Range<usi
         }
         None => {
             let end = around.and_then(|quote| quote.closes(text, at));
-            at..end.map_or(line.end, |end| end.min(line.end))
+            let inside = &text[at..end.unwrap_or(text.len())];
+            at..at + LINE.find(inside)?.len()
         }
     };
     let scheme = after_scheme(&text[value.clone()]);
@@ -76,12 +82,16 @@ fn secret_from(text: &str, at: usize, around: Option<Quote>) -> Option<Range<usi
 pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
     let mut open = OpenQuote::new(text);
     let mut hidden_to = 0;
-    let named = NAMED.find_iter(text).filter_map(|named| {
-        if named.end() < hidden_to {
+    let named = NAMED.captures_iter(text).filter_map(|named| {
+        let at = match named.name("quoted_value") {
+            Some(quote) => quote.start(),
+            None => named.get(0)?.end(),
+        };
+        if at < hidden_to {
             return None;
         }
-        let around = open.around(named.end()).map(|(quote, _)| quote);
-        let secret = secret_from(text, named.end(), around)?;
+        let around = open.around(at).map(|(quote, _)| quote);
+        let secret = secret_from(text, at, around)?;
         hidden_to = secret.end;
         Some(secret)
     });
