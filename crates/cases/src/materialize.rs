@@ -330,7 +330,7 @@ fn refuse_edits(at: &Path, assignment: &Assignment, holder: &str) -> anyhow::Res
     let edited = edited_files(&at.join(ASSIGNMENT_DIR), assignment)?;
     ensure!(
         edited.is_empty(),
-        "its {ASSIGNMENT_DIR} in {} is not as {holder} has it: {} was edited, added or removed. Remove that folder to write the case afresh",
+        "its {ASSIGNMENT_DIR} in {} is not as {holder} and the case's file have it: {} was edited, added or removed, or the file's also_told was. Remove that folder to write the case afresh",
         at.display(),
         edited.join(", ")
     );

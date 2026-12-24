@@ -463,6 +463,15 @@ fn what_a_case_also_tells_ends_the_issues_body_and_changes_the_assignment_of_its
     let body = told["body"].as_str().unwrap();
     assert!(body.starts_with("Greet the world.\n\n## "), "{body}");
     assert!(body.ends_with("\n\nThe file is `hail.txt`.\n"), "{body}");
+
+    let (from, elsewhere) = (fixture.packs(), fixture.empty_state());
+    materialize_from(&fixture.root, &elsewhere, ID, &from, Use::Development).unwrap();
+    fixture.rewrites_manifest(|text| text.replace("hail.txt", "ahoy.txt"));
+    let stale = fixture.refuses_carried(&elsewhere, &from);
+    assert!(stale.contains("does not end with that text"), "{stale}");
+    fixture.rewrites_manifest(|text| text.replace("also_told", "# also_told"));
+    let stale = fixture.refuses_carried(&elsewhere, &from);
+    assert!(stale.contains("no longer has"), "{stale}");
 }
 
 #[test]
