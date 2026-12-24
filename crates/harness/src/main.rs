@@ -36,7 +36,6 @@ mod readiness_command;
 mod readings;
 mod red_base;
 mod red_tip;
-mod rehearsal;
 mod request;
 mod retired;
 mod rules;
@@ -44,6 +43,7 @@ mod splitting;
 mod tell_owner;
 mod test_proofs;
 mod test_target;
+mod three_plans;
 mod trial;
 mod trial_run;
 mod unit_usage;
@@ -69,7 +69,6 @@ use crate::issue_work::{
 use crate::issue_work::{NO_NEW_FAILURES, read_issue, resolvers};
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
-use crate::splitting::Splitting;
 use crate::trial::Trial;
 
 const MANIFEST: &str = "crates/harness/Cargo.toml";
@@ -160,7 +159,9 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(Splitting::in_force().register(parts(factory.tool(defect_reports::tool()))))
+    Ok(parts(factory)
+        .tool(defect_reports::tool())
+        .tool(splitting::tool()))
 }
 
 fn parts(mut factory: Factory) -> Factory {

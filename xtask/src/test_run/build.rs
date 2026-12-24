@@ -1,9 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
+use serde::Deserialize;
 use serde_json::Value;
 
 const TESTS_AS_JSON: [&str; 3] = [
@@ -21,8 +23,36 @@ pub struct Executable {
     pub programs: Vec<(String, PathBuf)>,
 }
 
+#[derive(Debug)]
+pub struct Part {
+    pub manifest: PathBuf,
+    pub name: String,
+    pub source: PathBuf,
+    pub is_program: bool,
+}
+
+#[derive(Debug)]
+pub struct Built {
+    pub tests: Vec<Executable>,
+    pub parts: Vec<Part>,
+    pub written_by_build_scripts: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Needed {
+    pub manifest: PathBuf,
+    pub renamed: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Workspace {
+    pub root: PathBuf,
+    pub target_folder: PathBuf,
+    pub needs: BTreeMap<PathBuf, Vec<Needed>>,
+}
+
 impl Executable {
-    fn package(&self) -> &Path {
+    pub fn package(&self) -> &Path {
         self.manifest.parent().unwrap_or(&self.manifest)
     }
 
@@ -62,6 +92,10 @@ fn is_about_xtasks_own_package(variable: &OsString) -> bool {
 }
 
 pub fn executables(root: &Path, which: &[String]) -> anyhow::Result<Vec<Executable>> {
+    Ok(built(root, which)?.tests)
+}
+
+pub fn built(root: &Path, which: &[String]) -> anyhow::Result<Built> {
     let mut building = crate::start(
         crate::cargo(root, &TESTS_AS_JSON)
             .args(which)
@@ -80,43 +114,105 @@ pub fn executables(root: &Path, which: &[String]) -> anyhow::Result<Vec<Executab
     listed
 }
 
-pub fn target_folder(root: &Path) -> anyhow::Result<PathBuf> {
-    let output = crate::start(
-        crate::cargo(root, &["metadata", "--no-deps", "--format-version", "1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped()),
-        crate::CARGO_REMEDY,
-    )?
-    .wait_with_output()?;
-    if !output.status.success() {
-        bail!("cargo metadata cannot say where the build folder is");
+impl Workspace {
+    pub fn of(root: &Path) -> anyhow::Result<Workspace> {
+        let output = crate::start(
+            crate::cargo(root, &["metadata", "--no-deps", "--format-version", "1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped()),
+            crate::CARGO_REMEDY,
+        )?
+        .wait_with_output()?;
+        if !output.status.success() {
+            bail!("cargo metadata cannot say where the build folder is");
+        }
+        let metadata: Metadata = serde_json::from_slice(&output.stdout).context(
+            "cargo metadata prints what xtask cannot read, so its format may have changed",
+        )?;
+        Ok(Workspace {
+            root: metadata.workspace_root,
+            target_folder: metadata.target_directory,
+            needs: metadata
+                .packages
+                .into_iter()
+                .map(|package| (package.manifest_path, needed_by(package.dependencies)))
+                .collect(),
+        })
     }
-    let metadata: Value =
-        serde_json::from_slice(&output.stdout).context("cargo metadata printed no JSON")?;
-    metadata["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
-        .context("cargo metadata names no target_directory, so its format may have changed")
 }
 
-fn listed_in(messages: impl BufRead) -> anyhow::Result<Vec<Executable>> {
+#[derive(Deserialize)]
+struct Metadata {
+    workspace_root: PathBuf,
+    target_directory: PathBuf,
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    manifest_path: PathBuf,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    path: Option<PathBuf>,
+    rename: Option<String>,
+}
+
+fn needed_by(dependencies: Vec<Dependency>) -> Vec<Needed> {
+    dependencies
+        .into_iter()
+        .filter_map(|dependency| {
+            Some(Needed {
+                manifest: dependency.path?.join("Cargo.toml"),
+                renamed: dependency.rename.map(|name| in_code(&name)),
+            })
+        })
+        .collect()
+}
+
+fn in_code(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+fn listed_in(messages: impl BufRead) -> anyhow::Result<Built> {
     let mut tests = Vec::new();
+    let mut parts = Vec::new();
     let mut programs = Vec::new();
+    let mut manifests = BTreeMap::new();
+    let mut written = Vec::new();
     for line in messages.lines() {
         let line = line?;
         let message: Value = serde_json::from_str(&line)
             .with_context(|| format!("cargo printed a line that is not JSON: {line}"))?;
-        let Some(path) = message["executable"].as_str() else {
-            continue;
-        };
         let text = |value: &Value| {
             value
                 .as_str()
                 .map(String::from)
-                .with_context(|| format!("cargo's message about an executable changed: {line}"))
+                .with_context(|| format!("cargo's message about what it built changed: {line}"))
+        };
+        let package = message["package_id"].as_str().map(String::from);
+        if let (Some(package), Some(folder)) = (&package, message["out_dir"].as_str()) {
+            written.push((package.clone(), PathBuf::from(folder)));
+        }
+        if let (Some(package), Some(manifest)) = (package, message["manifest_path"].as_str()) {
+            manifests.insert(package, PathBuf::from(manifest));
+        }
+        let target = &message["target"];
+        let is_program = is_of_kind(target, "bin");
+        if message["profile"]["test"] == false && (is_program || is_of_kind(target, "lib")) {
+            parts.push(Part {
+                manifest: PathBuf::from(text(&message["manifest_path"])?),
+                name: in_code(&text(&target["name"])?),
+                source: PathBuf::from(text(&target["src_path"])?),
+                is_program,
+            });
+        }
+        let Some(path) = message["executable"].as_str() else {
+            continue;
         };
         let manifest = PathBuf::from(text(&message["manifest_path"])?);
-        let target = &message["target"];
         if message["profile"]["test"] == true {
             let source = PathBuf::from(text(&target["src_path"])?);
             let of_the_package = manifest
@@ -140,14 +236,14 @@ fn listed_in(messages: impl BufRead) -> anyhow::Result<Vec<Executable>> {
                     programs: Vec::new(),
                 },
             ));
-        } else if is_of_kind(target, "bin") {
+        } else if is_program {
             programs.push((manifest, text(&target["name"])?, PathBuf::from(path)));
         }
     }
     if tests.is_empty() {
         bail!("cargo named no test executable, so its messages may have changed");
     }
-    Ok(tests
+    let tests = tests
         .into_iter()
         .map(|(is_integration_test, mut test)| {
             if is_integration_test {
@@ -159,7 +255,19 @@ fn listed_in(messages: impl BufRead) -> anyhow::Result<Vec<Executable>> {
             }
             test
         })
-        .collect())
+        .collect();
+    let mut written_by_build_scripts: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    for (package, folder) in written {
+        if let Some(manifest) = manifests.get(&package) {
+            let folders = written_by_build_scripts.entry(manifest.clone());
+            folders.or_default().insert(folder);
+        }
+    }
+    Ok(Built {
+        tests,
+        parts,
+        written_by_build_scripts,
+    })
 }
 
 fn is_of_kind(target: &Value, kind: &str) -> bool {
@@ -185,8 +293,12 @@ mod tests {
         .to_string()
     }
 
-    fn listed(lines: &[String]) -> anyhow::Result<Vec<Executable>> {
+    fn built(lines: &[String]) -> anyhow::Result<Built> {
         listed_in(lines.join("\n").as_bytes())
+    }
+
+    fn listed(lines: &[String]) -> anyhow::Result<Vec<Executable>> {
+        Ok(built(lines)?.tests)
     }
 
     #[test]
@@ -216,6 +328,62 @@ mod tests {
             ]
         );
         assert_eq!(found[1].programs[0], ("tool".into(), "/t/tool-a".into()));
+    }
+
+    #[test]
+    fn the_libraries_and_programs_a_test_may_run_are_listed_without_macros_and_tests() {
+        let parts = built(&[
+            artifact("a", "custom-build", "build.rs", false, "/t/build".into()),
+            artifact("a", "lib", "src/lib.rs", false, Value::Null),
+            artifact("a", "lib", "src/lib.rs", true, "/t/a-1".into()),
+            artifact("a", "bin", "src/main.rs", false, "/t/tool".into()),
+            artifact("m", "proc-macro", "src/lib.rs", false, Value::Null),
+        ])
+        .unwrap()
+        .parts;
+        let parts: Vec<(&Path, bool)> = parts
+            .iter()
+            .map(|part| (part.source.as_path(), part.is_program))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (Path::new("/w/a/src/lib.rs"), false),
+                (Path::new("/w/a/src/main.rs"), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn every_folder_a_build_script_writes_to_is_listed_for_its_package() {
+        let of = |package: &str, line: &str| {
+            let mut message: Value = serde_json::from_str(line).unwrap();
+            message["package_id"] = package.into();
+            message.to_string()
+        };
+        let ran = |package: &str, folder: &str| {
+            json!({"reason": "build-script-executed", "package_id": package, "out_dir": folder})
+                .to_string()
+        };
+        let written = built(&[
+            of(
+                "a",
+                &artifact("a", "custom-build", "build.rs", false, "/t/build".into()),
+            ),
+            ran("a", "/t/a-1/out"),
+            ran("a", "/t/a-2/out"),
+            of(
+                "b",
+                &artifact("b", "lib", "src/lib.rs", true, "/t/b-1".into()),
+            ),
+        ])
+        .unwrap()
+        .written_by_build_scripts;
+        let folders = ["/t/a-1/out", "/t/a-2/out"].map(PathBuf::from).into();
+        assert_eq!(
+            written,
+            [(PathBuf::from("/w/a/Cargo.toml"), folders)].into()
+        );
     }
 
     #[test]

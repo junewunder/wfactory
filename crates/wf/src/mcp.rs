@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1108,6 +1108,7 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
+        let holding = held.clone();
         let held = held.filter(|held| held.job_names().contains(&args.name.as_str()));
         let dir = match (&held, &self.session) {
             (Some(scope), _) => &scope.workspace,
@@ -1127,7 +1128,9 @@ impl Server<'_> {
         let (name, wait) = (&args.name, DEFAULT_CHECK_WAIT);
         if let Some(held) = held {
             return match held.start_job_with(&mut self.runner(), name, &more, wait) {
-                Ok(started) => Answer::ok(started.in_taken_unit_words()),
+                Ok(started) => Answer::ok(
+                    started.in_taken_unit_words(&self.background_wait(&started, holding.as_ref())),
+                ),
                 Err(error) => Answer::refused(error.to_string()),
             };
         }
@@ -1144,13 +1147,56 @@ impl Server<'_> {
                 if let Ok(lane::JobStart::Started { name, job, .. }) = &started {
                     self.remember_started(name, *job);
                 }
-                started.map(|started| started.in_owner_words())
+                started.map(|started| {
+                    started.in_owner_words(&self.background_wait(&started, holding.as_ref()))
+                })
             }
         };
         match answer {
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
+    }
+
+    fn background_wait(
+        &mut self,
+        started: &lane::JobStart,
+        holding: Option<&SessionScope>,
+    ) -> String {
+        let own = match &self.session {
+            Served::Owner(owner) => Some(owner.scope.clone()),
+            Served::Lane(_) => None,
+        };
+        let state_dir =
+            std::path::absolute(&self.state_dir).unwrap_or_else(|_| self.state_dir.clone());
+        let wf = [
+            os::executable().map_or_else(
+                |_| self.factory.to_owned(),
+                |exe| exe.to_string_lossy().into_owned(),
+            ),
+            String::from("--quiet"),
+            String::from("--state-dir"),
+            state_dir.to_string_lossy().into_owned(),
+        ];
+        let runner = &mut self.runner();
+        let mut running: BTreeSet<jobs::JobId> = started.job().into_iter().collect();
+        for found in [
+            own.map(|scope| scope.running(runner)),
+            holding.map(|scope| scope.running(runner)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            match found {
+                Ok(found) => running.extend(found),
+                Err(error) => tracing::warn!(
+                    name: "mcp.running_jobs_not_listed",
+                    why = %error,
+                    "mcp.running_jobs_not_listed"
+                ),
+            }
+        }
+        lane::background_wait(&wf, &running)
     }
 
     pub(crate) fn remember_started(&mut self, run: &str, job: jobs::JobId) {
@@ -1970,6 +2016,114 @@ mod tests {
         }
     }
 
+    fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
+        Server {
+            gh: Gh::default(),
+            factory: "f",
+            session,
+            state_dir: state_dir.to_path_buf(),
+            store: crate::commands::open_store(state_dir, Timestamp::UNIX_EPOCH).unwrap(),
+            os,
+            clock: &crate::SystemClock,
+            tools: &[],
+            job_targets: &[],
+            passed_env: BTreeMap::new(),
+            memory_reserve: 0,
+            machine_file: None,
+            stop_timeout: Duration::from_secs(1),
+            poll: SignedDuration::from_secs(1),
+            room_poll: SignedDuration::from_secs(1),
+            max_attempts: 1,
+            unanswered: Unanswered::new(),
+            prepare: None,
+            instructions_unheard: false,
+            new_tests_command: vec![String::from("prove")],
+        }
+    }
+
+    fn every_job_runs() -> os::Scripted {
+        let os = os::Scripted::new();
+        os.on_start(|_| {
+            vec![os::Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            }]
+        });
+        os
+    }
+
+    fn waits_on(answer: &str) -> (Vec<i64>, Option<SignedDuration>) {
+        use clap::Parser;
+
+        let command = answer
+            .split('`')
+            .find(|quoted| quoted.contains(" job wait "))
+            .unwrap_or_else(|| panic!("no command to run in the background: {answer}"));
+        let words: Vec<&str> = command.split(' ').collect();
+        assert!(Path::new(words[0]).is_absolute(), "{command}");
+        let crate::cli::Command::Job(crate::cli::JobCommand::Wait { ids, timeout, .. }) =
+            crate::cli::Cli::try_parse_from(words).unwrap().command
+        else {
+            panic!("{command}");
+        };
+        (ids, timeout)
+    }
+
+    #[test]
+    fn each_start_in_an_owners_session_gives_one_command_that_waits_for_all_its_running_jobs() {
+        for takes in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            let mut session = owner_session(takes);
+            if let Served::Owner(owner) = &mut session {
+                owner.scope.may_start = ["build", "lint", "docs"]
+                    .map(|name| Run {
+                        name: String::from(name),
+                        command: vec![String::from(name)],
+                        ..job()
+                    })
+                    .to_vec();
+            }
+            let mut server = serving(session, state.path(), &os);
+            let mut start = |name: &str| {
+                let answer = server.start_job(json!({"name": name})).within_limit();
+                assert!(!answer.refused, "{}", answer.text);
+                waits_on(&answer.text)
+            };
+            let before_an_app_stops_it = Some(SignedDuration::from_mins(25));
+            assert_eq!(start("build"), (vec![1], before_an_app_stops_it));
+            assert_eq!(start("lint"), (vec![1, 2], before_an_app_stops_it));
+            assert_eq!(start("build"), (vec![1, 2], before_an_app_stops_it));
+            let build = &os.starts()[0].name;
+            os.set(build, os::Observed::Absent);
+            assert_eq!(start("docs"), (vec![2, 3], before_an_app_stops_it));
+        }
+    }
+
+    #[test]
+    fn a_start_in_a_lanes_session_is_told_of_waits_and_of_no_command_for_the_background() {
+        let state = tempfile::tempdir().unwrap();
+        let os = every_job_runs();
+        let session = lane_session(Submitter::Session, vec![job()]);
+        let mut server = serving(session, state.path(), &os);
+        let conn = server.store.sql().unwrap();
+        conn.execute(
+            "INSERT INTO unit (title, state, attempt, holder, lease_until, created_at) VALUES ('a unit', 'claimed', 1, 'lane-1', 9000000000000, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let answer = server.start_job(json!({"name": "build"})).within_limit();
+        assert_eq!(
+            answer.text,
+            "started the job build as job 1. It runs on its own, under its time limit. Call `job` with id 1 to see how it is going, or, when there is nothing else to do until it ends, submit waits with job 1: the session ends and the next one continues it with how the job ended."
+        );
+    }
+
     #[test]
     fn every_harness_tool_is_described_in_each_kind_of_session_that_offers_it() {
         let state = tempfile::tempdir().unwrap();
@@ -1989,28 +2143,7 @@ mod tests {
             ("an owner's session", owner_session(false)),
             ("an owner's session that can take", owner_session(true)),
         ] {
-            let server = Server {
-                gh: Gh::default(),
-                factory: "f",
-                session,
-                state_dir: state.path().to_path_buf(),
-                store: crate::commands::open_store(state.path(), Timestamp::UNIX_EPOCH).unwrap(),
-                os: &os,
-                clock: &crate::SystemClock,
-                tools: &[],
-                job_targets: &[],
-                passed_env: BTreeMap::new(),
-                memory_reserve: 0,
-                machine_file: None,
-                stop_timeout: Duration::from_secs(1),
-                poll: SignedDuration::from_secs(1),
-                room_poll: SignedDuration::from_secs(1),
-                max_attempts: 1,
-                unanswered: Unanswered::new(),
-                prepare: None,
-                instructions_unheard: false,
-                new_tests_command: vec![String::from("prove")],
-            };
+            let server = serving(session, state.path(), &os);
             let listed = server.tool_list();
             let described = wf_tools(&OwnersSession {
                 takes_units: kind == "an owner's session that can take",

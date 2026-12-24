@@ -19,7 +19,7 @@ pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 17] = [
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 16] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -33,7 +33,6 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 17] = [
     "WFACTORY_CODEX_EFFORT",
     "WFACTORY_RED_BASE",
     "WFACTORY_CHOSEN_TESTS",
-    "WFACTORY_REHEARSE_SPLITTING",
     "WFACTORY_TRIAL",
     "WFACTORY_TRIAL_ARM",
     "WFACTORY_TRIAL_WORKER",
@@ -228,7 +227,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        names.sort_unstable();
+        names.sort_by_key(|name| name.split_once('-').unwrap().0.parse::<usize>().unwrap());
         names
             .into_iter()
             .map(|name| {

@@ -243,7 +243,9 @@ pub use crate::session::{
     sent_prompt_path, shell_join,
 };
 pub use crate::session_build::WrittenBy;
-pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
+pub use crate::session_jobs::{
+    BACKGROUND_WAIT, JobNow, JobStart, background_wait, how_it_ended, ran_in_words,
+};
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
