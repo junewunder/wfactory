@@ -1,10 +1,11 @@
 use std::path::Path;
+use std::process::Command;
 
 use py_to_rs_factory::{Recording, SOURCES};
 use serde::Deserialize;
-use wf::anyhow::{self, Context};
+use wf::anyhow::{self, Context, bail};
 use wf::{
-    Ask, Check, Cx, Gathered, Outcome, PreviousRefusal, Rebase, Refusal, RunCheck, Said,
+    Ask, Check, Cx, Gathered, Outcome, PreviousRefusal, Rebase, Refusal, Run, RunCheck, Said,
     SignedDuration, Stop, Unit, Verdict, Workspace,
 };
 
@@ -19,6 +20,7 @@ const COMPARISON: &str = "comparison";
 const WRITTEN: &str = "port written";
 const GATHERED_SOURCE: &str = "original.md";
 const GATHERED_RECORDING: &str = "recording.txt";
+const GATHERED_LAST_TRY: &str = "last_try.rs";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +31,52 @@ struct Payload {
 struct Wanted {
     module: String,
     function: String,
+}
+
+struct Committed<'a> {
+    tree: &'a Path,
+    commit: &'a str,
+}
+
+impl Committed<'_> {
+    fn landed(workspace: &Workspace) -> Committed<'_> {
+        Committed {
+            tree: &workspace.path,
+            commit: &workspace.base,
+        }
+    }
+
+    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(self.tree)
+            .output()
+            .context("git")?;
+        if !output.status.success() {
+            bail!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        String::from_utf8(output.stdout).with_context(|| format!("git {}", args.join(" ")))
+    }
+
+    fn read_if_there(&self, path: &str) -> anyhow::Result<Option<String>> {
+        if self
+            .git(&["ls-tree", "--name-only", self.commit, "--", path])?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        self.git(&["cat-file", "blob", &format!("{}:{path}", self.commit)])
+            .map(Some)
+    }
+
+    fn read(&self, path: &str) -> anyhow::Result<String> {
+        self.read_if_there(path)?
+            .with_context(|| format!("{} holds no {path}", self.commit))
+    }
 }
 
 impl Wanted {
@@ -44,9 +92,9 @@ impl Wanted {
         format!("{RECORDED}/{}", file_name(&self.original()))
     }
 
-    fn read_recording(&self, tree: &Path) -> anyhow::Result<(String, Recording)> {
+    fn read_recording(&self, landed: &Committed<'_>) -> anyhow::Result<(String, Recording)> {
         let path = self.recording();
-        let written = std::fs::read_to_string(tree.join(&path)).map_err(|error| error.to_string());
+        let written = landed.read(&path).map_err(|error| format!("{error:#}"));
         let recording = usable_recording(
             written.as_deref().map_err(String::as_str),
             Path::new(&path),
@@ -57,8 +105,8 @@ impl Wanted {
         Ok((written.unwrap_or_default(), recording))
     }
 
-    fn source(&self, tree: &Path) -> anyhow::Result<String> {
-        let (_, recording) = self.read_recording(tree)?;
+    fn source(&self, landed: &Committed<'_>) -> anyhow::Result<String> {
+        let (_, recording) = self.read_recording(landed)?;
         let module = self.module.replace('.', "/");
         let own = [format!("{module}.py"), format!("{module}/__init__.py")]
             .into_iter()
@@ -71,7 +119,7 @@ impl Wanted {
                 )
             })?;
         let own_path = format!("{SOURCES}/{own}");
-        let code = std::fs::read_to_string(tree.join(&own_path)).context(own_path.clone())?;
+        let code = landed.read(&own_path)?;
         let mut said = format!(
             "# The original, `{}` in {own_path}\n\n````python\n{}\n````\n",
             self.function,
@@ -158,25 +206,46 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         }
     };
     let mut workspace = cx.workspace()?;
+    let mut last_try = None;
     match cx.rebase_onto_tip(&workspace)? {
         Rebase::Onto { head, onto } => {
             workspace.head = head;
             workspace.base = onto;
         }
         Rebase::Conflict { onto } => {
-            return Ok(Outcome::Needs {
-                question: format!(
-                    "{} was also written elsewhere and landed by {onto}. Should this port replace it?",
-                    wanted.port()
-                ),
-            });
+            let ran = cx.run(&workspace, start_again_at(&onto))?;
+            if !ran.succeeded() {
+                return Ok(Outcome::HandedBack {
+                    why: format!("the work tree could not start again at {onto}: {}", ran.how),
+                });
+            }
+            last_try = Some(std::mem::replace(&mut workspace.head, onto.clone()));
+            workspace.base = onto;
         }
     }
-    let read_first = gathered(cx, &workspace, &wanted)?;
+    let mut read_first = gathered(cx, &workspace, &wanted)?;
+    let mut prompt = wanted.prompt(unit);
+    if let Some(commit) = last_try {
+        prompt.push_str("\n\nWhat the last try committed conflicts with what has landed since, so the work tree is at the branch's tip again, without it.");
+        let wrote = cx.gather(&workspace, GATHERED_LAST_TRY, |workspace| {
+            Committed {
+                tree: &workspace.path,
+                commit: &commit,
+            }
+            .read_if_there(&wanted.port())
+            .map(Option::unwrap_or_default)
+            .map_err(shown)
+        })?;
+        if wrote.bytes() > 0 {
+            prompt.push_str(&format!(
+                " The gathered {GATHERED_LAST_TRY} holds the port it wrote."
+            ));
+            read_first.push(wrote);
+        }
+    }
     let may_run = wanted.checks()?;
     let mut gate = vec![Check::may_change([wanted.port()])?];
     gate.extend(may_run.iter().cloned().map(Check::Run));
-    let prompt = wanted.prompt(unit);
     let mut feedback = cx
         .previous_refusal()?
         .map_or_else(String::new, |previous| refused(&previous));
@@ -229,19 +298,35 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
+fn start_again_at(tip: &str) -> Run {
+    Run {
+        name: String::from("start again at the tip"),
+        command: ["git", "reset", "-q", "--hard", tip]
+            .map(String::from)
+            .to_vec(),
+        time_limit: SignedDuration::from_mins(2),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+fn shown(error: anyhow::Error) -> String {
+    format!("{error:#}")
+}
+
 fn gathered(
     cx: &mut Cx<'_>,
     workspace: &Workspace,
     wanted: &Wanted,
 ) -> Result<Vec<Gathered>, Stop> {
-    let shown = |error: anyhow::Error| format!("{error:#}");
     Ok(vec![
         cx.gather(workspace, GATHERED_SOURCE, |workspace| {
-            wanted.source(&workspace.path).map_err(shown)
+            wanted.source(&Committed::landed(workspace)).map_err(shown)
         })?,
         cx.gather(workspace, GATHERED_RECORDING, |workspace| {
             wanted
-                .read_recording(&workspace.path)
+                .read_recording(&Committed::landed(workspace))
                 .map(|(written, _)| written)
                 .map_err(shown)
         })?,

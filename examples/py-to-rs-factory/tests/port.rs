@@ -23,6 +23,7 @@ root='@ROOT@'
 round=1
 while [ -e "$root/seen/$round" ]; do round=$((round + 1)); done
 cp -r .wf-gathered "$root/seen/gathered.$round"
+if [ -e '@PORT@' ]; then cp '@PORT@' "$root/seen/found.$round"; fi
 cp "$WF_PROMPT_FILE" "$root/seen/$round"
 if [ -e "$root/hold" ]; then "$root/hold" "session $round"; fi
 cp -r "$root/rounds/$round/." .
@@ -88,7 +89,7 @@ impl World {
             repo: seeded.repo,
             origin: seeded.origin,
         };
-        world.write_script("worker.sh", WORKER);
+        world.write_script("worker.sh", &WORKER.replace("@PORT@", PORT));
         world
     }
 
@@ -440,6 +441,122 @@ fn a_port_of_what_the_original_did_before_it_changed_is_refused_at_landing_and_t
     );
     world.lander();
     world.stands("done");
+}
+
+#[test]
+fn an_attempt_after_one_that_left_the_original_and_recording_edited_is_handed_them_as_landed() {
+    let world = World::recorded();
+    let (recording, source) = (world.landed(RECORDING), world.landed(SOURCE));
+    let torn = recording.replace(NO_PAGES, "whole 0");
+    assert!(Recording::read(&torn).is_err(), "its end line is stale");
+    let edited = format!("{source}\n\nPAGES = 0\n");
+    world.round(1, &[(PORT, right()), (RECORDING, &torn), (SOURCE, &edited)]);
+    for round in [2, 3] {
+        world.round(round, &[(PORT, right())]);
+    }
+    world.add(PAGE_COUNT);
+    world.lane();
+    let shown = world.stands("stuck");
+    assert!(shown.contains("3 rounds gave no port"), "{shown}");
+    assert_eq!(world.checks(), ["may change: fail"; 3]);
+
+    world.round(
+        4,
+        &[(PORT, right()), (RECORDING, &recording), (SOURCE, &source)],
+    );
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    world.lane();
+    world.stands("ready_to_land");
+    assert_eq!(world.sessions(), 4);
+    assert_eq!(world.seen("gathered.4/recording.txt"), recording);
+    let original = world.seen("gathered.4/original.md");
+    assert!(
+        original.contains(source.trim()) && !original.contains("PAGES = 0"),
+        "{original}"
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(RECORDING), recording);
+    assert_eq!(world.landed(SOURCE), source);
+}
+
+#[test]
+fn a_port_that_conflicts_with_one_landed_meanwhile_is_redone_on_the_tip_without_asking_the_owner() {
+    let world = World::recorded();
+    let filled = "items + per_page - 1";
+    let written = |sum: &str| right().replace(filled, sum);
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let elsewhere = written("per_page + items - 1");
+    let path = world.repo.join(PORT);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, &elsewhere).unwrap();
+    git(&world.repo, &["add", "-A"]);
+    git(&world.repo, &["commit", "-q", "-m", "another port of it"]);
+    git(&world.repo, &["push", "-q", "origin", "main"]);
+    let lander = world.lander();
+    assert!(
+        lander.contains("refused: the work conflicts with"),
+        "{lander}"
+    );
+    world.stands("queued");
+
+    let redone = written("items - 1 + per_page");
+    world.round(2, &[(PORT, &redone)]);
+    world.write_script("hold", HOLD);
+    world.kill_a_lane_at("session 2", &std::env::var_os("PATH").unwrap());
+    world.lane();
+    world.stands("ready_to_land");
+    assert_eq!(world.reached(), ["session 2"], "nothing was asked twice");
+    assert_eq!(world.sessions(), 2);
+    assert_eq!(world.seen("gathered.2/last_try.rs"), right());
+    assert_eq!(
+        world.seen("found.2"),
+        elsewhere,
+        "the session starts at the tip"
+    );
+    let told = world.seen("2");
+    assert!(
+        told.contains("conflicts with what has landed since") && told.contains("last_try.rs"),
+        "{told}"
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), redone);
+}
+
+#[test]
+fn a_last_try_that_only_edited_an_original_changed_since_is_left_behind_and_names_no_port() {
+    let world = World::recorded();
+    let filled = "items + per_page - 1";
+    let source = world.landed(SOURCE);
+    let summing = |sum: &str| source.replace(&format!("({filled})"), sum);
+    for round in 1..=3 {
+        world.round(round, &[(SOURCE, &summing("(per_page)"))]);
+    }
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("stuck");
+
+    std::fs::write(world.repo.join(SOURCE), summing("items")).unwrap();
+    world.record_and_push(PAGE_COUNT);
+    let port = right().replace(filled, "items");
+    world.round(4, &[(PORT, &port)]);
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    world.lane();
+    world.stands("ready_to_land");
+    let told = world.seen("4");
+    assert!(
+        told.contains("conflicts with what has landed since") && !told.contains("last_try.rs"),
+        "{told}"
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), port);
+    assert_eq!(world.landed(SOURCE), summing("items"));
 }
 
 #[test]
