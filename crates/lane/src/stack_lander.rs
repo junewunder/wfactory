@@ -1399,9 +1399,8 @@ impl StackLander {
         let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
         let mut body = format!(
-            "body=The stack lander merged {} onto {} at {base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
-            one.head(),
-            self.repo.branch,
+            "body={}{base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
+            merged_onto_the_branch(one.head(), &self.repo.branch),
             output.trim_end()
         );
         if one.is_handed_over() {
@@ -1481,6 +1480,19 @@ impl StackLander {
             None => output,
         }
     }
+}
+
+fn merged_onto_the_branch(head: &str, branch: &str) -> String {
+    format!("The stack lander merged {head} onto {branch} at ")
+}
+
+pub(crate) fn failed_onto<'c>(comment: &'c str, head: &str, branch: &str) -> Option<&'c str> {
+    let (base, _) = comment
+        .strip_prefix(&merged_onto_the_branch(head, branch))?
+        .split_once(", and the gate failed there")?;
+    base.bytes()
+        .all(|byte| byte.is_ascii_hexdigit())
+        .then_some(base)
 }
 
 fn to_try_again(first: &str, number: u64) -> String {
