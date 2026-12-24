@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::call_refused::CallRefused;
 use crate::claude::{LIMIT_WORDS_CHARS, SHELL_TOOL, text_of};
+use crate::latest_call::{CallsMade, LatestCall, events_at_the_end};
 use crate::lost_tools;
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
@@ -383,6 +384,35 @@ impl Worker for Codex {
             }
             _ => {}
         }
+    }
+
+    fn latest_call(&self, output: &Path) -> Option<LatestCall> {
+        let mut made = CallsMade::default();
+        for event in events_at_the_end(output) {
+            let item = &event["item"];
+            let id = item["id"].as_str();
+            match event["type"].as_str() {
+                Some("turn.completed" | "turn.failed" | "turn.aborted" | "error") => {
+                    made.all_ended();
+                }
+                Some("item.started") => {
+                    if let Some(call) = tool(item) {
+                        made.opened(id, call, None);
+                    }
+                }
+                Some("item.completed" | "item.failed" | "item.interrupted") => {
+                    if let Some(id) = id
+                        && !made.ended(id)
+                        && let Some(call) = tool(item)
+                    {
+                        made.opened(Some(id), call, None);
+                        made.ended(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        made.latest()
     }
 
     fn provider_link(&self, line: &str) -> Option<ProviderLink> {

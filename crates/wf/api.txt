@@ -310,6 +310,10 @@ field Judged::NoVerdict::why: String
 field LabelFilter::not: Vec<String>
 field LabelFilter::only: Vec<String>
 field LanderOf::UnitScope::0: String
+field LatestCall::call: ToolCall
+field LatestCall::called_at: Option<jiff::Timestamp>
+field LatestCall::earlier_open: usize
+field LatestCall::open: bool
 field LatestCheck::at: jiff::Timestamp
 field LatestCheck::attempt: u32
 field LatestCheck::check: String
@@ -2255,6 +2259,7 @@ fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
+fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
 fn Worker::leaves_permission_mode_to_wf(&self) -> bool
 fn Worker::plan(&self) -> Option<Plan>
 fn Worker::provider(&self) -> &str
@@ -2559,6 +2564,7 @@ impl Clone for LabelFilter
 impl Clone for Landed
 impl Clone for LanderOf
 impl Clone for LaneKind
+impl Clone for LatestCall
 impl Clone for LatestCheck
 impl Clone for LatestStackGate
 impl Clone for MayChange
@@ -2986,6 +2992,7 @@ impl Eq for Keyed
 impl Eq for LabelFilter
 impl Eq for Landed
 impl Eq for LanderOf
+impl Eq for LatestCall
 impl Eq for LatestCheck
 impl Eq for LatestStackGate
 impl Eq for MayChange
@@ -3342,6 +3349,7 @@ impl PartialEq for Keyed
 impl PartialEq for LabelFilter
 impl PartialEq for Landed
 impl PartialEq for LanderOf
+impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for MayChange
@@ -3940,6 +3948,7 @@ impl std::fmt::Debug for LabelFilter
 impl std::fmt::Debug for Landed
 impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
+impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for MayChange
@@ -4400,6 +4409,7 @@ struct Keyed
 struct LabelFilter, open
 struct Landed
 struct LaneKind
+struct LatestCall, open
 struct LatestCheck, open
 struct LatestStackGate, open
 struct ListedIssues<'a>, open

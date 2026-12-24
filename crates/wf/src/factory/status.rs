@@ -65,6 +65,15 @@ impl Factory {
             },
             build.as_ref(),
         )?;
+        shown.sessions = part("sessions", || {
+            crate::status::sessions(
+                &mut store,
+                &os,
+                now,
+                |choice| self.worker_for(choice),
+                OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
+            )
+        })?;
         shown.disk_usage = Some(part("disk_usage", || {
             if args.disk {
                 crate::disk_usage::DiskUsage::measured_now(&mut store, now)

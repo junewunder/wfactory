@@ -28,6 +28,7 @@ mod not_written;
 mod outside;
 mod page;
 mod queue;
+mod sessions;
 
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
@@ -40,6 +41,8 @@ pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 #[cfg(test)]
 pub use queue::Listed;
 pub use queue::{Queue, QueueSeen, RunsDry, held_in_log, queue};
+
+pub use sessions::{SessionLine, sessions};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -649,6 +652,8 @@ pub struct Status {
     pub landing_stalled: Option<tracker::StalledLanding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_stack: Option<tracker::FailedStack>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SessionLine>,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -754,6 +759,21 @@ impl Status {
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
         self.members_but_goal_lanes()
             .chain(self.goal_lanes.iter().map(|goal| &goal.line))
+    }
+
+    fn sessions_of(&self, line: &LaneLine) -> impl Iterator<Item = &SessionLine> {
+        let holds = (line.unit, line.attempt);
+        self.sessions
+            .iter()
+            .filter(move |session| session.is_of(holds))
+    }
+
+    fn sessions_of_no_member(&self) -> impl Iterator<Item = &SessionLine> {
+        self.sessions.iter().filter(|session| {
+            !self
+                .members()
+                .any(|line| session.is_of((line.unit, line.attempt)))
+        })
     }
 
     fn members_but_goal_lanes(&self) -> impl Iterator<Item = &LaneLine> {
@@ -1121,6 +1141,9 @@ impl Render for Status {
         }
         for line in self.members_but_goal_lanes() {
             text.push_str(&format!("  {}{}\n", line.lane, line.does()));
+            for session in self.sessions_of(line) {
+                text.push_str(&format!("    {}\n", session.says(self.evidence.now)));
+            }
         }
         if !self.goal_lanes.is_empty() {
             text.push_str("lanes for one goal:\n");
@@ -1138,7 +1161,18 @@ impl Render for Status {
                     },
                     crate::up::goal_lines(goal, "    ")
                 ));
+                for session in self.sessions_of(line) {
+                    text.push_str(&format!("    {}\n", session.says(self.evidence.now)));
+                }
             }
+        }
+        for session in self.sessions_of_no_member() {
+            text.push_str(&format!(
+                "  unit {} at attempt {}, held by no lane shown: {}\n",
+                session.unit,
+                session.attempt,
+                session.says(self.evidence.now)
+            ));
         }
         crate::awake::human(&self.may_sleep, &mut text);
         for turn in &self.turns {
@@ -1709,6 +1743,7 @@ pub fn status(
         scope_landers: running.scope_landers,
         stack_lander: running.stack_lander,
         no_stack_lander: false,
+        sessions: Vec::new(),
         may_sleep: Vec::new(),
         branch: landers.branch.to_owned(),
         turns,

@@ -9,7 +9,7 @@ use serde::Serialize;
 use store::Store;
 use tracker::{Above, Tracker, UnitId};
 
-use super::{AskedLine, Fault, FolderLine, LaneLine, Status, StuckLine, WaitingLine};
+use super::{AskedLine, Fault, FolderLine, LaneLine, SessionLine, Status, StuckLine, WaitingLine};
 use crate::output::Render;
 
 pub const LANDED_ON_THE_PAGE: SignedDuration = SignedDuration::from_hours(24);
@@ -342,6 +342,14 @@ impl<'a> Page<'a> {
             self.step(html, line.attempt, line.step.as_deref(), line.since);
             html.markup("</li>\n");
         }
+        for session in status.sessions_of_no_member() {
+            html.markup("<li><h3>A session no lane shown holds</h3>");
+            let unit = UnitId(session.unit);
+            self.unit(html, unit, self.title_of(unit));
+            self.step(html, session.attempt, Some(&session.step), None);
+            self.session(html, session);
+            html.markup("</li>\n");
+        }
         html.markup("</ul>\n");
         let faults: Vec<&Fault> = status
             .faults
@@ -398,6 +406,9 @@ impl<'a> Page<'a> {
                 line.step.as_deref(),
                 line.since,
             );
+            for session in self.status.sessions_of(line) {
+                self.session(html, session);
+            }
         } else if line.running {
             html.quiet("Holds no unit");
         }
@@ -434,6 +445,13 @@ impl<'a> Page<'a> {
             }
         }
         html.markup("</li>\n");
+    }
+
+    fn session(&self, html: &mut Html, session: &SessionLine) {
+        html.quiet(&session.without_its_input(self.now()));
+        if let Some(input) = session.last_call.as_ref().and_then(|call| call.input()) {
+            self.said(html, input);
+        }
     }
 
     fn step(&self, html: &mut Html, attempt: u32, step: Option<&str>, since: Option<Timestamp>) {
