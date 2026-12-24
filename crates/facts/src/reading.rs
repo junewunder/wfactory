@@ -1,0 +1,225 @@
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::Path;
+
+use jiff::Timestamp;
+use lane::CheckAnswer;
+use serde_json::Value;
+use wf::report::{BASH_TOOL, EDIT_TOOLS, shell};
+
+use crate::check::{InShell, NamedChecks, Tally};
+use crate::event::{Event, What};
+use crate::facts::{Ended, Facts, Source, StartedBy};
+use crate::line::Sender;
+use crate::read::read;
+
+pub const CLAUDE_CODE: &str = "claude-code";
+
+enum Awaited {
+    Check(String),
+    InShell(Vec<InShell>),
+    Submit,
+}
+
+pub struct Reading<'a> {
+    named: &'a NamedChecks,
+    started_by: Option<StartedBy>,
+    models: Vec<String>,
+    first: Option<Timestamp>,
+    last: Option<Timestamp>,
+    calls: u64,
+    failed_calls: u64,
+    edits: u64,
+    checks: Tally,
+    reply: Option<String>,
+    awaited: HashMap<String, Awaited>,
+    ended: Option<Ended>,
+}
+
+pub(crate) fn edits(tool: &str, command: Option<&str>, directory: Option<&Path>) -> bool {
+    EDIT_TOOLS.contains(&tool)
+        || (tool == BASH_TOOL
+            && command.is_some_and(|command| shell::writes_file(command, directory)))
+}
+
+pub(crate) fn check_asked_for(tool: &str, input: &Value) -> Option<String> {
+    (tool == lane::served_name(lane::RUN_CHECK_TOOL))
+        .then(|| input["check"].as_str().unwrap_or_default().to_owned())
+}
+
+impl<'a> Reading<'a> {
+    pub fn new(named: &'a NamedChecks) -> Reading<'a> {
+        Reading {
+            named,
+            started_by: None,
+            models: Vec::new(),
+            first: None,
+            last: None,
+            calls: 0,
+            failed_calls: 0,
+            edits: 0,
+            checks: Tally::default(),
+            reply: None,
+            awaited: HashMap::new(),
+            ended: None,
+        }
+    }
+
+    pub fn take(&mut self, event: Event) {
+        if event.by_subagent {
+            return;
+        }
+        if self.first.is_none() {
+            self.started_by = event.headless.map(|headless| match headless {
+                true => StartedBy::Program,
+                false => StartedBy::Person,
+            });
+        }
+        self.first = Some(self.first.map_or(event.at, |first| first.min(event.at)));
+        self.last = Some(self.last.map_or(event.at, |last| last.max(event.at)));
+        self.ended = self.ended_by(&event.what).or(self.ended);
+        match event.what {
+            What::Tokens { reply, model, .. } => self.replied(reply, model),
+            What::Call {
+                id,
+                tool,
+                input,
+                cwd,
+            } => self.called(id, &tool, &input, cwd.as_deref()),
+            What::Result {
+                call,
+                failed,
+                refused,
+                exit,
+                said,
+            } => {
+                self.failed_calls += u64::from(failed);
+                let awaited = call.and_then(|call| self.awaited.remove(&call));
+                if let Some(awaited) = awaited.filter(|_| !refused) {
+                    self.answered(awaited, failed, exit, &said);
+                }
+            }
+            What::Message { .. }
+            | What::Answer { .. }
+            | What::Compaction
+            | What::Interruption
+            | What::ProviderError => {}
+        }
+    }
+
+    fn ended_by(&self, what: &What) -> Option<Ended> {
+        Some(match what {
+            What::Answer {
+                ends_the_turn: true,
+            } => Ended::AfterAnAnswer,
+            What::Result {
+                call: Some(call),
+                failed: false,
+                ..
+            } if matches!(self.awaited.get(call), Some(Awaited::Submit)) => Ended::AfterAnAnswer,
+            What::Interruption => Ended::Interrupted,
+            What::ProviderError => Ended::OnAProviderError,
+            What::Message { from: Sender::App } | What::Compaction => {
+                return self.ended.is_none().then_some(Ended::StillOpen);
+            }
+            What::Message { .. }
+            | What::Answer { .. }
+            | What::Call { .. }
+            | What::Result { .. }
+            | What::Tokens { .. } => Ended::StillOpen,
+        })
+    }
+
+    fn replied(&mut self, reply: Option<String>, model: Option<String>) {
+        if reply.is_none() || self.reply != reply {
+            self.leave_unanswered();
+        }
+        self.reply = reply;
+        if let Some(model) = model
+            && !self.models.contains(&model)
+        {
+            self.models.push(model);
+        }
+    }
+
+    fn leave_unanswered(&mut self) {
+        for (_, awaited) in self.awaited.drain() {
+            match awaited {
+                Awaited::Check(name) => self.checks.asked(&name, None),
+                Awaited::InShell(runs) => {
+                    for run in runs {
+                        self.checks.ended(run.outcome(None));
+                    }
+                }
+                Awaited::Submit => {}
+            }
+        }
+    }
+
+    fn called(&mut self, id: Option<String>, tool: &str, input: &Value, cwd: Option<&Path>) {
+        self.calls += 1;
+        let command = input["command"].as_str().filter(|_| tool == BASH_TOOL);
+        self.edits += u64::from(edits(tool, command, cwd));
+        let in_shell = command
+            .map(|command| self.named.run_by(command))
+            .filter(|runs| !runs.is_empty());
+        let awaited = if let Some(check) = check_asked_for(tool, input) {
+            Awaited::Check(check)
+        } else if let Some(runs) = in_shell {
+            Awaited::InShell(runs)
+        } else if tool == lane::served_name(lane::SUBMIT_TOOL) {
+            Awaited::Submit
+        } else {
+            return;
+        };
+        self.awaited.insert(
+            id.unwrap_or_else(|| format!("call {}", self.calls)),
+            awaited,
+        );
+    }
+
+    fn answered(&mut self, awaited: Awaited, failed: bool, exit: Option<i32>, said: &str) {
+        match awaited {
+            Awaited::Check(name) if !failed => {
+                self.checks.asked(&name, CheckAnswer::in_words(said));
+            }
+            Awaited::InShell(runs) => {
+                for run in runs {
+                    self.checks.ended(run.outcome(exit));
+                }
+            }
+            Awaited::Check(_) | Awaited::Submit => {}
+        }
+    }
+
+    pub fn facts(mut self, session: &str, broken_lines: u64) -> Facts {
+        self.leave_unanswered();
+        Facts {
+            session: session.to_owned(),
+            started_by: self.started_by,
+            app: String::from(CLAUDE_CODE),
+            models: Some(self.models),
+            first_event: self.first,
+            last_event: self.last,
+            calls: Some(self.calls),
+            failed_calls: Some(self.failed_calls),
+            edits: Some(self.edits),
+            checks: Some(self.checks.checks()),
+            guards: None,
+            guides: None,
+            ended: self.ended,
+            read_from: Source::Transcript,
+            broken_lines: Some(broken_lines),
+        }
+    }
+}
+
+pub fn facts_of(
+    session: &str,
+    transcript: impl BufRead,
+    named: &NamedChecks,
+) -> std::io::Result<Facts> {
+    let mut reading = Reading::new(named);
+    let broken_lines = read(transcript, |event| reading.take(event))?;
+    Ok(reading.facts(session, broken_lines))
+}

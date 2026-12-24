@@ -37,17 +37,11 @@ const REASONS_NOW_IN_COMMIT_MESSAGES: &str = "docs/decisions.md";
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
-        manifest::in_workspace()
-            .into_iter()
-            .chain(GUIDES.map(String::from))
-            .chain(
-                [
-                    REASONS_NOW_IN_COMMIT_MESSAGES,
-                    budgets::FILE,
-                    LISTS_OF_NAMES,
-                ]
-                .map(String::from),
-            ),
+        manifest::IN_WORKSPACE.into_iter().chain(GUIDES).chain([
+            REASONS_NOW_IN_COMMIT_MESSAGES,
+            budgets::FILE,
+            LISTS_OF_NAMES,
+        ]),
         resolve,
     )?)
 }
@@ -1235,6 +1229,28 @@ mod tests {
             )?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_manifests_settled_are_the_workspaces_own_and_those_of_its_members() {
+        let workspace: toml::Table =
+            toml::from_str(include_str!("../../../Cargo.toml")).unwrap_or_default();
+        let members = workspace["workspace"]["members"].as_array();
+        let manifests: Vec<String> = [String::from(manifest::FILE_NAME)]
+            .into_iter()
+            .chain(members.into_iter().flatten().map(|member| {
+                format!(
+                    "{}/{}",
+                    member.as_str().unwrap_or_default(),
+                    manifest::FILE_NAME
+                )
+            }))
+            .collect();
+        assert_eq!(
+            manifests,
+            manifest::IN_WORKSPACE,
+            "Write in IN_WORKSPACE in crates/harness/src/lists/manifest.rs the manifest of each member the workspace's Cargo.toml lists: a merge settles the dependencies of no other"
+        );
     }
 
     #[test]

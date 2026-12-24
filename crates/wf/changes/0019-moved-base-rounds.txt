@@ -1,0 +1,3 @@
+What changed: `Cause` has a new variant, `Cause::MovedBaseRounds`. A pull request the stack lander sent back because it failed together with what had landed since no longer uses up `PullRequest::rounds`. Those repairs have a limit of their own, `MOVED_BASE_ROUNDS` unless the factory says otherwise with `cx.limit_moved_base_rounds` before `cx.land_by_pull_request`. At that limit the unit goes stuck with the new cause. A change that fails again on a commit of the branch it already holds still uses one of `rounds`.
+
+What to do: Add an arm for `Cause::MovedBaseRounds` where the factory matches every cause. If you raised `rounds` to leave room for a branch that keeps moving, lower it again.

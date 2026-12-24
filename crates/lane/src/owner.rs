@@ -499,7 +499,7 @@ fn launch(
 #[cfg(test)]
 mod tests {
     use super::OwnerJobTag;
-    use crate::work::{CheckRunTag, SessionJobTag, StepTag};
+    use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 
     #[test]
     fn an_owner_job_tag_reads_back_and_is_never_taken_for_a_units() {
@@ -516,7 +516,13 @@ mod tests {
         assert!(StepTag::parse(&shown).is_none());
         assert!(CheckRunTag::parse(&shown).is_none());
         assert!(SessionJobTag::parse(&shown).is_none());
-        for unit_tag in ["t1.a1.s2", "t1.a1.e3.c0.r1", "t1.a1.e3.j0.r1"] {
+        assert!(SessionCopyTag::parse(&shown).is_none());
+        for unit_tag in [
+            "t1.a1.s2",
+            "t1.a1.e3.c0.r1",
+            "t1.a1.e3.j0.r1",
+            "t1.a1.e3.n1",
+        ] {
             assert!(OwnerJobTag::parse(unit_tag).is_none(), "{unit_tag}");
         }
         let held = OwnerJobTag {

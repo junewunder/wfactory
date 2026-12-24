@@ -3,6 +3,8 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
+use lane::{GithubRead, KeptTexts};
+
 const HEX_CHARS_THAT_NAME_A_COMMIT: usize = 7;
 const MARKS: RangeInclusive<char> = '\u{2801}'..='\u{28ff}';
 const _: () = assert!(
@@ -54,6 +56,7 @@ pub struct Bounds {
     open: Vec<PathBuf>,
     landed: Option<String>,
     home: Option<PathBuf>,
+    kept: Option<KeptTexts>,
 }
 
 impl Bounds {
@@ -64,12 +67,24 @@ impl Bounds {
             open: Vec::new(),
             landed: landed.map(str::to_ascii_lowercase),
             home: std::env::home_dir(),
+            kept: None,
         }
     }
 
     pub fn leaving_open(mut self, directory: &Path) -> Bounds {
         self.open.extend(spellings(directory));
         self
+    }
+
+    pub(super) fn keeping(mut self, kept: KeptTexts) -> Bounds {
+        self.kept = Some(kept);
+        self
+    }
+
+    pub(super) fn keeps(&self, kind: GithubRead, number: u64) -> bool {
+        self.kept
+            .as_ref()
+            .is_some_and(|kept| kept.answer(kind, number).is_ok())
     }
 
     pub(super) fn holds_a_checkout(&self, directory: &Path) -> bool {

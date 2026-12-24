@@ -1242,7 +1242,12 @@ class Reader(ast.NodeVisitor):
     def visit_Raise(self, node):
         made = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
         self.raises.append(
-            {"line": node.lineno, "exception": self.exception(made), "written": written(node)}
+            {
+                "line": node.lineno,
+                "column": node.col_offset,
+                "exception": self.exception(made),
+                "written": written(node),
+            }
         )
         if self.is_plain_class(made):
             if isinstance(node.exc, ast.Call):

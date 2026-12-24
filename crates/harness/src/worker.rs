@@ -47,7 +47,6 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
 const NEVER_HIDDEN: &[&str] = &[
     lane::SUBMIT_TOOL,
     lane::TAKE_TOOL,
-    lane::NEW_TESTS_TOOL,
     lane::NEEDED_CHECKS_TOOL,
     lane::HAND_OVER_TOOL,
 ];
@@ -318,7 +317,8 @@ mod tests {
                 "ask_owner",
                 "past_answers",
                 "start_job",
-                "job"
+                "job",
+                "new_tests"
             ],
             "Add a tool no lane's session is offered to NEVER_HIDDEN, or an arm that hides it changes nothing"
         );
