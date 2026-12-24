@@ -16,6 +16,7 @@ pub mod hook;
 mod install;
 mod issue_needs;
 mod job;
+mod job_run;
 mod like;
 mod logging;
 mod mcp;
@@ -165,7 +166,10 @@ fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCod
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            on_error
+            match error.downcast_ref::<job_run::NotRun>() {
+                Some(_) => ExitCode::from(job_run::NOT_RUN_EXIT),
+                None => on_error,
+            }
         }
     }
 }

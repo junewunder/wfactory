@@ -11,7 +11,7 @@ use crate::held::{
 };
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
 use crate::line::{line_beside, read_line};
-use crate::memory::{MEMINFO, read_meminfo, read_within};
+use crate::memory::{read_meminfo, read_total, read_within};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
@@ -58,7 +58,7 @@ pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 pub struct Systemd {
     systemctl: PathBuf,
     pub(crate) systemd_run: PathBuf,
-    meminfo: PathBuf,
+    meminfo: Option<PathBuf>,
     cgroups: PathBuf,
     loadavg: PathBuf,
     cores_online: PathBuf,
@@ -83,7 +83,7 @@ impl Default for Systemd {
         Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
-            meminfo: PathBuf::from(MEMINFO),
+            meminfo: None,
             cgroups: PathBuf::from(CGROUPS),
             loadavg: PathBuf::from(LOADAVG),
             cores_online: PathBuf::from(ONLINE),
@@ -114,8 +114,18 @@ impl Systemd {
         self
     }
 
+    pub fn memory_total(&self) -> Memory {
+        read_total(&self.meminfo(), self.limit)
+    }
+
+    fn meminfo(&self) -> PathBuf {
+        self.meminfo
+            .clone()
+            .unwrap_or_else(|| self.admits.meminfo())
+    }
+
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
-        self.meminfo = path.into();
+        self.meminfo = Some(path.into());
         self
     }
 
@@ -540,7 +550,7 @@ impl Os for Systemd {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.meminfo, self.limit)
+        read_meminfo(&self.meminfo(), self.limit)
     }
 
     fn cores(&self) -> Cores {

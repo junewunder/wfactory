@@ -22,14 +22,22 @@ impl Memory {
 
 pub const MEMINFO: &str = "/proc/meminfo";
 pub const AVAILABLE_FIELD: &str = "MemAvailable:";
+const TOTAL_FIELD: &str = "MemTotal:";
 
 pub fn parse_meminfo(text: &str) -> Memory {
-    let Some(line) = text.lines().find(|line| line.starts_with(AVAILABLE_FIELD)) else {
+    parse_field(text, AVAILABLE_FIELD)
+}
+
+fn parse_field(text: &str, field: &str) -> Memory {
+    let Some((line, value)) = text
+        .lines()
+        .find_map(|line| Some((line, line.strip_prefix(field)?)))
+    else {
         return Memory::Unknown {
-            why: format!("{MEMINFO} has no {AVAILABLE_FIELD} line"),
+            why: format!("{MEMINFO} has no {field} line"),
         };
     };
-    let words: Vec<&str> = line[AVAILABLE_FIELD.len()..].split_whitespace().collect();
+    let words: Vec<&str> = value.split_whitespace().collect();
     match words[..] {
         [number, "kB"] => match number.parse::<u64>() {
             Ok(kib) => Memory::Known {
@@ -52,6 +60,13 @@ pub fn read_meminfo(path: &Path, limit: Duration) -> Memory {
     }
 }
 
+pub(crate) fn read_total(path: &Path, limit: Duration) -> Memory {
+    match read_within(path, limit) {
+        Ok(text) => parse_field(&text, TOTAL_FIELD),
+        Err(why) => Memory::Unknown { why },
+    }
+}
+
 pub(crate) fn read_within(path: &Path, limit: Duration) -> Result<String, String> {
     let (sender, receiver) = mpsc::channel();
     let owned = path.to_path_buf();
@@ -70,7 +85,7 @@ pub(crate) fn read_within(path: &Path, limit: Duration) -> Result<String, String
 
 #[cfg(test)]
 mod tests {
-    use super::{Memory, parse_meminfo};
+    use super::{Memory, TOTAL_FIELD, parse_field, parse_meminfo};
 
     const MEMINFO: &str = "MemTotal:       32107812 kB
 MemFree:          691352 kB
@@ -85,6 +100,14 @@ Buffers:             548 kB
             Memory::Known {
                 bytes: 6_205_824 * 1024
             }
+        );
+    }
+
+    #[test]
+    fn the_total_is_mem_total() {
+        assert_eq!(
+            parse_field(MEMINFO, TOTAL_FIELD).known(),
+            Some(32_107_812 * 1024)
         );
     }
 
