@@ -966,6 +966,7 @@ fn the_same_seed_shows_the_same_drawn_inputs_and_names_itself() {
         Said::by(desk.command("compare", &args))
             .exits(DIFFERENT)
             .with(&format!("drawn with the seed {seed}\n"))
+            .with("the smallest found that differs like the first, in ")
             .words
     };
     assert_eq!(drawn("7"), drawn("7"));

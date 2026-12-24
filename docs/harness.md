@@ -113,6 +113,12 @@ Everything it promises nothing about is the factory's own Rust.
   It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
+  A pull request that no unit made is handed over with `<factory> hand-over NUMBER`, or by an owner's session with the tool `hand_over`, instead of being merged by hand.
+  It needs no full check first, waits like a unit's and lands in a stack with the others.
+  Handing over sets the commit status `wf/handed-over` on the pull request's head, so a later push does not land until it is handed over again.
+  One that conflicts with the branch, or fails the check twice alone, gets a comment with the reason and a failed `wf/stack-lander` status, and starts no unit.
+  A stack lander that stays says every 5 minutes, in a ref on the remote, that it runs, so `hand-over` on any machine can tell when none does.
+  A merge by hand throws away the check that runs: the log names it as `stack_lander.merged_by_hand`, with the time from the start of that stack's check in `checked_ms`.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
   The pull request says so, and `status` and `news` report the branch broken.
