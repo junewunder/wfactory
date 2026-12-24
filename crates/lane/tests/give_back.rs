@@ -285,3 +285,44 @@ fn a_lane_waiting_for_disk_space_gives_back_what_waiting_units_built() {
     assert_eq!(settled.outcome_name(), "finished", "{settled:?}");
     assert!(built_in(&harness).is_empty());
 }
+
+fn builds_in_what_its_lane_keeps(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
+    std::fs::create_dir_all(tree.kept.join("prepared")).map_err(|error| error.to_string())
+}
+
+#[test]
+fn cleaning_leaves_a_waiting_units_tree_and_has_it_prepared_again_since_what_its_lane_kept_is_gone()
+{
+    let harness = waiting_units(1);
+    let kept = lane::kept_dir(&harness.state_dir, "lane");
+    std::fs::create_dir_all(&kept).unwrap();
+    let mut store = harness.store();
+    let done = lane::Clean {
+        store: &mut store,
+        os: &*harness.os,
+        state_dir: &harness.state_dir,
+        root: &harness.root,
+        git_limit: lane::DEFAULT_GIT_LIMIT,
+        max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+        cache: false,
+    }
+    .clear(harness.clock.now())
+    .unwrap();
+    assert_eq!(done.removed, std::slice::from_ref(&kept));
+    assert_eq!(done.stays[0].path, tree(&harness, 1));
+    assert!(done.stays[0].why.contains("unit 1 is waiting"), "{done:?}");
+    assert_eq!(built_in(&harness), [1]);
+    Tracker::new(&mut store)
+        .answer(
+            &QuestionRef::Name(String::from(QUESTION)),
+            None,
+            "left",
+            harness.clock.now(),
+        )
+        .unwrap();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.prepare = Some(builds_in_what_its_lane_keeps);
+    let settled = lane::work(&mut setup, &programs(), Mode::Once).unwrap();
+    assert_eq!(settled[0].outcome_name(), "finished", "{settled:?}");
+    assert!(kept.join("prepared").is_dir());
+}

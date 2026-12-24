@@ -17,6 +17,7 @@ mod check_answer;
 mod claim_hold;
 mod claude;
 mod claude_calls;
+mod clean;
 mod clock;
 mod codex;
 mod command;
@@ -59,6 +60,7 @@ mod lander_of;
 mod landing_watch;
 mod latest_call;
 mod latest_checks;
+mod left_behind;
 mod look_outside;
 mod looks;
 mod lost_tools;
@@ -179,6 +181,7 @@ pub use crate::claude::{
     mcp_config, parse_kept_transcript, parse_stream_json, project_dir_name, rate_limits_of,
     transcript_files,
 };
+pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};

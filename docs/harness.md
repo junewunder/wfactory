@@ -363,6 +363,7 @@ Everything it promises nothing about is the factory's own Rust.
   Before such a unit resumes, `Factory::prepare` runs again on its tree.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
+  `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
   The value covers `github_read`, the command and tool `pr`, the reviews and comments a pull request says back, the log of a run another account started or whose code came from a fork, the titles `status` lists for issues with no unit, and issues taken by a queue or `Issues`.
   A program's own gather asks `Gh::trusted` with the ids of what it read, using `cx.gh()`.

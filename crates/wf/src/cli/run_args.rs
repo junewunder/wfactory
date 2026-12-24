@@ -210,3 +210,17 @@ mod tests {
         assert!(FactoryCli::try_parse_from(["toy", "up", "--stack-lander", "false"]).is_err());
     }
 }
+
+#[derive(Debug, Clone, Args)]
+pub struct CleanArgs {
+    #[arg(
+        long,
+        help = "Remove what the list names; without it nothing is removed"
+    )]
+    pub yes: bool,
+    #[arg(
+        long,
+        help = "Take every entry of the build cache too, also those used lately: what needs one builds it again"
+    )]
+    pub cache: bool,
+}
