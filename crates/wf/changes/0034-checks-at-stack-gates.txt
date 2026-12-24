@@ -1,0 +1,3 @@
+What changed: ChecksAt::stack_gates is new and lists the latest pass or fail of each command the stack lander gated with, as a LatestStackGate that names its job. ChecksAt::check and ChecksAt::at_this_commit still answer only from the checks units ran, so a stack gate's pass does not count there.
+
+What to do: Set stack_gates where you write a ChecksAt out, such as in a test, and add `..` where you match one with all its fields. To count a stack gate's verdict as well, read stack_gates.

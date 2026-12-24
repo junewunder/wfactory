@@ -306,7 +306,7 @@ pub use crate::settle_command::{
     settle_command,
 };
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
-pub use crate::since_pass::SincePass;
+pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
 pub use crate::stack_check::{
     CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
     stack_check,
