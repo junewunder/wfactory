@@ -48,6 +48,7 @@ const NEVER_HIDDEN: &[&str] = &[
     lane::SUBMIT_TOOL,
     lane::TAKE_TOOL,
     lane::NEEDED_CHECKS_TOOL,
+    lane::VERIFIED_TOOL,
     lane::HAND_OVER_TOOL,
 ];
 

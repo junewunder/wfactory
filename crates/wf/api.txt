@@ -1326,6 +1326,13 @@ field store::error::Error::SchemaTooNew::install: String
 field store::error::Error::SchemaTooNew::supported: i64
 field store::error::Error::Sqlite::0: rusqlite::Error
 field tracker::branch_turns::TurnId::0: i64
+field tracker::checks::RunOnTree::at: jiff::Timestamp
+field tracker::checks::RunOnTree::effect: i64
+field tracker::checks::RunOnTree::failures: Vec<String>
+field tracker::checks::RunOnTree::job: Option<i64>
+field tracker::checks::RunOnTree::tree: String
+field tracker::checks::RunOnTree::verdict: Option<CheckVerdict>
+field tracker::checks::RunOnTree::why: Option<String>
 field tracker::checks::VerdictRun::at: jiff::Timestamp
 field tracker::checks::VerdictRun::effect: i64
 field tracker::checks::VerdictRun::failures: Vec<String>
@@ -2094,6 +2101,7 @@ fn Tracker::renew(&mut self, UnitId, u32, jiff::SignedDuration, jiff::Timestamp)
 fn Tracker::requeue(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::show(&self, UnitId) -> Result<(Unit, Vec<Transition>), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::stop(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -2624,6 +2632,7 @@ impl Clone for store::Moved
 impl Clone for store::Transition
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
+impl Clone for tracker::checks::RunOnTree
 impl Clone for tracker::checks::VerdictRun
 impl Clone for tracker::exemptions::Exemption
 impl Clone for tracker::fences::FencePullRequest
@@ -2999,6 +3008,7 @@ impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
+impl Eq for tracker::checks::RunOnTree
 impl Eq for tracker::checks::VerdictRun
 impl Eq for tracker::exemptions::Exemption
 impl Eq for tracker::fences::FencePullRequest
@@ -3351,6 +3361,7 @@ impl PartialEq for store::Moved
 impl PartialEq for store::Transition
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
+impl PartialEq for tracker::checks::RunOnTree
 impl PartialEq for tracker::checks::VerdictRun
 impl PartialEq for tracker::exemptions::Exemption
 impl PartialEq for tracker::fences::FencePullRequest
@@ -3947,6 +3958,7 @@ impl std::fmt::Debug for store::Transition
 impl std::fmt::Debug for store::error::Error
 impl std::fmt::Debug for tracker::acting::Acting
 impl std::fmt::Debug for tracker::branch_turns::TurnId
+impl std::fmt::Debug for tracker::checks::RunOnTree
 impl std::fmt::Debug for tracker::checks::VerdictRun
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
@@ -4317,6 +4329,7 @@ struct store::Store, unnamed
 struct store::Transition, unnamed
 struct tracker::acting::Acting, unnamed
 struct tracker::branch_turns::TurnId, unnamed
+struct tracker::checks::RunOnTree, unnamed
 struct tracker::checks::VerdictRun, unnamed
 struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed

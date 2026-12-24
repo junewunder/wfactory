@@ -42,6 +42,7 @@ mod takeover;
 mod tool_answer;
 mod up;
 mod usage;
+mod verified;
 mod way_back;
 
 use std::path::Path;

@@ -204,6 +204,11 @@ impl Factory {
                     self.needed_checks(state_dir, clock, out)
                 })
             }
+            FactoryCommand::Verified { pull_request } => {
+                crate::run(&cli.global, "verified", |state_dir, clock, out| {
+                    self.verified(*pull_request, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(
                 &cli.global,

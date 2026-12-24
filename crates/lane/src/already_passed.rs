@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use jobs::{JobId, load_job};
+use jobs::{Job, JobId, load_job};
 use os::Os;
 use rusqlite::params;
 use store::Store;
@@ -319,14 +319,10 @@ fn session_verdicts(store: &Store, check: &RunCheck, tree: &str) -> Result<Vec<V
     let mut verdicts = Vec::new();
     for row in rows {
         let job = load_job(store.sql()?, row.job)?;
-        let Some(at) = job.ended_at else {
+        let Some((at, judged)) = ended_as(store, check, &job)? else {
             continue;
         };
-        let (ending, stopped_past_limit) = ended_job(&job, store)?;
-        let failed = matches!(
-            verdict_of(&ending, stopped_past_limit, check.time_limit),
-            Judged::Fail { .. }
-        );
+        let failed = matches!(judged, Judged::Fail { .. });
         if row.passed || failed {
             verdicts.push(Verdict {
                 passed: row.passed,
@@ -340,4 +336,52 @@ fn session_verdicts(store: &Store, check: &RunCheck, tree: &str) -> Result<Vec<V
         }
     }
     Ok(verdicts)
+}
+
+fn ended_as(
+    store: &Store,
+    check: &RunCheck,
+    job: &Job,
+) -> Result<Option<(Timestamp, Judged)>, Error> {
+    let Some(at) = job.ended_at else {
+        return Ok(None);
+    };
+    let (ending, stopped_past_limit) = ended_job(job, store)?;
+    Ok(Some((
+        at,
+        verdict_of(&ending, stopped_past_limit, check.time_limit),
+    )))
+}
+
+pub(crate) struct SessionRun {
+    pub(crate) job: Job,
+    pub(crate) started_on: String,
+    pub(crate) passed_on_its_files: bool,
+    pub(crate) ended: Option<(Timestamp, Judged)>,
+}
+
+pub(crate) fn unit_session_runs(store: &Store, check: &RunCheck) -> Result<Vec<SessionRun>, Error> {
+    let rows: Vec<(i64, String, bool)> = store
+        .sql()?
+        .prepare(
+            "SELECT job, started_on, passed_on IS NOT NULL FROM session_check_tree
+             WHERE check_name = ?1 AND command = ?2",
+        )?
+        .query_map(
+            params![check.name, serde_json::to_string(&check.command)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    let mut runs = Vec::new();
+    for (job, started_on, passed_on_its_files) in rows {
+        let job = load_job(store.sql()?, JobId(job))?;
+        let ended = ended_as(store, check, &job)?;
+        runs.push(SessionRun {
+            job,
+            started_on,
+            passed_on_its_files,
+            ended,
+        });
+    }
+    Ok(runs)
 }
