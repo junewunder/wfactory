@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::call_refused::CallRefused;
-use crate::effort::Effort;
 use crate::git::ran_with_limit;
 use crate::lost_tools;
 use crate::session::{
@@ -15,6 +14,7 @@ use crate::session::{
 use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
+use tracker::Effort;
 
 pub(crate) const SHELL_TOOL: &str = "Bash";
 pub const TOOL_INPUT_CHARS: usize = 300;

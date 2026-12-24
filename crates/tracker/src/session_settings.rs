@@ -1,0 +1,381 @@
+use std::fmt::{self, Display};
+
+use jiff::Timestamp;
+use machines::Machine;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::acting::{Stood, log_owner_action};
+use crate::runs::open_run;
+use crate::{Effort, Error, OwnerAction, RunId, Runs, Unit, UnitId, load};
+
+pub const DEFAULT_WORKER: &str = "default";
+
+const SETTING_KEYS: &str = "setting/*";
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "place", content = "of", rename_all = "snake_case")]
+pub enum SettingPlace {
+    Run(RunId),
+    Kind(String),
+    Unit(UnitId),
+}
+
+impl SettingPlace {
+    fn covers(&self, unit: &Unit) -> bool {
+        match self {
+            SettingPlace::Run(_) => true,
+            SettingPlace::Kind(kind) => *kind == unit.kind,
+            SettingPlace::Unit(id) => *id == unit.id,
+        }
+    }
+}
+
+impl Display for SettingPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SettingPlace::Run(run) => write!(f, "run {run}"),
+            SettingPlace::Kind(kind) => write!(f, "kind {kind}"),
+            SettingPlace::Unit(unit) => write!(f, "unit {unit}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetFor<'a> {
+    OpenRun,
+    Kind(&'a str),
+    Unit(UnitId),
+}
+
+impl SetFor<'_> {
+    fn place(self, conn: &Connection) -> Result<SettingPlace, Error> {
+        Ok(match self {
+            SetFor::OpenRun => SettingPlace::Run(open_run(conn)?.ok_or(Error::NoOpenRun)?.id),
+            SetFor::Kind(kind) => SettingPlace::Kind(kind.to_owned()),
+            SetFor::Unit(unit) => SettingPlace::Unit(load(conn, unit)?.id),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "setting", content = "value", rename_all = "snake_case")]
+pub enum SettingValue {
+    Model(String),
+    Effort(Effort),
+}
+
+impl SettingValue {
+    pub fn name(&self) -> &'static str {
+        match self {
+            SettingValue::Model(_) => "model",
+            SettingValue::Effort(_) => "effort",
+        }
+    }
+
+    pub fn shown(&self) -> &str {
+        match self {
+            SettingValue::Model(model) => model,
+            SettingValue::Effort(effort) => effort.name(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSetting {
+    pub worker: Option<String>,
+    pub value: SettingValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setting {
+    #[serde(flatten)]
+    pub place: SettingPlace,
+    pub worker: Option<String>,
+    #[serde(flatten)]
+    pub value: SettingValue,
+    pub by: String,
+    pub why: String,
+    pub at: Timestamp,
+}
+
+impl Setting {
+    fn key(&self) -> String {
+        let of = json!([self.place, self.value.name(), self.worker]);
+        format!("setting/{of}")
+    }
+
+    fn in_words(&self) -> String {
+        let worker = self
+            .worker
+            .as_ref()
+            .map(|worker| format!(" of worker {worker}"))
+            .unwrap_or_default();
+        format!("{}{worker} {}", self.value.name(), self.value.shown())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClearedSettings<'a> {
+    pub worker: Option<&'a str>,
+    pub model: bool,
+    pub effort: bool,
+}
+
+impl ClearedSettings<'_> {
+    fn covers(self, setting: &Setting) -> bool {
+        let named = match setting.value {
+            SettingValue::Model(_) => self.model,
+            SettingValue::Effort(_) => self.effort,
+        };
+        (named || !(self.model || self.effort))
+            && self
+                .worker
+                .is_none_or(|worker| setting.worker.as_deref() == Some(worker))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionSettings(Vec<Setting>);
+
+impl SessionSettings {
+    pub fn model(&self) -> Option<&str> {
+        self.0.iter().find_map(|setting| match &setting.value {
+            SettingValue::Model(model) => Some(model.as_str()),
+            SettingValue::Effort(_) => None,
+        })
+    }
+
+    pub fn effort(&self) -> Option<Effort> {
+        self.0.iter().find_map(|setting| match setting.value {
+            SettingValue::Effort(effort) => Some(effort),
+            SettingValue::Model(_) => None,
+        })
+    }
+
+    pub fn each(&self) -> &[Setting] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsChanged {
+    pub place: SettingPlace,
+    pub before: Vec<Setting>,
+    pub after: Vec<Setting>,
+}
+
+pub(crate) fn in_words(settings: &[Setting]) -> Option<String> {
+    (!settings.is_empty()).then(|| {
+        settings
+            .iter()
+            .map(Setting::in_words)
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
+fn is_in_force(conn: &Connection, place: &SettingPlace) -> Result<bool, Error> {
+    Ok(match place {
+        SettingPlace::Run(run) => open_run(conn)?.is_some_and(|open| open.id == *run),
+        SettingPlace::Kind(_) => true,
+        SettingPlace::Unit(unit) => !load(conn, *unit)?.state.is_final(),
+    })
+}
+
+pub fn settings_in_force(conn: &Connection) -> Result<Vec<Setting>, Error> {
+    let rows: Vec<(String, String)> = conn
+        .prepare("SELECT key, value FROM meta WHERE key GLOB ?1 ORDER BY key")?
+        .query_map([SETTING_KEYS], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut settings = Vec::new();
+    for (key, value) in rows {
+        let setting: Setting = serde_json::from_str(&value)
+            .map_err(|why| Error::CorruptSetting { key, value, why })?;
+        if is_in_force(conn, &setting.place)? {
+            settings.push(setting);
+        }
+    }
+    settings.sort_by(|a, b| b.place.cmp(&a.place));
+    Ok(settings)
+}
+
+fn settings_at(conn: &Connection, place: &SettingPlace) -> Result<Vec<Setting>, Error> {
+    let mut settings = settings_in_force(conn)?;
+    settings.retain(|setting| setting.place == *place);
+    Ok(settings)
+}
+
+pub fn session_settings(
+    conn: &Connection,
+    unit: &Unit,
+    worker: &str,
+) -> Result<SessionSettings, Error> {
+    let mut covering = settings_in_force(conn)?;
+    covering.retain(|setting| {
+        setting.place.covers(unit)
+            && setting
+                .worker
+                .as_deref()
+                .is_none_or(|named| named == worker)
+    });
+    let narrowest = |name: &str| {
+        covering
+            .iter()
+            .filter(|setting| setting.value.name() == name)
+            .max_by_key(|setting| (&setting.place, setting.worker.is_some()))
+            .cloned()
+    };
+    Ok(SessionSettings(
+        ["model", "effort"]
+            .into_iter()
+            .filter_map(narrowest)
+            .collect(),
+    ))
+}
+
+fn started_with_key(effect: i64) -> String {
+    format!("session_settings/{effect}")
+}
+
+pub fn started_with(conn: &Connection, effect: i64) -> Result<SessionSettings, Error> {
+    let key = started_with_key(effect);
+    let kept: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    kept.map_or_else(
+        || Ok(SessionSettings::default()),
+        |value| {
+            serde_json::from_str(&value).map_err(|why| Error::CorruptSetting { key, value, why })
+        },
+    )
+}
+
+pub fn keep_started_with(
+    conn: &Connection,
+    effect: i64,
+    settings: &SessionSettings,
+) -> Result<(), Error> {
+    let key = started_with_key(effect);
+    if settings.0.is_empty() {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+    } else {
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![key, serde_json::to_string(settings)?],
+        )?;
+    }
+    Ok(())
+}
+
+fn refuse_no_model_name(value: &SettingValue) -> Result<(), Error> {
+    match value {
+        SettingValue::Model(model)
+            if model.is_empty()
+                || model.starts_with('-')
+                || model.contains(|c: char| c.is_whitespace() || c.is_control()) =>
+        {
+            Err(Error::BadModelName(model.clone()))
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Runs<'_> {
+    pub fn settings(&self) -> Result<Vec<Setting>, Error> {
+        settings_in_force(self.store.sql()?)
+    }
+
+    pub fn set(
+        &mut self,
+        set_for: SetFor<'_>,
+        new: &[NewSetting],
+        now: Timestamp,
+    ) -> Result<SettingsChanged, Error> {
+        for setting in new {
+            refuse_no_model_name(&setting.value)?;
+        }
+        self.change_settings(set_for, OwnerAction::SetSettings, |conn, acting, place| {
+            if let SettingPlace::Unit(id) = place {
+                let unit = load(conn, *id)?;
+                if unit.state.is_final() {
+                    return Err(Error::SettingForEndedUnit {
+                        id: *id,
+                        state: unit.state,
+                    });
+                }
+            }
+            for NewSetting { worker, value } in new {
+                let setting = Setting {
+                    place: place.clone(),
+                    worker: worker.clone(),
+                    value: value.clone(),
+                    by: acting.name().to_owned(),
+                    why: acting.reason().to_owned(),
+                    at: now,
+                };
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![setting.key(), serde_json::to_string(&setting)?],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn clear(
+        &mut self,
+        set_for: SetFor<'_>,
+        cleared: ClearedSettings<'_>,
+    ) -> Result<SettingsChanged, Error> {
+        self.change_settings(set_for, OwnerAction::ClearSettings, |conn, _, place| {
+            let mut settings = settings_at(conn, place)?;
+            let set = in_words(&settings);
+            settings.retain(|setting| cleared.covers(setting));
+            if settings.is_empty() {
+                return Err(Error::NothingSet {
+                    place: place.clone(),
+                    set: set.unwrap_or_else(|| String::from("nothing")),
+                });
+            }
+            for setting in settings {
+                conn.execute("DELETE FROM meta WHERE key = ?1", [setting.key()])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn change_settings(
+        &mut self,
+        set_for: SetFor<'_>,
+        action: OwnerAction,
+        change_them: impl FnOnce(&Connection, &crate::Acting, &SettingPlace) -> Result<(), Error>,
+    ) -> Result<SettingsChanged, Error> {
+        if self.acting.reason().trim().is_empty() {
+            return Err(Error::SettingWithoutReason);
+        }
+        let change = self.store.change()?;
+        let place = set_for.place(change.sql())?;
+        let before = settings_at(change.sql(), &place)?;
+        change_them(change.sql(), &self.acting, &place)?;
+        let after = settings_at(change.sql(), &place)?;
+        change.commit()?;
+        let changed = SettingsChanged {
+            place,
+            before,
+            after,
+        };
+        log_owner_action(
+            self.acting.name(),
+            action,
+            self.acting.reason(),
+            &[],
+            &Stood::Settings(&changed),
+        );
+        Ok(changed)
+    }
+}

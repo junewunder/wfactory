@@ -6,6 +6,7 @@ mod keeper;
 mod needs;
 mod planned;
 mod preview;
+mod session_settings;
 mod settings;
 mod sign_ins;
 
@@ -16,5 +17,6 @@ pub use keeper::*;
 pub use needs::*;
 pub use planned::*;
 pub use preview::*;
+pub use session_settings::*;
 pub use settings::*;
 pub use sign_ins::*;

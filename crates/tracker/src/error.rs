@@ -159,6 +159,30 @@ pub enum Error {
         "run {run} already has a goal lane {name}: give another name, or change its goal with goal-lane goal {name} GOAL --note WHY"
     )]
     GoalLaneExists { run: crate::RunId, name: String },
+    #[error("a setting is kept with its reason: add --note WHY")]
+    SettingWithoutReason,
+    #[error(
+        "{0:?} is no model's name: give it as the worker's program takes it, in one word that does not start with a dash"
+    )]
+    BadModelName(String),
+    #[error(
+        "unit {id} is {state} and starts no more sessions, so a setting for it would do nothing"
+    )]
+    SettingForEndedUnit {
+        id: crate::UnitId,
+        state: machines::unit::State,
+    },
+    #[error("nothing was cleared: what is set for {place} is {set}")]
+    NothingSet {
+        place: crate::SettingPlace,
+        set: String,
+    },
+    #[error("the setting {key} holds {value:?}, which cannot be read: {why}")]
+    CorruptSetting {
+        key: String,
+        value: String,
+        why: serde_json::Error,
+    },
     #[error("{0} has passed: plan a command for a time to come, or run it now without at")]
     PlannedForThePast(jiff::Timestamp),
     #[error("there is no planned command {0}: at list shows them")]

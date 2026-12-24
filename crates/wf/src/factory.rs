@@ -14,6 +14,7 @@ mod needed_checks;
 mod news;
 mod run_changes;
 mod schedule;
+mod session_settings;
 mod sign_in;
 mod stack_landing;
 mod status;
@@ -728,6 +729,9 @@ mod spelling_tests;
 
 #[cfg(test)]
 mod undo_tests;
+
+#[cfg(test)]
+mod session_settings_tests;
 
 #[cfg(test)]
 mod settings_tests;

@@ -9,8 +9,9 @@ use serde_json::Value;
 use store::Store;
 use test_services::command_in_world;
 use tracker::{
-    Acting, Grantable, LimitChanged, NewGoal, NewGoalLane, NewQuestion, OWNER_ACTOR, OwnerAction,
-    QuestionId, QuestionRef, Runs, Tracker, Up, log_limit_changed,
+    Acting, Effort, Grantable, LimitChanged, NewGoal, NewGoalLane, NewQuestion, NewSetting,
+    OWNER_ACTOR, OwnerAction, QuestionId, QuestionRef, Runs, SetFor, SettingValue, Tracker, Up,
+    log_limit_changed,
 };
 
 const FIRST: &str = "overseer-1";
@@ -240,6 +241,33 @@ fn a_goal_lanes_first_goal_and_the_one_that_replaced_it_are_listed_with_their_re
         let line = listed.lines().find(|line| line.contains(on));
         assert!(
             line.is_some_and(|line| line.contains(why)),
+            "{on}: {listed}"
+        );
+    }
+}
+
+#[test]
+fn a_changed_setting_is_listed_with_what_it_was_and_became() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    for (second, by, effort) in [(10, FIRST, Effort::High), (20, SECOND, Effort::Low)] {
+        fixture.act(second, by, "the plan is nearly spent", |store, acting| {
+            let new = NewSetting {
+                worker: None,
+                value: SettingValue::Effort(effort),
+            };
+            let mut runs = Runs::new(store).acting(acting);
+            runs.set(SetFor::OpenRun, &[new], at(second)).unwrap();
+        });
+    }
+    let listed = fixture.said(&["report", "decisions"]);
+    for on in [
+        "settings of run 1: nothing to effort high",
+        "settings of run 1: effort high to effort low",
+    ] {
+        let line = listed.lines().find(|line| line.contains(on));
+        assert!(
+            line.is_some_and(|line| line.contains("the plan is nearly spent")),
             "{on}: {listed}"
         );
     }

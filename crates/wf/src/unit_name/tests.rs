@@ -11,6 +11,7 @@ use tracker::{Acting, NewUnit, On, Tracker, UnitId};
 use super::{Needed, UnitName};
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::commands::{FactoryKnows, execute, open_store};
+use crate::factory::Factory;
 use crate::output::Output;
 
 const QUEUE: IssueQueue = IssueQueue {
@@ -65,6 +66,7 @@ enum Stands {
     Exempt,
     NeedsTwo,
     NeededByTwo,
+    Set,
 }
 
 enum Ends {
@@ -73,7 +75,7 @@ enum Ends {
 }
 
 use Ends::{Refused, Well};
-use Stands::{Claimed, Exempt, NeededByTwo, NeedsTwo, Parked, Queued, Stuck};
+use Stands::{Claimed, Exempt, NeededByTwo, NeedsTwo, Parked, Queued, Set, Stuck};
 
 type Row = (
     &'static str,
@@ -83,7 +85,21 @@ type Row = (
     Ends,
 );
 
-const TAKES_A_UNIT: [Row; 24] = [
+const TAKES_A_UNIT: &[Row] = &[
+    (
+        "settings set",
+        "unit",
+        &["--unit", U, "--effort", "low", "--note", "w"],
+        Queued,
+        Well,
+    ),
+    (
+        "settings clear",
+        "unit",
+        &["--unit", U, "--note", "w"],
+        Set,
+        Well,
+    ),
     ("log", "unit", &["--unit", U], Queued, Refused),
     ("tracker add", "needs", &["x", "--needs", U], Queued, Well),
     ("tracker add", "like", &["--like", U], Queued, Refused),
@@ -175,6 +191,16 @@ fn factory_with(state: &Path, stands: Stands) {
                 .exempt(KEY, now())
                 .unwrap(),
         ),
+        Set => {
+            let low = tracker::NewSetting {
+                worker: None,
+                value: tracker::SettingValue::Effort(tracker::Effort::Low),
+            };
+            tracker::Runs::new(&mut store)
+                .acting(&Acting::new("owner", "w").unwrap())
+                .set(tracker::SetFor::Unit(id), &[low], now())
+                .unwrap();
+        }
         NeedsTwo => drop(tracker.need(id, &On::Unit(UNIT_TWO), now()).unwrap()),
         NeededByTwo => drop(tracker.need(UNIT_TWO, &On::Unit(id), now()).unwrap()),
     }
@@ -185,6 +211,21 @@ fn runs(state: &Path, words: &[&str], queues: &[IssueQueue]) -> Result<(), Strin
     let cli = cli
         .and_then(|matches| FactoryCli::from_arg_matches(&matches))
         .map_err(|refused| refused.to_string())?;
+    if let FactoryCommand::Settings(command) = &cli.command {
+        let factory = queues.iter().fold(Factory::new("toy"), |toy, queue| {
+            toy.issue_lane("issues", *queue)
+        });
+        return factory
+            .session_settings(
+                command,
+                &cli.acting().unwrap(),
+                state,
+                &now,
+                Output::of(true),
+            )
+            .map(drop)
+            .map_err(|error| format!("{error:#}"));
+    }
     let FactoryCommand::Wf(command) = &cli.command else {
         panic!("{words:?} is wf's own command");
     };
@@ -224,7 +265,8 @@ fn everything_kept(state: &Path) -> String {
         .collect();
     let questions = tracker.questions().unwrap();
     let exempt = tracker::exemptions(store.sql().unwrap()).unwrap();
-    format!("{units:?} {questions:?} {exempt:?}")
+    let settings = tracker::settings_in_force(store.sql().unwrap()).unwrap();
+    format!("{units:?} {questions:?} {exempt:?} {settings:?}")
 }
 
 fn arguments(command: &clap::Command, path: &str) -> Vec<(String, String, clap::Arg)> {
