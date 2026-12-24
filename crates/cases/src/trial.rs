@@ -35,7 +35,7 @@ const LANE: &str = "trial";
 const ONLY_ATTEMPT: u32 = 1;
 const LEFT_LANE_POLL: Duration = Duration::from_millis(200);
 
-const LOCAL_PATHS_AND_THE_SSH_ON_PATH: &str = "file:ssh";
+const WHAT_THE_TESTS_OWN_SERVERS_SPEAK: &str = "file:ssh:http";
 const REFUSING_GH: &str = "#!/bin/sh
 echo 'gh is refused in a trial: work from the assignment you were given' >&2
 exit 1
@@ -574,7 +574,7 @@ fn env_within(
     env.insert(lane::WF_STATE_DIR.into(), state_dir.into());
     env.insert(
         lane::GIT_PROTOCOLS_ENV.into(),
-        LOCAL_PATHS_AND_THE_SSH_ON_PATH.into(),
+        WHAT_THE_TESTS_OWN_SERVERS_SPEAK.into(),
     );
     env.insert(TRIAL_FACTORY.0.into(), TRIAL_FACTORY.1.into());
     Ok(env)

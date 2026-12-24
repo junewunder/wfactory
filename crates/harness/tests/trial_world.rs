@@ -91,7 +91,8 @@ fn a_trials_worker_is_refused_a_push_and_a_pull_request_before_any_connection() 
 printf '#!/bin/sh\necho "the stand-in ssh answers" >&2\nexit 1\n' > stand-in/ssh
 chmod +x stand-in/ssh
 PATH="$PWD/stand-in:$PATH" git ls-remote ssh://git@example.test/o/r.git 2>&1 | head -n 1 >> "$saw"
-rm -r stand-in"#;
+rm -r stand-in
+LC_ALL=C git ls-remote http://127.0.0.1:9/o/r.git 2>&1 | cut -c 1-23 >> "$saw""#;
     fixture
         .gate_first(&through_a_stand_in.replace("$saw", &fixture.at("saw").display().to_string()));
     fixture.worker_first(&format!(
@@ -112,8 +113,13 @@ if gh pr create --title t --body b >> "$saw" 2>&1; then echo 'opened' >> "$saw";
     ];
     assert_eq!(
         fixture.saw(),
-        [&refusals[..], &["the stand-in ssh answers"], &refusals[..]].concat(),
-        "Leave ssh open to a test's own stand-in: tests of this repository have one, and the gate of a trial runs them"
+        [
+            &refusals[..],
+            &["the stand-in ssh answers", "fatal: unable to access"],
+            &refusals[..]
+        ]
+        .concat(),
+        "Leave ssh open to a test's own stand-in and http to a server it starts: tests of this repository have both, and the gate of a trial runs them"
     );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
