@@ -3,8 +3,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::assignment::is_a_reference;
-use crate::quotes::{OpenQuote, Quote};
+use crate::assignment::{
+    Ends, closing_or_end_of_line, is_a_placeholder, is_a_reference, is_written_literally,
+};
+use crate::quotes::{Around, OpenQuote, Quote};
 use crate::shape::pattern;
 
 const HEADER: &str = "authorization";
@@ -61,23 +63,26 @@ fn after_scheme(value: &str) -> AfterScheme {
 
 pub(crate) fn secret_in_whole_value(value: &str) -> Option<Range<usize>> {
     let from = after_scheme(value).from;
-    (!is_a_reference(&value[from..])).then_some(from..value.len())
+    (!is_a_placeholder(&value[from..])).then_some(from..value.len())
 }
 
 fn secret_from(
     text: &str,
     at: usize,
-    around: Option<Quote>,
+    around: Option<Around>,
     counts: Counts,
 ) -> Option<Range<usize>> {
-    let own = Quote::at(text, at).filter(|quote| Some(*quote) != around);
+    let own =
+        Quote::at(text, at).filter(|quote| around.is_none_or(|around| around.quote != *quote));
     let value = match own {
         Some(quote) => {
             let start = at + quote.len();
-            start..quote.closes(text, start).unwrap_or(text.len())
+            match closing_or_end_of_line(text, start, quote, around) {
+                Ends::AtItsClose(end) | Ends::Unclosed(end) => start..end,
+            }
         }
         None => {
-            let end = around.and_then(|quote| quote.closes(text, at));
+            let end = around.and_then(|around| around.closes(text, at));
             let inside = &text[at..end.unwrap_or(text.len())];
             at..at + LINE.find(inside)?.len()
         }
@@ -93,7 +98,9 @@ fn secret_from(
     } else {
         rest
     };
-    (!is_a_reference(rest) && !is_a_reference(secret)).then(|| from..from + secret.len())
+    let is_literal = own.is_none() && is_written_literally(text, around);
+    (is_literal || (!is_a_reference(rest) && !is_a_reference(secret)))
+        .then(|| from..from + secret.len())
 }
 
 pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
@@ -108,7 +115,7 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
         if at < hidden_to {
             return None;
         }
-        let around = open.around(at).map(|(quote, _)| quote);
+        let around = open.around(at);
         let secret = secret_from(text, at, around, counts)?;
         hidden_to = secret.end;
         Some(secret)

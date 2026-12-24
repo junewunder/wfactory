@@ -133,6 +133,7 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "docker run -e 'CLIENT_SECRET=SECRETPLACE' image:latest",
         "deploy --api-key SECRETPLACE --region here",
         "deploy --password='SECRETPLACE' --region here",
+        "deploy --password SECRETPLACE = here",
         "curl -H 'X-Api-Key: SECRETPLACE' https://example.com/a",
         "curl 'https://example.com/a?page=2&access_token=SECRETPLACE' -o out",
         "curl -d '{\"password\": \"SECRETPLACE\", \"user\": \"me\"}' example.com",
@@ -170,6 +171,19 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "bash -c \"echo 'DB_PASSWORD=SECRETPLACE' >> .env\"",
         "bash deploy.sh -c 'DB_PASSWORD=SECRETPLACE' there",
         "{\"password\":\"SECRETPLACE\",\"b\":1}",
+        "echo 'USER=me\nDB_PASSWORD=SECRETPLACE' > .env",
+        "echo 'it'\\''s me\nDB_PASSWORD=SECRETPLACE' > .env",
+        "echo \"USER=me\nDB_PASSWORD=SECRETPLACE\nPORT=1\" > .env && ls",
+        "zsh -lc 'echo '\\''USER=me\nDB_PASSWORD=SECRETPLACE'\\'' > .env && ls'",
+        "echo 'password: SECRETPLACE' >> config.yml",
+        "echo \"db_password = SECRETPLACE\" >> app.ini",
+        "{\"note\":\"password: SECRETPLACE\",\"b\":1}",
+        "zsh -lc 'deploy --password '\\''SECRETPLACE'\\'' --region here'",
+        "zsh -lc 'python3 -c \"x\" && echo password: '\\''SECRETPLACE'\\'''",
+        "zsh -lc 'run password = '\\''SECRETPLACE'\\'' now'",
+        "zsh -lc 'run --password '\"'\"'SECRETPLACE'\"'\"' now'",
+        "zsh -lc 'run {'\\''password'\\'': '\\''SECRETPLACE'\\''} now'",
+        "{\"cmd\":\"zsh -lc 'run --password '\\\\''SECRETPLACE'\\\\'' now'\"}",
     ] {
         only_the_secret_goes(around, "correct horse; battery & staple");
     }
@@ -217,7 +231,7 @@ fn a_value_whose_end_is_unclear_goes_up_to_the_next_white_space_or_the_closing_q
         ),
         (
             "echo 'USER=me\nDB_PASSWORD=ab;cd(ef' >> .env && echo 'all done'",
-            "echo 'USER=me\nDB_PASSWORD=(hidden) >> .env && echo 'all done'",
+            "echo 'USER=me\nDB_PASSWORD=(hidden)' >> .env && echo 'all done'",
         ),
         (
             "echo 'DB_PASSWORD='\"a b\" >> .env\nls",
@@ -225,7 +239,7 @@ fn a_value_whose_end_is_unclear_goes_up_to_the_next_white_space_or_the_closing_q
         ),
         (
             "echo 'it'\\''TOKEN=a b'\nls; echo 'c'\\''d'",
-            "echo 'it'\\''TOKEN=(hidden)\nls; echo 'c'\\''d'",
+            "echo 'it'\\''TOKEN=(hidden)'\nls; echo 'c'\\''d'",
         ),
         ("PASSWORD=a${b run it", "PASSWORD=(hidden) run it"),
         (
@@ -240,6 +254,43 @@ fn a_value_whose_end_is_unclear_goes_up_to_the_next_white_space_or_the_closing_q
         assert_eq!(hide(text), shown);
         assert_eq!(hide(shown), shown, "hiding again changes nothing");
     }
+}
+
+#[test]
+fn a_value_is_hidden_whatever_character_it_starts_with() {
+    for secret in ["~x9Kp2vQ", "=x9Kp2vQ", ">x9Kp2vQ"] {
+        only_the_secret_goes("DB_PASSWORD=SECRETPLACE cargo run", secret);
+        only_the_secret_goes("echo 'DB_PASSWORD=SECRETPLACE' >> .env", secret);
+    }
+    for secret in ["$ecr3tpw", "$ecr3tpw horse", "$(x9Kp"] {
+        only_the_secret_goes("echo 'DB_PASSWORD=SECRETPLACE' >> .env", secret);
+        only_the_secret_goes("curl -H 'Authorization: SECRETPLACE' example.com", secret);
+    }
+    for secret in ["$PREFIX horse", "$(pass show db) horse"] {
+        only_the_secret_goes("echo \"DB_PASSWORD=SECRETPLACE\" >> .env", secret);
+    }
+    only_the_secret_goes("echo 'DB_PASSWORD='SECRETPLACE >> .env", "hunter2");
+    let mut value = json!({"password": "$ecr3tpw", "Authorization": "Bearer $ecr3tpw"});
+    Secrets::default().hide_in(&mut value);
+    assert_eq!(
+        value,
+        json!({"password": HIDDEN, "Authorization": "Bearer (hidden)"})
+    );
+}
+
+#[test]
+fn a_quote_that_is_closed_or_never_closes_hides_nothing_far_from_the_value() {
+    for around in [
+        "echo 'A=1\nB=2' > f && API_TOKEN=SECRETPLACE cargo test && git push",
+        "bash -c '\nset -e\nAPI_TOKEN=SECRETPLACE cargo test\n' && git push",
+        "zsh -lc 'echo '\\''a'\\'' && API_TOKEN=SECRETPLACE cargo test'",
+        "the users' files\nAPI_TOKEN=SECRETPLACE cargo test\necho 'x'",
+        "'tis said\nAPI_TOKEN=SECRETPLACE cargo test\necho 'x'",
+        "PASSWORD='SECRETPLACE\ncargo test",
+    ] {
+        only_the_secret_goes(around, "hunter2");
+    }
+    only_the_secret_goes("'tis said\necho 'PASSWORD=SECRETPLACE' > f", "a b");
 }
 
 #[test]
@@ -282,6 +333,14 @@ fn text_that_only_looks_random_or_only_names_a_secret_stays() {
         "git commit -m \"Check authorization, then land\"",
         "rename \"authorization\", then run the tests",
         "[\"commit\",\"-m\",\"Check authorization\",\"--amend\"]",
+        "echo \"API_TOKEN=\"$CI_TOKEN >> .env\ncargo test\ngit push",
+        "echo \"API_TOKEN=\"$CI_TOKEN >> .env\ncargo test\necho \"done\"",
+        "rg \"PASSWORD='\" src\ncargo test",
+        "rg \"PASSWORD='\" src\necho 'done'",
+        "rg \"Authorization: '\" src\ncargo test",
+        "zsh -lc 'API_TOKEN=$CI_TOKEN run'",
+        "echo \"DB_PASSWORD=$(pass show db)\" >> .env",
+        "rg '\"password\": ' src; [ \"$TOKEN\" =~ x ]",
         "allowedHeaders: [\"Authorization\", \"Content-Type\"]",
         "allow_headers=[\"Accept\", \"Authorization\", \"X-Request-Id\"]",
     ] {

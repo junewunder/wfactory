@@ -83,7 +83,7 @@ impl Secrets {
             Value::String(text)
                 if names_a_secret(name)
                     && !text.is_empty()
-                    && !assignment::is_a_reference(text) =>
+                    && !assignment::is_a_placeholder(text) =>
             {
                 *text = HIDDEN.to_owned();
             }
