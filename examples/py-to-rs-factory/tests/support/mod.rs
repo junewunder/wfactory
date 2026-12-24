@@ -55,10 +55,13 @@ if [ -e "$root/edits.$round" ]; then . "$root/edits.$round"; fi
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
 "#;
 
-pub const HOLD: &str = r#"#!/bin/bash
+pub const HOLD: &str = concat!(
+    r#"#!/bin/bash
 echo "$1" >> '@ROOT@/reached'
-until [ -e "@ROOT@/passed $1" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
-"#;
+"#,
+    test_services::wait_in_sh!(until r#"[ -e "@ROOT@/passed $1" ] || [ ! -d '@ROOT@' ]"#, "the test to let what it holds pass"),
+    "\n"
+);
 
 pub const HELD_RUSTC: &str = r#"#!/bin/bash
 case "$(tr '\0' ' ' < "/proc/$PPID/cmdline")" in

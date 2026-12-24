@@ -20,7 +20,7 @@ use machines::job::{Event, State};
 use machines::{Machine, step};
 use os::{
     Admission, Curve, EarlierPeak, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted,
-    Observed, Os,
+    Observed, Os, StartError,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -91,7 +91,35 @@ struct Recorded {
 struct Outcome {
     ending: Ending,
     ended_at: Timestamp,
-    program_missing: Option<String>,
+    launch_failed_on: Option<LaunchFailedOn>,
+}
+
+enum LaunchFailedOn {
+    ProgramMissing(String),
+    ManagerUnreachable(String),
+}
+
+impl LaunchFailedOn {
+    fn of(spec: &JobSpec, error: &StartError) -> Option<LaunchFailedOn> {
+        match error {
+            StartError::Unreachable(unreachable) => {
+                Some(LaunchFailedOn::ManagerUnreachable(unreachable.why.clone()))
+            }
+            StartError::EmptyCommand(_)
+            | StartError::Refused { .. }
+            | StartError::SandboxRefused { .. }
+            | StartError::NotAsked { .. } => {
+                os::missing_program(spec, error).map(LaunchFailedOn::ProgramMissing)
+            }
+        }
+    }
+
+    fn detail(&self) -> (&'static str, &str) {
+        match self {
+            LaunchFailedOn::ProgramMissing(program) => (PROGRAM_MISSING, program),
+            LaunchFailedOn::ManagerUnreachable(why) => (MANAGER_UNREACHABLE, why),
+        }
+    }
 }
 
 impl<'a> Jobs<'a> {
@@ -282,7 +310,7 @@ impl<'a> Jobs<'a> {
                         cpu_ns: None,
                     },
                     ended_at: launched_at,
-                    program_missing: os::missing_program(&spec, &error),
+                    launch_failed_on: LaunchFailedOn::of(&spec, &error),
                 };
                 let lost = self.apply(
                     &job,
@@ -884,7 +912,7 @@ impl<'a> Jobs<'a> {
                     cpu_ns: None,
                 },
                 ended_at: now,
-                program_missing: None,
+                launch_failed_on: None,
             })
         });
         let mut detail = match &outcome {
@@ -896,13 +924,14 @@ impl<'a> Jobs<'a> {
         {
             fields.insert(String::from(PAST_ITS_LIMIT), serde_json::to_value(limit)?);
         }
-        if let (Some(program), Some(fields)) = (
+        if let (Some((key, value)), Some(fields)) = (
             outcome
                 .as_ref()
-                .and_then(|outcome| outcome.program_missing.as_ref()),
+                .and_then(|outcome| outcome.launch_failed_on.as_ref())
+                .map(LaunchFailedOn::detail),
             detail.as_object_mut(),
         ) {
-            fields.insert(String::from(PROGRAM_MISSING), json!(program));
+            fields.insert(key.to_owned(), json!(value));
         }
         change.transition(job.id.0, job.state, event, actor, note, detail, now)?;
         let ending = outcome
@@ -1021,7 +1050,7 @@ fn outcome(
             cpu_ns: end.and_then(|end| end.cpu_ns),
         },
         ended_at,
-        program_missing: None,
+        launch_failed_on: None,
     })
 }
 
@@ -1208,6 +1237,7 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";
 pub const PROVIDER_UNREACHABLE: &str = "provider_unreachable";
 pub const PROGRAM_MISSING: &str = "program_missing";
+pub const MANAGER_UNREACHABLE: &str = "manager_unreachable";
 
 pub fn program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, Error> {
     let never_executed = matches!(
@@ -1221,6 +1251,15 @@ pub fn program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, E
         return Ok(job.spec.command.first().cloned());
     }
     stop_detail(conn, job.id, PROGRAM_MISSING)
+}
+
+pub fn launch_went_unanswered(conn: &Connection, id: JobId) -> Result<bool, Error> {
+    let timed_out = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transition WHERE machine = ?1 AND subject = ?2 AND event = ?3)",
+        params![State::NAME, id.0, Event::LaunchTimedOut.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(timed_out || stop_detail(conn, id, MANAGER_UNREACHABLE)?.is_some())
 }
 
 pub fn stopped_unreachable(conn: &Connection, id: JobId) -> Result<Option<String>, Error> {

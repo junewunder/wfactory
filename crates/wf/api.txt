@@ -1110,6 +1110,8 @@ field os::Sandbox::hidden: Vec<std::path::PathBuf>
 field os::Sandbox::read_only: Vec<std::path::PathBuf>
 field os::Sandbox::writable: Vec<std::path::PathBuf>
 field os::StartError::EmptyCommand::0: os::name::JobName
+field os::StartError::NotAsked::message: String
+field os::StartError::NotAsked::name: os::name::JobName
 field os::StartError::Refused::message: String
 field os::StartError::Refused::name: os::name::JobName
 field os::StartError::SandboxRefused::message: String
@@ -4772,6 +4774,7 @@ variant os::Observed::Running {}
 variant os::Observed::Starting
 variant os::Observed::Unknown {}
 variant os::StartError::EmptyCommand()
+variant os::StartError::NotAsked {}
 variant os::StartError::Refused {}
 variant os::StartError::SandboxRefused {}
 variant os::StartError::Unreachable()

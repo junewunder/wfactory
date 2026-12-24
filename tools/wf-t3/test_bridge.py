@@ -1,8 +1,11 @@
 """Test of bridge.py against fake factories, a fake ssh and a fake systemctl. Makes no model calls and
 touches no real factory or service. Run it beside bridge.py and overseer.md, or from tools/wf-t3 in the repo."""
-import datetime, fcntl, json, pathlib, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
+import datetime, faulthandler, fcntl, json, pathlib, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
 
 from bridge import wait_minutes
+
+# cargo xtask check ends this test after ten minutes: say before that which line it stands at.
+faulthandler.dump_traceback_later(9*60)
 
 HERE = pathlib.Path(__file__).resolve().parent
 GUIDE = HERE/'overseer.md' if (HERE/'overseer.md').exists() else HERE.parent.parent/'docs'/'overseer.md'
@@ -297,14 +300,21 @@ with tempfile.TemporaryDirectory() as tmp:
         assert done.returncode == 0 and not done.stderr, done
         return done.stdout
 
+    def until(seen, begun, happened):
+        deadline = time.monotonic() + 30
+        while not seen():
+            assert begun.poll() is None, f'the wait ended with {begun.returncode} before {happened}'
+            assert time.monotonic() < deadline, f'30 seconds passed before {happened}'
+            time.sleep(.05)
+
+    def until_it_asks(begun, asked):
+        until(lambda: (root/'news-args').read_text().count('--wait') > asked, begun, 'it asked the factory for news')
+
     def begin_wait(name):
         for folder in (root, root/'other'):
             (folder/'mode').write_text('sleep')
         begun = subprocess.Popen(bridge + ['wait', str(root), str(root/'factory'), '--attended-by', name], stdout=subprocess.PIPE, text=True)
-        deadline = time.monotonic() + 30
-        while not wait_check(name).startswith('waiting:'):
-            assert begun.poll() is None and time.monotonic() < deadline, 'a wait that runs must be seen'
-            time.sleep(.05)
+        until(lambda: wait_check(name).startswith('waiting:'), begun, 'bridge.py waiting said that it runs')
         return begun
 
     def check_backstop(handed):
@@ -513,8 +523,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (folder/'mode').write_text('sleep')
         asked = (root/'news-args').read_text().count('--wait')
         waiting = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
-        while (root/'news-args').read_text().count('--wait') == asked:
-            time.sleep(.05)
+        until_it_asks(waiting, asked)
         waiting.send_signal(signal.SIGTERM)
         assert waiting.communicate(timeout=60)[0] == '' and waiting.returncode == 0
         assert wakes()[-1]['ended_by'] == 'stopped' and wakes()[-1]['text'] == '', 'a wait stopped by a signal is recorded'
@@ -813,8 +822,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 (folder/'mode').write_text('sleep')
             asked = (root/'news-args').read_text().count('--wait')
             blocked = subprocess.Popen(taken['wait_command'].split(), stdout=subprocess.PIPE, text=True)
-            while (root/'news-args').read_text().count('--wait') == asked:
-                time.sleep(.05)
+            until_it_asks(blocked, asked)
             call('take_over', server=second)
             assert attends() != name
             out = blocked.communicate(timeout=30)[0]

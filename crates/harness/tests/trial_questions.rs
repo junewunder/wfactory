@@ -37,7 +37,7 @@ fn a_runner_that_died_after_the_answer_goes_on_without_giving_it_again() {
     case.records_an_answer();
     case.worker_asks(
         "echo 1 > first.txt",
-        r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done; asks"#,
+        concat!(test_services::wait_in_sh!(until r#"[ -f "$saw.go" ] || [ ! -d "$(dirname "$saw")" ]"#, "the test to let the worker go on"), "; asks"),
     );
     let mut runner = Runner::starts(case.runs(&[]));
     runner.wait_until("the answered session started", || {

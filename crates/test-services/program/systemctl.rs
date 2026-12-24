@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::unit::{
     NOT_SET, SUFFIX, Unit, loaded, locked, memory_of, processes_below, read, unload,
@@ -16,6 +16,7 @@ const KNOWN_FLAGS: [&str; 6] = [
     "--timestamp=us+utc",
 ];
 const BETWEEN_LOOKS: Duration = Duration::from_millis(10);
+const PATIENCE: Duration = Duration::from_secs(300);
 const NOT_LOADED: u8 = 5;
 
 type Answer = Result<(), Refused>;
@@ -199,7 +200,13 @@ fn stop(name: &str, waits: bool) -> Answer {
         unload(name)?;
     }
     drop(held);
+    let began = Instant::now();
     while waits && with_a_living_minder(name)?.is_some_and(|unit| unit.active != "failed") {
+        if began.elapsed() >= PATIENCE {
+            return Err(Refused::because(format!(
+                "waited 5 minutes in vain: {name}{SUFFIX} to stop"
+            )));
+        }
         std::thread::sleep(BETWEEN_LOOKS);
     }
     Ok(())

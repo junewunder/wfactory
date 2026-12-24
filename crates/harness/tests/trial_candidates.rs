@@ -257,9 +257,10 @@ fn a_runner_that_died_while_its_candidate_was_built_waits_for_that_build() {
     let there = world.at("built");
     proposed.builds(
         &format!(
-            "while [ -f '{}' ] && [ ! -f '{}' ]; do sleep 0.05; done",
+            "there='{}'; go='{}'; {}",
             there.display(),
-            go.display()
+            go.display(),
+            test_services::wait_in_sh!(until r#"[ -f "$go" ] || [ ! -f "$there" ]"#, "the test to let the build go on")
         ),
         "",
     );
@@ -284,9 +285,10 @@ fn a_candidates_tree_is_added_and_removed_only_while_no_lane_holds_the_trees_loc
     let go = world.at("build-goes-on");
     proposed.builds(
         &format!(
-            "while [ -d '{}' ] && [ ! -f '{}' ]; do sleep 0.05; done",
+            "there='{}'; go='{}'; {}",
             world.at("state").display(),
-            go.display()
+            go.display(),
+            test_services::wait_in_sh!(until r#"[ -f "$go" ] || [ ! -d "$there" ]"#, "the test to let the build go on")
         ),
         "",
     );

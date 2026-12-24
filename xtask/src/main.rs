@@ -6,6 +6,7 @@ mod citation_lint;
 mod code_words;
 mod comment_lint;
 mod docs_lint;
+mod endless_wait_lint;
 mod experiment_records;
 mod files;
 mod ledger;
@@ -29,10 +30,13 @@ mod worth;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
 use quick_pass::ReliedOn;
+
+use test_run::pool::{LONGER_THAN_ANY_TEST_PROGRAM, ended_within};
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
@@ -61,6 +65,7 @@ const STEPS: &[Step] = &[
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", program_lint::check),
     Step::reads("test world lint", world_lint::check),
+    Step::reads("endless wait lint", endless_wait_lint::check),
     Step::reads("query name lint", query_lint::check),
     Step::reads("checked-out commit lint", revision_lint::check),
     Step::reads("store migration lint", migration_lint::check),
@@ -76,7 +81,11 @@ const STEPS: &[Step] = &[
     Step::reads_commits_too("machine first", machine_first::check),
     Step::reads_commits_too("wf API notes", api_notes::check),
     Step::tests_without_a_build("wf-t3 bridge test", |root| {
-        check_bridge(root, &mut Command::new("python3"))
+        check_bridge(
+            root,
+            &mut Command::new("python3"),
+            LONGER_THAN_ANY_TEST_PROGRAM,
+        )
     }),
     Step::builds("cargo clippy", check_clippy),
     Step::builds_and_reads_commits("tests", test_run::run_what_changed),
@@ -288,7 +297,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -440,18 +449,23 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
-    let status = start(
+fn check_bridge(root: &Path, python: &mut Command, limit: Duration) -> anyhow::Result<()> {
+    let bridge = start(
         python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
         "install python3",
-    )?
-    .wait()?;
-    if !status.success() {
+    )?;
+    let (used, past_its_limit) = ended_within(bridge, limit)?;
+    if used.status.success() {
+        return Ok(());
+    }
+    if past_its_limit {
         bail!(
-            "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
+            "tools/wf-t3/test_bridge.py had not ended after {limit:?}, so the check ended it: the trace it printed before that shows where it waited, so give that wait an end that says what it waited for"
         );
     }
-    Ok(())
+    bail!(
+        "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
+    )
 }
 
 #[cfg(test)]
@@ -735,9 +749,13 @@ mod tests {
     fn missing_python_gives_no_verdict_but_a_failed_bridge_does() -> anyhow::Result<()> {
         let bin = tempfile::tempdir()?;
         let bridge = || {
-            check_bridge(bin.path(), Command::new("python3").env("PATH", bin.path()))
-                .err()
-                .context("the synthetic bridge must not pass")
+            check_bridge(
+                bin.path(),
+                Command::new("python3").env("PATH", bin.path()),
+                LONGER_THAN_ANY_TEST_PROGRAM,
+            )
+            .err()
+            .context("the synthetic bridge must not pass")
         };
         let missing = bridge()?;
         assert!(
@@ -761,6 +779,25 @@ mod tests {
             error_exit(&failed.context("cannot run python3")),
             ExitCode::FAILURE,
             "classify errors by type even when the diagnostic says cannot run"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bridge_test_that_never_ends_is_ended_and_named() -> anyhow::Result<()> {
+        let bin = tempfile::tempdir()?;
+        let endless = bin.path().join("python3");
+        os::write_program(&endless, "#!/bin/sh\nwhile :; do sleep 0.1; done\n")?;
+        let limit = Duration::from_millis(300);
+        let error = check_bridge(bin.path(), &mut Command::new(&endless), limit)
+            .err()
+            .context("a test that never ends must not pass")?;
+        assert_eq!(error_exit(&error), ExitCode::FAILURE);
+        assert!(
+            error
+                .to_string()
+                .starts_with("tools/wf-t3/test_bridge.py had not ended after 300ms"),
+            "{error}"
         );
         Ok(())
     }
