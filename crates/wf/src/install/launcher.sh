@@ -9,6 +9,9 @@
 # nothing after it, which is what the shell's read does on a pipe, so the server finds
 # every later request where the client put it. The one line it holds goes along in a file.
 #
+# In a checkout of a stranger's branch it neither builds nor starts what lies there: only the
+# main checkout's build or a run's copy, else it says whose code it withheld.
+#
 # With no cargo either, it builds and writes nothing, and says what is missing instead.
 #
 # It works at the top of the checkout it is in, whatever folder it is started from.
@@ -18,6 +21,7 @@ mine=$kept/$$
 IFS='
 '
 
+@WHOSE@
 own_builds() {
   ls -t @OF_THIS@ 2>/dev/null
 }
@@ -41,17 +45,14 @@ build() {
   fi
 }
 
+holds=$(whose "$top")
 if [ "${1-}" = build ]; then
-  build
+  [ "$holds" = own ] && build
   exit
 fi
 
-main=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
-for built in $(
-  own_builds
-  ls -t @OF_MAIN@ 2>/dev/null
-  ls -t "$main"/.wf/run/*/@BIN@ 2>/dev/null
-); do
+main=$(main_checkout)
+for built in $(builds_to_start); do
   opens_the_state "$built" && exec "$built" mcp
 done
 
@@ -94,6 +95,16 @@ hear_the_build() {
   on "$how"
 }
 
+# The branch can change under a session that waits.
+look_again_whose() {
+  case $state in
+  @BUILDING@ | @FAILED@ | @READY@)
+    holds=$(whose "$top")
+    [ "$holds" = own ] || on @CODE_IS_A_STRANGERS@
+    ;;
+  esac
+}
+
 hand_over() {
   printf '%s\n' "$1" >"$mine"
   on @SERVER_TAKES_OVER@
@@ -112,6 +123,10 @@ say_where_it_stands() {
     versions=
     text="This repository has a harness, @NAME@, that gives a session its checks, jobs, guides and guards, and this session has none of them: it is a Rust program, this machine has no build of it that runs, and there is no cargo on the PATH to build one. Ask the person first, then install a Rust toolchain with \`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y\`, or put ~/.cargo/bin on the PATH if cargo is already there. A session started after that, from an app that has the new PATH, builds the harness and gets its tools."
     ;;
+  @WITHHELD@)
+    versions=
+    text="This session has none of the tools of the harness, @NAME@: $top holds $holds, which is not the project's own code, so its harness was neither built nor started. A session gets the tools here once the main checkout is on a branch of the project and has a build, with this code in a worktree of its own. $(how_to_run_it status)"
+    ;;
   @FAILED@)
     tool=@BUILD_AGAIN@
     text="The harness of @NAME@ could not be built, so this session has none of its tools. The last line of the error is: $why. The whole output is in $kept/log. Run \`@CARGO_BUILD@\` in $top to see it fail, mend what it says, then call @BUILD_AGAIN@: it builds once more, and the tools come to this session when that is done."
@@ -125,13 +140,17 @@ say_where_it_stands() {
 state=@INITIAL@
 why=
 telling=
-if command -v cargo >/dev/null 2>&1; then
+look_again_whose
+if [ "$state" = @WITHHELD@ ]; then
+  :
+elif command -v cargo >/dev/null 2>&1; then
   start_build
 else
   on @TOOLCHAIN_MISSING@
 fi
 while IFS= read -r line || [ -n "$line" ]; do
   hear_the_build
+  look_again_whose
   [ "$state" = @READY@ ] && hand_over "$line"
   say_where_it_stands
   answer "$line"
@@ -144,4 +163,4 @@ while IFS= read -r line || [ -n "$line" ]; do
 done
 on @CLIENT_CLOSED@
 [ -z "$telling" ] || kill "$telling" 2>/dev/null
-rm -f "$mine" "$mine.new"
+[ "$kept" = /wf-build ] || rm -f "$mine" "$mine.new"
