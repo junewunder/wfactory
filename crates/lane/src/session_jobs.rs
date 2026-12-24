@@ -13,7 +13,8 @@ use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::session::shell_join;
 use crate::tools::{
-    Budget, CheckRunner, RunIn, SESSION_ACTOR, SessionScope, Unanswered, ended_job, past_its_limit,
+    Budget, CheckRunner, RunIn, SESSION_ACTOR, SessionScope, Unanswered, ended_job,
+    live_check_runs, past_its_limit,
 };
 use crate::wait::run_ms;
 use crate::work::SessionJobTag;
@@ -21,6 +22,21 @@ use crate::{Error, LANE_ACTOR};
 
 const WHEN_THE_UNIT_IS_SUBMITTED: &str =
     "when you submit the unit, unless you submit waits with its id as job";
+
+pub const APPS_STOP_A_BACKGROUND_COMMAND_AFTER: SignedDuration = SignedDuration::from_mins(30);
+pub const BACKGROUND_WAIT: SignedDuration = SignedDuration::from_mins(25);
+const _: () = assert!(
+    BACKGROUND_WAIT.as_secs() < APPS_STOP_A_BACKGROUND_COMMAND_AFTER.as_secs(),
+    "end the background wait before an app stops it, or the session is never told that its jobs still run: lower BACKGROUND_WAIT"
+);
+
+pub fn background_wait(wf: &[String], jobs: &BTreeSet<JobId>) -> String {
+    let mut words = wf.to_vec();
+    words.extend(["job", "wait"].map(String::from));
+    words.extend(jobs.iter().map(ToString::to_string));
+    words.extend([String::from("--timeout"), format!("{BACKGROUND_WAIT:#}")]);
+    shell_join(&words)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobStart {
@@ -58,15 +74,15 @@ impl JobStart {
         }
     }
 
-    pub fn in_owner_words(&self) -> String {
-        self.owner_words("when this session ends")
+    pub fn in_owner_words(&self, background_wait: &str) -> String {
+        self.owner_words("when this session ends", background_wait)
     }
 
-    pub fn in_taken_unit_words(&self) -> String {
-        self.owner_words(WHEN_THE_UNIT_IS_SUBMITTED)
+    pub fn in_taken_unit_words(&self, background_wait: &str) -> String {
+        self.owner_words(WHEN_THE_UNIT_IS_SUBMITTED, background_wait)
     }
 
-    fn owner_words(&self, stop: &str) -> String {
+    fn owner_words(&self, stop: &str, background_wait: &str) -> String {
         match self {
             JobStart::Started {
                 name,
@@ -80,7 +96,7 @@ impl JobStart {
                     }
                 };
                 format!(
-                    "{started}. It runs on its own, under its time limit, and is stopped {stop}. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
+                    "{started}. It runs on its own, under its time limit, and is stopped {stop}. To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
             JobStart::WaitingForRoom { .. } => self.in_words(),
@@ -362,6 +378,19 @@ pub(crate) fn stop_session_jobs(
 }
 
 impl SessionScope {
+    pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
+        let now = runner.clock.now();
+        let (unit, attempt, effect) = (self.unit.id, self.attempt, self.effect);
+        let mut jobs = Jobs::new(runner.store, runner.os);
+        let started = live_session_jobs(&mut jobs, unit, attempt, effect, now)?;
+        let checks = live_check_runs(&mut jobs, unit, attempt, effect, now)?;
+        Ok(started
+            .into_iter()
+            .map(|(_, job)| job.id)
+            .chain(checks.into_iter().map(|(_, job)| job.id))
+            .collect())
+    }
+
     pub fn job_names(&self) -> Vec<&str> {
         self.ask
             .may_start
@@ -597,6 +626,10 @@ pub(crate) fn follow_job(
         }
         runner.clock.sleep(runner.poll.min(left));
     }
+}
+
+pub fn how_it_ended(store: &Store, job: &Job) -> Result<JobNow, Error> {
+    ended(store, &run_as_recorded(store.sql()?, job)?, job)
 }
 
 fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {

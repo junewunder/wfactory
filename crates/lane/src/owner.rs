@@ -383,6 +383,21 @@ impl OwnerScope {
         Ok(answer)
     }
 
+    pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
+        let mut running = Vec::new();
+        for (_, job) in self.started(runner)? {
+            if job.state.is_final() {
+                continue;
+            }
+            let now = runner.clock.now();
+            let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
+            if OwnerScope::live(&job) {
+                running.push(job.id);
+            }
+        }
+        Ok(running)
+    }
+
     pub fn stop_started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut stopped = Vec::new();
         for (_, job) in self.started(runner)? {
