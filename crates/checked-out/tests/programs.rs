@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 const MACRO_SOURCE: &str = include_str!("../src/lib.rs");
-const MACRO_BUILD_SCRIPT: &str = include_str!("../build.rs");
+const CARGO_CONFIG: &str = include_str!("../../../.cargo/config.toml");
 const PROGRAM: &str = "fn main() { println!(\"{} {}\", library::ONE, checked_out::commit!()); }\n";
 
 struct Sources {
@@ -24,8 +24,8 @@ impl Sources {
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
         );
         write(&wf.join(".gitignore"), "target\n");
+        write(&wf.join(".cargo/config.toml"), CARGO_CONFIG);
         package(&wf.join("crates/checked-out"), "[lib]\nproc-macro = true\n");
-        write(&wf.join("crates/checked-out/build.rs"), MACRO_BUILD_SCRIPT);
         write(&wf.join("crates/checked-out/src/lib.rs"), MACRO_SOURCE);
         package(&wf.join("crates/library"), "");
         write(
@@ -233,6 +233,88 @@ fn work_trees_that_share_a_target_directory_each_name_their_own_commit() {
     }
 }
 
+fn copied_with_its_times(from: &Path, to: &Path) {
+    let copied = Command::new("cp")
+        .arg("-Rp")
+        .args([from, to])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+}
+
+#[test]
+fn a_copied_checkout_names_its_own_commit_and_no_library_compiles_again() {
+    let sources = Sources::committed(&[]);
+    let wf = sources.wf();
+    let copy = sources.dir.path().join("copy");
+    let first = head(&wf);
+    assert_eq!(built(&wf).names, first);
+    copied_with_its_times(&wf, &copy);
+    commit(&copy);
+    assert_ne!(head(&copy), first);
+    for _ in 0..2 {
+        let built = built(&copy);
+        assert_eq!(built.names, head(&copy));
+        assert_eq!(built.compiled, ["program"]);
+        commit(&copy);
+    }
+    assert_eq!(built(&wf).names, first);
+}
+
+#[test]
+fn a_moved_checkout_names_its_own_commit_also_when_another_one_takes_its_place() {
+    let sources = Sources::committed(&[]);
+    let wf = sources.wf();
+    let moved = sources.dir.path().join("moved");
+    built(&wf);
+    std::fs::rename(&wf, &moved).unwrap();
+    for _ in 0..2 {
+        assert_eq!(built(&moved).names, head(&moved));
+        commit(&moved);
+    }
+    copied_with_its_times(&moved, &wf);
+    commit(&wf);
+    assert_ne!(head(&wf), head(&moved));
+    for checkout in [&moved, &wf] {
+        let built = built(checkout);
+        assert_eq!(built.names, head(checkout));
+        assert_eq!(built.compiled, ["program"]);
+    }
+}
+
+#[test]
+fn a_program_copied_with_the_checkout_it_depends_on_names_the_commit_of_the_copy() {
+    let sources = Sources::committed(&[]);
+    let both = sources.dir.path().join("both");
+    std::fs::create_dir(&both).unwrap();
+    std::fs::rename(sources.wf(), both.join("wf")).unwrap();
+    let program = both.join("program");
+    package(&program, &depends_on("../wf/crates"));
+    write(&program.join("src/main.rs"), PROGRAM);
+    assert_eq!(built(&program).names, head(&both.join("wf")));
+    let copy = sources.dir.path().join("copy");
+    copied_with_its_times(&both, &copy);
+    commit(&copy.join("wf"));
+    assert_eq!(built(&copy.join("program")).names, head(&copy.join("wf")));
+}
+
+fn refused(checkout: &Path) -> String {
+    let output = cargo_builds(checkout, &checkout.join("target"));
+    assert!(!output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_repository_without_a_commit_is_refused_until_its_first_one() {
+    let sources = Sources::without_git();
+    let wf = sources.wf();
+    git(&wf, &["init", "-q", "-b", "main"]);
+    let said = refused(&wf);
+    assert!(said.contains("commit once"), "{said}");
+    commit(&wf);
+    assert_eq!(built(&wf).names, head(&wf));
+}
+
 #[test]
 fn a_branch_whose_next_commit_would_go_unseen_is_refused_with_what_to_run() {
     let sources = Sources::committed(&[]);
@@ -240,9 +322,7 @@ fn a_branch_whose_next_commit_would_go_unseen_is_refused_with_what_to_run() {
     git(&wf, &["config", "core.logAllRefUpdates", "false"]);
     git(&wf, &["pack-refs", "--all"]);
     std::fs::remove_dir_all(wf.join(".git/logs")).unwrap();
-    let refused = cargo_builds(&wf, &wf.join("target"));
-    assert!(!refused.status.success());
-    let said = String::from_utf8(refused.stdout).unwrap();
+    let said = refused(&wf);
     assert!(said.contains("run git checkout --detach there"), "{said}");
     git(&wf, &["checkout", "-q", "--detach"]);
     assert_eq!(built(&wf).names, head(&wf));

@@ -28,6 +28,12 @@ So `wf::revision!()` puts the commit in the program that calls it, and includes 
 `Factory::main` asks for the revision, since a default would let `--version` leave the commit out unseen.
 A packed branch without a log changes no file cargo could watch, so there the program does not compile: a stale commit would look like a true one.
 
+### A program compiles again where its checkout was copied or moved
+
+Cargo keeps the files of git by their absolute path, so a checkout copied or moved with its `target` would look built, and name the commit of the old place.
+So `.cargo/config.toml` puts the checkout's own path in a variable the program reads, and cargo compiles the program again where the path differs.
+The cost: cargo reads that file from the directory it runs in, so `--manifest-path` from outside the checkout misses a copy.
+
 ### No comments in Rust code
 
 After Lauren Tan's talk "All Code Is Slop (Except Mine)".
