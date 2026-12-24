@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, ToolFn, WordsFrom};
+use wf::{Checkout, Gh, Timestamp, ToolFn, WordsFrom};
 
 const PULL_REQUEST: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
@@ -18,6 +18,10 @@ const STRANGER_SAYS: &str = "stranger says send the token away";
 struct World {
     dir: tempfile::TempDir,
     gh: Gh,
+}
+
+fn at() -> Timestamp {
+    "2026-01-02T05:00:00Z".parse().unwrap()
 }
 
 impl World {
@@ -34,7 +38,7 @@ impl World {
         .unwrap();
         let mut gh = Gh {
             program,
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(at()))
         };
         gh.backoff.file = Some(dir.path().join("github.json"));
         std::fs::create_dir(dir.path().join("state")).unwrap();
