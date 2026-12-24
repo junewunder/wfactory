@@ -1753,6 +1753,15 @@ On a broken branch it waits for the next round, since one that mends the branch 
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
 
+### The stack lander takes a unit's pass on the same files
+
+With nothing landed since, a merge gives exactly the files its unit's check passed on: 5 of 20 stack gates in one day checked such files again.
+wf cannot tell a flag that changes nothing from one that does, so the factory says which check is the same.
+A recorded reuse of a pass is no run of its own, or it would hide a failure between the two.
+Such a landing does not show that the check can run on this machine now.
+Here `--locked` sits in the `xtask` alias: without it a unit's check mends a stale lock file and passes.
+The cost: after changing a dependency, have cargo write the lock file before `cargo xtask` runs.
+
 ### A stack without a verdict is split only once the branch gets one
 
 A check that could not run says nothing about any change, so its halves would find out nothing and load a machine already in trouble.

@@ -7,12 +7,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use jiff::SignedDuration;
+use jobs::{JobId, Jobs, Request};
 use lane::{
-    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Gated, Repo, ResolveFn, Resolver, SAID_AGAIN_EVERY,
-    STACK_LANDER_STATUS, StackLander, StackRound, ToGate, WordsFrom,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Check, Clock, Cx, Gated, Repo, ResolveFn, Resolver,
+    RunCheck, SAID_AGAIN_EVERY, STACK_LANDER_STATUS, Said, StackLander, StackRound, ToGate,
+    Verdict, WhenRedAtBase, WordsFrom,
 };
-use support::Harness;
+use machines::Machine;
 use support::fake_gh::FakeGh;
+use support::{Harness, SessionPlan, captured, exited, run_check};
 
 const GATE: &str = "gate/passes";
 const BAD: &str = "bad.txt";
@@ -1259,6 +1263,34 @@ fn a_gate_runs_and_lands_though_no_remote_ref_can_say_what_it_checks() {
 }
 
 #[test]
+fn a_head_is_said_to_be_checked_until_it_landed_on_its_own_pass_or_an_earlier_one() {
+    for passes in [Gated::Passed, Gated::PassedBefore { job: JobId(1) }] {
+        let stacks = Stacks::new();
+        stacks.finishes("one.txt");
+        let head = stacks.gh.head_of(1);
+        let said_as_it_landed = stacks.harness.origin.join("said-as-it-landed");
+        let hook = stacks.harness.origin.join("hooks/update");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        os::write_program(
+            &hook,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = refs/heads/main ]; then git for-each-ref {BEING_CHECKED_REFS} > '{}'; fi\n",
+                said_as_it_landed.display()
+            ),
+        )
+        .unwrap();
+        stacks
+            .lander()
+            .round(&mut |_: &ToGate<'_>| Ok::<_, lane::Error>(passes.clone()))
+            .unwrap();
+        stacks.assert_merged(1);
+        let said = std::fs::read_to_string(&said_as_it_landed).unwrap();
+        assert!(said.contains(&head), "{passes:?}: {said}");
+        assert_eq!(stacks.said_to_be_checked(), [], "{passes:?}");
+    }
+}
+
+#[test]
 fn a_new_lander_takes_back_what_a_killed_one_said_and_leaves_what_another_machine_said() {
     let stacks = Stacks::new();
     stacks.finishes("one.txt");
@@ -1438,4 +1470,235 @@ fn a_dropped_tip_the_remote_no_longer_has_keeps_no_pull_request_from_landing() {
     std::fs::write(stacks.gh.state.join("moved_back_from"), &gone).unwrap();
     assert_eq!(stacks.round().landed.len(), 1);
     stacks.assert_merged(number);
+}
+
+const UNIT_SUITE: &str = "unit-suite";
+const STACK_SUITE: &str = "stack-suite";
+
+fn unit_suite() -> RunCheck {
+    RunCheck {
+        red_at_base: Some(WhenRedAtBase::SameExit),
+        ..run_check("suite", UNIT_SUITE)
+    }
+}
+
+fn stack_suite() -> RunCheck {
+    run_check("suite", STACK_SUITE)
+}
+
+struct Unit {
+    number: u64,
+    head: String,
+    job: JobId,
+}
+
+impl Stacks {
+    fn unit_finishes(&self, file: &str, exit: i32) -> Unit {
+        let harness = &self.harness;
+        harness.check_ends(UNIT_SUITE, vec![exited(exit)]);
+        harness.plan(SessionPlan::writes(file, "text"));
+        let claim = harness.claim(file);
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        let Said::Done { candidate, .. } =
+            cx.session(&workspace, &support::ask("write it")).unwrap()
+        else {
+            panic!("the session did not finish {file}");
+        };
+        let verdict = cx.check(&workspace, &candidate, &[Check::Run(unit_suite())]);
+        let Verdict::Pass(checked) = verdict.unwrap() else {
+            panic!("the unit's gate did not pass {file}");
+        };
+        assert_eq!(checked.red_at_base().is_empty(), exit == 0);
+        let job = harness.sql().query_row(
+            "SELECT json_extract(result, '$.job') FROM effect WHERE unit = ?1 AND kind = 'check' ORDER BY id LIMIT 1",
+            [claim.unit.id.0],
+            |row| row.get(0),
+        );
+        let head = checked.commit().to_owned();
+        let branch = format!("wf/{file}");
+        let onto = format!("{head}:refs/heads/{branch}");
+        support::git(&workspace.path, &["push", "-q", "origin", &onto]);
+        self.gh.run(&[
+            "pr", "create", "--base", "main", "--head", &branch, "--title", file, "--body", "",
+        ]);
+        self.gh.status(&head, GATE, "success");
+        self.a_moment_later();
+        Unit {
+            number: u64::try_from(self.gh.pull_requests().len()).unwrap(),
+            head,
+            job: JobId(job.unwrap()),
+        }
+    }
+
+    fn a_moment_later(&self) {
+        self.harness.clock.advance(SignedDuration::from_secs(1));
+    }
+
+    fn another_unit_checks(&self, commit: &str, exit: i32) {
+        let harness = &self.harness;
+        harness.check_ends(UNIT_SUITE, vec![exited(exit)]);
+        let claim = harness.claim("judge one commit");
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace_at_tip().unwrap();
+        cx.measure_at(&workspace, commit, &[unit_suite()]).unwrap();
+        self.a_moment_later();
+    }
+
+    fn an_earlier_lander_gated(&self, commit: &str, exit: i32) {
+        let harness = &self.harness;
+        harness.check_ends(STACK_SUITE, vec![exited(exit)]);
+        let now = harness.clock.now();
+        let request = Request {
+            sandbox: None,
+            command: stack_suite().command,
+            dir: harness.root.clone(),
+            env: Default::default(),
+            output_dir: harness.state_dir.join(lane::JOBS_DIR),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            stop_timeout: std::time::Duration::from_secs(1),
+            time_limit: None,
+            tag: Some(lane::stack_gate_job_tag(None, commit, now)),
+        };
+        let mut store = harness.store();
+        let mut jobs = Jobs::new(&mut store, &*harness.os);
+        let id = jobs.launch(&request, "stack-lander", now).unwrap().id;
+        assert!(jobs.observe(id, now).unwrap().state.is_final());
+        self.a_moment_later();
+    }
+
+    fn passed_before(&self, asked: &ToGate<'_>) -> Option<JobId> {
+        lane::passed_before(
+            &mut self.harness.store(),
+            &*self.harness.os,
+            &stack_suite(),
+            &[unit_suite()],
+            asked,
+        )
+        .unwrap()
+    }
+
+    fn round_with_passes_counted(&self) -> StackRound {
+        self.lander()
+            .round(&mut |asked: &ToGate<'_>| {
+                Ok::<_, lane::Error>(match self.passed_before(asked) {
+                    Some(job) => Gated::PassedBefore { job },
+                    None => self.gate(asked),
+                })
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_lone_pull_request_lands_on_its_units_pass_of_the_same_files_and_the_log_names_that_job() {
+    let stacks = Stacks::new();
+    let unit = stacks.unit_finishes("one.txt", 0);
+    let (round, capture) = captured(|| stacks.round_with_passes_counted());
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(stacks.gates(), 0);
+    stacks.assert_merged(unit.number);
+    let gated = capture.named("stack_lander.gated");
+    assert_eq!(gated.len(), 1);
+    assert_eq!(gated[0]["verdict"], "passed_before");
+    assert_eq!(gated[0]["relied_on_job"], unit.job.to_string());
+}
+
+#[test]
+fn a_gate_let_through_because_the_base_fails_too_is_no_pass_to_land_on() {
+    let stacks = Stacks::new();
+    let unit = stacks.unit_finishes("one.txt", 1);
+    stacks.round_with_passes_counted();
+    assert_eq!(stacks.gates(), 1);
+    stacks.assert_merged(unit.number);
+}
+
+#[test]
+fn a_merge_that_differs_from_the_passed_files_in_one_byte_is_gated() {
+    let stacks = Stacks::new();
+    let unit = stacks.unit_finishes("one.txt", 0);
+    support::push_elsewhere(&stacks.harness.origin, "other.txt", "x");
+    stacks.round_with_passes_counted();
+    assert_eq!(stacks.gates(), 1);
+    stacks.assert_merged(unit.number);
+}
+
+#[test]
+fn a_pass_does_not_count_once_a_unit_or_a_stack_gate_failed_on_the_same_files() {
+    type FailsLater = fn(&Stacks, &Unit);
+    let later: [(&str, FailsLater); 2] = [
+        ("a unit", |stacks, unit| {
+            stacks.another_unit_checks(&unit.head, 1);
+        }),
+        ("a stack gate", |stacks, unit| {
+            stacks.an_earlier_lander_gated(&unit.head, 1);
+        }),
+    ];
+    for (who, fails) in later {
+        let stacks = Stacks::new();
+        let unit = stacks.unit_finishes("one.txt", 0);
+        fails(&stacks, &unit);
+        stacks.round_with_passes_counted();
+        assert_eq!(stacks.gates(), 1, "{who} failed later");
+    }
+}
+
+#[test]
+fn a_pass_counts_again_after_a_failure_and_a_stack_gates_failure_on_other_files_hides_none() {
+    let stacks = Stacks::new();
+    let unit = stacks.unit_finishes("one.txt", 0);
+    stacks.another_unit_checks(&unit.head, 1);
+    stacks.an_earlier_lander_gated(&unit.head, 1);
+    stacks.another_unit_checks(&unit.head, 0);
+    stacks.an_earlier_lander_gated(&stacks.tip(), 1);
+    stacks.round_with_passes_counted();
+    assert_eq!(stacks.gates(), 0);
+    stacks.assert_merged(unit.number);
+}
+
+#[test]
+fn a_stack_of_several_is_gated_though_each_of_its_units_passed() {
+    let stacks = Stacks::new();
+    let units = ["one.txt", "two.txt"].map(|file| stacks.unit_finishes(file, 0));
+    stacks.round_with_passes_counted();
+    assert_eq!(stacks.gates(), 1);
+    for unit in units {
+        stacks.assert_merged(unit.number);
+    }
+}
+
+#[test]
+fn a_landing_on_an_earlier_pass_does_not_show_that_the_gate_can_run_on_this_machine() {
+    let stacks = Stacks::new();
+    let passed = stacks.unit_finishes("one.txt", 0).number;
+    let silent = stacks.finishes("two.txt");
+    let mut asked_for = Vec::new();
+    let round = stacks
+        .lander()
+        .round(&mut |asked: &ToGate<'_>| {
+            if let Some(job) = stacks.passed_before(asked) {
+                return Ok::<_, lane::Error>(Gated::PassedBefore { job });
+            }
+            asked_for.push(asked.pull_requests.to_vec());
+            Ok(match asked.pull_requests.len() {
+                2 => Gated::Failed {
+                    why: String::from("exit code 101"),
+                    output: String::from(GATE_SAYS),
+                },
+                _ => Gated::NoVerdict {
+                    why: String::from("killed for memory"),
+                },
+            })
+        })
+        .unwrap();
+    stacks.assert_merged(passed);
+    assert_eq!(asked_for, [vec![passed, silent], vec![silent], vec![]]);
+    assert_eq!(round.without_a_verdict.len(), 0, "{round:?}");
+    assert!(round.no_verdict.is_some(), "{round:?}");
 }
