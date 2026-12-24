@@ -1,4 +1,4 @@
-import json
+import marshal
 import os
 import sys
 import time
@@ -9,6 +9,7 @@ STARTED = os.path.join(HERE, "started")
 SUFFIX = ".service"
 ASK_FOR_THE_REAL_ONE = "a test that needs this asks for the real systemd by name (World::on_real_systemd)"
 NOT_SET = "[not set]"
+UNIT_FILE = ".unit"
 LOOKS_AGAIN_AFTER = 1.0
 
 CLD_EXITED, CLD_KILLED, CLD_DUMPED = 1, 2, 3
@@ -36,21 +37,21 @@ class Locked:
 
 
 def path_of(name):
-    return os.path.join(UNITS, name + ".json")
+    return os.path.join(UNITS, name + UNIT_FILE)
 
 
 def read(name):
     try:
-        with open(path_of(name)) as file:
-            return json.load(file)
+        with open(path_of(name), "rb") as file:
+            return marshal.load(file)
     except FileNotFoundError:
         return None
 
 
 def write(name, unit):
     partial = f"{path_of(name)}.{os.getpid()}.partial"
-    with open(partial, "w") as file:
-        json.dump(unit, file)
+    with open(partial, "wb") as file:
+        marshal.dump(unit, file)
     os.replace(partial, path_of(name))
 
 
@@ -59,7 +60,7 @@ def loaded():
         entries = os.listdir(UNITS)
     except FileNotFoundError:
         return []
-    names = sorted(entry[:-5] for entry in entries if entry.endswith(".json"))
+    names = sorted(entry.removesuffix(UNIT_FILE) for entry in entries if entry.endswith(UNIT_FILE))
     units = ((name, read(name)) for name in names)
     return [(name, unit) for name, unit in units if unit is not None]
 
@@ -192,7 +193,7 @@ def seconds(value):
     return int(value[:-2]) / 1000
 
 
-def start(args):
+def start(manager, args):
     job = Job(args)
     program = job.program()
     answer, tells = os.pipe()
@@ -204,7 +205,7 @@ def start(args):
             os.close(ends_with_the_starter)
             os.setsid()
             if os.fork() == 0:
-                mind(job, program, tells, starter_ended)
+                mind(manager, job, program, tells, starter_ended)
         finally:
             os._exit(0)
     os.close(tells)
@@ -215,7 +216,7 @@ def start(args):
         raise Refused(said or f"the stand-in could not start {job.name}: see {HERE}/minders.log")
 
 
-def mind(job, program, tells, starter_ended):
+def mind(manager, job, program, tells, starter_ended):
     import signal
 
     signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
@@ -227,7 +228,7 @@ def mind(job, program, tells, starter_ended):
     for before, after in zip([2, *kept], [*kept, os.sysconf("SC_OPEN_MAX")]):
         os.closerange(before + 1, after)
     try:
-        Minder(job, program, tells, starter_ended).minds()
+        Minder(manager, job, program, tells, starter_ended).minds()
     except Exception:
         import traceback
 
@@ -236,14 +237,12 @@ def mind(job, program, tells, starter_ended):
 
 
 class Minder:
-    def __init__(self, job, program, tells, starter_ended):
+    def __init__(self, manager, job, program, tells, starter_ended):
         import ctypes
 
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
             raise OSError(ctypes.get_errno(), "cannot adopt what the job leaves behind")
-        with open(os.path.join(HERE, "manager.json")) as file:
-            manager = json.load(file)
         self.owner = manager["owner"]
         self.job = job
         self.main_ended = False
@@ -529,13 +528,12 @@ def reset_failed(name):
             os.unlink(path_of(name))
 
 
-def show_environment():
-    with open(os.path.join(HERE, "manager.json")) as file:
-        for key, value in json.load(file)["environment"].items():
-            print(f"{key}={value}")
+def show_environment(manager):
+    for key, value in manager["environment"].items():
+        print(f"{key}={value}")
 
 
-def systemctl(args):
+def systemctl(manager, args):
     properties, words, flags = [], [], set()
     left = iter(args)
     for word in left:
@@ -553,7 +551,7 @@ def systemctl(args):
         if verb == "list-units":
             return list_units(words)
         if verb == "show-environment":
-            return show_environment()
+            return show_environment(manager)
         if verb == "stop" and len(words) == 1:
             return stop(named(words[0]), "--no-block" not in flags)
         if verb == "reset-failed" and len(words) == 1:
@@ -563,8 +561,10 @@ def systemctl(args):
     )
 
 
-try:
-    {"systemd-run": start, "systemctl": systemctl}[os.path.basename(sys.argv[0])](sys.argv[1:])
-except Refused as refused:
-    print(refused, file=sys.stderr)
-    sys.exit(refused.code)
+def answers(manager):
+    called = {"systemd-run": start, "systemctl": systemctl}[os.path.basename(sys.argv[0])]
+    try:
+        called(manager, sys.argv[1:])
+    except Refused as refused:
+        print(refused, file=sys.stderr)
+        sys.exit(refused.code)
