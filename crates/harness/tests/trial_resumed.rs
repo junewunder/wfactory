@@ -143,65 +143,89 @@ fn worker_of(os: &Systemd, world: &Path) -> (JobName, PathBuf) {
 
 #[test]
 fn a_trial_that_cannot_be_resumed_stops_the_worker_it_left_and_no_other_trials() {
-    for (missing, kill) in [
-        ("state/state.db", Runner::dies_with_its_lane as fn(Runner)),
-        ("bin/gh", Runner::dies_with_its_lane),
-        ("bin/gh", Runner::dies_alone),
-    ] {
-        let case = Case::new("development");
-        let services = case.github.world.stand_in.as_ref().unwrap();
-        let os = Systemd::new().with_systemctl(services.systemctl());
-        kill(case.starts_a_worker_that_waits());
-        case.starts_a_worker_that_waits_in_repeat(2)
-            .dies_with_its_lane();
-        let world = case.world_of_repeat(1);
-        let (_, worker) = worker_of(&os, &world);
-        let (session_of_another, worker_of_another) = worker_of(&os, &case.world_of_repeat(2));
-        assert!(worker.exists());
-        std::fs::remove_file(world.join(missing)).unwrap();
+    std::thread::scope(|each| {
+        for (missing, kill) in [
+            ("state/state.db", Runner::dies_with_its_lane as fn(Runner)),
+            ("bin/gh", Runner::dies_with_its_lane),
+            ("bin/gh", Runner::dies_alone),
+            ("repo/.git/HEAD", Runner::dies_alone),
+        ] {
+            each.spawn(move || {
+                let case = Case::new("development");
+                let checkout_around_the_worlds = case.github.world.at("state");
+                git(&checkout_around_the_worlds, &["init", "-q"]);
+                git(
+                    &checkout_around_the_worlds,
+                    &["commit", "-q", "--allow-empty", "-m", "around"],
+                );
+                let services = case.github.world.stand_in.as_ref().unwrap();
+                let os = Systemd::new().with_systemctl(services.systemctl());
+                let runner = case.starts_a_worker_that_waits();
+                let _lane = runner.its_group_ends_with_the_test();
+                kill(runner);
+                case.starts_a_worker_that_waits_in_repeat(2)
+                    .dies_with_its_lane();
+                let world = case.world_of_repeat(1);
+                let (_, worker) = worker_of(&os, &world);
+                let (session_of_another, worker_of_another) =
+                    worker_of(&os, &case.world_of_repeat(2));
+                assert!(worker.exists());
+                std::fs::remove_file(world.join(missing)).unwrap();
 
-        let shown = answers(case.runs(&[]));
-        let trial = &shown["trial"];
-        assert_eq!(trial["ending"]["how"], "cannot_resume", "{trial:#}");
-        assert_eq!(shown["not_stopped"], json!([]), "{shown:#}");
-        assert!(!worker.exists(), "{missing}: the worker still runs");
-        assert_eq!(
-            os.names(os::JOB_PREFIX)
-                .unwrap()
-                .into_iter()
-                .filter(|loaded| services_started_in(&world).contains(loaded))
-                .collect::<Vec<_>>(),
-            [],
-            "{missing}"
-        );
-        assert_eq!(
-            worker_of(&os, &case.world_of_repeat(2)),
-            (session_of_another, worker_of_another)
-        );
-        assert_eq!(case.github.world.saw(), ["started"; 2]);
-    }
+                let shown = answers(case.runs(&[]));
+                let trial = &shown["trial"];
+                assert_eq!(trial["ending"]["how"], "cannot_resume", "{trial:#}");
+                assert_eq!(shown["not_stopped"], json!([]), "{shown:#}");
+                assert!(!worker.exists(), "{missing}: the worker still runs");
+                assert_eq!(
+                    os.names(os::JOB_PREFIX)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|loaded| services_started_in(&world).contains(loaded))
+                        .collect::<Vec<_>>(),
+                    [],
+                    "{missing}"
+                );
+                assert_eq!(
+                    worker_of(&os, &case.world_of_repeat(2)),
+                    (session_of_another, worker_of_another)
+                );
+                assert_eq!(case.github.world.saw(), ["started"; 2]);
+            });
+        }
+    });
 }
 
 #[test]
 fn a_service_the_manager_does_not_answer_for_is_named_and_its_trial_is_recorded() {
-    let case = Case::new("development");
-    case.starts_a_worker_that_waits().dies_with_its_lane();
-    let world = case.world_of_repeat(1);
-    let session = services_started_in(&world).pop().unwrap();
-    std::fs::remove_file(world.join("state/state.db")).unwrap();
-    case.github
-        .world
-        .installs("systemctl", "echo 'Failed to connect to bus' >&2\nexit 1");
+    std::thread::scope(|each| {
+        for kill in [Runner::dies_with_its_lane, Runner::dies_alone] {
+            each.spawn(move || {
+                let case = Case::new("development");
+                let runner = case.starts_a_worker_that_waits();
+                let _lane = runner.its_group_ends_with_the_test();
+                kill(runner);
+                let world = case.world_of_repeat(1);
+                let session = services_started_in(&world).pop().unwrap();
+                std::fs::remove_file(world.join("state/state.db")).unwrap();
+                case.github
+                    .world
+                    .installs("systemctl", "echo 'Failed to connect to bus' >&2\nexit 1");
 
-    let said = succeeds(case.command(&["trial", "run", "--case", "greet", "--arm", "current"]));
-    let said = String::from_utf8(said.stdout).unwrap();
-    for part in [
-        "Failed to connect to bus",
-        &format!("run systemctl --user stop {session}.service"),
-    ] {
-        assert!(said.contains(part), "{part}: {said}");
-    }
-    assert_eq!(case.kept_records().len(), 1);
+                let said = succeeds(
+                    case.command(&["trial", "run", "--case", "greet", "--arm", "current"]),
+                );
+                let said = String::from_utf8(said.stdout).unwrap();
+                for part in [
+                    "Failed to connect to bus",
+                    &format!("run systemctl --user stop {session}.service"),
+                ] {
+                    assert!(said.contains(part), "{part}: {said}");
+                }
+                assert_eq!(case.kept_records().len(), 1);
+            });
+        }
+    });
 }
 
 #[test]
