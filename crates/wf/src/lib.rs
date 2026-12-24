@@ -46,6 +46,7 @@ mod takeover;
 mod tool_answer;
 mod unit_name;
 mod up;
+mod update;
 mod usage;
 mod verified;
 mod way_back;

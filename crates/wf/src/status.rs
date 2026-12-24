@@ -619,6 +619,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub way_back: Option<crate::way_back::WayBack>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub wf_behind: Option<crate::update::LastChecked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub github: Option<GithubLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_outage: Option<GithubLine>,
@@ -1049,6 +1051,9 @@ impl Render for Status {
                 "faults that may stand, since what shows them was not read: {}\n",
                 self.faults_not_judged.join(", ")
             ));
+        }
+        if let Some(behind) = &self.wf_behind {
+            text.push_str(&behind.line());
         }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
@@ -1676,6 +1681,7 @@ pub fn status(
         mcp_json: None,
         on_another_build,
         way_back: crate::way_back::newest(store.state_dir())?,
+        wf_behind: None,
         github: None,
         github_outage: None,
         failed_looks: Vec::new(),
