@@ -76,6 +76,9 @@ Everything it promises nothing about is the factory's own Rust.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
+  While the stack lander checks a stack, a unit on any machine whose pull request is in it at its present head does not resume for a conflict GitHub reports.
+  It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
+  This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
@@ -309,6 +312,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 
 ## Working inside a harness
 
+- To move a factory to a newer wf, read the change note number at the end of what the old build's `--version` prints, move the pin, and run `<factory> changes --after 1` on the new build with that number.
+  Each note says what changed and what to do.
+  If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
+  A change that compiles but follows a new rule shows up only there.
 - Start with the gathered assignment.
   This repo's factory keeps the original discussion and gives later sessions and reviewers the unit's answers and changes since the first gathering in `updates.json` through `read_inputs`.
   Use `github_read` for comments since the session began or a related issue.

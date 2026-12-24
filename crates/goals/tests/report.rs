@@ -19,12 +19,13 @@ use tracker::{
 use wf::{Holds, SignedDuration, Timestamp, Tracker, UnitId, Value, issue_key, json};
 
 const REPO: &str = "o/r";
-const PARTS: [(&str, &str); 5] = [
+const PARTS: [(&str, &str); 6] = [
     ("What you asked for", "what_you_asked_for"),
     ("What you can do now", "what_you_can_do_now"),
     ("How we know", "how_we_know"),
     ("What remains uncertain", "what_remains_uncertain"),
     ("Decision needed", "decision_needed"),
+    ("Picked without asking you", "picked_without_asking"),
 ];
 
 fn now() -> Timestamp {
@@ -424,7 +425,7 @@ fn parts_of(goal: &str) -> Vec<&str> {
 }
 
 #[test]
-fn each_goal_holds_its_five_parts_in_order_in_words_and_json() {
+fn each_goal_holds_its_six_parts_in_order_in_words_and_json() {
     let world = World::of_two_goals();
     let signed = world.lands(2, "Sign the archive", 12);
     world.lands(3, "Upload the archive", 13);
@@ -466,7 +467,7 @@ fn each_goal_holds_its_five_parts_in_order_in_words_and_json() {
     );
     assert_eq!(
         goals[1].trim(),
-        "What you asked for\nTidy up (#9)\nDust gathers.\n\nWhat you can do now\nNothing yet\n\nHow we know\nNothing to show yet\n\nWhat remains uncertain\n- Tidy up (#9): proposed\n\nDecision needed\nNone"
+        "What you asked for\nTidy up (#9)\nDust gathers.\n\nWhat you can do now\nNothing yet\n\nHow we know\nNothing to show yet\n\nWhat remains uncertain\n- Tidy up (#9): proposed\n\nDecision needed\nNone\n\nPicked without asking you\nNothing has landed yet"
     );
 
     let shown = json_of(&report);
@@ -863,6 +864,9 @@ What remains uncertain
 Decision needed
 None
 
+Picked without asking you
+Nothing has landed yet
+
 == Goals you have seen ==
 - Release on Fridays (#1): 2 landed, 1 of them active"
     );
@@ -923,6 +927,10 @@ Not said
 
 What landed since
 Nothing has landed since
+
+Picked without asking you
+- Upload the archive (#3): not recorded
+- Sign the archive (#2): not recorded
 
 == Goals you have not seen yet =="
         ),
@@ -1113,7 +1121,7 @@ What landed since
         .unwrap();
     assert!(
         unknown.iter().any(|unsure| unsure["about"]["id"] == "#4"
-            && unsure["what"] == "what its session recorded to try"),
+            && unsure["what"] == "what its session recorded to try and what it picked"),
         "{unknown:?}"
     );
 }
@@ -1215,12 +1223,108 @@ fn a_recording_that_cannot_be_read_is_uncertain_and_not_called_missing() {
     );
     assert!(
         parts[3].contains(
-            "- Sign the archive (#2): cannot tell what its session recorded to try. the journal holds a reading of a shape this program does not read"
+            "- Sign the archive (#2): cannot tell what its session recorded to try and what it picked. the journal holds a reading of a shape this program does not read"
         ),
         "{words}"
     );
     assert!(!words.contains("quoted transcript"), "{words}");
     assert_eq!(can_do(&report)[0].get("recorded"), Some(&Value::Null));
+}
+
+fn told_with(picked: &Value) -> Value {
+    let mut recorded = told("sign", &json!("as_asked"));
+    recorded["picked"] = picked.clone();
+    recorded
+}
+
+fn picks_of(report: &Report) -> Value {
+    json_of(report)["goals"][0]["picked_without_asking"].clone()
+}
+
+#[test]
+fn the_picks_of_every_landed_issue_stand_under_its_title_with_the_last_landed_first() {
+    let world = World::of_two_goals();
+    let pick = |what: &str, other: &str| json!({"what": what, "other_choice": other});
+    let announced = world.works_on(4, "Announce it");
+    let uploaded = world.works_on(3, "Upload the archive");
+    let signed = world.works_on(2, "Sign the archive");
+    for (unit, number, picked) in [
+        (
+            uploaded,
+            3,
+            json!([
+                pick("a failed upload is tried twice", "it is tried once"),
+                pick("the archive of #2 goes first", "they go together")
+            ]),
+        ),
+        (announced, 4, json!([])),
+        (signed, 2, json!([pick("a key is asked for", "none is")])),
+    ] {
+        world.observes(unit, 1, TOLD_OWNER, &told_with(&picked));
+        world.journals_landing(unit, 1, &format!("landed-{number}"));
+    }
+
+    let listed = "Picked without asking you
+- Sign the archive (#2)
+  - a key is asked for (the other choice: none is)
+- Announce what Sign the archive (#2) signed (#4): nothing
+- Upload the archive (#3)
+  - a failed upload is tried twice (the other choice: it is tried once)
+  - the archive of Sign the archive (#2) goes first (the other choice: they go together)";
+    let no_run = |_: &str| Holds::CannotTell {
+        why: String::from("no run is open"),
+    };
+    for report in [world.reports(&holds_the_upload), world.reports(&no_run)] {
+        let words = report.human();
+        assert_eq!(parts_of(goals_in(&words)[0])[5].trim(), listed);
+        assert_eq!(
+            picks_of(&report),
+            json!([
+                {
+                    "issue": {"title": "Sign the archive", "id": "#2"},
+                    "picked": [pick("a key is asked for", "none is")]
+                },
+                {
+                    "issue": {"title": "Announce what Sign the archive (#2) signed", "id": "#4"},
+                    "picked": []
+                },
+                {
+                    "issue": {"title": "Upload the archive", "id": "#3"},
+                    "picked": [
+                        pick("a failed upload is tried twice", "it is tried once"),
+                        pick("the archive of Sign the archive (#2) goes first", "they go together")
+                    ]
+                }
+            ])
+        );
+    }
+
+    world.is_corrected(1, "Not Fridays", None);
+    let words = world.reports(&holds_the_upload).human();
+    let corrected = format!("\nNothing has landed since\n\n{listed}\n");
+    assert!(words.contains(&corrected), "{words}");
+}
+
+#[test]
+fn a_landing_without_a_list_of_picks_is_not_recorded_and_never_nothing() {
+    let world = World::of_two_goals();
+    let before = world.works_on(2, "Sign the archive");
+    world.observes(before, 1, TOLD_OWNER, &told("sign", &json!("as_asked")));
+    let silent = world.works_on(3, "Upload the archive");
+    let unreadable = world.works_on(4, "Announce it");
+    world.observes(unreadable, 1, TOLD_OWNER, &json!("quoted transcript"));
+    for (unit, number) in [(before, 2), (silent, 3), (unreadable, 4)] {
+        world.journals_landing(unit, 1, &format!("landed-{number}"));
+    }
+    let report = world.reports(&holds_the_upload);
+    let words = report.human();
+    assert_eq!(
+        parts_of(goals_in(&words)[0])[5].trim(),
+        "Picked without asking you\n- Announce what Sign the archive (#2) signed (#4): cannot tell. the journal holds a reading of a shape this program does not read\n- Upload the archive (#3): not recorded\n- Sign the archive (#2): not recorded"
+    );
+    for issue in picks_of(&report).as_array().unwrap() {
+        assert_eq!(issue.get("picked"), Some(&Value::Null), "{issue}");
+    }
 }
 
 fn option(key: &str, label: &str, changes: &str) -> QuestionOption {

@@ -1,0 +1,28 @@
+question = "What does the till do with text that is no price?"
+commit = "0000000000000000000000000000000000000000"
+
+[[cited]]
+name = "refused"
+says = "Text that is no price is refused"
+held_as = "inferred"
+record = "questions/parsing.toml"
+commit = "0000000000000000000000000000000000000000"
+claim = "bad-text-is-refused"
+
+[[cited]]
+name = "taken-as-zero"
+says = "The till takes text that is no price as 0"
+held_as = "observed"
+record = "questions/till.toml"
+commit = "0000000000000000000000000000000000000000"
+claim = "falls-back-to-zero"
+
+[[unknown]]
+says = "Whether text that is no price is refused or sold for nothing"
+settled_by = "Asking the shop whether a price of 0 is meant to stand for a refusal"
+between = ["refused", "taken-as-zero"]
+
+[[unknown]]
+says = "Whether a refund reads its price the same way, since that question got stuck: the refund service is in another repository"
+settled_by = "Reading the refund service"
+left_by = "questions/refunds.toml"

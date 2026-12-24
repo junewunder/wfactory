@@ -21,6 +21,7 @@ dbg_macro = "deny"
 anyhow = "1.0.105"
 cache = { path = "crates/cache" }
 cases = { path = "crates/cases" }
+change-notes = { path = "crates/change-notes" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 cost = { path = "crates/cost" }
 jobs = { path = "crates/jobs" }
@@ -36,7 +37,9 @@ mining = { path = "crates/mining" }
 os = { path = "crates/os" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
+public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+quote = { version = "1.0.47", default-features = false }
 ra-ap-rustc_lexer = "0.189.0"
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
