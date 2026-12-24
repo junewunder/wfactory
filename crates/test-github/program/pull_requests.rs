@@ -148,7 +148,7 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
         None => pull_request.head()?,
     };
     says(format!(
-        r#"{{"number":{number},"url":"{}","state":"{}","mergeCommit":{},"headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviews":{},"comments":{},"headRefName":"{}","createdAt":"{}","isDraft":{},"isCrossRepository":{},"id":"PR_wf_{number}","title":{},"body":{}}}"#,
+        r#"{{"number":{number},"url":"{}","state":"{}","mergeCommit":{},"headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviews":{},"comments":{},"headRefName":"{}","createdAt":"{}","isDraft":{},"isCrossRepository":{},"id":"PR_wf_{number}","title":{},"body":{},"baseRefName":"{}","author":{{"login":"{}"}}}}"#,
         pull_request.url()?,
         pull_request.text("state")?,
         pull_request.merge()?,
@@ -162,6 +162,8 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
         pull_request.has("fork"),
         quoted(&pull_request.text("title")?),
         quoted(&pull_request.text("body")?),
+        github.text_or(&pull_request.file("base"), "main")?,
+        github.text_or(&pull_request.file("author"), "keeper")?,
     ))
 }
 

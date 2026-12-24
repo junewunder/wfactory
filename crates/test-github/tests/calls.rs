@@ -140,3 +140,34 @@ fn calls_at_the_same_moment_take_turns() {
         .collect();
     assert_eq!(answers, each_its_own);
 }
+
+#[test]
+fn a_pull_request_names_its_base_and_author_and_a_login_its_permission() {
+    let fake = Fake::new();
+    let pull_request = fake.state().join("pr/1");
+    std::fs::create_dir_all(&pull_request).unwrap();
+    std::fs::write(pull_request.join("state"), "OPEN\n").unwrap();
+    std::fs::write(pull_request.join("merge_commit"), "").unwrap();
+    std::fs::write(pull_request.join("branch"), "work\n").unwrap();
+    std::fs::write(pull_request.join("mergeable"), "MERGEABLE\n").unwrap();
+    let ends_with = |end: &str| {
+        let answer = fake.answers(&["pr", "view", "1"]);
+        assert!(text(&answer.stdout).ends_with(end), "{answer:?}");
+    };
+    ends_with("\"baseRefName\":\"main\",\"author\":{\"login\":\"keeper\"}}\n");
+    std::fs::write(pull_request.join("base"), "next\n").unwrap();
+    std::fs::write(pull_request.join("author"), "guest\n").unwrap();
+    ends_with("\"baseRefName\":\"next\",\"author\":{\"login\":\"guest\"}}\n");
+
+    let permission = |login: &str| {
+        let path = format!("repos/{{owner}}/{{repo}}/collaborators/{login}/permission");
+        fake.answers(&["api", &path])
+    };
+    assert_eq!(text(&permission("guest").stdout), "write\n");
+    std::fs::write(fake.state().join("permission-guest"), "read\n").unwrap();
+    assert_eq!(text(&permission("guest").stdout), "read\n");
+    std::fs::write(fake.state().join("unknown-guest"), "").unwrap();
+    let refused = permission("guest");
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(text(&refused.stderr), "gh: Not Found (HTTP 404)\n");
+}

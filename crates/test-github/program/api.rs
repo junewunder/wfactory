@@ -26,6 +26,7 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
     }
     let parts: Vec<&str> = path.split('/').collect();
     match parts[..] {
+        ["collaborators", login, "permission"] => permission(github, login),
         ["issues", "comments", comment] => {
             let text = github.needed(&format!("comments/{comment}"))?;
             let text = quoted(&text);
@@ -47,6 +48,13 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
         }
         _ => unknown(),
     }
+}
+
+fn permission(github: &GitHub, login: &str) -> Answer {
+    if github.has(&format!("unknown-{login}")) {
+        return Err(Refused::because("gh: Not Found (HTTP 404)"));
+    }
+    says(github.text_or(&format!("permission-{login}"), "write")?)
 }
 
 fn graphql(github: &GitHub, words: &Words) -> Answer {
