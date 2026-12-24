@@ -1278,3 +1278,32 @@ fn a_job_that_takes_a_target_runs_on_the_one_named_and_starts_nothing_without_a_
     );
     assert!(ended.ends_with("3 notes.txt\n"), "{ended}");
 }
+
+#[test]
+fn read_inputs_says_where_a_picture_is_and_still_returns_the_texts() {
+    let session = Session::new();
+    let picture = session.work_tree.join(".wf-gathered").join("picture-1.png");
+    std::fs::write(&picture, b"\x89PNG\r\n\x1a\n\xff").unwrap();
+    let read_first = json!([
+        {"name": "picture-1.png", "bytes": 9, "picture_beside": "Too wide: [picture]"},
+        {"name": "inputs.md", "bytes": 13},
+    ]);
+    session
+        .sql()
+        .execute(
+            "UPDATE effect SET input = json_set(input, '$.read_first', json(?1)) WHERE seq = 1",
+            [read_first.to_string()],
+        )
+        .unwrap();
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call("read_inputs", json!({}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.contains(&format!("open {} with", picture.display())),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("# .wf-gathered/inputs.md\n\n# the inputs\n\n"),
+        "{text}"
+    );
+}

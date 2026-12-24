@@ -590,6 +590,7 @@ dependencies = [
  "jobs",
  "machines",
  "os",
+ "pulldown-cmark",
  "regex",
  "rusqlite",
  "serde",

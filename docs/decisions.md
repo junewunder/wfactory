@@ -1531,6 +1531,15 @@ It is derived when the record is written, so a trial's frozen record gets it too
 A comment between two of the owner's counts as an earlier proposal, since the first may only be a question.
 The body is listed there too, for its options on that choice and not for the rest of what it asks.
 
+### A picture is fetched only from GitHub's own hosts, and matched by its upload's id
+
+Fetching any address in an issue would let its author make the machine call it.
+So wf takes an address only from GitHub's rendered text, only on the two hosts GitHub serves uploads from, and follows no redirect.
+The id in the trusted text and in that address must agree, so an edit made in between adds no picture.
+The address opens a private picture for some minutes, so it stays out of the journal, the log and the process list.
+A picture that cannot be had is left out and the session told so, because the text may be enough.
+The bytes are kept beside the store, which is copied whole before each move to another build.
+
 ### Two gatherings are compared by their texts
 
 A comment's creation time misses an edit, and GitHub's edited flag stays set from an edit made before the first gathering.
