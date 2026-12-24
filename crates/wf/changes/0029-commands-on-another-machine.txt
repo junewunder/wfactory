@@ -1,0 +1,3 @@
+What changed: Every command of a factory takes `--on NAME`, which runs it on another of your machines over ssh, by the factory's own program there. `hosts add`, `hosts list` and `hosts remove` keep the list of machines.
+
+What to do: Rename a command of the factory's own named `hosts`, and a flag `--on` of any command of its own: the factory refuses to start with either. To use `--on`, name each other machine once with `hosts add`.

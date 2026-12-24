@@ -63,10 +63,20 @@ impl Factory {
         }
         self.scheduled
             .extend(crate::schedule::probes_function(&self.probes));
-        let matches = match self.asked(command, named, std::env::args_os()) {
+        let words = std::env::args_os().collect();
+        let words =
+            match crate::on_machine::run(&self.name, || self.with_own_commands(named()), words) {
+                Ok(crate::on_machine::Runs::Here(words)) => words,
+                Ok(crate::on_machine::Runs::There(code)) => return code,
+                Err(refused) => return crate::exit_code(Err(refused)),
+            };
+        let matches = match self.asked(command, named, words) {
             Ok(matches) => matches,
             Err(error) => error.exit(),
         };
+        if let Err(refused) = crate::on_machine::refuse_a_name_left_over(&matches) {
+            return crate::exit_code(Err(refused));
+        }
         if let Some((name, sub)) = matches.subcommand()
             && let Some(own) = self
                 .commands
@@ -215,6 +225,9 @@ impl Factory {
                 crate::new_tests::IN_A_COPY,
                 |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
             ),
+            FactoryCommand::Hosts(command) => crate::run(&cli.global, "hosts", |_, _, out| {
+                crate::hosts::answer(command, &self.name, out)
+            }),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
                 self.keep(state_dir, out)
             }),
@@ -228,10 +241,15 @@ impl Factory {
         built_again: impl FnOnce() -> clap::Command,
         words: impl IntoIterator<Item = OsString>,
     ) -> Result<clap::ArgMatches, clap::Error> {
-        let with_own = |command: clap::Command| {
-            command.subcommands(self.commands.iter().map(|own| own.command.clone()))
-        };
-        crate::meant::matches(with_own(command), || with_own(built_again()), words)
+        crate::meant::matches(
+            self.with_own_commands(command),
+            || self.with_own_commands(built_again()),
+            words,
+        )
+    }
+
+    fn with_own_commands(&self, command: clap::Command) -> clap::Command {
+        command.subcommands(self.commands.iter().map(|own| own.command.clone()))
     }
 
     fn own_command(

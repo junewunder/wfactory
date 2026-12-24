@@ -9,6 +9,7 @@ use tracker::{Every, OWNER_ACTOR, Schedule, ScheduleRow, TakenRun};
 use wait_timeout::ChildExt;
 
 use crate::hand::Hand;
+use crate::on_machine::ON;
 use crate::output::{Output, Render};
 
 pub type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>;
@@ -161,6 +162,11 @@ pub fn check_own_names(
         .collect();
     let mut own_names: BTreeMap<&str, &str> = BTreeMap::new();
     for own in commands {
+        if let Some(path) = with_its_own_on(&own.command) {
+            return Err(format!(
+                "the factory's command {path:?} has a flag --{ON}, which every command takes to name the machine it runs on: rename the flag"
+            ));
+        }
         for name in names_of(&own.command) {
             if let Some(taken_by) = builtin_names.get(name) {
                 return Err(format!(
@@ -241,6 +247,24 @@ pub fn declares_its_own_by(command: &clap::Command, asked: &clap::ArgMatches) ->
                 .find_subcommand(name)
                 .is_some_and(|sub| declares_its_own_by(sub, asked))
         })
+}
+
+fn with_its_own_on(command: &clap::Command) -> Option<String> {
+    let own = command.get_arguments().any(|arg| {
+        arg.get_id() == ON
+            || arg.get_long() == Some(ON)
+            || arg
+                .get_all_aliases()
+                .is_some_and(|aliases| aliases.contains(&ON))
+    });
+    let name = command.get_name();
+    if own {
+        return Some(name.to_owned());
+    }
+    command
+        .get_subcommands()
+        .find_map(with_its_own_on)
+        .map(|below| format!("{name} {below}"))
 }
 
 fn names_of(command: &clap::Command) -> impl Iterator<Item = &str> {
@@ -596,6 +620,17 @@ mod tests {
         );
         let refused = check_own_names(&builtin(), &[own(Command::new("help"))], &[]).unwrap_err();
         assert!(refused.contains("\"help\""), "{refused}");
+    }
+
+    #[test]
+    fn a_command_with_a_flag_on_of_its_own_at_any_depth_is_refused() {
+        let on = clap::Arg::new("day").long("on");
+        let tally = Command::new("tally").subcommand(Command::new("day").arg(on));
+        let refused = check_own_names(&builtin(), &[own(tally)], &[]).unwrap_err();
+        assert!(
+            refused.contains("\"tally day\"") && refused.contains("rename the flag"),
+            "{refused}"
+        );
     }
 
     #[test]

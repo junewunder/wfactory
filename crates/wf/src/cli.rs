@@ -2,6 +2,7 @@ mod cache_command;
 mod global;
 mod goal_lane_command;
 mod hook_args;
+mod hosts_command;
 mod job_command;
 mod mcp_args;
 mod parsers;
@@ -26,6 +27,7 @@ pub use self::cache_command::*;
 pub use self::global::*;
 pub use self::goal_lane_command::*;
 pub use self::hook_args::*;
+pub use self::hosts_command::*;
 pub use self::job_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{Exempted, MIN_ROOM_POLL, parse_report_window};
@@ -78,6 +80,13 @@ pub struct Cli {
 pub struct FactoryCli {
     #[command(flatten)]
     pub global: Global,
+    #[arg(
+        long,
+        global = true,
+        value_name = "NAME",
+        help = "Run the command on this machine of yours, by the factory's own program there over ssh, with its input, output and exit code as they are; hosts add names one"
+    )]
+    pub on: Option<String>,
     #[command(subcommand)]
     pub command: FactoryCommand,
 }
@@ -252,6 +261,12 @@ pub enum FactoryCommand {
         )]
         pull_request: bool,
     },
+    #[command(
+        subcommand,
+        about = "Your other machines that run this factory, so that --on NAME sends any command to one",
+        after_help = "They are kept in hosts.toml, beside machine.toml in wf's config folder, for every factory of yours. --on NAME goes anywhere before a --, and every other argument reaches the program there as you gave it. That program reads them, so a file named in one is a file there, and an option it is too old for gets its own message. Only its own wf opens its state. The ssh sign-in must need no password, since none is asked for. If ssh itself fails, the command says that the machine did not answer and ends with 255. With this machine's own name the command runs here, without ssh."
+    )]
+    Hosts(HostsCommand),
     #[command(hide = true)]
     Keep,
     #[command(
