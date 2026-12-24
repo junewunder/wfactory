@@ -40,6 +40,7 @@ mod request;
 mod retired;
 mod rules;
 mod second_arm;
+mod settle_conflict;
 mod splitting;
 mod tell_owner;
 mod test_proofs;
@@ -115,21 +116,23 @@ fn factory_asked_for() -> Result<Factory, String> {
     let efforts = Efforts::from_env()?;
     let chosen_tests = ChosenTests::from_env()?;
     let second_arm = SecondArm::from_env()?;
-    let factory = match Trial::from_env()? {
+    let mut factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
-    let factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
-    let factory = match share {
-        Some(share) => share.register(factory, efforts.codex),
-        None => factory,
-    };
-    let factory = match second_arm {
-        Some(second_arm) => second_arm.register(factory),
-        None => factory,
-    };
-    let factory = chosen_tests.register(red_base.register(efforts.register(factory)));
-    Ok(guarded(on_edit::register(factory)))
+    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    if let Some(share) = share {
+        factory = share.register(factory, efforts.codex);
+    }
+    if let Some(second_arm) = second_arm {
+        factory = second_arm.register(factory);
+    }
+    factory = efforts.register(factory);
+    factory = red_base.register(factory);
+    factory = chosen_tests.register(factory);
+    factory = on_edit::register(factory);
+    factory = guarded(factory);
+    Ok(factory)
 }
 
 fn guarded(factory: Factory) -> Factory {
@@ -178,10 +181,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
-    Ok(parts(factory)
-        .tool(defect_reports::tool())
-        .tool(splitting::tool()))
+    Ok(parts(factory))
 }
 
 fn parts(mut factory: Factory) -> Factory {
@@ -204,10 +204,14 @@ fn parts(mut factory: Factory) -> Factory {
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = readings::register(factory);
+    factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
+    factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    factory = factory.tool(defect_reports::tool());
+    factory = factory.tool(splitting::tool());
     factory
 }
 
@@ -215,13 +219,12 @@ fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Re
     proof::run(matches).map(ExitCode::from)
 }
 
-fn offered_to_sessions(factory: Factory) -> Factory {
-    cargo_jobs()
-        .into_iter()
-        .fold(factory, Factory::owner_job)
-        .job_target(test_target::job_target())
-        .tool(tell_owner::tool())
-        .tool(experiment::tried())
+fn offered_to_sessions(mut factory: Factory) -> Factory {
+    factory = cargo_jobs().into_iter().fold(factory, Factory::owner_job);
+    factory = factory.job_target(test_target::job_target());
+    factory = factory.tool(tell_owner::tool());
+    factory = factory.tool(experiment::tried());
+    factory
 }
 
 fn owner_job_names() -> Vec<String> {
