@@ -775,6 +775,7 @@ pub fn stack_lander_round(harness: &Harness, gh: &FakeGh) -> StackRound {
             Some(expected) if expected != greeting => Gated::Failed {
                 why: String::from("exit code 1"),
                 output: format!("expected the greeting {expected:?}, found {greeting:?}"),
+                failed_tests: Vec::new(),
             },
             _ => Gated::Passed { job: JobId(1) },
         })

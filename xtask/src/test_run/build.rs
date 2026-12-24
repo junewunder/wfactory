@@ -49,6 +49,7 @@ pub struct Workspace {
     pub root: PathBuf,
     pub target_folder: PathBuf,
     pub needs: BTreeMap<PathBuf, Vec<Needed>>,
+    pub tests: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl Executable {
@@ -150,6 +151,14 @@ impl Workspace {
         Ok(Workspace {
             root: metadata.workspace_root,
             target_folder: metadata.target_directory,
+            tests: metadata
+                .packages
+                .iter()
+                .flat_map(|package| {
+                    let targets = package.targets.iter();
+                    targets.filter_map(|target| Some((target.src_path.clone(), target.words()?)))
+                })
+                .collect(),
             needs: metadata
                 .packages
                 .into_iter()
@@ -168,8 +177,30 @@ struct Metadata {
 
 #[derive(Deserialize)]
 struct Package {
+    targets: Vec<Target>,
     manifest_path: PathBuf,
     dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    kind: Vec<String>,
+    name: String,
+    test: bool,
+    src_path: PathBuf,
+}
+
+impl Target {
+    fn words(&self) -> Option<Vec<String>> {
+        let kind = self.kind.first().filter(|_| self.test)?;
+        match kind.as_str() {
+            "test" | "bin" => Some(vec![format!("--{kind}"), self.name.clone()]),
+            "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" => {
+                Some(vec![String::from("--lib")])
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]

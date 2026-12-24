@@ -1,0 +1,174 @@
+use super::{Answer, Base, Finished, Gated, Stack, StackGate, StackLander, numbers};
+use crate::{EarlierPasses, Error, ToGate};
+
+pub(super) struct FailedTests {
+    pub(super) names: Vec<String>,
+    files: String,
+}
+
+impl FailedTests {
+    pub(super) fn failed_on(&self, stack: &Stack) -> bool {
+        self.files == stack.files
+    }
+}
+
+pub(super) enum Split {
+    Sort(Option<FailedTests>),
+    CheckWholeAgain,
+    Halve,
+    StartOver,
+    NoVerdict { why: String },
+}
+
+pub(super) struct TestsPassed {
+    commit: String,
+    names: Vec<String>,
+}
+
+impl StackLander {
+    pub fn sorts_by_named_tests(mut self, sorts: bool) -> StackLander {
+        self.sorts_by_named_tests = sorts;
+        self
+    }
+
+    pub fn is_sorting_by_named_tests(&self) -> bool {
+        self.sorts_by_named_tests
+    }
+
+    pub(super) fn how_to_split<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        Answer { by, gated }: &Answer,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Split, E> {
+        if *by == StackGate::Quick {
+            return Ok(match self.passes_alone(&stack.base, *by, gate)? {
+                Base::Passes => Split::Sort(None),
+                Base::Fails => Split::Halve,
+                Base::Moved => Split::StartOver,
+                Base::NoVerdict { why } => Split::NoVerdict { why },
+            });
+        }
+        let names = match gated {
+            Gated::Failed { failed_tests, .. } if self.sorts_by_named_tests => failed_tests,
+            _ => return Ok(Split::Halve),
+        };
+        if names.is_empty() {
+            return Ok(Split::Halve);
+        }
+        self.git
+            .restore(&self.tree(), &stack.commit)
+            .map_err(Error::from)?;
+        match self.tests_gated(stack, names, gate)? {
+            Gated::Failed { .. } => {}
+            Gated::Passed { .. } | Gated::PassedBefore { .. } => {
+                return Ok(self.they_fail_only_sometimes(stack, names));
+            }
+            Gated::Stopped { why } => return Ok(Split::NoVerdict { why }),
+            Gated::NoVerdict { .. } | Gated::DiskFull { .. } => return Ok(Split::Halve),
+        }
+        Ok(match self.branch_passes_tests(&stack.base, names, gate)? {
+            Base::Passes => Split::Sort(Some(FailedTests {
+                names: names.clone(),
+                files: stack.files.clone(),
+            })),
+            Base::Moved => Split::StartOver,
+            Base::Fails | Base::NoVerdict { .. } => Split::Halve,
+        })
+    }
+
+    fn they_fail_only_sometimes(&mut self, stack: &Stack, tests: &[String]) -> Split {
+        let checked_again = self.checked_whole_again.insert(stack.files.clone());
+        tracing::warn!(name: "stack_lander.tests_fail_only_sometimes", pull_requests = ?numbers(&stack.on), commit = stack.commit, tests = ?tests, checked_again, "stack_lander.tests_fail_only_sometimes");
+        if !checked_again {
+            return Split::Halve;
+        }
+        self.failed.remove(&(StackGate::Full, stack.files.clone()));
+        Split::CheckWholeAgain
+    }
+
+    pub(super) fn sorting_gated<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        tests: &[String],
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Answer, E> {
+        if self.quick_check_first {
+            let by = StackGate::Quick;
+            let gated = self.gated(stack, by, gate)?;
+            if tests.is_empty() || gated.passed_by(by).is_none() {
+                return Ok(Answer { by, gated });
+            }
+            self.git
+                .restore(&self.tree(), &stack.commit)
+                .map_err(Error::from)?;
+        }
+        Ok(Answer {
+            by: StackGate::NamedTests,
+            gated: self.tests_gated(stack, tests, gate)?,
+        })
+    }
+
+    pub(super) fn branch_passes_what_sorts<E: From<Error>>(
+        &mut self,
+        base: &str,
+        by: StackGate,
+        tests: &[String],
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Base, E> {
+        match by {
+            StackGate::NamedTests => self.branch_passes_tests(base, tests, gate),
+            StackGate::Quick | StackGate::Full => self.passes_alone(base, by, gate),
+        }
+    }
+
+    fn branch_passes_tests<E: From<Error>>(
+        &mut self,
+        base: &str,
+        tests: &[String],
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Base, E> {
+        self.look_at_the_toolchain();
+        let known = self.branch_passed_tests.as_ref().is_some_and(|passed| {
+            passed.commit == base && tests.iter().all(|test| passed.names.contains(test))
+        });
+        if known {
+            return Ok(Base::Passes);
+        }
+        let alone = self.branch_alone()?;
+        if alone.base != base {
+            return Ok(Base::Moved);
+        }
+        let base = Base::of(self.tests_gated(&alone, tests, gate)?);
+        if matches!(base, Base::Passes) {
+            self.branch_passed_tests = Some(TestsPassed {
+                commit: alone.base,
+                names: tests.to_vec(),
+            });
+        }
+        Ok(base)
+    }
+
+    fn tests_gated<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        tests: &[String],
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Gated, E> {
+        self.look_at_the_toolchain();
+        self.gated_anew(
+            stack,
+            StackGate::NamedTests,
+            tests,
+            EarlierPasses::NotCounted,
+            gate,
+        )
+    }
+
+    pub(super) fn tests_that_left_out(&self, one: &Finished) -> Vec<String> {
+        self.left_out_and_not_judged
+            .get(&one.key())
+            .cloned()
+            .unwrap_or_default()
+    }
+}

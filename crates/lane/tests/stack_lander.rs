@@ -26,6 +26,7 @@ const BAD: &str = "bad.txt";
 const LIST: &str = "list.txt";
 const DOES_NOT_COMPILE: &str = "broken.txt";
 const QUICK_CHECK_SAYS: &str = "error: this file does not compile";
+const FAILED_TEST: &str = "tests/files.rs: fit_together";
 const GATE_SAYS: &str = "assertion failed: the files do not fit together";
 
 struct Stacks {
@@ -37,6 +38,8 @@ struct Stacks {
     fails: Cell<fn(&Path) -> bool>,
     fails_quickly: Cell<fn(&Path) -> bool>,
     flaky_gates: Cell<&'static [usize]>,
+    names_the_failed_test: Cell<bool>,
+    ran_the_named_test_on: RefCell<Vec<Vec<u64>>>,
     killed_in_the_full_check: Cell<Option<u64>>,
 }
 
@@ -64,6 +67,8 @@ impl Stacks {
             fails: Cell::new(holds_bad),
             fails_quickly: Cell::new(does_not_compile),
             flaky_gates: Cell::new(&[]),
+            names_the_failed_test: Cell::new(false),
+            ran_the_named_test_on: RefCell::default(),
             killed_in_the_full_check: Cell::new(None),
         }
     }
@@ -169,17 +174,30 @@ impl Stacks {
                 Gated::Failed {
                     why: String::from("exit code 101"),
                     output: format!("{QUICK_CHECK_SAYS}\n"),
+                    failed_tests: Vec::new(),
                 }
             } else {
                 Gated::Passed { job: JobId(1) }
             };
         }
-        self.gated.borrow_mut().push(asked.commit.to_owned());
-        let flaked = self.flaky_gates.get().contains(&self.gates());
+        let flaked = if asked.check == StackGate::NamedTests {
+            assert_eq!(asked.tests, [FAILED_TEST]);
+            let on = asked.pull_requests.to_vec();
+            self.ran_the_named_test_on.borrow_mut().push(on);
+            false
+        } else {
+            self.gated.borrow_mut().push(asked.commit.to_owned());
+            self.flaky_gates.get().contains(&self.gates())
+        };
         if flaked || self.fails.get()(asked.tree) {
             Gated::Failed {
                 why: String::from("exit code 101"),
                 output: format!("compiling {}\n{GATE_SAYS}\n", asked.tree.display()),
+                failed_tests: if self.names_the_failed_test.get() {
+                    vec![String::from(FAILED_TEST)]
+                } else {
+                    Vec::new()
+                },
             }
         } else {
             Gated::Passed { job: JobId(1) }
@@ -1670,7 +1688,7 @@ fn a_full_check_is_told_of_a_quick_pass_only_on_the_very_files_it_checks() {
                     StackGate::Quick if matches!(gated, Gated::Passed { .. }) => {
                         passed_quickly.borrow_mut().push(asked.files.to_owned());
                     }
-                    StackGate::Quick => {}
+                    StackGate::Quick | StackGate::NamedTests => {}
                     StackGate::Full => assert_eq!(asked.passed_quickly, quick_first),
                 }
                 Ok::<_, lane::Error>(gated)
@@ -1861,6 +1879,7 @@ fn a_quick_check_that_flakes_once_sends_nothing_back() {
                         Gated::Failed {
                             why: String::from("exit code 101"),
                             output: String::from("the network was away"),
+                            failed_tests: Vec::new(),
                         }
                     } else {
                         gated
@@ -1915,7 +1934,7 @@ const HEAVY_FOR_THE_FULL_CHECK: &str = "slow.txt";
 fn heavy_for_either_check(asked: &ToGate<'_>) -> bool {
     let heavy = match asked.check {
         StackGate::Quick => HEAVY,
-        StackGate::Full => HEAVY_FOR_THE_FULL_CHECK,
+        StackGate::NamedTests | StackGate::Full => HEAVY_FOR_THE_FULL_CHECK,
     };
     asked.tree.join(heavy).exists()
 }
@@ -2313,6 +2332,7 @@ fn the_heads_of_a_stack_are_said_to_be_checked_only_while_its_gate_runs_however_
     let failed = || Gated::Failed {
         why: String::from("exit code 101"),
         output: String::from(GATE_SAYS),
+        failed_tests: Vec::new(),
     };
     let endings: [&dyn Fn() -> Result<Gated, lane::Error>; 5] = [
         &|| Ok(Gated::Passed { job: JobId(1) }),
@@ -2918,6 +2938,7 @@ fn a_landing_on_an_earlier_pass_does_not_show_that_the_gate_can_run_on_this_mach
                 2 => Gated::Failed {
                     why: String::from("exit code 101"),
                     output: String::from(GATE_SAYS),
+                    failed_tests: Vec::new(),
                 },
                 _ => Gated::NoVerdict {
                     why: String::from("killed for memory"),
@@ -2995,7 +3016,7 @@ impl Stacks {
                     let gated = self.gate(asked);
                     let check = match asked.check {
                         StackGate::Quick => quick,
-                        StackGate::Full => full,
+                        StackGate::NamedTests | StackGate::Full => full,
                     };
                     let exit = i32::from(!matches!(gated, Gated::Passed { .. }));
                     let job = self.an_earlier_lander_ran(check, asked.commit, exited(exit));
@@ -3297,6 +3318,7 @@ fn a_new_lander_checks_the_branch_when_no_command_says_or_none_can_say_which_too
                 Ok::<_, lane::Error>(Gated::Failed {
                     why: String::from("exit code 101"),
                     output: String::from(QUICK_CHECK_SAYS),
+                    failed_tests: Vec::new(),
                 })
             })
             .unwrap();
@@ -3674,4 +3696,149 @@ fn a_gate_that_fills_the_disk_every_time_is_given_up_without_blame() {
     assert!(round.sent_back.is_empty());
     assert_eq!(stacks.gates(), 4);
     assert_eq!(stacks.failures_posted(), 0);
+}
+
+impl Stacks {
+    fn that_name_the_failed_test() -> Stacks {
+        let stacks = Stacks::new();
+        stacks.names_the_failed_test.set(true);
+        stacks
+    }
+
+    fn lander_that_sorts_by_tests(&self) -> StackLander {
+        self.quick_lander().sorts_by_named_tests(true)
+    }
+
+    fn runs_of_the_named_test(&self) -> usize {
+        self.ran_the_named_test_on.borrow().len()
+    }
+}
+
+#[test]
+fn one_of_four_that_breaks_a_test_is_found_by_that_test_and_the_three_land_after_one_more_check() {
+    for bad in 1..=4 {
+        let stacks = Stacks::that_name_the_failed_test();
+        stacks.finishes_parts(4, Some(bad));
+        let mut lander = stacks.lander_that_sorts_by_tests();
+        let (round, capture) = captured(|| stacks.round_of(&mut lander));
+        assert_eq!(round.sent_back, [bad], "{round:?}");
+        let others: Vec<u64> = (1..=4).filter(|number| *number != bad).collect();
+        assert_eq!(landings(&round), [others.as_slice()], "{bad} is bad");
+        assert_eq!(stacks.gates(), 2, "one failed and one passed");
+        assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+        let ran_on = stacks.ran_the_named_test_on.borrow();
+        assert_eq!(ran_on[..2], [vec![1, 2, 3, 4], vec![]], "{ran_on:?}");
+        stacks.the_one_comment_says(&[GATE_SAYS, "exit code 101"]);
+        let sorted = capture.named("stack_lander.sorted_by_named_tests");
+        assert_eq!(sorted.len(), 1, "{sorted:?}");
+        assert!(stacks.round_of(&mut lander).did_nothing());
+    }
+}
+
+#[test]
+fn of_two_that_break_a_test_only_together_one_is_left_out_while_the_others_land() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.fails.set(holds_one_and_four);
+    let files = ["one.txt", "two.txt", "three.txt", "four.txt"];
+    let [one, two, three, four] = files.map(|file| stacks.finishes(file));
+    let round = stacks.round_of(&mut stacks.lander_that_sorts_by_tests());
+    assert_eq!(landings(&round), [[one, two, three]], "{round:?}");
+    assert_eq!(round.sent_back, [four], "{round:?}");
+    stacks.the_one_comment_says(&[GATE_SAYS]);
+}
+
+#[test]
+fn a_test_that_fails_once_and_then_passes_leaves_nobody_out() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.flaky_gates.set(&[1]);
+    stacks.finishes_parts(4, None);
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let (round, capture) = captured(|| stacks.round_of(&mut lander));
+    assert_eq!(landings(&round), [[1, 2, 3, 4]], "{round:?}");
+    assert_eq!((stacks.gates(), stacks.runs_of_the_named_test()), (2, 1));
+    assert_eq!(stacks.failures_posted(), 0);
+    let said = capture.named("stack_lander.tests_fail_only_sometimes");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(format!("{said:?}").contains(FAILED_TEST), "{said:?}");
+}
+
+#[test]
+fn a_group_whose_test_fails_sometimes_is_checked_whole_only_once_more_before_it_is_halved() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.flaky_gates.set(&[1, 2]);
+    stacks.finishes_parts(4, None);
+    let round = stacks.round_of(&mut stacks.lander_that_sorts_by_tests());
+    assert_eq!(landings(&round), [&[1, 2][..], &[3], &[4]], "{round:?}");
+    assert_eq!(
+        stacks.gates(),
+        5,
+        "3 and 4 on what landed are the files that failed twice"
+    );
+    assert_eq!(stacks.failures_posted(), 0);
+}
+
+#[test]
+fn a_failed_check_that_names_no_test_or_that_no_command_runs_again_is_halved() {
+    for (names, runs_them) in [(false, true), (true, false)] {
+        let stacks = Stacks::new();
+        stacks.names_the_failed_test.set(names);
+        stacks.finishes_parts(4, Some(3));
+        let mut lander = stacks.quick_lander().sorts_by_named_tests(runs_them);
+        let round = stacks.round_of(&mut lander);
+        assert_eq!(landings(&round), [&[1, 2][..], &[4]], "{round:?}");
+        assert_eq!(round.sent_back, [3]);
+        assert_eq!(stacks.runs_of_the_named_test(), 0);
+    }
+}
+
+#[test]
+fn a_test_the_branch_fails_by_itself_sends_nothing_back() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.fails.set(|_| true);
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let round = stacks.round_of(&mut stacks.lander_that_sorts_by_tests());
+    assert_eq!(round.fail_with_the_branch, [1, 2], "{round:?}");
+    assert_eq!(stacks.failures_posted(), 0);
+}
+
+#[test]
+fn a_group_whose_named_tests_give_no_verdict_is_halved() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes_parts(4, Some(3));
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let named = |asked: &ToGate<'_>| asked.check == StackGate::NamedTests;
+    let round = stacks.round_without_a_verdict_when(&mut lander, named);
+    assert_eq!(landings(&round), [&[1, 2][..], &[4]], "{round:?}");
+    assert_eq!(round.sent_back, [3]);
+    assert_eq!(lander.waits_until(), None);
+}
+
+#[test]
+fn one_left_out_by_a_test_before_the_branch_moved_is_judged_by_that_test_in_the_next_round() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes_parts(3, Some(3));
+    stacks.the_toolchain_is("1.0");
+    let mut lander = stacks
+        .lander_that_reads_the_toolchain()
+        .sorts_by_named_tests(true);
+    let interrupted = Cell::new(false);
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            let alone = asked.check == StackGate::NamedTests && asked.pull_requests == [3];
+            if alone && !interrupted.replace(true) {
+                return Ok(Gated::Stopped {
+                    why: String::from("interrupted"),
+                });
+            }
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
+    assert_eq!(round.no_verdict.as_deref(), Some("interrupted"));
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (1, 0));
+    support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [3], "{round:?}");
+    assert_eq!(landings(&round), [[1, 2]], "{round:?}");
+    assert_eq!(stacks.gates(), 2, "no full check ran on the one left out");
 }

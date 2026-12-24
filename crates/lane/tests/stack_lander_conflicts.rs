@@ -345,7 +345,11 @@ fn what_was_settled_onto_a_stack_that_fails_is_not_used_without_it() {
                 }
                 let why = String::from("exit code 101");
                 let output = String::from("red");
-                return Ok::<_, Error>(Gated::Failed { why, output });
+                return Ok::<_, Error>(Gated::Failed {
+                    why,
+                    output,
+                    failed_tests: Vec::new(),
+                });
             }
             Ok(Gated::Passed { job: JobId(1) })
         })

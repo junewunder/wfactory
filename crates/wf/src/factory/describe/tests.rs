@@ -111,6 +111,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("stack_lander_quick_check", |f| {
         f.stack_lander_quick_check(check("quick"))
     }),
+    ("stack_lander_named_tests", |f| {
+        let failed = lane::FailureNames::new("^failed: (.+)$").unwrap();
+        f.stack_lander_sorts_by_tests(failed, check("tests"))
+    }),
     ("stack_lander_same_check", |f| {
         f.stack_lander_takes_passes_of(check("unit"))
     }),

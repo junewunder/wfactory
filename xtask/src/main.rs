@@ -56,6 +56,7 @@ const VERBS: &[Verb] = &[
     Verb::new(QUICK, quick),
     Verb::new("worth", worth::run),
     Verb::new("repeat", test_run::repeat::run),
+    Verb::new("named-tests", test_run::named::run),
 ];
 
 const STEPS: &[Step] = &[

@@ -7,7 +7,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs, Policy, Request};
 use lane::{
-    CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, Gated, Judged,
+    CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, FailureNames, Gated, Judged,
     LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard,
     QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackChecks, StackGate, StackLander,
     StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
@@ -86,6 +86,7 @@ pub struct GateJobs<'a> {
     pub policy: Policy,
     pub check: &'a RunCheck,
     pub quick_check: Option<&'a RunCheck>,
+    pub named_tests: Option<&'a NamedTests>,
     pub reused_check: Option<&'a RunCheck>,
     pub same_check: &'a [RunCheck],
     pub env: BTreeMap<String, String>,
@@ -97,6 +98,20 @@ pub struct GateJobs<'a> {
     pub ended: Option<i32>,
     pub round_failed: bool,
     pub kept_by: Option<KeptBy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedTests {
+    pub failed: FailureNames,
+    pub run: RunCheck,
+}
+
+impl NamedTests {
+    fn run_with(&self, tests: &[String]) -> RunCheck {
+        let mut run = self.run.clone();
+        run.command.extend_from_slice(tests);
+        run
+    }
 }
 
 struct Started<'a> {
@@ -168,6 +183,7 @@ impl GateJobs<'_> {
         }
         let gated = self.gated(asked)?;
         let passed = match &gated {
+            Gated::Passed { .. } if asked.check == StackGate::NamedTests => None,
             Gated::Passed { .. } => Some(asked.check),
             Gated::PassedBefore { by, .. } => Some(*by),
             _ => None,
@@ -230,8 +246,16 @@ impl GateJobs<'_> {
     }
 
     fn gated(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
+        let of_named_tests;
         let check = match asked.check {
             StackGate::Full => self.check,
+            StackGate::NamedTests => {
+                let named = self.named_tests.context(
+                    "the stack lander asked for named tests, and its factory names no command that runs them",
+                )?;
+                of_named_tests = named.run_with(asked.tests);
+                &of_named_tests
+            }
             StackGate::Quick => self
                 .quick_check
                 .context("the stack lander asked for a quick check, and its factory names none")?,
@@ -268,7 +292,12 @@ impl GateJobs<'_> {
             waits_for_room: SignedDuration::MAX,
             dir: asked.tree,
             env,
-            tag: lane::stack_gate_job_tag(run, asked.commit, began),
+            tag: match asked.check {
+                StackGate::NamedTests => lane::stack_named_tests_job_tag(run, asked.commit, began),
+                StackGate::Quick | StackGate::Full => {
+                    lane::stack_gate_job_tag(run, asked.commit, began)
+                }
+            },
             before_the_merge: true,
             before_each_try: &|| {
                 (asked.free_a_low_disk_before_the_start)();
@@ -278,8 +307,10 @@ impl GateJobs<'_> {
         })?;
         match ran {
             Ok(job) => {
-                let gated = self.judged(&job, check)?;
-                if let Gated::Failed { why, .. } = &gated {
+                let gated = self.judged(&job, check, asked.check)?;
+                if let Gated::Failed { why, .. } = &gated
+                    && asked.check != StackGate::NamedTests
+                {
                     self.keeps_the_failure(asked, &job, &check.name, why)?;
                 }
                 Ok(gated)
@@ -420,7 +451,7 @@ impl GateJobs<'_> {
         Ok(round)
     }
 
-    fn judged(&self, job: &Job, check: &RunCheck) -> anyhow::Result<Gated> {
+    fn judged(&self, job: &Job, check: &RunCheck, asked: StackGate) -> anyhow::Result<Gated> {
         let Some(ending) = &job.ending else {
             return Ok(Gated::NoVerdict {
                 why: format!("job {} ended with no ending recorded", job.id),
@@ -436,11 +467,26 @@ impl GateJobs<'_> {
                 Judged::Fail { why, .. } => Gated::Failed {
                     why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,
+                    failed_tests: match self.named_tests {
+                        Some(named) if asked == StackGate::Full && !timed_out => {
+                            tests_named_in(&job.spec.output, &named.failed)?
+                        }
+                        _ => Vec::new(),
+                    },
                 },
                 Judged::NoVerdict { why } if full_disk => Gated::DiskFull { why },
                 Judged::NoVerdict { why } => Gated::NoVerdict { why },
             },
         )
+    }
+}
+
+fn tests_named_in(output: &Path, failed: &FailureNames) -> anyhow::Result<Vec<String>> {
+    let read = std::fs::File::open(output)
+        .and_then(|output| failed.named_in(std::io::BufReader::new(output)));
+    match read {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read.with_context(|| format!("cannot read {}", output.display())),
     }
 }
 

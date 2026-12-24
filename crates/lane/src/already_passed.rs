@@ -189,6 +189,7 @@ pub fn passed_before(
         None => None,
     };
     let judges = match asked.check {
+        StackGate::NamedTests => return Ok(None),
         StackGate::Quick => [full.filter(|known| known.passed), quick],
         StackGate::Full => [full, quick.filter(|known| !known.passed)],
     };

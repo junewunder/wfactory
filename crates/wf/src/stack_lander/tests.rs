@@ -21,7 +21,7 @@ use store::Store;
 use tracker::{RunId, Runs, Up};
 use uuid::Uuid;
 
-use super::{GateJobs, KeptBy, NOT_SET_UP, SettlesConflicts, hold, land};
+use super::{GateJobs, KeptBy, NOT_SET_UP, NamedTests, SettlesConflicts, hold, land};
 use crate::cli::StackLanderArgs;
 use crate::output::{Output, Render};
 
@@ -35,6 +35,7 @@ struct Fixture {
     os: Scripted,
     check: RunCheck,
     quick_check: Option<RunCheck>,
+    named_tests: Option<NamedTests>,
     reused_check: Option<RunCheck>,
     same_check: Vec<RunCheck>,
     signals: Sender<i32>,
@@ -86,6 +87,7 @@ impl Fixture {
                 red_at_base: None,
             },
             quick_check: None,
+            named_tests: None,
             reused_check: None,
             same_check: Vec::new(),
             signals,
@@ -109,6 +111,7 @@ impl Fixture {
             policy: Policy::default(),
             check: &self.check,
             quick_check: self.quick_check.as_ref(),
+            named_tests: self.named_tests.as_ref(),
             reused_check: self.reused_check.as_ref(),
             same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
@@ -127,6 +130,7 @@ impl Fixture {
         self.jobs(&mut self.store(), clock)
             .gate(&ToGate {
                 check: StackGate::Full,
+                tests: &[],
                 tree: self.dir.path(),
                 commit: COMMIT,
                 files: FILES,
@@ -198,7 +202,7 @@ fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
         std::fs::write(&spec.output, "test a ... FAILED\n").unwrap();
         vec![ended(How::Exited { code: 101 })]
     });
-    let Gated::Failed { why, output } = fixture.gate(&now) else {
+    let Gated::Failed { why, output, .. } = fixture.gate(&now) else {
         panic!("a red gate passed");
     };
     assert!(why.starts_with("suite: ") && why.contains("101"), "{why}");
@@ -221,6 +225,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
         .jobs(&mut store, &now)
         .gate(&ToGate {
             check: StackGate::Quick,
+            tests: &[],
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -235,6 +240,86 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
     assert!(matches!(&gated, Gated::Failed { why, .. } if why.starts_with("quick: ")));
     assert_eq!(fixture.os.starts()[0].command, ["run-quick"]);
     assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
+    let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
+    assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
+}
+
+fn names_failed_tests(fixture: &Fixture) -> NamedTests {
+    NamedTests {
+        failed: lane::FailureNames::new("^failed test: (.+)$").unwrap(),
+        run: RunCheck {
+            name: String::from("tests"),
+            command: vec![String::from("run-tests")],
+            ..fixture.check.clone()
+        },
+    }
+}
+
+#[test]
+fn only_a_full_check_that_ended_by_itself_names_the_tests_that_failed() {
+    let listed = "failed test: b.rs: two\nfailed test: a.rs: one\n";
+    let both = ["a.rs: one", "b.rs: two"];
+    for (code, runs_them, expected) in [(101, true, &both[..]), (101, false, &[]), (0, true, &[])] {
+        let mut fixture = Fixture::new();
+        fixture.named_tests = runs_them.then(|| names_failed_tests(&fixture));
+        fixture.os.on_start(move |spec| {
+            std::fs::write(&spec.output, listed).unwrap();
+            vec![ended(How::Exited { code })]
+        });
+        match fixture.gate(&now) {
+            Gated::Failed { failed_tests, .. } => assert_eq!(failed_tests, expected),
+            gated => assert!(code == 0 && matches!(gated, Gated::Passed { .. })),
+        }
+    }
+    let mut fixture = Fixture::new();
+    fixture.named_tests = Some(names_failed_tests(&fixture));
+    fixture.os.on_start(move |spec| {
+        std::fs::write(&spec.output, listed).unwrap();
+        let mut end = ended(How::Signaled { signal: TERM });
+        if let Observed::Ended(end) = &mut end {
+            end.timed_out = true;
+        }
+        vec![end]
+    });
+    match fixture.gate(&now) {
+        Gated::Failed { failed_tests, .. } => assert!(failed_tests.is_empty()),
+        gated => assert!(matches!(gated, Gated::NoVerdict { .. }), "{gated:?}"),
+    }
+}
+
+#[test]
+fn named_tests_run_with_their_command_wake_nobody_and_count_as_no_gate() {
+    let mut fixture = Fixture::new();
+    fixture.named_tests = Some(names_failed_tests(&fixture));
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 101 })]);
+    let mut store = fixture.store();
+    let gated = fixture
+        .jobs(&mut store, &now)
+        .gate(&ToGate {
+            check: StackGate::NamedTests,
+            tests: &[String::from("a.rs: one")],
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            files: FILES,
+            pull_requests: &[3],
+            still_to_land: &BTreeMap::from([(3, String::from("head"))]),
+            earlier_passes: EarlierPasses::NotCounted,
+            passed_quickly: false,
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
+        })
+        .unwrap();
+    assert!(matches!(&gated, Gated::Failed { why, .. } if why.starts_with("tests: ")));
+    assert_eq!(fixture.os.starts()[0].command, ["run-tests", "a.rs: one"]);
+    assert!(
+        tracker::last_failed_stack(store.sql().unwrap())
+            .unwrap()
+            .is_none(),
+        "the full check that named the test was told already"
+    );
+    assert!(lane::judged_stack_gates(&store).unwrap().is_empty());
     let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
     assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
 }
@@ -257,6 +342,7 @@ fn only_a_full_check_of_files_that_passed_quickly_is_told_which_they_are() {
             .jobs(&mut fixture.store(), &clock)
             .gate(&ToGate {
                 check,
+                tests: &[],
                 tree: fixture.dir.path(),
                 commit: COMMIT,
                 files: FILES,
@@ -511,6 +597,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
             check: StackGate::Full,
+            tests: &[],
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -554,6 +641,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
             check: StackGate::Full,
+            tests: &[],
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -582,6 +670,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let mut jobs = fixture.jobs(&mut store, &now);
     let asked = ToGate {
         check: StackGate::Full,
+        tests: &[],
         tree: fixture.dir.path(),
         commit: COMMIT,
         files: FILES,
@@ -631,6 +720,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
         }
         .gate(&ToGate {
             check: StackGate::Full,
+            tests: &[],
             tree: fixture.dir.path(),
             commit: COMMIT,
             files: FILES,
@@ -799,6 +889,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
     };
     let asked = ToGate {
         check: StackGate::Full,
+        tests: &[],
         tree: fixture.dir.path(),
         commit: COMMIT,
         files: FILES,

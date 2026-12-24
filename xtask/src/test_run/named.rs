@@ -1,0 +1,106 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, anyhow};
+use clap::Parser;
+use jiff::Timestamp;
+
+use super::build::{self, Workspace};
+use super::managers::Managers;
+use super::pool::{self, Docs, Ended, Ran, Shape};
+use super::rerun;
+
+#[derive(Debug, Parser)]
+#[command(
+    bin_name = "cargo xtask named-tests",
+    about = "Run only these tests, named as a failed check lists them",
+    after_help = "The stack lander runs this on the parts of a group whose check failed, to find the change that breaks a test. A test this checkout does not have cannot fail in it, so it is left out and the output says so. A test that fails and then passes alone counts as passed, as in cargo xtask check.\n\nExample: cargo xtask named-tests 'crates/lane/tests/check_runs.rs: a_test_by_its_whole_name'"
+)]
+struct Asked {
+    #[arg(
+        required = true,
+        value_name = "FILE: NAME",
+        help = "A test as the check lists it after `failed test: `"
+    )]
+    tests: Vec<String>,
+}
+
+pub fn run(root: &Path) -> anyhow::Result<()> {
+    let asked = Asked::parse_from(std::env::args_os().skip(1));
+    let shape = Shape {
+        at_once: 1,
+        threads: std::thread::available_parallelism()?.get(),
+        limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
+    };
+    run_them(root, &asked.tests, &shape, super::now(), &mut |text| {
+        print!("{text}")
+    })
+}
+
+pub fn run_them(
+    root: &Path,
+    tests: &[String],
+    shape: &Shape,
+    now: Timestamp,
+    say: &mut dyn FnMut(&str),
+) -> anyhow::Result<()> {
+    let say = &mut |text: &str| say(&super::set_apart_from_the_list(text));
+    let workspace = Workspace::of(root)?;
+    let root = &workspace.root;
+    let mut names_in: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
+    for test in tests {
+        let (file, name) = test.split_once(": ").with_context(|| {
+            format!("{test:?} names no test: write FILE: NAME, as the check lists it")
+        })?;
+        names_in.entry(root.join(file)).or_default().push(name);
+    }
+    let mut targets: BTreeSet<&[String]> = BTreeSet::new();
+    for file in names_in.keys() {
+        match workspace.tests.get(file) {
+            Some(target) => {
+                targets.insert(target);
+            }
+            None => say(&format!(
+                "no test file {} here, so nothing of it runs\n",
+                file.strip_prefix(root).unwrap_or(file).display()
+            )),
+        }
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let with_the_features_of_the_check = String::from("--workspace");
+    let which: Vec<String> = std::iter::once(with_the_features_of_the_check)
+        .chain(targets.into_iter().flatten().cloned())
+        .collect();
+    let mut built =
+        build::executables(root, &which).map_err(|error| anyhow!("tests: {error:#}"))?;
+    built.sort_by(|one, next| one.source.cmp(&next.source));
+    let programs = built
+        .iter()
+        .filter_map(|program| Some((program, names_in.get(&program.source)?)));
+    let managers = Managers::here();
+    let mut ran: Vec<Ran<'_>> = programs
+        .map(|(program, names)| {
+            let args: Vec<&str> = std::iter::once("--exact")
+                .chain(names.iter().copied())
+                .collect();
+            pool::run(program, shape, &managers, &args)
+        })
+        .collect();
+    for passed in ran.iter().filter(|ran| ran.ended == Ended::Passed) {
+        say(&super::in_full(passed));
+    }
+    let failed = ran.iter().filter(|ran| ran.ended != Ended::Passed);
+    if let Err(error) = super::forget_passes_of(root, &workspace.target_folder, failed, now) {
+        say(&format!(
+            "the earlier passes of what failed could not be removed: {error}\n"
+        ));
+    }
+    let docs = Docs {
+        passed: true,
+        output: String::new(),
+    };
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &managers, say);
+    super::judge(root, &ran, &docs, Vec::new(), say).map_err(|error| anyhow!("tests: {error:#}"))
+}

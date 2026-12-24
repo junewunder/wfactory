@@ -1,0 +1,2 @@
+What changed: Factory::stack_lander_sorts_by_tests(failed, run_them) is new. When the stack lander's gate fails on several pull requests and `failed` finds test names in its output, the lander runs `run_them` with those names after its command to find the pull request that breaks them, instead of the whole gate on each half. A factory without it sorts as before.
+What to do: Nothing. To use it, name the pattern your gate prints failed tests with, and a check whose command runs only the tests named after it and passes one the checkout does not have.

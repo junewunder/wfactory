@@ -29,11 +29,13 @@ use crate::stack_toolchain::{Looked, Toolchain};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
+mod by_named_tests;
 mod conflicts;
 mod moved;
 mod solved_before;
 mod to_try;
 
+use by_named_tests::{FailedTests, Split, TestsPassed};
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
@@ -56,17 +58,33 @@ const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,he
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gated {
-    Passed { job: JobId },
-    PassedBefore { job: JobId, by: StackGate },
-    Failed { why: String, output: String },
-    NoVerdict { why: String },
-    DiskFull { why: String },
-    Stopped { why: String },
+    Passed {
+        job: JobId,
+    },
+    PassedBefore {
+        job: JobId,
+        by: StackGate,
+    },
+    Failed {
+        why: String,
+        output: String,
+        failed_tests: Vec<String>,
+    },
+    NoVerdict {
+        why: String,
+    },
+    DiskFull {
+        why: String,
+    },
+    Stopped {
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StackGate {
     Quick,
+    NamedTests,
     Full,
 }
 
@@ -74,6 +92,7 @@ impl StackGate {
     fn name(self) -> &'static str {
         match self {
             StackGate::Quick => "quick",
+            StackGate::NamedTests => "named_tests",
             StackGate::Full => "full",
         }
     }
@@ -115,6 +134,7 @@ pub enum EarlierPasses {
 
 pub struct ToGate<'a> {
     pub check: StackGate,
+    pub tests: &'a [String],
     pub tree: &'a Path,
     pub commit: &'a str,
     pub files: &'a str,
@@ -336,6 +356,9 @@ pub struct StackLander {
     read_clock: ReadClock,
     check: StackCheck,
     quick_check_first: bool,
+    sorts_by_named_tests: bool,
+    branch_passed_tests: Option<TestsPassed>,
+    checked_whole_again: BTreeSet<String>,
     branch_answered_this_round: Option<StackGate>,
     branch_failed_this_round: Option<(String, StackGate)>,
     say_again_at: Cell<Timestamp>,
@@ -352,7 +375,7 @@ pub struct StackLander {
     failed: BTreeMap<(StackGate, String), Failures>,
     sent_back: BTreeSet<(u64, String)>,
     still_to_land: Option<BTreeMap<u64, String>>,
-    left_out_and_not_judged: BTreeSet<(u64, String)>,
+    left_out_and_not_judged: BTreeMap<(u64, String), Vec<String>>,
     set_apart: BTreeMap<(u64, String), String>,
     told_of_lost: BTreeSet<(u64, String)>,
     not_fetchable: BTreeSet<String>,
@@ -375,6 +398,9 @@ impl StackLander {
             read_clock: Box::new(move || clock.now()),
             check: stack_check(state_dir),
             quick_check_first: false,
+            sorts_by_named_tests: false,
+            branch_passed_tests: None,
+            checked_whole_again: BTreeSet::new(),
             branch_answered_this_round: None,
             branch_failed_this_round: None,
             say_again_at: Cell::new(Timestamp::MIN),
@@ -391,7 +417,7 @@ impl StackLander {
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
             still_to_land: None,
-            left_out_and_not_judged: BTreeSet::new(),
+            left_out_and_not_judged: BTreeMap::new(),
             set_apart: BTreeMap::new(),
             told_of_lost: BTreeSet::new(),
             not_fetchable: BTreeSet::new(),
@@ -554,8 +580,9 @@ impl StackLander {
         let (not_judged, others) = self
             .next_to_try()?
             .into_iter()
-            .partition(|one| self.left_out_and_not_judged.contains(&one.key()));
-        let Some(pass_alone) = self.judged_by_the_quick_check(not_judged, &mut round, gate)? else {
+            .partition(|one| self.left_out_and_not_judged.contains_key(&one.key()));
+        let Some(pass_alone) = self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
+        else {
             return Ok(round);
         };
         let mut to_try = ToTry::new(others, pass_alone);
@@ -566,50 +593,57 @@ impl StackLander {
             let Some(mut stack) = stacked else {
                 continue;
             };
-            let Answer { by, mut gated } = self.answered(&stack, gate)?;
-            if gated.lands() {
+            let answer = self.answered(&stack, gate)?;
+            if answer.gated.lands() {
                 if self.landed(&stack, &mut round, &mut to_try)? {
                     continue;
                 }
                 break;
             }
-            if let Gated::Stopped { why } = gated {
+            if let Gated::Stopped { why } = answer.gated {
                 round.no_verdict = Some(why);
                 return Ok(round);
             }
             if stack.on.len() > 1 {
-                if let Gated::NoVerdict { why } = &gated
-                    && let Some(why) = self.keeps_it_whole(by, why, gate)?
+                if let Gated::NoVerdict { why } = &answer.gated
+                    && let Some(why) = self.keeps_it_whole(answer.by, why, gate)?
                 {
                     round.no_verdict = Some(why);
                     return Ok(round);
                 }
-                if by == StackGate::Quick {
-                    match self.passes_alone(&stack.base, by, gate)? {
-                        Base::Passes => {
-                            let Some(mut sorted) = self.sorted(stack.on, &mut round, gate)? else {
-                                return Ok(round);
-                            };
-                            let left_out = std::mem::take(&mut sorted.left_out);
-                            let Some(pass_alone) =
-                                self.judged_by_the_quick_check(left_out, &mut round, gate)?
-                            else {
-                                return Ok(round);
-                            };
-                            sorted.left_out = pass_alone;
-                            to_try.try_sorted(sorted);
-                            continue;
-                        }
-                        Base::Fails => {}
-                        Base::Moved => {
-                            self.name_what_was_merged_past(&stack.base, stack.began);
-                            round.started_over = true;
-                            break;
-                        }
-                        Base::NoVerdict { why } => {
-                            round.no_verdict = Some(why);
-                            break;
-                        }
+                match self.how_to_split(&stack, &answer, gate)? {
+                    Split::Sort(failed) => {
+                        let tests = failed.as_ref();
+                        let Some(mut sorted) = self.sorted(stack.on, tests, &mut round, gate)?
+                        else {
+                            return Ok(round);
+                        };
+                        let left_out = std::mem::take(&mut sorted.left_out);
+                        let tests = failed.map(|failed| failed.names).unwrap_or_default();
+                        self.left_out_and_not_judged
+                            .extend(left_out.iter().map(|one| (one.key(), tests.clone())));
+                        let Some(pass_alone) =
+                            self.judged_by_what_left_them_out(left_out, &mut round, gate)?
+                        else {
+                            return Ok(round);
+                        };
+                        sorted.left_out = pass_alone;
+                        to_try.try_sorted(sorted);
+                        continue;
+                    }
+                    Split::CheckWholeAgain => {
+                        to_try.try_next(stack.on);
+                        continue;
+                    }
+                    Split::Halve => {}
+                    Split::StartOver => {
+                        self.name_what_was_merged_past(&stack.base, stack.began);
+                        round.started_over = true;
+                        break;
+                    }
+                    Split::NoVerdict { why } => {
+                        round.no_verdict = Some(why);
+                        break;
                     }
                 }
                 let second = stack.on.split_off(stack.on.len() / 2);
@@ -617,6 +651,7 @@ impl StackLander {
                 to_try.try_next(stack.on);
                 continue;
             }
+            let Answer { by, mut gated } = answer;
             let no_verdict = matches!(gated, Gated::NoVerdict { .. });
             let base = if no_verdict
                 && !self.branch_failed_at(&stack.base, by)
@@ -652,7 +687,7 @@ impl StackLander {
             }
             for one in &stack.on {
                 match (&base, &gated) {
-                    (Base::Passes, Gated::Failed { why, output }) => {
+                    (Base::Passes, Gated::Failed { why, output, .. }) => {
                         self.send_back(one, &stack.base, why, output)?;
                         round.sent_back.push(one.number());
                     }
@@ -831,6 +866,7 @@ impl StackLander {
     fn sorted<E: From<Error>>(
         &mut self,
         failed_together: Vec<Finished>,
+        tests: Option<&FailedTests>,
         round: &mut StackRound,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Option<Sorted>, E> {
@@ -849,23 +885,26 @@ impl StackLander {
             if added.is_empty() {
                 continue;
             }
-            let check = StackGate::Quick;
-            match self.gated(&stack, check, gate)? {
-                Gated::Passed { .. } | Gated::PassedBefore { .. } => {
-                    pass_together = stack.on;
-                    continue;
-                }
-                Gated::Stopped { why } => {
-                    round.no_verdict = Some(why);
-                    return Ok(None);
-                }
-                Gated::NoVerdict { why } if stack.on.len() > 1 => {
-                    if let Some(why) = self.keeps_it_whole(check, &why, gate)? {
+            if !tests.is_some_and(|tests| tests.failed_on(&stack)) {
+                let names = tests.map_or(&[][..], |tests| &tests.names);
+                let Answer { by, gated } = self.sorting_gated(&stack, names, gate)?;
+                match gated {
+                    Gated::Passed { .. } | Gated::PassedBefore { .. } => {
+                        pass_together = stack.on;
+                        continue;
+                    }
+                    Gated::Stopped { why } => {
                         round.no_verdict = Some(why);
                         return Ok(None);
                     }
+                    Gated::NoVerdict { why } if by == StackGate::Quick && stack.on.len() > 1 => {
+                        if let Some(why) = self.keeps_it_whole(by, &why, gate)? {
+                            round.no_verdict = Some(why);
+                            return Ok(None);
+                        }
+                    }
+                    Gated::NoVerdict { .. } | Gated::DiskFull { .. } | Gated::Failed { .. } => {}
                 }
-                Gated::NoVerdict { .. } | Gated::DiskFull { .. } | Gated::Failed { .. } => {}
             }
             if added.len() > 1 {
                 to_add.extend(halves_last_first(added));
@@ -874,23 +913,26 @@ impl StackLander {
             }
         }
         let sorted = Sorted::new(pass_together, left_out, judged_alone);
-        tracing::info!(name: "stack_lander.sorted_by_the_quick_check", pass_together = ?numbers(&sorted.pass_together), left_out = ?numbers(&sorted.left_out), judged_alone = ?numbers(&sorted.judged_alone), "stack_lander.sorted_by_the_quick_check");
+        if let Some(tests) = tests {
+            tracing::info!(name: "stack_lander.sorted_by_named_tests", tests = ?tests.names, pass_together = ?numbers(&sorted.pass_together), left_out = ?numbers(&sorted.left_out), judged_alone = ?numbers(&sorted.judged_alone), "stack_lander.sorted_by_named_tests");
+        } else {
+            tracing::info!(name: "stack_lander.sorted_by_the_quick_check", pass_together = ?numbers(&sorted.pass_together), left_out = ?numbers(&sorted.left_out), judged_alone = ?numbers(&sorted.judged_alone), "stack_lander.sorted_by_the_quick_check");
+        }
         Ok(Some(sorted))
     }
 
-    fn judged_by_the_quick_check<E: From<Error>>(
+    fn judged_by_what_left_them_out<E: From<Error>>(
         &mut self,
         left_out: Vec<Finished>,
         round: &mut StackRound,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Option<Vec<Finished>>, E> {
-        self.left_out_and_not_judged
-            .extend(left_out.iter().map(Finished::key));
         let mut not_sent_back = Vec::new();
         for one in left_out {
             let alone = std::slice::from_ref(&one);
             if let Some(stack) = self.stacked(alone, round, &mut Vec::new())? {
-                match self.fails_the_quick_check_alone(&stack, gate)? {
+                let tests = self.tests_that_left_out(&one);
+                match self.fails_alone(&stack, &tests, gate)? {
                     Alone::Fails { why, output } => {
                         self.send_back(&one, &stack.base, &why, &output)?;
                         round.sent_back.push(one.number());
@@ -914,18 +956,19 @@ impl StackLander {
         Ok(Some(not_sent_back))
     }
 
-    fn fails_the_quick_check_alone<E: From<Error>>(
+    fn fails_alone<E: From<Error>>(
         &mut self,
         stack: &Stack,
+        tests: &[String],
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Alone, E> {
-        let check = StackGate::Quick;
-        match self.gated(stack, check, gate)? {
+        let first = self.sorting_gated(stack, tests, gate)?;
+        match first.gated {
             Gated::Failed { .. } => {}
             Gated::Stopped { why } => return Ok(Alone::NotJudged { why }),
             _ => return Ok(Alone::NotToBlame),
         }
-        match self.passes_alone(&stack.base, check, gate)? {
+        match self.branch_passes_what_sorts(&stack.base, first.by, tests, gate)? {
             Base::Passes => {}
             Base::Fails => return Ok(Alone::NotToBlame),
             Base::Moved => return Ok(Alone::BranchMoved),
@@ -934,8 +977,11 @@ impl StackLander {
         self.git
             .restore(&self.tree(), &stack.commit)
             .map_err(Error::from)?;
-        Ok(match self.gated(stack, check, gate)? {
-            Gated::Failed { why, output } => Alone::Fails { why, output },
+        let again = self.sorting_gated(stack, tests, gate)?;
+        Ok(match again.gated {
+            Gated::Failed { why, output, .. } if again.by == first.by => {
+                Alone::Fails { why, output }
+            }
             Gated::Stopped { why } => Alone::NotJudged { why },
             _ => Alone::NotToBlame,
         })
@@ -1020,6 +1066,8 @@ impl StackLander {
                 self.passed_this_round.clear();
                 self.files_that_passed_quickly.clear();
                 self.failed.clear();
+                self.branch_passed_tests = None;
+                self.checked_whole_again.clear();
                 self.branch_failed_this_round = None;
                 Some(since)
             }
@@ -1063,7 +1111,7 @@ impl StackLander {
                     .restore(&self.tree(), &alone.commit)
                     .map_err(Error::from)?;
             }
-            let gated = self.gated_anew(alone, *check, earlier_passes, gate)?;
+            let gated = self.gated_anew(alone, *check, &[], earlier_passes, gate)?;
             let ran_now = matches!(gated, Gated::Passed { .. });
             base = Base::of(gated);
             if !matches!(base, Base::Passes) {
@@ -1566,7 +1614,7 @@ impl StackLander {
             return Ok(known.last.clone());
         }
         let earlier_passes = self.earlier_passes_of(stack);
-        let gated = self.gated_anew(stack, check, earlier_passes, gate)?;
+        let gated = self.gated_anew(stack, check, &[], earlier_passes, gate)?;
         if matches!(gated, Gated::Failed { .. }) {
             let times = self.failed.get(&key).map_or(0, |known| known.times) + 1;
             let last = gated.clone();
@@ -1579,18 +1627,19 @@ impl StackLander {
         &mut self,
         stack: &Stack,
         check: StackGate,
+        tests: &[String],
         earlier_passes: EarlierPasses,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
         let mut tries = 1;
         loop {
-            let why = match self.gated_once(stack, check, earlier_passes, gate)? {
+            let why = match self.gated_once(stack, check, tests, earlier_passes, gate)? {
                 Gated::DiskFull { why } => why,
                 answered => return Ok(answered),
             };
             if tries > DEFAULT_CHECKS_RUN_AGAIN {
                 let why = no_verdict_in(tries, &why);
-                if stack.on.is_empty() {
+                if stack.on.is_empty() && check != StackGate::NamedTests {
                     self.check_moved(Event::NoVerdictOnTheBranch, &why);
                 }
                 return Ok(Gated::NoVerdict { why });
@@ -1607,13 +1656,14 @@ impl StackLander {
         &mut self,
         stack: &Stack,
         check: StackGate,
+        tests: &[String],
         earlier_passes: EarlierPasses,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
         let pull_requests = numbers(&stack.on);
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base, check = check.name());
         let _entered = span.enter();
-        tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, check = check.name(), "stack_lander.gating");
+        tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, check = check.name(), tests = ?tests, "stack_lander.gating");
         let tree = self.tree();
         self.unmeasured_since_a_gate = true;
         if !stack.on.is_empty() {
@@ -1628,6 +1678,7 @@ impl StackLander {
         }
         let gated = gate(&ToGate {
             check,
+            tests,
             tree: &tree,
             commit: &stack.commit,
             files: &stack.files,
@@ -1654,8 +1705,18 @@ impl StackLander {
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
         tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, check = check.name(), verdict, relied_on_job, relied_on_check, why, "stack_lander.gated");
+        if check != StackGate::NamedTests {
+            self.remember_the_verdict(stack, check, &gated);
+        }
+        if !matches!(gated, Gated::Stopped { .. }) {
+            self.keep_the_tree_within_its_bound();
+        }
+        Ok(gated)
+    }
+
+    fn remember_the_verdict(&mut self, stack: &Stack, check: StackGate, gated: &Gated) {
         let branch_alone = stack.on.is_empty();
-        match &gated {
+        match gated {
             Gated::NoVerdict { why } if branch_alone => {
                 self.check_moved(Event::NoVerdictOnTheBranch, why);
             }
@@ -1673,7 +1734,7 @@ impl StackLander {
             }
             _ => {}
         }
-        if let Gated::Passed { job } = gated {
+        if let Gated::Passed { job } = *gated {
             let pass = Pass { by: check, job };
             raise(&mut self.passed_this_round, &stack.commit, pass);
             if check == StackGate::Quick {
@@ -1687,10 +1748,6 @@ impl StackLander {
                 self.failed.remove(&(passed, stack.files.clone()));
             }
         }
-        if !matches!(gated, Gated::Stopped { .. }) {
-            self.keep_the_tree_within_its_bound();
-        }
-        Ok(gated)
     }
 
     fn forget_passes_ended_by_a_failure(&mut self, stack: &Stack, failed: StackGate) {

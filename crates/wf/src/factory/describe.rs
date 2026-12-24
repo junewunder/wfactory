@@ -130,6 +130,10 @@ impl Factory {
             .stack_lander_quick_check
             .iter()
             .map(|check| shown(check, "the stack lander, before its gate"));
+        let tests_for_stacks = self
+            .stack_lander_named_tests
+            .iter()
+            .map(|tests| shown(&tests.run, "the stack lander, with the tests that failed"));
         let counted_for_stacks = self
             .stack_lander_same_check
             .iter()
@@ -138,6 +142,7 @@ impl Factory {
             .chain(of_scopes)
             .chain(quick_for_stacks)
             .chain(of_stacks)
+            .chain(tests_for_stacks)
             .chain(counted_for_stacks)
             .collect()
     }
@@ -432,6 +437,10 @@ impl Factory {
                 .stack_lander_quick_check
                 .as_ref()
                 .map(|check| unprinted.prose(&check.name)),
+            stack_lander_sorts_by_tests: self
+                .stack_lander_named_tests
+                .as_ref()
+                .map(|tests| unprinted.prose(&tests.run.name)),
             stack_lander_takes_passes_of: self
                 .stack_lander_same_check
                 .iter()
