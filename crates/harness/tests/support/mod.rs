@@ -223,7 +223,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        names.sort_unstable();
+        names.sort_by_key(|name| name.split_once('-').unwrap().0.parse::<usize>().unwrap());
         names
             .into_iter()
             .map(|name| {

@@ -6,7 +6,9 @@ use tracker::{Tracker, UnitId};
 use wf::{Outcome, Value, json};
 
 use super::support::{self, Reading, Readings};
-use super::{Factory, wrote_repaired_and_fixed_reading};
+use super::{
+    Factory, SessionPlan, Submitted, wrote_repaired_and_fixed, wrote_repaired_and_fixed_reading,
+};
 use crate::arm;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
 use crate::intake::tests::WHY_IT_WAS_ASKED;
@@ -85,6 +87,32 @@ fn a_payload_may_name_the_arm_it_gets_without_one() {
         named_by(json!({"repo": "o/r", "number": 42, "arm": arm::CURRENT})),
         current
     );
+}
+
+#[test]
+fn an_issue_planned_by_three_agents_lands_and_its_fix_session_is_told_of_the_other_plans() {
+    let payload = json!({"repo": "o/r", "number": 42, "arm": "current+three-plans"});
+    let factory = Factory::with_payload(&[], None, &payload);
+    for plan in ["say hello", "say hi", "wave"] {
+        factory.session(SessionPlan::says(Submitted::Done, plan));
+    }
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 9]);
+    let starts = support::starts_of(&factory.harness, "claude");
+    for planner in &starts[..3] {
+        assert_eq!(
+            support::arg_after(planner, "--permission-mode"),
+            Some("dontAsk"),
+            "Start a planner read-only"
+        );
+    }
+    let fix = support::prompt_of(&starts[7]);
+    for part in [
+        "Reviews sent this work back once before its pull request was opened.",
+        "`.wf-gathered/plan-3.md`",
+        "git restore --source=\"$(git merge-base HEAD origin/main)\"",
+    ] {
+        assert!(fix.contains(part), "{part}: {fix}");
+    }
 }
 
 const EACH_KIND_OF_CHANGE_AT_ONCE: &str = "current+cue-machine-first+model-claude-test-1+no-first-inputs+no-job-build+no-rule-machine-first+no-tool-job";

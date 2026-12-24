@@ -137,6 +137,7 @@ pub fn maintain_under(
         corrections: given.corrections,
         previous: None,
         guides_called_for: passed.guides_called_for(),
+        plans: passed.plans(),
     });
     let status = post_status(&at.repo, passed.gate_result());
     if let Some(ended) = cx.check_reviewed(&workspace, passed.candidate(), &[Check::Run(status)])? {
@@ -495,6 +496,7 @@ mod tests {
                 corrections: None,
                 previous: None,
                 guides_called_for: &[],
+                plans: None,
             })
         };
         let observed = Observed::begin(check().command.join(" "), Path::new("/made/up/tree"));
