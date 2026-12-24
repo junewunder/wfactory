@@ -1,4 +1,7 @@
 mod claude_code;
+pub(crate) mod hearing;
+mod limits;
+pub(crate) mod standing;
 
 use std::path::PathBuf;
 
@@ -6,6 +9,8 @@ use serde_json::Value;
 use tracker::UnitId;
 
 use crate::hand::Hand;
+
+pub use self::limits::Limits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
@@ -80,7 +85,9 @@ pub enum Handler {
 impl Handler {
     pub(crate) fn call(self, event: &Event, hand: Hand<'_, ()>) -> anyhow::Result<Answer> {
         match self {
-            Handler::WithStore(run) => hand.with_store(|hand| run(event, hand)),
+            Handler::WithStore(run) => {
+                hand.with_a_store_whose_move_is_an_error(|hand| run(event, hand))
+            }
             Handler::WithoutStore(run) => run(event, &hand),
         }
     }

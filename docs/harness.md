@@ -314,18 +314,26 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Every session pays for ground rules, so keep them few.
    - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, a stop, or its end, where nothing can be told any more.
      `examples/hook-factory` shows each answer.
-     All handlers are heard, in the order registered.
+     All handlers run at once, and their answers are joined in the order registered.
+     Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
+     At the limit the session gets the answers given so far, and the handlers still running end there.
+     Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
+     If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
      A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
-     A handler that fails refuses nothing and logs `hook.failed`.
-     While another process holds the database locked, a hook waits for it at most 0.3 seconds in all; after that a handler that needs the store fails.
+     A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
+     After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
+     Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
+     While another process holds the database locked, each handler waits for it at most 0.3 seconds in all; after that one that needs the store fails.
      `mcp --install` sets the hooks for Claude Code; other apps get none yet.
      A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
      These hooks and the tool server keep one record per session someone opened, in the table `opened_session`; a lane's session has none.
+     A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
+     The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
      A line says facts about this checkout, never a question that is open, and never comes from `status`.
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.

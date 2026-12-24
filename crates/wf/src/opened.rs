@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::SessionIds;
@@ -56,6 +57,21 @@ pub struct Opened {
     by: ReachedBy,
 }
 
+pub struct Recording {
+    recorded: mpsc::Receiver<Option<OpenedSessionId>>,
+    began: Instant,
+}
+
+impl Recording {
+    pub fn within(self, limit: Duration) -> Option<OpenedSessionId> {
+        let left = limit.saturating_sub(self.began.elapsed());
+        self.recorded.recv_timeout(left).unwrap_or_else(|error| {
+            tracing::info!(name: "opened_session.not_recorded", %error, "opened_session.not_recorded");
+            None
+        })
+    }
+}
+
 impl Opened {
     pub fn by_a_hook(event: &Event) -> Option<Opened> {
         if std::env::var_os(lane::WF_UNIT).is_some() || event.session.is_empty() {
@@ -97,18 +113,41 @@ impl Opened {
         (fresh && mark.reached_by.includes(self.by)).then_some(mark)
     }
 
-    pub fn hook_ran(
-        &mut self,
-        moment: &Moment,
+    pub fn record_beside(
+        mut self,
+        event: &Arc<Event>,
+        checkout: Option<PathBuf>,
         state_dir: &Path,
         now: Timestamp,
-    ) -> Option<OpenedSessionId> {
-        let recorded = self.record_a_hook(moment, state_dir, now);
-        self.or_logged(recorded)
+    ) -> Option<Recording> {
+        if let Some(top) = checkout {
+            self.checkout = top;
+        }
+        let (sender, recorded) = mpsc::channel();
+        let began = os::call_began();
+        let event = Arc::clone(event);
+        let state_dir = state_dir.to_path_buf();
+        let span = tracing::Span::current();
+        let started = std::thread::Builder::new()
+            .name(String::from("opened session"))
+            .spawn(move || {
+                let _entered = span.enter();
+                let recorded = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+                    self.record_a_hook(&event.moment, &state_dir, now)
+                });
+                let _ = sender.send(self.or_logged(recorded));
+            });
+        match started {
+            Ok(_) => Some(Recording { recorded, began }),
+            Err(error) => {
+                tracing::info!(name: "opened_session.not_recorded", %error, "opened_session.not_recorded");
+                None
+            }
+        }
     }
 
     fn record_a_hook(
-        &mut self,
+        &self,
         moment: &Moment,
         state_dir: &Path,
         now: Timestamp,
@@ -119,9 +158,6 @@ impl Opened {
                 OpenedSessions::new(&mut store).end(app, session, now)
             })?;
             return Ok(None);
-        }
-        if let Some(top) = crate::logging::git_toplevel() {
-            self.checkout = top;
         }
         let session =
             self.reaches(|reached| OpenedSessions::new(&mut store).hook_ran(reached, now))?;

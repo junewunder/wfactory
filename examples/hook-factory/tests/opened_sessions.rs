@@ -10,6 +10,7 @@ use test_services::command_in_world;
 
 const SESSION: &str = "0193b3c4-opened";
 const THREAD: &str = "thread-1";
+const HANDLERS: &str = "greets,breaks,guards,counts,tells";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Record {
@@ -57,7 +58,8 @@ impl World {
             .env("CLAUDE_PID", std::process::id().to_string())
             .env("CLAUDE_CODE_SESSION_ID", SESSION)
             .env_remove("HOOK_HANDLERS")
-            .env_remove("HOOK_ENDLESS_LINE")
+            .env_remove("HOOK_START_LINES")
+            .env_remove("HOOK_LIMIT_MS")
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
@@ -309,7 +311,8 @@ fn with_the_database_locked_the_hook_gives_up_within_a_second_and_the_next_event
     let mut quickest_with_handlers = Duration::MAX;
     for _ in 0..5 {
         let mut hook = world.command(&["hook", "claude-code"]);
-        hook.env("HOOK_HANDLERS", "1");
+        hook.env("HOOK_HANDLERS", HANDLERS)
+            .env("HOOK_LIMIT_MS", "60000");
         let forbidden = json!({"tool_name": "Bash", "tool_input": {"command": "forbidden"}});
         #[expect(
             clippy::disallowed_methods,
@@ -352,7 +355,7 @@ fn a_locked_database_and_a_start_line_that_never_answers_hold_a_start_for_less_t
     let mut quickest = Duration::MAX;
     for _ in 0..5 {
         let mut hook = world.command(&["hook", "claude-code"]);
-        hook.env("HOOK_ENDLESS_LINE", "1");
+        hook.env("HOOK_START_LINES", "1");
         #[expect(
             clippy::disallowed_methods,
             reason = "the test measures how long the hook holds up its session"
@@ -363,11 +366,39 @@ fn a_locked_database_and_a_start_line_that_never_answers_hold_a_start_for_less_t
         let told: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
             told["hookSpecificOutput"]["additionalContext"],
-            "Left out: endless (slow)."
+            "Ready.\nLeft out: stuck (slow)."
         );
     }
     assert!(quickest < Duration::from_secs(1), "{quickest:?} at best");
     assert_eq!(world.only_record().session, "earlier");
+}
+
+#[test]
+fn a_first_event_whose_handler_hangs_still_leaves_a_record_that_its_log_lines_name() {
+    let world = World::new();
+    let mut hook = world.command(&["hook", "claude-code"]);
+    hook.env("HOOK_HANDLERS", "sleeps,greets")
+        .env("HOOK_LIMIT_MS", "3000");
+    let call = json!({"tool_name": "Bash", "tool_input": {"command": "true"}});
+    let output = heard(hook, SESSION, "PreToolUse", call);
+    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        told["hookSpecificOutput"]["additionalContext"],
+        format!("greets {SESSION} of unit None")
+    );
+    let id = world.only_record().id;
+    let log = rusqlite::Connection::open(world.state_dir().join("log.db")).unwrap();
+    for name in ["hook.over_time", "hook.answered"] {
+        let logged: Option<i64> = log
+            .query_row(
+                "SELECT json_extract(span.fields, '$.opened_session')
+                 FROM event JOIN span ON span.id = event.span WHERE event.name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, Some(id), "{name}");
+    }
 }
 
 #[test]
@@ -380,7 +411,7 @@ fn a_session_a_lane_started_gets_no_record() {
             .env("WF_ATTEMPT", "1")
             .env("WF_EFFECT", "9");
         if handlers {
-            hook.env("HOOK_HANDLERS", "1");
+            hook.env("HOOK_HANDLERS", HANDLERS);
         }
         let output = heard(hook, SESSION, "SessionStart", json!({"source": "startup"}));
         assert!(output.status.success(), "{output:?}");

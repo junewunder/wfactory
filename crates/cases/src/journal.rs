@@ -147,9 +147,14 @@ pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journa
     let Attempt {
         unit,
         steps,
-        received: Received { head, files, .. },
+        received: Received {
+            head, mut files, ..
+        },
     } = the_attempt(&conn, key, attempt, Some(&past.base))?;
     let given = given(state_dir, UnitId(unit), attempt, &steps)?;
+    if let Some(also_told) = &past.also_told {
+        also_told.add_to(&mut files)?;
+    }
     Ok(Journaled {
         head,
         assignment: Assignment { files, given },

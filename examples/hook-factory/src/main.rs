@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
-use wf::hook::{Answer, Event, Handler, Moment};
+use wf::hook::{Answer, Event, Handler, Limits, Moment};
 use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
@@ -27,15 +27,28 @@ fn main() -> ExitCode {
         .every("fails", SignedDuration::from_hours(1), fails)
         .every("traced", SignedDuration::from_secs(interval), traced)
         .probe("registry-has", SignedDuration::from_mins(1), registry_has);
-    let factory = if std::env::var_os("HOOK_HANDLERS").is_some() {
-        with_handlers(factory)
+    let factory = match std::env::var("HOOK_HANDLERS") {
+        Ok(names) => with_handlers(factory, &names),
+        Err(_) => factory,
+    };
+    let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
+        START_LINES.into_iter().fold(factory, Factory::start_line)
     } else {
         factory
     };
-    let factory = if std::env::var_os("HOOK_ENDLESS_LINE").is_some() {
-        factory.start_line(ENDLESS)
-    } else {
-        factory
+    let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
+        Ok(Ok(millis)) => {
+            let limit = SignedDuration::from_millis(millis);
+            factory.hook_limits(Limits {
+                session_starts: limit,
+                prompt_sent: limit,
+                before_tool: limit,
+                after_tool: limit,
+                stops: limit,
+                session_ends: limit,
+            })
+        }
+        _ => factory,
     };
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
@@ -51,25 +64,103 @@ fn main() -> ExitCode {
     }
 }
 
-const ENDLESS: StartLine = StartLine {
-    name: "endless",
-    rank: 1,
-    says: never_answers,
-};
+const START_LINES: [StartLine; 2] = [
+    StartLine {
+        name: "ready",
+        rank: 2,
+        says: ready,
+    },
+    StartLine {
+        name: "stuck",
+        rank: 1,
+        says: stuck,
+    },
+];
 
-fn never_answers(_: &Start) -> wf::anyhow::Result<Says> {
+fn ready(_: &Start) -> wf::anyhow::Result<Says> {
+    Ok(Says::InTheFirstLine(String::from("Ready.")))
+}
+
+fn stuck(_: &Start) -> wf::anyhow::Result<Says> {
+    std::thread::sleep(std::time::Duration::from_mins(1));
+    Ok(Says::Nothing)
+}
+
+const HANDLERS: [(&str, Handler); 11] = [
+    ("greets", Handler::WithoutStore(greets)),
+    ("breaks", Handler::WithoutStore(breaks)),
+    ("guards", Handler::WithoutStore(guards)),
+    ("counts", Handler::WithStore(counts)),
+    ("tells", Handler::WithoutStore(tells)),
+    ("sleeps", Handler::WithoutStore(sleeps)),
+    ("dawdles", Handler::WithoutStore(dawdles)),
+    ("panics", Handler::WithoutStore(panics)),
+    ("starts", Handler::WithoutStore(starts)),
+    ("leaves", Handler::WithoutStore(leaves)),
+    (
+        "leaves-and-panics",
+        Handler::WithoutStore(leaves_and_panics),
+    ),
+];
+
+fn with_handlers(factory: Factory, names: &str) -> Factory {
+    names.split(',').fold(factory, |factory, name| {
+        match HANDLERS.iter().find(|(known, _)| *known == name) {
+            Some((_, handler)) => factory.on_hook(name, *handler),
+            None => factory,
+        }
+    })
+}
+
+fn sleeps(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    if matches!(event.moment, Moment::BeforeTool(_)) {
+        std::thread::sleep(std::time::Duration::from_mins(1));
+    }
+    Ok(Answer::Nothing)
+}
+
+fn dawdles(_: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    Ok(Answer::Nothing)
+}
+
+fn panics(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match &event.moment {
+        Moment::BeforeTool(call) => {
+            let command = call.input["command"].as_str().unwrap_or_default();
+            Answer::ForAgent(command[..INSIDE_THE_FIRST_LETTER].to_owned())
+        }
+        _ => Answer::Nothing,
+    })
+}
+
+const INSIDE_THE_FIRST_LETTER: usize = 1;
+
+fn starts(_: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
     loop {
-        std::thread::park();
+        std::process::Command::new("sh")
+            .args(["-c", STARTS_ONE_IN_A_SESSION_OF_ITS_OWN])
+            .current_dir(hand.state_dir())
+            .status()?;
     }
 }
 
-fn with_handlers(factory: Factory) -> Factory {
-    factory
-        .on_hook("greets", Handler::WithoutStore(greets))
-        .on_hook("breaks", Handler::WithoutStore(breaks))
-        .on_hook("guards", Handler::WithoutStore(guards))
-        .on_hook("counts", Handler::WithStore(counts))
-        .on_hook("tells", Handler::WithoutStore(tells))
+const STARTS_ONE_IN_A_SESSION_OF_ITS_OWN: &str =
+    "echo $$ >> started; setsid sh -c 'echo $$ >> started; exec sleep 60' & exec sleep 60";
+
+fn leaves(_: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    std::process::Command::new("sh")
+        .args(["-c", LEAVES_ONE_HOLDING_THE_HOOKS_OUTPUT])
+        .current_dir(hand.state_dir())
+        .status()?;
+    Ok(Answer::ForAgent(String::from("leaves one running")))
+}
+
+const LEAVES_ONE_HOLDING_THE_HOOKS_OUTPUT: &str = "sleep 60 & echo $! >> started";
+
+fn leaves_and_panics(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    leaves(event, hand)?;
+    panics(event, hand)
 }
 
 fn greets(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
