@@ -52,10 +52,12 @@ fn parse_time(text: &str) -> Result<Duration, String> {
 }
 
 fn main() -> ExitCode {
+    let revision = wf::revision!();
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_none_or(|first| first != REHEARSE) {
-        return factory().main();
+        return factory().main(revision);
     }
+    revision.names_this_program();
     match rehearse(&Rehearse::parse_from(args)) {
         Ok(code) => code,
         Err(error) => {

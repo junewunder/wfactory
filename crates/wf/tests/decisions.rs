@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use store::Store;
+use test_services::command_in_world;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
     Acting, Grantable, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef, Runs, Tracker, Up,
@@ -148,7 +149,7 @@ impl Fixture {
 }
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()

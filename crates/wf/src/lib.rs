@@ -57,6 +57,8 @@ pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
     KeyBuilder, Trust, Writer,
 };
+#[doc(hidden)]
+pub use checked_out;
 pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
@@ -77,6 +79,7 @@ pub use lane::{
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
 pub use serde_json::{Value, json};
+pub use store::Revision;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR, FlakyTest,
@@ -87,7 +90,18 @@ pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
-pub fn plain_main() -> ExitCode {
+#[macro_export]
+macro_rules! revision {
+    () => {
+        $crate::Revision::of_wf($crate::checked_out::commit!())
+    };
+}
+
+#[cfg(test)]
+const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
+
+pub fn plain_main(revision: Revision) -> ExitCode {
+    revision.names_this_program();
     let cli = match meant::matches(Cli::command(), std::env::args_os())
         .and_then(|matches| Cli::from_arg_matches(&matches))
     {

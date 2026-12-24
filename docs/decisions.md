@@ -20,6 +20,20 @@ wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by 
 `machines` depends on nothing that does I/O, so a state machine cannot read a file or a clock.
 The compiler enforces the layering, so no reviewer has to.
 
+### A program takes the commit in, and hands it to the libraries when it starts
+
+A library that holds the commit compiles again at every commit, and so does everything that depends on it.
+A build script of the package `wf` would do the same, since cargo runs it for the library and the program alike.
+So `wf::revision!()` puts the commit in the program that calls it, and includes the files of git that change with it, so that cargo compiles that program again and nothing else.
+`Factory::main` asks for the revision, since a default would let `--version` leave the commit out unseen.
+A packed branch without a log changes no file cargo could watch, so there the program does not compile: a stale commit would look like a true one.
+
+### A program compiles again where its checkout was copied or moved
+
+Cargo keeps the files of git by their absolute path, so a checkout copied or moved with its `target` would look built, and name the commit of the old place.
+So `.cargo/config.toml` puts the checkout's own path in a variable the program reads, and cargo compiles the program again where the path differs.
+The cost: cargo reads that file from the directory it runs in, so `--manifest-path` from outside the checkout misses a copy.
+
 ### No comments in Rust code
 
 After Lauren Tan's talk "All Code Is Slop (Except Mine)".
@@ -344,6 +358,29 @@ The program knows both from its wait and hands them to a second check, so a vali
 That two claims contradict each other no program can tell.
 The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
 Whoever asks the question splits it, in the payload, so a replay files the same units.
+
+### A claim is due when what its evidence says changed, not when the commit did
+
+Every landing moves the tip, so a comparison of commits would ask everything again each time.
+A quote still holds where its lines moved within the file, and a search is compared without line numbers, since lines added above change those.
+A search whose folder is gone can find nothing whatever the repository holds, so its claim is due rather than current.
+A claim that fails at its own commit reads unknown: with nothing that once held, there is no change to name.
+Unknown claims are shown and not asked again, since a new session would meet the same missing commit or object.
+
+### A record asked again only grows, and each new claim carries its own commit
+
+Moving the whole record to the new commit would need new evidence for claims nobody looked at, if only for their line numbers.
+So a new claim says which commit it was read at, and names the claim it replaces.
+The old one stays word for word, and a check can compare the two files and still prove the old claim at its own commit.
+The link is on the successor because a mark on the old claim would change it.
+
+### The unit works out again which claims are due, at the commit it starts from
+
+A question can wait in the queue while its change is undone or another lands.
+The claims in its payload say why it was filed, and are what a dropped question is compared by: the owner is not asked twice about one change.
+A record that cites a due claim waits for the cited record's question, or its session would find out the same thing twice.
+It waits in its own program because a need on a dropped unit is never met: after a drop, the one that waits finds its own evidence.
+A new claim that is already due is refused, since the next pass would ask about it again.
 
 ## Storage and logging
 
@@ -930,6 +967,22 @@ A port cannot send itself SIGKILL by accident, so that is read as memory running
 A difference already found stands.
 The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
+### The second run of an original has its clock moved
+
+Two runs a moment apart read the same date, so a function that asks what day it is looks stable, and hash seeds do not change that.
+The clock is moved under Python, where every way to read the time ends, because a patch in Python misses the modules written in C.
+A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
+When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
+
+### A recording depends on whole files along the imports
+
+Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
+So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
+A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Folders behind links count too.
+Data files the library reads, installed packages and environment variables are not covered.
+The cost: an edit to an unrelated function in one of those files asks for the recording again.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
@@ -1192,6 +1245,14 @@ An arm's fingerprint leaves slots out, because they change nothing a session is 
 The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end.
 Given up: waiting checks start in no fixed order.
 
+### A test's jobs are admitted in the test's folder, and `job room` says so
+
+Every test's job took the lock real lanes wait for, and a real job that started changed what a waiting test said.
+`WF_ADMISSION_DIR` moves the lock, the reservations beside it and the count together, since a moved lock alone still counts every job.
+A job is marked with where it was admitted under a name of its own: a real job may be given the setting for the tests it runs.
+wf cannot tell a test's folder from another, so it shows the setting instead of refusing it, and admits nothing when the folder cannot be used.
+Given up: a real factory does not count what tests promised, only the memory they use.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow.
@@ -1202,11 +1263,12 @@ Given up: a stall under a second, and the count of a follower that dies, or read
 ### The harness's tests run their jobs from a stand-in for systemd
 
 A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
-The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
-One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+The tests of `crates/harness` ask what a program does, so a python program runs their jobs.
+Each call starts Python anew, so it imports one compiled module all tests share, without the slow `json`.
+One table of jobs runs on it and on real systemd, or it could drift.
 A job waits there until its starter has ended, or a lane killed in between never logs its session.
 A memory cap is taken and not enforced, because every stack gate has one.
-A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+A fence or a user service is refused, naming the real systemd.
 
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
@@ -1531,6 +1593,15 @@ It is derived when the record is written, so a trial's frozen record gets it too
 A comment between two of the owner's counts as an earlier proposal, since the first may only be a question.
 The body is listed there too, for its options on that choice and not for the rest of what it asks.
 
+### A picture is fetched only from GitHub's own hosts, and matched by its upload's id
+
+Fetching any address in an issue would let its author make the machine call it.
+So wf takes an address only from GitHub's rendered text, only on the two hosts GitHub serves uploads from, and follows no redirect.
+The id in the trusted text and in that address must agree, so an edit made in between adds no picture.
+The address opens a private picture for some minutes, so it stays out of the journal, the log and the process list.
+A picture that cannot be had is left out and the session told so, because the text may be enough.
+The bytes are kept beside the store, which is copied whole before each move to another build.
+
 ### Two gatherings are compared by their texts
 
 A comment's creation time misses an edit, and GitHub's edited flag stays set from an edit made before the first gathering.
@@ -1743,6 +1814,15 @@ The second gate costs one gate for each that is really broken.
 On a broken branch it waits for the next round, since one that mends the branch may land first.
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
+
+### The stack lander takes a unit's pass on the same files
+
+With nothing landed since, a merge gives exactly the files its unit's check passed on: 5 of 20 stack gates in one day checked such files again.
+wf cannot tell a flag that changes nothing from one that does, so the factory says which check is the same.
+A recorded reuse of a pass is no run of its own, or it would hide a failure between the two.
+Such a landing does not show that the check can run on this machine now.
+Here `--locked` sits in the `xtask` alias: without it a unit's check mends a stale lock file and passes.
+The cost: after changing a dependency, have cargo write the lock file before `cargo xtask` runs.
 
 ### A stack without a verdict is split only once the branch gets one
 

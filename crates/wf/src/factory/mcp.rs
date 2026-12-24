@@ -318,7 +318,7 @@ impl Factory {
         let other_code = install
             .zip(os::executable().ok())
             .and_then(|(install, exe)| {
-                install.other_code_than(&checkout, store::WFACTORY_REV, &exe)
+                install.other_code_than(&checkout, store::wfactory_rev(), &exe)
             });
         let holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder();
         let session_lock = holder

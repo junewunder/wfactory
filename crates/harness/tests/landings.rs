@@ -84,7 +84,7 @@ impl Journal {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = support::wfactory();
+        let mut command = support::wfactory(self.dir.path());
         command
             .current_dir(self.dir.path())
             .env("WF_STATE_DIR", self.dir.path())
@@ -451,7 +451,7 @@ impl Journal {
     }
 
     fn gate_time_alarm(&self) -> Result<(), String> {
-        let ran = support::wfactory()
+        let ran = support::wfactory(self.dir.path())
             .current_dir(self.dir.path())
             .env("WF_STATE_DIR", self.dir.path())
             .args(["schedule", "run", "gate-time", "--json"])

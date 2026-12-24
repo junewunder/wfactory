@@ -71,7 +71,7 @@ impl Factory {
     }
 
     fn gate_jobs<'a>(
-        &self,
+        &'a self,
         store: &'a mut store::Store,
         os: &'a dyn Os,
         check: &'a lane::RunCheck,
@@ -88,6 +88,7 @@ impl Factory {
                 ..jobs::Policy::default()
             },
             check,
+            same_check: &self.stack_lander_same_check,
             env: self.passed_env(),
             output_dir: state_dir.join(lane::JOBS_DIR),
             poll: self.poll,

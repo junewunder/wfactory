@@ -515,6 +515,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         setup.settings.builds_kept_unused,
         now,
     )?;
+    crate::pictures::remove_unneeded(setup.store, &setup.state_dir, now)?;
     tidied.gave_back = crate::give_back::give_back_builds(
         &Jobs::new(setup.store, setup.os),
         setup.settings.git_limit,
@@ -1033,7 +1034,15 @@ fn take_next(
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
-    let took = kind.take(&mut take);
+    let full_before_looking_outside = if kind.takes_only_queued_units() {
+        None
+    } else {
+        take.landing_queue_full()?
+    };
+    let took = match full_before_looking_outside {
+        Some(full) => Ok(Took::Nothing(full)),
+        None => kind.take(&mut take),
+    };
     let held_elsewhere_until = match &took {
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,

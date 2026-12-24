@@ -31,10 +31,7 @@ impl GitHub {
     fn with_issue_in(world: World, asked: Value) -> GitHub {
         let github = GitHub { world };
         github.remembers_a_small_stack_gate();
-        if github.world.stand_in.is_none() {
-            github.sees_no_other_factorys_jobs();
-        }
-        github.reserves_no_memory();
+        github.keeps_no_memory_back();
         github.answers_ssh();
         github.answers_gh(asked);
         github.world.installs("claude", &github.world.worker());
@@ -138,22 +135,7 @@ exit $status"#
         );
     }
 
-    fn sees_no_other_factorys_jobs(&self) {
-        let world = &self.world;
-        let systemctl = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join("systemctl"))
-            .find(|program| program.is_file())
-            .expect("systemctl is on the PATH");
-        world.installs(
-            "systemctl",
-            &format!(
-                "for asked; do :; done\nif [ \"$asked\" = 'wf-*.service' ]; then exit 0; fi\nexec '{}' \"$@\"",
-                systemctl.display()
-            ),
-        );
-    }
-
-    fn reserves_no_memory(&self) {
+    fn keeps_no_memory_back(&self) {
         let world = &self.world;
         std::fs::create_dir_all(world.at("config/wf")).unwrap();
         std::fs::write(world.at("config/wf/machine.toml"), "memory_reserve = 0\n").unwrap();
@@ -253,6 +235,19 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
         ] {
             std::fs::write(state.join(file), text).unwrap();
         }
+    }
+
+    pub fn renders_the_issue(&self, html: &str) {
+        let rendered = json!([{
+            "id": 42,
+            "node_id": "I_wf_42",
+            "number": 42,
+            "title": "Say hello",
+            "body": "",
+            "by": "keeper",
+            "body_html": html,
+        }]);
+        std::fs::write(self.world.at("pieces/issues"), rendered.to_string()).unwrap();
     }
 
     pub fn runs(&self, args: &[&str]) -> Command {
@@ -365,6 +360,25 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
 
     pub fn tip_of_main(&self) -> String {
         git(&self.world.at("origin.git"), &["rev-parse", "main"])
+    }
+
+    pub fn another_change_lands(&self) {
+        let elsewhere = self.world.at("elsewhere");
+        let origin = self.world.at("origin.git");
+        git(
+            &self.world.at(""),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(elsewhere.join("another.txt"), "x").unwrap();
+        git(&elsewhere, &["add", "-A"]);
+        git(&elsewhere, &["commit", "-q", "-m", "another change"]);
+        let elsewhere = elsewhere.to_str().unwrap();
+        git(&origin, &["fetch", "-q", elsewhere, "HEAD:main"]);
     }
 
     pub fn greeting_on_main(&self) -> Option<String> {

@@ -377,7 +377,7 @@ pub struct RanBytes {
     pub stderr: Vec<u8>,
 }
 
-fn ran_bytes(
+pub(crate) fn ran_bytes(
     program: &Path,
     dir: &Path,
     args: &[&str],

@@ -103,11 +103,12 @@ fn last_turns_rate_limits(history: &Path) -> RateLimits {
     limits
 }
 
-const SERVER_ENV: [&str; 6] = [
+const SERVER_ENV: [&str; 7] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
     "WF_EFFECT",
+    os::ADMISSION_DIR_ENV,
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
 ];
@@ -483,6 +484,10 @@ mod tests {
             ("WF_UNIT", "it does not know which unit it serves"),
             ("WF_ATTEMPT", "it does not know which attempt it serves"),
             ("WF_EFFECT", "it does not know which step it serves"),
+            (
+                "WF_ADMISSION_DIR",
+                "a test's checks and jobs are admitted with the machine's real ones",
+            ),
             (
                 "XDG_RUNTIME_DIR",
                 "run_check and start_job cannot reach the systemd user manager",

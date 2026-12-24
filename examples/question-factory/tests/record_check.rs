@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod due;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const EXAMPLE: &str = include_str!("../src/example.toml");
 const SPLIT_EXAMPLE: &str = include_str!("../src/split_example.toml");
@@ -12,7 +15,7 @@ const MONEY: &str = "pub fn parse_price(text: &str) -> Option<u64> {\n    text.p
 const TILL: &str = "pub fn total(text: &str) -> u64 {\n    parse_price(text).unwrap_or(0)\n}\n";
 
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     repo: PathBuf,
     commit: String,
 }
@@ -23,7 +26,7 @@ impl World {
         let repo = dir.path().canonicalize().unwrap().join("repo");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         let mut world = World {
-            _dir: dir,
+            dir,
             repo,
             commit: String::new(),
         };
@@ -57,7 +60,7 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_question-factory"))
+        command_in_world(env!("CARGO_BIN_EXE_question-factory"), self.dir.path())
             .args(args)
             .current_dir(&self.repo)
             .env("WF_STATE_DIR", self.repo.join(".wf"))
