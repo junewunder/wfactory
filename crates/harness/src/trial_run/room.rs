@@ -141,15 +141,13 @@ mod tests {
 
     #[test]
     fn a_wait_counts_until_it_ends_and_one_never_heard_of_again_until_it_was_last_heard() {
-        use tracing_subscriber::layer::SubscriberExt;
-
         let state = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
         let mins = SignedDuration::from_mins;
         let (layer, guard) = logdb::open(&wf::log_path(state.path()), "made-up".into(), |error| {
             panic!("{error}")
         })
         .unwrap_or_else(|error| panic!("{error}"));
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             tracing::info!(name: "job.waits_for_room", wait = "over", waited_ms = 0, "job.waits_for_room");
             tracing::info!(name: "job.found_room", wait = "over", waited_ms = 240_000, "job.found_room");
             tracing::info!(name: "job.waits_for_room", wait = "open", waited_ms = 120_000, "job.waits_for_room");

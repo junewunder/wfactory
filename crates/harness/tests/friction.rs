@@ -5,7 +5,6 @@ use std::process::{Command, Output};
 
 use rusqlite::{Connection, params};
 use test_services::command_in_world;
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
 fn state_with_friction() -> tempfile::TempDir {
@@ -23,7 +22,7 @@ fn state_with_friction() -> tempfile::TempDir {
         {"type": "tool_use", "name": "Bash", "input": {"command": "just check"}}
     ]}})
     .to_string();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for (unit, job) in [(1, 10), (1, 11), (2, 12)] {
             lane::log_session_ended(&lane::SessionEnded {
                 unit: tracker::UnitId(unit),
@@ -635,7 +634,7 @@ fn state_with_offers() -> tempfile::TempDir {
         |error| panic!("{error}"),
     )
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         let named = |name: &str| json!({"name": name, "command": ["just", name]});
         let call = |tool: &str, input: Value| lane::ToolCall {
             name: lane::served_name(tool),

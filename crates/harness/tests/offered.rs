@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use support::{logged, told};
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
 const TYPED: &str = "cargo test -p lane --test pull_request_lands";
@@ -297,7 +296,7 @@ fn counted_by_friction(state: &Path, command: &str) -> bool {
     let transcript = json!({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Bash", "input": {"command": command}}
     ]}});
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         lane::log_session_ended(&lane::SessionEnded {
             unit: tracker::UnitId(1),
             attempt: 2,

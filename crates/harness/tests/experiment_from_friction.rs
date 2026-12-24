@@ -6,7 +6,6 @@ use std::process::{Command, Output};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use test_services::command_in_world;
-use tracing_subscriber::layer::SubscriberExt;
 
 const HOME_PATH: &str = "/home/made-up/checks.log";
 const WITH_THE_FRICTION: [(i64, i64); 6] = [(1, 1), (1, 2), (2, 4), (3, 5), (4, 7), (4, 8)];
@@ -45,7 +44,7 @@ impl Factory {
             panic!("{error}")
         })
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             for (unit, job) in WITH_THE_FRICTION {
                 for _ in 0..times(job) {
                     logs_session(unit, job, &format!("just check > {HOME_PATH}"));

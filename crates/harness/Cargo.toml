@@ -41,5 +41,6 @@ wf.workspace = true
 synthetic.workspace = true
 tempfile.workspace = true
 test-github.workspace = true
+test-log.workspace = true
 test-services.workspace = true
 tracing-subscriber.workspace = true

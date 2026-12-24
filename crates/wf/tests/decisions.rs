@@ -8,7 +8,6 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use store::Store;
 use test_services::command_in_world;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
     Acting, Grantable, LimitChanged, NewGoal, NewGoalLane, NewQuestion, OWNER_ACTOR, OwnerAction,
     QuestionId, QuestionRef, Runs, Tracker, Up, log_limit_changed,
@@ -45,7 +44,7 @@ impl Fixture {
         let (layer, guard) =
             logdb::open(&log, format!("command-{second}"), |error| panic!("{error}")).unwrap();
         let acting = Acting::new(by, why).unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             act(&mut self.store, &acting);
         });
         drop(guard);

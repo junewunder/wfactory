@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 
 use super::assignment::Reason;
@@ -447,26 +446,15 @@ fn an_empty_body_with_one_comment_is_accepted() {
     assert_eq!(read.comments[0].body, "Say goodbye instead.");
 }
 
-fn keep_every_callsite_interesting() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
-    });
-}
-
 #[test]
 fn the_claimed_issue_is_gathered_with_who_wrote_each_comment_and_when() {
-    keep_every_callsite_interesting();
     let fake = FakeGh::new(&raw_answer(&["wf-ready"]));
     fake.holds("o/r/40", &parent_answer());
 
     let log = fake.dir.path().join("log.db");
     let (layer, guard) =
         logdb::open(&log, "intake".into(), |error| panic!("cannot log: {error}")).unwrap();
-    let gathered =
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-            fake.gathers().unwrap()
-        });
+    let gathered = test_log::captured_by(layer, || fake.gathers().unwrap());
     drop(guard);
     let reviewed = logdb::Reader::open(&log, None)
         .unwrap()

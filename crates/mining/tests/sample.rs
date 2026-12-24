@@ -6,7 +6,6 @@ use std::path::Path;
 use mining::{FrictionName, MAX_SAMPLED_SESSIONS, StateLog, friction};
 use regex::Regex;
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 type ToolCall = (&'static str, Value);
 
@@ -31,7 +30,7 @@ fn logged(sessions: &[Vec<ToolCall>]) -> (tempfile::TempDir, StateLog) {
         |error| panic!("{error}"),
     )
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for (job, calls) in (10..).zip(sessions) {
             let transcript: Vec<String> = calls
                 .iter()

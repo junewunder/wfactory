@@ -104,7 +104,6 @@ pub(crate) fn stop_left_running(
 #[cfg(test)]
 mod tests {
     use os::{Call, Observed, Scripted};
-    use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
 
@@ -128,7 +127,7 @@ mod tests {
             panic!("{error}")
         })
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             for launched in jobs {
                 tracing::info!(name = *launched, "job.launched");
             }

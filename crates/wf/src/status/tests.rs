@@ -2603,8 +2603,6 @@ fn room_and_github_faults_start_at_the_first_wait_and_refusal() {
 
 #[test]
 fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_left_down() {
-    use tracing_subscriber::prelude::*;
-    let _outer_subscriber = tracing_subscriber::registry().set_default();
     let db = Db::new();
     let mut store = db.store();
     let run = up(&mut store, 0);
@@ -2620,7 +2618,7 @@ fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_l
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             status(&mut store, &os, at(second), None, &NO_SCOPES, None).unwrap()
         })
     };
@@ -2686,10 +2684,9 @@ fn asked_to_stay_awake(
     asked: &std::io::Result<os::Awake>,
     second: i64,
 ) {
-    use tracing_subscriber::layer::SubscriberExt;
     let log = crate::logging::log_path(db.path.parent().unwrap());
     let (layer, guard) = logdb::open(&log, job.to_string(), |error| panic!("{error}")).unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         crate::awake::log_asked(asked, "it is working", Some(job));
     });
     drop(guard);

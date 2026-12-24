@@ -3,7 +3,6 @@
 use lane::CheckRunTag;
 use mining::{After, CheckReruns, RunsNotJudged, StateLog, friction};
 use rusqlite::{Connection, params};
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::UnitId;
 
 const GATE: &str = "gate";
@@ -88,7 +87,7 @@ impl Fixture {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+        test_log::captured_by(layer, || {
             for run in runs {
                 for verdict in run.told {
                     tracing::info!(
