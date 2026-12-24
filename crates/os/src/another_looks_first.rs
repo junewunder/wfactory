@@ -101,6 +101,10 @@ impl Os for AnotherLooksFirst<'_> {
         self.os.cores()
     }
 
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        self.os.cpu_used_by_all()
+    }
+
     fn memory_held(&self, name: &JobName) -> Memory {
         self.os.memory_held(name)
     }

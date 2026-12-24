@@ -402,6 +402,9 @@ impl<'a> Keeper<'a> {
         if let Err(why) = crate::landing_watch::watch_landings(self.store, &run, now) {
             tracing::warn!(name: "keeper.landings_unread", run = run.id.0, why = %why, "keeper.landings_unread");
         }
+        if let Err(why) = crate::overload_watch::watch_load(self.store, self.os, &run, now) {
+            tracing::warn!(name: "keeper.load_unread", run = run.id.0, why = %why, "keeper.load_unread");
+        }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
             if let Err(why) = on_down() {

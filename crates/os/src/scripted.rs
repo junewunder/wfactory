@@ -76,6 +76,7 @@ struct Script {
     admission_wait: Duration,
     disk: Option<Result<Disk, String>>,
     cores: Option<Cores>,
+    cpu_used_by_all: Option<Duration>,
     held: BTreeMap<JobName, Memory>,
     cpu_used: BTreeMap<JobName, Duration>,
     held_folders: BTreeMap<JobName, Result<HeldFolder, String>>,
@@ -102,6 +103,7 @@ impl Default for Script {
             admission_wait: ADMISSION_WAIT,
             disk: None,
             cores: None,
+            cpu_used_by_all: None,
             held: BTreeMap::new(),
             cpu_used: BTreeMap::new(),
             held_folders: BTreeMap::new(),
@@ -207,6 +209,10 @@ impl Scripted {
 
     pub fn on_disk(&self, reads: impl Fn() -> Result<Disk, String> + Send + Sync + 'static) {
         self.script().hooks.on_disk = Some(Arc::new(reads));
+    }
+
+    pub fn set_cpu_used_by_all(&self, used: Duration) {
+        self.script().cpu_used_by_all = Some(used);
     }
 
     pub fn set_cores(&self, cores: Cores) {
@@ -439,6 +445,12 @@ impl Os for Scripted {
                 why: format!("{NOT_SCRIPTED} how many cores there are or how busy they are"),
             }),
         }
+    }
+
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        self.script()
+            .cpu_used_by_all
+            .ok_or_else(|| format!("{NOT_SCRIPTED} how much processor time everything used"))
     }
 
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {

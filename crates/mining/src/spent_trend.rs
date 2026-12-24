@@ -7,6 +7,7 @@ use lane::{CHECK_STEP, STACK_GATE_TAG, shell_join};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::Value;
+use tracker::{Load, LoadOver, LoadReading, load_over};
 use wf::{SignedDuration, Timestamp, UnitId};
 
 use crate::calls::StateLog;
@@ -16,6 +17,8 @@ use crate::spent_jobs::{Work, work_told_by};
 
 pub const MIN_WHOLE_RUNS: usize = 3;
 const NOT_KNOWN: &str = "not known";
+const NO_LOAD_READ: &str =
+    "since no keeper of a run here read it (it does every minute while a run is open)";
 const NONE_LANDED: &str = "none landed";
 const MS_IN_AN_HOUR: f64 = 3_600_000.0;
 const NS_IN_A_MS: u64 = 1_000_000;
@@ -144,9 +147,50 @@ pub struct RunsPerChange {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Trend {
+    pub load: LastHour,
     pub periods: Both<PeriodTrend>,
     pub checks: Vec<CheckTrend>,
     pub runs_per_landed_change: Vec<RunsPerChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "machine", rename_all = "snake_case")]
+pub enum LastHour {
+    Known(LoadOver),
+    Unknown { why: String },
+}
+
+impl LastHour {
+    fn read(conn: &Connection, now: Timestamp) -> anyhow::Result<LastHour> {
+        let mut readings = tracker::load_readings(conn)?;
+        readings.retain(|reading| {
+            reading.at <= now && now.duration_since(reading.at) <= tracker::LOAD_SHOWN_OVER
+        });
+        Ok(match (load_over(&readings, now), readings.pop()) {
+            (
+                _,
+                Some(LoadReading {
+                    load: Load::Unknown { why },
+                    ..
+                }),
+            ) => LastHour::Unknown { why },
+            (Some(over), _) => LastHour::Known(over),
+            (None, _) => LastHour::Unknown {
+                why: String::from(NO_LOAD_READ),
+            },
+        })
+    }
+
+    fn in_words(&self) -> String {
+        let said = match self {
+            LastHour::Known(over) => format!(
+                "{:.1} on average and {:.1} at most, on {} threads",
+                over.average, over.highest, over.threads
+            ),
+            LastHour::Unknown { why } => format!("{NOT_KNOWN}, {why}"),
+        };
+        format!("load over the last hour: {said}")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +476,7 @@ pub fn trend(
         std::cmp::Reverse(most)
     });
     Ok(Trend {
+        load: LastHour::read(conn, now)?,
         runs_per_landed_change: runs_per_landed_change(&periods, &checks),
         periods,
         checks,
@@ -586,7 +631,7 @@ impl Trend {
             String::from("lane time idle or held back"),
             PeriodTrend::lanes_cell,
         ));
-        let table = wf::table(&rows);
+        let table = format!("{}\n{}", wf::table(&rows), self.load.in_words());
         if too_few.is_empty() {
             return table;
         }

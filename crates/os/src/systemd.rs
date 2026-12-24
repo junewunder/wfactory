@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
+use crate::cores::{Cores, LOADAVG, ONLINE, parse_cpu_stat, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::folder_lock::read_held_folder;
 use crate::followed::Followed;
@@ -566,6 +566,13 @@ impl Os for Systemd {
 
     fn cores(&self) -> Cores {
         read_cores(&self.cores_online, &self.loadavg, self.limit)
+    }
+
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        let file = self.cgroups.join("cpu.stat");
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        parse_cpu_stat(&text)
     }
 
     fn memory_held(&self, name: &JobName) -> Memory {

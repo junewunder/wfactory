@@ -36,6 +36,7 @@ mod needs;
 mod news;
 mod opened_sessions;
 mod outside;
+mod overload_watch;
 mod plan;
 mod play;
 mod probes;
@@ -128,6 +129,10 @@ pub use crate::opened_sessions::{
     SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
 pub use crate::outside::{Outside, UnderKey, under_key};
+pub use crate::overload_watch::{
+    LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
+    OverloadWatch, load_over, load_readings, overload,
+};
 pub use crate::plan::{
     DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
 };
