@@ -458,6 +458,10 @@ fn one_fails_beside_one_that_stays() {
         assert_eq!(code, Some(1), "{said}");
         assert!(said.contains("1 of 1 runs failed"), "{said}");
 
+        let (code, said) = fixture.ran("every_third_fails --runs 200 --at-once 32 --until-fails");
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains(" runs failed: the shortest took "), "{said}");
+
         let (code, said) = fixture.ran("every_third --runs 9");
         assert_eq!(code, Some(1), "{said}");
         assert!(
