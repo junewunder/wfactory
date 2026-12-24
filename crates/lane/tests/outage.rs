@@ -6,7 +6,7 @@ use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
@@ -14,7 +14,7 @@ use lane::{
     SessionEnv, SessionRan, Stop, Transcript, Worker,
 };
 use machines::unit::State;
-use os::Observed;
+use os::{JobSpec, Observed, StartError, Unreachable};
 use support::{
     Harness, SessionPlan, ask, claimed_at, ended_by_the_limit, exited, outcome_of, quiet_crashes,
     starts_of, usage_path,
@@ -135,21 +135,16 @@ fn an_overloaded_provider_costs_no_attempt_and_each_outage_in_a_row_doubles_the_
     assert_waited(&claimed_at(&harness, next), &[1]);
 }
 
-#[test]
-fn sessions_the_service_manager_never_starts_cost_no_attempt_however_long_it_stalls() {
-    let harness = Harness::new();
-    let unit = add(&harness, "greet");
-    let stalled = usize::try_from(tracker::DEFAULT_MAX_ATTEMPTS).unwrap() + 2;
-    for _ in 0..stalled {
-        harness.plan(SessionPlan::ends(vec![Observed::NotStarted]));
-    }
-    harness.plan(SessionPlan::done("hello, world"));
-    work_until_done(&harness, unit);
-    let claims = claimed_at(&harness, unit).len();
-    assert_eq!(claims, stalled + 1);
-    assert_eq!(counted(&harness, unit, u32::try_from(claims).unwrap()), 1);
+fn starts_that_cost_every_attempt() -> usize {
+    usize::try_from(tracker::DEFAULT_MAX_ATTEMPTS).unwrap()
+}
+
+fn assert_only_the_last_session_counted(harness: &Harness, unit: UnitId, not_started: usize) {
+    let claims = claimed_at(harness, unit).len();
+    assert_eq!(claims, not_started + 1);
+    assert_eq!(counted(harness, unit, u32::try_from(claims).unwrap()), 1);
     let (_, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
-    let not_started = moves
+    let released = moves
         .iter()
         .filter(|moved| {
             moved.event == machines::unit::Event::Release
@@ -157,7 +152,94 @@ fn sessions_the_service_manager_never_starts_cost_no_attempt_however_long_it_sta
                 && moved.note.contains("the service manager did not start")
         })
         .count();
-    assert_eq!(not_started, stalled, "{moves:?}");
+    assert_eq!(released, not_started, "{moves:?}");
+}
+
+fn first_starts_fail(
+    harness: &Harness,
+    failing: usize,
+    error: impl Fn(&JobSpec) -> StartError + Send + Sync + 'static,
+) {
+    let tried = AtomicUsize::new(0);
+    harness.os.refuse_start(move |spec| {
+        (tried.fetch_add(1, Ordering::SeqCst) < failing).then(|| error(spec))
+    });
+}
+
+#[test]
+fn sessions_the_service_manager_never_starts_cost_no_attempt_however_long_it_stalls() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    let stalled = starts_that_cost_every_attempt() + 2;
+    for _ in 0..stalled {
+        harness.plan(SessionPlan::ends(vec![Observed::NotStarted]));
+    }
+    harness.plan(SessionPlan::done("hello, world"));
+    work_until_done(&harness, unit);
+    assert_only_the_last_session_counted(&harness, unit, stalled);
+}
+
+#[test]
+fn sessions_the_service_manager_gives_no_answer_about_cost_no_attempt_however_long_it_stalls() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    let stalled = starts_that_cost_every_attempt() + 2;
+    first_starts_fail(&harness, stalled, |_| {
+        StartError::Unreachable(Unreachable {
+            why: String::from("systemd-run gave no answer within 16s"),
+        })
+    });
+    harness.plan(SessionPlan::done("hello, world"));
+    work_until_done(&harness, unit);
+    assert_only_the_last_session_counted(&harness, unit, stalled);
+}
+
+#[test]
+fn sessions_whose_start_is_refused_or_never_asked_for_each_cost_an_attempt() {
+    let refused = |spec: &JobSpec| StartError::Refused {
+        name: spec.name.clone(),
+        message: String::from("the service manager could not be asked: these are only its words"),
+    };
+    let not_asked = |spec: &JobSpec| StartError::NotAsked {
+        name: spec.name.clone(),
+        message: String::from("cannot run systemd-run"),
+    };
+    let errors: [fn(&JobSpec) -> StartError; 2] = [refused, not_asked];
+    for error in errors {
+        let harness = Harness::new();
+        let unit = add(&harness, "greet");
+        first_starts_fail(&harness, usize::MAX, error);
+        work(&harness, &harness.worker, Mode::UntilEmpty);
+        let (found, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+        assert_eq!(found.state, State::Stuck, "{moves:?}");
+        assert_eq!(
+            claimed_at(&harness, unit).len(),
+            starts_that_cost_every_attempt()
+        );
+    }
+}
+
+#[test]
+fn work_a_session_submitted_is_kept_when_its_job_is_never_seen_to_start() {
+    let harness = Harness::new();
+    let unit = add(&harness, "greet");
+    harness.plan(SessionPlan {
+        then: vec![Observed::Absent],
+        ..SessionPlan::done("hello, world")
+    });
+    work(&harness, &harness.worker, Mode::UntilEmpty);
+    let how: String = harness
+        .sql()
+        .query_row(
+            "SELECT event FROM transition WHERE machine = 'job' AND to_state = 'lost'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(how, "launch_timed_out");
+    let (found, moves) = Tracker::new(&mut harness.store()).show(unit).unwrap();
+    assert_eq!(found.state, State::Done, "{moves:?}");
+    assert_eq!(claimed_at(&harness, unit).len(), 1);
 }
 
 #[test]

@@ -435,6 +435,12 @@ impl Os for Systemd {
             match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
                 Launch::Answered | Launch::FoundByName => return Ok(()),
                 Launch::Refused(ran) => refusal("systemd-run", &ran),
+                Launch::NotAsked(message) => {
+                    return Err(StartError::NotAsked {
+                        name: spec.name.clone(),
+                        message,
+                    });
+                }
             };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {

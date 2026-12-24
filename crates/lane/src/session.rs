@@ -29,8 +29,7 @@ use crate::{Cx, Error, Stop};
 use jobs::JobId;
 use tracker::{BeforeAttempt, Cause, EndedAttempt, QuestionId, Tried};
 
-const SESSION_NEVER_STARTED: &str =
-    "the service manager did not start the job of its session in time, so the session never ran";
+const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -1129,9 +1128,10 @@ impl<'a> Cx<'a> {
                 self.do_not_count(&unserved.to_string(), unserved.cause(), ran)?;
             }
             worked.unserved = Some(unserved);
-        } else if let Some(ending) = &worked.waited.job.ending
-            && ending.ended.never_started_in_time()
+        } else if worked.submitted.is_none()
             && !ask.attempt_goes_on_unserved
+            && jobs::launch_went_unanswered(self.store.sql()?, worked.waited.job.id)
+                .map_err(Error::from)?
         {
             self.do_not_count(SESSION_NEVER_STARTED, Cause::Harness, ran)?;
         } else if let Some(since) = worked.served_since(ended_at) {

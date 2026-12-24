@@ -188,6 +188,8 @@ pub enum StartError {
         "the service manager could not start {name} inside the fence outside its tree: {message}"
     )]
     SandboxRefused { name: JobName, message: String },
+    #[error("the service manager was not asked to start {name}: {message}")]
+    NotAsked { name: JobName, message: String },
     #[error(transparent)]
     Unreachable(#[from] Unreachable),
 }

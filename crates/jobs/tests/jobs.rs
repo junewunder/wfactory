@@ -463,6 +463,10 @@ fn is_followed(jobs: &mut Jobs<'_>, job: &Job) {
     );
 }
 
+fn went_unanswered(fixture: &Fixture, job: &Job) -> bool {
+    jobs::launch_went_unanswered(fixture.store().sql().unwrap(), job.id).unwrap()
+}
+
 fn lost_because(job: &Job) -> &str {
     assert_eq!(job.state, State::Lost);
     match &job.ending.as_ref().unwrap().ended {
@@ -526,6 +530,10 @@ fn a_second_launch_the_manager_refuses_is_lost_with_its_words() {
         let why = lost_because(&job);
         assert!(why.starts_with("launch_failed: "), "{why}");
         assert!(why.contains("no such directory"), "{why}");
+        assert!(
+            !went_unanswered(&manager.fixture, &job),
+            "a refusal is an answer"
+        );
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "refused"));
 }
@@ -542,6 +550,7 @@ fn a_manager_that_never_answers_ends_in_launch_failed_after_one_try_and_one_look
         );
         assert!(why.contains("no answer"), "{why}");
         assert_eq!(steps(jobs, job.id)[0].1, "launch_failed");
+        assert!(went_unanswered(&manager.fixture, &job));
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("1", "unreachable"));
 }
@@ -554,6 +563,7 @@ fn a_manager_that_answers_looks_but_no_launch_ends_in_launch_failed_after_two_tr
         let why = lost_because(&job);
         assert!(why.starts_with("launch_failed: "), "{why}");
         assert!(why.contains("tried twice"), "{why}");
+        assert!(went_unanswered(&manager.fixture, &job));
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "unreachable"));
 }
@@ -656,6 +666,7 @@ fn a_job_that_never_appears_stays_launching_until_the_timeout_then_is_lost() {
             "no start within 30s"
         )]
     );
+    assert!(went_unanswered(&fixture, &job));
 }
 
 #[test]

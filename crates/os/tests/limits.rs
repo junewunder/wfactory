@@ -169,18 +169,15 @@ fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
-fn a_hanging_systemd_run_is_an_unreachable_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let hang = script(dir.path(), "systemd-run", "exec sleep 60");
-    let os = Systemd::new().with_systemd_run(&hang).with_limit(LIMIT);
-    let spec = JobSpec {
+fn never_started_in(dir: &Path) -> JobSpec {
+    JobSpec {
         cpu_weight: None,
         sandbox: None,
         name: name(),
         command: vec![String::from("true")],
-        dir: dir.path().to_path_buf(),
+        dir: dir.to_path_buf(),
         env: BTreeMap::new(),
-        output: dir.path().join("out"),
+        output: dir.join("out"),
         memory_max: None,
         memory_needed: None,
         memory_earlier_peak: None,
@@ -189,7 +186,24 @@ fn a_hanging_systemd_run_is_an_unreachable_start() {
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,
-    };
+    }
+}
+
+fn a_missing_systemd_run_is_a_start_nobody_was_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = Systemd::new().with_systemd_run("/nonexistent/systemd-run");
+    let refused = os.start(&never_started_in(dir.path()));
+    assert!(
+        matches!(refused, Err(StartError::NotAsked { .. })),
+        "{refused:?}"
+    );
+}
+
+fn a_hanging_systemd_run_is_an_unreachable_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let hang = script(dir.path(), "systemd-run", "exec sleep 60");
+    let os = Systemd::new().with_systemd_run(&hang).with_limit(LIMIT);
+    let spec = never_started_in(dir.path());
     let (refused, took) = timed(|| os.start(&spec));
     assert!(
         matches!(refused, Err(StartError::Unreachable(_))),
@@ -224,6 +238,7 @@ fn a_missing_systemctl_is_unknown() {
 fn every_call_has_a_time_limit_and_a_bad_answer_is_never_absent() {
     a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent();
     a_hanging_systemd_run_is_an_unreachable_start();
+    a_missing_systemd_run_is_a_start_nobody_was_asked_for();
     garbage_or_a_failing_systemctl_is_unknown();
     a_missing_systemctl_is_unknown();
     a_meminfo_that_never_answers_is_unknown_within_the_limit();
