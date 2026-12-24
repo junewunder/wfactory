@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, JobId, Jobs, Request, bytes_in_words};
 use machines::Machine;
 use machines::job::State;
-use os::{JobName, Memory};
+use os::{FoundProgram, JobName, Memory};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -177,6 +177,29 @@ impl Gave {
                 format!("job {id} ended with no ending recorded"),
             ));
         };
+        if let Some(program) = jobs::program_missing(jobs.store().sql()?, job)? {
+            let path = std::env::var("PATH").ok();
+            let found = os::find_program_from(&job.spec.dir, &program, path.as_deref());
+            return Ok(match (found, &ending.ended) {
+                (FoundProgram::NotExecutable(file), _) => gave(
+                    NOT_RUN_EXIT,
+                    format!(
+                        "job {id} never ran {program}: {} is not marked executable",
+                        file.display()
+                    ),
+                ),
+                (FoundProgram::Runnable, Ended::Exited { code }) => gave(
+                    NOT_RUN_EXIT,
+                    format!(
+                        "job {id} never ran {program}: the file is there, but the system could not execute it (systemd's exit {code}, with no output). If it is a script, check that the interpreter on its first line exists"
+                    ),
+                ),
+                (FoundProgram::Runnable | FoundProgram::Nowhere, _) => gave(
+                    PROGRAM_NOT_FOUND_EXIT,
+                    format!("job {id} found no program {program}"),
+                ),
+            });
+        }
         Ok(match &ending.ended {
             Ended::Exited { code } => Gave {
                 exit_code: u8::try_from(*code).unwrap_or(u8::MAX),
@@ -197,13 +220,7 @@ impl Gave {
                 )
             }
             Ended::Stopped => gave(STOPPED_EXIT, format!("job {id} was stopped")),
-            Ended::Lost { why } => match jobs::program_missing(jobs.store().sql()?, job)? {
-                Some(program) => gave(
-                    PROGRAM_NOT_FOUND_EXIT,
-                    format!("job {id} found no program {program}"),
-                ),
-                None => gave(NOT_RUN_EXIT, format!("job {id} was lost: {why}")),
-            },
+            Ended::Lost { why } => gave(NOT_RUN_EXIT, format!("job {id} was lost: {why}")),
         })
     }
 }

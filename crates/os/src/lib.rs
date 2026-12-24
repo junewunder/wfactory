@@ -36,7 +36,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::admits::{ADMISSION_DIR_ENV, Admits, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED};
+pub use crate::admits::{
+    ADMISSION_DIR_ENV, Admits, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED,
+};
 pub use crate::another_looks_first::AnotherLooksFirst;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
 pub use crate::build::{
@@ -67,8 +69,8 @@ pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
 pub use crate::program::{
-    FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, missing_program,
-    write_program, write_program_with_mode,
+    FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, find_program_from,
+    missing_program, write_program, write_program_with_mode,
 };
 pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, ADMITTED_IN_ENV, Admission, Curve, Gate, JOB_PREFIX,

@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, Request};
-use os::{End, How, Memory, Observed, Scripted, StartError};
+use os::{End, How, JobName, Memory, Observed, Scripted, StartError};
 use store::Store;
 
 use super::{Asked, FIRST_RUN_NEED, Gave, first_run_need, tag_of_every_run};
@@ -118,6 +118,61 @@ fn a_command_that_could_not_start_exits_126_and_says_why() {
             .starts_with("exit 126: job 1 was lost: launch_failed: ")
             && said.contains("no bus")),
         "{said:?}"
+    );
+}
+
+#[test]
+fn a_program_that_was_never_executed_exits_126_and_a_203_after_output_is_the_commands_own() {
+    let os = machine_with(64 * GIB);
+    os.on_start(|_| vec![ended(How::Exited { code: 203 }, None)]);
+    let (exit, _, said) = Shell::typing(&["sh"]).runs(&os);
+    assert_eq!(exit, ExitCode::from(126));
+    assert_eq!(
+        said.as_deref(),
+        Some(
+            "exit 126: job 1 never ran sh: the file is there, but the system could not execute it (systemd's exit 203, with no output). If it is a script, check that the interpreter on its first line exists"
+        )
+    );
+
+    os.on_start(|spec| {
+        std::fs::write(&spec.output, "ran\n").unwrap();
+        vec![ended(How::Exited { code: 203 }, None)]
+    });
+    let (exit, _, said) = Shell::typing(&["sh"]).runs(&os);
+    assert_eq!((exit, said), (ExitCode::from(203), None));
+}
+
+#[test]
+fn a_launch_refused_for_its_program_exits_127_when_there_is_none_and_126_when_it_is_not_executable()
+{
+    let refused = |shell: &Shell| {
+        let os = machine_with(64 * GIB);
+        os.fail_start(StartError::Refused {
+            name: JobName::new("wf-refused-1").unwrap(),
+            message: String::from("no"),
+        });
+        let (exit, _, said) = shell.runs(&os);
+        (exit, said.unwrap())
+    };
+    assert_eq!(
+        refused(&Shell::typing(&["wf-no-such-program"])),
+        (
+            ExitCode::from(127),
+            String::from("exit 127: job 1 found no program wf-no-such-program")
+        )
+    );
+    let shell = Shell::typing(&["./notes"]);
+    let notes = shell.dir.path().join("notes");
+    std::fs::write(&notes, "").unwrap();
+    assert_eq!(
+        refused(&shell),
+        (
+            ExitCode::from(126),
+            format!(
+                "exit 126: job 1 never ran ./notes: {} is not marked executable",
+                shell.dir.path().join("./notes").display()
+            )
+        )
     );
 }
 
