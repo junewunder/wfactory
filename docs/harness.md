@@ -302,6 +302,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
+   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, or a stop.
+     `examples/hook-factory` shows each answer.
+     All handlers are heard, in the order registered.
+     Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
+     A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
+     A handler that fails refuses nothing and logs `hook.failed`.
+     `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

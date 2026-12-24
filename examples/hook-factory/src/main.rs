@@ -2,6 +2,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
+use wf::hook::{Answer, Event, Handler, Moment};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -25,6 +26,11 @@ fn main() -> ExitCode {
         .every("fails", SignedDuration::from_hours(1), fails)
         .every("traced", SignedDuration::from_secs(interval), traced)
         .probe("registry-has", SignedDuration::from_mins(1), registry_has);
+    let factory = if std::env::var_os("HOOK_HANDLERS").is_some() {
+        with_handlers(factory)
+    } else {
+        factory
+    };
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
             .command(Command::new("land").alias("lander"), count)
@@ -37,6 +43,49 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+fn with_handlers(factory: Factory) -> Factory {
+    factory
+        .on_hook("greets", Handler::WithoutStore(greets))
+        .on_hook("breaks", Handler::WithoutStore(breaks))
+        .on_hook("guards", Handler::WithoutStore(guards))
+        .on_hook("counts", Handler::WithStore(counts))
+        .on_hook("tells", Handler::WithoutStore(tells))
+}
+
+fn greets(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    hand.say("a handler's own words are no answer")?;
+    let unit = event.step.map(|step| step.unit.0);
+    Ok(Answer::ForAgent(format!(
+        "greets {} of unit {unit:?}",
+        event.session
+    )))
+}
+
+fn breaks(_: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    wf::anyhow::bail!(MISSING)
+}
+
+fn guards(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match &event.moment {
+        Moment::BeforeTool(call) if call.input["command"] == "forbidden" => {
+            Answer::Refusal(format!("{} may not run that", call.tool))
+        }
+        _ => Answer::Nothing,
+    })
+}
+
+fn counts(_: &Event, hand: &mut Hand<'_>) -> wf::anyhow::Result<Answer> {
+    let units = hand.tracker().list(None)?.len();
+    Ok(Answer::ForAgent(format!("counts {units} units")))
+}
+
+fn tells(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match event.moment {
+        Moment::Stops { .. } => Answer::ForPerson(String::from("the session stops")),
+        _ => Answer::Nothing,
+    })
 }
 
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {

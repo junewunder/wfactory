@@ -5,12 +5,13 @@ use serde_json::{Value, json};
 
 use super::Factory;
 use crate::describe::Group;
+use crate::hook::{Answer, Handler};
 use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn};
 use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 48] = [
+const EXAMPLES: [(&str, Sets); 49] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -35,6 +36,7 @@ const EXAMPLES: [(&str, Sets); 48] = [
     ("session_tools", |f| f.session_tools(false)),
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
+    ("hooks", |f| f.on_hook("greets", greets())),
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),
@@ -129,6 +131,10 @@ fn works_nothing(_: &mut lane::Cx<'_>, _: &tracker::Unit) -> Result<lane::Outcom
 
 fn said_nothing(_: &str) -> Result<tracker::Probing, String> {
     Err(String::from("nothing"))
+}
+
+fn greets() -> Handler {
+    Handler::WithoutStore(|_, _| Ok(Answer::Nothing))
 }
 
 fn check(name: &str) -> lane::RunCheck {
@@ -554,6 +560,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         })
         .requires(&format!("{folder}/.ssh/{value}"))
         .built_from(&format!("{folder}/credentials/Cargo.toml"), "f")
+        .on_hook(&format!("hook {value}"), greets())
         .ground_rules(&sentence);
     let json = json_of(&factory).to_string();
     let human = human_of(&factory);
@@ -571,6 +578,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             "out/$RELEASE/**",
             "gate $RELEASE",
             "kind $SENDS_AS",
+            "hook $SENDS_AS",
             "settings",
         ] {
             assert!(said.contains(named), "{named} not in {said}");

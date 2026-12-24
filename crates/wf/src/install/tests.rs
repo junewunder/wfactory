@@ -3,6 +3,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use super::hooks::CLAUDE_SETTINGS;
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
 use crate::output::Render;
 
@@ -874,6 +875,17 @@ fn this_repos_own_mcp_json_and_launcher_are_the_ones_install_writes() {
         None,
         "run cargo run --bin wfactory -- mcp --install and commit what it writes"
     );
+    for planned in [
+        own.plan_hook_settings(&top).unwrap(),
+        own.plan_launcher(&top, super::Which::Hook).unwrap(),
+    ] {
+        assert_eq!(
+            planned.done,
+            Written::Unchanged,
+            "{}: run cargo run --bin wfactory -- mcp --install and commit what it writes",
+            planned.path.display()
+        );
+    }
 }
 
 #[test]
@@ -940,4 +952,175 @@ fn a_server_of_another_repo_goes_by_where_and_when_it_was_built() {
     let own = "../tree/target/release/gbaa-factory";
     launched.built(own, OPENS, 0);
     assert_eq!(said(&tree, &tree.join(RELEASE)), None);
+}
+
+const FROM_BEFORE_HOOKS: &str = "[ \"$1\" = hook ] && { echo unknown command >&2; exit 2; }";
+const HAS_HOOKS: &str = "";
+
+impl Launched {
+    fn hooked(&self, checkout: &Path, from: &Path, submit: Option<&str>) -> String {
+        let cargo_ran = self.dir.path().join("cargo-ran");
+        os::write_program(
+            self.dir.path().join("bin/cargo"),
+            format!("#!/bin/sh\ntouch '{}'\n", cargo_ran.display()),
+        )
+        .unwrap();
+        let hook = gbaa().claude_hook();
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", hook["command"].as_str().unwrap()])
+            .current_dir(from)
+            .env("CLAUDE_PROJECT_DIR", checkout)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.dir.path().join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env_remove("WF_SUBMIT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(submit) = submit {
+            command.env("WF_SUBMIT", submit);
+        }
+        let mut child = command.spawn().unwrap();
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n");
+        let ran = child.wait_with_output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        assert!(!cargo_ran.exists(), "a hook started cargo");
+        String::from_utf8(ran.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_hook_finds_its_checkouts_build_from_any_folder_and_builds_none() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let outside = launched.dir.path().join("bin");
+    let tree = launched.dir.path().join("tree");
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    let heard = |at: &str| format!("{at} hook claude-code heard hello\n");
+    let from_everywhere = |checkout: &Path| {
+        let said = [&main, &main.join("harness"), &outside, &tree]
+            .map(|from| launched.hooked(checkout, from, None));
+        assert!(said.iter().all(|one| *one == said[0]), "{said:?}");
+        said[0].clone()
+    };
+    assert_eq!(from_everywhere(&main), "");
+    launched.built(RELEASE, FROM_BEFORE_HOOKS, 0);
+    assert_eq!(from_everywhere(&main), "");
+    launched.built(RUNS_COPY, HAS_HOOKS, 5);
+    assert_eq!(from_everywhere(&main), heard(RUNS_COPY));
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    assert_eq!(from_everywhere(&tree), heard(RELEASE));
+    let own = "../tree/target/release/gbaa-factory";
+    launched.built(own, HAS_HOOKS, 9);
+    assert_eq!(from_everywhere(&tree), heard(own));
+    assert_eq!(from_everywhere(&main), heard(RELEASE));
+}
+
+#[test]
+fn a_hook_in_a_lanes_session_asks_only_the_runs_own_program() {
+    let launched = Launched::new();
+    let main = launched.main();
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    let submit =
+        |at: &str| lane::shell_join(&[main.join(at).display().to_string(), String::from("submit")]);
+    launched.built("the run's/factory", HAS_HOOKS, 9);
+    assert_eq!(
+        launched.hooked(&main, &main, Some(&submit("the run's/factory"))),
+        "the run's/factory hook claude-code heard hello\n"
+    );
+    launched.built("old/factory", FROM_BEFORE_HOOKS, 9);
+    for submit in [submit("old/factory"), submit("gone"), String::from("'")] {
+        assert_eq!(launched.hooked(&main, &main, Some(&submit)), "", "{submit}");
+    }
+}
+
+#[test]
+fn a_hook_launcher_that_is_gone_or_in_conflict_refuses_no_call() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let launcher = main.join("harness/hook.sh");
+    std::fs::write(&launcher, "<<<<<<< HEAD\nif then\n").unwrap();
+    assert_eq!(launched.hooked(&main, &main, None), "");
+    std::fs::remove_file(&launcher).unwrap();
+    assert_eq!(launched.hooked(&main, &main, None), "");
+}
+
+#[test]
+fn installing_hooks_keeps_everyone_elses_and_a_second_time_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    let settings = dir.path().join(CLAUDE_SETTINGS);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let theirs = json!({"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/mine/hook.sh"});
+    let own = gbaa().claude_hook();
+    let older =
+        json!({"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/harness/hook.sh old"});
+    let given = json!({
+        "model": "opus",
+        "hooks": {
+            "Notification": [{"hooks": [theirs]}],
+            "Stop": [{"hooks": [older, theirs]}, {"hooks": [older]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [theirs]}],
+        }
+    });
+    std::fs::write(&settings, given.to_string()).unwrap();
+    let installed = gbaa().write_mcp_json(dir.path()).unwrap();
+    assert_eq!(installed.hooks.done, Written::Updated);
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(!text.contains(&dir.path().display().to_string()));
+    let ours = json!({"hooks": [own]});
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({
+            "model": "opus",
+            "hooks": {
+                "Notification": [{"hooks": [theirs]}],
+                "Stop": [{"hooks": [theirs]}, ours],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [theirs]}, ours],
+                "SessionStart": [ours],
+                "UserPromptSubmit": [ours],
+                "PostToolUse": [ours],
+                "PostToolUseFailure": [ours],
+            }
+        })
+    );
+    let again = gbaa().write_mcp_json(dir.path()).unwrap();
+    assert_eq!(
+        (again.done, again.hooks.done),
+        (Written::Unchanged, Written::Unchanged)
+    );
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+}
+
+#[test]
+fn settings_that_cannot_take_hooks_or_a_hook_sh_of_someone_elses_leave_every_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    let settings = dir.path().join(CLAUDE_SETTINGS);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let refused = || {
+        let why = gbaa().write_mcp_json(dir.path()).unwrap_err().to_string();
+        assert!(why.contains("mcp --install leaves it"), "{why}");
+        assert!(!dir.path().join(MCP_JSON).exists());
+    };
+    for held in [
+        "{ nope",
+        "[]",
+        r#"{"hooks": []}"#,
+        r#"{"hooks": {"Stop": {}}}"#,
+    ] {
+        std::fs::write(&settings, held).unwrap();
+        refused();
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), held);
+    }
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::write(dir.path().join("harness/hook.sh"), "echo mine\n").unwrap();
+    refused();
+    assert!(!settings.exists());
 }

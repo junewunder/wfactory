@@ -1,0 +1,3 @@
+What changed: Every factory has a hidden command `hook`, which gives an agent app's hooks to the handlers registered with `Factory::on_hook`. `mcp --install` also writes `.claude/settings.json` and `hook.sh`, which call it.
+
+What to do: Rename a command of the factory's own that is named `hook` or has that alias: the factory refuses to start with it. To use handlers, run `mcp --install` again and commit the files it names. Without handlers there is nothing to run.
