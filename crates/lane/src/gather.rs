@@ -17,9 +17,31 @@ pub const GATHER_NAME_RULE: &str = "a gathered input's name is one file name of 
 pub struct Gathered {
     name: String,
     bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    picture_beside: Option<String>,
 }
 
 impl Gathered {
+    pub(crate) fn text(name: &str, content: &str) -> Gathered {
+        Gathered {
+            name: name.to_owned(),
+            bytes: content.len(),
+            picture_beside: None,
+        }
+    }
+
+    pub(crate) fn picture(name: &str, bytes: usize, words: &str) -> Gathered {
+        Gathered {
+            name: name.to_owned(),
+            bytes,
+            picture_beside: Some(words.to_owned()),
+        }
+    }
+
+    pub fn is_picture(&self) -> bool {
+        self.picture_beside.is_some()
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -76,6 +98,11 @@ pub fn read_first_section(read_first: &[Gathered]) -> String {
             gathered.relative_path().display(),
             gathered.bytes
         ));
+        if let Some(words) = &gathered.picture_beside {
+            section.push_str(&format!(
+                ", a picture to open and look at, linked in the text at: {words}"
+            ));
+        }
     }
     section
 }
@@ -92,10 +119,10 @@ thread_local! {
     static GATHER_FAILURES: RefCell<Option<Vec<ToolError>>> = const { RefCell::new(None) };
 }
 
-struct ToolFailures(Option<Vec<ToolError>>);
+pub(crate) struct ToolFailures(Option<Vec<ToolError>>);
 
 impl ToolFailures {
-    fn during_gather() -> Self {
+    pub(crate) fn during_gather() -> Self {
         Self(GATHER_FAILURES.replace(Some(Vec::new())))
     }
 
@@ -104,6 +131,16 @@ impl ToolFailures {
             .take()?
             .into_iter()
             .find(|error| why.contains(&error.to_string()))
+    }
+}
+
+impl ToolFailures {
+    pub(crate) fn cause_unless_it_passes(&self, why: &str) -> Result<Cause, Error> {
+        match self.in_error(why) {
+            Some(refusal) if refusal.says_nothing_about_the_work() => Err(refusal.into()),
+            Some(_) => Ok(Cause::Network),
+            None => Ok(Cause::Unclassified),
+        }
     }
 }
 
@@ -210,13 +247,7 @@ impl Cx<'_> {
                 Ok(content) => GatherRecord::Content { content },
                 Err(why) => {
                     let why = why.to_string();
-                    let cause = match failures.in_error(&why) {
-                        Some(refusal) if refusal.says_nothing_about_the_work() => {
-                            return Err(Error::from(refusal).into());
-                        }
-                        Some(_) => Cause::Network,
-                        None => Cause::Unclassified,
-                    };
+                    let cause = failures.cause_unless_it_passes(&why)?;
                     GatherRecord::Failed { why, cause }
                 }
             };
@@ -228,10 +259,7 @@ impl Cx<'_> {
                 if !self.previewing {
                     write_gathered(&workspace.path, name, &content)?;
                 }
-                Ok(Gathered {
-                    name: name.to_owned(),
-                    bytes: content.len(),
-                })
+                Ok(Gathered::text(name, &content))
             }
             GatherRecord::Failed { why, cause } => Err(Stop::GatherFailed {
                 cause,
@@ -263,7 +291,11 @@ impl Cx<'_> {
     }
 }
 
-pub(crate) fn write_gathered(work_tree: &Path, name: &str, content: &str) -> Result<(), Error> {
+pub(crate) fn write_gathered(
+    work_tree: &Path,
+    name: &str,
+    content: impl AsRef<[u8]>,
+) -> Result<(), Error> {
     let dir = gathered_dir(work_tree);
     let io = |what, path: &Path| {
         let path = path.to_path_buf();
@@ -306,21 +338,24 @@ mod tests {
     }
 
     #[test]
+    fn a_gathered_text_is_written_down_as_it_was_before_pictures() {
+        let text = Gathered::text("inputs.md", "abc");
+        assert_eq!(
+            serde_json::to_string(&text).unwrap(),
+            r#"{"name":"inputs.md","bytes":3}"#
+        );
+    }
+
+    #[test]
     fn the_section_names_each_input_by_its_path_in_the_work_tree() {
         assert_eq!(read_first_section(&[]), "");
         let section = read_first_section(&[
-            Gathered {
-                name: String::from("inputs.md"),
-                bytes: 12,
-            },
-            Gathered {
-                name: String::from("rules.md"),
-                bytes: 3,
-            },
+            Gathered::text("inputs.md", "twelve bytes"),
+            Gathered::picture("picture-1.png", 3, "Too wide: [picture]"),
         ]);
         assert_eq!(
             section,
-            "\n\nRead these first: the harness gathered them for this unit before the session started.\n- `.wf-gathered/inputs.md` (12 bytes)\n- `.wf-gathered/rules.md` (3 bytes)"
+            "\n\nRead these first: the harness gathered them for this unit before the session started.\n- `.wf-gathered/inputs.md` (12 bytes)\n- `.wf-gathered/picture-1.png` (3 bytes), a picture to open and look at, linked in the text at: Too wide: [picture]"
         );
     }
 }

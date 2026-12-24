@@ -116,7 +116,15 @@ impl Factory {
             .stack_lander
             .iter()
             .map(|(gate, _)| shown(gate, "the stack lander"));
-        owners.chain(of_scopes).chain(of_stacks).collect()
+        let counted_for_stacks = self
+            .stack_lander_same_check
+            .iter()
+            .map(|check| shown(check, "units, and a pass counts for the stack lander"));
+        owners
+            .chain(of_scopes)
+            .chain(of_stacks)
+            .chain(counted_for_stacks)
+            .collect()
     }
 
     fn jobs_shown(&self, unprinted: &Unprinted) -> Vec<JobShown> {
@@ -356,6 +364,11 @@ impl Factory {
                     gate: unprinted.prose(&gate.name),
                     commit_status: unprinted.setting(status),
                 }),
+            stack_lander_takes_passes_of: self
+                .stack_lander_same_check
+                .iter()
+                .map(|check| unprinted.prose(&check.name))
+                .collect(),
             stack_lander_resolvers: self
                 .stack_lander_resolvers
                 .iter()

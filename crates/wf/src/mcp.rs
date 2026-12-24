@@ -1309,6 +1309,14 @@ impl Server<'_> {
         for gathered in &scope.ask.read_first {
             let relative = gathered.relative_path();
             let path = scope.workspace.join(&relative);
+            if gathered.is_picture() {
+                let told = format!(
+                    "A picture, which this tool cannot show: open {} with the tool that reads files, and look at it.\n",
+                    path.display()
+                );
+                answer.push_input(&relative.display().to_string(), &told, path);
+                continue;
+            }
             match std::fs::read_to_string(&path) {
                 Ok(content) => {
                     answer.push_input(&relative.display().to_string(), &content, path);

@@ -1,6 +1,7 @@
 mod build;
 mod pool;
 mod rerun;
+mod times;
 
 use std::path::Path;
 
@@ -8,6 +9,7 @@ use anyhow::bail;
 
 use build::Executable;
 use pool::{Docs, Ended, Ran, Shape};
+use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
@@ -30,18 +32,25 @@ fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Resu
         command.env("RUST_TEST_THREADS", shape.threads.to_string());
         Docs::of(&mut command, root)
     };
-    run_them(root, &executables, &docs, shape, say)
+    let times = Times::of_the_last_run(root, &build::target_folder(root)?);
+    run_them(root, &executables, times, &docs, shape, say)
 }
 
 fn run_them(
     root: &Path,
     executables: &[Executable],
+    times: Times,
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let say = &mut |text: &str| say(&set_apart_from_the_list(text));
-    let (mut ran, docs) = pool::run_all(executables, docs, shape, say);
+    let (mut ran, docs) = pool::run_all(executables, docs, shape, &times, say);
+    if let Err(error) = times.keep(&ran) {
+        say(&format!(
+            "the times of this run could not be kept, so the next one starts its tests in an older order: {error}\n"
+        ));
+    }
     rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
     judge(root, &ran, &docs, say)
 }
@@ -190,10 +199,24 @@ mod tests {
             shape: &Shape,
             docs: &(dyn Fn() -> Docs + Sync),
         ) -> (anyhow::Result<()>, String) {
+            let (judged, said) = self.judged_with_times(shape, docs);
+            let but_the_times = said
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with(pool::TOOK))
+                .collect();
+            (judged, but_the_times)
+        }
+
+        fn judged_with_times(
+            &self,
+            shape: &Shape,
+            docs: &(dyn Fn() -> Docs + Sync),
+        ) -> (anyhow::Result<()>, String) {
             let mut said = String::new();
             let judged = run_them(
                 self.root.path(),
                 &self.executables,
+                Times::of_the_last_run(self.root.path(), self.root.path()),
                 docs,
                 shape,
                 &mut |text| said.push_str(text),
@@ -350,21 +373,41 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_source_starts_first_because_it_likely_runs_longest() {
+    fn each_executables_time_is_printed_and_the_next_gate_starts_the_longest_first() {
         let programs = Programs::new()
-            .with("short", "echo short\n")
-            .with("longer", "echo longer\n")
-            .with("longest", "echo longest\n");
-        let one_at_a_time = Shape {
-            at_once: 1,
-            threads: 1,
+            .with("slow", "sleep 0.5\n")
+            .with("short", "true\n")
+            .with("longest", &failing(&["a"], FAILS_ALONE));
+        let started_in_order = || {
+            let one_at_a_time = Shape {
+                at_once: 1,
+                threads: 1,
+            };
+            let (_, said) = programs.judged_with_times(&one_at_a_time, &|| Docs {
+                passed: true,
+                output: String::new(),
+            });
+            said.lines()
+                .filter_map(|line| line.strip_prefix(pool::TOOK)?.split_once("s: tests/"))
+                .map(|(seconds, title)| {
+                    seconds.parse::<f64>().unwrap();
+                    title.split_once(".rs").unwrap().0.to_owned()
+                })
+                .collect::<Vec<_>>()
         };
-        let (_, said) = programs.judged(&one_at_a_time);
-        let printed: Vec<&str> = said
-            .lines()
-            .filter(|line| !line.contains("Running"))
-            .collect();
-        assert_eq!(printed, ["longest", "longer", "short"]);
+        assert_eq!(
+            started_in_order(),
+            ["longest", "short", "slow"],
+            "with no times known, the longest source likely runs longest"
+        );
+        let kept = programs.root.path().join("xtask-test-times.json");
+        let mut times: std::collections::BTreeMap<String, u64> =
+            serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        assert!(times["slow/tests/slow.rs"] >= 500, "{times:?}");
+        times.insert(String::from("slow/tests/slow.rs"), 600_000);
+        times.insert(String::from("short/tests/short.rs"), 300_000);
+        std::fs::write(&kept, serde_json::to_vec(&times).unwrap()).unwrap();
+        assert_eq!(started_in_order(), ["slow", "short", "longest"]);
     }
 
     #[test]
@@ -536,6 +579,14 @@ mod tests {
             .collect();
         assert_eq!(ran, listed, "{said}");
         assert_eq!(listed.len(), 8);
+        let times = build::target_folder(root.path())
+            .unwrap()
+            .join("xtask-test-times.json");
+        let times = std::fs::read_to_string(times).unwrap();
+        assert!(
+            times.contains("\"one/tests/outside.rs\":"),
+            "each build puts an executable in a folder of its own, so times kept beside one are lost to the next gate: {times}"
+        );
     }
 
     #[test]

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use crate::{
     ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, InstallError, Installed, JobName,
-    JobSpec, Lingering, Memory, Observed, Os, Promised, Service, StartError, Unreachable,
-    fence_refusal, systemd_unit_env, systemd_unit_text,
+    JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
+    Unreachable, fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub enum Call {
 
 pub const NOT_SCRIPTED: &str = "the scripted OS was not told";
 
+pub type BeforeStart = Arc<dyn Fn(&JobSpec) + Send + Sync>;
 pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 pub type RefusesStart = Arc<dyn Fn(&JobSpec) -> Option<StartError> + Send + Sync>;
 pub type RefusesService = Arc<dyn Fn(&Call) -> Option<Unreachable> + Send + Sync>;
@@ -40,6 +41,7 @@ pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
 #[derive(Clone)]
 struct Hooks {
+    before_start: Option<BeforeStart>,
     on_start: Option<OnStart>,
     on_stop: Option<OnStop>,
     refuses_start: Option<RefusesStart>,
@@ -50,6 +52,7 @@ struct Hooks {
 impl Debug for Hooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Hooks")
+            .field("before_start", &self.before_start.is_some())
             .field("on_start", &self.on_start.is_some())
             .field("on_stop", &self.on_stop.is_some())
             .field("refuses_start", &self.refuses_start.is_some())
@@ -68,6 +71,7 @@ struct Script {
     sandboxes_refused: Option<String>,
     unreachable: Option<String>,
     available: Option<Memory>,
+    admission_wait: Duration,
     disk: Option<Result<Disk, String>>,
     cores: Option<Cores>,
     held: BTreeMap<JobName, Memory>,
@@ -88,6 +92,7 @@ impl Default for Script {
             sandboxes_refused: None,
             unreachable: None,
             available: None,
+            admission_wait: ADMISSION_WAIT,
             disk: None,
             cores: None,
             held: BTreeMap::new(),
@@ -96,6 +101,7 @@ impl Default for Script {
             lingering: None,
             started: BTreeMap::new(),
             hooks: Hooks {
+                before_start: None,
                 on_start: None,
                 on_stop: None,
                 refuses_start: None,
@@ -125,6 +131,14 @@ impl Scripted {
         let mut script = self.script();
         script.planned.remove(name);
         script.seen.insert(name.clone(), observed);
+    }
+
+    pub fn before_start(&self, happens: impl Fn(&JobSpec) + Send + Sync + 'static) {
+        self.script().hooks.before_start = Some(Arc::new(happens));
+    }
+
+    pub fn set_admission_wait(&self, wait: Duration) {
+        self.script().admission_wait = wait;
     }
 
     pub fn on_start(&self, behave: impl Fn(&JobSpec) -> Vec<Observed> + Send + Sync + 'static) {
@@ -246,6 +260,10 @@ impl Scripted {
 
 impl Os for Scripted {
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
+        let before_start = self.script().hooks.before_start.clone();
+        if let Some(happens) = before_start {
+            happens(spec);
+        }
         let mut script = self.record(Call::Start(spec.clone()))?;
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
@@ -432,23 +450,25 @@ impl Os for Scripted {
             .started
             .values()
             .filter(|spec| spec.promises())
-            .filter(|spec| {
-                matches!(
-                    script.seen.get(&spec.name),
-                    Some(Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. })
-                )
+            .filter_map(|spec| match script.seen.get(&spec.name)? {
+                Observed::NotStarted => Some((spec, false)),
+                Observed::Starting | Observed::Running { .. } | Observed::Unknown { .. } => {
+                    Some((spec, true))
+                }
+                Observed::Absent | Observed::Ended(_) => None,
             })
-            .map(|spec| Promised {
+            .map(|(spec, started)| Promised {
                 name: spec.name.clone(),
+                started,
                 memory_needed: spec.memory_needed,
                 slots: spec.slots.clone(),
-                held: script
-                    .held
-                    .get(&spec.name)
-                    .cloned()
-                    .unwrap_or_else(|| Memory::Unknown {
+                held: match script.held.get(&spec.name) {
+                    _ if !started => Memory::Known { bytes: 0 },
+                    Some(held) => held.clone(),
+                    None => Memory::Unknown {
                         why: format!("{NOT_SCRIPTED} what {} holds", spec.name),
-                    }),
+                    },
+                },
                 peak: script.peaks.get(&spec.name).copied(),
                 earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
                 earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
@@ -457,9 +477,13 @@ impl Os for Scripted {
             .collect())
     }
 
-    fn admission(&self) -> Result<Admission, Unreachable> {
-        drop(self.record(Call::Admission)?);
-        Admission::through(&self.gate, ADMISSION_WAIT)
+    fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
+        Ok(self.gate.reserved().values().cloned().collect())
+    }
+
+    fn admission(&self) -> Result<Admission, NotAdmitted> {
+        let wait = self.record(Call::Admission)?.admission_wait;
+        Admission::through(&self.gate, wait)
     }
 }
 

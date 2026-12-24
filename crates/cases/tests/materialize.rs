@@ -1200,3 +1200,16 @@ fn packing_refuses_a_drifted_or_held_out_case_and_a_directory_with_something_in_
     assert!(refused().contains("is held out"));
     assert!(!out.exists());
 }
+
+#[test]
+fn an_attempt_whose_worker_was_given_pictures_is_refused_since_a_case_holds_text_only() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", "{}")]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    fixture.sql(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (1, 1, 90, 'gather_pictures', '{\"pictures\":[]}', 0)",
+    );
+    let said = fixture.refused();
+    assert!(said.contains("was given pictures"), "{said}");
+}

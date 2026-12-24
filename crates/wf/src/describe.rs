@@ -190,6 +190,7 @@ pub struct Landing {
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
     pub stack_lander: Option<StackLanderShown>,
+    pub stack_lander_takes_passes_of: Vec<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
 }
 
@@ -653,6 +654,15 @@ impl Landing {
                 ),
             },
         ));
+        if !self.stack_lander_takes_passes_of.is_empty() {
+            rows.push(fact(
+                "earlier passes",
+                format!(
+                    "the stack lander takes a unit's pass on the same files as its gate's: {}",
+                    listed(&self.stack_lander_takes_passes_of)
+                ),
+            ));
+        }
         if !self.stack_lander_resolvers.is_empty() {
             rows.push(fact(
                 "resolvers",
