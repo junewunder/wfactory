@@ -10,6 +10,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use super::build::{self, Executable};
+use super::managers::Managers;
 use super::pool::{self, Ended, LONGER_THAN_ANY_TEST_PROGRAM, Ran};
 use super::rerun::ONE_PASSED;
 
@@ -230,7 +231,8 @@ fn run_copies(executable: &Executable, asked: &Asked) -> anyhow::Result<(Tally, 
 }
 
 fn run_alone<'a>(executable: &'a Executable, name: &str, limit: Duration) -> Ran<'a> {
-    let mut ran = pool::run_command(executable, limit, &|| {
+    let managers = Managers::none(String::from("no processor time is told of a repeated test"));
+    let mut ran = pool::run_command(executable, limit, &managers, &|| {
         let mut command = executable.command(1);
         command
             .args(["--exact", "--include-ignored", name])
