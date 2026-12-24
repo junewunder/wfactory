@@ -16,7 +16,6 @@ use crate::judged::{Coverage, Reason};
 use crate::offered::{OfferKind, Uses, counted};
 use crate::offers::once_each;
 
-const BETWEEN: &str = "..";
 const MAX_BUILDS_NAMED: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -125,7 +124,7 @@ impl FromStr for Period {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Period, String> {
-        let (from, to) = text.split_once(BETWEEN).ok_or_else(|| {
+        let (from, to) = text.split_once("..").ok_or_else(|| {
             format!("{text:?} is not a period: write FROM..TO, such as 2026-12-01..2026-12-08")
         })?;
         let period = Period {
@@ -143,7 +142,7 @@ impl FromStr for Period {
 
 impl std::fmt::Display for Period {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}{BETWEEN}{}", self.from, self.to)
+        write!(f, "{}..{}", self.from, self.to)
     }
 }
 

@@ -49,8 +49,12 @@ impl Times {
         ordered
     }
 
-    pub fn keep(mut self, ran: &[Ran<'_>]) -> std::io::Result<()> {
-        let mut millis = BTreeMap::new();
+    pub fn keep(mut self, ran: &[Ran<'_>], not_run: &[Executable]) -> std::io::Result<()> {
+        let mut millis: BTreeMap<String, u64> = not_run
+            .iter()
+            .map(|executable| self.name_of(executable))
+            .filter_map(|name| Some((name.clone(), *self.millis.get(&name)?)))
+            .collect();
         for ran in ran {
             let name = self.name_of(ran.executable);
             let took = match ran.ended {
@@ -122,7 +126,7 @@ mod tests {
                     }
                 })
                 .collect();
-            self.times().keep(&ran).unwrap();
+            self.times().keep(&ran, &[]).unwrap();
         }
 
         fn order(&self) -> Vec<&str> {

@@ -24,6 +24,10 @@ pub struct Word<'source> {
 }
 
 impl Word<'_> {
+    pub fn starts_in(&self, region: &Range<usize>) -> bool {
+        region.contains(&self.at.start)
+    }
+
     pub fn line_in(&self, source: &str) -> usize {
         source[..self.at.start].matches('\n').count() + 1
     }
