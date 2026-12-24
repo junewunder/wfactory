@@ -250,7 +250,7 @@ pub(crate) fn added_or_changed(root: &Path, base: &str, head: &str) -> anyhow::R
         .collect()
 }
 
-pub(crate) fn branch_it_merged_into(root: &Path, commit: &str) -> anyhow::Result<Option<String>> {
+pub(crate) fn parents_of(root: &Path, commit: &str) -> anyhow::Result<Vec<String>> {
     let line = answer(
         root,
         &[
@@ -261,10 +261,7 @@ pub(crate) fn branch_it_merged_into(root: &Path, commit: &str) -> anyhow::Result
             commit,
         ],
     )?;
-    Ok(match line.split_whitespace().collect::<Vec<_>>()[..] {
-        [_, first, _, ..] => Some(first.to_owned()),
-        _ => None,
-    })
+    Ok(line.split_whitespace().skip(1).map(str::to_owned).collect())
 }
 
 pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {
