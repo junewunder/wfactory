@@ -432,7 +432,12 @@ fn status_json_keeps_its_documented_shape() {
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
-    snapshot("status", &serde_json::to_value(&shown).unwrap());
+    let mut value = serde_json::to_value(&shown).unwrap();
+    let schema = &mut value["run"]["build"]["schema"];
+    assert_eq!(*schema, json!(store::SCHEMA_VERSION));
+    let same_after_every_migration = json!(1);
+    *schema = same_after_every_migration;
+    snapshot("status", &value);
 }
 
 #[test]
