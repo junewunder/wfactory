@@ -60,7 +60,7 @@ pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,
 };
-pub use crate::folder_lock::{CARGO_LOCKS, FolderHolder, HeldFolder, read_held_folder};
+pub use crate::folder_lock::{CARGO_LOCKS, FolderHolder, HeldFolder};
 pub use crate::held::{
     CGROUPS, EarlierPeak, HeldPeak, InUse, MEMORY_STAT, ReadStat, WithFiles, parse_memory_stat,
 };

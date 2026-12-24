@@ -6,6 +6,8 @@ use crate::{JobName, PROC_LOCKS, read_flock_holders, read_job_of_process};
 
 pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
+const HOLDS_A_LOCK: &str = "lock:";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderHolder {
     pub pid: u32,
@@ -70,8 +72,39 @@ fn held_by_others(
     (!held).then_some(None)
 }
 
-pub fn read_held_folder(job: &JobName) -> Result<Option<HeldFolder>, String> {
-    let readings = std::iter::repeat_with(|| std::fs::read_to_string(PROC_LOCKS));
+fn has_a_cargo_lock_open_that_it_does_not_hold(pid: u32) -> bool {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    fds.filter_map(Result::ok).any(|fd| {
+        std::fs::read_link(fd.path()).is_ok_and(|path| is_cargos_lock(&path))
+            && std::fs::read_to_string(
+                Path::new(&format!("/proc/{pid}/fdinfo")).join(fd.file_name()),
+            )
+            .is_ok_and(|told| !told.lines().any(|line| line.starts_with(HOLDS_A_LOCK)))
+    })
+}
+
+pub(crate) fn read_held_folder(
+    job: &JobName,
+    processes: Option<&[u32]>,
+) -> Result<Option<HeldFolder>, String> {
+    held_folder(job, processes, || std::fs::read_to_string(PROC_LOCKS))
+}
+
+fn held_folder(
+    job: &JobName,
+    processes: Option<&[u32]>,
+    read_every_lock_of_the_machine: impl FnMut() -> std::io::Result<String>,
+) -> Result<Option<HeldFolder>, String> {
+    if processes.is_some_and(|pids| {
+        !pids
+            .iter()
+            .any(|pid| has_a_cargo_lock_open_that_it_does_not_hold(*pid))
+    }) {
+        return Ok(None);
+    }
+    let readings = std::iter::repeat_with(read_every_lock_of_the_machine);
     let blocked = blocked_in_any_of(readings.take(READINGS_OF_LOCKS))
         .map_err(|error| format!("cannot read {PROC_LOCKS}: {error}"))?;
     for blocked in blocked {
@@ -99,10 +132,12 @@ pub fn read_held_folder(job: &JobName) -> Result<Option<HeldFolder>, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::path::Path;
 
-    use super::{FolderHolder, blocked_in_any_of, held_by_others, is_cargos_lock};
+    use super::{FolderHolder, blocked_in_any_of, held_by_others, held_folder, is_cargos_lock};
     use crate::JobName;
+    use crate::locks::READINGS_OF_LOCKS;
 
     #[test]
     fn a_blocked_process_is_found_once_though_only_some_readings_name_it() {
@@ -116,6 +151,38 @@ mod tests {
             .map(|blocked| (blocked.pid, blocked.inode))
             .collect();
         assert_eq!(found, [(51, 917)]);
+    }
+
+    #[test]
+    fn the_locks_of_the_machine_are_read_only_for_a_job_that_may_wait_for_a_build_folder() {
+        const LOOKS: usize = 50;
+        let job = JobName::new("wf-a-1").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let lock = folder.path().join(super::CARGO_LOCKS[0]);
+        let readings_in = |looks: usize, processes: Option<&[u32]>| {
+            let mut readings = 0;
+            for _ in 0..looks {
+                let seen = held_folder(&job, processes, || {
+                    readings += 1;
+                    Ok(String::new())
+                });
+                assert_eq!(seen, Ok(None));
+            }
+            readings
+        };
+        let own: Option<&[u32]> = Some(&[std::process::id()]);
+        let why = "every reading of /proc/locks holds up whoever takes a file lock on the machine";
+        assert_eq!(readings_in(LOOKS, own), 0, "no build: {why}");
+        let holds = File::create(&lock).unwrap();
+        holds.lock().unwrap();
+        assert_eq!(readings_in(LOOKS, own), 0, "it holds the folder: {why}");
+        let _waits = File::open(&lock).unwrap();
+        assert_eq!(readings_in(1, own), READINGS_OF_LOCKS, "it may wait");
+        assert_eq!(
+            readings_in(1, None),
+            READINGS_OF_LOCKS,
+            "processes that cannot be listed may wait"
+        );
     }
 
     #[test]
