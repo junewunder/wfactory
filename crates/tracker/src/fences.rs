@@ -201,7 +201,7 @@ impl Tracker<'_> {
     ) -> Result<crate::Unit, Error> {
         let mut change = self.begin()?;
         let (unit, holder) = fenced(change.sql(), id, attempt)?;
-        if unit.state == State::Parking {
+        if unit.state == State::Parking && !crate::landed_in(change.sql(), unit.id, attempt)? {
             apply(
                 &mut change,
                 unit.id,

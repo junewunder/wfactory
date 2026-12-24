@@ -270,10 +270,16 @@ fn a_claimed_unit_is_called_off_at_once_and_a_wait_that_runs_out_leaves_the_call
     wf(state_dir, &["tracker", "claim", "--holder", "by-hand"]);
     let said = String::from_utf8(wf(state_dir, &["tracker", "park", "1"]).stdout).unwrap();
     assert!(said.contains("its attempt was called off"), "{said}");
-    let late = failing(state_dir, &["tracker", "drop", "1", "--wait", "1s"]);
+    assert!(said.contains("keeps its files on its branch"), "{said}");
+    let said = String::from_utf8(wf(state_dir, &["tracker", "drop", "1"]).stdout).unwrap();
+    assert!(said.contains("work is not kept"), "{said}");
+    assert!(!said.contains("keeps its files"), "{said}");
+    wf(state_dir, &["tracker", "add", "two"]);
+    wf(state_dir, &["tracker", "claim", "--holder", "by-hand"]);
+    let late = failing(state_dir, &["tracker", "drop", "2", "--wait", "1s"]);
     let late = String::from_utf8(late.stderr).unwrap();
     assert!(late.contains("the call stands"), "{late}");
-    let shown = wf_json(state_dir, &["tracker", "show", "1"]);
+    let shown = wf_json(state_dir, &["tracker", "show", "2"]);
     assert_eq!(shown["unit"]["state"], "dropping");
 }
 

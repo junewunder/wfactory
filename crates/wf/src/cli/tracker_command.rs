@@ -393,7 +393,7 @@ pub enum TrackerCommand {
     },
     #[command(
         about = "Owner: drop a queued, claimed, stuck, parked or waiting-to-land unit for good",
-        after_help = "A unit a lane works on is called off as by tracker park, and is dropping until its lane has stopped it. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end."
+        after_help = "A dropped unit's work is not kept: its work tree and its branch are deleted, with what has not landed. tracker park keeps them. A unit a lane works on is called off, and is dropping until its lane has stopped the session and the unit's jobs. Then it is dropped and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end."
     )]
     Drop {
         #[arg(value_name = VALUE_NAME, help = UNIT)]

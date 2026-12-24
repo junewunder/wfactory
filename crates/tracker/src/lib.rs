@@ -1641,6 +1641,10 @@ fn event_after_attempt(
     ))
 }
 
+fn landed_before_called_off(ended: &str) -> String {
+    format!("its work landed before it could be called off; its attempt then ended: {ended}")
+}
+
 fn settle_called_off(
     change: &mut Change<'_>,
     unit: &Unit,
@@ -1650,6 +1654,19 @@ fn settle_called_off(
 ) -> Result<Option<Unit>, Error> {
     if !is_called_off(unit.state) {
         return Ok(None);
+    }
+    if landed_in(change.sql(), unit.id, unit.attempt)? {
+        runs::count_after_all(change.sql(), unit.id, unit.attempt)?;
+        return apply(
+            change,
+            unit.id,
+            Event::Finish,
+            holder,
+            &landed_before_called_off(note),
+            now,
+            Keeps::Nothing,
+        )
+        .map(Some);
     }
     if runs::mark_not_counted(change.sql(), unit.id, unit.attempt, note, None, now)? {
         runs::log_not_counted(unit.id, unit.attempt, note);

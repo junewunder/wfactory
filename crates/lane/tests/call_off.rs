@@ -9,7 +9,9 @@ use lane::{Clock, Cx, Mode, Outcome, Programs, Settled, Stop};
 use machines::unit::{Event, State};
 use os::Observed;
 use support::crash_points::at_no_point_and_then_every_point;
-use support::{Harness, SessionPlan, ask, exited, fix_and_check, git, remote_head, starts_of};
+use support::{
+    Harness, SessionPlan, ask, exited, fix_and_check, git, ref_of, remote_head, starts_of,
+};
 use tracker::{Tracker, Transition, Unit, UnitId};
 
 const WRONG_TRACK: &str = "it is on the wrong track";
@@ -171,8 +173,12 @@ fn an_unparked_unit_goes_on_from_its_branch_with_every_attempt_left() {
     );
 }
 
+fn branch_ref(harness: &Harness, id: UnitId) -> Option<String> {
+    ref_of(harness, &format!("refs/heads/{}", harness.branch(id.0)))
+}
+
 #[test]
-fn a_dropped_unit_is_stopped_and_ends_dropped() {
+fn a_dropped_unit_is_stopped_and_its_files_and_branch_are_gone_after_the_lanes_next_look() {
     let harness = Harness::new();
     let id = add(&harness, "wrong");
     harness.plan(runs_until_stopped("half a draft"));
@@ -185,6 +191,79 @@ fn a_dropped_unit_is_stopped_and_ends_dropped() {
         events(&harness, id),
         [Event::Claim, Event::Drop, Event::Stop]
     );
+    work_on(&harness, &*harness.clock, gives_up_on_a_lost_session);
+    assert!(!lane::work_tree(&harness.state_dir, id, 1).exists());
+    assert_eq!(branch_ref(&harness, id), None);
+}
+
+#[test]
+fn a_lane_that_tidies_after_a_gone_one_keeps_a_parked_units_files_and_commits_no_dropped_ones() {
+    for (to, kept) in [
+        (State::Parked, Some("half a draft")),
+        (State::Dropped, None),
+    ] {
+        let harness = Harness::new();
+        let claim = harness.claim("wrong");
+        let id = claim.unit.id;
+        {
+            let mut store = harness.store();
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            Cx::new(&mut setup, &claim).workspace().unwrap();
+        }
+        let tree = lane::work_tree(&harness.state_dir, id, 1);
+        std::fs::write(tree.join("draft.txt"), "half a draft").unwrap();
+        call_off(&harness, id, to);
+        harness
+            .clock
+            .advance(support::TTL + SignedDuration::from_secs(1));
+        assert_eq!(harness.expire().len(), 1);
+        let (_, log) = support::captured(|| {
+            work_on(&harness, &*harness.clock, gives_up_on_a_lost_session);
+        });
+        assert_eq!(shown(&harness, id).0.state, to);
+        assert!(!tree.exists(), "{to}");
+        assert_eq!(
+            log.named("tidy.kept_left_work").len(),
+            usize::from(kept.is_some()),
+            "{to}"
+        );
+        let draft = branch_ref(&harness, id)
+            .map(|branch| git(&harness.root, &["show", &format!("{branch}:draft.txt")]));
+        assert_eq!(draft.as_deref(), kept, "{to}");
+    }
+}
+
+#[test]
+fn a_called_off_unit_whose_landing_was_recorded_is_done_when_its_lease_lapses() {
+    fn lands_and_its_lane_dies(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+        let landed = fix_and_check(cx, unit)?;
+        assert!(matches!(landed, Outcome::Landed(_)), "{landed:?}");
+        std::panic::panic_any(support::CRASH);
+    }
+    support::quiet_crashes();
+    for to in [State::Parked, State::Dropped] {
+        let harness = Harness::new();
+        let id = add(&harness, "landed");
+        harness.plan(SessionPlan::done("hello, world"));
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            work_on(&harness, &*harness.clock, lands_and_its_lane_dies)
+        }));
+        assert!(died.is_err());
+        assert!(machines::unit::is_called_off(
+            call_off(&harness, id, to).state
+        ));
+        harness
+            .clock
+            .advance(support::TTL + SignedDuration::from_secs(1));
+        assert_eq!(harness.expire().len(), 1);
+        let (unit, moves) = shown(&harness, id);
+        assert_eq!(unit.state, State::Done, "{to}");
+        assert!(
+            moves.last().unwrap().note.contains("its work landed"),
+            "{moves:?}"
+        );
+        assert_eq!(tracker::counted_attempts(&harness.sql(), id, 1).unwrap(), 1);
+    }
 }
 
 #[test]

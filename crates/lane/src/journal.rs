@@ -526,7 +526,9 @@ impl Cx<'_> {
         let now = self.clock.now();
         let (fence, unit, attempt) = (self.fence, self.unit.id, self.attempt);
         let change = self.store.change().map_err(Error::from)?;
-        if kind != tracker::PULL_REQUEST_LANDED_STEP {
+        if kind == tracker::PULL_REQUEST_LANDED_STEP {
+            crate::fenced(fence, change.sql(), unit, attempt)?;
+        } else {
             refuse_unless_live(fence, change.sql(), unit, attempt)?;
         }
         if let Some(used_up) =

@@ -35,13 +35,12 @@ pub(super) fn wait_for_its_end(
 
 pub(super) fn said_of(unit: &Unit) -> Option<String> {
     match unit.state {
-        State::Parking | State::Dropping => Some(format!(
-            "its attempt was called off: its lane stops it, keeps its files on its branch and then the unit is {}, unless it finishes first. tracker show {} says how it ended",
-            if unit.state == State::Parking {
-                State::Parked
-            } else {
-                State::Dropped
-            },
+        State::Parking => Some(format!(
+            "its attempt was called off: its lane stops it, keeps its files on its branch and then the unit is parked, unless it finishes first. tracker show {} says how it ended",
+            unit.id
+        )),
+        State::Dropping => Some(format!(
+            "its attempt was called off: its lane stops it and then the unit is dropped, unless it finishes first. A dropped unit's work is not kept: its files and its branch are deleted. tracker show {} says how it ended",
             unit.id
         )),
         State::Done => Some(String::from(

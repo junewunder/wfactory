@@ -562,7 +562,8 @@ fn remove_left_trees(
         }
         let git = git.in_trees_of(setup.store, unit, attempt);
         let found = look.units.iter().find(|found| found.id == unit);
-        let unfinished_unit = found.is_some_and(|found| found.state != State::Done);
+        let unfinished_unit =
+            found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
         if in_work_dir
             && unfinished_unit
             && is_work_tree_root(&git, &path)
@@ -1356,9 +1357,12 @@ pub fn expire_claims_of_gone_holders(
     let expired = Tracker::new(store)
         .with_max_attempts(max_attempts)
         .expire(now, &gone)?;
-    for dropped in expired.iter().filter(|unit| unit.state == State::Dropped) {
-        if let Some(fence) = tracker::fence_of(store.sql()?, dropped.id)? {
-            let why = format!("wf unit {} was dropped", dropped.id);
+    for ended in expired
+        .iter()
+        .filter(|unit| matches!(unit.state, State::Done | State::Dropped))
+    {
+        if let Some(fence) = tracker::fence_of(store.sql()?, ended.id)? {
+            let why = format!("wf unit {} is {}", ended.id, ended.state);
             crate::draft_close::failed(store, &fence, &why, now)?;
         }
     }

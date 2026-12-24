@@ -180,6 +180,121 @@ fn a_unit_called_off_between_any_two_steps_is_done_exactly_when_its_pull_request
     }
 }
 
+fn call_off(world: &World, to: State) {
+    let mut store = world.harness.store();
+    let mut tracker = tracker::Tracker::new(&mut store);
+    let now = world.harness.clock.now();
+    let called = match to {
+        State::Dropped => tracker.drop_unit(world.id, "not this way", now),
+        _ => tracker.park(world.id, "not this way", now),
+    };
+    assert!(machines::unit::is_called_off(called.unwrap().state));
+}
+
+fn no_server_answers(world: &World) {
+    let at = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = format!("http://{at}/o/r.git");
+    support::git(&world.harness.root, &["remote", "set-url", "origin", &url]);
+}
+
+fn the_merge_is_gone_from_the_base(world: &World) {
+    support::moves_the_branch_back(&world.harness.origin);
+}
+
+#[test]
+fn a_called_off_unit_whose_pull_request_merged_is_done_though_its_last_step_fails() {
+    for fails in [no_server_answers, the_merge_is_gone_from_the_base] {
+        for to in [State::Parked, State::Dropped] {
+            let world = World::with_a("factory");
+            let harness = &world.harness;
+            harness.plan(SessionPlan::done("hello, world"));
+            std::fs::write(world.gh.state.join("checks"), PASSED_TEST).unwrap();
+            let db = harness.db.clone();
+            assert!(support::killed_after(
+                move |_| {
+                    rusqlite::Connection::open(&db)
+                        .unwrap()
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM effect WHERE kind = ?1)",
+                            [tracker::PULL_REQUEST_LANDED_STEP],
+                            |row| row.get(0),
+                        )
+                        .unwrap()
+                },
+                || world.work(&*harness.clock),
+            ));
+            call_off(&world, to);
+            fails(&world);
+            let settled = world.lane().work(Mode::UntilEmpty);
+            assert!(
+                matches!(&settled[..], [only] if matches!(only.ended, Err(Stop::Broken(_)))),
+                "{settled:?}"
+            );
+            assert_eq!(unit(harness, world.id).state, State::Done, "{settled:?}");
+            assert_eq!(
+                tracker::counted_attempts(&harness.sql(), world.id, 1).unwrap(),
+                1,
+                "{settled:?}"
+            );
+        }
+    }
+}
+
+struct LosesTheClaimOnceMerged<'w>(&'w World);
+
+impl LosesTheClaimOnceMerged<'_> {
+    fn look(&self) {
+        let World { harness, id, .. } = self.0;
+        let merged: bool = harness
+            .sql()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM effect WHERE kind = 'pull_request_merge' AND result IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if merged && unit(harness, *id).state == State::Claimed {
+            let mut store = harness.store();
+            let mut tracker = tracker::Tracker::new(&mut store);
+            let now = harness.clock.now();
+            tracker.release(*id, 1, "taken away", now).unwrap();
+            tracker.park(*id, "", now).unwrap();
+        }
+    }
+}
+
+impl Clock for LosesTheClaimOnceMerged<'_> {
+    fn now(&self) -> jiff::Timestamp {
+        self.look();
+        self.0.harness.clock.now()
+    }
+
+    fn awake(&self) -> jiff::SignedDuration {
+        self.0.harness.clock.awake()
+    }
+
+    fn sleep(&self, duration: jiff::SignedDuration) {
+        self.0.harness.clock.sleep(duration);
+    }
+}
+
+#[test]
+fn a_lane_that_lost_its_claim_after_the_merge_begins_no_landed_step() {
+    let world = World::with_a("factory");
+    world.harness.plan(SessionPlan::done("hello, world"));
+    std::fs::write(world.gh.state.join("checks"), PASSED_TEST).unwrap();
+    world.work(&LosesTheClaimOnceMerged(&world));
+    assert_eq!(world.gh.state_of(1), "MERGED");
+    assert_eq!(unit(&world.harness, world.id).state, State::Parked);
+    assert_eq!(
+        effects(&world.harness, tracker::PULL_REQUEST_LANDED_STEP),
+        0
+    );
+}
+
 const A_SETTLED_CONFLICT: [&str; 5] = [
     "pull_request_sync 1",
     "pull_request_resolve 1",
