@@ -248,6 +248,7 @@ fn what_is_named_is_what_git_then_overwrites_or_removes() {
         "git checkout --no-overlay HEAD~1 -- src",
         "git checkout -f",
         "git checkout -f other",
+        "git checkout -f --detach",
         "git checkout -fB fresh HEAD~1",
         "git switch -f other",
         "git switch --discard-changes both",
@@ -330,6 +331,44 @@ fn a_name_that_is_a_branch_a_file_or_both_is_read_as_git_reads_it() {
     fixture.in_a(&["checkout", "-q", "both"]);
     fixture.in_a(&["checkout", "-q", "main"]);
     assert_eq!(fixture.acts("git checkout -"), [switches("both")]);
+}
+
+#[test]
+fn detaching_with_no_name_leaves_the_branch_so_it_switches() {
+    let dirty = Fixture::dirty();
+    let changed = dirty.in_a(&["diff", "HEAD", "--name-only"]);
+    let changed: Vec<&str> = changed.lines().collect();
+    let on_a_branch = |fixture: &Fixture| {
+        let head = ["symbolic-ref", "--quiet", "HEAD"];
+        run("git", &fixture.a(), &head).status.success()
+    };
+    for (command, does) in [
+        ("git checkout --detach", vec![switches("HEAD")]),
+        ("git checkout -d", vec![switches("HEAD")]),
+        ("git checkout --detach --", vec![switches("HEAD")]),
+        ("git switch --detach", vec![switches("HEAD")]),
+        (
+            "git checkout -f --detach",
+            vec![discards(&changed), switches("HEAD")],
+        ),
+        (
+            "git checkout -fd --",
+            vec![discards(&changed), switches("HEAD")],
+        ),
+    ] {
+        let fixture = dirty.copied();
+        assert_eq!(fixture.acts(command), does, "{command}");
+        let ran = run("sh", &fixture.a(), &["-c", command]);
+        assert!(ran.status.success(), "{command}: {ran:?}");
+        assert!(!on_a_branch(&fixture), "{command} left HEAD on its branch");
+    }
+    for command in ["git checkout --", "git checkout --detach --no-detach"] {
+        let fixture = dirty.copied();
+        assert_eq!(fixture.does(command), Does::OnlyReads, "{command}");
+        let ran = run("sh", &fixture.a(), &["-c", command]);
+        assert!(ran.status.success(), "{command}: {ran:?}");
+        assert!(on_a_branch(&fixture), "{command} moved HEAD off its branch");
+    }
 }
 
 #[test]

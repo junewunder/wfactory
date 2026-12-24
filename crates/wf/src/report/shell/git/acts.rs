@@ -139,6 +139,14 @@ impl Look {
         }))
     }
 
+    fn names_only_head(&self, words: &Words) -> anyhow::Result<Option<Named>> {
+        if words.has("detach") {
+            Ok(self.target("HEAD", words)?.map(Named::Switch))
+        } else {
+            Ok(Some(Named::Nothing))
+        }
+    }
+
     fn names_for_checkout(&self, words: &Words) -> anyhow::Result<Option<Named>> {
         let patch = words.has("patch");
         let files = |from, paths: &[String]| {
@@ -149,7 +157,7 @@ impl Look {
         };
         if let Some((before, after)) = words.around_the_dashes() {
             return match before {
-                [] if after.is_empty() && !patch => Ok(Some(Named::Nothing)),
+                [] if after.is_empty() && !patch => self.names_only_head(words),
                 [] => files(None, after),
                 [one] if after.is_empty() && !patch => {
                     let named = match self.target(one, words)? {
@@ -169,7 +177,7 @@ impl Look {
             return if patch {
                 files(None, &[])
             } else {
-                Ok(Some(Named::Nothing))
+                self.names_only_head(words)
             };
         };
         if let Some(tree) = self.tree(first)? {
