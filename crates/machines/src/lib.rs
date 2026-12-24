@@ -105,6 +105,7 @@ machines! {
     pub mod goal_lane;
     pub mod stand_in;
     pub mod hook_handler;
+    pub mod opened_session;
 }
 
 #[cfg(test)]

@@ -34,11 +34,7 @@ pub fn told(
     queues: &[IssueQueue],
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Answer> {
-    let database = hand.state_dir().join(DATABASE_FILE);
-    if !database.exists() {
-        return Ok(Answer::Nothing);
-    }
-    let mut store = Store::open_to_read(&database)?;
+    let mut store = Store::open_to_read(&hand.state_dir().join(DATABASE_FILE))?;
     let kept = KeptForSession::in_folder(hand.state_dir(), DIR, &event.session);
     let mut last_told: LastTold = kept.read().unwrap_or_else(|error| {
         tracing::warn!(name: "issue_news.told_unread", error = format!("{error:#}"), "issue_news.told_unread");

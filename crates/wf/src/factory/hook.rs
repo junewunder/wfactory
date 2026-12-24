@@ -9,15 +9,18 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
+use crate::commands::DATABASE_FILE;
 use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
+use crate::opened::{Mark, Opened};
 use crate::output;
 use crate::start::{self, Asked, LINES_WAIT, LeftOut, Start, StartLine, StartText};
 
 const START_TEXT: &str = "start text";
+const OPENED_SESSION: &str = "opened_session";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
@@ -71,11 +74,10 @@ impl Factory {
     }
 
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
-        if self.hooks.is_empty()
-            && self.guards.is_empty()
-            && self.start_lines.is_empty()
-            && self.queues_to_tell_of().is_empty()
-        {
+        let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
+        let answers_nothing =
+            self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty();
+        if in_a_lane && answers_nothing {
             return ExitCode::SUCCESS;
         }
         if let Err(error) = self.hear(args, global) {
@@ -99,19 +101,30 @@ impl Factory {
         let named = self.issues_to_tell_of(&event);
         let judging = self.judge(&event, global, limit);
         let judged = LazyCell::new(move || judging.judged());
-        if self.hooks.is_empty()
-            && named.is_empty()
-            && !self.tells_the_start(&event.moment)
-            && judged.has_nothing_to_log()
-        {
+        let asks_no_other =
+            self.hooks.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
+        let opened = Opened::by_a_hook(&event);
+        if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
             return Ok(());
         }
         let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
+        let mark = opened
+            .as_ref()
+            .filter(|_| !matches!(event.moment, Moment::SessionStarts(_) | Moment::SessionEnds))
+            .and_then(|opened| opened.fresh_mark(&state_dir, crate::now()));
+        if asks_no_other && mark.is_some() && judged.has_nothing_to_log() {
+            return Ok(());
+        }
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
         }
-        crate::run_in(&state_dir, global, "hook", |state_dir, clock, _| {
-            let _entered = span_of(&event).entered();
+        let told_in_the_log = Global {
+            quiet: true,
+            ..global.clone()
+        };
+        crate::run_in(&state_dir, &told_in_the_log, "hook", |state_dir, clock, _| {
+            let span = span_of(&event, mark);
+            let _entered = span.enter();
             if let Err(error) = adopted {
                 tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
             }
@@ -123,9 +136,17 @@ impl Factory {
                 .filter(|hooked| !left_out.contains(&hooked.name))
                 .collect();
             let surroundings = self.surroundings()(state_dir.to_path_buf());
+            let there_before_the_recording = state_dir.join(DATABASE_FILE).exists();
+            let tells_of_issues = !named.is_empty()
+                && there_before_the_recording
+                && !left_out.contains(ISSUE_NEWS);
+            let recording = opened.filter(|_| mark.is_none()).and_then(|opened| {
+                let top = surroundings.root.clone();
+                opened.record_beside(&event, top, state_dir, clock())
+            });
             let start_lines = self.ask_start_lines(&event, clock(), limit);
-            let issue_news = (!named.is_empty() && !left_out.contains(ISSUE_NEWS))
-                .then(|| self.ask_issue_news(named, &event, &surroundings));
+            let issue_news =
+                tells_of_issues.then(|| self.ask_issue_news(named, &event, &surroundings));
             let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
             let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
             let told_at_the_start = start_text
@@ -137,6 +158,9 @@ impl Factory {
                 .collect();
             if let Some(reply) = event.reply(&answers) {
                 output::hook_reply(&reply);
+            }
+            if let Some(id) = recording.and_then(|recording| recording.within(limit)) {
+                span.record(OPENED_SESSION, id.0);
             }
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
@@ -235,12 +259,13 @@ fn end_with_all_it_started() -> ! {
     std::process::exit(0)
 }
 
-fn span_of(event: &Event) -> tracing::Span {
+fn span_of(event: &Event, mark: Option<Mark>) -> tracing::Span {
     tracing::info_span!(
         "hook",
         app = %event.app,
         moment = <&str>::from(&event.moment),
         session = event.session,
+        opened_session = mark.map(|mark| mark.id.0),
         subagent = event.subagent,
         unit = event.step.map(|step| step.unit.0),
         attempt = event.step.map(|step| step.attempt),

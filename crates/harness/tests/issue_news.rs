@@ -14,6 +14,7 @@ use tracker::{Claim, HandOff, LanderTakes, NewUnit, On, Outside, Resume, Tracker
 use wf::{SignedDuration, Timestamp, UnitState};
 
 const REPO: &str = "acme/paper";
+const TRIES_ON_A_BUSY_MACHINE: usize = 20;
 const LEASE: SignedDuration = SignedDuration::from_hours(2);
 const PERSON: &str = "a-person";
 const BRANCH: &str = "wf/github-acme-paper-812";
@@ -107,10 +108,14 @@ fn told(world: &World, session: &str, prompt: &str) -> Vec<String> {
 }
 
 fn logged(world: &World) -> String {
+    logged_in(world, &world.at("state"))
+}
+
+fn logged_in(world: &World, state: &Path) -> String {
     let output = support::wfactory(&world.at(""))
         .args(["log", "--json"])
         .current_dir(world.repo())
-        .env("WF_STATE_DIR", world.at("state"))
+        .env("WF_STATE_DIR", state)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -489,11 +494,37 @@ fn a_session_is_told_of_a_unit_another_session_holds_and_never_of_its_own_or_in_
 }
 
 #[test]
-fn a_prompt_that_names_no_issue_opens_no_state() {
+fn a_prompt_in_a_recorded_session_opens_the_state_only_when_it_names_an_issue() {
     let world = world();
-    let state = world.at("unopened");
+    let state = world.at("new");
+    let recorded = state.join("opened-sessions");
+    for _ in 0..TRIES_ON_A_BUSY_MACHINE {
+        assert_eq!(answer(hook(&world, &state), PERSON, "Do #812"), [""; 0]);
+        if recorded.exists() {
+            break;
+        }
+    }
+    let aside = world.at("aside");
+    std::fs::rename(&recorded, &aside).unwrap();
+    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::rename(&aside, &recorded).unwrap();
+
+    let log = state.join("log.db");
     let quiet = answer(hook(&world, &state), PERSON, "Run `fold #812`");
     assert_eq!(quiet, [""; 0]);
-    assert!(!state.exists());
+    assert!(!log.exists(), "the hook opened the state to look");
     assert_eq!(answer(hook(&world, &state), PERSON, "Do #812"), [""; 0]);
+    assert!(log.exists());
+}
+
+#[test]
+fn a_first_prompt_in_a_new_state_directory_is_not_told_of_a_failure() {
+    let world = world();
+    for nth in 0..5 {
+        let state = world.at(&format!("new-{nth}"));
+        assert_eq!(answer(hook(&world, &state), PERSON, "Do #812"), [""; 0]);
+        let failed = logged_in(&world, &state);
+        assert!(!failed.contains("hook.failed"), "{failed}");
+    }
 }

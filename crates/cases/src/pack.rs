@@ -32,7 +32,7 @@ pub struct Packed {
 pub(crate) fn command() -> Command {
     Command::new("pack")
         .about("Copy what a case's worker was given into a directory that case materialize --from can read on another machine")
-        .long_about(format!("Write the case's inputs to a directory of their own, from the journal: {ASSIGNMENT_DIR}/ holds each file the attempt gathered, {GIVEN_FILE} says what its first session was given, and {GIVEN_CHECKSUM_FILE} is the checksum of {GIVEN_FILE}, as sha256sum prints it. The directory holds no repository, since git can rebuild it from the case's file, and none of the sealed check's files.\n\n{GIVEN_FILE} has the prompt as it was sent, which can name paths of this machine.\n\nIt refuses what case materialize would refuse of the journal, and a case that differs from the fingerprint in its file. The other machine needs the case's file with that fingerprint, and the commits it names."))
+        .long_about(format!("Write the case's inputs to a directory of their own, from the journal: {ASSIGNMENT_DIR}/ holds the files as the attempt's first session was given them, {GIVEN_FILE} says what its first session was given, and {GIVEN_CHECKSUM_FILE} is the checksum of {GIVEN_FILE}, as sha256sum prints it. The directory holds no repository, since git can rebuild it from the case's file, and none of the sealed check's files.\n\nA file gathered only after that session began is left out, and one gathered again keeps what that session was given. A case whose file records a fingerprint that covers later gathers keeps them, as case materialize does.\n\n{GIVEN_FILE} has the prompt as it was sent, which can name paths of this machine.\n\nIt refuses what case materialize would refuse of the journal, and a case that differs from the fingerprint in its file. The other machine needs the case's file with that fingerprint, and the commits it names."))
         .arg(id())
         .arg(Use::arg())
         .arg(
@@ -122,7 +122,7 @@ fn write_packed(
         "it is synthetic, so any checkout that has its file holds its inputs too: run case materialize there",
     )?;
     manifest.refuse_short_revisions()?;
-    let mut assignment = started_at_its_base(root, state_dir, past)?;
+    let mut assignment = started_at_its_base(root, state_dir, past, manifest.fingerprint.as_ref())?;
     let fingerprint = Fingerprint::of(root, manifest, &assignment)?;
     refuse_drift(manifest, &fingerprint)?;
     keep_the_sent_prompt(case, &mut assignment.given);
@@ -184,7 +184,7 @@ pub(crate) fn carried(
     also_told::refuse_told_otherwise(past.also_told.as_ref(), &assignment.files)?;
     refuse_given_not_as_packed(from)?;
     if journal::holds_unit(state_dir, &past.unit)? {
-        let journaled = journal::assignment(state_dir, past)
+        let journaled = journal::assignment(state_dir, past, Some(recorded))
             .with_context(|| {
                 format!(
                     "the journal holds its unit, so it must agree with {}, and it does not give the case",

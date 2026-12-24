@@ -126,10 +126,25 @@ fn stop(held_before: bool) -> Value {
 }
 
 #[test]
-fn with_no_handler_every_moment_is_quiet_and_quick_and_leaves_no_state_directory() {
+fn with_no_handler_every_moment_is_quiet_and_quick_and_a_lanes_leaves_no_state_directory() {
     let world = World::new();
+    let start = at("SessionStart", json!({"source": "startup"}));
+    let unhandled = |in_a_lane: bool, input: &Value| {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_HANDLERS");
+        if in_a_lane {
+            hook.env("WF_UNIT", "7");
+        }
+        let output = answer(hook, &input.to_string());
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+    };
+    unhandled(true, &start);
+    assert_eq!(std::fs::read_dir(world.dir.path()).unwrap().count(), 0);
     for input in [
-        at("SessionStart", json!({"source": "startup"})),
+        start,
         at("UserPromptSubmit", json!({"prompt": "hello"})),
         before("true"),
         at(
@@ -140,19 +155,13 @@ fn with_no_handler_every_moment_is_quiet_and_quick_and_leaves_no_state_directory
     ] {
         let mut quickest = Duration::MAX;
         for _ in 0..40 {
-            let mut hook = world.hook();
-            hook.env_remove("HOOK_HANDLERS");
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the test measures how long the command takes"
             )]
             let began = Instant::now();
-            let output = answer(hook, &input.to_string());
+            unhandled(false, &input);
             quickest = quickest.min(began.elapsed());
-            assert!(
-                output.stdout.is_empty() && output.stderr.is_empty(),
-                "{output:?}"
-            );
             if quickest <= Duration::from_millis(50) {
                 break;
             }
@@ -162,8 +171,6 @@ fn with_no_handler_every_moment_is_quiet_and_quick_and_leaves_no_state_directory
             "{input} took {quickest:?} at best"
         );
     }
-    assert!(!world.state_dir().exists());
-    assert_eq!(std::fs::read_dir(world.dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -236,24 +243,30 @@ fn a_state_directory_or_input_it_cannot_read_refuses_nothing_and_a_guard_without
 }
 
 #[test]
-fn a_call_no_guard_matches_is_quiet_and_leaves_no_state_directory() {
+fn a_call_no_guard_matches_is_quiet_and_a_lanes_leaves_no_state_directory() {
     let world = World::new();
-    for input in [
-        before("shred draft"),
-        before("echo 'shred --all'"),
-        at("Stop", json!({})),
-        at(
-            "PostToolUse",
-            json!({"tool_name": "Bash", "tool_input": {"command": "shred --all"}}),
-        ),
-    ] {
-        let output = answer(world.guarded(), &input.to_string());
-        assert!(
-            output.stdout.is_empty() && output.stderr.is_empty(),
-            "{output:?}"
-        );
+    for in_a_lane in [true, false] {
+        for input in [
+            before("shred draft"),
+            before("echo 'shred --all'"),
+            at("Stop", json!({})),
+            at(
+                "PostToolUse",
+                json!({"tool_name": "Bash", "tool_input": {"command": "shred --all"}}),
+            ),
+        ] {
+            let mut hook = world.guarded();
+            if in_a_lane {
+                hook.env("WF_UNIT", "7");
+            }
+            let output = answer(hook, &input.to_string());
+            assert!(
+                output.stdout.is_empty() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+        }
+        assert_eq!(world.state_dir().exists(), !in_a_lane);
     }
-    assert!(!world.state_dir().exists());
 }
 
 #[test]
@@ -323,12 +336,26 @@ fn an_edit_is_warned_about_by_where_it_is_in_the_checkout() {
 #[test]
 fn a_factory_with_no_issue_lane_never_looks_for_an_issue_a_prompt_names() {
     let world = World::new();
-    let mut hook = world.hook();
-    hook.env_remove("HOOK_HANDLERS").env("HOOK_ISSUE_NEWS", "1");
     let prompt = at("UserPromptSubmit", json!({"prompt": "Look at #812"}));
-    let output = answer(hook, &prompt.to_string());
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(!world.state_dir().exists());
+    let is_quiet = || {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_HANDLERS").env("HOOK_ISSUE_NEWS", "1");
+        let output = answer(hook, &prompt.to_string());
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    is_quiet();
+    let recorded = world.state_dir().join("opened-sessions");
+    let aside = world.dir.path().join("aside");
+    std::fs::rename(&recorded, &aside).unwrap();
+    std::fs::remove_dir_all(world.state_dir()).unwrap();
+    std::fs::create_dir(world.state_dir()).unwrap();
+    std::fs::rename(&aside, &recorded).unwrap();
+    is_quiet();
+    let left: Vec<PathBuf> = std::fs::read_dir(world.state_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(left, [recorded], "the hook opened the state to look");
 }
 
 fn why_the_one_guard_failed(world: &World) -> String {
