@@ -17,7 +17,7 @@ struct Workspace {
 #[derive(Deserialize)]
 struct Package {
     name: String,
-    manifest_path: PathBuf,
+    manifest_path: Option<PathBuf>,
     targets: Vec<Target>,
 }
 
@@ -32,7 +32,8 @@ struct Target {
 impl Package {
     fn lies_in_a_folder_named(&self, name: &str) -> bool {
         self.manifest_path
-            .parent()
+            .as_deref()
+            .and_then(Path::parent)
             .and_then(Path::file_name)
             .is_some_and(|folder| folder == name)
     }
@@ -324,6 +325,22 @@ mod tests {
             unknown.ends_with("names no package: start it with -p and one of b, c, d"),
             "{unknown}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_listing_without_manifest_paths_still_finds_a_package_by_its_name() -> wf::anyhow::Result<()>
+    {
+        let listing = r#"{"workspace_root": "/w", "packages": [{"name": "greets", "targets": [
+            {"kind": ["lib"], "name": "greets", "test": true, "src_path": "/w/src/lib.rs"}
+        ]}]}"#;
+        let packages = serde_json::from_str::<Workspace>(listing)?.packages;
+        assert_eq!(
+            choose(&packages, "-p greets --lib"),
+            Ok(["-p", "greets", "--lib"].map(String::from).into())
+        );
+        let unknown = choose(&packages, "-p w --lib").err().unwrap_or_default();
+        assert!(unknown.ends_with("one of greets"), "{unknown}");
         Ok(())
     }
 }
