@@ -42,6 +42,7 @@ mod give_back;
 mod hand_off;
 mod hand_over;
 mod ignored_files;
+mod in_flight_sessions;
 mod issue_queue;
 mod issue_titles;
 mod issues;
@@ -56,6 +57,7 @@ mod landed_change;
 mod lander;
 mod lander_of;
 mod landing_watch;
+mod latest_call;
 mod latest_checks;
 mod look_outside;
 mod looks;
@@ -172,8 +174,9 @@ pub use crate::claim_hold::{
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
-    TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
-    parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
+    TRANSCRIPT_EXTENSION, default_projects_dir, latest_stream_json_call, limit_ended_by,
+    mcp_config, parse_kept_transcript, parse_stream_json, project_dir_name, rate_limits_of,
+    transcript_files,
 };
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
@@ -210,6 +213,7 @@ pub use crate::github::{
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
+pub use crate::in_flight_sessions::{SessionInFlight, sessions_in_flight};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, in_lane_order, issue_order,
@@ -241,6 +245,7 @@ pub use crate::lander::{
 };
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::last_landing_of_any;
+pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
 pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};

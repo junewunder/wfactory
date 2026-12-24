@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::call_refused::CallRefused;
 use crate::git::ran_with_limit;
+use crate::latest_call::{CallsMade, LatestCall, events_at_the_end};
 use crate::lost_tools;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
@@ -337,6 +338,10 @@ impl Worker for ClaudeCode {
         follow_tool_calls(line, open_calls);
     }
 
+    fn latest_call(&self, output: &Path) -> Option<LatestCall> {
+        latest_stream_json_call(output)
+    }
+
     fn rate_limits(&self, line: &str) -> RateLimits {
         serde_json::from_str::<Value>(line)
             .map(|value| rate_limits_of(&value))
@@ -372,6 +377,31 @@ pub fn follow_tool_calls(line: &str, open_calls: &mut BTreeSet<String>) {
             _ => {}
         }
     }
+}
+
+pub fn latest_stream_json_call(output: &Path) -> Option<LatestCall> {
+    let mut made = CallsMade::default();
+    for event in events_at_the_end(output) {
+        let at = event["timestamp"].as_str().and_then(|at| at.parse().ok());
+        let blocks = event["message"]["content"].as_array().into_iter().flatten();
+        match event["type"].as_str() {
+            Some("assistant") => {
+                let ids = blocks
+                    .filter(|block| block["type"] == "tool_use")
+                    .map(|block| block["id"].as_str());
+                for (id, call) in ids.zip(tool_calls_on(&event)) {
+                    made.opened(id, call, at);
+                }
+            }
+            Some("user") => {
+                for id in blocks.filter_map(|block| block["tool_use_id"].as_str()) {
+                    made.ended(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    made.latest()
 }
 
 fn window_of(value: &Value) -> Option<Window> {

@@ -101,6 +101,10 @@ impl Worker for StandIn {
             ..self.0.read(output)
         }
     }
+
+    fn latest_call(&self, output: &Path) -> Option<lane::LatestCall> {
+        lane::latest_stream_json_call(output)
+    }
 }
 
 fn register_each<W: Worker + Clone + Send + Sync + 'static>(

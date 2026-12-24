@@ -14,6 +14,7 @@ use crate::command::Run;
 use crate::env_files::secrets_near;
 use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
+use crate::latest_call::LatestCall;
 use crate::missing_program::{self, NamedWorker};
 use crate::session_time::whole_session_limit;
 use crate::start::Started;
@@ -689,6 +690,9 @@ pub trait Worker {
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String>;
     fn read(&self, output: &Path) -> Transcript;
     fn hear(&self, _line: &str, _open_calls: &mut BTreeSet<String>) {}
+    fn latest_call(&self, _output: &Path) -> Option<LatestCall> {
+        None
+    }
     fn provider_link(&self, _line: &str) -> Option<ProviderLink> {
         None
     }
