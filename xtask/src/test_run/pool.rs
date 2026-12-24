@@ -46,6 +46,13 @@ impl Shape {
         }
     }
 
+    pub fn of_the_check(&self) -> Shape {
+        Shape {
+            limit: self.limit,
+            ..Shape::of(self.at_once * self.threads)
+        }
+    }
+
     pub fn alone(&self) -> Shape {
         Shape {
             at_once: 1,
@@ -423,6 +430,20 @@ mod tests {
             [1, 2, 4, 16, 24, 64].map(shape),
             [(1, 1), (1, 2), (2, 2), (8, 2), (8, 3), (8, 8)]
         );
+    }
+
+    #[test]
+    fn what_a_target_run_by_itself_costs_is_judged_with_the_threads_the_check_gives_it() {
+        for cores in 1..=64 {
+            let check = Shape::of(cores);
+            let one_target = Shape {
+                at_once: 1,
+                threads: cores,
+                limit: check.limit,
+            };
+            assert_eq!(one_target.of_the_check(), check);
+            assert_eq!(check.of_the_check().threads, check.threads);
+        }
     }
 
     #[test]

@@ -147,7 +147,7 @@ fn settle(
     let over_their_budget = budgets.refused(
         root,
         &ran,
-        |executable| pool::run(executable, shape, managers, &[]),
+        |executable| pool::run(executable, &shape.of_the_check(), managers, &[]),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
@@ -581,19 +581,14 @@ mod tests {
             }
         }
 
-        fn judged_as_one_target(&self) -> anyhow::Result<()> {
+        fn judged_as_one_target(&self, shape: &Shape) -> anyhow::Result<()> {
             let one = OneTarget {
                 budgets: self.budgets(),
                 managers: self.managers(),
                 folder: self.target.path().to_path_buf(),
                 now: NOON,
             };
-            one.run(
-                self.root.path(),
-                &self.executables,
-                &TWO_AT_ONCE,
-                &mut |_| {},
-            )
+            one.run(self.root.path(), &self.executables, shape, &mut |_| {})
         }
 
         fn starts(&self, name: &str) -> usize {
@@ -1202,7 +1197,7 @@ mod tests {
         let broken = programs.executables[0].path.display().to_string() + ".fails";
         assert!(programs.passed_before_at(NOON).is_empty());
         std::fs::write(&broken, "").unwrap();
-        programs.judged_as_one_target().unwrap_err();
+        programs.judged_as_one_target(&TWO_AT_ONCE).unwrap_err();
         std::fs::remove_file(&broken).unwrap();
         assert_eq!(programs.passed_before_at(NOON), ["tests/other.rs"]);
     }
@@ -1278,7 +1273,7 @@ mod tests {
         let mut programs = that_burns_until_trimmed();
         let file = String::from("burns/tests/burns.rs");
         assert!(programs.passed_before_at(NOON).is_empty());
-        programs.judged_as_one_target().unwrap();
+        programs.judged_as_one_target(&TWO_AT_ONCE).unwrap();
         assert_eq!(
             programs.passed_before_at(NOON),
             ["tests/burns.rs"],
@@ -1287,7 +1282,10 @@ mod tests {
 
         programs.changed_by_a_unit = Some([file.clone()].into());
         programs.added_by_a_unit = [file.clone()].into();
-        let why = programs.judged_as_one_target().unwrap_err().to_string();
+        let why = programs
+            .judged_as_one_target(&TWO_AT_ONCE)
+            .unwrap_err()
+            .to_string();
         assert!(
             why.starts_with(&format!("1 failed:\n{file}: took ")),
             "{why}"
@@ -1300,11 +1298,30 @@ mod tests {
 
         programs.changed_by_a_unit = Some([file.clone()].into());
         programs.listed.insert(file.clone(), 60);
-        programs.judged_as_one_target().unwrap();
+        programs.judged_as_one_target(&TWO_AT_ONCE).unwrap();
         programs.listed.clear();
         let burns = programs.executables[0].path.display().to_string();
         std::fs::write(format!("{burns}.trimmed"), "").unwrap();
-        programs.judged_as_one_target().unwrap();
+        programs.judged_as_one_target(&TWO_AT_ONCE).unwrap();
+    }
+
+    #[test]
+    fn a_target_that_costs_too_much_only_on_every_core_is_within_its_budget() {
+        let on_every_core = Shape {
+            at_once: 1,
+            threads: 24,
+            limit: TWO_AT_ONCE.limit,
+        };
+        for (cheap_up_to, passes) in [(3, true), (2, false)] {
+            let mut programs = Programs::new().with(
+                "crowds",
+                &format!("[ $RUST_TEST_THREADS -le {cheap_up_to} ] || {BURNS_IN_A_CHILD}\n"),
+            );
+            programs.with_no_line = FAR_LESS_THAN_THE_BURN;
+            programs.changed_by_a_unit = Some([String::from("crowds/src/lib.rs")].into());
+            let judged = programs.judged_as_one_target(&on_every_core);
+            assert_eq!(judged.is_ok(), passes, "{judged:?}");
+        }
     }
 
     #[test]
