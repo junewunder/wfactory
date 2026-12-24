@@ -437,7 +437,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 - Name the need from a peak you measured, or guess and say so.
   Never copy the cap or another command's number.
   wf replaces it with what the job shows after the settle time.
-- After the settle time, a job is held at the most its command's earlier runs used from that minute of their runs on, or at what it uses now if that is more.
+- A job counts for the memory it holds, not for the files the system keeps in memory for it while there is room.
+  `job show` gives both peaks: name a need from the one without files, and a cap from the one with them.
+  The kernel records no peak without files, so wf takes it from readings at most 10 seconds apart, by a lane or a `job wait` from launch to end.
+  A run with a longer gap counts with its files, unless another of its command's last five runs was read closely, and `job room` says when files are counted.
+- After the settle time, a job is held at the most its command's earlier runs used from that minute of their runs on, or at what it holds now if that is more.
   wf learns this only from runs followed from launch to end, by their lane or a `job wait`; a command with no such run is held at its own peak.
   Of the settled jobs held at their own peak, only the two furthest below it hold the difference back, so a fan-out of commands that each run once does not fill the room with peaks already past.
 - wf fills memory, not cores.

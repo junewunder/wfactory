@@ -3,13 +3,13 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use os::Observed;
+use os::{HeldPeak, InUse, Observed, Os, Unreachable};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use machines::Machine;
 use machines::job::State;
 
-use crate::{Error, Job, JobId, decide};
+use crate::{Error, Job, JobId, READINGS_APART, decide};
 
 pub const SEEN_EVENT: &str = "job.seen";
 pub const FOLLOWED_EVENT: &str = "job.followed";
@@ -34,11 +34,34 @@ impl Reads {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Most {
+    with_files: u64,
+    held: Option<u64>,
+}
+
+impl Most {
+    fn and(self, in_use: InUse) -> Most {
+        Most {
+            with_files: self.with_files.max(in_use.with_files),
+            held: self.held.max(in_use.held),
+        }
+    }
+
+    fn rose_from(self, written: Most) -> bool {
+        let rose = |most: u64, written: u64| most > written + written / MEMORY_RISE_WRITTEN;
+        rose(self.with_files, written.with_files)
+            || self
+                .held
+                .is_some_and(|held| written.held.is_none_or(|written| rose(held, written)))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Minute {
     minute: i64,
-    most: u64,
-    written: u64,
+    most: Most,
+    written: Most,
 }
 
 struct Followed {
@@ -68,12 +91,12 @@ pub(crate) fn read(
 ) -> Result<(), Error> {
     let in_use = match observed {
         Observed::Running {
-            memory_in_use: Some(bytes),
+            memory_in_use: Some(in_use),
             ..
-        } => Some(*bytes),
+        } => Some(*in_use),
         _ => None,
     };
-    let mut writes = Vec::new();
+    let mut writes: Vec<(i64, Most)> = Vec::new();
     let store = store_of(conn);
     let lapsed: Vec<i64> = {
         let mut all = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -93,10 +116,8 @@ pub(crate) fn read(
         });
         followed.reads.add(took);
         followed.last_read = now;
-        if let Some(bytes) = in_use {
-            for (minute, bytes) in kept_memory(&mut followed.memory, memory_minute(now), bytes) {
-                writes.push((minute, bytes));
-            }
+        if let Some(in_use) = in_use {
+            writes = kept_memory(&mut followed.memory, memory_minute(now), in_use);
         }
         lapsed
     };
@@ -105,8 +126,8 @@ pub(crate) fn read(
             unrecorded(JobId(id), &error);
         }
     }
-    for (minute, bytes) in writes {
-        keep_memory(conn, job.id, minute, bytes)?;
+    for (minute, most) in writes {
+        keep_memory(conn, job.id, minute, most)?;
     }
     let seen = decide::seen(observed);
     let last: Option<String> = conn.query_row(
@@ -131,41 +152,95 @@ pub(crate) fn read(
     Ok(())
 }
 
-fn kept_memory(memory: &mut Option<Minute>, minute: i64, bytes: u64) -> Vec<(i64, u64)> {
+fn kept_memory(memory: &mut Option<Minute>, minute: i64, in_use: InUse) -> Vec<(i64, Most)> {
     let mut writes = Vec::new();
     match memory {
         Some(kept) if kept.minute == minute => {
-            kept.most = kept.most.max(bytes);
-            if kept.most > kept.written + kept.written / MEMORY_RISE_WRITTEN {
+            kept.most = kept.most.and(in_use);
+            if kept.most.rose_from(kept.written) {
                 kept.written = kept.most;
                 writes.push((minute, kept.most));
             }
         }
         _ => {
-            if let Some(kept) = memory.filter(|kept| kept.most > kept.written) {
+            if let Some(kept) = memory.filter(|kept| kept.most != kept.written) {
                 writes.push((kept.minute, kept.most));
             }
+            let most = Most {
+                with_files: in_use.with_files,
+                held: in_use.held,
+            };
             *memory = Some(Minute {
                 minute,
-                most: bytes,
-                written: bytes,
+                most,
+                written: most,
             });
-            writes.push((minute, bytes));
+            writes.push((minute, most));
         }
     }
     writes
 }
 
-fn keep_memory(conn: &Connection, job: JobId, minute: i64, bytes: u64) -> Result<(), Error> {
+fn keep_memory(conn: &Connection, job: JobId, minute: i64, most: Most) -> Result<(), Error> {
+    let stored = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
     conn.execute(
-        "INSERT INTO job_memory (job, minute, most) VALUES (?1, ?2, ?3)
-         ON CONFLICT (job, minute) DO UPDATE SET most = max(most, excluded.most)",
-        params![job.0, minute, i64::try_from(bytes).unwrap_or(i64::MAX)],
+        "INSERT INTO job_memory (job, minute, most, held) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (job, minute) DO UPDATE SET
+           most = max(most, excluded.most),
+           held = coalesce(max(held, excluded.held), held, excluded.held)",
+        params![
+            job.0,
+            minute,
+            stored(most.with_files),
+            most.held.map(stored)
+        ],
     )?;
     Ok(())
 }
 
-pub(crate) fn unrecorded(job: JobId, error: &Error) {
+pub(crate) fn keep_held_peak(
+    os: &dyn Os,
+    job: &Job,
+    observed: &Observed,
+    now: Timestamp,
+) -> Result<(), Unreachable> {
+    let held = match observed {
+        Observed::NotStarted => 0,
+        Observed::Starting if job.state == State::Launching => 0,
+        Observed::Running {
+            memory_in_use: Some(InUse {
+                held: Some(held), ..
+            }),
+            ..
+        } => *held,
+        _ => return Ok(()),
+    };
+    let before = os.held_peak(&job.name);
+    let last_read = before.map_or(job.launched_at, |peak| peak.read_at);
+    if now.duration_since(last_read) > READINGS_APART {
+        return match before {
+            Some(_) => os.keep_held_peak(&job.name, None),
+            None => Ok(()),
+        };
+    }
+    let peak = HeldPeak {
+        bytes: before.map_or(held, |peak| peak.bytes.max(held)),
+        read_at: last_read.max(now),
+    };
+    os.keep_held_peak(&job.name, Some(peak))
+}
+
+pub(crate) fn held_peak_of_the_whole_run(
+    os: &dyn Os,
+    job: &Job,
+    ended_at: Timestamp,
+) -> Option<u64> {
+    os.held_peak(&job.name)
+        .filter(|peak| peak.bytes > 0 && ended_at.duration_since(peak.read_at) <= READINGS_APART)
+        .map(|peak| peak.bytes)
+}
+
+pub(crate) fn unrecorded(job: JobId, error: &dyn std::fmt::Display) {
     tracing::warn!(
         name: "job.read_unrecorded",
         id = job.0,
@@ -200,7 +275,7 @@ pub(crate) fn stop(conn: &Connection, job: JobId) -> Result<(), Error> {
 }
 
 fn end_following(conn: &Connection, job: JobId, followed: Followed) -> Result<(), Error> {
-    if let Some(kept) = followed.memory.filter(|kept| kept.most > kept.written) {
+    if let Some(kept) = followed.memory.filter(|kept| kept.most != kept.written) {
         keep_memory(conn, job, kept.minute, kept.most)?;
     }
     let row: Option<(String, String)> = conn

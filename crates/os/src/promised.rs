@@ -8,6 +8,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde::Serialize;
 
+use crate::held::{EarlierPeak, HeldPeak, ReadStat, WithFiles, held_in, held_or_in_use};
 use crate::reservation::{
     Reservation, Reserved, clear_in, reservations_beside, reserve_at, reserve_in,
 };
@@ -18,21 +19,24 @@ pub const MEMORY_NEEDED_ENV: &str = "WF_MEMORY_NEEDED";
 pub const SLOTS_ENV: &str = "WF_SLOTS";
 pub const MEMORY_EARLIER_PEAK_ENV: &str = "WF_MEMORY_EARLIER_PEAK";
 pub const MEMORY_EARLIER_CURVE_ENV: &str = "WF_MEMORY_EARLIER_CURVE";
+pub const MEMORY_EARLIER_HELD_ENV: &str = "WF_MEMORY_EARLIER_HELD";
 pub const LAUNCHED_AT_ENV: &str = "WF_LAUNCHED_AT";
 pub const ADMITTED_IN_ENV: &str = "WF_ADMITTED_IN";
-pub const PROMISE_ENV: [&str; 6] = [
+pub const PROMISE_ENV: [&str; 7] = [
     MEMORY_NEEDED_ENV,
     MEMORY_EARLIER_PEAK_ENV,
     MEMORY_EARLIER_CURVE_ENV,
+    MEMORY_EARLIER_HELD_ENV,
     LAUNCHED_AT_ENV,
     SLOTS_ENV,
     ADMITTED_IN_ENV,
 ];
 pub const PROMISED_PROPERTIES: &str =
-    "Id,ActiveState,SubState,ExecMainCode,Environment,MemoryCurrent,MemoryPeak";
+    "Id,ActiveState,SubState,ExecMainCode,Environment,ControlGroup,MemoryCurrent,MemoryPeak";
 pub const ADMISSION_LOCK: &str = "wf/admission.lock";
 pub const ADMISSION_WAIT: Duration = Duration::from_secs(60);
 const NEVER_RAN: &str = "0";
+const WITHOUT_FILES: &str = "1";
 const ADMISSION_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,8 +46,10 @@ pub struct Promised {
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
     pub held: Memory,
-    pub peak: Option<u64>,
-    pub earlier_peak: Option<u64>,
+    pub held_unread: Option<String>,
+    pub peak: Option<HeldPeak>,
+    pub with_files: WithFiles,
+    pub earlier_peak: Option<EarlierPeak>,
     pub earlier_curve: Option<Curve>,
     pub launched_at: Option<Timestamp>,
 }
@@ -143,7 +149,10 @@ impl JobSpec {
         if let Some(bytes) = self.memory_needed {
             env.push((MEMORY_NEEDED_ENV.to_owned(), bytes.to_string()));
             if let Some(peak) = self.memory_earlier_peak {
-                env.push((MEMORY_EARLIER_PEAK_ENV.to_owned(), peak.to_string()));
+                env.push((MEMORY_EARLIER_PEAK_ENV.to_owned(), peak.bytes.to_string()));
+                if !peak.counts_files {
+                    env.push((MEMORY_EARLIER_HELD_ENV.to_owned(), WITHOUT_FILES.to_owned()));
+                }
             }
             if let Some(curve) = &self.memory_earlier_curve {
                 env.push((MEMORY_EARLIER_CURVE_ENV.to_owned(), curve.to_string()));
@@ -160,7 +169,11 @@ impl JobSpec {
     }
 }
 
-pub fn parse_promised(text: &str, admitted_in: Option<&str>) -> Vec<Promised> {
+pub fn parse_promised(
+    text: &str,
+    admitted_in: Option<&str>,
+    stat_of: ReadStat<'_>,
+) -> Vec<Promised> {
     text.split("\n\n")
         .filter_map(|block| {
             let props: Vec<(&str, &str)> = block
@@ -189,7 +202,7 @@ pub fn parse_promised(text: &str, admitted_in: Option<&str>) -> Vec<Promised> {
             let peak = get("MemoryPeak")
                 .and_then(|text| text.parse::<u64>().ok())
                 .filter(|bytes| *bytes != u64::MAX);
-            let held = match get("MemoryCurrent").and_then(|text| text.parse::<u64>().ok()) {
+            let in_use = match get("MemoryCurrent").and_then(|text| text.parse::<u64>().ok()) {
                 Some(bytes) if bytes != u64::MAX => Memory::Known { bytes },
                 _ => Memory::Unknown {
                     why: format!(
@@ -198,21 +211,31 @@ pub fn parse_promised(text: &str, admitted_in: Option<&str>) -> Vec<Promised> {
                     ),
                 },
             };
-            Promised::started(name, &env, held, peak)
+            let held = held_in(get("ControlGroup"), stat_of);
+            Promised::started(name, &env, WithFiles { in_use, peak }, held)
         })
         .collect()
 }
 
 impl Promised {
     pub(crate) fn not_started(name: JobName, env: &[String]) -> Option<Promised> {
-        let started = Promised::started(name, env, Memory::Known { bytes: 0 }, None)?;
+        let with_files = WithFiles {
+            in_use: Memory::Known { bytes: 0 },
+            peak: None,
+        };
+        let started = Promised::started(name, env, with_files, Ok(0))?;
         Some(Promised {
             started: false,
             ..started
         })
     }
 
-    fn started(name: JobName, env: &[String], held: Memory, peak: Option<u64>) -> Option<Promised> {
+    fn started(
+        name: JobName,
+        env: &[String],
+        with_files: WithFiles,
+        held: Result<u64, String>,
+    ) -> Option<Promised> {
         let entry = |key: &str| env_entry(env, key);
         let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
         let slots: Vec<String> = entry(SLOTS_ENV)
@@ -226,14 +249,22 @@ impl Promised {
         if memory_needed.is_none() && slots.is_empty() {
             return None;
         }
+        let (held, held_unread) = held_or_in_use(held, &with_files.in_use);
         Some(Promised {
             name,
             started: true,
             memory_needed,
             slots,
             held,
-            peak,
-            earlier_peak: entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok()),
+            held_unread,
+            peak: None,
+            with_files,
+            earlier_peak: entry(MEMORY_EARLIER_PEAK_ENV)
+                .and_then(|text| text.parse().ok())
+                .map(|bytes| EarlierPeak {
+                    bytes,
+                    counts_files: entry(MEMORY_EARLIER_HELD_ENV) != Some(WITHOUT_FILES),
+                }),
             earlier_curve: entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse),
             launched_at: entry(LAUNCHED_AT_ENV)
                 .and_then(|text| text.parse().ok())
@@ -425,15 +456,25 @@ pub fn runtime_dir() -> PathBuf {
 mod tests {
     use std::time::Duration;
 
-    use super::{Admission, Curve, NotAdmitted, Promised, environment, parse_promised};
-    use crate::{JobName, Memory};
+    use super::{Admission, Curve, NotAdmitted, Promised, environment};
+    use crate::{EarlierPeak, JobName, Memory, WithFiles};
+
+    fn parse_promised(text: &str, admitted_in: Option<&str>) -> Vec<Promised> {
+        super::parse_promised(text, admitted_in, &|group| match group {
+            "/app.slice/wf-0a1b2c3d-1.service" => Ok(String::from(
+                "anon 21000\nfile 200000\nkernel 184\nsock 0\nshmem 0\ninactive_file 199000\nactive_file 1000\nslab_reclaimable 0\n",
+            )),
+            other => Err(format!("cannot read {other}")),
+        })
+    }
 
     const SHOWN: &str = "Id=wf-0a1b2c3d-1.service
 ActiveState=active
 SubState=running
+ControlGroup=/app.slice/wf-0a1b2c3d-1.service
 MemoryCurrent=221184
 MemoryPeak=524288
-Environment=WF_MEMORY_NEEDED=123 WF_MEMORY_EARLIER_PEAK=77 WF_MEMORY_EARLIER_CURVE=0:77,3:20,9:0 WF_LAUNCHED_AT=1800000000000 \"K=v w\" WF_SLOTS=heavy,gpu
+Environment=WF_MEMORY_NEEDED=123 WF_MEMORY_EARLIER_PEAK=77 WF_MEMORY_EARLIER_HELD=1 WF_MEMORY_EARLIER_CURVE=0:77,3:20,9:0 WF_LAUNCHED_AT=1800000000000 \"K=v w\" WF_SLOTS=heavy,gpu
 
 Id=wf-0a1b2c3d-2.service
 ActiveState=active
@@ -489,9 +530,17 @@ Environment=WF_MEMORY_NEEDED=9
                     started: true,
                     memory_needed: Some(123),
                     slots: vec![String::from("heavy"), String::from("gpu")],
-                    held: Memory::Known { bytes: 221_184 },
-                    peak: Some(524_288),
-                    earlier_peak: Some(77),
+                    held: Memory::Known { bytes: 21_184 },
+                    held_unread: None,
+                    peak: None,
+                    with_files: WithFiles {
+                        in_use: Memory::Known { bytes: 221_184 },
+                        peak: Some(524_288),
+                    },
+                    earlier_peak: Some(EarlierPeak {
+                        bytes: 77,
+                        counts_files: false
+                    }),
                     earlier_curve: Curve::parse("0:77,3:20,9:0"),
                     launched_at: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
                 },
@@ -503,7 +552,14 @@ Environment=WF_MEMORY_NEEDED=9
                     held: Memory::Unknown {
                         why: String::from("systemctl show gave MemoryCurrent=[not set]")
                     },
+                    held_unread: None,
                     peak: None,
+                    with_files: WithFiles {
+                        in_use: Memory::Unknown {
+                            why: String::from("systemctl show gave MemoryCurrent=[not set]")
+                        },
+                        peak: None,
+                    },
                     earlier_peak: None,
                     earlier_curve: None,
                     launched_at: None,
@@ -514,14 +570,34 @@ Environment=WF_MEMORY_NEEDED=9
                     memory_needed: Some(9),
                     slots: Vec::new(),
                     held: Memory::Known { bytes: 0 },
+                    held_unread: None,
                     peak: None,
-                    earlier_peak: Some(7),
+                    with_files: WithFiles {
+                        in_use: Memory::Known { bytes: 0 },
+                        peak: None,
+                    },
+                    earlier_peak: Some(EarlierPeak {
+                        bytes: 7,
+                        counts_files: true
+                    }),
                     earlier_curve: None,
                     launched_at: None,
                 },
             ]
         );
         assert!(parse_promised("", None).is_empty());
+    }
+
+    #[test]
+    fn a_job_whose_control_group_cannot_be_read_holds_all_it_uses_and_says_why() {
+        let gone = SHOWN.replace("app.slice/wf-0a1b2c3d-1", "gone");
+        let first = parse_promised(&gone, None).remove(0);
+        assert_eq!(first.held, Memory::Known { bytes: 221_184 });
+        assert_eq!(first.held, first.with_files.in_use);
+        assert_eq!(
+            first.held_unread.as_deref(),
+            Some("cannot read /gone.service")
+        );
     }
 
     #[test]

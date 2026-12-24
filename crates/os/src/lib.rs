@@ -11,6 +11,7 @@ mod disk;
 mod disk_use;
 mod executable;
 mod fence;
+mod held;
 mod kept_digests;
 mod launch;
 mod locks;
@@ -49,6 +50,9 @@ pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,
 };
+pub use crate::held::{
+    CGROUPS, EarlierPeak, HeldPeak, InUse, MEMORY_STAT, ReadStat, WithFiles, parse_memory_stat,
+};
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_CALL_OUTLASTS};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
@@ -62,9 +66,9 @@ pub use crate::program::{
 };
 pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, ADMITTED_IN_ENV, Admission, Curve, Gate, JOB_PREFIX,
-    LAUNCHED_AT_ENV, MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV,
-    NotAdmitted, PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised,
-    runtime_dir,
+    LAUNCHED_AT_ENV, MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_HELD_ENV, MEMORY_EARLIER_PEAK_ENV,
+    MEMORY_NEEDED_ENV, NotAdmitted, PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV,
+    parse_promised, runtime_dir,
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
@@ -77,7 +81,7 @@ pub use crate::service::{
     WAIT_FOR_OWNER_EXIT, systemd_unit_env, systemd_unit_text,
 };
 pub use crate::show::{
-    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
+    IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
     parse_stop_timeout,
 };
 pub use crate::systemd::{
@@ -94,7 +98,7 @@ pub struct JobSpec {
     pub output: PathBuf,
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
-    pub memory_earlier_peak: Option<u64>,
+    pub memory_earlier_peak: Option<EarlierPeak>,
     pub memory_earlier_curve: Option<Curve>,
     pub cpu_weight: Option<u32>,
     pub launched_at: jiff::Timestamp,
@@ -141,7 +145,7 @@ pub enum Observed {
     Starting,
     Running {
         pid: u32,
-        memory_in_use: Option<u64>,
+        memory_in_use: Option<InUse>,
     },
     Ended(End),
 }
@@ -203,6 +207,8 @@ pub trait Os {
     }
     fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak>;
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable>;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>;
     fn admission(&self) -> Result<Admission, NotAdmitted>;

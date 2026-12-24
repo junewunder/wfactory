@@ -46,19 +46,25 @@ pub fn parse_meminfo(text: &str) -> Memory {
 }
 
 pub fn read_meminfo(path: &Path, limit: Duration) -> Memory {
+    match read_within(path, limit) {
+        Ok(text) => parse_meminfo(&text),
+        Err(why) => Memory::Unknown { why },
+    }
+}
+
+pub(crate) fn read_within(path: &Path, limit: Duration) -> Result<String, String> {
     let (sender, receiver) = mpsc::channel();
     let owned = path.to_path_buf();
     std::thread::spawn(move || {
         let _ = sender.send(std::fs::read_to_string(&owned));
     });
     match receiver.recv_timeout(limit) {
-        Ok(Ok(text)) => parse_meminfo(&text),
-        Ok(Err(error)) => Memory::Unknown {
-            why: format!("cannot read {}: {error}", path.display()),
-        },
-        Err(_) => Memory::Unknown {
-            why: format!("{} gave no answer within {limit:?}", path.display()),
-        },
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(error)) => Err(format!("cannot read {}: {error}", path.display())),
+        Err(_) => Err(format!(
+            "{} gave no answer within {limit:?}",
+            path.display()
+        )),
     }
 }
 

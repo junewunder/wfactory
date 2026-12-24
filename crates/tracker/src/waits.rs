@@ -442,6 +442,7 @@ fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Erro
                             why: String::from("its row holds no ending"),
                         },
                         memory_peak: None,
+                        memory_held_peak: None,
                         cpu_ns: None,
                     }),
                     output: job.spec.output.clone(),
