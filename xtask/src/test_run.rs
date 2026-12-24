@@ -1,5 +1,5 @@
-mod build;
-mod pool;
+pub mod build;
+pub mod pool;
 mod rerun;
 mod times;
 
@@ -20,7 +20,7 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
 }
 
 fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Result<()> {
-    let executables = build::executables(root)?;
+    let executables = build::executables(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
         executables.len(),
