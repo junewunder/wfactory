@@ -2471,6 +2471,105 @@ fn only_held_and_waiting_units_leave_idle_lanes_without_a_fault() {
     );
 }
 
+fn holds_since(store: &Store, second: i64, numbers: &[u64]) {
+    let waits: Vec<String> = numbers
+        .iter()
+        .map(|number| format!("o/r#{number} waits on a mended main"))
+        .collect();
+    let hold = crate::issue_needs::FactoryHold {
+        why: String::from("a mended main"),
+        since: at(second),
+        keys: numbers
+            .iter()
+            .map(|number| lane::issue_key("o/r", *number))
+            .collect(),
+    };
+    for (name, kept) in [
+        (crate::issue_needs::ISSUE_WAITS, json!(waits)),
+        (crate::issue_needs::FACTORY_HOLDS, json!([hold])),
+    ] {
+        std::fs::write(store.state_dir().join(name), kept.to_string()).unwrap();
+    }
+}
+
+fn factory_hold(shown: &super::Status) -> Option<&super::Fault> {
+    shown
+        .faults
+        .iter()
+        .find(|fault| fault.key == "factory_hold")
+}
+
+#[test]
+fn a_factorys_hold_that_leaves_a_lane_idle_for_ten_minutes_is_a_fault_until_it_lets_go() {
+    let db = Db::new();
+    let mut store = db.store();
+    let queued = issue_unit(&mut store, 1, &[], 0);
+    up_with_lanes(&mut store, 2, 0);
+    holds_since(&store, 100, &[1, 7]);
+    let shown = with_all_work_listed(&mut store, &[1, 7], 699);
+    assert_eq!(factory_hold(&shown), None);
+    let shown = with_all_work_listed(&mut store, &[1, 7], 700);
+    let fault = factory_hold(&shown).unwrap();
+    assert_eq!(fault.since, at(100));
+    for said in [
+        "\"#1 task\" (github:o/r#1) and 1 other issue",
+        "waits on a mended main",
+        "ends once the factory no longer gives that reason",
+    ] {
+        assert!(fault.reason.contains(said), "{}", fault.reason);
+    }
+
+    Tracker::new(&mut store)
+        .need(queued, &On::Time(at(9000)), at(701))
+        .unwrap();
+    let shown = with_all_work_listed(&mut store, &[1, 7], 702);
+    let fault = factory_hold(&shown).unwrap();
+    assert!(
+        fault
+            .reason
+            .contains("\"task 7\" (github:o/r#7). The first"),
+        "a unit with another need does not wait on the hold alone, and a fresh move ends no hold: {}",
+        fault.reason
+    );
+
+    let mut busy = with_all_work_listed(&mut store, &[1, 7], 702);
+    for lane in &mut busy.lanes {
+        lane.unit = Some(queued.0);
+    }
+    busy.with_queue(busy.queue.clone());
+    assert_eq!(factory_hold(&busy), None, "no lane is idle");
+
+    let mut unread = running_lanes(&mut store, 702);
+    let seen = issues_not_read(vec![listed_issues(&[1, 7], 600)]);
+    unread.with_queue(super::queue(&mut store, at(702), &seen).unwrap());
+    assert_eq!(factory_hold(&unread), None);
+    assert!(unread.faults_not_judged.contains(&"factory_hold"));
+
+    std::fs::remove_file(store.state_dir().join(crate::issue_needs::FACTORY_HOLDS)).unwrap();
+    let shown = with_all_work_listed(&mut store, &[1, 7], 703);
+    assert_eq!(factory_hold(&shown), None, "a blocker's hold is no fault");
+}
+
+#[test]
+fn a_factorys_hold_that_leaves_work_the_run_can_take_is_no_fault() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    holds_since(&store, 0, &[7]);
+    let shown = with_all_work_listed(&mut store, &[7, 8], 5000);
+    assert_eq!(factory_hold(&shown), None, "issue 8 is left");
+
+    let mut shown = with_all_work_listed(&mut store, &[7], 5000);
+    assert!(factory_hold(&shown).is_some());
+    shown.run.as_mut().unwrap().only = vec![String::from("docs")];
+    shown.with_queue(shown.queue.clone());
+    assert_eq!(factory_hold(&shown), None, "the run never takes issue 7");
+
+    add(&mut store, "Repair parser", &[], 1);
+    let shown = with_all_work_listed(&mut store, &[7], 5000);
+    assert_eq!(factory_hold(&shown), None, "a queued unit is left");
+}
+
 #[test]
 fn status_says_until_when_the_lanes_wait_out_an_outage_and_calls_a_long_one_a_fault() {
     let dir = tempfile::tempdir().unwrap();

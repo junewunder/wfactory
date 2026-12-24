@@ -40,9 +40,9 @@ fn reason(failed: &FailedAt) -> String {
     } else {
         failed.failures.join(", ")
     };
+    let check = crate::check().name;
     format!(
-        "a mended {BRANCH}, which fails {} at {}: {failures}. A take by key still starts a repair",
-        crate::check().name,
+        "a mended {BRANCH}, which fails {check} at {}: {failures}. This ends once {BRANCH} moves or {check} passes at that commit. A take by key still starts a repair",
         failed.commit
     )
 }

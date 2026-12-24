@@ -1,6 +1,13 @@
-use crate::{Hand, IssueQueue, Issues, NewUnit, On, UnitId};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::{Hand, IssueQueue, Issues, NOT_THE_FACTORYS_WORDS, NewUnit, On, Timestamp, UnitId};
+
 pub(crate) const ISSUE_WAITS: &str = "issue-waits.json";
+pub(crate) const FACTORY_HOLDS: &str = "factory-holds.json";
 const WAITS_ON: &str = " waits on ";
 
 fn issue_wait_line(repo: &str, number: u64, reasons: &[String]) -> String {
@@ -18,12 +25,80 @@ pub(crate) fn held_back(lines: &[String]) -> BTreeMap<String, String> {
         .collect()
 }
 
-pub(crate) fn issue_waits(state_dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
-    match std::fs::read(state_dir.join(ISSUE_WAITS)) {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FactoryHold {
+    pub(crate) why: String,
+    pub(crate) since: Timestamp,
+    pub(crate) keys: BTreeSet<String>,
+}
+
+pub(crate) fn issue_waits(state_dir: &Path) -> anyhow::Result<Vec<String>> {
+    kept(state_dir, ISSUE_WAITS)
+}
+
+pub(crate) fn factory_holds(state_dir: &Path) -> anyhow::Result<Vec<FactoryHold>> {
+    kept(state_dir, FACTORY_HOLDS)
+}
+
+fn kept<T: DeserializeOwned>(state_dir: &Path, name: &str) -> anyhow::Result<Vec<T>> {
+    match std::fs::read(state_dir.join(name)) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e.into()),
     }
+}
+
+fn keep<T: Serialize>(state_dir: &Path, name: &str, lines: &[T]) -> anyhow::Result<()> {
+    let path = state_dir.join(name);
+    if lines.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    let file = tempfile::NamedTempFile::new_in(state_dir)?;
+    serde_json::to_writer(file.as_file(), lines)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn keep_factory_holds(
+    state_dir: &Path,
+    held: BTreeMap<String, BTreeSet<String>>,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let before = factory_holds(state_dir)?;
+    for ended in before.iter().filter(|hold| !held.contains_key(&hold.why)) {
+        tracing::info!(
+            name: "issue.factory_hold_ended",
+            why = ended.why,
+            since = %ended.since,
+            "issue.factory_hold_ended"
+        );
+    }
+    let holds: Vec<FactoryHold> = held
+        .into_iter()
+        .map(|(why, keys)| {
+            let since = before
+                .iter()
+                .find(|hold| hold.why == why)
+                .map(|hold| hold.since);
+            if since.is_none() {
+                tracing::info!(
+                    name: "issue.factory_hold_began",
+                    why,
+                    issues = keys.len(),
+                    "issue.factory_hold_began"
+                );
+            }
+            FactoryHold {
+                why,
+                since: since.unwrap_or(now),
+                keys,
+            }
+        })
+        .collect();
+    keep(state_dir, FACTORY_HOLDS, &holds)
 }
 
 fn wait_label(number: u64, id: UnitId) -> String {
@@ -81,6 +156,7 @@ impl Hand<'_> {
                 known.insert(key, unit);
             }
         }
+        let mut by_factory = BTreeMap::new();
         for (number, why) in factory_holds {
             let in_hand = known
                 .get(&crate::issue_key(issues.repo(), number))
@@ -91,6 +167,9 @@ impl Hand<'_> {
                     )
                 });
             if !in_hand {
+                if why != NOT_THE_FACTORYS_WORDS {
+                    by_factory.insert(number, why.clone());
+                }
                 holds.entry(number).or_default().push(why);
             }
         }
@@ -205,23 +284,21 @@ impl Hand<'_> {
                 holds.entry(n).or_default().push(format!("#{p} (open)"));
             }
         }
+        let mut held_by_factory_alone = BTreeMap::<String, BTreeSet<String>>::new();
+        for (number, why) in by_factory {
+            if holds[&number].len() == 1 {
+                held_by_factory_alone
+                    .entry(why)
+                    .or_default()
+                    .insert(crate::issue_key(issues.repo(), number));
+            }
+        }
         let messages: Vec<_> = holds
             .into_iter()
             .map(|(n, reasons)| issue_wait_line(issues.repo(), n, &reasons))
             .collect();
-        let path = self.state_dir().join(ISSUE_WAITS);
-        if messages.is_empty() {
-            if let Err(e) = std::fs::remove_file(path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(e.into());
-            }
-            return Ok(());
-        }
-        let file = tempfile::NamedTempFile::new_in(self.state_dir())?;
-        serde_json::to_writer(file.as_file(), &messages)?;
-        file.persist(path)?;
-        Ok(())
+        keep(self.state_dir(), ISSUE_WAITS, &messages)?;
+        keep_factory_holds(self.state_dir(), held_by_factory_alone, now)
     }
 }
 
@@ -404,10 +481,20 @@ mod tests {
             ]),
             "the factory's hold shows beside the blocker's"
         );
+        assert_eq!(
+            factory_holds(dir.path())?,
+            [FactoryHold {
+                why: "main fails the gate".into(),
+                since: now,
+                keys: BTreeSet::from(["github:o/r#2".into()]),
+            }],
+            "only the factory's own hold is kept as one"
+        );
 
         std::fs::remove_file(dir.path().join("hold"))?;
         assert!(held(&mut hand)?.is_empty(), "the hook let go");
         assert!(issue_waits(dir.path())?.is_empty());
+        assert!(factory_holds(dir.path())?.is_empty());
         let unit = hand
             .tracker()
             .list(None)?
@@ -438,6 +525,32 @@ mod tests {
             issue_waits(dir.path())?.is_empty(),
             "an issue the owner took waits on nothing"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_factorys_hold_stands_since_it_first_gave_its_reason_whatever_issues_come_and_go()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let at = |second| crate::Timestamp::from_second(second);
+        let looks = |why: &str, keys: &[&str], second| -> anyhow::Result<Vec<Timestamp>> {
+            let keys = keys.iter().map(|key| (*key).to_owned()).collect();
+            keep_factory_holds(
+                dir.path(),
+                BTreeMap::from([(why.into(), keys)]),
+                at(second)?,
+            )?;
+            Ok(factory_holds(dir.path())?
+                .into_iter()
+                .map(|hold| hold.since)
+                .collect())
+        };
+        assert_eq!(looks("main fails at a", &["1"], 10)?, [at(10)?]);
+        assert_eq!(looks("main fails at a", &["2", "3"], 20)?, [at(10)?]);
+        assert_eq!(looks("main fails at b", &["2", "3"], 30)?, [at(30)?]);
+        keep_factory_holds(dir.path(), BTreeMap::new(), at(40)?)?;
+        assert!(!dir.path().join(FACTORY_HOLDS).exists());
+        assert_eq!(looks("main fails at b", &["2"], 50)?, [at(50)?]);
         Ok(())
     }
 
