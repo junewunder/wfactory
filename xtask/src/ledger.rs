@@ -100,6 +100,10 @@ pub const PROMISES: &[Promise] = &[
         name: "a-cache-entry-never-changes",
         opening: "A cache entry is what one writer committed under a key",
     },
+    Promise {
+        name: "a-named-backup-is-whole",
+        opening: "A backup has its name only once it is whole",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

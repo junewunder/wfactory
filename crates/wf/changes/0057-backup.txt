@@ -1,0 +1,2 @@
+What changed: Every factory has the command backup DIR, which copies the state, the log and the commits of unfinished units into a new folder in DIR while lanes work. Factory::backs_up_every has lanes make one every so often and keep the newest few.
+What to do: Nothing, unless your factory has a command of its own named backup: give it another name. To have backups made, call backs_up_every, which takes the name backup among the scheduled functions.

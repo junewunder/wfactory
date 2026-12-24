@@ -1,4 +1,5 @@
 mod at;
+mod backup;
 mod chosen;
 mod clean;
 mod clock;
@@ -378,6 +379,27 @@ impl Factory {
             name: name.to_owned(),
             interval,
             run: Runs::Own(run),
+        });
+        self
+    }
+
+    pub fn backs_up_every(
+        mut self,
+        interval: SignedDuration,
+        into: impl Into<std::path::PathBuf>,
+        keep: u32,
+    ) -> Factory {
+        assert!(
+            keep > 0,
+            "backs_up_every keeps at least one backup, the one just made: give it how many to keep, such as 7"
+        );
+        self.scheduled.push(Scheduled {
+            name: String::from(crate::backup::BACKUP_FUNCTION),
+            interval,
+            run: Runs::Backup {
+                into: into.into(),
+                keep,
+            },
         });
         self
     }

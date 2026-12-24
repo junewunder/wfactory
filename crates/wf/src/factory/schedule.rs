@@ -4,11 +4,34 @@ use std::process::ExitCode;
 use jiff::Timestamp;
 
 use super::Factory;
+use crate::backup::Backup;
 use crate::cli::ScheduleCommand;
 use crate::commands::open_store;
 use crate::hand::Hand;
 use crate::output::Output;
 use crate::schedule::{RunLine, Runs};
+
+fn back_up_on_schedule(
+    factory: &str,
+    state_dir: &Path,
+    into: &Path,
+    keep: u32,
+) -> Result<(), String> {
+    let backed_up = || {
+        let root = crate::logging::main_checkout()?;
+        Backup {
+            factory,
+            os: &os::Systemd::new(),
+            state_dir,
+            root: &root,
+            into: &root.join(into),
+        }
+        .make_and_keep(keep, crate::now())
+    };
+    backed_up()
+        .map(|_| ())
+        .map_err(|error: anyhow::Error| format!("{error:#}"))
+}
 
 impl Factory {
     pub(super) fn schedule(
@@ -50,6 +73,7 @@ impl Factory {
                     self.owner_jobs.clone(),
                     self.issue_queues(),
                 );
+                let factory = self.name.clone();
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
                 std::thread::spawn(move || {
@@ -72,6 +96,9 @@ impl Factory {
                             Runs::Own(function) => function(&mut hand).err(),
                             Runs::Probes(probes) => {
                                 crate::schedule::run_probes(&mut hand, probes).err()
+                            }
+                            Runs::Backup { into, keep } => {
+                                back_up_on_schedule(&factory, &state, into, *keep).err()
                             }
                         }
                     });

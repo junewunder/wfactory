@@ -75,6 +75,7 @@ impl OwnRun {
 pub enum Runs {
     Own(EveryFn),
     Probes(Vec<tracker::Probe>),
+    Backup { into: std::path::PathBuf, keep: u32 },
 }
 
 pub struct Scheduled {

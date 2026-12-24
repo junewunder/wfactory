@@ -216,6 +216,11 @@ impl Factory {
                     Ok(ExitCode::SUCCESS)
                 })
             }
+            FactoryCommand::Backup { dir } => {
+                crate::run(&cli.global, "backup", |state_dir, clock, out| {
+                    self.back_up(&os::Systemd::new(), dir, state_dir, clock(), out)
+                })
+            }
             FactoryCommand::Status(args) => self.answers_status(args, &cli.global),
             FactoryCommand::Unapproved(args) => {
                 crate::run(&cli.global, "unapproved", |state_dir, clock, out| {

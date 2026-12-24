@@ -2,6 +2,7 @@
 
 mod asked_for;
 mod awake;
+mod backup;
 mod cache_view;
 mod changes;
 mod checkout_files;
