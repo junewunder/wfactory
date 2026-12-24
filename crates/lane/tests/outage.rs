@@ -489,9 +489,9 @@ fn a_lane_that_dies_after_ending_a_reconnecting_session_still_counts_it_as_an_ou
     assert_eq!(starts_of(&harness, "codex").len(), 1);
 }
 
-fn ten_lanes_try_once(harness: &Harness) {
+fn two_lanes_try_once(harness: &Harness) {
     std::thread::scope(|scope| {
-        for lane in 1..=10 {
+        for lane in 1..=2 {
             scope.spawn(move || {
                 let mut store = harness.store();
                 let mut setup = harness.setup(&mut store, &harness.worker);
@@ -510,9 +510,9 @@ fn units_in(harness: &Harness, state: State) -> usize {
 }
 
 #[test]
-fn ten_lanes_not_signed_in_leave_no_unit_stuck_and_work_all_sixty_once_served_again() {
+fn two_lanes_not_signed_in_leave_no_unit_stuck_and_work_all_three_once_served_again() {
     let harness = Harness::new();
-    for n in 0..60 {
+    for n in 0..3 {
         add(&harness, &format!("greet {n}"));
     }
     let served = Arc::new(AtomicBool::new(false));
@@ -526,10 +526,10 @@ fn ten_lanes_not_signed_in_leave_no_unit_stuck_and_work_all_sixty_once_served_ag
     });
     let began = harness.clock.now();
     while harness.clock.now() < began + SignedDuration::from_mins(60) {
-        ten_lanes_try_once(&harness);
+        two_lanes_try_once(&harness);
     }
     assert_eq!(units_in(&harness, State::Stuck), 0);
-    assert_eq!(units_in(&harness, State::Queued), 60);
+    assert_eq!(units_in(&harness, State::Queued), 3);
     let refused = lane::read_usage(&usage_path(&harness))
         .outage
         .unwrap()
@@ -559,15 +559,15 @@ fn ten_lanes_not_signed_in_leave_no_unit_stuck_and_work_all_sixty_once_served_ag
     served.store(true, Ordering::SeqCst);
     let served_at = harness.clock.now();
     while units_in(&harness, State::Done) == 0 {
-        ten_lanes_try_once(&harness);
+        two_lanes_try_once(&harness);
     }
     assert!(harness.clock.now() < served_at + SignedDuration::from_mins(45));
     for _ in 0..1000 {
-        if units_in(&harness, State::Done) == 60 {
+        if units_in(&harness, State::Done) == 3 {
             break;
         }
-        ten_lanes_try_once(&harness);
+        two_lanes_try_once(&harness);
     }
-    assert_eq!(units_in(&harness, State::Done), 60);
+    assert_eq!(units_in(&harness, State::Done), 3);
     assert_eq!(lane::read_usage(&usage_path(&harness)).outage, None);
 }

@@ -1,4 +1,3 @@
-mod decisions;
 mod entries;
 mod machines;
 mod manifest;
@@ -24,13 +23,14 @@ const LISTS_OF_LINES: [&str; 5] = [
 ];
 const FRICTION_SUBCOMMANDS: &str = "crates/mining/src/subcommands.rs";
 const LISTS_OF_NAMES: &str = "**/*.rs";
+const REASONS_NOW_IN_COMMIT_MESSAGES: &str = "docs/decisions.md";
 
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
         manifest::in_workspace()
             .into_iter()
-            .chain([decisions::FILE, LISTS_OF_NAMES].map(String::from)),
+            .chain([REASONS_NOW_IN_COMMIT_MESSAGES, LISTS_OF_NAMES].map(String::from)),
         resolve,
     )?)
 }
@@ -47,6 +47,9 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     if !path.symlink_metadata().is_ok_and(|found| found.is_file()) {
         return Ok(());
     }
+    if file == REASONS_NOW_IN_COMMIT_MESSAGES {
+        return keep_deleted(tree, file);
+    }
     let [Some(base), Some(ancestor), Some(pr)] = [
         staged(tree, 3, file)?,
         staged(tree, 1, file)?,
@@ -55,14 +58,10 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
         return Ok(());
     };
     let sides = [base.as_str(), ancestor.as_str(), pr.as_str()];
-    let settled = if file == decisions::FILE {
-        merged_by_entry(sides, decisions::merged)
-    } else if path.ends_with(manifest::FILE_NAME) {
-        merged_by_entry(sides, manifest::merged)
-    } else {
+    if !path.ends_with(manifest::FILE_NAME) {
         return settle_code(tree, file, sides);
-    };
-    match settled {
+    }
+    match merged_by_entry(sides, manifest::merged) {
         Some(settled) => {
             fs::write(&path, settled)?;
             stage(tree, file)
@@ -165,6 +164,26 @@ fn settle_lines(
         return Ok(());
     }
     stage(tree, file)
+}
+
+fn keep_deleted(tree: &Path, file: &str) -> io::Result<()> {
+    let [base, ancestor, pr] = [
+        staged(tree, 3, file)?,
+        staged(tree, 1, file)?,
+        staged(tree, 2, file)?,
+    ];
+    if base.is_some() || ancestor.is_none() || pr.is_none() {
+        return Ok(());
+    }
+    if !Command::new("git")
+        .current_dir(tree)
+        .args(["rm", "-q", "-f", "--", file])
+        .status()?
+        .success()
+    {
+        return Err(io::Error::other("git rm failed"));
+    }
+    Ok(())
 }
 
 fn stage(tree: &Path, file: &str) -> io::Result<()> {
@@ -816,94 +835,71 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn whole_decisions_from_both_sides_stay_with_one_blank_line_between() -> io::Result<()> {
-        for (what, ancestor, base, pr, merged) in [
-            (
-                "between two entries",
-                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Last\n\nEnd.\n",
-                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ one.\n\nZ two.\n\n### Last\n\nEnd.\n",
-                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n\n### Last\n\nEnd.\n",
-                "# Why\n\nIntro.\n\n## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ one.\n\nZ two.\n\n### Apple\n\nA.\n\n### Last\n\nEnd.\n",
-            ),
-            (
-                "at the end of the file",
-                "## Jobs\n\n### First\n\nOne.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\nZ.\n\n### Apple\n\nA.\n",
-            ),
-            (
-                "an entry at the end of a topic, where the base branch opened a new topic",
-                "## Jobs\n\n### First\n\nOne.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n## Cache\n\n### Zebra\n\nZ.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n\n## Cache\n\n### Zebra\n\nZ.\n",
-            ),
-            (
-                "beside an entry the base branch retitled",
-                "## Jobs\n\n### First\n\nOne.\n",
-                "## Jobs\n\n### First, again\n\nOne.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
-                "## Jobs\n\n### First, again\n\nOne.\n\n### Apple\n\nA.\n",
-            ),
-            (
-                "a heading inside a code block is no entry",
-                "## Jobs\n\n### First\n\nOne.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\n```\n### First\n```\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Apple\n\nA.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### Zebra\n\n```\n### First\n```\n\n### Apple\n\nA.\n",
-            ),
+    fn merged_after(
+        on_branch: Option<&str>,
+        on_pull_request: Option<&str>,
+    ) -> wf::anyhow::Result<(Vec<String>, String)> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path();
+        git(tree, &["init", "-q", "-b", "base"])?;
+        for (setting, value) in [
+            ("user.name", "test"),
+            ("user.email", "test@example.invalid"),
         ] {
-            in_each_line_ending(decisions::FILE, [ancestor, base, pr], Some(merged), what)?;
+            git(tree, &["config", setting, value])?;
         }
+        let file = tree.join(REASONS_NOW_IN_COMMIT_MESSAGES);
+        fs::create_dir_all(file.parent().unwrap_or(tree))?;
+        fs::write(tree.join("docs/kept.md"), "Kept.\n")?;
+        let commit = |content: Option<&str>| -> io::Result<()> {
+            match content {
+                Some(content) => fs::write(&file, content)?,
+                None => fs::remove_file(&file)?,
+            }
+            git(tree, &["add", "-A"])?;
+            git(tree, &["commit", "-qm", "change"]).map(drop)
+        };
+        commit(Some("# Why\n\n### First\n\nOne.\n"))?;
+        git(tree, &["switch", "-qc", "pr"])?;
+        commit(on_pull_request)?;
+        git(tree, &["switch", "-q", "base"])?;
+        commit(on_branch)?;
+        git(tree, &["switch", "-q", "pr"])?;
+        let merge = Command::new("git")
+            .current_dir(tree)
+            .args(["merge", "-q", "base"])
+            .output()?;
+        assert_eq!(merge.status.code(), Some(1), "{merge:?}");
+        let resolver = resolver()?;
+        assert!(resolver.settles(REASONS_NOW_IN_COMMIT_MESSAGES));
+        resolver
+            .resolve(tree, &[String::from(REASONS_NOW_IN_COMMIT_MESSAGES)])
+            .map_err(io::Error::other)?;
+        let listed = |args: &[&str]| -> io::Result<Vec<String>> {
+            Ok(git(tree, args)?.lines().map(String::from).collect())
+        };
+        Ok((
+            listed(&["ls-files"])?,
+            listed(&["ls-files", "-u"])?.join("\n"),
+        ))
+    }
+
+    #[test]
+    fn the_reasons_file_stays_deleted_when_a_pull_request_changed_it() -> wf::anyhow::Result<()> {
+        let with_an_entry = "# Why\n\n### First\n\nOne.\n\n### Second\n\nTwo.\n";
+        let (files, unmerged) = merged_after(None, Some(with_an_entry))?;
+        assert_eq!(unmerged, "");
+        assert_eq!(files, ["docs/kept.md"]);
         Ok(())
     }
 
     #[test]
-    fn a_decision_the_two_sides_disagree_on_is_left_to_the_session() -> io::Result<()> {
-        let ancestor = "## Jobs\n\n### First\n\nOne.\n\n### Last\n\nEnd.\n";
-        let deleted = "## Jobs\n\n### Last\n\nEnd.\n";
-        for (what, one, other) in [
-            (
-                "edited and deleted",
-                "## Jobs\n\n### First\n\nOne, edited.\n\n### Last\n\nEnd.\n",
-                deleted,
-            ),
-            (
-                "retitled and deleted",
-                "## Jobs\n\n### First, again\n\nOne.\n\n### Last\n\nEnd.\n",
-                deleted,
-            ),
-            (
-                "edited twice",
-                "## Jobs\n\n### First\n\nOne, edited.\n\n### Last\n\nEnd.\n",
-                "## Jobs\n\n### First\n\nOne, changed.\n\n### Last\n\nEnd.\n",
-            ),
-            (
-                "added twice under one heading",
-                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nA.\n\n### Last\n\nEnd.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nB.\n\n### Last\n\nEnd.\n",
-            ),
-            (
-                "moved to two topics",
-                "## Jobs\n\n### Last\n\nEnd.\n\n## Cache\n\n### First\n\nOne.\n",
-                "## Jobs\n\n### Last\n\nEnd.\n\n## Lanes\n\n### First\n\nOne.\n",
-            ),
-            (
-                "added to a topic the other side deleted",
-                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nA.\n\n### Last\n\nEnd.\n",
-                "## Cache\n\n### Other\n\nO.\n",
-            ),
-            (
-                "reordered beside an addition",
-                "## Jobs\n\n### Last\n\nEnd.\n\n### First\n\nOne.\n",
-                "## Jobs\n\n### First\n\nOne.\n\n### New\n\nA.\n\n### Last\n\nEnd.\n",
-            ),
-        ] {
-            for [base, pr] in [[one, other], [other, one]] {
-                in_each_line_ending(decisions::FILE, [ancestor, base, pr], None, what)?;
-            }
+    fn the_reasons_file_is_left_to_the_session_while_the_branch_still_has_it()
+    -> wf::anyhow::Result<()> {
+        for on_pull_request in [None, Some("# Why\n\n### First\n\nTwo.\n")] {
+            let (_, unmerged) =
+                merged_after(Some("# Why\n\n### First\n\nThree.\n"), on_pull_request)?;
+            assert!(unmerged.contains(REASONS_NOW_IN_COMMIT_MESSAGES));
         }
         Ok(())
     }

@@ -60,6 +60,33 @@ impl Manager {
         Manager::new(os, dir, Some(stand_in))
     }
 
+    fn recording_its_calls(mut self) -> Manager {
+        let systemctl = self.stand_in.as_ref().unwrap().systemctl();
+        let recorder = self.dir.path().join("systemctl");
+        os::write_program(
+            &recorder,
+            format!(
+                "#!/bin/sh\n'{}' \"$@\"\ncode=$?\necho \"$2 exited $code\" >> '{}'\nexit $code\n",
+                systemctl.display(),
+                self.calls().display()
+            ),
+        )
+        .unwrap();
+        self.os = self.os.with_systemctl(recorder);
+        self
+    }
+
+    fn calls(&self) -> PathBuf {
+        self.dir.path().join("calls")
+    }
+
+    fn calls_to_forget(&self, spec: &JobSpec) -> Vec<String> {
+        let _ = std::fs::remove_file(self.calls());
+        self.os.forget(&spec.name, Some(spec.stop_timeout)).unwrap();
+        let calls = std::fs::read_to_string(self.calls()).unwrap();
+        calls.lines().map(String::from).collect()
+    }
+
     fn name(&self, what: &str) -> JobName {
         JobName::new(format!("{}{what}", self.prefix)).unwrap()
     }
@@ -280,6 +307,56 @@ fn a_job_gives_the_same_answers_from_the_stand_in_and_from_real_systemd_however_
     let mut asked = JOBS.map(|row| stand_in.name(row.what).to_string());
     asked.sort_unstable();
     assert_eq!(started, asked);
+}
+
+#[test]
+fn forgetting_a_job_that_ended_well_takes_two_calls_and_neither_fails() {
+    let manager = Manager::stand_in().recording_its_calls();
+    let spec = manager.spec("passes", &["true"]);
+    manager.os.start(&spec).unwrap();
+    assert_eq!(in_words(&manager.settled("passes")), "exited 0");
+    assert_eq!(
+        manager.calls_to_forget(&spec),
+        ["stop exited 0", "show exited 0"]
+    );
+    assert_eq!(manager.os.observe(&spec.name), Observed::Absent);
+}
+
+#[test]
+fn forgetting_a_job_that_failed_or_is_killed_at_its_stop_timeout_resets_it_once_and_leaves_nothing_listed()
+ {
+    let manager = Manager::stand_in().recording_its_calls();
+    let fails = manager.spec("fails", &["sh", "-c", "exit 3"]);
+    manager.os.start(&fails).unwrap();
+    assert_eq!(in_words(&manager.settled("fails")), "exited 3");
+    let mut ignores_its_stop = manager.spec(
+        "ignores-its-stop",
+        &["sh", "-c", "trap '' TERM; echo ready; sleep 60"],
+    );
+    ignores_its_stop.stop_timeout = SOON;
+    manager.os.start(&ignores_its_stop).unwrap();
+    manager.until_it_says("ignores-its-stop", "ready");
+    for spec in [fails, ignores_its_stop] {
+        assert_eq!(
+            manager.calls_to_forget(&spec),
+            [
+                "stop exited 0",
+                "show exited 0",
+                "reset-failed exited 0",
+                "show exited 0"
+            ],
+            "{}",
+            spec.name
+        );
+        assert_eq!(manager.os.observe(&spec.name), Observed::Absent);
+        assert!(
+            !manager
+                .os
+                .names(&manager.prefix)
+                .unwrap()
+                .contains(&spec.name)
+        );
+    }
 }
 
 #[test]
