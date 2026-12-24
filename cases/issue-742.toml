@@ -1,0 +1,56 @@
+title = "The stack lander's push does not undo a rewind of the branch made while its gate ran"
+unit = "github:junewunder/wfactory#742"
+goal = "github:junewunder/wfactory#742"
+attempt = 1
+base = "32e84de2645375527388d542723ccc292dbf0612"
+landed = "ff049bf5e82400bb470d9f0d8291aadce09dc8e2"
+split = "held-out"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "stack_lander",
+    "-p",
+    "lane",
+]
+time_limit = "30m"
+files = ["crates/lane/tests/stack_lander.rs"]
+
+[sealed_check.results]
+names = [
+    "a_branch_that_fails_the_gate_by_itself_sends_nothing_back_and_takes_what_mends_it",
+    "a_branch_that_moves_while_the_gate_runs_is_not_pushed_until_a_gated_commit_holds_the_move",
+    "a_commit_taken_off_the_branch_while_the_gate_runs_is_not_put_back",
+    "a_flake_of_the_branch_alone_shields_a_bad_one_for_one_round",
+    "a_flake_of_the_branch_alone_stops_no_landing_in_the_next_round",
+    "a_gate_without_a_verdict_lands_nothing_and_sends_nothing_back",
+    "a_move_that_leaves_the_stacks_files_the_same_is_gated_again_before_the_push",
+    "a_pull_request_that_changes_while_the_gate_runs_is_not_landed_as_it_was",
+    "a_review_by_an_account_the_factory_does_not_read_keeps_no_pull_request_from_landing",
+    "a_stack_holds_at_most_its_bound",
+    "eight_finished_pull_requests_land_in_one_push_after_one_gate",
+    "killed_after_any_command_and_started_again_the_lander_lands_each_pull_request_once",
+    "of_two_that_pass_alone_and_fail_together_the_first_lands_and_the_second_goes_back",
+    "one_bad_pull_request_among_eight_goes_back_with_the_output_and_the_seven_land_in_eight_gates",
+    "one_machine_holds_one_stack_lander_for_a_branch",
+    "one_that_conflicts_with_those_under_it_is_left_out_and_the_rest_land",
+    "one_that_flakes_alone_lands_when_its_gate_passes_the_second_time",
+    "one_that_mends_the_branch_and_flakes_once_lands_in_the_next_round",
+    "one_the_gate_gives_no_verdict_on_is_set_apart_and_the_rest_land",
+    "one_whose_second_gate_is_stopped_is_judged_in_the_next_round",
+    "only_a_finished_pull_request_of_the_factory_lands",
+    "what_failed_on_a_broken_branch_is_not_sent_back_when_another_mends_it_in_the_same_round",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:4faee303c945533001a6be44461fc47103386b07a732bb635d9ccde4282415bc"
+assignment = "sha256:2dc2898ac34ab7f317f60e947696b5e02a36fc73097a729c1c2b8a61bec160a5"
+given = "sha256:54581bfbd261926d1e2189220350b6ed0a6ebc1908f2f80133a6420f70ce2332"
+base_tree = "sha256:fe0d194b6fa12f19be2b16dca43da1d07d261df60b8353ad8dd1394f48b4b768"
+sealed_check = "sha256:b4a2d45c3fb842ea8d96ce8a5527b8093ac2a70bbf29cfec3dc296eb6b73a6ae"
