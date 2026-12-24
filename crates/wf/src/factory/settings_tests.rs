@@ -14,6 +14,7 @@ use crate::output::Render;
 use crate::up::Upped;
 
 const MODEL: &str = "TOY_MODEL";
+const STARTS_AGAIN: &str = "the keeper starts each lane and lander again with it";
 
 fn now() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
@@ -60,13 +61,30 @@ impl World {
         let mut runs = Runs::new(&mut store);
         let run = runs.open_run().unwrap().unwrap();
         let build = os::Build::running().unwrap();
-        runs.move_to_build(&run, &build, now).unwrap();
+        let run = runs.move_to_build(&run, &build, now).unwrap();
+        runs.pass_on(&run, &world.environment_of_the_keeper(), now)
+            .unwrap();
         runs.leave_down(run.id, 1, "died twice", now).unwrap();
         world
     }
 
     fn store(&self) -> store::Store {
         open_store(&self.dir.path().join("state"), now()).unwrap()
+    }
+
+    fn environment_of_the_keeper(&self) -> String {
+        let keeper = crate::up::keeper_name(&self.store()).unwrap();
+        crate::up::environment_of_the_keeper(&self.os, &keeper)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn keeper_takes_the_environment(&self) {
+        let environment = self.environment_of_the_keeper();
+        let run = self.run();
+        Runs::new(&mut self.store())
+            .pass_on(&run, &environment, now)
+            .unwrap();
     }
 
     fn run(&self) -> tracker::Run {
@@ -205,9 +223,54 @@ fn a_setting_named_to_change_goes_and_the_next_up_without_it_is_no_change() {
         said.contains("TOY_MODEL: \"one\" in the run, unset now"),
         "{said}"
     );
+    assert!(
+        said.contains(STARTS_AGAIN) && said.contains("sessions keep running"),
+        "{said}"
+    );
     assert!(world.last_restarted());
     assert!(matches!(world.up(&plain(), &[]), Said::Opened(_)));
+    assert!(
+        world.last_restarted(),
+        "until a keeper took the change, up restarts it, for the up before may have died first"
+    );
+    world.keeper_takes_the_environment();
+    let Said::Opened(said) = world.up(&plain(), &[]) else {
+        panic!("nothing changes");
+    };
+    assert!(!said.contains(STARTS_AGAIN), "{said}");
     assert!(!world.last_restarted());
+}
+
+#[test]
+fn a_changed_path_starts_the_lanes_again_without_being_named_and_up_and_its_preview_say_so() {
+    let world = World::with_a_run_on_this_build();
+    let elsewhere = with_model("one").env("PATH", "/no-worker-there");
+    let same = world.unchanged_by(|| world.up(&with_model("one"), &["--dry-run"]));
+    let Said::Previewed(same) = same else {
+        panic!("a dry run previews");
+    };
+    assert!(
+        same.contains("so up moves no lane and every unit") && !same.contains("PATH"),
+        "{same}"
+    );
+    let previewed = world.unchanged_by(|| world.up(&elsewhere, &["--dry-run"]));
+    let Said::Previewed(previewed) = previewed else {
+        panic!("a dry run previews");
+    };
+    let Said::Opened(opened) = world.up(&elsewhere, &[]) else {
+        panic!("a changed PATH needs no --change-setting");
+    };
+    for said in [previewed, opened] {
+        for part in [
+            STARTS_AGAIN,
+            "essions keep running",
+            "this up changes the PATH the run passes on",
+        ] {
+            assert!(said.contains(part), "{part} in {said}");
+        }
+        assert!(!said.contains("--change-setting PATH"), "{said}");
+    }
+    assert!(world.last_restarted());
 }
 
 #[test]

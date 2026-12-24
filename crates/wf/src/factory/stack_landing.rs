@@ -24,10 +24,16 @@ impl Factory {
         std::fs::create_dir_all(state_dir)?;
         let mut store = open_store(state_dir, clock())?;
         let kept_by = match args.run {
-            Some(run) => Some(crate::stack_lander::KeptBy {
-                run: tracker::RunId(run),
-                build: os::Build::running()?,
-            }),
+            Some(run) => {
+                let run = tracker::RunId(run);
+                let os = Systemd::new();
+                let member = lane::Member::StackLander;
+                Some(crate::stack_lander::KeptBy {
+                    run,
+                    build: os::Build::running()?,
+                    started_at: lane::member_started_at(&mut store, &os, run, &member)?,
+                })
+            }
             None => None,
         };
         let _held = match crate::stack_lander::hold(

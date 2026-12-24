@@ -877,6 +877,82 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
     until(&kept, "the run closes", || kept.closed());
 }
 
+fn environment_of(job: &str) -> String {
+    let shown = Command::new("systemctl")
+        .args(["--user", "show", "-p", "Environment"])
+        .arg(format!("{job}.service"))
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{shown:?}");
+    String::from_utf8(shown.stdout).unwrap()
+}
+
+#[test]
+fn up_with_a_changed_setting_or_path_on_the_same_build_starts_the_lane_again_with_it_and_its_session_runs_on()
+ {
+    let kept = Kept::new(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the session starts", || kept.started("slugify"));
+    until(&kept, "the keeper names its wf build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    let session = kept.session_job();
+    let bin = kept.root.join("another-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let inherited = std::env::var("PATH").unwrap();
+    let path = format!("{}:{inherited}", bin.display());
+    let up = |poll: &str, path: &str, more: &[&str]| -> Value {
+        let output = kept
+            .toy(&[&["--json", "up"], more].concat())
+            .env(toy::POLL_MS_ENV, poll)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let named = ["--change-setting", toy::POLL_MS_ENV];
+    let new_poll = format!("{}=150", toy::POLL_MS_ENV);
+    let new_path = format!("PATH={path}");
+    for (upped_path, more, passed) in [(&inherited, &named[..], &new_poll), (&path, &[], &new_path)]
+    {
+        let before = job_of(&kept.lane("lane-1"));
+        assert!(!environment_of(&before).contains(passed.as_str()));
+        let changed = up("150", upped_path, more);
+        assert_eq!(
+            (&changed["moves"], &changed["restarts"]),
+            (&false.into(), &true.into()),
+            "{changed}"
+        );
+        until(&kept, "lane-1 is started again", || {
+            let line = kept.lane("lane-1");
+            running(&line) && job_of(&line) != before
+        });
+        let line = kept.lane("lane-1");
+        assert!(environment_of(&job_of(&line)).contains(passed.as_str()));
+        assert_eq!(line["unit"], 1, "it resumes its claim: {line}");
+        assert_eq!(kept.session_job(), session, "the same session runs on");
+    }
+    let last = job_of(&kept.lane("lane-1"));
+    let same = up("150", &path, &[]);
+    assert_eq!(
+        (&same["restarts"], &same["installed"]),
+        (&false.into(), &"unchanged".into()),
+        "{same}"
+    );
+    kept.release();
+    until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
+    assert_eq!(
+        job_of(&kept.lane("lane-1")),
+        last,
+        "an up that changes nothing restarts no lane"
+    );
+    assert_eq!(kept.unit(1)["attempt"], 1);
+    assert_eq!(kept.sql("SELECT count(*) FROM attempt_not_counted"), 0);
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
 #[test]
 fn up_back_returns_a_run_to_the_build_it_left_whose_lane_finishes_what_the_new_build_began() {
     let kept = Kept::installed(&["slugify", "clamp"]);

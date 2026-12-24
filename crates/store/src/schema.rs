@@ -1280,6 +1280,16 @@ CREATE INDEX undoes_undone ON undoes(undone);
 ",
         then: None,
     },
+    Migration {
+        name: "run_environment",
+        sql: "
+ALTER TABLE run ADD COLUMN environment TEXT
+  CHECK (environment IS NULL OR (length(environment) = 64 AND environment NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE run ADD COLUMN environment_at INTEGER
+  CHECK ((environment IS NULL) = (environment_at IS NULL) AND (environment_at IS NULL OR environment_at >= started_at));
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -3140,6 +3150,45 @@ mod tests {
             refused(&conn, &format!("UPDATE run SET build = '{build}'")).contains("start another"),
             "a closed run keeps the wf build it ended on"
         );
+    }
+
+    #[test]
+    fn an_older_file_keeps_its_run_with_no_environment_and_a_run_names_a_digest_with_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = file_as_of(&path, "undoes");
+        old.execute(
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (10, 10, 2, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (i64, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT lanes, environment, environment_at FROM run",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (2, None, None));
+        let digest = "ab".repeat(32);
+        for malformed in [
+            format!("environment = '{digest}', environment_at = NULL"),
+            String::from("environment = NULL, environment_at = 11"),
+            format!("environment = '{digest}', environment_at = 9"),
+            String::from("environment = 'PATH=/usr/bin', environment_at = 11"),
+        ] {
+            assert!(
+                refused(&conn, &format!("UPDATE run SET {malformed}")).contains("CHECK"),
+                "{malformed}"
+            );
+        }
+        conn.execute(
+            "UPDATE run SET environment = ?1, environment_at = 11",
+            params![digest],
+        )
+        .unwrap();
     }
 
     #[test]

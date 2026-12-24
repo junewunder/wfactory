@@ -10,12 +10,37 @@ pub const NOT_SETTINGS: [&str; 3] = ["PATH", "HOME", SERVICE_DIR_ENV];
 const HIDDEN: &str = "(hidden)";
 const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvironmentChanges {
+    pub settings: Vec<SettingChange>,
+    pub beside_settings: Vec<&'static str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingChange {
     pub name: String,
     pub was: Option<String>,
     pub now: Option<String>,
     pub hidden: bool,
+}
+
+pub fn changes_beside_settings(
+    was: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> Vec<&'static str> {
+    NOT_SETTINGS
+        .into_iter()
+        .filter(|name| *name != SERVICE_DIR_ENV && was.get(*name) != now.get(*name))
+        .collect()
+}
+
+pub(super) fn beside_settings_line(names: &[&str]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "\nthis up changes the {} the run passes on",
+            names.join(" and ")
+        )
+    })
 }
 
 pub fn is_secret(name: &str) -> bool {
@@ -129,9 +154,14 @@ pub fn changes_to_the_keepers(
     os: &dyn Os,
     keeper: &JobName,
     now: &BTreeMap<String, String>,
-) -> anyhow::Result<Vec<SettingChange>> {
+) -> anyhow::Result<EnvironmentChanges> {
     let was = os
         .service_env(keeper)
         .context("up changed nothing: it could not read the settings the open run has")?;
-    Ok(was.map_or_else(Vec::new, |was| setting_changes(&was, now)))
+    Ok(
+        was.map_or_else(EnvironmentChanges::default, |was| EnvironmentChanges {
+            settings: setting_changes(&was, now),
+            beside_settings: changes_beside_settings(&was, now),
+        }),
+    )
 }

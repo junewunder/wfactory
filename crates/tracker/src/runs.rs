@@ -37,6 +37,12 @@ pub struct RunBuild {
     pub schema: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEnvironment {
+    pub sha256: String,
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {
     pub id: RunId,
@@ -54,6 +60,8 @@ pub struct Run {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retrying: BTreeMap<u32, Retrying>,
     pub build: Option<RunBuild>,
+    #[serde(skip)]
+    pub environment: Option<RunEnvironment>,
     #[serde(skip)]
     pub goal_lanes: Vec<GoalSeat>,
 }
@@ -111,6 +119,18 @@ impl Run {
 
     pub fn on_build(&self, build: &os::Build) -> bool {
         self.build.as_ref().is_some_and(|run| run.build == *build)
+    }
+
+    pub fn passes_on(&self, environment_sha256: &str) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|run| run.sha256 == environment_sha256)
+    }
+
+    pub fn members_start_since(&self) -> Option<Timestamp> {
+        let moved = self.build.as_ref().map(|build| build.since);
+        let changed = self.environment.as_ref().map(|passed| passed.since);
+        moved.max(changed)
     }
 
     pub fn stranded_below(&self, schema: i64) -> Option<&RunBuild> {
@@ -600,6 +620,33 @@ impl<'store> Runs<'store> {
         Ok(run)
     }
 
+    pub fn pass_on(
+        &mut self,
+        seen: &Run,
+        environment_sha256: &str,
+        stamp: impl FnOnce() -> Timestamp,
+    ) -> Result<Run, Error> {
+        let change = self.store.change()?;
+        let now = stamp();
+        let changed = change.sql().execute(
+            "UPDATE run SET environment = ?2, environment_at = max(?3, started_at)
+             WHERE id = ?1 AND ended_at IS NULL AND environment IS NOT ?2",
+            params![seen.id.0, environment_sha256, now.as_millisecond()],
+        )? == 1;
+        let run = load(change.sql(), seen.id)?.ok_or(Error::NoSuchRun(seen.id))?;
+        change.commit()?;
+        if changed {
+            tracing::info!(
+                name: "run.environment_changed",
+                run = run.id.0,
+                environment = environment_sha256,
+                from = seen.environment.as_ref().map(|from| from.sha256.as_str()),
+                "run.environment_changed"
+            );
+        }
+        Ok(run)
+    }
+
     pub fn do_not_count_with_cause(
         &mut self,
         unit: UnitId,
@@ -827,7 +874,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -882,6 +929,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let build_at: Option<i64> = row.get(10)?;
     let build_schema: Option<i64> = row.get(11)?;
     let stack_lander: bool = row.get(12)?;
+    let environment: Option<String> = row.get(13)?;
+    let environment_at: Option<i64> = row.get(14)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -918,6 +967,13 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                     })?,
                     since: corrupt_time(id, "build_at", since)?,
                     schema: build_schema,
+                }),
+                _ => None,
+            },
+            environment: match (environment, environment_at) {
+                (Some(sha256), Some(since)) => Some(RunEnvironment {
+                    sha256,
+                    since: corrupt_time(id, "environment_at", since)?,
                 }),
                 _ => None,
             },

@@ -83,6 +83,20 @@ pub fn systemd() -> os::Systemd {
     }
 }
 
+pub fn environment_sha256(env: &BTreeMap<String, String>) -> String {
+    let mut passed = env.clone();
+    passed.remove(SERVICE_DIR_ENV);
+    jobs::env_sha256(&passed)
+}
+
+pub fn environment_of_the_keeper(
+    os: &dyn Os,
+    keeper: &JobName,
+) -> Result<Option<String>, os::InstallError> {
+    let env = os.service_env(keeper)?;
+    Ok(env.as_ref().map(environment_sha256))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeeperStarted {
     pub installed: Installed,
@@ -96,7 +110,9 @@ pub fn start_keeper(
     build: &os::Build,
 ) -> anyhow::Result<KeeperStarted> {
     let installed = os.install_service(service)?;
-    let restarted = installed == Installed::Changed || !run.on_build(build);
+    let restarted = installed == Installed::Changed
+        || !run.on_build(build)
+        || !run.passes_on(&environment_sha256(&service.env));
     os.start_service(&service.name, restarted)?;
     Ok(KeeperStarted {
         installed,
@@ -111,20 +127,21 @@ pub fn wait_for_the_lanes_to_move(
     store: &mut Store,
     os: &dyn Os,
     opened: &Run,
-    build: &os::Build,
+    (build, environment_sha256): (&os::Build, &str),
     clock: &dyn lane::Clock,
 ) -> anyhow::Result<()> {
     let watch = lane::Stopwatch::start(clock);
     loop {
         let run = tracker::Runs::new(store).get(opened.id)?;
-        let moved =
-            run.on_build(build) && lane::lanes_left_from_before_the_move(store, os, &run)? == 0;
+        let moved = run.on_build(build)
+            && run.passes_on(environment_sha256)
+            && lane::lanes_left_from_before_the_move(store, os, &run)? == 0;
         if moved || run.ended_at.is_some() {
             return Ok(());
         }
         if watch.elapsed(clock) >= LANES_MOVE_WITHIN {
             anyhow::bail!(
-                "the keeper did not move every lane onto wf build {build} within {LANES_MOVE_WITHIN:#}"
+                "the keeper did not start every lane again on wf build {build} with the environment up gave it within {LANES_MOVE_WITHIN:#}"
             );
         }
         clock.sleep(LOOKS_AT_THE_LANES_EVERY);
@@ -241,6 +258,14 @@ mod tests {
         let run = Runs::new(&mut store)
             .move_to_build(&run, &first, || at)
             .unwrap();
+        assert!(
+            start_keeper(&os, &service, &run, &first).unwrap().restarted,
+            "a run no keeper has named an environment for has not taken the one up gives"
+        );
+        let environment = super::environment_sha256(&service.env);
+        let run = Runs::new(&mut store)
+            .pass_on(&run, &environment, || at)
+            .unwrap();
         assert_eq!(
             start_keeper(&os, &service, &run, &first).unwrap(),
             KeeperStarted {
@@ -257,7 +282,7 @@ mod tests {
             },
             "up from another wf build restarts the keeper though its unit is unchanged"
         );
-        assert_eq!(restarts(&os), [true, false, true]);
+        assert_eq!(restarts(&os), [true, true, false, true]);
     }
 
     #[test]

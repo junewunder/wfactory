@@ -6,7 +6,7 @@ use tracker::Run;
 
 use super::answers::logout_warning;
 use super::fates::{in_flight_lines, in_the_way};
-use super::settings::{SettingChange, setting_lines};
+use super::settings::{EnvironmentChanges, SettingChange, beside_settings_line, setting_lines};
 use super::sign_ins::{SignInLine, sign_in_lines};
 use crate::output::Render;
 
@@ -18,7 +18,10 @@ pub struct InFlightLine {
     pub build: os::Build,
     pub run_build: Option<os::Build>,
     pub moves: bool,
+    pub restarts: bool,
     pub settings: Vec<SettingChange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub beside_settings: Vec<&'static str>,
     #[serde(skip)]
     pub how_to_settle: Option<String>,
     pub hands_back: usize,
@@ -35,7 +38,8 @@ pub struct InFlightLine {
 #[derive(Default)]
 pub struct InFlight {
     pub run: Option<Run>,
-    pub settings: Vec<SettingChange>,
+    pub restarts: bool,
+    pub changes: EnvironmentChanges,
     pub units: Vec<Preview>,
     pub grants: Vec<tracker::Grant>,
 }
@@ -97,7 +101,9 @@ impl InFlight {
                 .as_ref()
                 .and_then(|run| run.build.as_ref().map(|run| run.build.clone())),
             build,
-            settings: self.settings,
+            restarts: self.restarts,
+            settings: self.changes.settings,
+            beside_settings: self.changes.beside_settings,
             in_flight: self.units,
             lingering,
             sign_ins,
@@ -159,12 +165,14 @@ pub fn why_claims_are_held(first: &InFlight, build: &os::Build) -> String {
         return format!("up waits to move the run onto wf build {build}");
     }
     let named: Vec<&str> = first
+        .changes
         .settings
         .iter()
         .map(|change| change.name.as_str())
+        .chain(first.changes.beside_settings.iter().copied())
         .collect();
     format!(
-        "up waits to change the run's settings ({})",
+        "up waits to change the environment the run passes on ({})",
         named.join(", ")
     )
 }
@@ -212,14 +220,14 @@ pub const PREVIEW_FAILED: &str = "up could not replay the units in flight to say
 
 impl Render for InFlightLine {
     fn human(&self) -> String {
-        let mut text = if !self.moves && !self.settings.is_empty() {
+        let mut text = if !self.moves && self.restarts {
             let fare = if self.in_flight.is_empty() {
                 "no unit is in flight"
             } else {
                 "the units in flight then fare so:"
             };
             format!(
-                "the run is on wf build {} already, so up moves no lane. Each lane takes the changed settings once it next starts, and {fare}",
+                "the run is on wf build {} already, so up moves no lane to another. The environment the run passes on changes, so the keeper starts each lane and lander again with it. Sessions keep running, and {fare}",
                 self.build
             )
         } else if !self.moves {
@@ -238,7 +246,7 @@ impl Render for InFlightLine {
                 self.build
             )
         };
-        if self.moves || !self.settings.is_empty() {
+        if self.moves || self.restarts || !self.settings.is_empty() {
             text.push_str(&in_flight_lines(&self.in_flight, self.now));
         }
         if !self.settings.is_empty() {
@@ -247,6 +255,7 @@ impl Render for InFlightLine {
                 setting_lines(&self.settings)
             ));
         }
+        text.extend(beside_settings_line(&self.beside_settings));
         if let Some(how) = &self.how_to_settle {
             text.push_str(&format!("\nup refuses this as it was run. {how}"));
         }

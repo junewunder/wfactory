@@ -144,7 +144,7 @@ pub fn lanes_left_from_before_the_move(
     os: &dyn Os,
     run: &Run,
 ) -> Result<usize, Error> {
-    let Some(moved) = &run.build else {
+    let Some(since) = run.members_start_since() else {
         return Ok(0);
     };
     let jobs = Jobs::new(store, os).tagged_from(&MemberTag::of_run(run.id))?;
@@ -155,9 +155,25 @@ pub fn lanes_left_from_before_the_move(
             tag.is_some_and(|tag| tag.seat != LANDER_SEAT && tag.seat < STACK_LANDER_SEAT)
                 && !job.state.is_final()
                 && job.state != machines::job::State::Stopping
-                && job.launched_at < moved.since
+                && job.launched_at < since
         })
         .count())
+}
+
+pub fn member_started_at(
+    store: &mut Store,
+    os: &dyn Os,
+    run: RunId,
+    member: &Member,
+) -> Result<Option<Timestamp>, Error> {
+    let jobs = Jobs::new(store, os).tagged_from(&MemberTag::of_run(run))?;
+    Ok(jobs
+        .into_iter()
+        .rfind(|job| {
+            let tag = job.tag.as_deref().and_then(MemberTag::parse);
+            tag.is_some_and(|tag| tag.seat == member.seat()) && !job.state.is_final()
+        })
+        .map(|job| job.launched_at))
 }
 
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
@@ -170,6 +186,7 @@ pub struct Keeper<'a> {
     launch: Launch<'a>,
     build: os::Build,
     file_build: FileBuild<'a>,
+    environment_sha256: Option<String>,
     scopes: Option<&'a Scopes>,
     grace: GraceWatch,
 }
@@ -281,6 +298,7 @@ impl<'a> Keeper<'a> {
             launch,
             build,
             file_build,
+            environment_sha256: None,
             scopes: None,
             grace: GraceWatch::default(),
         }
@@ -288,6 +306,11 @@ impl<'a> Keeper<'a> {
 
     pub fn with_scopes(mut self, scopes: Option<&'a Scopes>) -> Keeper<'a> {
         self.scopes = scopes;
+        self
+    }
+
+    pub fn passing_on(mut self, environment_sha256: Option<String>) -> Keeper<'a> {
+        self.environment_sha256 = environment_sha256;
         self
     }
 
@@ -306,6 +329,12 @@ impl<'a> Keeper<'a> {
             run
         } else {
             Runs::new(self.store).move_to_build(&run, &self.build, || now)?
+        };
+        let run = match &self.environment_sha256 {
+            Some(sha256) if !run.passes_on(sha256) => {
+                Runs::new(self.store).pass_on(&run, sha256, || now)?
+            }
+            _ => run,
         };
         let mut seen = self.members(&run, now)?;
         let run = self.settle_seats(run, &seen, now)?;
@@ -665,13 +694,10 @@ impl<'a> Keeper<'a> {
         seen: &mut BTreeMap<Member, Seen>,
         now: Timestamp,
     ) -> Result<(), Error> {
-        let Some(since) = run.build.as_ref().map(|build| build.since) else {
+        let Some(since) = run.members_start_since() else {
             return Ok(());
         };
-        let why = format!(
-            "it was started before the run moved to wf build {} at {since}, so it is started again from that wf build; its sessions keep running",
-            self.build
-        );
+        let moved = run.build.as_ref().map(|build| build.since);
         for (member, found) in seen
             .iter_mut()
             .filter(|(member, _)| **member != Member::StackLander)
@@ -682,6 +708,15 @@ impl<'a> Keeper<'a> {
             if job.state.is_final() || job.launched_at >= since {
                 continue;
             }
+            let why = match moved.filter(|moved| job.launched_at < *moved) {
+                Some(moved) => format!(
+                    "it was started before the run moved to wf build {} at {moved}, so it is started again from that wf build; its sessions keep running",
+                    self.build
+                ),
+                None => format!(
+                    "it was started before up changed the environment the run passes on, at {since}, so it is started again with the new one; its sessions keep running"
+                ),
+            };
             if let Some(stopped) = self.stop_member(run, member, job, &why, now)? {
                 *job = stopped;
             }
@@ -726,9 +761,9 @@ impl<'a> Keeper<'a> {
         if !wanted || found.alive() {
             return Ok(ControlFlow::Continue(()));
         }
-        let moved = run.build.as_ref().map(|build| build.since);
+        let restarted = run.members_start_since();
         let retried = run.retrying.get(&member.seat()).map(|retry| retry.since);
-        let counted_since = moved
+        let counted_since = restarted
             .into_iter()
             .chain(retried)
             .fold(run.upped_at, Timestamp::max);
