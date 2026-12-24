@@ -20,6 +20,7 @@ mod launch;
 mod line;
 mod locks;
 mod logged;
+mod machine_name;
 mod memory;
 mod name;
 mod process;
@@ -72,6 +73,7 @@ pub use crate::locks::{
     read_job_of_process,
 };
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
+pub use crate::machine_name::machine_name;
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;

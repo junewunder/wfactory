@@ -39,8 +39,8 @@ pub use crate::line::{
     FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
 };
 pub use crate::machine::{
-    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
-    machine_file, parse_size,
+    BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, config_dir,
+    is_slot_name, machine_file, parse_size,
 };
 pub use crate::machine_change::{
     Change, LastChange, Limit, NotChanged, change_limit, last_changes,
