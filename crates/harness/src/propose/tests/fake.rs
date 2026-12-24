@@ -93,7 +93,7 @@ impl Fake {
         std::fs::write(self.at("now"), now).unwrap();
         let mut gh = Gh {
             program: self.at("gh"),
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(now.parse().unwrap()))
         };
         gh.backoff.file = Some(self.at("github.json"));
         gh

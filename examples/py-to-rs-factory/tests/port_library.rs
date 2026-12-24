@@ -1,10 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::seed;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{Bench, FUNCTIONS, Ruling, Rulings, Wants, seed, short_source};
+use py_to_rs_factory::{Bench, Ruling, Rulings, Wants, short_source};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -16,24 +21,46 @@ const TEXT_KEY: &str = "catalogue.text_key:text_key";
 const DAYS_SINCE: &str = "catalogue.days_since:days_since";
 const PARENT: usize = 1;
 const A_LANE_HAS_LOOKED: Duration = Duration::from_secs(2);
+const LOOK: Duration = Duration::from_millis(50);
+const LOOKS_FOR_A_LANES_END: u32 = 6000;
 const FILLED: &str = "items + per_page - 1";
 
-const WORKER: &str = r#"#!/bin/bash
+const WORKER: &str = concat!(
+    r#"#!/bin/bash
 set -eu
 named=$(sed -n 's/^Port the Python function `\([^`]*\)`.*/\1/p' "$WF_PROMPT_FILE")
 cp "$WF_PROMPT_FILE" "@ROOT@/prompt $named"
 echo "$named" >> '@ROOT@/asked'
-until [ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
+"#,
+    test_services::wait_in_sh!(until r#"[ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]"#, "the test to let the worker go on"),
+    r#"
 mkdir -p ports
 cp "@ROOT@/answers/${named/:/.}.rs" ports/
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
-"#;
+"#
+);
 
-const HELD_PYTHON: &str = r#"#!/bin/bash
+const HELD_PYTHON: &str = concat!(
+    r#"#!/bin/bash
 if [ -e '@ROOT@/hold python' ]; then touch '@ROOT@/python held'; fi
-until [ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
+"#,
+    test_services::wait_in_sh!(until "[ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]", "the test to let python go on"),
+    r#"
 PATH='@PATH@' exec python3 "$@"
-"#;
+"#
+);
+
+struct Lane {
+    name: String,
+    process: Child,
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
 
 struct World {
     _dir: tempfile::TempDir,
@@ -193,16 +220,44 @@ impl World {
         self.once(&["lane", "--name", "t"]);
     }
 
+    fn look_for_what_changed(&self) {
+        let args = ["schedule", "run", "port-again"];
+        let output = self.command(&args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     fn lander(&self) {
         self.once(&["lander"]);
     }
 
-    fn start_a_lane(&self, name: &str) -> Child {
-        self.command(&["lane", "--name", name, "--once"])
+    fn start_a_lane(&self, name: &str) -> Lane {
+        let process = self
+            .command(&["lane", "--name", name, "--once"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap()
+            .unwrap();
+        Lane {
+            name: String::from(name),
+            process,
+        }
+    }
+
+    #[track_caller]
+    fn ends_once(&self, mut lane: Lane, what: &str) {
+        for _ in 0..LOOKS_FOR_A_LANES_END {
+            if let Some(ended) = lane.process.try_wait().unwrap() {
+                assert!(ended.success(), "lane {} ended with {ended}", lane.name);
+                return;
+            }
+            std::thread::sleep(LOOK);
+        }
+        panic!(
+            "lane {} waited in vain until {what}: asked {:?}, units {}",
+            lane.name,
+            self.asked(),
+            Value::from(self.units())
+        );
     }
 
     fn hold(&self, what: &str) {
@@ -219,7 +274,7 @@ impl World {
             if holds() {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(LOOK);
         }
         panic!("{what} did not happen: asked {:?}", self.asked());
     }
@@ -352,25 +407,25 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     std::thread::sleep(A_LANE_HAS_LOOKED);
     assert_eq!(world.asked(), both, "the caller waits for its callees");
     assert!(
-        spare.try_wait().unwrap().is_none(),
+        spare.process.try_wait().unwrap().is_none(),
         "nothing is free to take"
     );
     world.let_go(PAGE_COUNT);
     world.let_go(PRICE_EACH);
-    for mut lane in lanes {
-        assert!(lane.wait().unwrap().success());
+    for lane in lanes {
+        world.ends_once(lane, "its port is handed to the lander");
     }
     world.lander();
-    assert!(spare.wait().unwrap().success(), "it resumes the parent");
+    world.ends_once(spare, "one callee landed and it can resume the parent");
     let mut spare = world.start_a_lane("t");
     std::thread::sleep(A_LANE_HAS_LOOKED);
     assert_eq!(world.asked(), both, "one callee has not landed yet");
     assert!(
-        spare.try_wait().unwrap().is_none(),
+        spare.process.try_wait().unwrap().is_none(),
         "nothing is free to take"
     );
     world.lander();
-    assert!(spare.wait().unwrap().success());
+    world.ends_once(spare, "both callees landed and their caller can start");
 
     let ended = world.ends_with_open_lines();
     assert_eq!(
@@ -415,8 +470,8 @@ fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_no
     world.hold(second);
     let mut lane = world.start_a_lane("t");
     world.until("the second session", || world.asked().len() == 2);
-    lane.kill().unwrap();
-    lane.wait().unwrap();
+    lane.process.kill().unwrap();
+    lane.process.wait().unwrap();
     world.let_go(second);
     world.lane();
     world.lander();
@@ -426,8 +481,8 @@ fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_no
     let held = world.root.join("python held");
     world.until("the parent's last look", || held.exists());
     assert_eq!(world.state(PARENT), "claimed");
-    lane.kill().unwrap();
-    lane.wait().unwrap();
+    lane.process.kill().unwrap();
+    lane.process.wait().unwrap();
     world.let_go("python");
 
     let finished = world.finish();
@@ -458,7 +513,7 @@ fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_fi
     assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
 
     world.stop_rounding_up();
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+    world.json(&["record", PAGE_COUNT]);
     world.push("page_count answers otherwise");
     world.finish();
     assert_eq!(world.unit(PARENT)["unit"]["attempt"], 2);
@@ -477,7 +532,7 @@ fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_fi
 #[test]
 fn a_changed_function_that_nobody_recorded_again_is_recorded_again_and_ported_from_that() {
     let world = World::of(&[PAGE_COUNT], &[]);
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+    world.json(&["record", PAGE_COUNT]);
     world.push("recorded by hand");
     world.lane();
     assert_eq!(
@@ -642,4 +697,39 @@ fn with_every_child_done_and_the_function_that_reads_the_clock_unported_the_pare
         "{finished}"
     );
     assert_eq!(world.asked(), [PAGE_COUNT]);
+}
+
+#[test]
+fn after_new_headers_landed_a_requeued_library_files_no_port_again_and_is_left_alone_while_at_work()
+{
+    let rate = "RATE = 3\n";
+    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[("src/catalogue/rate.py", rate)]);
+    world.ends_with_open_lines();
+    let ported = ports(&[PAGE_COUNT, TEXT_KEY]);
+    assert_eq!(world.filed("port"), ported);
+
+    git(&world.repo, &["pull", "-q", "--rebase", "origin", "main"]);
+    let shared = world.repo.join("src/catalogue/__init__.py");
+    std::fs::write(shared, "# every function's file imports this one\n").unwrap();
+    world.push("a file that every recording names");
+    world.json(&["tracker", "requeue", "1", "--note", "look again"]);
+    world.look_for_what_changed();
+    assert_eq!(world.filed("recordings").len(), 1, "the library is at work");
+    world.json(&["tracker", "park", "1", "--note", "not now"]);
+
+    world.look_for_what_changed();
+    assert_eq!(world.filed("recordings").len(), 3, "one for each recording");
+    for _ in 0..2 {
+        world.lane();
+        world.lander();
+    }
+    world.look_for_what_changed();
+    world.json(&["tracker", "unpark", "1", "--note", "look again"]);
+    let ended = world.ends_with_open_lines();
+    assert_eq!(world.filed("port"), ported);
+    assert_eq!(world.filed("recordings").len(), 3);
+    assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
+    for function in [PAGE_COUNT, TEXT_KEY] {
+        assert!(ended.contains(&format!("proven: {function}\n")), "{ended}");
+    }
 }

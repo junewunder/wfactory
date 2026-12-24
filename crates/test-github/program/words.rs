@@ -74,6 +74,8 @@ pub fn quoted(text: &str) -> String {
             '"' => quoted.push_str("\\\""),
             '\n' => quoted.push_str("\\n"),
             '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            '\0'..=' ' if c != ' ' => quoted.push_str(&format!("\\u{:04x}", u32::from(c))),
             _ => quoted.push(c),
         }
     }

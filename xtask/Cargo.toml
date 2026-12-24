@@ -14,6 +14,7 @@ clap.workspace = true
 experiments.workspace = true
 jiff.workspace = true
 machines.workspace = true
+os.workspace = true
 public-api.workspace = true
 pulldown-cmark.workspace = true
 ra-ap-rustc_lexer.workspace = true
@@ -24,6 +25,3 @@ sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 wait4.workspace = true
-
-[dev-dependencies]
-os.workspace = true

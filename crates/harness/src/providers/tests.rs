@@ -128,7 +128,7 @@ impl Factory {
                 patience: Duration::from_secs(5),
                 spread: Duration::ZERO,
             },
-            ..Gh::default()
+            ..Gh::on(harness.clock.clone())
         };
         let issue = root.join("issue.json");
         std::fs::write(&issue, raw_answer(labels).to_string()).unwrap();
@@ -231,7 +231,11 @@ impl Factory {
             &self.harness.state_dir,
             crate::GATE_STATUS,
         )
-        .round(&mut |_: &lane::ToGate<'_>| Ok::<_, lane::Error>(lane::Gated::Passed))
+        .round(&mut |_: &lane::ToGate<'_>| {
+            Ok::<_, lane::Error>(lane::Gated::Passed {
+                job: jobs::JobId(1),
+            })
+        })
         .unwrap();
     }
 

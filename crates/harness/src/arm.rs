@@ -52,6 +52,8 @@ pub struct Arm {
     pub three_plans: Option<ThreePlans>,
     #[serde(skip_serializing_if = "CheckedBy::is_whole")]
     pub checked_by: CheckedBy,
+    #[serde(skip)]
+    pub names_its_checks: Option<CheckedBy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -192,6 +194,7 @@ impl Catalog {
             plan_first: None,
             three_plans: None,
             checked_by: CheckedBy::WholeCheck,
+            names_its_checks: None,
         }
     }
 
@@ -286,7 +289,16 @@ pub fn named(arm: Option<String>) -> Result<Arm, UnknownArm> {
     Catalog::offered().named(arm)
 }
 
+pub fn names_its_checks(arm: &str) -> bool {
+    arm.split(THEN)
+        .any(|word| matches!(Change::parse(word), Ok(Change::CheckedBy(_))))
+}
+
 impl Arm {
+    pub fn or_checked_by(&self, setting: CheckedBy) -> Arm {
+        self.checked_by(self.names_its_checks.unwrap_or(setting))
+    }
+
     pub fn checked_by(&self, by: CheckedBy) -> Arm {
         let mut arm = self.clone();
         arm.checked_by = by;
@@ -447,6 +459,7 @@ impl Arm {
             task = task.name(),
             arm = self.name,
             fingerprint = self.fingerprint(&worker::claude()),
+            checked_by = self.checked_by.name(),
             worker = ask
                 .worker
                 .as_ref()

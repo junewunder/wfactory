@@ -285,3 +285,28 @@ fn a_check_that_waits_longer_than_its_limit_for_a_full_slot_still_has_its_whole_
         "it ran only {ended:#}"
     );
 }
+
+#[test]
+fn a_lane_that_asks_seldom_still_starts_within_seconds_of_its_slot_being_free_when_it_is_next() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    let room_at = harness.clock.now() + SignedDuration::from_secs(602);
+    let (machine_file, _) = another_factory_takes_the_one_heavy_slot_until(&harness, room_at);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.room_poll = SignedDuration::from_mins(1);
+    setup.settings.machine_file = Some(machine_file);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let workspace = cx.workspace().unwrap();
+    let mut asked = ask("fix it");
+    asked.slots = vec![String::from("heavy")];
+    cx.session(&workspace, &asked).unwrap();
+    let mut store = harness.store();
+    let started = Jobs::new(&mut store, &*harness.os).list(None).unwrap()[0].launched_at;
+    assert!(
+        started <= room_at + jobs::FIRST_IN_LINE_POLL,
+        "it started {:#} after the slot was free",
+        started.duration_since(room_at)
+    );
+}

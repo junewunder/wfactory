@@ -89,6 +89,7 @@ machines! {
     pub mod landing_watch;
     pub mod room_wait;
     pub mod reservation;
+    pub mod place_in_line;
     pub mod github;
     pub mod draft_close;
     pub mod seat;
@@ -110,6 +111,7 @@ machines! {
     pub mod opened_session;
     pub mod hold_exemption;
     pub mod held_watch;
+    pub mod folder_wait;
 }
 
 #[cfg(test)]

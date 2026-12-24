@@ -4,12 +4,14 @@
 #[path = "../program/main.rs"]
 mod compiled_by_the_build_script;
 mod stand_in;
+mod wait;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
+pub use wait::{PATIENCE, until};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
@@ -36,6 +38,7 @@ pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .env(os::ADMISSION_DIR_ENV, world)
+        .env_remove(os::OTHER_FACTORIES_ENV)
         .env_remove(STATE_DIR_ENV);
     command
 }

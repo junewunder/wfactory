@@ -162,7 +162,7 @@ fn a_trial_that_lost_a_running_sessions_calls_counts_its_friction_as_unknown() {
     case.starts_an_experiment_against(FRICTION);
     case.worker_asks(
         ":",
-        r#"while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done"#,
+        test_services::wait_in_sh!(until r#"[ -f "$saw.go" ] || [ ! -d "$(dirname "$saw")" ]"#, "the test to let the worker go on"),
     );
     case.claude_calls_ten_tools(3);
     let mut runner = Runner::starts(case.claude_under("current"));

@@ -3,8 +3,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    Admission, Cores, Disk, ForgetError, JobName, JobSpec, Memory, NotAdmitted, Observed, Os,
-    Promised, Reserved, Scripted, StartError, Unreachable,
+    Admission, Cores, Disk, ForgetError, HeldFolder, HeldPeak, InLine, JobName, JobSpec, Memory,
+    NotAdmitted, Observed, Os, Promised, Reserved, Scripted, StartError, Unreachable,
 };
 
 type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
@@ -105,12 +105,32 @@ impl Os for AnotherLooksFirst<'_> {
         self.os.memory_held(name)
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        self.os.waits_for_folder(name)
+    }
+
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        self.os.held_peak(name)
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        self.os.keep_held_peak(name, peak)
+    }
+
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
         self.os.promised()
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         self.os.reserved()
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        self.os.line()
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {

@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn a_reviewer_is_started_with_the_read_tools_and_wfs_alone() {
         let served = json!({
-            "mcpServers": { "wf": { "type": "stdio", "command": "wf", "args": ["mcp"] } }
+            "mcpServers": { "wf": { "type": "stdio", "command": "wf", "args": ["mcp"], "alwaysLoad": true } }
         })
         .to_string();
         assert_eq!(

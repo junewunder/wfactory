@@ -10,7 +10,7 @@ use lane::{
     GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
     OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
     RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    TAKE_TOOL, TOOL_SERVER_ENDS, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -267,6 +267,15 @@ pub struct CallAfterTheMove {
     pub refusal: Value,
 }
 
+impl CallAfterTheMove {
+    pub fn unanswered_before(&self, read_ahead: Vec<u8>) -> Vec<u8> {
+        let mut unanswered = self.line.clone().into_bytes();
+        unanswered.push(b'\n');
+        unanswered.extend(read_ahead);
+        unanswered
+    }
+}
+
 pub fn send(output: &mut impl Write, message: &Value) -> std::io::Result<()> {
     writeln!(output, "{message}")?;
     output.flush()
@@ -302,6 +311,12 @@ pub fn store_moved_answer(
     answer
 }
 
+pub fn lanes_store_moved_answer(moved: store::Moved) -> String {
+    format!(
+        "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}), and no copy of that build could answer in its place. {TOOL_SERVER_ENDS}. Leave your work as it is and end your turn without submitting: the lane then goes on with this session once more, with its tools back."
+    )
+}
+
 pub fn unheard(instructions: &str) -> String {
     format!(
         "This session began before its harness was built, so it has not heard what the harness tells a session at its start:\n{instructions}"
@@ -325,6 +340,18 @@ fn is_tool_call(message: &Value) -> bool {
 }
 
 impl Server<'_> {
+    pub fn serves(&self) -> String {
+        match &self.session {
+            Served::Lane(scope) => format!(
+                "the {} of unit {} at attempt {}",
+                scope.submitter.kind(),
+                scope.unit.id,
+                scope.attempt
+            ),
+            Served::Owner(owner) => format!("the owner's session {}", owner.scope.server),
+        }
+    }
+
     pub fn serve(
         &mut self,
         input: impl Iterator<Item = std::io::Result<String>>,
@@ -397,7 +424,7 @@ impl Server<'_> {
                     .collect(),
                 owner.scope.holder.is_some(),
             ),
-            Served::Lane(_) => (Vec::new(), false),
+            Served::Lane(_) => return lanes_store_moved_answer(moved),
         };
         store_moved_answer(moved, &left_running, reached_by_the_next)
     }
@@ -497,7 +524,7 @@ impl Server<'_> {
             .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
             "protocolVersion": version,
-            "capabilities": { "tools": { "listChanged": matches!(self.session, Served::Owner(_)) } },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": self.instructions(),
         })
@@ -1795,7 +1822,7 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
 
 fn unit_checks_words(checks: &str) -> String {
     format!(
-        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
     )
 }
 
@@ -1806,7 +1833,7 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
         .map(|check| lane::Run::from(&check.run))
         .collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, in this session or for a unit, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -2083,7 +2110,7 @@ mod tests {
                 kinds: Vec::new(),
                 repo: Repo::new("/repo"),
                 git_limit: Duration::from_secs(1),
-                gh: Gh::default(),
+                gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
                 held_while_paused: None,
             }),
             started: Vec::new(),
@@ -2121,7 +2148,7 @@ mod tests {
 
     fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
         Server {
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
             factory: "f",
             session,
             state_dir: state_dir.to_path_buf(),

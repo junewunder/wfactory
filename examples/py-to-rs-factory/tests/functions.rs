@@ -1,10 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use py_to_rs_factory::{FUNCTIONS, Listing};
+use py_to_rs_factory::Listing;
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -38,7 +42,7 @@ impl Source {
     }
 
     fn listed(&self) -> Names {
-        Names::of(&said(self.run(&["--json", "functions"])), &self.text)
+        Names::of(&said(self.run(&["--json", "functions", "src"])), &self.text)
     }
 }
 
@@ -94,7 +98,7 @@ impl Cases {
 
     fn listed(&self) -> Vec<Names> {
         let shown: Value =
-            serde_json::from_str(&said(self.source.run(&["--json", "functions"]))).unwrap();
+            serde_json::from_str(&said(self.source.run(&["--json", "functions", "src"]))).unwrap();
         let mut groups = vec![Vec::new(); self.texts.len()];
         for group in shown["groups"].as_array().unwrap() {
             let (at, group) = self.unmarked(&group.to_string());
@@ -108,7 +112,7 @@ impl Cases {
     }
 
     fn words(&self) -> Vec<String> {
-        let shown = said(self.source.run(&["functions"]));
+        let shown = said(self.source.run(&["functions", "src"]));
         let (names, _) = shown.split_once("\n\n").unwrap();
         let mut words = vec![String::new(); self.texts.len()];
         let mut at = 0;
@@ -352,7 +356,7 @@ fn a_call_that_cannot_be_resolved_is_listed_as_not_understood() {
         assert_eq!(shown["calls"], json!([]), "{name}");
     }
     assert!(listed.whys("calls.text").is_empty());
-    let words = said(source.run(&["functions"]));
+    let words = said(source.run(&["functions", "src"]));
     assert!(
         words.contains("not understood at line 5: getattr(calls, name)(x)"),
         "{words}"
@@ -389,7 +393,7 @@ fn functions_that_call_each_other_are_one_group_and_callees_come_before_callers(
     for name in listed.in_order() {
         assert!(listed.whys(name).is_empty(), "{name}");
     }
-    let words = said(source.run(&["functions"]));
+    let words = said(source.run(&["functions", "src"]));
     assert!(
         words.contains("one group with shop.b.odd: each needs the others"),
         "{words}"
@@ -457,7 +461,7 @@ fn the_words_and_json_list_the_same_names_in_the_same_order() {
              def odd(n): return n != 0 and even(n - 1)\ndef _unused(): return 1\n",
         ),
     ]);
-    let words = said(source.run(&["functions"]));
+    let words = said(source.run(&["functions", "src"]));
     let listed = source.listed();
     assert_eq!(names_in_words(&words), listed.in_order());
     assert!(listed.in_order().contains(&"pairs.half"));
@@ -1564,7 +1568,7 @@ fn a_library_that_cannot_be_read_is_an_error_and_lists_nothing() {
         ("broken.py", "def f(:\n", "broken.py is not Python"),
         ("notes.txt", "", "holds no Python source"),
     ] {
-        let ran = Source::of(&[(file, text)]).run(&["functions"]);
+        let ran = Source::of(&[(file, text)]).run(&["functions", "src"]);
         assert!(!ran.status.success() && ran.stdout.is_empty(), "{ran:?}");
         let error = String::from_utf8_lossy(&ran.stderr);
         assert!(error.contains(why), "{error}");
@@ -1577,7 +1581,7 @@ fn a_library_that_cannot_be_read_is_an_error_and_lists_nothing() {
 #[test]
 fn the_seeded_library_can_be_ported_except_the_function_that_reads_the_clock() {
     let dir = tempfile::tempdir().unwrap();
-    let seeded = py_to_rs_factory::seed(dir.path()).unwrap();
+    let seeded = fixtures::seed(dir.path()).unwrap();
     let listed = Names::of(
         &said(run_in(&seeded.repo, &["--json", "functions"])),
         "the seeded library",

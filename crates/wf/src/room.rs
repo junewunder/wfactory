@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
-    FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, Promise,
+    FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, PlaceFor, Promise,
     REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
     bytes_in_words,
 };
@@ -27,6 +27,7 @@ pub struct Waiting {
     pub last_heard: Timestamp,
     pub pid: Option<u32>,
     pub why: String,
+    pub in_line: Vec<PlaceFor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -141,6 +142,7 @@ pub fn waiting_among(
                     .and_then(Value::as_u64)
                     .and_then(|pid| u32::try_from(pid).ok()),
                 why: why(beat),
+                in_line: Vec::new(),
             },
         );
     }
@@ -199,6 +201,34 @@ pub fn refused_among(refusals: &[logdb::EventRow], launches: &[logdb::EventRow])
     refused
 }
 
+pub type NamesFactoriesWithin = fn(&Path) -> BTreeMap<String, String>;
+
+pub fn named_elsewhere(
+    room: &Room,
+    own_prefix: &str,
+    names_by_prefix: Option<impl FnOnce() -> BTreeMap<String, String>>,
+) -> BTreeMap<JobName, String> {
+    let promised = room.promised.iter().map(|promise| &promise.name);
+    let holders = room.slots.iter().flat_map(|slot| &slot.held_by);
+    let elsewhere: Vec<&JobName> = promised
+        .chain(holders)
+        .filter(|name| !name.as_str().starts_with(own_prefix))
+        .collect();
+    let (false, Some(names_by_prefix)) = (elsewhere.is_empty(), names_by_prefix) else {
+        return BTreeMap::new();
+    };
+    let names_by_prefix = names_by_prefix();
+    elsewhere
+        .into_iter()
+        .filter_map(|job| {
+            let (_, name) = names_by_prefix
+                .iter()
+                .find(|(prefix, _)| job.as_str().starts_with(prefix.as_str()))?;
+            Some((job.clone(), name.clone()))
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 pub struct RoomShown {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,7 +242,9 @@ pub struct RoomShown {
     margin_asked_by: Option<JobName>,
     left: Option<u64>,
     cores: Cores,
-    slots: Vec<Slot>,
+    slots: Vec<SlotShown>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    factory_of: BTreeMap<JobName, String>,
     unseen: Option<String>,
     waiting: Vec<Waiting>,
     refused: Vec<Refused>,
@@ -224,6 +256,13 @@ pub struct RoomShown {
     now: Timestamp,
 }
 
+#[derive(Debug, Serialize)]
+struct SlotShown {
+    #[serde(flatten)]
+    slot: Slot,
+    in_line: usize,
+}
+
 impl RoomShown {
     pub fn new(
         room: Room,
@@ -232,10 +271,21 @@ impl RoomShown {
         queue: Result<Queue, String>,
         now: Timestamp,
     ) -> RoomShown {
-        let (queue, waiting_unread) = match queue {
+        let (mut queue, waiting_unread) = match queue {
             Ok(queue) => (queue, None),
             Err(why) => (Queue::default(), Some(why)),
         };
+        for waiting in &mut queue.waiting {
+            waiting.in_line = room.places_of(&waiting.wait);
+        }
+        let slots = room
+            .slots
+            .iter()
+            .map(|slot| SlotShown {
+                slot: slot.clone(),
+                in_line: room.waiting_for(&slot.name).len(),
+            })
+            .collect();
         RoomShown {
             admits_apart_in: admits.apart_in().map(str::to_owned),
             held_for_others: room.held_for_others(),
@@ -248,13 +298,19 @@ impl RoomShown {
             reserve: room.reserve,
             promised: room.promised,
             cores,
-            slots: room.slots,
+            slots,
+            factory_of: BTreeMap::new(),
             unseen: room.unseen,
             waiting: queue.waiting,
             refused: queue.refused,
             waiting_unread,
             now,
         }
+    }
+
+    pub fn naming(mut self, factory_of: BTreeMap<JobName, String>) -> RoomShown {
+        self.factory_of = factory_of;
+        self
     }
 }
 
@@ -306,14 +362,22 @@ fn left_in_words(left: Option<u64>, margin: u64) -> String {
 }
 
 fn why_counted(promise: &Promise) -> String {
-    let basis = &promise.expected.basis;
+    let basis = promise.expected.why();
     if promise.return_not_held == 0 {
-        return basis.to_string();
+        return basis;
     }
     format!(
         "{basis}; the {} it is below that is not held, as only the {RETURNS_HELD} settled jobs furthest below their own peaks have that held",
         bytes_in_words(promise.return_not_held)
     )
+}
+
+fn peak_in_words(promise: &Promise) -> String {
+    match (promise.peak, promise.expected.own_peak_at_least) {
+        (None, _) => String::from("-"),
+        (Some(peak), None) => bytes_in_words(peak),
+        (Some(peak), Some(_)) => format!("at least {}", bytes_in_words(peak)),
+    }
 }
 
 fn memory_in_words(memory: &Memory) -> String {
@@ -349,6 +413,17 @@ fn since_in_words(since: SignedDuration) -> String {
     format!("{seconds:#}")
 }
 
+fn places_in_words(places: &[PlaceFor]) -> String {
+    if places.is_empty() {
+        return String::from("-");
+    }
+    places
+        .iter()
+        .map(|PlaceFor { slot, place, of }| format!("{place} of {of} for {slot}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Render for RoomShown {
     fn human(&self) -> String {
         let mut lines = vec![
@@ -380,7 +455,8 @@ impl Render for RoomShown {
                 String::from("ID"),
                 String::from("TAG"),
                 String::from("DECLARED"),
-                String::from("IN USE"),
+                String::from("HOLDS"),
+                String::from("WITH FILES"),
                 String::from("PEAK"),
                 String::from("COUNTED ON"),
                 String::from("HELD BACK"),
@@ -389,15 +465,20 @@ impl Render for RoomShown {
             for promise in &self.promised {
                 rows.push([
                     promise.name.to_string(),
-                    promise
-                        .ours
-                        .map_or_else(|| String::from("another factory's"), |id| id.to_string()),
+                    promise.ours.map_or_else(
+                        || {
+                            self.factory_of
+                                .get(&promise.name)
+                                .cloned()
+                                .unwrap_or_else(|| String::from("another factory's"))
+                        },
+                        |id| id.to_string(),
+                    ),
                     promise.tag.clone().unwrap_or_else(|| String::from("-")),
                     bytes_in_words(promise.needed),
                     memory_in_words(&promise.held),
-                    promise
-                        .peak
-                        .map_or_else(|| String::from("-"), bytes_in_words),
+                    memory_in_words(&promise.with_files.in_use),
+                    peak_in_words(promise),
                     bytes_in_words(promise.expected.size),
                     bytes_in_words(promise.held_back),
                     why_counted(promise),
@@ -422,6 +503,7 @@ impl Render for RoomShown {
                 String::from("WAITING SINCE"),
                 String::from("FOR"),
                 String::from("SAID"),
+                String::from("IN LINE"),
                 String::from("WAITS FOR"),
             ]];
             for waiting in &self.waiting {
@@ -435,6 +517,7 @@ impl Render for RoomShown {
                         "{} ago",
                         since_in_words(self.now.duration_since(waiting.last_heard))
                     ),
+                    places_in_words(&waiting.in_line),
                     waiting.why.clone(),
                 ]);
             }
@@ -474,9 +557,17 @@ impl Render for RoomShown {
                 String::from("SLOT"),
                 String::from("CAPACITY"),
                 String::from("TAKEN BY"),
+                String::from("IN LINE"),
             ]];
-            for slot in &self.slots {
-                let holders: Vec<&str> = slot.held_by.iter().map(JobName::as_str).collect();
+            for SlotShown { slot, in_line } in &self.slots {
+                let holders: Vec<String> = slot
+                    .held_by
+                    .iter()
+                    .map(|job| match self.factory_of.get(job) {
+                        Some(factory) => format!("{job} ({factory})"),
+                        None => job.to_string(),
+                    })
+                    .collect();
                 rows.push([
                     slot.name.clone(),
                     slot.capacity
@@ -486,6 +577,7 @@ impl Render for RoomShown {
                     } else {
                         holders.join(", ")
                     },
+                    in_line.to_string(),
                 ]);
             }
             lines.push(table(&rows));
@@ -496,17 +588,81 @@ impl Render for RoomShown {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
-    use os::{Admits, Cores, JobName, Memory, Promised};
+    use os::{Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, Promised, Ticket, WithFiles};
 
     use serde_json::json;
 
-    use super::{Queue, Refused, RoomShown, Waiting, refused_among, waiting_among};
+    use super::{
+        Queue, Refused, RoomShown, Waiting, named_elsewhere, refused_among, waiting_among,
+    };
     use crate::output::Render;
 
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
+
+    fn in_line_for_heavy(wait: &str, asked_at: Timestamp) -> Ticket {
+        Ticket {
+            wait: JobName::new(wait).unwrap(),
+            asker: None,
+            merge_check: false,
+            asked_at,
+            heard_at: asked_at,
+            resting: false,
+            slots: vec![String::from("heavy")],
+            memory_needed: Some(4 * GIB),
+            memory_earlier_peak: None,
+            memory_reserve: 3 * GIB,
+            disk_refuses: false,
+        }
+    }
+
+    #[test]
+    fn a_job_of_a_factory_this_one_knows_is_named_and_the_names_are_asked_for_only_then() {
+        let job = |name: &str| JobName::new(name).unwrap();
+        let room = |held_by: Vec<JobName>| Room {
+            disk: os::Disk {
+                free: 100 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 0,
+            promised: Vec::new(),
+            slots: vec![Slot {
+                name: String::from("full-check"),
+                capacity: Some(3),
+                held_by,
+            }],
+            line: Vec::new(),
+            unseen: None,
+        };
+        let not_asked = || -> BTreeMap<String, String> { panic!("no other factory's job runs") };
+        assert!(named_elsewhere(&room(vec![job("wf-1-4")]), "wf-1-", Some(not_asked)).is_empty());
+
+        let busy = room(vec![job("wf-1-4"), job("wf-2-7"), job("wf-3-9")]);
+        let known = || BTreeMap::from([(String::from("wf-2-"), String::from("trial made-up"))]);
+        let elsewhere = named_elsewhere(&busy, "wf-1-", Some(known));
+        assert_eq!(
+            elsewhere,
+            BTreeMap::from([(job("wf-2-7"), String::from("trial made-up"))])
+        );
+        let cores = Cores::Unknown {
+            why: String::from("made up"),
+        };
+        let now = Timestamp::UNIX_EPOCH;
+        let admits = Admits::WithTheMachine;
+        let shown = RoomShown::new(busy, cores, &admits, Ok(Queue::default()), now)
+            .naming(elsewhere)
+            .human();
+        assert!(
+            shown.contains("wf-1-4, wf-2-7 (trial made-up), wf-3-9"),
+            "{shown}"
+        );
+    }
 
     #[test]
     fn room_shows_each_running_need_what_it_holds_back_and_why_the_one_margin_the_cores_who_waits_and_who_holds_each_slot()
@@ -524,9 +680,24 @@ mod tests {
                 started: true,
                 memory_needed: Some(needed),
                 slots: Vec::new(),
+                with_files: WithFiles {
+                    in_use: match held {
+                        Memory::Known { bytes } => Memory::Known { bytes: 4 * bytes },
+                        Memory::Unknown { .. } => held.clone(),
+                    },
+                    peak: peak.map(|peak| 4 * peak),
+                },
                 held,
-                peak,
-                earlier_peak,
+                held_unread: None,
+                peak: peak.map(|bytes| HeldPeak {
+                    bytes,
+                    read_at: now,
+                    had_gap: false,
+                }),
+                earlier_peak: earlier_peak.map(|bytes| EarlierPeak {
+                    bytes,
+                    counts_files: false,
+                }),
                 earlier_curve: None,
                 launched_at,
             };
@@ -595,6 +766,10 @@ mod tests {
                     held_by: Vec::new(),
                 },
             ],
+            line: vec![
+                in_line_for_heavy("77-1799999000000-0", now - SignedDuration::from_mins(20)),
+                in_line_for_heavy("4242-1800000000000-0", now - SignedDuration::from_mins(12)),
+            ],
             unseen: None,
         };
         let cores = Cores::Known {
@@ -611,6 +786,7 @@ mod tests {
                 last_heard: now - SignedDuration::from_mins(2),
                 pid: Some(4242),
                 why: String::from("it needs 4.0 GiB free, and 2.5 GiB is left to admit into"),
+                in_line: Vec::new(),
             }],
             refused: vec![Refused {
                 argv: String::from(r#"["fan", "part-9"]"#),
@@ -627,25 +803,70 @@ mod tests {
             r#"available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
 held back for running jobs that named a need: 5.5 GiB
-JOB      ID                 TAG       DECLARED  IN USE                 PEAK     COUNTED ON  HELD BACK  WHY
-wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                2.0 GiB  2.0 GiB     1.0 GiB    it has peaked at 2.0 GiB
-wf-1-7   7                  t2.a1.s5  2.0 GiB   unknown (not started)  -        2.0 GiB     2.0 GiB    its memory cannot be read, so its declared need: not started
-wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                100 MiB  1.0 GiB     924 MiB    earlier runs of its command peaked at 1.0 GiB
-wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need
-wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                200 MiB  1.0 GiB     824 MiB    started by a wf that records no launch time, so its declared need
+JOB      ID                 TAG       DECLARED  HOLDS                  WITH FILES             PEAK              COUNTED ON  HELD BACK  WHY
+wf-1-4   4                  t1.a1.s3  10.0 GiB  1.0 GiB                4.0 GiB                2.0 GiB           2.0 GiB     1.0 GiB    it has peaked at 2.0 GiB
+wf-1-7   7                  t2.a1.s5  2.0 GiB   unknown (not started)  unknown (not started)  -                 2.0 GiB     2.0 GiB    its memory cannot be read, so its declared need: not started
+wf-1-8   8                  t3.a1.s1  4.0 GiB   100 MiB                400 MiB                100 MiB           1.0 GiB     924 MiB    earlier runs of its command peaked at 1.0 GiB
+wf-1-9   another factory's  t5.a2.s1  1.0 GiB   200 MiB                800 MiB                at least 200 MiB  1.0 GiB     824 MiB    settling until 2027-01-15 08:06:30 UTC, so its declared need (its own peak is at least 200 MiB and may be higher, as it was not read at least every 10s since its launch)
+wf-1-11  11                 t6.a1.s1  1.0 GiB   200 MiB                800 MiB                at least 200 MiB  1.0 GiB     824 MiB    started by a wf that records no launch time, so its declared need (its own peak is at least 200 MiB and may be higher, as it was not read at least every 10s since its launch)
 one margin for any running job outgrowing what it has shown: 1.0 GiB, half the 2.0 GiB that wf-1-4 has shown, the most any running job has shown
 left to admit into: 6.4 GiB, for a command whose own margin is within the 1.0 GiB above: a first run asks for none, a command run before for half its earlier peak and at least 512 MiB, and what a larger one asks over the 1.0 GiB comes out of this
 disk at the state directory: 14.0 GiB free of 900.0 GiB, below the 20.0 GiB warning floor
 cores: 24, one-minute load 10.5, about 13 idle; wf promises nothing about cores, so no memory left to admit into does not mean the machine is in use
 waiting: this store's commands that wf is waiting to admit, each from its first refusal, with what it last said it waits for
-COMMAND            DIR      TAG  WAITING SINCE            FOR  SAID    WAITS FOR
-["fan", "part-7"]  /work/a  -    2027-01-15 07:53:00 UTC  12m  2m ago  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
+COMMAND            DIR      TAG  WAITING SINCE            FOR  SAID    IN LINE           WAITS FOR
+["fan", "part-7"]  /work/a  -    2027-01-15 07:53:00 UTC  12m  2m ago  2 of 2 for heavy  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
 refused: this store's commands refused in the last five minutes and not started since, whose caller did not wait (wf job start --wait waits for room itself)
 COMMAND            DIR      TAG       REFUSALS  LAST     WHY
 ["fan", "part-9"]  /work/b  t9.a1.s1  15        20s ago  it needs 4.0 GiB free, and 2.5 GiB is left to admit into
-SLOT   CAPACITY           TAKEN BY
-heavy  2                  wf-1-4
-gpu    unset, admits all  -"#
+SLOT   CAPACITY           TAKEN BY  IN LINE
+heavy  2                  wf-1-4    2
+gpu    unset, admits all  -         0"#
+        );
+    }
+
+    #[test]
+    fn a_job_whose_control_group_cannot_be_read_is_shown_with_its_files_and_why() {
+        let launched = Timestamp::from_second(1_800_000_000).unwrap();
+        let service = Promised {
+            name: JobName::new("wf-1-1").unwrap(),
+            started: true,
+            memory_needed: Some(GIB),
+            slots: Vec::new(),
+            held: Memory::Known { bytes: 4 * GIB },
+            held_unread: Some(String::from("cannot read memory.stat")),
+            peak: None,
+            with_files: WithFiles {
+                in_use: Memory::Known { bytes: 4 * GIB },
+                peak: Some(5 * GIB),
+            },
+            earlier_peak: None,
+            earlier_curve: None,
+            launched_at: Some(launched),
+        };
+        let now = launched + SignedDuration::from_mins(5);
+        let room = Room {
+            disk: os::Disk {
+                free: 90 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 3 * GIB,
+            promised: vec![Promise::of(&service, GIB, now, DEFAULT_MEMORY_SETTLE)],
+            slots: Vec::new(),
+            line: Vec::new(),
+            unseen: None,
+        };
+        let cores = Cores::Known {
+            count: 24,
+            load_one_minute: 10.5,
+        };
+        let queue = Ok(Queue::default());
+        let shown = RoomShown::new(room, cores, &Admits::WithTheMachine, queue, now).human();
+        assert!(
+            shown.contains("1.0 GiB    it has peaked at 5.0 GiB (the files the system keeps in memory for it are counted too, as what it holds without them cannot be read: cannot read memory.stat)"),
+            "{shown}"
         );
     }
 
@@ -658,7 +879,16 @@ gpu    unset, admits all  -"#
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },
-            peak: Some(3 * GIB),
+            held_unread: None,
+            peak: Some(HeldPeak {
+                bytes: 3 * GIB,
+                read_at: Timestamp::MAX,
+                had_gap: false,
+            }),
+            with_files: WithFiles {
+                in_use: Memory::Known { bytes: GIB },
+                peak: Some(3 * GIB),
+            },
             earlier_peak: None,
             earlier_curve: None,
             launched_at: Some(launched),
@@ -676,6 +906,7 @@ gpu    unset, admits all  -"#
                 .map(|id| Promise::of(&service(id), GIB, now, DEFAULT_MEMORY_SETTLE))
                 .collect(),
             slots: Vec::new(),
+            line: Vec::new(),
             unseen: None,
         }
         .holding_only_the_largest_returns();

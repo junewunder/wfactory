@@ -9,7 +9,7 @@ use store::Store;
 use crate::check::{Globs, RunCheck};
 use crate::git::Git;
 use crate::owner::OwnerScope;
-use crate::owner_check::{EarlierRun, OwnerChecks};
+use crate::owner_check::{EarlierRun, OwnerChecks, files_of};
 use crate::tools::tree_as_it_stands;
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
@@ -213,7 +213,7 @@ impl OwnerScope {
             let on_these_files = match so_far.to_hear() {
                 Some(job) => OnTheseFiles::NotHeardYet {
                     job,
-                    started_on: known.files_of(job, &tree),
+                    started_on: files_of(store, job, &tree)?,
                 },
                 None => known.verdict_on(store, &check.run, &tree)?,
             };

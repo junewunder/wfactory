@@ -59,11 +59,15 @@ pub const ARMS: [&str; 6] = [
     "2",
 ];
 
-pub const WAITS: &str = r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+pub const WAITS: &str = concat!(
+    r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   echo started >> "$saw"
-  while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done
+  "#,
+    test_services::wait_in_sh!(until r#"[ -f "$saw.go" ] || [ ! -d "$(dirname "$saw")" ]"#, "the test to let the worker go on"),
+    r#"
   echo 'hello, world' >> greeting.txt
-fi"#;
+fi"#
+);
 
 pub const PRINTS_NOTHING: &str = "exec >/dev/null";
 
@@ -73,8 +77,21 @@ pub struct Case {
 
 impl Case {
     pub fn new(split: &str) -> Case {
+        Case::whose_base_holds(split, &[])
+    }
+
+    pub fn whose_base_holds(split: &str, files: &[(&str, &str)]) -> Case {
         let github = GitHub::with_a_ready_issue();
         let repo = github.world.repo();
+        if !files.is_empty() {
+            for (name, text) in files {
+                std::fs::create_dir_all(repo.join(name).parent().unwrap()).unwrap();
+                std::fs::write(repo.join(name), text).unwrap();
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", "what the base holds"]);
+            git(&repo, &["push", "-q", "origin", "main"]);
+        }
         let base = git(&repo, &["rev-parse", "HEAD"]);
         github.works_the_issue();
         std::fs::write(repo.join(EDITED), "hello, world\n").unwrap();

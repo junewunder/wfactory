@@ -312,6 +312,7 @@ impl Cx<'_> {
             kept: None,
             session: taken.ids.session.clone(),
             thread: taken.ids.thread.clone(),
+            lost_tools: false,
         })
     }
 

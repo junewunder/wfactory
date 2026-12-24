@@ -11,7 +11,7 @@ use crate::intake::Assignment;
 use crate::issue_work::{ASSIGNMENT, GATE_PASSED, NO_NEW_FAILURES};
 use crate::red_base::RedBase;
 use crate::tell_owner::in_the_git_dir;
-use crate::{check, test_target};
+use crate::{check, test_target, trial};
 
 pub const SETTING: &str = "WFACTORY_CHOSEN_TESTS";
 pub const TOOL: &str = "choose_tests";
@@ -98,6 +98,13 @@ impl ChosenTests {
         }
     }
 
+    pub fn of_a_unit_of_no_half(self) -> CheckedBy {
+        match self {
+            ChosenTests::EveryUnit => CheckedBy::ChosenTests,
+            ChosenTests::EverySecondUnit | ChosenTests::Off => CheckedBy::WholeCheck,
+        }
+    }
+
     pub fn of(self, unit: UnitId) -> CheckedBy {
         match self {
             ChosenTests::EveryUnit => CheckedBy::ChosenTests,
@@ -113,6 +120,21 @@ pub fn but_tests() -> RunCheck {
         command: ["cargo", "xtask", "quick"].map(String::from).into(),
         slots: Vec::new(),
         ..check()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RunAs {
+    pub but_tests: RunCheck,
+    pub a_target: Vec<String>,
+}
+
+impl Default for RunAs {
+    fn default() -> RunAs {
+        RunAs {
+            but_tests: but_tests(),
+            a_target: ["cargo", "xtask", "test"].map(String::from).into(),
+        }
     }
 }
 
@@ -145,18 +167,20 @@ impl Kept {
 }
 
 impl Chosen {
-    fn checks(&self, red_base: &RedBase) -> Vec<Check> {
+    fn checks(&self, red_base: &RedBase, run_as: &RunAs) -> Vec<Check> {
         let one_each_as_the_base_may_lack_one = self.targets.iter().map(|chosen| RunCheck {
             name: TESTS.into(),
-            command: ["cargo", "xtask", "test"]
-                .into_iter()
+            command: run_as
+                .a_target
+                .iter()
+                .map(String::as_str)
                 .chain(chosen.target.split_whitespace())
                 .map(String::from)
                 .collect(),
             red_at_base: red_base.when_red(),
             ..but_tests()
         });
-        std::iter::once(but_tests())
+        std::iter::once(run_as.but_tests.clone())
             .chain(one_each_as_the_base_may_lack_one)
             .map(Check::Run)
             .collect()
@@ -208,9 +232,9 @@ impl Gate {
         }
     }
 
-    fn of(chosen: &Chosen, red_base: &RedBase) -> Gate {
+    fn of(chosen: &Chosen, red_base: &RedBase, run_as: &RunAs) -> Gate {
         Gate {
-            checks: chosen.checks(red_base),
+            checks: chosen.checks(red_base, run_as),
             passed: CHOSEN_PASSED,
             no_new_failures: CHOSEN_NO_NEW_FAILURES,
             lets_a_red_base_through: !red_base.is_strict(),
@@ -257,6 +281,7 @@ pub fn gate_chosen(
     candidate: &Candidate,
     session: &SessionRef,
     red_base: &RedBase,
+    run_as: &RunAs,
 ) -> Result<Option<(Gate, Chosen)>, Stop> {
     let chosen = cx.observe(workspace, OBSERVED, |tree| {
         chosen_for(&tree.path, session.id(), candidate.commit())
@@ -270,18 +295,25 @@ pub fn gate_chosen(
         why = chosen.as_ref().map(|chosen| chosen.why.as_str()),
         "handover.chosen"
     );
-    Ok(chosen.map(|chosen| (Gate::of(&chosen, red_base), chosen)))
+    Ok(chosen.map(|chosen| (Gate::of(&chosen, red_base, run_as), chosen)))
 }
 
 pub fn gate_fixes_by_their_choice(cx: &mut Cx<'_>, red_base: &RedBase) {
     let red_base = red_base.clone();
     cx.gate_fixes_with(move |cx, workspace, candidate, session| {
-        Ok(gate_chosen(cx, workspace, candidate, session, &red_base)?
-            .map(|(gate, chosen)| FixGate {
-                checks: gate.checks,
-                told_to_the_reviewer: Some(chosen.told_to_the_reviewer()),
-            })
-            .ok_or_else(|| String::from(NOTHING_CHOSEN)))
+        Ok(gate_chosen(
+            cx,
+            workspace,
+            candidate,
+            session,
+            &red_base,
+            &RunAs::default(),
+        )?
+        .map(|(gate, chosen)| FixGate {
+            checks: gate.checks,
+            told_to_the_reviewer: Some(chosen.told_to_the_reviewer()),
+        })
+        .ok_or_else(|| String::from(NOTHING_CHOSEN)))
     });
 }
 
@@ -323,7 +355,7 @@ fn tool() -> SessionTool {
             "properties": {
                 "targets": {
                     "type": "array",
-                    "description": format!("Each {}. Empty when the change can break no test", test_target::job_target().description),
+                    "description": format!("Each {}. Empty when the change can break no test", test_target::ONE_TARGET),
                     "items": { "type": "string" }
                 },
                 "why": {
@@ -352,7 +384,13 @@ fn choose(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
                 .into(),
         );
     }
-    let assignment = Assignment::read(&lane::gathered_dir(scope.workspace).join(ASSIGNMENT))?;
+    let gathered = lane::gathered_dir(scope.workspace);
+    let of_a_trial = gathered.join(trial::ISSUE);
+    let assignment = Assignment::read(&if of_a_trial.exists() {
+        of_a_trial
+    } else {
+        gathered.join(ASSIGNMENT)
+    })?;
     if assignment.checked_by.is_whole() {
         return Err(format!(
             "This unit is handed over after the whole check: call run_check with {}.",

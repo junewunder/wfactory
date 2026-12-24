@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -283,4 +284,51 @@ fn a_refused_split_leaves_the_session_free_to_finish_the_issue_whole() {
     assert_eq!(called["result"]["isError"], true, "{called:#}");
     assert!(called.to_string().contains("only piece"), "{called:#}");
     rehearsal.worked_the_issue_whole();
+}
+
+#[test]
+fn an_attempt_that_went_on_before_splits_were_looked_for_keeps_its_session_on_a_build_that_looks() {
+    let rehearsal = Rehearsal::of(&json!({}), &format!("echo hello > {EDITED}"));
+    let world = &rehearsal.github.world;
+    let (gating, go) = (world.at("gating"), world.at("go"));
+    world.gate_first(&format!(
+        "touch '{}'; go='{}'; {}",
+        gating.display(),
+        go.display(),
+        test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the gate go on")
+    ));
+    let mut lane = Runner::starts(rehearsal.lane());
+    lane.wait_until("the gate began", || gating.exists());
+    lane.dies_with_its_lane();
+    std::fs::write(&go, "").unwrap();
+    forgets_that_it_looked_for_a_split(&world.at("state/state.db"));
+    rehearsal.works();
+    let worked = rehearsal.github.steps();
+    let sessions = worked.iter().filter(|step| **step == "work").count();
+    assert_eq!(sessions, 1, "{worked:?}\n{:#}", rehearsal.github.unit());
+    rehearsal.filed_nothing();
+}
+
+fn forgets_that_it_looked_for_a_split(database: &Path) {
+    let sql = rusqlite::Connection::open(database).unwrap();
+    let looked: i64 = sql
+        .query_row(
+            "SELECT seq FROM effect WHERE json_extract(input, '$.name') = 'declared_split'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    sql.execute("DELETE FROM effect WHERE seq = ?1", [looked])
+        .unwrap();
+    let after: Vec<i64> = sql
+        .prepare("SELECT id FROM effect WHERE seq > ?1 ORDER BY seq")
+        .unwrap()
+        .query_map([looked], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for id in after {
+        sql.execute("UPDATE effect SET seq = seq - 1 WHERE id = ?1", [id])
+            .unwrap();
+    }
 }

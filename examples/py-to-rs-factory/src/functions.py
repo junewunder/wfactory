@@ -355,7 +355,7 @@ def listed_names(node):
 
 
 class Library:
-    def __init__(self, root):
+    def __init__(self, root, below=""):
         self.modules = {}
         self.without_source = []
         self.following = set()
@@ -363,7 +363,7 @@ class Library:
         if os.path.exists(os.path.join(root, "__init__.py")):
             holder = os.path.normpath(os.path.join(root, os.pardir))
             sys.exit(f"it is itself a package: name the folder that holds it, {holder}")
-        for directory, below, files in os.walk(root, onerror=fail_to_read):
+        for directory, below, files in os.walk(os.path.join(root, below), onerror=fail_to_read):
             below[:] = sorted(
                 name for name in below if name != "__pycache__" and not name.startswith(".")
             )
@@ -1618,4 +1618,4 @@ class Lister:
 
 
 warnings.simplefilter("ignore")
-json.dump(Lister(Library(sys.argv[1])).list(), sys.stdout)
+json.dump(Lister(Library(*sys.argv[1:])).list(), sys.stdout)

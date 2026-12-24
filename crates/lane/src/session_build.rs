@@ -15,12 +15,14 @@ use crate::check::{Judged, RunCheck, output_tail};
 use crate::clock::Stopwatch;
 use crate::command::Run;
 use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries};
+use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
 use crate::tools::{
     Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
     resolve, runs_not_ended,
 };
+use crate::what_failed::what_failed;
 use crate::{BUILDER_LOST, DEFAULT_GIT_LIMIT, Error, LANDER_HOLDER, PrepareTree};
 
 pub const SESSION_MOVED_ON: &str =
@@ -625,17 +627,18 @@ fn build_ended(
         },
         Judged::Pass => Judged::Pass,
     };
-    Ok(CheckRun::Ended {
+    Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         job: job.id,
+        what_failed: what_failed(&judged, &job.spec.output)?,
         judged,
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
-        gate_takes_it: false,
-    })
+        reuse: Some(Reuse::AdvisoryOnly),
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

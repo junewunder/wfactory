@@ -29,6 +29,7 @@ mod failed_at;
 mod failed_check_steps;
 mod fence;
 mod files_copy;
+mod finished_check;
 mod fixes_asked;
 mod gather;
 mod gh_log;
@@ -41,6 +42,7 @@ mod ignored_files;
 mod issue_queue;
 mod issue_titles;
 mod issues;
+mod its_pull_request;
 mod journal;
 mod keeper;
 mod kept_texts;
@@ -51,9 +53,11 @@ mod lander;
 mod lander_of;
 mod landing_watch;
 mod look_outside;
+mod lost_tools;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod named_issues;
 mod needed_checks;
 mod numbered;
 mod observe;
@@ -88,6 +92,7 @@ mod sign_in;
 mod since_pass;
 mod stack_check;
 mod stack_lander;
+mod stack_toolchain;
 mod stale_lock;
 mod start;
 mod submit;
@@ -104,6 +109,7 @@ mod usage;
 mod wait;
 mod wait_on;
 mod what_else;
+mod what_failed;
 mod words;
 mod work;
 mod workspace;
@@ -118,7 +124,7 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
-pub use crate::already_passed::passed_before;
+pub use crate::already_passed::{EarlierPass, StackChecks, passed_before};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
@@ -158,7 +164,7 @@ pub use crate::claude::{
     TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
     parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
-pub use crate::clock::{Clock, OnSleep, SavedClock, Stopwatch, VirtualClock};
+pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::effort::{Effort, UnknownEffort};
@@ -176,6 +182,7 @@ pub use crate::fence::{
 pub use crate::files_copy::{
     CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
 };
+pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -200,6 +207,7 @@ pub use crate::issues::{
     ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues,
     Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
+pub use crate::its_pull_request::{ItsPullRequest, PullRequestStands, its_pull_request};
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
@@ -220,9 +228,11 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::last_landing_of_any;
 pub use crate::look_outside::{FoundOutside, LookOutside};
+pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
+pub use crate::named_issues::{NamedIssue, issues_named_in};
 pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
 };
@@ -231,7 +241,7 @@ pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
-pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks, PassReuse};
+pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
@@ -292,11 +302,13 @@ pub use crate::stack_check::{
     stack_check,
 };
 pub use crate::stack_lander::{
-    ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED,
-    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, STACK_LANDER_CONFLICTS_TREE,
-    STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded,
-    StackLander, StackRound, ToGate, ToSettle, Turn, fence_around,
+    ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses,
+    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, QUICK_CHECK_PASSED_ON,
+    STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE,
+    Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle, Turn,
+    fence_around,
 };
+pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
@@ -310,12 +322,11 @@ pub use crate::taken_by::{
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
-    GITHUB_READ_TOOL, HAND_OVER_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL,
-    NEW_TESTS_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
-    SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
-    TOOLS_SERVER, Unanswered, all_served_tools, no_room_within, past_its_limit, served_name,
-    session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
+    HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
+    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
+    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
+    all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
@@ -428,6 +439,7 @@ impl Settings {
         holder: impl Into<String>,
         submit_command: Vec<String>,
         build: impl Into<os::ThisBuild>,
+        gh: Gh,
     ) -> Settings {
         Settings {
             holder: holder.into(),
@@ -453,7 +465,7 @@ impl Settings {
             usage_file: None,
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
-            gh: Gh::default(),
+            gh,
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),

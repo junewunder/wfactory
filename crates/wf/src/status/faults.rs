@@ -15,6 +15,7 @@ const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
 const TIMES_THE_LONGEST: i32 = 2;
+const NEXT_TO_NO_WORK: std::time::Duration = std::time::Duration::from_secs(1);
 const LOW_DISK: &str = "low_disk";
 const IDLE_WITH_WORK: &str = "idle_with_work";
 const QUEUE_SHORT: &str = "queue_short";
@@ -181,21 +182,47 @@ fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
         let (Some(&shortest), Some(&longest)) = (earlier.iter().min(), earlier.iter().max()) else {
             continue;
         };
-        let since = job.launched_at + longest * TIMES_THE_LONGEST;
+        let limit = longest * TIMES_THE_LONGEST;
         if earlier.len() < RUNS_THAT_SHOW_A_LENGTH
-            || now <= since
+            || now <= job.launched_at + limit
             || jobs.observe(job.id, now)?.state.is_final()
+            || jobs.folder_wait(job.id)?.is_some()
         {
             continue;
         }
+        let waited = jobs.waited_for_folders(job.id, now)?;
+        let since = job.launched_at + waited + limit;
+        if now <= since {
+            continue;
+        }
+        let waited_first = if whole_seconds(waited).is_zero() {
+            String::new()
+        } else {
+            format!(
+                ", not counting {:#} it waited for a build folder",
+                whole_seconds(waited)
+            )
+        };
+        let did_nothing = os
+            .cpu_used(&job.name)
+            .ok()
+            .flatten()
+            .filter(|used| *used < NEXT_TO_NO_WORK)
+            .map(|used| {
+                format!(
+                    " It has done nothing: it used {:.2} seconds of processor time and waits for no build folder, which is what a hang looks like.",
+                    used.as_secs_f64()
+                )
+            })
+            .unwrap_or_default();
         let title = Tracker::new(store).show(unit)?.0.title;
         faults.push(Fault {
             key: format!("outlasting:{}", job.name),
             since,
             reason: format!(
-                "{title:?} (unit {unit}) has run `{}` for {:#}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.",
+                "{title:?} (unit {unit}) has run `{}` for {:#}{waited_first}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.{did_nothing}",
                 job.spec.command.join(" "),
-                whole_seconds(now.duration_since(job.launched_at)),
+                whole_seconds(now.duration_since(job.launched_at) - waited),
                 earlier.len(),
                 whole_seconds(shortest),
                 whole_seconds(longest)

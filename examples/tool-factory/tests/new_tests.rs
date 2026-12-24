@@ -42,7 +42,7 @@ impl Checkout {
                 r#"out='{}'
 echo run >> "$out/runs"
 test -e prepared.txt || exit 3
-grep -q '{{ 1 }}' src/lib.rs && while test -e "$out/hold"; do touch "$out/second"; sleep 0.1; done
+if grep -q '{{ 1 }}' src/lib.rs && test -e "$out/hold"; then touch "$out/second"; {}; fi
 result() {{
     grep -q "fn $1()" src/lib.rs || return 0
     [ "$1" = tied ] && ! grep -q '{{ 2 }}' src/lib.rs && {{ echo "test tests::$1 ... FAILED"; return 0; }}
@@ -51,7 +51,8 @@ result() {{
 result tied
 result unrelated
 "#,
-                checkout.dir.path().display()
+                checkout.dir.path().display(),
+                test_services::wait_in_sh!(until r#"! test -e "$out/hold""#, "the test to let the second run go on")
             ),
         );
         checkout.commits("base");

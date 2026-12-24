@@ -195,6 +195,7 @@ pub struct Landing {
     pub stack_lander: Option<StackLanderShown>,
     pub stack_lander_quick_check: Option<Printable>,
     pub stack_lander_takes_passes_of: Vec<Printable>,
+    pub stack_lander_toolchain: Option<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
     pub stack_lander_settles_conflicts_with: Option<Printable>,
 }
@@ -233,6 +234,7 @@ pub struct Setup {
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
+    pub tells_of_named_issues: bool,
     pub news_moved: Vec<NewsMoved>,
 }
 
@@ -719,6 +721,14 @@ impl Landing {
                 ),
             ));
         }
+        if let Some(command) = &self.stack_lander_toolchain {
+            rows.push(fact(
+                "toolchain",
+                format!(
+                    "the stack lander counts only passes that started since the output of this last changed: {command}"
+                ),
+            ));
+        }
         if !self.stack_lander_resolvers.is_empty() {
             rows.push(fact(
                 "resolvers",
@@ -803,6 +813,12 @@ impl Setup {
                     "{}, the lowest rank left out first",
                     listed(&self.start_lines)
                 ),
+            ));
+        }
+        if self.tells_of_named_issues {
+            rows.push(fact(
+                "named issues",
+                "a session whose prompt names an issue is told where its unit stands",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

@@ -87,14 +87,17 @@ pub struct Factory {
     stack_lander: Option<(lane::RunCheck, String)>,
     stack_lander_quick_check: Option<lane::RunCheck>,
     stack_lander_same_check: Vec<lane::RunCheck>,
+    stack_lander_toolchain: Vec<String>,
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     stack_lander_settles_with: Option<lane::RunCheck>,
     guards: Vec<crate::guard::Guard>,
+    names_within: Option<crate::room::NamesFactoriesWithin>,
     hooks: Vec<crate::hook::hearing::Hooked>,
     hook_limits: Chosen<crate::hook::Limits>,
     start_lines: Vec<StartLine>,
     start_text_bytes: Chosen<usize>,
+    tells_of_named_issues: bool,
     undoes_with: Option<String>,
 }
 
@@ -135,7 +138,7 @@ impl Factory {
             pause_below: Chosen::by_wf(lane::DEFAULT_PAUSE_BELOW),
             holds_takes_while_paused: Chosen::by_wf(false),
             kinds: Vec::new(),
-            gh: Chosen::by_wf(lane::Gh::default()),
+            gh: Chosen::by_wf(lane::Gh::on(SystemClock)),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
@@ -148,14 +151,17 @@ impl Factory {
             stack_lander: None,
             stack_lander_quick_check: None,
             stack_lander_same_check: Vec::new(),
+            stack_lander_toolchain: Vec::new(),
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             stack_lander_settles_with: None,
             hooks: Vec::new(),
             guards: Vec::new(),
+            names_within: None,
             hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
             start_lines: Vec::new(),
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
+            tells_of_named_issues: false,
             undoes_with: None,
         }
     }
@@ -377,6 +383,11 @@ impl Factory {
         &self.stack_lander_same_check
     }
 
+    pub fn stack_lander_toolchain(mut self, printed_by: &[&str]) -> Factory {
+        self.stack_lander_toolchain = printed_by.iter().map(|arg| (*arg).to_owned()).collect();
+        self
+    }
+
     pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {
         self.stack_lander_keeps = Chosen::by_factory(ignored_bytes);
         self
@@ -467,6 +478,14 @@ impl Factory {
 
     pub fn owner_job(mut self, run: lane::Run) -> Factory {
         self.owner_jobs.push(run);
+        self
+    }
+
+    pub fn names_factories_within(
+        mut self,
+        names: fn(&std::path::Path) -> BTreeMap<String, String>,
+    ) -> Factory {
+        self.names_within = Some(names);
         self
     }
 
@@ -658,10 +677,9 @@ impl Factory {
             usage_file: lane::usage_file(),
             pause_below: *self.pause_below,
             probes: self.probe_names(),
-            gh: self.gh.clone(),
             builds_kept_unused: *self.builds_kept_unused,
             resolvers: self.stack_lander_resolvers.clone(),
-            ..Settings::new(holder, submit, os::ThisBuild::Running)
+            ..Settings::new(holder, submit, os::ThisBuild::Running, self.gh.clone())
         }
     }
 

@@ -11,6 +11,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::exchange::{Exchanged, written_input};
+use crate::settings::Inputs;
 
 const EXCHANGE: &str = include_str!("exchange.rs");
 const DRIVER: &str = include_str!("../drivers/driver.rs");
@@ -109,6 +110,9 @@ pub struct Bench {
     pub rustc: PathBuf,
     pub scratch_in: PathBuf,
     pub answers_within: Duration,
+    pub inputs_drawn: usize,
+    pub package: Option<PathBuf>,
+    pub inputs: Inputs,
 }
 
 impl Default for Bench {
@@ -118,6 +122,9 @@ impl Default for Bench {
             rustc: PathBuf::from("rustc"),
             scratch_in: std::env::temp_dir(),
             answers_within: Duration::from_secs(10),
+            inputs_drawn: 300,
+            package: None,
+            inputs: Inputs::new(),
         }
     }
 }

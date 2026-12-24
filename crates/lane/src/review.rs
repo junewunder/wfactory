@@ -4,6 +4,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
     Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, SessionRef, Transcript, Worked, WorkerAsk,
@@ -94,6 +95,8 @@ pub(crate) struct ReviewRecord {
     pub(crate) owner: Option<Box<Conversation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) what_else: Option<WhatElse>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lost_tools: bool,
 }
 
 impl ReviewRecord {
@@ -105,6 +108,23 @@ impl ReviewRecord {
             session: None,
             owner: None,
             what_else: None,
+            lost_tools: false,
+        }
+    }
+
+    pub(crate) fn of_a_reviewer(reviewed: Reviewed, worked: &Worked) -> ReviewRecord {
+        ReviewRecord {
+            job: Some(worked.waited.job.id.0),
+            session: Some(worked.session.id().to_owned()),
+            owner: worked.session.owner.clone(),
+            ..ReviewRecord::without_a_reviewer(reviewed)
+        }
+    }
+
+    pub(crate) fn conversation(&self) -> SessionRef {
+        SessionRef {
+            id: self.session.clone().unwrap_or_default().into(),
+            owner: self.owner.clone(),
         }
     }
 }
@@ -126,11 +146,15 @@ You are reviewing this work, not changing it: you cannot edit files, and a chang
 - `fix` if it needs changes before it lands; `report` gives each finding: where, what is wrong, and why.
 Submitting ends the review: once you have submitted, do nothing more and stop.";
 
-pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
-    let footer = match tools {
+pub(crate) fn review_footer(tools: bool, submit_command: &[String]) -> String {
+    match tools {
         true => REVIEW_TOOLS_FOOTER.replace("{submit_tool}", &served_name(SUBMIT_TOOL)),
         false => REVIEW_FOOTER.replace("{submit}", &shell_join(submit_command)),
-    };
+    }
+}
+
+pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
+    let footer = review_footer(tools, submit_command);
     format!("{asked}{change}{footer}")
 }
 
@@ -162,12 +186,18 @@ impl Cx<'_> {
         let worker = self.resolve(&step.choice())?;
         self.add_later_input(workspace, &mut step.ask.read_first)?;
         let selected = self.selected(step, worker)?;
-        let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
+        let selected = self.as_begun_by_another_build(REVIEW_STEP, selected)?;
+        let mut record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;
+        if record.lost_tools {
+            record =
+                self.review_with_its_tools_back(workspace, &selected.input, worker, &record)?;
+            self.unless_called_off()?;
+        }
         match record.reviewed {
-            Reviewed::Fix { ref findings } if ask.asks_what_else => {
+            Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {
                 self.ask_what_else(workspace, &selected.input, worker, &record, findings)
             }
             reviewed => Ok(reviewed),
@@ -236,24 +266,25 @@ impl Cx<'_> {
             )?,
         };
         let submit_command = self.settings.submit_command.clone();
-        let worked: Worked = self.run_worker(
-            dir,
-            &WorkerAsk {
-                worker,
-                prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
-                time_limit: step.ask.time_limit,
-                memory_max: None,
-                memory_needed: None,
-                slots: &[],
-                may_run: &[],
-                may_start: &[],
-                silent_after: DEFAULT_SILENT_AFTER,
-                choice: step.choice(),
-                continues: None,
-                attempt_goes_on_unserved: false,
-            },
-            in_flight,
-        )?;
+        let ask = WorkerAsk {
+            worker,
+            prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
+            time_limit: step.ask.time_limit,
+            memory_max: None,
+            memory_needed: None,
+            slots: &[],
+            may_run: &[],
+            may_start: &[],
+            silent_after: DEFAULT_SILENT_AFTER,
+            choice: step.choice(),
+            continues: None,
+            attempt_goes_on_unserved: false,
+        };
+        let worked: Worked = self.run_worker(dir, &ask, in_flight)?;
+        let never_resumed = self
+            .reviewer_changed(dir, &step.commit, in_flight.seq)?
+            .map(|_| REVIEWER_CHANGED_THE_TREE);
+        let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed);
         let reviewed = self.submitted_by_reviewer(
             dir,
             &step.commit,
@@ -262,11 +293,9 @@ impl Cx<'_> {
             in_flight.seq,
         )?;
         let record = ReviewRecord {
-            job: Some(worked.waited.job.id.0),
             diffed_from: Some(diffed_from),
-            session: Some(worked.session.id().to_owned()),
-            owner: worked.session.owner.clone(),
-            ..ReviewRecord::without_a_reviewer(reviewed)
+            lost_tools,
+            ..ReviewRecord::of_a_reviewer(reviewed, &worked)
         };
         self.log_review(&record, in_flight.effect, Some(&worked));
         Ok(record)

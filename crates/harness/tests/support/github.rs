@@ -10,7 +10,6 @@ const READY: &str = "wf-ready";
 const ISSUE: u64 = 42;
 const ASKED_AT: &str = "2026-02-03T04:05:06Z";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
-const PIECES_GH: &str = include_str!("pieces_gh.py");
 
 pub struct GitHub {
     pub world: World,
@@ -193,7 +192,7 @@ exit 1"#,
         std::fs::create_dir_all(state.join("pr")).unwrap();
         let pieces = world.at("pieces");
         std::fs::create_dir_all(&pieces).unwrap();
-        os::write_program(pieces.join("gh"), PIECES_GH).unwrap();
+        test_github::install_issue_api(&pieces.join("gh"), &pieces).unwrap();
         let fake = world.at("fake-gh");
         test_github::install(&fake, &state, &world.at("origin.git")).unwrap();
         world.installs(
@@ -205,7 +204,8 @@ case "$*" in *" repos/{REPO}/issues"*)
   case "$*" in *POST*/blocked_by*)
     if [ -f '{pieces}/holds' ]; then
       touch '{pieces}/filed'
-      while [ -f '{pieces}/holds' ]; do sleep 0.1; done
+      holds='{pieces}/holds'
+      {let_go}
     fi ;;
   esac
   exit 0 ;;
@@ -214,6 +214,7 @@ exec '{fake}' "$@""#,
                 world.records("gh $*"),
                 fake = fake.display(),
                 pieces = pieces.display(),
+                let_go = test_services::wait_in_sh!(until r#"[ ! -f "$holds" ]"#, "the test to let the filing go on"),
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
@@ -305,6 +306,10 @@ exec '{fake}' "$@""#,
 
     pub fn works_the_issue(&self) {
         succeeds(self.runs(&["lane", "--name", "t", "--once"]));
+    }
+
+    pub fn the_stack_lander_finds_nothing_to_land(&self) {
+        succeeds(self.runs(&["stack-lander", "--once"]));
     }
 
     pub fn lands_what_is_finished(&self) {

@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn the_last_ruling_counts_even_when_its_question_has_the_id_of_an_earlier_one() {
-        let mut rulings = Rulings::none("catalogue.page_count:page_count");
+        let mut rulings = Rulings::none("kit.sizes:sheets");
         rulings.add(ruling(1, answering("whole 0")));
         rulings.add(ruling(1, answering("whole 0")));
         assert_eq!(rulings.rulings.len(), 1, "one answer is written once");

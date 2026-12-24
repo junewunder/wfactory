@@ -14,11 +14,8 @@ fn world() -> World {
     let world = World::new();
     let github = "https://github.com/o/r.git";
     git(&world.repo(), &["remote", "set-url", "origin", github]);
-    os::write_program(
-        world.at("bin").join("gh"),
-        include_str!("support/pieces_gh.py"),
-    )
-    .unwrap();
+    let bin = world.at("bin");
+    test_github::install_issue_api(&bin.join("gh"), &bin).unwrap();
     std::fs::write(world.repo().join("words.md"), WORDS).unwrap();
     world
 }

@@ -8,9 +8,9 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs, Policy, Request};
 use lane::{
     CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, Gated, Judged,
-    LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard, RunCheck,
-    STACK_GATE_TAG, Settling, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
-    ToSettle, Turn,
+    LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackChecks, StackGate, StackLander,
+    StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
 };
 use machines::Machine;
 use os::Os;
@@ -102,6 +102,7 @@ struct Started<'a> {
     check: &'a RunCheck,
     waits_for_room: SignedDuration,
     dir: &'a Path,
+    env: BTreeMap<String, String>,
     tag: String,
     before_the_merge: bool,
     before_each_try: &'a dyn Fn(),
@@ -180,17 +181,25 @@ impl GateJobs<'_> {
                 why: String::from(why),
             });
         }
-        if let Some(job) =
-            lane::passed_before(self.store, self.os, self.check, self.same_check, asked)?
-        {
-            return Ok(Gated::PassedBefore { job });
+        let checks = StackChecks {
+            full: self.check,
+            same_as_full: self.same_check,
+            quick: self.quick_check,
+        };
+        if let Some(passed) = lane::passed_before(self.store, self.os, &checks, asked)? {
+            return Ok(passed);
         }
         let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let began = (self.clock)();
+        let mut env = self.env.clone();
+        if asked.check == StackGate::Full && asked.passed_quickly {
+            env.insert(String::from(QUICK_CHECK_PASSED_ON), asked.files.to_owned());
+        }
         let ran = self.ran(&Started {
             check,
             waits_for_room: SignedDuration::MAX,
             dir: asked.tree,
+            env,
             tag: lane::stack_gate_job_tag(run, asked.commit, began),
             before_the_merge: true,
             before_each_try: &|| {
@@ -220,6 +229,7 @@ impl GateJobs<'_> {
             check,
             waits_for_room: CONFLICTS_WAIT_FOR_THE_COMMAND,
             dir: asked.tree,
+            env: self.env.clone(),
             tag: format!("{CONFLICT_TAG}{}:{began}", asked.head),
             before_the_merge: false,
             before_each_try: &|| {},
@@ -282,7 +292,7 @@ impl GateJobs<'_> {
             sandbox: None,
             command: check.command.clone(),
             dir: asked.dir.to_path_buf(),
-            env: self.env.clone(),
+            env: asked.env.clone(),
             output_dir: self.output_dir.clone(),
             memory_max: check.memory_max,
             memory_needed: check.memory_needed,
@@ -337,7 +347,7 @@ impl GateJobs<'_> {
         let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
         Ok(
             match lane::verdict_of(&ending.ended, timed_out, check.time_limit) {
-                Judged::Pass => Gated::Passed,
+                Judged::Pass => Gated::Passed { job: job.id },
                 Judged::Fail { why, .. } => Gated::Failed {
                     why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,
@@ -497,7 +507,7 @@ impl Render for StackRound {
         }
         if self.started_over {
             said.push(String::from(
-                "the branch or a stacked pull request moved while the gate ran, so it starts over",
+                "the branch moved or a stacked pull request was withdrawn while the gate ran, so it starts over",
             ));
         }
         if let Some(why) = &self.no_verdict {

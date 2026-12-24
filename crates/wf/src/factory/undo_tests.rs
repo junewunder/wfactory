@@ -127,7 +127,7 @@ impl World {
         let id = id.to_string();
         let cli = Cli::try_parse_from(["wf", "tracker", "undo", &id, "--why", "too loud"]).unwrap();
         let drafts = Drafts {
-            gh: lane::Gh::default(),
+            gh: lane::Gh::on(lane::VirtualClock::new(now())),
             repo: Repo::new(self.repo()),
             git_limit: lane::DEFAULT_GIT_LIMIT,
         };

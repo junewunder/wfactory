@@ -336,6 +336,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "failures"
+version = "0.1.0"
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -619,6 +623,7 @@ name = "lane"
 version = "0.1.0"
 dependencies = [
  "cache",
+ "failures",
  "globset",
  "jiff",
  "jobs",
@@ -635,6 +640,7 @@ dependencies = [
  "synthetic",
  "tempfile",
  "test-github",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -761,8 +767,10 @@ dependencies = [
  "jiff",
  "rustix",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -868,6 +876,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "test-services",
+ "toml",
  "wf",
 ]
 
@@ -1676,6 +1685,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "signal-hook",
  "store",
  "strum",

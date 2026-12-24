@@ -3,7 +3,9 @@
 mod decide;
 mod disk;
 mod error;
+mod folder_wait;
 mod follow;
+mod line;
 mod machine;
 mod reservation;
 mod types;
@@ -17,7 +19,10 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
-use os::{Admission, Curve, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted, Observed, Os};
+use os::{
+    Admission, Curve, EarlierPeak, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted,
+    Observed, Os, StartError,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Store, Transition};
@@ -25,7 +30,12 @@ use store::{Store, Transition};
 pub use crate::decide::next_event;
 pub use crate::disk::DiskSpace;
 pub use crate::error::Error;
+pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
+use crate::line::{Asking, still_in_line, took_up_its_rested_place};
+pub use crate::line::{
+    FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
+};
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
@@ -33,9 +43,10 @@ pub use crate::machine::{
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::types::{
-    Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
-    Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, RETURNS_HELD,
-    Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256, margin_for,
+    Basis, CountsFiles, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE,
+    EARLIER_RUNS, Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise,
+    READINGS_APART, RETURNS_HELD, Request, Room, Slot, StoredSpec, bytes_in_words, env_sha256,
+    margin_for,
 };
 pub use crate::wait::{
     CALLER_STOPPED_ASKING, DEFAULT_ROOM_POLL, ENDED_EVENT, FOUND_ROOM_EVENT, LAUNCHED_EVENT,
@@ -76,12 +87,41 @@ struct Recorded {
     job: Job,
     spec: JobSpec,
     reservation: Option<Reservation>,
+    admission: Option<Admission>,
 }
 
 struct Outcome {
     ending: Ending,
     ended_at: Timestamp,
-    program_missing: Option<String>,
+    launch_failed_on: Option<LaunchFailedOn>,
+}
+
+enum LaunchFailedOn {
+    ProgramMissing(String),
+    ManagerUnreachable(String),
+}
+
+impl LaunchFailedOn {
+    fn of(spec: &JobSpec, error: &StartError) -> Option<LaunchFailedOn> {
+        match error {
+            StartError::Unreachable(unreachable) => {
+                Some(LaunchFailedOn::ManagerUnreachable(unreachable.why.clone()))
+            }
+            StartError::EmptyCommand(_)
+            | StartError::Refused { .. }
+            | StartError::SandboxRefused { .. }
+            | StartError::NotAsked { .. } => {
+                os::missing_program(spec, error).map(LaunchFailedOn::ProgramMissing)
+            }
+        }
+    }
+
+    fn detail(&self) -> (&'static str, &str) {
+        match self {
+            LaunchFailedOn::ProgramMissing(program) => (PROGRAM_MISSING, program),
+            LaunchFailedOn::ManagerUnreachable(why) => (MANAGER_UNREACHABLE, why),
+        }
+    }
 }
 
 impl<'a> Jobs<'a> {
@@ -136,6 +176,10 @@ impl<'a> Jobs<'a> {
             Ok(read) => (read, None),
             Err(why) => (<(Vec<_>, Vec<_>)>::default(), Some(why)),
         };
+        let (line, unseen) = match self.os.line() {
+            Ok(line) => (still_in_line(line, admission, now), unseen),
+            Err(unreachable) => (Vec::new(), unseen.or(Some(unreachable.why))),
+        };
         let counted = Counted::of(
             running,
             reserved,
@@ -175,15 +219,20 @@ impl<'a> Jobs<'a> {
                 name,
             })
             .collect();
-        Ok(Room {
+        let mut room = Room {
             disk: DiskSpace::read(self.store, self.os),
             available: self.os.memory_available(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
             slots,
+            line,
             unseen,
         }
-        .holding_only_the_largest_returns())
+        .holding_only_the_largest_returns();
+        if !self.os.names_other_factories() {
+            room.unname_all_but(&self.prefix);
+        }
+        Ok(room)
     }
 
     fn machine_limits(&self) -> Result<MachineLimits, Error> {
@@ -217,7 +266,7 @@ impl<'a> Jobs<'a> {
     ) -> Result<Job, Error> {
         self.room_read.set(None);
         let asked = os::call_began();
-        let admitted = self.admit(request, now);
+        let admitted = self.admit(request, wait.as_deref_mut(), now);
         let launched_at = later_by_whole_seconds(now, asked.elapsed());
         if let Some(wait) = wait.as_deref_mut() {
             wait.read(self.room_read.take());
@@ -237,6 +286,7 @@ impl<'a> Jobs<'a> {
             job,
             spec,
             reservation,
+            admission,
         } = match recorded {
             Ok(recorded) => recorded,
             Err(error) => return Err(turned_away(request, wait, error, now)),
@@ -244,6 +294,7 @@ impl<'a> Jobs<'a> {
         if let Some(wait) = wait {
             wait.admitted(&job, now)?;
         }
+        drop(admission);
         match self.os.start(&spec) {
             Ok(()) => {
                 if let Some(reservation) = reservation {
@@ -257,10 +308,11 @@ impl<'a> Jobs<'a> {
                     ending: Ending {
                         ended: Ended::Lost { why },
                         memory_peak: None,
+                        memory_held_peak: None,
                         cpu_ns: None,
                     },
                     ended_at: launched_at,
-                    program_missing: os::missing_program(&spec, &error),
+                    launch_failed_on: LaunchFailedOn::of(&spec, &error),
                 };
                 let lost = self.apply(
                     &job,
@@ -298,10 +350,16 @@ impl<'a> Jobs<'a> {
         }
     }
 
-    fn admit(&self, request: &Request, now: Timestamp) -> Result<Admitted, Error> {
+    fn admit(
+        &self,
+        request: &Request,
+        wait: Option<&mut WaitForRoom<'_>>,
+        now: Timestamp,
+    ) -> Result<Admitted, Error> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
+        refuse_a_taken_tag(self.store.sql()?, request)?;
         let cpu_weight = if request.merge_check {
             self.machine_limits()?.cpu_weight_of_a_merge_check()
         } else {
@@ -314,12 +372,13 @@ impl<'a> Jobs<'a> {
         let expected = request
             .memory_needed
             .map(|needed| Expected::incoming(needed, earlier.peak));
-        let refused = |room: Room, lock_busy: Option<String>| {
+        let refused = |room: Room, standing: Standing, lock_busy: Option<String>| {
             Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: expected.clone(),
                 slots: request.slots.clone(),
                 room,
+                standing,
                 lock_busy,
             }))
         };
@@ -333,12 +392,17 @@ impl<'a> Jobs<'a> {
             reserve: self.policy.memory_reserve,
             promised: Vec::new(),
             slots: Vec::new(),
+            line: Vec::new(),
             unseen,
         };
         if request.memory_needed.is_none() && request.slots.is_empty() {
             let disk = DiskSpace::read(self.store, self.os);
             if disk.refuses() {
-                return Err(refused(without_promises(disk, None), None));
+                return Err(refused(
+                    without_promises(disk, None),
+                    Standing::default(),
+                    None,
+                ));
             }
             return Ok(Admitted {
                 admission: None,
@@ -350,16 +414,34 @@ impl<'a> Jobs<'a> {
         let admission = self.os.admission().map_err(|not_admitted| {
             let disk = DiskSpace::read(self.store, self.os);
             match not_admitted {
-                NotAdmitted::LockBusy { why } => refused(without_promises(disk, None), Some(why)),
-                NotAdmitted::Unreachable(unreachable) => {
-                    refused(without_promises(disk, Some(unreachable.why)), None)
+                NotAdmitted::LockBusy { why } => {
+                    refused(without_promises(disk, None), Standing::default(), Some(why))
                 }
+                NotAdmitted::Unreachable(unreachable) => refused(
+                    without_promises(disk, Some(unreachable.why)),
+                    Standing::default(),
+                    None,
+                ),
             }
         })?;
         let room = self.room_under(Some(&admission), now)?;
-        if room.refuses(expected.as_ref(), &request.slots) {
-            return Err(refused(room, None));
+        let before = wait
+            .as_deref()
+            .map(WaitForRoom::asked_before)
+            .unwrap_or_default();
+        let asking = Asking::of(request, &self.prefix, before, &room.line, now);
+        let standing = room.standing(&asking, expected.as_ref(), &request.slots);
+        if room.refuses(expected.as_ref(), &request.slots) || !standing.goes_first.is_empty() {
+            if let Some(wait) = wait {
+                wait.stands_in_line(
+                    &admission,
+                    asking.refused(request, earlier.peak, &room, now),
+                    &standing,
+                );
+            }
+            return Err(refused(room, standing, None));
         }
+        took_up_its_rested_place(&admission, &room.line, &asking);
         Ok(Admitted {
             admission: Some(admission),
             earlier,
@@ -376,14 +458,7 @@ impl<'a> Jobs<'a> {
         now: Timestamp,
     ) -> Result<Recorded, Error> {
         let change = self.store.change()?;
-        if let Some(tag) = &request.tag
-            && let Some(job) = by_tag(change.sql(), tag)?
-        {
-            return Err(Error::TagTaken {
-                tag: tag.clone(),
-                job: job.id,
-            });
-        }
+        refuse_a_taken_tag(change.sql(), request)?;
         change.sql().execute(
             "INSERT INTO job (name, tag, state, spec, launched_at) VALUES ('', ?1, ?2, '{}', ?3)",
             params![
@@ -457,7 +532,7 @@ impl<'a> Jobs<'a> {
             memory_basis = admitted
                 .expected
                 .as_ref()
-                .map(|expected| expected.basis.to_string()),
+                .map(|expected| expected.why()),
             slots = request.slots.join(","),
             cpu_weight = admitted.cpu_weight,
             fenced = request.sandbox.is_some(),
@@ -467,6 +542,7 @@ impl<'a> Jobs<'a> {
             job,
             spec,
             reservation,
+            admission: admitted.admission,
         })
     }
 
@@ -479,14 +555,51 @@ impl<'a> Jobs<'a> {
         let began = os::call_began();
         let observed = self.os.observe(&job.name);
         let took = began.elapsed();
+        if let Err(error) = follow::keep_held_peak(self.os, &job, &observed, now) {
+            follow::unrecorded(job.id, &error);
+        }
         let followed = self.follow_on(&job, &observed, now)?;
         if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
             follow::unrecorded(job.id, &error);
+        }
+        if matches!(observed, Observed::Running { .. }) && !followed.state.is_final() {
+            self.follow_folder_wait(&followed, now);
         }
         if followed.state.is_final() {
             self.stop_following(followed.id);
         }
         Ok(followed)
+    }
+
+    fn follow_folder_wait(&mut self, job: &Job, now: Timestamp) {
+        let seen = match self.os.waits_for_folder(&job.name) {
+            Ok(seen) => seen,
+            Err(why) => {
+                tracing::warn!(
+                    name: "job.folder_wait_unread",
+                    id = job.id.0,
+                    name = job.name.as_str(),
+                    why,
+                    "job.folder_wait_unread"
+                );
+                return;
+            }
+        };
+        if let Err(error) = folder_wait::hear(self.store, job.id, seen.as_ref(), now) {
+            follow::unrecorded(job.id, &error);
+        }
+    }
+
+    pub fn folder_waits(&self) -> Result<Vec<FolderWait>, Error> {
+        folder_wait::open(self.store.sql()?)
+    }
+
+    pub fn folder_wait(&self, id: JobId) -> Result<Option<FolderWait>, Error> {
+        folder_wait::open_of(self.store.sql()?, id)
+    }
+
+    pub fn waited_for_folders(&self, id: JobId, now: Timestamp) -> Result<SignedDuration, Error> {
+        folder_wait::waited(self.store.sql()?, id, now)
     }
 
     pub fn stop_following(&self, id: JobId) {
@@ -538,7 +651,9 @@ impl<'a> Jobs<'a> {
                     }
                     _ => decide::seen(observed),
                 };
-                let outcome = outcome(event, observed, now);
+                let held_peak =
+                    |ended_at| follow::held_peak_of_the_whole_run(self.os, job, ended_at);
+                let outcome = outcome(event, observed, now, held_peak);
                 self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
             }
         }
@@ -727,7 +842,11 @@ impl<'a> Jobs<'a> {
         };
         let conn = self.store.sql()?;
         let mut statement = conn.prepare(
-            "SELECT json_extract(spec, '$.command'), ended_at - launched_at FROM job
+            "SELECT json_extract(spec, '$.command'),
+               max(ended_at - launched_at - coalesce(
+                 (SELECT sum(waited.ended_at - waited.started_at) FROM job_folder_wait AS waited
+                  WHERE waited.job = job.id), 0), 0)
+             FROM job
              WHERE ended_at <= ?1
                AND json_extract(ending, '$.how') = 'exited'
                AND json_extract(ending, '$.code') = 0
@@ -823,10 +942,11 @@ impl<'a> Jobs<'a> {
                         why: format!("{event} gave no ending"),
                     },
                     memory_peak: None,
+                    memory_held_peak: None,
                     cpu_ns: None,
                 },
                 ended_at: now,
-                program_missing: None,
+                launch_failed_on: None,
             })
         });
         let mut detail = match &outcome {
@@ -838,15 +958,19 @@ impl<'a> Jobs<'a> {
         {
             fields.insert(String::from(PAST_ITS_LIMIT), serde_json::to_value(limit)?);
         }
-        if let (Some(program), Some(fields)) = (
+        if let (Some((key, value)), Some(fields)) = (
             outcome
                 .as_ref()
-                .and_then(|outcome| outcome.program_missing.as_ref()),
+                .and_then(|outcome| outcome.launch_failed_on.as_ref())
+                .map(LaunchFailedOn::detail),
             detail.as_object_mut(),
         ) {
-            fields.insert(String::from(PROGRAM_MISSING), json!(program));
+            fields.insert(key.to_owned(), json!(value));
         }
         change.transition(job.id.0, job.state, event, actor, note, detail, now)?;
+        if let Some(outcome) = &outcome {
+            folder_wait::end_with(&mut change, &job, outcome.ended_at)?;
+        }
         let ending = outcome
             .as_ref()
             .map(|outcome| serde_json::to_string(&outcome.ending))
@@ -913,7 +1037,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
         memory_basis = no_room
             .expected
             .as_ref()
-            .map(|expected| expected.basis.to_string()),
+            .map(|expected| expected.why()),
         available = room.available.known(),
         reserve = room.reserve,
         held_back = room.held_for_others(),
@@ -933,7 +1057,12 @@ fn reached(job: &Job, limit: SignedDuration, observed: &Observed, now: Timestamp
     ended_at.duration_since(job.launched_at) >= limit
 }
 
-fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome> {
+fn outcome(
+    event: Event,
+    observed: &Observed,
+    now: Timestamp,
+    held_peak: impl FnOnce(Timestamp) -> Option<u64>,
+) -> Option<Outcome> {
     let end: Option<&End> = match observed {
         Observed::Ended(end) => Some(end),
         _ => None,
@@ -949,14 +1078,16 @@ fn outcome(event: Event, observed: &Observed, now: Timestamp) -> Option<Outcome>
         },
         _ => return None,
     };
+    let ended_at = end.and_then(|end| end.ended_at).unwrap_or(now);
     Some(Outcome {
         ending: Ending {
             ended,
             memory_peak: end.and_then(|end| end.memory_peak),
+            memory_held_peak: held_peak(ended_at),
             cpu_ns: end.and_then(|end| end.cpu_ns),
         },
-        ended_at: end.and_then(|end| end.ended_at).unwrap_or(now),
-        program_missing: None,
+        ended_at,
+        launch_failed_on: None,
     })
 }
 
@@ -981,6 +1112,7 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         signal,
         run_ms,
         memory_peak = outcome.ending.memory_peak,
+        memory_held_peak = outcome.ending.memory_held_peak,
         cpu_ns = outcome.ending.cpu_ns,
         "job.ended"
     );
@@ -996,7 +1128,7 @@ fn holders(counted: &Counted, slot: &str) -> Vec<JobName> {
 
 #[derive(Default)]
 struct EarlierRuns {
-    peak: Option<u64>,
+    peak: Option<EarlierPeak>,
     curve: Option<Curve>,
 }
 
@@ -1005,7 +1137,7 @@ fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Er
         return Ok(EarlierRuns::default());
     };
     let mut statement = conn.prepare(
-        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak'), id, launched_at, ended_at FROM job
+        "SELECT json_extract(spec, '$.command'), json_extract(ending, '$.memory_peak'), json_extract(ending, '$.memory_held_peak'), id, launched_at, ended_at FROM job
          WHERE ending IS NOT NULL
            AND json_extract(ending, '$.memory_peak') IS NOT NULL
            AND json_extract(spec, '$.command[0]') = ?1
@@ -1017,36 +1149,56 @@ fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Er
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                RunMinutes {
-                    job: JobId(row.get(2)?),
-                    launched_at: row.get(3)?,
-                    ended_at: row.get(4)?,
+                EarlierRun {
+                    peak_with_files: row.get(1)?,
+                    held_peak: row.get(2)?,
+                    minutes: RunMinutes {
+                        job: JobId(row.get(3)?),
+                        launched_at: row.get(4)?,
+                        ended_at: row.get(5)?,
+                    },
                 },
             ))
         },
     )?;
-    let mut peaks = Vec::new();
     let mut runs = Vec::new();
     for row in rows {
-        let (argv, peak, run) = row?;
+        let (argv, run) = row?;
         let same = serde_json::from_str::<Vec<String>>(&argv).is_ok_and(|argv| argv == command);
         if same {
-            peaks.push(u64::try_from(peak).unwrap_or(0));
             runs.push(run);
-            if peaks.len() == EARLIER_RUNS {
+            if runs.len() == EARLIER_RUNS {
                 break;
             }
         }
     }
+    let counts_files = runs.iter().all(|run| run.held_peak.is_none());
+    let mut peaks = Vec::new();
     let mut minutes = Vec::new();
     for run in &runs {
-        minutes.extend(run.minutes_kept(conn)?);
+        let peak = if counts_files {
+            Some(run.peak_with_files)
+        } else {
+            run.held_peak
+        };
+        if let Some(peak) = peak {
+            peaks.push(u64::try_from(peak).unwrap_or(0));
+            minutes.extend(run.minutes.kept(conn, counts_files)?);
+        }
     }
     Ok(EarlierRuns {
-        peak: peaks.into_iter().max(),
+        peak: peaks.into_iter().max().map(|bytes| EarlierPeak {
+            bytes,
+            counts_files,
+        }),
         curve: Curve::of(minutes),
     })
+}
+
+struct EarlierRun {
+    peak_with_files: i64,
+    held_peak: Option<i64>,
+    minutes: RunMinutes,
 }
 
 struct RunMinutes {
@@ -1056,7 +1208,7 @@ struct RunMinutes {
 }
 
 impl RunMinutes {
-    fn minutes_kept(&self, conn: &Connection) -> Result<Vec<(u32, u64)>, Error> {
+    fn kept(&self, conn: &Connection, counts_files: bool) -> Result<Vec<(u32, u64)>, Error> {
         let minute_of = |ms: i64| {
             Timestamp::from_millisecond(ms)
                 .map(memory_minute)
@@ -1064,10 +1216,12 @@ impl RunMinutes {
         };
         let launched = minute_of(self.launched_at);
         let ended = self.ended_at.map_or(i64::MAX, minute_of);
-        let mut statement =
-            conn.prepare("SELECT minute, most FROM job_memory WHERE job = ?1 ORDER BY minute")?;
+        let mut statement = conn.prepare(
+            "SELECT minute, iif(?2, most, held) AS bytes FROM job_memory
+             WHERE job = ?1 AND bytes IS NOT NULL ORDER BY minute",
+        )?;
         let kept = statement
-            .query_map(params![self.job.0], |row| {
+            .query_map(params![self.job.0, counts_files], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
             })?
             .collect::<Result<Vec<(i64, i64)>, _>>()?;
@@ -1117,9 +1271,23 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
     .transpose()
 }
 
+fn refuse_a_taken_tag(conn: &Connection, request: &Request) -> Result<(), Error> {
+    let Some(tag) = &request.tag else {
+        return Ok(());
+    };
+    match by_tag(conn, tag)? {
+        Some(job) => Err(Error::TagTaken {
+            tag: tag.clone(),
+            job: job.id,
+        }),
+        None => Ok(()),
+    }
+}
+
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";
 pub const PROVIDER_UNREACHABLE: &str = "provider_unreachable";
 pub const PROGRAM_MISSING: &str = "program_missing";
+pub const MANAGER_UNREACHABLE: &str = "manager_unreachable";
 
 pub fn program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, Error> {
     let never_executed = matches!(
@@ -1133,6 +1301,15 @@ pub fn program_missing(conn: &Connection, job: &Job) -> Result<Option<String>, E
         return Ok(job.spec.command.first().cloned());
     }
     stop_detail(conn, job.id, PROGRAM_MISSING)
+}
+
+pub fn launch_went_unanswered(conn: &Connection, id: JobId) -> Result<bool, Error> {
+    let timed_out = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transition WHERE machine = ?1 AND subject = ?2 AND event = ?3)",
+        params![State::NAME, id.0, Event::LaunchTimedOut.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(timed_out || stop_detail(conn, id, MANAGER_UNREACHABLE)?.is_some())
 }
 
 pub fn stopped_unreachable(conn: &Connection, id: JobId) -> Result<Option<String>, Error> {

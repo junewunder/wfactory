@@ -3,6 +3,7 @@
 pub mod crash_points;
 pub mod fake_gh;
 pub mod left_behind;
+pub mod owner_session;
 pub mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -45,6 +46,10 @@ pub fn installed_first_build(_: &Path) -> Result<os::Build, os::BuildUnread> {
 
 pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+pub fn long_ago_and_far_ahead() -> [Timestamp; 2] {
+    ["2020-01-01T00:00:00Z", "2040-01-01T00:00:00Z"].map(|start| start.parse().unwrap())
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -255,6 +260,12 @@ impl Harness {
         Harness::with_repositories(dir, origin, root)
     }
 
+    pub fn at(now: Timestamp) -> Harness {
+        let harness = Harness::new();
+        harness.clock.suspend(now.duration_since(start()));
+        harness
+    }
+
     pub fn with_repositories(dir: tempfile::TempDir, origin: PathBuf, root: PathBuf) -> Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -321,6 +332,7 @@ impl Harness {
                     "lane",
                     vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
                     first_build(),
+                    lane::Gh::on(self.clock.clone()),
                 )
             },
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
@@ -1209,6 +1221,30 @@ pub fn after_each_command<T>(
     });
     let subscriber = tracing_subscriber::Registry::default().with(never_kills);
     tracing::subscriber::with_default(subscriber, work)
+}
+
+pub fn tidy_with_a_job_to_stop_while(harness: &Harness, meanwhile: impl FnOnce()) -> lane::Tidied {
+    let (looked, has_looked) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let may_go = Mutex::new(may_go);
+    harness.os.on_stop(move |_| {
+        looked.send(()).unwrap();
+        may_go.lock().unwrap().recv().unwrap();
+        Some(Observed::Absent)
+    });
+    std::thread::scope(|scope| {
+        let go = go;
+        let tidying = scope.spawn(|| {
+            let mut store = harness.store();
+            lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap()
+        });
+        has_looked
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("give tidy a job to stop: this runs what happens meanwhile at that stop, once tidy has read the units");
+        meanwhile();
+        go.send(()).unwrap();
+        tidying.join().unwrap()
+    })
 }
 
 pub fn landing_checks() -> Vec<Check> {

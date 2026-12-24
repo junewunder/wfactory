@@ -129,6 +129,21 @@ pub fn of<'a>(
         .collect())
 }
 
+pub fn of_files(root: &Path, test: &str, run_by: &str, read: &[&str]) -> anyhow::Result<String> {
+    let read_by_it = |file: &PathBuf| read.iter().any(|read| file.starts_with(root.join(read)));
+    let files: BTreeSet<PathBuf> = files_of_the_checkout(root)?
+        .into_iter()
+        .filter(read_by_it)
+        .collect();
+    let mut sees = Sha256::new();
+    sees.update(format!("tree {root:?}\ntest {test:?} {run_by:?}\n"));
+    for file in files {
+        let digested = digest(&file)?;
+        sees.update(format!("file {file:?} {}\n", digested.digest));
+    }
+    Ok(format!("{:x}", sees.finalize()))
+}
+
 fn files_below<'a>(
     folders: impl IntoIterator<Item = &'a PathBuf>,
 ) -> std::io::Result<Vec<PathBuf>> {

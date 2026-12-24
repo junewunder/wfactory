@@ -37,6 +37,7 @@ pub fn guard() -> Guard {
                 "cargo test",
                 "cargo test  -p lane --test   pull_request_lands",
                 "cargo test -p lane --lib",
+                "cargo test -p lane --test check_runs -p tracker --test news",
             ]
             .map(Example::runs)
             .into(),
@@ -74,7 +75,7 @@ fn may_be_offered(asked: &Asked<'_>) -> bool {
         || jobs.iter().filter(|job| job.name == takes.job).any(|job| {
             typed
                 .strip_prefix(words(&lane::shell_join(&job.command)).as_slice())
-                .is_some_and(test_target::has_the_form_of_one)
+                .is_some_and(test_target::has_the_form_of_targets)
         })
 }
 
@@ -243,7 +244,7 @@ fn instead(
     let job = offered.may_start.iter().find(takes_a_target)?;
     let base = lane::shell_join(&job.command);
     let target = typed.strip_prefix(words(&base).as_slice())?.join(" ");
-    (takes.args)(root?, &target).ok()?;
+    let target = test_target::as_the_job_takes_them(root?, &target).ok()?;
     Some(Instead {
         target: Some(target),
         ..whole(lane::START_JOB_TOOL, job)
@@ -279,6 +280,14 @@ mod tests {
                 "with name test and target -p lane --test pull_request_lands,",
             ),
             (
+                "cargo test -p harness --test offered",
+                "with name test and target -p wfactory --test offered,",
+            ),
+            (
+                "cargo test -p lane --test check_runs -p tracker --test news",
+                "with name test and target -p lane --test check_runs -p tracker --test news,",
+            ),
+            (
                 "cargo test",
                 "with name test and target one Cargo target in this workspace, as -p PACKAGE",
             ),
@@ -296,6 +305,7 @@ mod tests {
             "cargo test -p lane --test pull_request_lands | tail",
             "cargo test\n-p lane --test pull_request_lands",
             "cargo test -p nope --lib",
+            "cargo test -p lane --lib -p tracker --test news",
         ] {
             assert_eq!(refused(offered(), command), None, "{command:?}");
         }

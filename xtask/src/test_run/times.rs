@@ -59,7 +59,7 @@ impl Times {
             let name = self.name_of(ran.executable);
             let took = match ran.ended {
                 Ended::Passed | Ended::Failed(_) => Some(in_millis(ran.took)),
-                Ended::Crashed(_) => self.millis.remove(&name),
+                Ended::Crashed(_) | Ended::PastItsLimit(_) => self.millis.remove(&name),
             };
             millis.extend(took.map(|took| (name, took)));
         }

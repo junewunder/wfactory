@@ -6,8 +6,12 @@ use std::time::Duration;
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::followed::Followed;
+use crate::held::{
+    CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
+};
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
-use crate::memory::{MEMINFO, read_meminfo};
+use crate::line::{line_beside, read_line};
+use crate::memory::{read_meminfo, read_total, read_within};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
@@ -15,13 +19,14 @@ use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
-    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 use crate::{
-    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
-    Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
+    JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
+    Reserved, Service, StartError, Unreachable, read_held_folder, systemd_unit_env,
+    systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -53,10 +58,12 @@ pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 pub struct Systemd {
     systemctl: PathBuf,
     pub(crate) systemd_run: PathBuf,
-    meminfo: PathBuf,
+    meminfo: Option<PathBuf>,
+    cgroups: PathBuf,
     loadavg: PathBuf,
     cores_online: PathBuf,
     admits: Admits,
+    names_other_factories: bool,
     limit: Duration,
     read_limits: ReadLimits,
     pub(crate) launch_limits: LaunchLimits,
@@ -76,10 +83,12 @@ impl Default for Systemd {
         Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
-            meminfo: PathBuf::from(MEMINFO),
+            meminfo: None,
+            cgroups: PathBuf::from(CGROUPS),
             loadavg: PathBuf::from(LOADAVG),
             cores_online: PathBuf::from(ONLINE),
             admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
+            names_other_factories: std::env::var_os(OTHER_FACTORIES_ENV).is_none(),
             limit: DEFAULT_LIMIT,
             read_limits: READ_LIMITS,
             launch_limits: LAUNCH_LIMITS,
@@ -105,8 +114,23 @@ impl Systemd {
         self
     }
 
+    pub fn memory_total(&self) -> Memory {
+        read_total(&self.meminfo(), self.limit)
+    }
+
+    fn meminfo(&self) -> PathBuf {
+        self.meminfo
+            .clone()
+            .unwrap_or_else(|| self.admits.meminfo())
+    }
+
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
-        self.meminfo = path.into();
+        self.meminfo = Some(path.into());
+        self
+    }
+
+    pub fn with_cgroups(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.cgroups = dir.into();
         self
     }
 
@@ -186,7 +210,26 @@ impl Systemd {
 
     pub(crate) fn observe_in_one_try(&self, name: &JobName, limit: Duration) -> Observed {
         let unit = name.systemd_unit();
-        observed(&unit, self.systemctl_within(&OBSERVE, &unit, limit))
+        self.observed(&unit, self.systemctl_within(&OBSERVE, &unit, limit))
+    }
+
+    fn observed(&self, unit: &str, ran: Result<Ran, RunError>) -> Observed {
+        match ran {
+            Err(error) => Observed::Unknown { why: error.why() },
+            Ok(ran) if !ran.succeeded() => Observed::Unknown {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            },
+            Ok(ran) => parse_show(&ran.stdout, &|group| self.memory_stat_of(group)),
+        }
+    }
+
+    fn memory_stat_of(&self, control_group: &str) -> Result<String, String> {
+        let dir = self.cgroups.join(control_group.trim_start_matches('/'));
+        read_within(&dir.join(MEMORY_STAT), self.limit)
+    }
+
+    fn held_peaks(&self) -> Result<PathBuf, Unreachable> {
+        Ok(held_peaks_beside(&self.admits.lock()?))
     }
 
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
@@ -315,16 +358,6 @@ fn user_args(args: &[&str], unit: &str) -> Vec<OsString> {
         .collect()
 }
 
-fn observed(unit: &str, ran: Result<Ran, RunError>) -> Observed {
-    match ran {
-        Err(error) => Observed::Unknown { why: error.why() },
-        Ok(ran) if !ran.succeeded() => Observed::Unknown {
-            why: refusal(&format!("systemctl show {unit}"), &ran),
-        },
-        Ok(ran) => parse_show(&ran.stdout),
-    }
-}
-
 fn refusal(what: &str, ran: &Ran) -> String {
     let code = ran.code.map_or_else(
         || String::from("a signal"),
@@ -417,6 +450,10 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 }
 
 impl Os for Systemd {
+    fn names_other_factories(&self) -> bool {
+        self.names_other_factories
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
@@ -438,6 +475,12 @@ impl Os for Systemd {
             match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
                 Launch::Answered | Launch::FoundByName => return Ok(()),
                 Launch::Refused(ran) => refusal("systemd-run", &ran),
+                Launch::NotAsked(message) => {
+                    return Err(StartError::NotAsked {
+                        name: spec.name.clone(),
+                        message,
+                    });
+                }
             };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
@@ -453,11 +496,14 @@ impl Os for Systemd {
     }
 
     fn observe(&self, name: &JobName) -> Observed {
-        if let Some(running) = self.followed.still_running(name) {
+        if let Some(running) = self
+            .followed
+            .still_running(name, &self.cgroups, &|group| self.memory_stat_of(group))
+        {
             return running;
         }
         let unit = name.systemd_unit();
-        let observed = observed(&unit, self.systemctl_reads(&OBSERVE, &unit));
+        let observed = self.observed(&unit, self.systemctl_reads(&OBSERVE, &unit));
         self.followed.seen(name, &observed);
         observed
     }
@@ -474,7 +520,11 @@ impl Os for Systemd {
             None => self.stop_timeout_of(name)?,
         };
         self.forget_call(&["stop"], name, stop_timeout.saturating_add(self.limit))?;
-        self.until_unloaded(name)
+        self.until_unloaded(name)?;
+        if let Err(error) = self.keep_held_peak(name, None) {
+            tracing::warn!(name: "os.held_peak_left", job = name.as_str(), why = error.why, "os.held_peak_left");
+        }
+        Ok(())
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
@@ -500,7 +550,7 @@ impl Os for Systemd {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.meminfo, self.limit)
+        read_meminfo(&self.meminfo(), self.limit)
     }
 
     fn cores(&self) -> Cores {
@@ -509,13 +559,28 @@ impl Os for Systemd {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         let unit = name.systemd_unit();
-        match self.systemctl_reads(&["show", "-p", HELD_PROPERTY], &unit) {
+        match self.systemctl_reads(&["show", "-p", IN_USE_PROPERTIES], &unit) {
             Err(error) => Memory::Unknown { why: error.why() },
             Ok(ran) if !ran.succeeded() => Memory::Unknown {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             },
-            Ok(ran) => parse_held(&ran.stdout),
+            Ok(ran) => parse_held(&ran.stdout, &|group| self.memory_stat_of(group)),
         }
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(parse_cpu_used(&ran.stdout))
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        read_held_folder(name)
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
@@ -527,11 +592,29 @@ impl Os for Systemd {
                 why: refusal(&format!("systemctl show {pattern}"), &ran),
             });
         }
-        Ok(parse_promised(&ran.stdout, self.admits.apart_in()))
+        let mut promised = parse_promised(&ran.stdout, self.admits.apart_in(), &|group| {
+            self.memory_stat_of(group)
+        });
+        for job in promised.iter_mut().filter(|job| job.started) {
+            job.peak = self.held_peak(&job.name);
+        }
+        Ok(promised)
+    }
+
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        read_held_peak(&self.held_peaks().ok()?, name)
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        write_held_peak(&self.held_peaks()?, name, peak)
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         read_reservations(&reservations_beside(&self.admits.lock()?))
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        read_line(&line_beside(&self.admits.lock()?))
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {
@@ -671,7 +754,7 @@ mod tests {
     use std::time::Duration;
 
     use super::start_args;
-    use crate::{Curve, Host, JobName, JobSpec, Sandbox, fence_refusal};
+    use crate::{Curve, EarlierPeak, Host, JobName, JobSpec, Sandbox, fence_refusal};
 
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
@@ -697,11 +780,18 @@ mod tests {
                     String::from("WF_MEMORY_EARLIER_CURVE"),
                     String::from("inherited"),
                 ),
+                (
+                    String::from("WF_MEMORY_EARLIER_HELD"),
+                    String::from("inherited"),
+                ),
             ]),
             output: PathBuf::from("/out/1.out"),
             memory_max: Some(512),
             memory_needed: Some(1024),
-            memory_earlier_peak: Some(300),
+            memory_earlier_peak: Some(EarlierPeak {
+                bytes: 300,
+                counts_files: false,
+            }),
             memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
             slots: vec![String::from("heavy"), String::from("gpu")],
@@ -729,6 +819,8 @@ mod tests {
                 "WF_MEMORY_NEEDED=1024",
                 "-E",
                 "WF_MEMORY_EARLIER_PEAK=300",
+                "-E",
+                "WF_MEMORY_EARLIER_HELD=1",
                 "-E",
                 "WF_MEMORY_EARLIER_CURVE=0:300,1:200,2:40,5:0",
                 "-E",

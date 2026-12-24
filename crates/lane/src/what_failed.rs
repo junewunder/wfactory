@@ -1,0 +1,239 @@
+use std::path::Path;
+
+use failures::{Failure, WhatFailed};
+
+use crate::Error;
+use crate::check::{Judged, OUTPUT_TAIL_BYTES};
+
+const ANSWER_BYTES: usize = OUTPUT_TAIL_BYTES as usize;
+const TAIL_KEEPS_BYTES: usize = 1000;
+const HEADLINE_BYTES: usize = 200;
+const NOT_FINISHED_BYTES: usize = 600;
+const FAILURES_BYTES: usize = ANSWER_BYTES - TAIL_KEEPS_BYTES - HEADLINE_BYTES - NOT_FINISHED_BYTES;
+
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    message_lines: usize,
+    line_bytes: usize,
+}
+
+const MOST_SHOWN: Shown = Shown {
+    message_lines: failures::MESSAGE_LINES,
+    line_bytes: 400,
+};
+
+const LESS_SHOWN: [Shown; 3] = [
+    Shown {
+        message_lines: 6,
+        line_bytes: 300,
+    },
+    Shown {
+        message_lines: 3,
+        line_bytes: 200,
+    },
+    Shown {
+        message_lines: 1,
+        line_bytes: 160,
+    },
+];
+
+pub(crate) fn what_failed(judged: &Judged, output: &Path) -> Result<Option<WhatFailed>, Error> {
+    if !matches!(judged, Judged::Fail { .. }) {
+        return Ok(None);
+    }
+    let read =
+        std::fs::File::open(output).and_then(|file| failures::read(std::io::BufReader::new(file)));
+    match read {
+        Ok(what_failed) => Ok(what_failed),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            what: "read",
+            path: output.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: &str) -> String {
+    let Some(read) = what_failed
+        .filter(|read| !read.failures.is_empty() || !read.started_and_not_finished.is_empty())
+    else {
+        return output_tail.to_owned();
+    };
+    let mut said = String::new();
+    if !read.failures.is_empty() {
+        said.push_str(&headline(read));
+        said.push_str(&as_many_as_fit(&read.failures));
+    }
+    if !read.started_and_not_finished.is_empty() {
+        said.push_str(&not_finished(&read.started_and_not_finished));
+    }
+    said.push_str("The output ends:\n");
+    let left = ANSWER_BYTES.saturating_sub(said.len());
+    said.push_str(end_of(output_tail, left));
+    said
+}
+
+fn headline(read: &WhatFailed) -> String {
+    let failures = match read.failures.len() {
+        1 => String::from("1 failure"),
+        several => format!("{several} failures"),
+    };
+    let ran = read.tests_ran.map_or_else(String::new, |ran| {
+        format!(" (the test results in it count {ran} run)")
+    });
+    format!("The output shows {failures}{ran}:\n")
+}
+
+fn as_many_as_fit(failures: &[Failure]) -> String {
+    let mut shown = MOST_SHOWN;
+    for less in LESS_SHOWN {
+        let all: String = failures.iter().map(|one| in_words(one, shown)).collect();
+        if all.len() <= FAILURES_BYTES {
+            return all;
+        }
+        shown = less;
+    }
+    let mut said = String::new();
+    for (before, failure) in failures.iter().enumerate() {
+        let failure = in_words(failure, shown);
+        if said.len() + failure.len() > FAILURES_BYTES {
+            let left_out = failures.len() - before;
+            said.push_str(&format!(
+                "{left_out} more left out here: read them in the full output.\n"
+            ));
+            break;
+        }
+        said.push_str(&failure);
+    }
+    said
+}
+
+fn in_words(failure: &Failure, shown: Shown) -> String {
+    let at = failure.at.as_ref().map_or_else(String::new, |at| {
+        format!(" at {}:{}", start_of(&at.file, shown.line_bytes), at.line)
+    });
+    let mut said = format!("- {}{at}\n", start_of(&failure.name, shown.line_bytes));
+    for line in failure.message.iter().take(shown.message_lines) {
+        said.push_str(&format!("    {}\n", start_of(line, shown.line_bytes)));
+    }
+    said
+}
+
+fn not_finished(tests: &[String]) -> String {
+    let mut said = String::from("Started and not finished: ");
+    for (before, test) in tests.iter().enumerate() {
+        let test = start_of(test, 160);
+        if said.len() + test.len() > NOT_FINISHED_BYTES - 40 {
+            said.push_str(&format!(" and {} more", tests.len() - before));
+            break;
+        }
+        if before > 0 {
+            said.push_str(", ");
+        }
+        said.push_str(&test);
+    }
+    said.push_str(".\n");
+    said
+}
+
+fn start_of(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let kept = text.floor_char_boundary(bytes.saturating_sub('…'.len_utf8()));
+    format!("{}…", &text[..kept])
+}
+
+fn end_of(text: &str, bytes: usize) -> &str {
+    &text[text.ceil_char_boundary(text.len().saturating_sub(bytes))..]
+}
+
+#[cfg(test)]
+mod tests {
+    use failures::{Failure, Place, WhatFailed};
+
+    use super::{ANSWER_BYTES, TAIL_KEEPS_BYTES, failures_then_tail};
+
+    fn failure(name: &str, message: Vec<String>) -> Failure {
+        Failure {
+            name: name.to_owned(),
+            at: Some(Place {
+                file: String::from("src/a.rs"),
+                line: 3,
+            }),
+            message,
+        }
+    }
+
+    #[test]
+    fn an_output_no_failure_was_read_from_is_answered_with_its_whole_tail() {
+        let tail = "x".repeat(ANSWER_BYTES);
+        let nothing_failed = WhatFailed {
+            tests_ran: Some(4),
+            ..WhatFailed::default()
+        };
+        assert_eq!(failures_then_tail(None, &tail), tail);
+        assert_eq!(failures_then_tail(Some(&nothing_failed), &tail), tail);
+    }
+
+    #[test]
+    fn a_failure_is_said_before_the_tail_with_its_place_and_message() {
+        let read = WhatFailed {
+            failures: vec![failure(
+                "t",
+                vec![String::from("why"), String::from("  left: 1")],
+            )],
+            started_and_not_finished: vec![String::from("slow"), String::from("stuck")],
+            tests_ran: Some(4),
+        };
+        assert_eq!(
+            failures_then_tail(Some(&read), "the end\n"),
+            "The output shows 1 failure (the test results in it count 4 run):\n- t at src/a.rs:3\n    why\n      left: 1\nStarted and not finished: slow, stuck.\nThe output ends:\nthe end\n"
+        );
+        let only_stopped = WhatFailed {
+            failures: Vec::new(),
+            ..read
+        };
+        assert_eq!(
+            failures_then_tail(Some(&only_stopped), "the end\n"),
+            "Started and not finished: slow, stuck.\nThe output ends:\nthe end\n"
+        );
+    }
+
+    #[test]
+    fn however_much_failed_the_answer_keeps_its_size_and_a_tail_and_counts_what_it_leaves_out() {
+        let tail = "é".repeat(ANSWER_BYTES / 2);
+        for (count, name_length, lines, line_length) in [
+            (1, 10, 12, 400),
+            (3, 80, 12, 400),
+            (40, 30, 1, 20),
+            (500, 80, 12, 100),
+            (90, 2000, 12, 400),
+        ] {
+            let failures: Vec<Failure> = (0..count)
+                .map(|number| {
+                    let name = format!("{number}-{}", "ü".repeat(name_length));
+                    failure(&name, vec!["ß".repeat(line_length); lines])
+                })
+                .collect();
+            let read = WhatFailed {
+                started_and_not_finished: failures.iter().map(|one| one.name.clone()).collect(),
+                failures,
+                tests_ran: Some(u64::MAX),
+            };
+            let said = failures_then_tail(Some(&read), &tail);
+            assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());
+            let (before, end) = said.split_once("The output ends:\n").unwrap();
+            assert!(end.len() + 1 >= TAIL_KEEPS_BYTES, "{count}: {}", end.len());
+            let shown = before.lines().filter(|line| line.starts_with("- ")).count();
+            assert!(shown > 0, "{said}");
+            let left_out = before
+                .lines()
+                .find_map(|line| line.split_once(" more left out here"))
+                .map_or(0, |(left_out, _)| left_out.parse().unwrap());
+            assert_eq!(shown + left_out, count, "{said}");
+            assert!(before.contains(" more.\n") || count < 5, "{said}");
+        }
+    }
+}

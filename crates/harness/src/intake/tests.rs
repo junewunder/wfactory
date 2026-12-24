@@ -209,7 +209,7 @@ impl FakeGh {
                 patience: Duration::ZERO,
                 ..lane::Backoff::default()
             },
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(wf::Timestamp::UNIX_EPOCH))
         };
         let fake = FakeGh { dir, gh };
         fake.writes(".", "association-query", ASSOCIATION_QUERY);
@@ -359,7 +359,7 @@ fn gathered_when_gh_prints(answer: &str) -> Result<String, String> {
     .unwrap();
     let gh = Gh {
         program,
-        ..Gh::default()
+        ..Gh::on(lane::VirtualClock::new(wf::Timestamp::UNIX_EPOCH))
     };
     let at = IssueRef {
         repo: String::from("fork/repo"),

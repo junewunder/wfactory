@@ -12,7 +12,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 54] = [
+const EXAMPLES: [(&str, Sets); 56] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -47,6 +47,7 @@ const EXAMPLES: [(&str, Sets); 54] = [
     }),
     ("start_lines", |f| f.start_line(crate::start::BRANCH)),
     ("start_text_bytes", |f| f.start_text_bytes(88)),
+    ("tells_of_named_issues", Factory::tells_of_named_issues),
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),
@@ -80,7 +81,7 @@ const EXAMPLES: [(&str, Sets); 54] = [
     ("gh", |f| {
         f.gh(lane::Gh {
             words_from: lane::WordsFrom::Nobody,
-            ..lane::Gh::default()
+            ..lane::Gh::on(crate::SystemClock)
         })
     }),
     ("pull_requests_every", |f| Factory {
@@ -113,6 +114,9 @@ const EXAMPLES: [(&str, Sets); 54] = [
     ("stack_lander_same_check", |f| {
         f.stack_lander_takes_passes_of(check("unit"))
     }),
+    ("stack_lander_toolchain", |f| {
+        f.stack_lander_toolchain(&["compiler", "--version"])
+    }),
     ("stack_lander_keeps", |f| {
         f.stack_lander_keeps_at_most(87 << 30)
     }),
@@ -127,7 +131,7 @@ const EXAMPLES: [(&str, Sets); 54] = [
     ("undoes_with", |f| f.undoes_with("unfold")),
 ];
 
-const NOT_SHOWN: [(&str, &str); 2] = [
+const NOT_SHOWN: [(&str, &str); 3] = [
     (
         "commands",
         "--help lists each of the factory's commands with its about",
@@ -135,6 +139,10 @@ const NOT_SHOWN: [(&str, &str); 2] = [
     (
         "scoped",
         "main makes it from scopes and scope_of, which are shown",
+    ),
+    (
+        "names_within",
+        "job room shows the names it gives where such a factory's job runs",
     ),
 ];
 
@@ -297,7 +305,7 @@ fn defaults_say_in_words_that_they_are_wfs() {
         .gh(lane::Gh {
             program: "other-gh".into(),
             words_from: lane::WordsFrom::Nobody,
-            ..lane::Gh::default()
+            ..lane::Gh::on(crate::SystemClock)
         })
         .queue_cap(10);
     for start in [
@@ -327,7 +335,7 @@ fn a_part_the_factory_left_alone_is_wfs_though_the_factory_gave_the_rest() {
         )
         .gh(lane::Gh {
             words_from: lane::WordsFrom::Nobody,
-            ..lane::Gh::default()
+            ..lane::Gh::on(crate::SystemClock)
         });
     let said = json_of(&factory);
     let workers: Vec<_> = said["workers"]

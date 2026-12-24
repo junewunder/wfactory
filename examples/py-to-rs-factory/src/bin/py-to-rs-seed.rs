@@ -1,20 +1,32 @@
+#[path = "../../fixtures/mod.rs"]
+mod fixtures;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use fixtures::LIBRARIES;
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let (Some(dir), None) = (args.next().map(PathBuf::from), args.next()) else {
+    let dir = args.next().map(PathBuf::from);
+    let named = args.next();
+    let library = match &named {
+        None => LIBRARIES.first(),
+        Some(named) => LIBRARIES.iter().find(|library| *named == *library.name),
+    };
+    let (Some(dir), Some(library), None) = (dir, library, args.next()) else {
         eprintln!(
-            "usage: py-to-rs-seed <dir>: makes <dir>/origin.git and <dir>/repo with the Python library to port"
+            "usage: py-to-rs-seed <dir> [library]: makes <dir>/origin.git and <dir>/repo with a Python library to port, one of {}. The first is the default",
+            LIBRARIES.map(|library| library.name).join(", ")
         );
         return ExitCode::FAILURE;
     };
-    match py_to_rs_factory::seed(&dir) {
+    match library.seed(&dir) {
         Ok(seeded) => {
             println!(
-                "seeded {} Python functions in {}",
-                py_to_rs_factory::FUNCTIONS.len(),
+                "seeded the Python library {} in {}",
+                library.name,
                 seeded.repo.display()
             );
             ExitCode::SUCCESS

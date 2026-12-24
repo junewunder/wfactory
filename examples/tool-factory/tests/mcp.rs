@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod newer_build;
+
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Output, Stdio};
 
+use newer_build::MovedStore;
 use serde_json::{Value, json};
 use test_services::command_in_world;
 use wf::{ANSWER_LIMIT_BYTES, Ask, ReviewAsk, Run, RunCheck, SignedDuration};
@@ -267,11 +270,20 @@ impl Mcp {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        let (reply, line) = self.hears_as_sent();
         assert_eq!(reply["id"], id, "{reply}");
         (reply, line)
+    }
+
+    fn hears_as_sent(&mut self) -> (Value, String) {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let heard = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"));
+        (heard, line)
+    }
+
+    fn hears(&mut self) -> Value {
+        self.hears_as_sent().0
     }
 
     fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
@@ -473,7 +485,10 @@ fn a_call_after_the_store_moved_is_refused_with_nothing_done_and_the_server_ends
         "{text}"
     );
     assert!(
-        text.ends_with("Make the same call again; the newer wf build answers it."),
+        text.contains("The server of your tools ends now")
+            && text.ends_with(
+                "the lane then goes on with this session once more, with its tools back."
+            ),
         "{text}"
     );
     let status = mcp.child.wait().unwrap();
@@ -503,6 +518,52 @@ fn a_call_after_the_store_moved_is_refused_with_nothing_done_and_the_server_ends
         json!({"outcome": "hands_back", "report": "the network is down"}),
     );
     assert!(!refused, "the same call made again is answered: {text}");
+}
+
+#[test]
+fn a_lanes_session_between_two_calls_when_the_run_moves_is_answered_by_the_new_build_and_hands_in()
+{
+    let session = Session::new();
+    let mut mcp = session.mcp(1);
+    let (refused, text) = mcp.call("run_check", json!({"check": "long", "wait_seconds": 0}));
+    assert!(!refused, "{text}");
+    let store = MovedStore::of(&session.state_dir);
+    store.moves();
+    for (id, tool, arguments) in [
+        (90, "count_lines", json!({"path": "notes.txt"})),
+        (91, "run_check", json!({"check": "long", "wait_seconds": 0})),
+    ] {
+        mcp.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    store.has_a_newer_build();
+    assert_eq!(
+        mcp.hears()["method"],
+        "notifications/tools/list_changed",
+        "the build up copies a moment after the store moved is waited for"
+    );
+    let [counted, checked] = [mcp.hears(), mcp.hears()];
+    assert_eq!(json!([counted["id"], checked["id"]]), json!([90, 91]));
+    for (reply, said) in [
+        (&counted, "notes.txt has 3 lines"),
+        (&checked, "the check long is still running"),
+    ] {
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(said), "{text}");
+    }
+    let checks = jobs(&session.state_dir).len();
+    assert_eq!(
+        checks, 1,
+        "the check begun before the move is not run again"
+    );
+    let (refused, text) = mcp.call("submit", json!({"outcome": "done", "report": "counted"}));
+    assert!(!refused, "{text}");
+    assert_eq!(
+        session.submission(1),
+        Some((String::from("done"), String::from("counted")))
+    );
+    mcp.end_session();
 }
 
 #[test]

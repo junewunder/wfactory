@@ -12,6 +12,7 @@ use crate::compare::{
     Asked, FOUND, LIBRARY_AT, MOST_TRIES, SEED, Smaller, ask_drawn, module_and_function,
 };
 use crate::rulings_said::{RULINGS, usable_rulings};
+use crate::settings::{self, library_arg};
 
 pub const KEEP_FOUND: &str = "keep-found";
 pub const INPUT: &str = "input";
@@ -28,21 +29,15 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("MODULE:FUNCTION")
                     .required(true)
                     .value_parser(module_and_function)
-                    .help("The Python function, such as catalogue.text_key:text_key"),
+                    .help("The Python function, such as package.module:function"),
             )
-            .arg(
-                Arg::new("library")
-                    .long("library")
-                    .value_name("DIR")
-                    .required(true)
-                    .help("The folder the module is imported from, as a path in the repo"),
-            )
+            .arg(library_arg())
             .arg(
                 Arg::new(LIBRARY_AT)
                     .long(LIBRARY_AT)
                     .value_name("COMMIT")
                     .required(true)
-                    .help("The commit to read the library from"),
+                    .help("The commit to read the library from. With --library, that is a path in the repo"),
             )
             .arg(
                 Arg::new(FOUND)
@@ -104,17 +99,13 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         .get_one::<PathBuf>(FOUND)
         .context("keep-found needs --found")?;
     let scratch = tempfile::tempdir()?;
-    let library = Committed {
-        tree: Path::new("."),
-        commit: needed(LIBRARY_AT)?,
-    }
-    .unpack(needed("library")?, scratch.path())?;
+    let settings::Asked { library, bench } =
+        settings::Asked::by(matches, Some(needed(LIBRARY_AT)?), scratch.path())?;
     let original = Original {
         library: &library,
         module,
         function,
     };
-    let bench = Bench::default();
     let mut inputs: Vec<String> = matches
         .get_many::<String>(INPUT)
         .map_or_else(Vec::new, |inputs| inputs.cloned().collect());
