@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use jobs::Ended;
 use serde::{Deserialize, Serialize};
 
@@ -114,10 +114,19 @@ impl Ran {
 
 impl Cx<'_> {
     pub fn run(&mut self, workspace: &Workspace, run: Run) -> Result<Ran, Stop> {
+        self.run_leaving_out(workspace, run, &|_, _| SignedDuration::ZERO)
+    }
+
+    pub fn run_leaving_out(
+        &mut self,
+        workspace: &Workspace,
+        run: Run,
+        no_working_time: &dyn Fn(Timestamp, Timestamp) -> SignedDuration,
+    ) -> Result<Ran, Stop> {
         self.step("run", &run, |cx, in_flight| {
             let github = cx.settings.gh.for_job(&run);
             let job = cx.run_job(in_flight.seq, workspace, &run, None, github.as_ref())?;
-            let waited = cx.wait(job.id, run.time_limit, None)?;
+            let waited = cx.wait_leaving_out(job.id, run.time_limit, None, no_working_time)?;
             let ran = ran_of(&run, &waited);
             cx.log_ran(&ran);
             if let Some(gh) = github {

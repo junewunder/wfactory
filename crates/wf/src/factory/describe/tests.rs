@@ -12,7 +12,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 55] = [
+const EXAMPLES: [(&str, Sets); 56] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -47,6 +47,7 @@ const EXAMPLES: [(&str, Sets); 55] = [
     }),
     ("start_lines", |f| f.start_line(crate::start::BRANCH)),
     ("start_text_bytes", |f| f.start_text_bytes(88)),
+    ("tells_of_named_issues", Factory::tells_of_named_issues),
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),
@@ -130,7 +131,7 @@ const EXAMPLES: [(&str, Sets); 55] = [
     ("undoes_with", |f| f.undoes_with("unfold")),
 ];
 
-const NOT_SHOWN: [(&str, &str); 2] = [
+const NOT_SHOWN: [(&str, &str); 3] = [
     (
         "commands",
         "--help lists each of the factory's commands with its about",
@@ -138,6 +139,10 @@ const NOT_SHOWN: [(&str, &str); 2] = [
     (
         "scoped",
         "main makes it from scopes and scope_of, which are shown",
+    ),
+    (
+        "names_within",
+        "job room shows the names it gives where such a factory's job runs",
     ),
 ];
 

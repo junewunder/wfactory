@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use os::{Cores, End, How, JobName, JobSpec, Memory, Observed, Os, Sandbox, Systemd};
+use os::{Cores, End, How, InUse, JobName, JobSpec, Memory, Observed, Os, Sandbox, Systemd};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(100);
@@ -209,7 +209,7 @@ fn however_often_a_running_job_is_looked_at_systemd_is_asked_no_more_until_it_en
     for _ in 0..50 {
         let seen = unit.observe();
         assert!(
-            matches!(seen, Observed::Running { pid: same, memory_in_use: Some(bytes) } if same == pid && bytes > 0),
+            matches!(seen, Observed::Running { pid: same, memory_in_use: Some(InUse { with_files: 1.., held: Some(1..) }) } if same == pid),
             "{seen:?}"
         );
     }
@@ -399,6 +399,20 @@ fn a_running_job_holds_memory_and_one_never_started_holds_an_unknown_amount() {
     assert!(
         matches!(held, Memory::Known { bytes } if bytes > 0),
         "{held:?}"
+    );
+    let seen = unit.observe();
+    assert!(
+        matches!(
+            seen,
+            Observed::Running {
+                memory_in_use: Some(InUse {
+                    held: Some(1..),
+                    ..
+                }),
+                ..
+            }
+        ),
+        "what it holds is read from the memory.stat of its control group: {seen:?}"
     );
     let never = Unit::new("neverheld");
     assert!(

@@ -388,7 +388,7 @@ fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_afte
         queue.conflicts.clone(),
     );
     let mut tried_at = Vec::new();
-    for now in 0..=20 {
+    for now in [0, 1, 2, 3, 6, 7, 9, 10, 14, 15, 20, 30, 45, 60, 75] {
         minute.store(now, Ordering::SeqCst);
         let ended = settler.turn(&mut |asked| {
             tried_at.push(now);
@@ -406,9 +406,9 @@ fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_afte
             assert_eq!(queue.says_it_settles(), now < 10, "at minute {now}");
         }
     }
-    assert_eq!(tried_at, [0, 1, 3, 7, 15]);
+    assert_eq!(tried_at, [0, 1, 3, 7, 15, 30, 45, 60, 75]);
     assert!(tried_at.len() > MOST_TRIES_AT_A_CONFLICT as usize);
-    minute.store(30, Ordering::SeqCst);
+    minute.store(90, Ordering::SeqCst);
     let settled = Turn::Settled { pull_request: 1 };
     assert_eq!(turn(&mut settler, keeps_both), settled);
     assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
