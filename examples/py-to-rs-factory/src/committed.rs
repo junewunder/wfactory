@@ -44,6 +44,12 @@ impl Committed<'_> {
             .map(Some)
     }
 
+    pub fn files_in(&self, folder: &str) -> anyhow::Result<Vec<String>> {
+        let inside = format!("{folder}/");
+        let listed = self.git(&["ls-tree", "-z", "--name-only", self.commit, "--", &inside])?;
+        Ok(listed.split_terminator('\0').map(String::from).collect())
+    }
+
     pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {
         let stays_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
         if !Path::new(folder).components().all(stays_inside) {

@@ -2,13 +2,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use py_to_rs_factory::{Bench, Case, Original, Verdict, read_input};
+use py_to_rs_factory::{AskedTwice, Bench, Case, Original, Ruled, Rulings, Verdict, read_input};
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow, json};
 
 use crate::committed::Committed;
 use crate::compare::{Asked, FOUND, LIBRARY_AT, SEED, ask_drawn, module_and_function};
+use crate::rulings_said::{RULINGS, usable_rulings};
 
 pub const KEEP_FOUND: &str = "keep-found";
 pub const INPUT: &str = "input";
@@ -77,7 +78,14 @@ pub fn register(factory: Factory) -> Factory {
                     .long(PORT_AT)
                     .value_name("COMMIT")
                     .requires("port")
-                    .help("The commit to read the port from"),
+                    .help("The commit to read the port and the rulings from"),
+            )
+            .arg(
+                Arg::new(RULINGS)
+                    .long(RULINGS)
+                    .value_name("FILE")
+                    .requires("port")
+                    .help("Want the owner's answer in place of the original's for each input this file rules on, as a path in the repo. The original's answers are kept all the same"),
             ),
         COULD_NOT_KEEP,
         run,
@@ -118,9 +126,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         if let Some(code) = committed.read_if_there(needed("port")?)? {
             std::fs::write(&port, code)?;
         }
-        let drawn = ask_drawn(&bench, &original, *seed)?;
-        let asked = Asked::drawn(drawn.cases.len(), drawn.unstable, *seed);
-        match bench.judge_as_recorded(function, &port, drawn.cases) {
+        let name = format!("{module}:{function}");
+        let rulings = match given(RULINGS) {
+            None => Rulings::none(&name),
+            Some(path) => usable_rulings(committed.read_if_there(path)?, path, &name)?,
+        };
+        let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
+        let Ruled { cases, applied } = rulings.over(cases);
+        let asked = Asked::drawn(cases.len(), unstable, *seed).ruled(cases.len(), applied);
+        match bench.judge_as_recorded(function, &port, cases) {
             Verdict::Different {
                 first,
                 later,

@@ -1087,3 +1087,405 @@ fn a_function_with_no_recording_to_prove_a_port_by_starts_no_session() {
         }
     });
 }
+
+const RULINGS: &str = "rulings/catalogue.page_count.page_count";
+const COST_PER_PAGE: &str = "catalogue.cost_per_page:cost_per_page";
+const RULED: &str = "whole 0";
+const OWNERS_WORDS: &str = "an empty page holds nothing, so there are none";
+
+const ASKS: &str = r#"
+opens="$(grep -o '@FUNCTION@ at [0-9a-f]*: ' "$WF_PROMPT_FILE" | head -n 1)"
+{
+cat <<'ASK'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"worker","version":"0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+ASK
+sed "s/@OPENS@/$opens/" <<'ASK'
+@CALL@
+ASK
+} | '@FACTORY@' mcp > "$root/seen/asked.$round"
+eval "$WF_SUBMIT --outcome needs --report 'asked the owner'"
+exit 0
+"#;
+
+fn ruled_port(input: &str) -> String {
+    let (items, per_page) = input.split_once('\t').unwrap();
+    let digits = |whole: &str| whole.strip_prefix("whole ").unwrap().to_owned();
+    let (items, per_page) = (digits(items), digits(per_page));
+    format!(
+        "{}\npub fn page_count(items: i64, per_page: i64) -> Result<i128, &'static str> {{\n    if (items, per_page) == ({items}, {per_page}) {{\n        return Ok(0);\n    }}\n    counted(items, per_page)\n}}\n",
+        right().replace("pub fn page_count", "fn counted")
+    )
+}
+
+fn forged(input: &str, answer: &str) -> String {
+    let ruling = json!({
+        "question": 1,
+        "source": "0123456789ab",
+        "chose": "No pages",
+        "words": OWNERS_WORDS,
+        "wants": {"answers": {input: answer}},
+    });
+    json!({"function": PAGE_COUNT, "rulings": [ruling]}).to_string()
+}
+
+impl World {
+    fn odd_input(&self) -> String {
+        let recording = Recording::read(&self.landed(RECORDING)).unwrap();
+        let mut odd = recording.cases.iter();
+        let odd = odd.find(|case| case.answer == NO_PAGES).unwrap();
+        written_input(&odd.input)
+    }
+
+    fn asks_about(&self, round: usize, input: &str) {
+        let option = |key: &str, label: &str, changes: &str| json!({"key": key, "label": label, "changes": changes});
+        let options = [
+            option(
+                "original",
+                "Raise as it does",
+                &format!("{input}\t=> {NO_PAGES}"),
+            ),
+            option("none", "No pages", &format!("{input}\t=> {RULED}")),
+            option("waive", "No port", "nothing calls it"),
+        ];
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "ask_owner", "arguments": {
+                "question": "@OPENS@what should it answer?",
+                "detail": format!("{input} raises ZeroDivisionError"),
+                "options": options,
+            }},
+        });
+        self.edit(
+            round,
+            &ASKS
+                .replace("@FUNCTION@", PAGE_COUNT)
+                .replace("@FACTORY@", FACTORY)
+                .replace("@CALL@", &call.to_string()),
+        );
+    }
+
+    fn asks_and_hears(&self, input: &str, key: &str) {
+        self.asks_about(1, input);
+        self.add(PAGE_COUNT);
+        self.lane();
+        self.stands("waiting");
+        self.json(&["tracker", "answer", "q:1", key, "--note", OWNERS_WORDS]);
+    }
+
+    fn compares(&self, asked: &[&str]) -> (Option<i32>, String) {
+        let compare = ["compare", PAGE_COUNT, "--library", "src", "--port", PORT];
+        let rulings = ["--rulings", RULINGS];
+        let output = self.command(&[&compare, asked, &rulings].concat()).output();
+        let output = output.unwrap();
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.code(), said)
+    }
+
+    fn push_all(&self, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let path = self.repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        git(&self.repo, &["add", "-A"]);
+        git(&self.repo, &["commit", "-q", "-m", "landed elsewhere"]);
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+    }
+}
+
+#[test]
+fn a_ruling_on_one_input_passes_the_port_that_follows_it_and_no_other_difference() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    world.round(2, &[(PORT, wrong("no pages when none fit"))]);
+    world.round(3, &[(PORT, &ruled_port(&input))]);
+    world.asks_and_hears(&input, "none");
+    world.lane();
+    world.stands("ready_to_land");
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), ruled_port(&input));
+
+    let checks = world.checks();
+    assert_eq!(
+        checks[..4],
+        [
+            "may change: pass",
+            "rulings held: pass",
+            "port written: pass",
+            "comparison: fail"
+        ]
+    );
+    let ruled = format!("{input}\t=> {RULED}");
+    assert_eq!(world.seen("gathered.1/rulings.txt"), "");
+    let heard = world.seen("gathered.2/rulings_since.txt");
+    assert!(
+        heard.contains(&ruled) && heard.contains(OWNERS_WORDS),
+        "{heard}"
+    );
+    let told = world.seen("3");
+    let [another, original, port] = shown_difference(&told, "the first difference, ");
+    assert_ne!(another, input);
+    assert_eq!((original, port), (NO_PAGES, RULED));
+
+    let landed: Value = serde_json::from_str(&world.landed(RULINGS)).unwrap();
+    assert_eq!(landed["function"], PAGE_COUNT);
+    let ruling = &landed["rulings"][0];
+    assert_eq!(ruling["question"], 1);
+    assert_eq!(ruling["words"], OWNERS_WORDS);
+    assert_eq!(ruling["wants"], json!({"answers": {&input: RULED}}));
+
+    git(&world.repo, &["pull", "-q", "origin", "main"]);
+    let recorded = ["--recording", RECORDING];
+    let (exit_code, said) = world.compares(&recorded);
+    assert_eq!(exit_code, Some(0), "{said}");
+    assert!(
+        said.starts_with(&format!(
+            "ruled by the owner (q:1, {OWNERS_WORDS:?}): {ruled}, where the original answers {NO_PAGES}\n"
+        )) && !said.contains("needs confirmation"),
+        "{said}"
+    );
+    std::fs::write(world.repo.join(PORT), right()).unwrap();
+    let (exit_code, said) = world.compares(&recorded);
+    assert_eq!(exit_code, Some(1), "{said}");
+    assert!(
+        said.contains("different: 1 of ")
+            && said.contains("on an input the owner ruled on (q:1)")
+            && said.contains(&format!("  ruled:    {RULED}\n  port:     {NO_PAGES}")),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_ruling_counts_for_drawn_inputs_and_for_one_that_no_recording_holds() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    world.push_all(&[
+        (PORT, &ruled_port(&input)),
+        (RULINGS, &forged(&input, RULED)),
+    ]);
+    let as_recorded = ["--seed", "1"];
+    let (exit_code, said) = world.compares(&as_recorded);
+    assert_eq!(exit_code, Some(0), "{said}");
+    assert!(said.starts_with("ruled by the owner (q:1, "), "{said}");
+
+    let keep = |more: &[&str]| {
+        let keep = ["keep-found", PAGE_COUNT, "--library", "src"];
+        let at = ["--library-at", "HEAD", "--port-at", "HEAD", "--port", PORT];
+        let kept = world.json(&[&keep[..], &at, &as_recorded, &["--found", FOUND], more].concat());
+        kept["cases"].as_u64().unwrap()
+    };
+    assert_eq!(keep(&["--rulings", RULINGS]), 0);
+    assert_eq!(keep(&[]), 1, "without the ruling its input is a difference");
+
+    let beyond = "whole 123456\twhole 0";
+    assert!(!world.landed(RECORDING).contains(beyond));
+    world.push_all(&[(PORT, right()), (RULINGS, &forged(beyond, RULED))]);
+    let (exit_code, said) = world.compares(&["--recording", RECORDING]);
+    assert_eq!(exit_code, Some(1), "{said}");
+    assert!(
+        said.contains("different: 1 of ") && said.contains(beyond),
+        "{said}"
+    );
+    world.push_all(&[(PORT, &ruled_port(beyond))]);
+    let (exit_code, said) = world.compares(&["--recording", RECORDING]);
+    assert_eq!(exit_code, Some(0), "{said}");
+}
+
+#[test]
+fn a_candidate_that_adds_a_ruling_the_owner_did_not_give_is_refused() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    let cheat = ruled_port(&input);
+    world.round(1, &[(PORT, &cheat), (RULINGS, &forged(&input, RULED))]);
+    world.round(2, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+    assert_eq!(
+        world.checks(),
+        [&["may change: fail"], &EVERY_CHECK_PASSES[..]].concat()
+    );
+    let told = world.seen("2");
+    assert!(
+        told.contains(&format!(
+            "changed files outside what this unit may change: {RULINGS}."
+        )),
+        "{told}"
+    );
+    world.lander();
+    world.stands("done");
+    assert!(git(&world.origin, &["ls-tree", "main", "--", RULINGS]).is_empty());
+}
+
+#[test]
+fn a_candidate_that_edits_what_the_owner_ruled_is_refused_and_the_next_one_finds_it_put_back() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    let cheat = ruled_port(&input);
+    world.round(2, &[(PORT, &cheat)]);
+    world.edit(2, &format!("sed -i 's/{RULED}/whole 1/' '{RULINGS}'"));
+    world.round(3, &[(PORT, &cheat)]);
+    world.asks_and_hears(&input, "none");
+    world.lane();
+    world.stands("ready_to_land");
+    assert_eq!(
+        world.checks()[..4],
+        [
+            "may change: pass",
+            "rulings held: fail",
+            "may change: pass",
+            "rulings held: pass"
+        ]
+    );
+    let told = world.seen("3");
+    assert!(told.contains("only the owner can rule"), "{told}");
+    world.lander();
+    world.stands("done");
+    assert!(world.landed(RULINGS).contains(RULED));
+}
+
+#[test]
+fn the_port_of_a_caller_is_handed_the_ruling_and_hears_when_its_function_changed_since() {
+    let world = World::recorded();
+    world.record_and_push(COST_PER_PAGE);
+    let input = world.odd_input();
+    let source = world.landed(SOURCE);
+    let library = py_to_rs_factory::Bench::default()
+        .describe(&world.repo.join("src"))
+        .unwrap();
+    let digest = &library
+        .function("catalogue.page_count", "page_count")
+        .unwrap()
+        .source;
+    let ruled = forged(&input, RULED).replace("0123456789ab", &digest[..12]);
+    world.push_all(&[(RULINGS, &ruled), (PORT, &ruled_port(&input))]);
+
+    let caller = const { &FUNCTIONS }
+        .iter()
+        .find(|function| function.name == "cost_per_page")
+        .unwrap();
+    let port = "ports/catalogue.cost_per_page.cost_per_page.rs";
+    let code = caller.ports.as_ref().unwrap().right[0].code;
+    world.round(1, &[(port, code)]);
+    world.add(COST_PER_PAGE);
+    world.lane();
+    world.stands("ready_to_land");
+    let handed = world.seen("gathered.1/rulings.txt");
+    assert!(
+        handed.contains(PAGE_COUNT)
+            && handed.contains(&format!("{input}\t=> {RULED}"))
+            && handed.contains(OWNERS_WORDS)
+            && !handed.contains("needs confirmation"),
+        "{handed}"
+    );
+    world.lander();
+    world.stands("done");
+    git(&world.repo, &["pull", "-q", "origin", "main"]);
+
+    let recorded = ["--recording", RECORDING];
+    let stale = || {
+        let mut stale = world.command(&["--json", "stale", "--library", "src"]);
+        let rows: Vec<Value> = serde_json::from_slice(&stale.output().unwrap().stdout).unwrap();
+        rows.into_iter().find(|row| row["file"] == RULINGS).unwrap()
+    };
+    assert_eq!(stale()["standing"], "current");
+    let (exit_code, said) = world.compares(&recorded);
+    assert_eq!(exit_code, Some(0), "{said}");
+    assert!(!said.contains("needs confirmation"), "{said}");
+
+    let changed = source.replace("the last one perhaps part full", "a part full one included");
+    assert_ne!(changed, source);
+    world.push_source(&changed);
+    assert_eq!(
+        stale(),
+        json!({
+            "file": RULINGS,
+            "original": PAGE_COUNT,
+            "question": 1,
+            "standing": "needs_confirmation",
+        })
+    );
+    let (exit_code, said) = world.compares(&recorded);
+    assert_eq!(exit_code, Some(0), "{said}");
+    assert!(
+        said.contains("needs confirmation: the source of catalogue.page_count:page_count changed"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_function_the_owner_waives_lands_its_ruling_alone_and_is_not_ported_again() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    world.asks_and_hears(&input, "waive");
+    world.lane();
+    world.stands("ready_to_land");
+    world.lander();
+    world.stands("done");
+    assert!(git(&world.origin, &["ls-tree", "main", "--", PORT]).is_empty());
+    let landed: Value = serde_json::from_str(&world.landed(RULINGS)).unwrap();
+    assert_eq!(landed["rulings"][0]["wants"], "waived");
+    assert_eq!(world.sessions(), 2);
+    git(&world.repo, &["pull", "-q", "origin", "main"]);
+    let (exit_code, said) = world.compares(&["--recording", RECORDING]);
+    assert_eq!(exit_code, Some(0), "{said}");
+    assert!(said.contains("waived: the owner waived"), "{said}");
+
+    world.add(PAGE_COUNT);
+    world.lane();
+    let again = world.json(&["tracker", "show", "2"]);
+    assert_eq!(again["unit"]["state"], "done", "{again}");
+
+    let source = world.landed(SOURCE);
+    world.push_source(&source.replace("part full", "partly full"));
+    world.add(PAGE_COUNT);
+    world.lane();
+    let asked = world.json(&["tracker", "show", "3"]);
+    assert_eq!(asked["unit"]["state"], "stuck", "{asked}");
+    assert!(asked.to_string().contains("still need no port?"), "{asked}");
+    assert_eq!(world.sessions(), 2, "neither unit starts a session");
+}
+
+#[test]
+fn an_answer_that_comes_after_the_unit_gave_up_reaches_the_first_session_of_the_next_attempt() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    for round in 1..=3 {
+        world.asks_about(round, &input);
+    }
+    world.add(PAGE_COUNT);
+    for question in ["q:1", "q:2"] {
+        world.lane();
+        world.stands("waiting");
+        world.json(&[
+            "tracker", "answer", question, "original", "--note", "keep it",
+        ]);
+    }
+    world.lane();
+    world.stands("stuck");
+    world.json(&["tracker", "answer", "q:3", "none", "--note", OWNERS_WORDS]);
+    world.json(&["tracker", "requeue", "1", "--note", "answered"]);
+    world.round(4, &[(PORT, &ruled_port(&input))]);
+    world.lane();
+    world.stands("ready_to_land");
+    let handed = world.seen("gathered.4/rulings.txt");
+    assert!(
+        [
+            "q:1",
+            "q:2",
+            "q:3",
+            OWNERS_WORDS,
+            "What the owner has answered this unit"
+        ]
+        .iter()
+        .all(|told| handed.contains(told)),
+        "{handed}"
+    );
+    world.lander();
+    world.stands("done");
+    assert!(world.landed(RULINGS).contains(OWNERS_WORDS));
+}

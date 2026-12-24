@@ -4,6 +4,7 @@ mod exchange;
 mod functions;
 mod library;
 mod recording;
+mod rulings;
 mod seed;
 mod source;
 mod standing;
@@ -16,6 +17,9 @@ pub use library::{
     FUNCTIONS, Function, Input, PACKAGE, Port, Ports, SOURCES, Value, Wrong, write_library,
 };
 pub use recording::Recording;
+pub use rulings::{
+    Applied, Ruled, Ruling, Rulings, Wants, is_short_source, read_wanted, short_source,
+};
 pub use seed::{Seeded, seed};
 pub use source::{Described, Library};
 pub use standing::{Changed, Standing};
