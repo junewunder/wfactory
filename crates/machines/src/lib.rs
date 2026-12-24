@@ -110,6 +110,7 @@ machines! {
     pub mod opened_session;
     pub mod hold_exemption;
     pub mod held_watch;
+    pub mod folder_wait;
 }
 
 #[cfg(test)]
