@@ -112,6 +112,7 @@ enum lane::error::Error, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::submit::Submitted, unnamed
 enum lane::taken_by::Handing, unnamed
+enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
 enum os::ForgetError, unnamed
@@ -1012,6 +1013,15 @@ field lane::taken_by::TakenBy::checkout: std::path::PathBuf
 field lane::taken_by::TakenBy::handover: std::sync::Arc<lane::taken_by::Handover>
 field lane::taken_by::TakenBy::holder: String
 field lane::taken_by::TakenBy::ids: lane::taken_by::SessionIds
+field lane::text_as_of::PullRequestAsOf::branch: String
+field lane::text_as_of::PullRequestAsOf::closes: Vec<u64>
+field lane::text_as_of::PullRequestAsOf::merged_as: Option<String>
+field lane::text_as_of::PullRequestAsOf::was_open: bool
+field lane::text_as_of::Stood::body: String
+field lane::text_as_of::Stood::pull_request: Option<lane::text_as_of::PullRequestAsOf>
+field lane::text_as_of::Stood::title: String
+field lane::text_as_of::TextAsOf::CannotBeKnown::why: String
+field lane::text_as_of::TextAsOf::Stood::0: lane::text_as_of::Stood
 field lane::usage::RateLimits::five_hour: Option<lane::usage::Window>
 field lane::usage::RateLimits::seven_day: Option<lane::usage::Window>
 field lane::usage::Window::refused: bool
@@ -1715,11 +1725,13 @@ fn Gh::impatient(&self) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
+fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result<lane::text_as_of::TextAsOf, lane::error::Error>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
+fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
@@ -2394,6 +2406,9 @@ impl Clone for lane::taken_by::Handing
 impl Clone for lane::taken_by::Prompted
 impl Clone for lane::taken_by::SessionIds
 impl Clone for lane::taken_by::TakenBy
+impl Clone for lane::text_as_of::PullRequestAsOf
+impl Clone for lane::text_as_of::Stood
+impl Clone for lane::text_as_of::TextAsOf
 impl Clone for lane::usage::RateLimits
 impl Clone for lane::usage::Window
 impl Clone for lane::usage::WindowName
@@ -2751,6 +2766,9 @@ impl Eq for lane::submit::Submitted
 impl Eq for lane::taken_by::Handing
 impl Eq for lane::taken_by::Prompted
 impl Eq for lane::taken_by::SessionIds
+impl Eq for lane::text_as_of::PullRequestAsOf
+impl Eq for lane::text_as_of::Stood
+impl Eq for lane::text_as_of::TextAsOf
 impl Eq for lane::usage::RateLimits
 impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
@@ -3063,6 +3081,9 @@ impl PartialEq for lane::submit::Submitted
 impl PartialEq for lane::taken_by::Handing
 impl PartialEq for lane::taken_by::Prompted
 impl PartialEq for lane::taken_by::SessionIds
+impl PartialEq for lane::text_as_of::PullRequestAsOf
+impl PartialEq for lane::text_as_of::Stood
+impl PartialEq for lane::text_as_of::TextAsOf
 impl PartialEq for lane::usage::RateLimits
 impl PartialEq for lane::usage::Window
 impl PartialEq for lane::usage::WindowName
@@ -3607,6 +3628,9 @@ impl std::fmt::Debug for lane::taken_by::Handover
 impl std::fmt::Debug for lane::taken_by::Prompted
 impl std::fmt::Debug for lane::taken_by::SessionIds
 impl std::fmt::Debug for lane::taken_by::TakenBy
+impl std::fmt::Debug for lane::text_as_of::PullRequestAsOf
+impl std::fmt::Debug for lane::text_as_of::Stood
+impl std::fmt::Debug for lane::text_as_of::TextAsOf
 impl std::fmt::Debug for lane::usage::RateLimits
 impl std::fmt::Debug for lane::usage::Window
 impl std::fmt::Debug for lane::usage::WindowName
@@ -3965,6 +3989,8 @@ struct lane::taken_by::Handover, unnamed
 struct lane::taken_by::Prompted, unnamed
 struct lane::taken_by::SessionIds, unnamed
 struct lane::taken_by::TakenBy, unnamed
+struct lane::text_as_of::PullRequestAsOf, unnamed
+struct lane::text_as_of::Stood, unnamed
 struct lane::usage::RateLimits, unnamed
 struct lane::usage::Window, unnamed
 struct lane::work::Watched, unnamed
@@ -4475,6 +4501,8 @@ variant lane::taken_by::Handing::Ended {}
 variant lane::taken_by::Handing::Nothing
 variant lane::taken_by::Handing::Prompt()
 variant lane::taken_by::Handing::Running {}
+variant lane::text_as_of::TextAsOf::CannotBeKnown {}
+variant lane::text_as_of::TextAsOf::Stood()
 variant lane::usage::WindowName::FiveHour
 variant lane::usage::WindowName::SevenDay
 variant logdb::error::Error::PathNotUtf8()

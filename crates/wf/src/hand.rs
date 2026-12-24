@@ -36,6 +36,10 @@ impl<S> Hand<'_, S> {
         })
     }
 
+    pub fn gh(&self) -> &lane::Gh {
+        &self.gh
+    }
+
     pub fn scopes(&self) -> Option<&lane::Scopes> {
         self.scopes.as_ref()
     }

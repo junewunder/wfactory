@@ -314,6 +314,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             gate: None,
             world,
             recorded_answer: None,
+            kept: None,
             caller_env,
         }
         .run(jiff::Timestamp::UNIX_EPOCH)
