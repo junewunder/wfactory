@@ -542,6 +542,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.
    An owner's take by key passes such a hold.
    Give each hold as an `IssueHold`: a hold stands for as long as its `cause` stays the same, so leave out of it what changes from look to look, such as which tests failed, and put that in `why`.
+   Name each thing it waits on in `waits_on`: `status` prints the first few held issues and counts the rest by those names.
    Let `why` say what ends the hold: `status` shows it as the standing fault `factory_hold` once the hold has stood for 10 minutes while a lane is idle with nothing else to take.
    To let `tracker exempt` pass it too, leave out the issues `tracker::exemptions` returns and still count them as left to take.
    A scheduled function that hands the queued units it holds to `Tracker::watch_held` gets news once the first in line has been held for more than an hour.

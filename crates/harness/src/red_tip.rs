@@ -29,6 +29,7 @@ fn holds_with(
     let hold = IssueHold {
         cause: format!("{} fails at {}", crate::check().name, failed.commit),
         why: reason(&failed),
+        waits_on: vec![format!("a mended {BRANCH}")],
     };
     Ok(listed
         .open

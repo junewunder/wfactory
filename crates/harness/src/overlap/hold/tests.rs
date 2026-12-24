@@ -492,6 +492,11 @@ fn files_changed_by_several_units_count_together_and_each_unit_is_named() {
             "Change it first (unit {one}), which is changing src/0.rs; Change it first (unit {other}), which is changing src/0.rs, src/1.rs"
         )
     );
+    assert_eq!(
+        world.listing(&QUEUE).factory_holds[&61].waits_on,
+        [one, other].map(|unit| format!("Change it first (unit {unit})")),
+        "`status` counts the issues each unit holds"
+    );
 }
 
 #[test]

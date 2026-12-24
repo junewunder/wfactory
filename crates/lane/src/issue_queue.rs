@@ -85,12 +85,14 @@ pub struct ListedIssues<'a> {
 pub struct IssueHold {
     pub cause: String,
     pub why: String,
+    pub waits_on: Vec<String>,
 }
 
 impl From<String> for IssueHold {
     fn from(why: String) -> IssueHold {
         IssueHold {
             cause: why.clone(),
+            waits_on: vec![why.clone()],
             why,
         }
     }

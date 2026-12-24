@@ -21,6 +21,7 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod held_back;
 mod look;
 mod not_written;
 mod outside;
@@ -527,6 +528,8 @@ fn paused_on_one_provider(text: &mut String, paused: &[PausedLane]) {
 pub struct Waits {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<String>,
+    #[serde(skip)]
+    pub(crate) issue_waits: Vec<crate::issue_needs::IssueWait>,
     pub needs: Vec<NeedsLine>,
     pub waiting: Vec<WaitingLine>,
     pub usage: Vec<ProviderLine>,
@@ -1132,7 +1135,26 @@ impl Render for Status {
         self.queue.human(&mut text);
         let waits = &self.waits;
         let one_provider = waits.usage.len() <= 1;
-        if !waits.issues.is_empty()
+        let shown_in_queue: BTreeSet<&str> = self
+            .queue
+            .held_back
+            .iter()
+            .map(|held| held.key.as_str())
+            .collect();
+        let issues: Vec<held_back::HeldIssue<'_>> = waits
+            .issue_waits
+            .iter()
+            .filter(|wait| {
+                !wait
+                    .key()
+                    .is_some_and(|key| shown_in_queue.contains(key.as_str()))
+            })
+            .map(|wait| held_back::HeldIssue {
+                line: wait.line.clone(),
+                on: &wait.on,
+            })
+            .collect();
+        if !issues.is_empty()
             || !waits.needs.is_empty()
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
@@ -1143,9 +1165,11 @@ impl Render for Status {
         {
             text.push_str("waits:\n");
         }
-        for line in &waits.issues {
-            text.push_str(&format!("  {line}\n"));
-        }
+        text.push_str(&held_back::in_short(
+            &issues,
+            "issues that wait",
+            "waits.issues",
+        ));
         for line in &waits.needs {
             text.push_str(&format!(
                 "  unit {} {:?} waits on {}\n",
@@ -1399,6 +1423,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
     let usage = ProviderLine::of(&paused);
     let issues = crate::issue_needs::issue_waits(store.state_dir())?;
     Ok(Waits {
+        issue_waits: crate::issue_needs::with_what_each_waits_on(store.state_dir(), &issues)?,
         issues,
         needs: needs
             .into_iter()

@@ -114,7 +114,7 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, IssueHold>> {
     }
     Ok(overlapping
         .into_iter()
-        .map(|(issue, overlap)| (issue.number, overlap.reason().into()))
+        .map(|(issue, overlap)| (issue.number, overlap.hold()))
         .collect())
 }
 
@@ -242,6 +242,13 @@ impl Overlap {
 
     fn share(&self) -> f64 {
         self.shared as f64 / self.named as f64
+    }
+
+    fn hold(&self) -> IssueHold {
+        IssueHold {
+            waits_on: self.units.iter().map(|(unit, _)| unit.human()).collect(),
+            ..self.reason().into()
+        }
     }
 
     fn reason(&self) -> String {
