@@ -193,6 +193,14 @@ impl Rules {
         self.0.retain(|rule| rule.id != id);
         self.0.len() < before
     }
+
+    pub fn are_none(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn take_all_away(&mut self) {
+        self.0.clear();
+    }
 }
 
 impl Serialize for Rules {
