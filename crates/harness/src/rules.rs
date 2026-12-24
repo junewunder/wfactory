@@ -26,7 +26,7 @@ pub enum HeldBy {
     },
 }
 
-const LIST: &[Rule] = &[
+pub const LIST: &[Rule] = &[
     Rule {
         id: "read-agents-md",
         sentence: "Read AGENTS.md before editing.",

@@ -119,6 +119,7 @@ enum End<'a> {
 
 pub fn run_all<'a>(
     executables: &'a [Executable],
+    args: &[&str],
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     times: &Times,
@@ -146,7 +147,7 @@ pub fn run_all<'a>(
                 while let Some(entry) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
                     let _ = sender.send(match entry {
                         Entry::Docs => End::Docs(docs()),
-                        Entry::Tests(executable) => End::Tests(run(executable, shape, &[])),
+                        Entry::Tests(executable) => End::Tests(run(executable, shape, args)),
                     });
                 }
             });

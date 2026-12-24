@@ -106,6 +106,11 @@ pub fn as_the_job_takes_them(root: &Path, target: &str) -> Result<String, String
     Ok(one_after_another(&choose_together(&packages, target)?))
 }
 
+pub fn offered_by(root: &Path) -> Result<impl Fn(&str) -> bool + use<>, String> {
+    let packages = workspace(root)?.packages;
+    Ok(move |target: &str| choose(&packages, target).is_ok())
+}
+
 pub fn with_their_files(
     root: &Path,
     targets: &[String],
