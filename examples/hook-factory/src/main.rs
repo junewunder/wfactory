@@ -28,14 +28,14 @@ fn main() -> ExitCode {
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
             .command(Command::new("land").alias("lander"), count)
-            .main()
+            .main(wf::revision!())
     } else if std::env::var_os("HOOK_NO_ABOUT").is_some() {
         let tally = Command::new("tally")
             .about("Count units")
             .subcommand(Command::new("open"));
-        factory.command(tally, count).main()
+        factory.command(tally, count).main(wf::revision!())
     } else {
-        factory.main()
+        factory.main(wf::revision!())
     }
 }
 

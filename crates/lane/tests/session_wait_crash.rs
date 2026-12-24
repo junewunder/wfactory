@@ -5,7 +5,6 @@ mod support;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use jiff::SignedDuration;
 use lane::{
@@ -13,7 +12,7 @@ use lane::{
 };
 use os::Observed;
 use support::crash_points::{
-    at_every_point, every_one_resumed, interrupted, panic_at, unit_events,
+    at_every_point, every_one_resumed, interrupted, panic_at, points_of, unit_events,
 };
 use support::{
     GREETING, Harness, SessionPlan, exited, greeting_checks, outcome_of, outcome_of_land,
@@ -294,7 +293,7 @@ impl Story {
         let counting = panic_at(&whole, None);
         self.play(&whole, &counting).unwrap();
         self.differences(&whole).unwrap();
-        let points = at_every_point(counting.calls.load(Ordering::SeqCst), |read| {
+        let points = at_every_point(&points_of(&counting), |read| {
             self.crashed_and_resumed_at(read)
         });
         every_one_resumed(self.kind, &points, INSIDE);
@@ -397,9 +396,9 @@ fn a_crash_at_every_clock_read_of_a_session_that_waits_on_its_job_starts_it_once
 fn a_sweep_that_crashes_only_before_the_session_submits_is_refused() {
     quiet_crashes();
     let points: Vec<_> = (0..)
-        .map(|read| ASKS_THE_OWNER.crashed_at(read).1)
-        .take_while(|at| at.starts_with(BEFORE_THE_SUBMISSION))
-        .map(|at| (at, Ok(())))
+        .map(|read| (read, ASKS_THE_OWNER.crashed_at(read).1))
+        .take_while(|(_, at)| at.starts_with(BEFORE_THE_SUBMISSION))
+        .map(|(read, at)| (read, (at, Ok(()))))
         .collect();
     every_one_resumed(ASKS_THE_OWNER.kind, &points, INSIDE);
 }

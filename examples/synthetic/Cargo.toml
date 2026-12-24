@@ -20,3 +20,4 @@ wf.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+test-services.workspace = true

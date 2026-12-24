@@ -250,6 +250,7 @@ impl Toy {
             .arg("--json")
             .args(args)
             .current_dir(&self.repo)
+            .env(os::ADMISSION_DIR_ENV, &self.root)
             .env("WF_SERVICE_DIR", &self.service_dir)
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))

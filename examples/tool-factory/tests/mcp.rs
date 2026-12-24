@@ -3,15 +3,16 @@
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Output, Stdio};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 use wf::{ANSWER_LIMIT_BYTES, Ask, ReviewAsk, Run, RunCheck, SignedDuration};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 
 fn factory(state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(FACTORY)
+    command_in_world(FACTORY, state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .env_remove("WF_UNIT")
@@ -182,7 +183,7 @@ impl Session {
     }
 
     fn mcp_with(&self, unit: i64, effect: i64, vars: &[(&str, &OsStr)]) -> Mcp {
-        let mut child = Command::new(FACTORY)
+        let mut child = command_in_world(FACTORY, &self.state_dir)
             .arg("mcp")
             .envs(vars.iter().copied())
             .env("WF_STATE_DIR", &self.state_dir)
@@ -419,7 +420,7 @@ fn a_submit_over_mcp_records_exactly_what_the_cli_submit_records() {
         text,
         "recorded hands_back for unit 1 at attempt 1: the session is over, so stop now"
     );
-    let cli = Command::new(FACTORY)
+    let cli = command_in_world(FACTORY, &session.state_dir)
         .args([
             "submit",
             "--outcome",
@@ -792,7 +793,7 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
 #[test]
 fn mcp_with_only_some_of_its_variables_or_for_a_step_that_is_not_an_open_session_says_why() {
     let session = Session::new();
-    let partial = Command::new(FACTORY)
+    let partial = command_in_world(FACTORY, &session.state_dir)
         .arg("mcp")
         .env("WF_STATE_DIR", &session.state_dir)
         .env("WF_UNIT", "1")
@@ -807,7 +808,7 @@ fn mcp_with_only_some_of_its_variables_or_for_a_step_that_is_not_an_open_session
         said.contains("mcp has WF_UNIT set but not WF_ATTEMPT and WF_EFFECT"),
         "{said}"
     );
-    let stale = Command::new(FACTORY)
+    let stale = command_in_world(FACTORY, &session.state_dir)
         .arg("mcp")
         .env("WF_STATE_DIR", &session.state_dir)
         .env("WF_UNIT", "1")
@@ -983,7 +984,7 @@ fn a_past_answer_names_the_unit_it_was_given_to_and_says_whether_that_unit_is_se
 #[test]
 fn a_needs_submitted_from_the_command_line_files_its_report_as_a_question() {
     let session = Session::new();
-    let cli = Command::new(FACTORY)
+    let cli = command_in_world(FACTORY, &session.state_dir)
         .args([
             "submit",
             "--outcome",

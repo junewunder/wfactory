@@ -5,6 +5,7 @@ use std::process::{Command, Output};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use test_services::command_in_world;
 use tracing_subscriber::layer::SubscriberExt;
 
 const HOME_PATH: &str = "/home/made-up/checks.log";
@@ -77,7 +78,7 @@ impl Factory {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        command_in_world(env!("CARGO_BIN_EXE_wfactory"), &self.state())
             .args(args)
             .current_dir(self.checkout.path())
             .env("WF_STATE_DIR", self.state())

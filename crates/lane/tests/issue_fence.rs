@@ -2811,18 +2811,8 @@ fn idle_for(
     stretch: SignedDuration,
     on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
 ) {
-    idle_capped(harness, fake, stretch, u32::MAX, on_sleep);
-}
-
-fn idle_capped(
-    harness: &Harness,
-    fake: &FakeGh,
-    stretch: SignedDuration,
-    queue_cap: u32,
-    on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
-) {
     let kind = listing_kind(&fake.gh());
-    idle_in(harness, fake, kind, stretch, queue_cap, on_sleep);
+    idle_in(harness, fake, kind, stretch, u32::MAX, on_sleep);
 }
 
 fn idle_in(
@@ -2948,19 +2938,216 @@ fn a_lane_idling_beside_an_issue_held_elsewhere_looks_at_it_once_in_the_minute()
     assert_eq!(fake.called("issue view 1"), 1);
 }
 
+fn fill_the_landing_queue(harness: &Harness) -> Vec<UnitId> {
+    let now = harness.clock.now();
+    let commit = support::remote_head(harness);
+    let mut store = harness.store();
+    (0..tracker::DEFAULT_QUEUE_CAP)
+        .map(|_| {
+            let id = Tracker::new(&mut store)
+                .add("land it", "", "elsewhere", now)
+                .unwrap();
+            let claim = Tracker::new(&mut store)
+                .with_only_units(Some(&[id]))
+                .claim("other", TTL, now)
+                .unwrap()
+                .unwrap();
+            Tracker::new(&mut store)
+                .hand_off(
+                    id,
+                    claim.attempt,
+                    &tracker::HandOff {
+                        commit: commit.clone(),
+                        base: commit.clone(),
+                        checked: serde_json::json!({}),
+                        checks: serde_json::json!([]),
+                        scope: None,
+                    },
+                    now,
+                )
+                .unwrap();
+            id
+        })
+        .collect()
+}
+
+fn queue_locally(harness: &Harness, number: u64) {
+    Tracker::new(&mut harness.store())
+        .ensure_outside(
+            &key(number),
+            &tracker::NewUnit {
+                title: "queued by hand",
+                kind: ISSUE_KIND,
+                ..tracker::NewUnit::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+}
+
+fn claims_or_reaches_the_remote(git_args: &str) -> bool {
+    ["commit-tree", "fetch", "ls-remote", "push"]
+        .iter()
+        .any(|verb| git_args.contains(verb))
+}
+
+fn looks_with_a_full_queue(kind: LaneKind, harness: &Harness, fake: &FakeGh) {
+    let name = kind.name().to_owned();
+    let waiting = fill_the_landing_queue(harness);
+    let started = harness.clock.now();
+    let full_for = SignedDuration::from_secs(30);
+    let calls = fake.state.join("calls");
+    let calls_so_far = move || std::fs::read_to_string(&calls).unwrap_or_default();
+    let before = calls_so_far();
+    let capture = support::Capture::default();
+    let logged = capture.clone();
+    let while_full = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::clone(&while_full);
+    let db = harness.db.clone();
+    support::captured_by(&capture, || {
+        idle_in(
+            harness,
+            fake,
+            kind,
+            SignedDuration::from_mins(1),
+            tracker::DEFAULT_QUEUE_CAP,
+            move |since| {
+                let mut seen = seen.lock().unwrap();
+                if seen.is_some() || since < full_for {
+                    return;
+                }
+                let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+                Tracker::new(&mut store)
+                    .park(waiting[0], "out of the way", started + since)
+                    .unwrap();
+                *seen = Some((
+                    since,
+                    calls_so_far(),
+                    logged.named("git.run"),
+                    logged.named("lane.queue_full"),
+                ));
+            },
+        );
+    });
+    let (freed, calls, git, full) = while_full.lock().unwrap().take().unwrap();
+    assert_eq!(calls, before, "{name}: a full queue asks GitHub nothing");
+    let git: Vec<&String> = git
+        .iter()
+        .map(|run| &run["args"])
+        .filter(|args| claims_or_reaches_the_remote(args))
+        .collect();
+    assert!(git.is_empty(), "{name}: {git:?}");
+    assert!(full.len() >= 5, "{name}: one per look: {full:?}");
+    let held = format!("{} candidates for the lander", tracker::DEFAULT_QUEUE_CAP);
+    assert!(
+        full.iter().all(|full| full["waits"].contains(&held)),
+        "{name}: {full:?}"
+    );
+    let taken = Machine::first(harness).unit_under(2).unwrap();
+    assert_eq!(taken.state, State::Done, "{name}");
+    let claimed = support::claimed_at(harness, taken.id)[0].duration_since(started);
+    assert!(
+        claimed <= freed + IDLE,
+        "{name}: a place was free after {freed:?}, and the issue was claimed after {claimed:?}"
+    );
+    assert!(
+        capture
+            .named("git.run")
+            .iter()
+            .any(|run| run["args"].contains("commit-tree")),
+        "{name}: the claim commit is made once there is a place"
+    );
+}
+
 #[test]
-fn a_lane_with_a_full_queue_keeps_looking_at_a_takeable_issue_listed_after_one_held_elsewhere() {
+fn a_lane_whose_landing_queue_is_full_looks_at_no_issue_until_a_place_is_free() {
+    let queued_here = LaneKind::queue;
+    let from_a_ready_queue = || LaneKind::issues("ready issues", READY_QUEUE);
+    for kind in [None, Some(from_a_ready_queue()), Some(queued_here())] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        hand_run_pull_request(&harness, &fake, 1);
+        ready_on_github(&fake, &[1, 2], &[], &[]);
+        let kind = kind.unwrap_or_else(|| listing_kind(&fake.gh()));
+        if kind.name() == lane::QUEUE_KIND {
+            queue_locally(&harness, 2);
+        }
+        looks_with_a_full_queue(kind, &harness, &fake);
+    }
+}
+
+#[test]
+fn a_lane_for_queued_units_with_nothing_queued_stops_beside_a_full_landing_queue() {
+    let harness = Harness::new();
+    fill_the_landing_queue(&harness);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(LaneKind::queue());
+    let (settled, capture) =
+        support::captured(|| lane::work(&mut setup, &just_works(), Mode::UntilEmpty).unwrap());
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(capture.named("lane.queue_full").is_empty());
+}
+
+#[test]
+fn a_lane_that_loses_the_last_place_during_its_look_claims_nothing() {
+    let harness = std::rc::Rc::new(Harness::new());
+    let fake = FakeGh::new(&harness);
+    list_on_github(&fake, &[1, 2]);
+    harness.plan(SessionPlan::done("hello, world"));
+    let gh = fake.gh();
+    let other_lane = {
+        let harness = std::rc::Rc::clone(&harness);
+        let gh = gh.clone();
+        move || {
+            let mut store = harness.store();
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            setup.settings.holder = String::from("other-lane");
+            setup.settings.gh = gh.clone();
+            setup.settings.queue_cap = 1;
+            setup.kind = Some(listing_kind(&gh));
+            let programs = Programs::new().with(ISSUE_KIND, support::fix_and_hand_off);
+            lane::work(&mut setup, &programs, Mode::Once).unwrap()
+        }
+    };
+    let raced = std::cell::Cell::new(false);
+    let kind = LaneKind::new("issues", move |take| {
+        if !raced.replace(true) {
+            let settled = other_lane();
+            assert!(
+                matches!(settled[0].ended, Ok(Outcome::HandedOff(_))),
+                "{settled:?}"
+            );
+        }
+        listing_kind(&gh).take(take)
+    });
+    let ((), capture) = support::captured(|| {
+        idle_in(
+            &harness,
+            &fake,
+            kind,
+            SignedDuration::from_mins(1),
+            1,
+            |_| {},
+        );
+    });
+    let machine = Machine::first(&harness);
+    assert_eq!(machine.unit_under(1).unwrap().state, State::ReadyToLand);
+    assert_eq!(machine.unit_under(2), None);
+    assert!(!capture.named("lane.queue_full").is_empty());
+}
+
+#[test]
+fn an_owner_takes_an_issue_by_key_while_the_landing_queue_is_full() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
-    hand_run_pull_request(&harness, &fake, 1);
-    list_on_github(&fake, &[1, 2]);
-    idle_capped(&harness, &fake, SignedDuration::from_mins(1), 0, |_| {});
-    assert_eq!(fake.called("issue view 1"), 1);
-    assert!(
-        fake.called("issue view 2") >= 10,
-        "issue 2 waits on the queue, not on another machine: {}",
-        fake.called("issue view 2")
-    );
+    let machine = Machine::first(&harness);
+    fill_the_landing_queue(&harness);
+    let claim = machine
+        .take(&fake.gh(), 2, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.key, Some(key(2)));
 }
 
 #[test]

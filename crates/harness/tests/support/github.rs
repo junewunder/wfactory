@@ -31,10 +31,7 @@ impl GitHub {
     fn with_issue_in(world: World, asked: Value) -> GitHub {
         let github = GitHub { world };
         github.remembers_a_small_stack_gate();
-        if github.world.stand_in.is_none() {
-            github.sees_no_other_factorys_jobs();
-        }
-        github.reserves_no_memory();
+        github.keeps_no_memory_back();
         github.answers_ssh();
         github.answers_gh(asked);
         github.world.installs("claude", &github.world.worker());
@@ -140,22 +137,7 @@ exit $status"#
         );
     }
 
-    fn sees_no_other_factorys_jobs(&self) {
-        let world = &self.world;
-        let systemctl = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join("systemctl"))
-            .find(|program| program.is_file())
-            .expect("systemctl is on the PATH");
-        world.installs(
-            "systemctl",
-            &format!(
-                "for asked; do :; done\nif [ \"$asked\" = 'wf-*.service' ]; then exit 0; fi\nexec '{}' \"$@\"",
-                systemctl.display()
-            ),
-        );
-    }
-
-    fn reserves_no_memory(&self) {
+    fn keeps_no_memory_back(&self) {
         let world = &self.world;
         std::fs::create_dir_all(world.at("config/wf")).unwrap();
         std::fs::write(world.at("config/wf/machine.toml"), "memory_reserve = 0\n").unwrap();

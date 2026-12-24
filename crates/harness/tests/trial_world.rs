@@ -37,6 +37,10 @@ fn a_trial_works_one_unit_apart_from_later_history_and_the_callers_state() {
         r#"echo "$WF_UNIT $WF_ATTEMPT $WF_STATE_DIR" >> "$saw"
 if git cat-file -e {later}; then echo 'the later commit' >> "$saw"; fi"#
     ));
+    fixture.gate_first(&format!(
+        r#"echo "the gate, admitted in ${{WF_ADMITTED_IN-the room of the machine}}" >> '{}'"#,
+        fixture.at("saw").display()
+    ));
 
     let at = fixture.at("world");
     let ended = fixture.runs_a_trial(&base, &fixture.freezes_an_issue(), &at);
@@ -59,10 +63,12 @@ if git cat-file -e {later}; then echo 'the later commit' >> "$saw"; fi"#
     assert_eq!(git(&origin, &["rev-parse", "main"]), base);
 
     let own = format!("1 1 {}", ended.state_dir.display());
+    let the_tests_folder = fixture.at("").canonicalize().unwrap();
+    let gate = format!("the gate, admitted in {}", the_tests_folder.display());
     assert_eq!(
         fixture.saw(),
-        [own.clone(), own],
-        "a work and a review session"
+        [own.clone(), gate, own],
+        "a work session, the gate apart from the machine's real jobs, and a review session"
     );
     let env = fixture.factory_env();
     for cleared in ["WF_UNIT=", "WF_ATTEMPT=", "WF_EFFECT=", "GIT_DIR="] {

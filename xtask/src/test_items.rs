@@ -23,6 +23,12 @@ pub struct Word<'source> {
     at: Range<usize>,
 }
 
+impl Word<'_> {
+    pub fn line_in(&self, source: &str) -> usize {
+        source[..self.at.start].matches('\n').count() + 1
+    }
+}
+
 pub fn words(source: &str) -> Vec<Word<'_>> {
     let mut offset = strip_shebang(source).unwrap_or(0);
     let mut words = Vec::new();

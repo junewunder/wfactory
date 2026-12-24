@@ -6,9 +6,8 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, bail};
 use serde_json::Value;
 
-const TESTS_AS_JSON: [&str; 4] = [
+const TESTS_AS_JSON: [&str; 3] = [
     "test",
-    "--workspace",
     "--no-run",
     "--message-format=json-render-diagnostics",
 ];
@@ -62,9 +61,10 @@ fn is_about_xtasks_own_package(variable: &OsString) -> bool {
         .is_some_and(|name| name.starts_with("CARGO_PKG_") || name == "OUT_DIR")
 }
 
-pub fn executables(root: &Path) -> anyhow::Result<Vec<Executable>> {
+pub fn executables(root: &Path, which: &[String]) -> anyhow::Result<Vec<Executable>> {
     let mut building = crate::start(
         crate::cargo(root, &TESTS_AS_JSON)
+            .args(which)
             .stdin(Stdio::null())
             .stdout(Stdio::piped()),
         crate::CARGO_REMEDY,

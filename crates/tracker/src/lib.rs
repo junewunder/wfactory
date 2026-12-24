@@ -450,6 +450,15 @@ impl<'store> Tracker<'store> {
         Ok(outcome)
     }
 
+    pub fn landing_queue_full(&self, now: Timestamp) -> Result<Option<Wait>, Error> {
+        let snapshot = self.store.sql()?.unchecked_transaction()?;
+        let waiting = waiting_to_land(&snapshot)?;
+        if !waiting.held_by.fills(self.queue_cap) {
+            return Ok(None);
+        }
+        queue_full(&snapshot, &waiting, now).map(Some)
+    }
+
     pub fn renew(
         &mut self,
         id: UnitId,

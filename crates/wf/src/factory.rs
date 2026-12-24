@@ -654,7 +654,12 @@ mod tests {
             "{refused}"
         );
         assert_eq!(
-            format!("{:?}", Factory::new("f").queue_cap(0).main()),
+            format!(
+                "{:?}",
+                Factory::new("f")
+                    .queue_cap(0)
+                    .main(store::Revision::of_wf(crate::REVISION_IN_TESTS))
+            ),
             format!("{:?}", std::process::ExitCode::FAILURE)
         );
         assert_eq!(Factory::new("f").queue_cap(1).checked_queue_cap(), Ok(()));

@@ -571,6 +571,29 @@ fn the_launcher_passes_over_a_build_that_cannot_open_the_state() {
 }
 
 #[test]
+fn a_server_is_replaced_from_the_same_builds_in_the_same_order_as_the_launcher_starts_one() {
+    let launched = Launched::new();
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    let main = launched.main();
+    let tree = launched.dir.path().join("tree");
+    let older_copy = ".wf/run/0b/gbaa-factory";
+    launched.built("../tree/target/release/gbaa-factory", OPENS, 9);
+    launched.built(RELEASE, OPENS, 5);
+    launched.built(CRATES_RELEASE, OPENS, 4);
+    launched.built(older_copy, OPENS, 3);
+    launched.built(RUNS_COPY, OPENS, 0);
+    let state = main.join(".wf");
+    let of_main = [CRATES_RELEASE, RELEASE, RUNS_COPY, older_copy].map(|at| main.join(at));
+    assert_eq!(
+        gbaa().builds_in_the_launchers_order(Some(&main), Some(&main), &state),
+        of_main
+    );
+    let from_the_tree = gbaa().builds_in_the_launchers_order(Some(&tree), Some(&main), &state);
+    assert_eq!(from_the_tree[0], tree.join(RELEASE));
+    assert_eq!(from_the_tree[1..], of_main);
+}
+
+#[test]
 fn the_launcher_starts_the_main_checkouts_build_from_a_worktree_with_none() {
     let launched = Launched::new();
     launched.built(RELEASE, OPENS, 0);

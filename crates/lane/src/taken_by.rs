@@ -251,9 +251,11 @@ impl Cx<'_> {
             resuming = in_flight.resuming,
             "session.handed"
         );
-        let submission = self
-            .owners_submission(in_flight.effect)
-            .inspect_err(|_| spans.never_copied())?;
+        let submission = self.owners_submission(in_flight.effect).inspect_err(|_| {
+            if !matches!(self.store.moved(), Ok(Some(_))) {
+                spans.never_copied();
+            }
+        })?;
         taken.handover.set(Handing::Running {
             unit: self.unit.id,
             attempt: self.attempt,

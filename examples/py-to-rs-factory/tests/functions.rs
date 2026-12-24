@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 
 use py_to_rs_factory::{FUNCTIONS, Listing};
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 struct Source {
     dir: tempfile::TempDir,
@@ -38,7 +39,7 @@ impl Source {
 }
 
 fn run_in(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_py-to-rs-factory"))
+    command_in_world(env!("CARGO_BIN_EXE_py-to-rs-factory"), dir)
         .args(args)
         .current_dir(dir)
         .env("WF_STATE_DIR", dir.join(".wf"))

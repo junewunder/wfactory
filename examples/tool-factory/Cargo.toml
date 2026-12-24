@@ -16,3 +16,4 @@ os.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+test-services.workspace = true
