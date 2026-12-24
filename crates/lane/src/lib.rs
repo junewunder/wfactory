@@ -90,6 +90,7 @@ mod unlanded;
 mod usage;
 mod wait;
 mod wait_on;
+mod what_else;
 mod words;
 mod work;
 mod workspace;
@@ -243,7 +244,9 @@ pub use crate::session::{
     sent_prompt_path, shell_join,
 };
 pub use crate::session_build::WrittenBy;
-pub use crate::session_jobs::{JobNow, JobStart, ran_in_words};
+pub use crate::session_jobs::{
+    BACKGROUND_WAIT, JobNow, JobStart, background_wait, how_it_ended, ran_in_words,
+};
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
@@ -284,6 +287,7 @@ pub use crate::usage::{
     usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
+pub use crate::what_else::{WhatElse, what_else_prompt};
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
 };

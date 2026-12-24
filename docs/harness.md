@@ -37,6 +37,9 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   Reviews always start fresh and read-only.
+  With `ReviewAsk::asks_what_else`, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse, within the time left of the review's limit.
+  What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
+  This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
   A conversation stays with the worker and work tree that started it.
   To change workers, pass the task and findings explicitly.
@@ -212,6 +215,7 @@ Everything it promises nothing about is the factory's own Rust.
   A run that stops during the wait stays stopped, and nothing moves.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, or on another wf build's journal, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
+  Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.
@@ -402,6 +406,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   Lanes share a jobs directory, so the newest file can belong to another unit.
   Follow a running check with `run_check` and a job you started with `job`.
   When nothing is left to do until that job ends, submit `waits` on it.
+- In a session a person opened, run the command `start_job` answers with in the background: the app wakes the session when that command exits, which is when the first of the session's running jobs ends.
+  It is a `job wait` with the id of every job the session has running, so each new answer's command replaces the one before.
+  It gives up after 25 minutes with exit code 2, before an app stops a background command, and the jobs keep running: run it again.
+  An id whose job has ended ends the wait at once, so leave out the ones you have heard of.
 - When a test starts a factory of its own, give it its own state directory and clear the parent session's unit, attempt and effect together.
   Otherwise a test that works in the owner's shell can start its tool server in the wrong session or with only part of a session's identity under the gate.
 
@@ -445,7 +453,7 @@ Today it does not, in these ways:
 - **Its waits are picked up by hand.**
   A lane's session that submits `waits` on a job is continued when it ends.
   An owner's can submit `waits` on a job it started for the unit it took, if its server holds the session's lock: the job keeps running, the unit waits, and the session holds none.
-  Nothing wakes the session.
+  Nothing wakes the session after that submit.
   Once the job has ended, it takes the unit again and its prompt says how the job ended.
   A lane may take the unit first, and starts a fresh session with the same news.
   An owner's other jobs stop at its submit or its end.

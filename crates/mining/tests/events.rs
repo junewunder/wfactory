@@ -283,6 +283,7 @@ fn logged_by(writer: Writer) -> tempfile::TempDir {
                 },
                 session: None,
                 diffed_from: None,
+                what_else: None,
                 reviewer: Some(Reviewer {
                     job,
                     workspace,

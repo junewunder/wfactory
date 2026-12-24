@@ -141,6 +141,7 @@ fn review_ask() -> ReviewAsk {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: Some(WorkerChoice::model("opus")),
+        asks_what_else: false,
     }
 }
 

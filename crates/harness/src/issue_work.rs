@@ -304,6 +304,7 @@ pub fn review(at: &IssueRef, given: &Given, judge_changes: &Gathered) -> ReviewA
             .collect(),
         time_limit: SignedDuration::from_mins(40),
         worker: None,
+        asks_what_else: true,
     }
 }
 
@@ -517,6 +518,10 @@ mod tests {
             files_pieces_with: None,
         };
         let reviewer = review(&at, &given, &judge_changes);
+        assert!(
+            reviewer.asks_what_else,
+            "Ask a reviewer that refuses a change for everything else it would refuse"
+        );
         let current = arm::named(None).map_err(wf::anyhow::Error::msg)?;
         let key = at.key();
         let asks = |task| {

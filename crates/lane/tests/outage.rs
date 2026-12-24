@@ -275,6 +275,7 @@ fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { report } => Outcome::Finished { note: report },

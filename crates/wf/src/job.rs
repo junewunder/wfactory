@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -133,8 +133,22 @@ pub fn execute(
             out.show(&JobTable(jobs.observe_all(now)?))?;
             Ok(ExitCode::SUCCESS)
         }
-        JobCommand::Wait { id, timeout, poll } => {
-            wait(&mut jobs, JobId(*id), *timeout, *poll, clock, out)
+        JobCommand::Wait { ids, timeout, poll } => {
+            let ids: BTreeSet<JobId> = ids.iter().copied().map(JobId).collect();
+            let waited = wait_for_the_first(&mut jobs, &ids, *timeout, *poll, clock)?;
+            let code = waited.exit_code();
+            match ids.len() {
+                1 => {
+                    for job in waited.ended.into_iter().chain(waited.running) {
+                        out.show(&Waited {
+                            job,
+                            still_running_after: waited.gave_up_after,
+                        })?;
+                    }
+                }
+                _ => out.show(&WaitedForTheFirst::read(&store, waited)?)?,
+            }
+            Ok(code)
         }
         JobCommand::Sweep => {
             out.show(&Swept(jobs.sweep()?))?;
@@ -288,39 +302,54 @@ fn from_this_shell(names: &[&str], given: &[(String, String)]) -> BTreeMap<Strin
     env
 }
 
-fn wait(
+struct FirstEnded {
+    ended: Vec<Job>,
+    running: Vec<Job>,
+    gave_up_after: Option<SignedDuration>,
+}
+
+impl FirstEnded {
+    fn exit_code(&self) -> ExitCode {
+        ExitCode::from(match self.ended.first() {
+            None => WAIT_TIMED_OUT,
+            Some(job) => match &job.ending {
+                Some(ending) if ending.succeeded() => WAIT_SUCCEEDED,
+                _ => WAIT_ENDED_OTHERWISE,
+            },
+        })
+    }
+}
+
+fn wait_for_the_first(
     jobs: &mut Jobs<'_>,
-    id: JobId,
+    ids: &BTreeSet<JobId>,
     timeout: Option<SignedDuration>,
     poll: SignedDuration,
     clock: &dyn Fn() -> Timestamp,
-    out: Output,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<FirstEnded> {
     let started = clock();
     loop {
-        let job = jobs.observe(id, clock())?;
-        if job.state.is_final() {
-            let code = match &job.ending {
-                Some(ending) if ending.succeeded() => WAIT_SUCCEEDED,
-                _ => WAIT_ENDED_OTHERWISE,
-            };
-            out.show(&Waited {
-                job,
-                still_running_after: None,
-            })?;
-            return Ok(ExitCode::from(code));
+        let mut seen = Vec::new();
+        for id in ids {
+            seen.push(jobs.observe(*id, clock())?);
         }
-        if let Some(timeout) = timeout
-            && clock().duration_since(started) >= timeout
-        {
-            jobs.stop_following(id);
-            out.show(&Waited {
-                job,
-                still_running_after: Some(timeout),
-            })?;
-            return Ok(ExitCode::from(WAIT_TIMED_OUT));
+        let (mut ended, running): (Vec<Job>, Vec<Job>) =
+            seen.into_iter().partition(|job| job.state.is_final());
+        let gave_up_after = timeout
+            .filter(|timeout| ended.is_empty() && clock().duration_since(started) >= *timeout);
+        if ended.is_empty() && gave_up_after.is_none() {
+            std::thread::sleep(poll.unsigned_abs());
+            continue;
         }
-        std::thread::sleep(poll.unsigned_abs());
+        for job in &running {
+            jobs.stop_following(job.id);
+        }
+        ended.sort_by_key(|job| job.ended_at);
+        return Ok(FirstEnded {
+            ended,
+            running,
+            gave_up_after,
+        });
     }
 }
 
@@ -377,6 +406,71 @@ impl Render for Waited {
                 self.job.id, self.job.name, self.job.state
             ),
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct EndedJob {
+    job: Job,
+    output_tail: String,
+    #[serde(skip)]
+    in_words: String,
+}
+
+#[derive(Debug, Serialize)]
+struct WaitedForTheFirst {
+    ended: Vec<EndedJob>,
+    still_running: Vec<Job>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    still_running_after: Option<SignedDuration>,
+}
+
+impl WaitedForTheFirst {
+    fn read(store: &store::Store, waited: FirstEnded) -> anyhow::Result<WaitedForTheFirst> {
+        let ended = waited
+            .ended
+            .into_iter()
+            .map(|job| {
+                let how = lane::how_it_ended(store, &job)?;
+                let in_words = how.in_words();
+                let (lane::JobNow::Ended { output_tail, .. }
+                | lane::JobNow::Running { output_tail, .. }) = how;
+                Ok(EndedJob {
+                    job,
+                    output_tail,
+                    in_words,
+                })
+            })
+            .collect::<Result<_, lane::Error>>()?;
+        Ok(WaitedForTheFirst {
+            ended,
+            still_running: waited.running,
+            still_running_after: waited.gave_up_after,
+        })
+    }
+}
+
+impl Render for WaitedForTheFirst {
+    fn human(&self) -> String {
+        let running = match self.still_running.as_slice() {
+            [] => String::from("none"),
+            running => running
+                .iter()
+                .map(|job| format!("job {} ({})", job.id, job.name))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        let mut parts: Vec<String> = self
+            .ended
+            .iter()
+            .map(|ended| ended.in_words.trim_end().to_owned())
+            .collect();
+        parts.extend(
+            self.still_running_after
+                .map(|after| format!("no job ended within {after:#}")),
+        );
+        parts.push(format!("still running: {running}"));
+        parts.join("\n\n")
     }
 }
 

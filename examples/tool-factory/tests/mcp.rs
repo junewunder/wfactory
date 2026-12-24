@@ -149,6 +149,7 @@ impl Session {
             read_first: Vec::new(),
             time_limit: SignedDuration::from_mins(10),
             worker: None,
+            asks_what_else: false,
         };
         let mut input = serde_json::to_value(&review).unwrap();
         input["commit"] = json!("0123abcd");

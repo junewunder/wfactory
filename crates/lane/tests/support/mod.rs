@@ -171,6 +171,10 @@ impl SessionPlan {
         }
     }
 
+    pub fn finds_nothing_more() -> SessionPlan {
+        SessionPlan::says(Submitted::Pass, "nothing more")
+    }
+
     pub fn ends(then: Vec<Observed>) -> SessionPlan {
         SessionPlan {
             greeting: None,
@@ -448,6 +452,7 @@ impl Harness {
                 let of_unit = session_of_unit.lock().unwrap().clone();
                 let plan = planned_review
                     .or_else(|| of_unit.map(|plan| plan(unit_of(spec), spec)))
+                    .or_else(|| is_asked_what_else(&db, spec).then(SessionPlan::finds_nothing_more))
                     .or_else(|| sessions.lock().unwrap().pop_front())
                     .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
                 let os = os.upgrade().unwrap();
@@ -475,11 +480,23 @@ fn unit_of(spec: &JobSpec) -> tracker::UnitId {
 }
 
 fn is_review(db: &Path, spec: &JobSpec) -> bool {
+    holds_of_its_step(db, spec, "kind = 'review'")
+}
+
+fn is_asked_what_else(db: &Path, spec: &JobSpec) -> bool {
+    holds_of_its_step(
+        db,
+        spec,
+        "kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL",
+    )
+}
+
+fn holds_of_its_step(db: &Path, spec: &JobSpec, condition: &str) -> bool {
     let effect: i64 = spec.env["WF_EFFECT"].parse().unwrap();
     rusqlite::Connection::open(db)
         .unwrap()
         .query_row(
-            "SELECT kind = 'review' FROM effect WHERE id = ?1",
+            &format!("SELECT {condition} FROM effect WHERE id = ?1"),
             [effect],
             |row| row.get(0),
         )

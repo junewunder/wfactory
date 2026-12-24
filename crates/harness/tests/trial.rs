@@ -54,6 +54,29 @@ fn a_trial_unit_ends_done_naming_the_commit_handed_in_and_nothing_is_published()
 }
 
 #[test]
+fn the_gate_and_the_shell_of_a_trial_never_hear_of_it_and_its_sessions_tools_still_do() {
+    let world = World::new();
+    let heard = world.at("heard");
+    world.gate_first(&format!("env >> '{}'", heard.display()));
+    world.worker_first(&format!(
+        r#"env >> '{}'
+wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+printf '{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}\n' | "$wf" mcp >> "$saw""#,
+        heard.display()
+    ));
+    let unit = worked(&world);
+    assert_eq!(handed_in(&world, &unit), "hello");
+    let heard = std::fs::read_to_string(heard).unwrap();
+    assert!(heard.contains("WF_STATE_DIR="), "{heard}");
+    assert!(
+        !heard.contains("WFACTORY_TRIAL"),
+        "Keep the trial switches out of what a trial runs: tests of this repository start the factory, and would get a trial's: {heard}"
+    );
+    let served = world.saw().join("\n");
+    assert!(served.contains("wfactory-trial"), "{served}");
+}
+
+#[test]
 fn a_commit_the_gate_fails_goes_back_to_a_session_that_reads_the_findings() {
     let world = World::new();
     world.gate_needs_lines(2);

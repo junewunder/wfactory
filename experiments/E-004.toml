@@ -1,0 +1,19 @@
+id = "E-004"
+name = "reviewer audit on the toy"
+status = "closed"
+goal = "junewunder/wfactory#655"
+question = "When the toy's tests pass, how often does a read-only reviewer pass a named wrong implementation, and how often does it send back a right one?"
+baseline = "the toy's default small model as the reviewer, prompt of review_ask unchanged"
+change = "the model and effort this factory's own reviews use"
+cases = ["all 23 named implementations of the toy's six functions that pass its ordinary tests, 12 right and 11 wrong"]
+session_budget = 100
+stop_rule = "Stop an arm once two repeats of every case are done and all agree with the stricter check; stop the run at the budget."
+outcome = "refuted"
+learned = [
+    "Neither model passed a wrong implementation or sent back a right one: 0 of 22 wrong ones passed and 0 of 24 right ones sent back in each arm, with no review without a verdict. Every wrong one was refused for its named mistake, so none was missed by every repeat.",
+    "The first round sent back right implementations of slugify and is_palindrome in 8 of 24 reviews per arm. The reviewers were correct: the descriptions did not say the text is ASCII. With that sentence added, the four implementations passed in all 16 new reviews.",
+    "The toy cannot tell a strong reviewer from a small one. Its functions are a few lines long and each mistake is in plain sight.",
+]
+uncertain = "It says nothing about changes of realistic size. It took 124 sessions against the 100 planned, because 32 were run again after the descriptions were corrected."
+next = "E-005: the same question on changes of several files, with mistakes that are harder to see."
+design_fingerprint = "07c77110d2aa1b5584917dd928801dd6537605aa5a904533dacccc78fc92c6e3"
