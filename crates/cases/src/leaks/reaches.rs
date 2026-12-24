@@ -22,7 +22,7 @@ impl Program {
 #[derive(Debug)]
 pub(super) struct Reach {
     pub(super) by: Option<Program>,
-    pub(super) in_a_script: bool,
+    pub(super) shell: usize,
     pub(super) reasons: BTreeSet<Reason>,
 }
 
@@ -45,6 +45,7 @@ impl Reach {
 pub(super) struct Reaches {
     each: Vec<Reach>,
     pub(super) may_run_another_program: bool,
+    pub(super) times_landed_is_named_to_gh_or_git: usize,
 }
 
 impl Reaches {
@@ -61,7 +62,9 @@ impl Reaches {
             .filter(|reach| reach.by == Some(Program::Git));
         let a_refusal_tells_of_each = match self.each.as_slice() {
             [] | [_] => true,
-            several => by_git.count() <= 1 && !several.iter().any(|reach| reach.in_a_script),
+            [first, others @ ..] => {
+                by_git.count() <= 1 && others.iter().all(|reach| reach.shell == first.shell)
+            }
         };
         a_refusal_tells_of_each
             && !self.may_run_another_program

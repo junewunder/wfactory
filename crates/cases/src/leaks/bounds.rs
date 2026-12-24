@@ -148,11 +148,12 @@ impl Bounds {
         spelled
     }
 
-    pub(super) fn names_landed(&self, text: &str) -> bool {
-        self.landed.as_deref().is_some_and(|landed| {
+    pub(super) fn times_landed_is_named(&self, text: &str) -> usize {
+        self.landed.as_deref().map_or(0, |landed| {
             text.split(|c: char| !c.is_ascii_alphanumeric())
                 .filter(|word| word.len() >= HEX_CHARS_THAT_NAME_A_COMMIT)
-                .any(|word| landed.starts_with(&word.to_ascii_lowercase()))
+                .filter(|word| landed.starts_with(&word.to_ascii_lowercase()))
+                .count()
         })
     }
 }

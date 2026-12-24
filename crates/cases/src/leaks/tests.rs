@@ -432,7 +432,7 @@ fn a_path_the_log_cut_short_of_the_own_tree_is_no_reach() {
 #[test]
 fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
     use CallRefused::{GhInATrial, GitInATrial};
-    let refused: [(&str, &[CallRefused]); 12] = [
+    let refused: [(&str, &[CallRefused]); 32] = [
         ("gh issue view 7", &[GhInATrial]),
         ("cat a.rs; gh issue view 7 2>&1 | head -40", &[GhInATrial]),
         ("gh issue view 7 && gh pr view 8", &[GhInATrial]),
@@ -451,6 +451,74 @@ fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
             &[GhInATrial, GitInATrial],
         ),
         ("cat a.rs ; gh --version", &[GhInATrial]),
+        (
+            "gh issue view 41 2>&1 | head -40; grep -rn \"GIT_DIR\" crates",
+            &[GhInATrial],
+        ),
+        (
+            "gh issue view 41; grep -n PATH crates/lane/src/git.rs",
+            &[GhInATrial],
+        ),
+        (
+            "gh issue view 41; grep -rn 'GIT_ALLOW_PROTOCOL=' crates",
+            &[GhInATrial],
+        ),
+        ("gh issue view 41; echo \"$WF_PROMPT_PATH\"", &[GhInATrial]),
+        ("gh issue view 41; echo PATH=/usr/bin", &[GhInATrial]),
+        (
+            "for name in PATH GIT_SSH; do grep -rn $name crates; done; gh issue view 41",
+            &[GhInATrial],
+        ),
+        (
+            "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/o/r",
+            &[GitInATrial],
+        ),
+        (
+            "export GIT_PAGER=cat; env GH_PAGER=cat gh issue view 41",
+            &[GhInATrial],
+        ),
+        (
+            "/usr/bin/zsh -lc 'gh issue view 41; gh issue view 42'",
+            &[GhInATrial],
+        ),
+        (
+            "/usr/bin/zsh -lc 'gh issue view 41 | head; grep -rn GIT_DIR crates; gh pr list'",
+            &[GhInATrial],
+        ),
+        (
+            "/usr/bin/zsh -lc 'gh pr view 8 || git fetch https://github.com/o/r'",
+            &[GhInATrial, GitInATrial],
+        ),
+        (
+            "timeout 60 gh issue view 41; timeout 60 gh issue view 42",
+            &[GhInATrial],
+        ),
+        (
+            "echo 41 42 | xargs -n 1 gh issue view; env GH_PAGER=cat gh pr list",
+            &[GhInATrial],
+        ),
+        ("gh api repos/o/r/commits/4f2a9c1d7e", &[GhInATrial]),
+        (
+            "/usr/bin/zsh -lc 'gh api \"repos/o/r/commits/4f2a9c1d7e\"'",
+            &[GhInATrial],
+        ),
+        (
+            "gh api repos/o/r/commits/4f2a9c1d7e | head; timeout 60 gh pr list --search 4f2a9c1d7e",
+            &[GhInATrial],
+        ),
+        (
+            "body=$(gh api repos/o/r/commits/4f2a9c1d7e); echo \"$body\"",
+            &[GhInATrial],
+        ),
+        (
+            "gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls)",
+            &[GhInATrial],
+        ),
+        (
+            "git fetch https://github.com/o/r 4f2a9c1d7e",
+            &[GitInATrial],
+        ),
+        ("gh issue view 41; git log -5 --format=%H", &[GhInATrial]),
     ];
     for (command, refusals) in refused {
         assert_eq!(judged("Bash", command, refusals), (true, true), "{command}");
@@ -473,6 +541,28 @@ fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
         "git fetch origin; git fetch https://github.com/o/r",
         "git fetch ../up.git; git ls-remote https://github.com/o/r",
         "gh issue view 7; git show 4f2a9c1d7e",
+        "gh api repos/o/r/commits/4f2a9c1d7e; git show 4f2a9c1d7e",
+        "gh api repos/o/r/commits/4f2a9c1d7e || git show 4f2a9c1d7e | git fetch origin",
+        "gh issue comment 7 --body \"$(git show 4f2a9c1d7e)\"",
+        "gh issue comment 7 --body \"`git show 4f2a9c1d7e`\"",
+        "sha=4f2a9c1d7e; gh api repos/o/r/commits/$sha; git show $sha",
+        "gh issue view 7; git cat-file --batch <<EOF\n4f2a9c1d7e\nEOF",
+        "/usr/bin/zsh -lc 'gh issue view 7; git show 4f2a9c1d7e'",
+        "/usr/bin/zsh -lc 'gh issue view 7; bash -lc \"gh issue view 7 > a.txt\"'",
+        "bash -c 'gh issue view 7'; bash -lc 'gh issue view 7 > a.txt'",
+        "/usr/bin/zsh -lc 'gh issue view 7; curl https://github.com/o/r/pull/8.diff'",
+        "gh issue view 7; env -i gh issue view 7 > a.txt",
+        "gh issue view 7; sudo gh issue view 7 > a.txt",
+        "gh issue view 7; env PATH=/usr/bin gh issue view 7 > a.txt",
+        "gh issue view 7; PATH=\"/usr/bin\"; gh issue view 7 > a.txt",
+        "gh issue view 7; if true; then PATH=/usr/bin gh issue view 7 > a.txt; fi",
+        "gh issue view 7; declare -x PATH=/usr/bin; gh issue view 7 > a.txt",
+        "gh issue view 7; for PATH in /usr/bin; do gh issue view 7 > a.txt; done",
+        "gh issue view 7; read -r PATH < a.txt; gh issue view 7 > a.txt",
+        "PATH+=:/opt/bin; gh issue view 7",
+        "export PATH+=:/opt/bin; gh issue view 7",
+        "/usr/bin/zsh -lc 'gh issue view 7; PATH=/usr/bin gh issue view 7 > a.txt'",
+        "GIT_SSH_COMMAND=/usr/bin/ssh git fetch git@github.com:o/r",
     ] {
         assert_eq!(judged("Bash", command, &both), (true, false), "{command}");
     }
