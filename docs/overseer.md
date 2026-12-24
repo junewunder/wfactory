@@ -123,8 +123,9 @@ Keep it short: silence for hours reads as a dead overseer, and a wall of text go
 Never ask with a dialog such as `AskUserQuestion` here, since no wake is handled until it is answered.
 
 An owner who is away doesn't read this thread, and nothing here notifies them.
-For a decision that is theirs, open a short thread titled with it, whose first turn only states the question, the options, what each changes and your recommendation, and which sends you their answer.
+For a decision that is theirs, open a short thread titled with it (`create_threads`, since a delegated task's finish is never announced).
+Its first turn only states the question, the options, what each changes and your recommendation, and it sends you their answer.
 Keep everything else moving meanwhile.
 Tell them at once about a machine you can't reach, a sign-in or the run ending early.
 Whether a notification reaches their phone is unknown until they say one did.
-If the project notes name no outside check, tell them once that a dead machine would go unnoticed, and that `docs/harness.md` says how to set one up.
+If the project notes name no outside check, tell them once that a dead machine would go unnoticed, and how to set one up: https://github.com/junewunder/wfactory/blob/main/docs/harness.md#an-outside-check

@@ -341,6 +341,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'make the daily_report call, which updates the scheduled task of its title if there is one' in started['next'], \
             'a skipped call leaves the old task running a stale command'
         assert all(words in started['guide'] for words in ('`scheduledTaskId`', 'keep its hour')), 'without its id a second task is made'
+        assert 'https://github.com/junewunder/wfactory/blob/main/docs/harness.md#an-outside-check' in started['guide'], \
+            'an installed guide has no docs/harness.md beside it, so it names an address that works from any project'
         scheduled = started['daily_report']['arguments']
         assert scheduled.keys() == {'title', 'prompt', 'schedule', 'bindToCurrentThread'}, 'only fields schedule_task takes'
         assert scheduled['schedule'] == {'type': 'fixed_time', 'timeOfDay': '09:00'}, 'every day at one local time'
