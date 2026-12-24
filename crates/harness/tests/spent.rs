@@ -213,3 +213,40 @@ fn the_factory_counts_an_open_lane_to_now_only_while_the_lane_holds_its_name() {
     assert_eq!(gone["lanes"][0]["parts"]["not_running_ms"], 2 * hour_ms);
     assert_eq!(gone["faults"], serde_json::json!([]));
 }
+
+#[test]
+fn the_factory_says_how_much_of_the_machine_the_open_run_used_and_changes_nothing() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let mut store = Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
+    let no_run = spent(state, &["machine"]);
+    assert!(!no_run.status.success());
+    let why = String::from_utf8(no_run.stderr).unwrap();
+    assert!(why.contains("name one with --since"), "{why}");
+    let up = tracker::Up {
+        lanes: Some(3),
+        ..tracker::Up::default()
+    };
+    let started = Timestamp::from_second(1_700_000_000).unwrap();
+    tracker::Runs::new(&mut store).up(&up, started).unwrap();
+    let ran = spent(state, &["machine", "--json"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let json: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+    assert_eq!(json["run"], 1);
+    assert_eq!(json["from"], started.to_string());
+    assert_eq!(json["memory"]["highest_bytes"], serde_json::Value::Null);
+    let total = json["machine"]["total"]["bytes"].as_u64().unwrap();
+    let reserve = json["machine"]["reserve_bytes"].as_u64().unwrap();
+    assert_eq!(
+        json["machine"]["for_jobs_bytes"],
+        total.saturating_sub(reserve)
+    );
+    let since = spent(state, &["machine", "--since", "2h"]);
+    let told = String::from_utf8(since.stdout).unwrap();
+    assert!(
+        told.contains("Only this factory's jobs are counted"),
+        "{told}"
+    );
+    let open = tracker::Runs::new(&mut store).open_run().unwrap().unwrap();
+    assert_eq!(open.lanes, 3);
+}

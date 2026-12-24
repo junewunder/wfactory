@@ -208,11 +208,11 @@ pub struct LanesSpent {
     pub faults: Vec<IdleBesideWork>,
 }
 
-struct Life {
+pub(crate) struct Life {
     invocation: String,
-    holder: String,
-    from: i64,
-    until: i64,
+    pub(crate) holder: String,
+    pub(crate) from: i64,
+    pub(crate) until: i64,
 }
 
 struct Run {
@@ -262,7 +262,7 @@ fn quoted<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 impl StateLog {
-    fn begins(&self) -> anyhow::Result<Option<i64>> {
+    pub(crate) fn begins(&self) -> anyhow::Result<Option<i64>> {
         let rows = self.reader.query("SELECT MIN(at) FROM (SELECT MIN(at) AS at FROM event UNION ALL SELECT MIN(opened_at) FROM span)")?.rows;
         Ok(rows
             .first()
@@ -299,7 +299,7 @@ impl StateLog {
             .collect()
     }
 
-    fn lives(
+    pub(crate) fn lives(
         &self,
         from: i64,
         now: i64,

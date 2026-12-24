@@ -26,6 +26,7 @@ pub struct Surroundings {
     pub issue_queues: Vec<lane::IssueQueue>,
     pub owner_jobs: Vec<lane::Run>,
     pub default_branch: DefaultBranch,
+    pub memory_reserve: u64,
 }
 
 impl Surroundings {
@@ -41,6 +42,7 @@ impl Surroundings {
             issue_queues: self.issue_queues.clone(),
             owner_jobs: self.owner_jobs.clone(),
             default_branch: self.default_branch.clone(),
+            memory_reserve: self.memory_reserve,
             out: Output::ASIDE,
         }
     }

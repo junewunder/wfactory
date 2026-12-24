@@ -19,6 +19,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) default_branch: DefaultBranch,
+    pub(crate) memory_reserve: u64,
     pub(crate) out: Output,
 }
 
@@ -79,6 +80,10 @@ impl<S> Hand<'_, S> {
                 root: self.root.as_deref(),
             },
         )
+    }
+
+    pub fn memory_reserve(&self) -> u64 {
+        self.memory_reserve
     }
 
     pub fn owner_jobs(&self) -> &[lane::Run] {
@@ -182,6 +187,7 @@ impl Hand<'_, ()> {
             issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
             default_branch: self.default_branch,
+            memory_reserve: self.memory_reserve,
             out: self.out,
         })
     }

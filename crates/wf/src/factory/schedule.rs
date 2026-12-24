@@ -60,6 +60,7 @@ impl Factory {
                     scopes,
                     owner_checks,
                     default_branch,
+                    memory_reserve,
                     owner_jobs,
                     issue_queues,
                 ) = (
@@ -70,6 +71,7 @@ impl Factory {
                     self.scoped.clone(),
                     self.owner_checks.clone(),
                     self.default_branch(),
+                    *self.memory_reserve,
                     self.owner_jobs.clone(),
                     self.issue_queues(),
                 );
@@ -88,6 +90,7 @@ impl Factory {
                             scopes,
                             owner_checks,
                             default_branch,
+                            memory_reserve,
                             owner_jobs,
                             issue_queues,
                             out,

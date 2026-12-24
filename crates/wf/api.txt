@@ -2023,6 +2023,7 @@ fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
 fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
+fn Hand::memory_reserve(&self) -> u64, in impl<S> Hand<'_, S>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
 fn Hand::owner_jobs(&self) -> &[Run], in impl<S> Hand<'_, S>

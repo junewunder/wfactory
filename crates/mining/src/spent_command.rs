@@ -9,6 +9,7 @@ use wf::{Factory, Hand, SignedDuration, UnitName};
 use crate::calls::StateLog;
 use crate::command::since;
 use crate::lanes_spent::lanes_spent;
+use crate::machine_spent::{MachineMemory, machine_spent};
 use crate::spent::unit_spent;
 use crate::spent_jobs::{RankedBy, jobs_spent, units_spent};
 use crate::spent_trend::trend;
@@ -17,6 +18,7 @@ const UNIT: &str = "unit";
 const NAMED: &str = "named";
 const LANES: &str = "lanes";
 const JOBS: &str = "jobs";
+const MACHINE: &str = "machine";
 const TREND: &str = "trend";
 const SINCE: &str = "since";
 const BEFORE: &str = "before";
@@ -61,7 +63,7 @@ pub fn register(factory: Factory) -> Factory {
 
 fn command() -> Command {
     Command::new("spent")
-        .about("Show where a unit's wall time went, what each lane spent a period on, what jobs took in time and memory, and how the last hours compare with the day before")
+        .about("Show where a unit's wall time went, what each lane spent a period on, what jobs took in time and memory, how much of the machine they used, and how the last hours compare with the day before")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -107,6 +109,17 @@ fn command() -> Command {
                 ),
         )
         .subcommand(
+            Command::new(MACHINE)
+                .about("Show how much of the machine a period really used: how many lanes ran, the memory this factory's jobs held together, the memory jobs may use, and how often and how long lanes waited for memory and for each slot")
+                .after_help("It covers the open run from its start to now, or with --since that long before now. It states what happened and recommends no number of lanes. Only this factory's jobs are counted: jobs of other factories and every other program on the machine are left out, though a lane can wait because of them. job room shows what every factory's jobs hold at this moment.\n\nlanes that ran counts each lane once however often it started again, and at most at once is the most that ran at one moment. Landers are no lanes. Both come from the log, so a lane that ran only before the log begins is missing.\n\nThe memory of a minute is the sum, over the jobs read in that minute, of the most each held in it. Two jobs that never ran in the same minute are never added up. Two that ran one after the other within one minute are, so the highest can be a little above what was held at one moment. The files the system keeps in memory for a job are left out where wf read them apart, and counted in otherwise: the text says for how many minutes. The median is over the minutes in which some job was read. The other minutes are left out and not counted as zero. A job nobody read in a minute is missing from its sum. Lanes, landers and sessions are jobs too.\n\nmemory jobs may use is the machine's memory less the reserve wf keeps back, both as they are now. Other programs use part of it.\n\nA wait counts for the time that lies in the period, and one still open counts to now, or to the last its lane logged if the lane is gone. Waits of several lanes at the same time add up. A wait for memory and a slot, or for several slots, counts under each, so the rows can add up to more than the time waited. The store keeps only what a wait lacked when that was last recorded, so a wait that began for one thing and ended for another counts whole under the later one. something else is a wait for neither memory nor a slot, such as disk space. A slot of this machine's configuration that no lane waited for is listed with no waits. Waits for a build or a plan's usage are not here, nor are waits of landers and of sessions' own jobs: spent lanes has the first two, and the hours lanes sat idle.\n\nWith --json it prints one object with the fields from, until, run (null with --since), log_begins (null unless the log begins inside the period), lanes, memory, machine and waits. lanes has ran and most_at_once. memory has median_bytes, highest_bytes and highest_at, each null when no job was read, and minutes, minutes_read and minutes_counting_files. machine has total and reserve_bytes, and for_jobs_bytes, null when the machine's memory could not be read. waits has memory and something_else, each with waits and waited_ms, and slots, each with slot, waits and waited_ms.")
+                .arg(
+                    Arg::new(SINCE)
+                        .long(SINCE)
+                        .value_parser(wf::parse_report_window)
+                        .help("How far back the period reaches from now, such as 2h or 14d (each day is 24 hours); the open run when left out"),
+                ),
+        )
+        .subcommand(
             Command::new(TREND)
                 .about("Compare the last hours with the day before them: what landed and how fast, what the full checks cost, how often they ran for each change, how much lane time went unused, and the machine's load over the last hour")
                 .after_help("Both periods are shown side by side and nothing is judged. A figure that cannot be read for a period says not known, which is never zero.\n\nchanges landed per hour counts from the store's first unit if that lies inside the period. finished to landed runs from the first time the unit's change was handed over to its landing: to the lander, or for a GitHub pull request from the log's first fence.ready_for_review to pull_request.merged. A landing with no hand-over on record is left out of the median, and the cell says how many were known.\n\nThe medians of a check are those of its whole runs that ended in the period. A run that passed is whole. So is one stopped at its time limit: it counts with the time it had used by then, so the cell says at least and how many such runs there were. Any other failed run is whole if it used at least as much processor time as the cheapest passing run of the same row in the two periods, as when every test ran and one failed. One that used less ended early and would read as a cheaper check, so it is left out, as is a run stopped for another reason. A check with fewer than 3 whole runs in either period has no median. If the processor time of some whole runs was not kept, the cell says how many were known. processor time is what all the run's processes used together, so it grows when the check does more even if the time on the clock does not. The runs of a gate check that sessions made themselves, which the gate can take in place of its own, are a row apart, and so are the stack lander's, under its command.\n\nruns per landed change counts every run that ended in the period, failed and stopped ones too, over the changes this factory landed: work done twice makes it grow. The stack lander also checks changes that other machines finished, which are not in that count.\n\nlane time idle or held back is the part of the time lanes ran that was not work: idle for any reason, waiting for room or a build, or paused for usage. spent lanes says which.\n\nload over the last hour is this machine's, whoever caused it, whatever --since says: the one-minute load the run's keeper reads every minute, beside the number of threads the machine has. A load far above the threads means that work waits for a processor. status names it as the fault machine_overloaded once it has been above 1.5 times the threads for an hour, with what used them, until it has been below the threads for half an hour.\n\nWith --json it prints one object with the fields load, periods, checks and runs_per_landed_change, the last three each with the figures of the two periods under since and before. load has machine (known or unknown), and threads, average, highest and readings, or why it is unknown. A period has from, until, landed, landed_per_hour, landed_with_a_known_finish, finished_to_landed_ms and idle_or_held_back (a share of 1). A check has check, run_by (gate, session or stack_lander) and for each period runs, whole, stopped_at_limit (of the whole ones), whole_with_known_cpu, median_cpu_ms and median_clock_ms. runs_per_landed_change has check, run_by (gate_or_session or stack_lander) and a number for each period. null is not known.")
@@ -132,8 +145,9 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         Some((UNIT, asked)) => unit(asked, hand),
         Some((LANES, asked)) => lanes(asked, hand),
         Some((JOBS, asked)) => jobs(asked, hand),
+        Some((MACHINE, asked)) => machine(asked, hand),
         Some((TREND, asked)) => compared(asked, hand),
-        _ => anyhow::bail!("spent needs unit, lanes, jobs or trend: see spent --help"),
+        _ => anyhow::bail!("spent needs unit, lanes, jobs, machine or trend: see spent --help"),
     }
 }
 
@@ -192,6 +206,31 @@ fn lanes(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let is_alive = |lane: &str| Ok(!lane::holder_gone(hand.state_dir(), lane)?);
     let log = StateLog::open(hand.state_dir())?;
     let spent = lanes_spent(&log, &snapshot, from, now, &is_alive)?;
+    drop(snapshot);
+    hand.show(&spent.human(), &serde_json::to_value(&spent)?)
+}
+
+fn machine(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let now = hand.now();
+    let since = since(asked, now)?;
+    let limits = jobs::MachineLimits::read(&jobs::machine_file())?;
+    let memory = MachineMemory::of(
+        os::Systemd::new().memory_total(),
+        limits.memory_reserve.unwrap_or(hand.memory_reserve()),
+    );
+    let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;
+    let snapshot = store.sql()?.unchecked_transaction()?;
+    let is_alive = |lane: &str| Ok(!lane::holder_gone(hand.state_dir(), lane)?);
+    let log = StateLog::open(hand.state_dir())?;
+    let spent = machine_spent(
+        &log,
+        &snapshot,
+        since,
+        now,
+        memory,
+        limits.slots.keys().map(String::as_str),
+        &is_alive,
+    )?;
     drop(snapshot);
     hand.show(&spent.human(), &serde_json::to_value(&spent)?)
 }
