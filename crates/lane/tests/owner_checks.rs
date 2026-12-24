@@ -4,12 +4,12 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use lane::{
     Check, CheckRun, Clock, Cx, FinishedCheck, Judged, OwnerCheckRun, Reuse, RunAsk, RunCheck,
     Said, Verdict,
 };
-use os::Observed;
+use os::{End, How, Observed};
 use support::owner_session::OwnerSession;
 use support::{Harness, SessionPlan, exited, git, run_check, starts_of};
 
@@ -438,8 +438,7 @@ fn a_units_gate_takes_no_pass_an_owners_run_on_the_same_files_failed_after() {
     assert_eq!(ran, 1, "the pass of the unit's session");
 }
 
-#[test]
-fn a_gate_that_passed_a_commit_judges_it_again_once_an_owners_run_failed_on_its_files() {
+fn gate_and_owner(work: impl FnOnce(&Harness, &mut dyn FnMut() -> Verdict, &Path)) {
     let harness = Harness::new();
     harness.check_ends(SUITE, vec![exited(0)]);
     harness.plan(SessionPlan::writes(NOTES, "one\n"));
@@ -456,16 +455,84 @@ fn a_gate_that_passed_a_commit_judges_it_again_once_an_owners_run_failed_on_its_
     };
     let checkout = another_work_tree(&harness, "owners", candidate.commit());
     let gate = [Check::Run(suite())];
-    for _ in 0..2 {
-        let verdict = cx.check(&workspace, &candidate, &gate).unwrap();
-        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
-    }
-    assert_eq!(starts_of(&harness, SUITE).len(), 1);
-    owner_runs(&harness, &checkout, suite(), 1);
-    assert_eq!(starts_of(&harness, SUITE).len(), 2);
-    let verdict = cx.check(&workspace, &candidate, &gate).unwrap();
-    assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
-    assert_eq!(starts_of(&harness, SUITE).len(), 3);
+    let mut judge = || cx.check(&workspace, &candidate, &gate).unwrap();
+    work(&harness, &mut judge, &checkout);
+}
+
+fn exited_at(code: i32, at: Timestamp) -> Observed {
+    Observed::Ended(End {
+        how: How::Exited { code },
+        ended_at: Some(at),
+        memory_peak: None,
+        cpu_ns: None,
+        timed_out: false,
+    })
+}
+
+#[test]
+fn a_gate_that_passed_a_commit_judges_it_again_once_an_owners_run_failed_on_its_files() {
+    gate_and_owner(|harness, judge, checkout| {
+        for _ in 0..2 {
+            let verdict = judge();
+            assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+        }
+        assert_eq!(starts_of(harness, SUITE).len(), 1);
+        owner_runs(harness, checkout, suite(), 1);
+        assert_eq!(starts_of(harness, SUITE).len(), 2);
+        let verdict = judge();
+        assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+        assert_eq!(starts_of(harness, SUITE).len(), 3);
+    });
+}
+
+#[test]
+fn a_gate_step_that_took_a_pass_before_a_failure_was_seen_is_no_newer_than_the_pass_it_took() {
+    let second = SignedDuration::from_secs(1);
+    gate_and_owner(|harness, judge, checkout| {
+        assert!(matches!(judge(), Verdict::Pass(_)));
+        harness.clock.advance(second);
+        let failed_at = harness.clock.now() + second;
+        harness.check_ends(SUITE, vec![RUNNING, exited_at(1, failed_at)]);
+        let mut owner = OwnerSession::new(harness, checkout, "claude-session-1", suite());
+        assert_eq!(owner.asks(SignedDuration::ZERO, true).verdict(), "running");
+        harness.clock.advance(second * 2);
+        assert!(matches!(judge(), Verdict::Pass(_)));
+        assert_eq!(
+            starts_of(harness, SUITE).len(),
+            2,
+            "nobody has seen the failure yet, so the gate takes its earlier pass"
+        );
+        assert_eq!(owner.runs().verdict(), "fail");
+        harness.clock.advance(second);
+        let verdict = judge();
+        assert!(matches!(verdict, Verdict::Fail(_)), "{verdict:?}");
+        assert_eq!(starts_of(harness, SUITE).len(), 3);
+    });
+}
+
+#[test]
+fn a_gate_step_recorded_after_a_failure_does_not_count_when_its_own_run_passed_before_it() {
+    let second = SignedDuration::from_secs(1);
+    gate_and_owner(|harness, judge, checkout| {
+        let passed_at = harness.clock.now() + second;
+        harness.check_ends(SUITE, vec![RUNNING, exited_at(1, passed_at + second)]);
+        let mut owner = OwnerSession::new(harness, checkout, "claude-session-1", suite());
+        assert_eq!(owner.asks(SignedDuration::ZERO, true).verdict(), "running");
+        harness.clock.advance(second * 3);
+        harness.check_ends(SUITE, vec![exited_at(0, passed_at)]);
+        assert!(matches!(judge(), Verdict::Pass(_)));
+        assert_eq!(owner.runs().verdict(), "fail");
+        assert_eq!(starts_of(harness, SUITE).len(), 2);
+        harness.check_ends(SUITE, vec![exited(0)]);
+        for _ in 0..2 {
+            assert!(matches!(judge(), Verdict::Pass(_)));
+            assert_eq!(
+                starts_of(harness, SUITE).len(),
+                3,
+                "the check runs again once, and that newer pass is then taken"
+            );
+        }
+    });
 }
 
 #[test]

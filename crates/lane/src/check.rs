@@ -891,9 +891,14 @@ impl Cx<'_> {
             .store
             .sql()?
             .prepare(
-                "SELECT id, input, result FROM effect
-                 WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL
-                   AND (?2 IS NULL OR ended_at > ?2) ORDER BY id",
+                "SELECT effect.id, effect.input, effect.result
+                 FROM check_run JOIN effect ON effect.id = check_run.effect
+                   LEFT JOIN job ON job.id = json_extract(effect.result, '$.job')
+                 WHERE check_run.unit = ?1
+                   AND (?2 IS NULL
+                     OR (check_run.reused_from IS NULL AND check_run.reused_session_run IS NULL
+                       AND COALESCE(job.ended_at, effect.ended_at) > ?2))
+                 ORDER BY effect.id",
             )?
             .query_map(
                 params![
