@@ -1,0 +1,2 @@
+What changed: `Tracker::verdict_on_tree` and `Tracker::failure_on_tree` take an `OnTree` instead of the tree as a string, so that a run can be asked for by the submodules checked out when it started as well. `RunOnTree` has a new field `files` that says which they were, for a run on a tree with submodules.
+What to do: pass `OnTree::in_any_checkout(tree)` where you passed `tree`, which finds the same runs as before.

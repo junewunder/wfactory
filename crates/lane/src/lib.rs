@@ -30,6 +30,7 @@ mod failed_at;
 mod failed_check_steps;
 mod fence;
 mod files_copy;
+mod files_here;
 mod findings;
 mod finished_check;
 mod fixes_asked;
@@ -59,6 +60,7 @@ mod lander_of;
 mod landing_watch;
 mod latest_checks;
 mod look_outside;
+mod looks;
 mod lost_tools;
 mod measure;
 mod missing_program;
@@ -71,6 +73,7 @@ mod old_spelling;
 mod on_no_branch;
 mod open_failure;
 mod outage;
+mod overload_watch;
 mod owner;
 mod owner_calls;
 mod owner_check;
@@ -191,7 +194,8 @@ pub use crate::fence::{
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::files_copy::{
-    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
+    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy, OWNER_COPIES_DIR,
+    UNIT_COPIES_DIR,
 };
 pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
@@ -241,6 +245,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::last_landing_of_any;
 pub use crate::look_outside::{FoundOutside, LookOutside};
+pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
@@ -319,9 +324,9 @@ pub use crate::stack_check::{
 pub use crate::stack_lander::{
     ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses,
     FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, QUICK_CHECK_PASSED_ON,
-    STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE,
-    Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle, Turn,
-    fence_around,
+    SOLVED_CONFLICTS_DIR, STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS,
+    STACK_LANDER_TREE, Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle,
+    Turn, fence_around,
 };
 pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
@@ -359,6 +364,7 @@ pub use crate::verified::{
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};
+pub use crate::what_failed::names_of_failures;
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
 };

@@ -41,7 +41,7 @@ impl Factory {
         out.show(
             &self
                 .install()?
-                .install_shim(&home.join(".local").join("bin"), path_var.as_deref())?,
+                .install_shim(&home.join(crate::install::SHIM_DIR), path_var.as_deref())?,
         )?;
         Ok(ExitCode::SUCCESS)
     }

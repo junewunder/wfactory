@@ -19,53 +19,62 @@ pub fn parse_until(text: &str) -> Result<Until, String> {
     if text == NO_STOP_TIME {
         return Ok(Until::Never);
     }
+    a_time(text).ok_or_else(|| {
+        format!(
+            "{text:?} is not a stop time: give a time of day such as 07:30, a date and time such as 2026-12-10T07:30, a length such as 8h, or none"
+        )
+    })
+}
+
+pub fn parse_planned_time(text: &str) -> Result<Until, String> {
+    a_time(text).ok_or_else(|| {
+        format!(
+            "{text:?} is not a time to plan a command for: give a time of day such as 02:00, a date and time such as 2026-12-10T02:00, or a length such as 8h"
+        )
+    })
+}
+
+fn a_time(text: &str) -> Option<Until> {
     if let Ok(instant) = Timestamp::from_str(text) {
-        return Ok(Until::Exactly(instant));
+        return Some(Until::Exactly(instant));
     }
     if let Ok(on) = DateTime::from_str(text) {
-        return Ok(Until::On(on));
+        return Some(Until::On(on));
     }
     if let Ok(at) = Time::from_str(text) {
-        return Ok(Until::At(at));
+        return Some(Until::At(at));
     }
-    match SignedDuration::from_str(text) {
-        Ok(after) if after > SignedDuration::ZERO => Ok(Until::In(after)),
-        _ => Err(format!(
-            "{text:?} is not a stop time: give a time of day such as 07:30, a date and time such as 2026-12-10T07:30, a length such as 8h, or none"
-        )),
-    }
+    SignedDuration::from_str(text)
+        .ok()
+        .filter(|after| *after > SignedDuration::ZERO)
+        .map(Until::In)
 }
 
 impl Until {
     pub fn stop_time(self, now: Timestamp, zone: &TimeZone) -> Result<tracker::StopTime, String> {
-        let wrong = |error: jiff::Error| format!("cannot place the stop time: {error}");
+        self.moment(now, zone)
+            .map(|at| at.map_or(tracker::StopTime::Clear, tracker::StopTime::At))
+            .map_err(|error| format!("cannot place the stop time: {error}"))
+    }
+
+    pub fn moment(self, now: Timestamp, zone: &TimeZone) -> Result<Option<Timestamp>, jiff::Error> {
+        let placed = |on: DateTime| on.to_zoned_datetime(zone.clone()).map(|on| on.timestamp());
         let at = match self {
-            Until::Never => return Ok(tracker::StopTime::Clear),
-            Until::Exactly(instant) => Ok(instant),
-            Until::In(after) => now.checked_add(after).map_err(wrong),
-            Until::On(on) => Ok(on
-                .to_zoned_datetime(zone.clone())
-                .map_err(wrong)?
-                .timestamp()),
+            Until::Never => return Ok(None),
+            Until::Exactly(instant) => instant,
+            Until::In(after) => now.checked_add(after)?,
+            Until::On(on) => placed(on)?,
             Until::At(at) => {
                 let today = now.to_zoned_datetime(zone.clone()).date().to_datetime(at);
-                let first = today
-                    .to_zoned_datetime(zone.clone())
-                    .map_err(wrong)?
-                    .timestamp();
+                let first = placed(today)?;
                 if first > now {
-                    return Ok(tracker::StopTime::At(first));
+                    first
+                } else {
+                    placed(today.checked_add(jiff::Span::new().days(1))?)?
                 }
-                let tomorrow = today
-                    .checked_add(jiff::Span::new().days(1))
-                    .map_err(wrong)?;
-                Ok(tomorrow
-                    .to_zoned_datetime(zone.clone())
-                    .map_err(wrong)?
-                    .timestamp())
             }
         };
-        at.map(tracker::StopTime::At)
+        Ok(Some(at))
     }
 }
 

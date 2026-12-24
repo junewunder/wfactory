@@ -9,6 +9,7 @@ use wait_timeout::ChildExt;
 use crate::stale_lock::TreesOf;
 
 const GIT_PROGRAM: &str = "git";
+const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
 
 #[derive(Clone, Copy)]
 pub struct Tool<'p> {
@@ -102,6 +103,19 @@ impl ToolError {
             )),
             _ => None,
         }
+    }
+
+    pub(crate) fn is_a_failed_github_call(&self) -> bool {
+        let (ToolError::Spawn { program, args, .. }
+        | ToolError::TimedOut { program, args, .. }
+        | ToolError::RateLimited { program, args, .. }
+        | ToolError::Failed { program, args, .. }) = self;
+        let no_such_issue = matches!(
+            self,
+            ToolError::Failed { stderr, .. }
+                if stderr.to_ascii_lowercase().contains(NO_SUCH_ISSUE)
+        );
+        (program != "git" || crate::outage::asks_a_remote(args)) && !no_such_issue
     }
 
     pub fn says_nothing_about_the_work(&self) -> bool {

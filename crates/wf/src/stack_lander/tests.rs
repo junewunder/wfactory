@@ -35,6 +35,7 @@ struct Fixture {
     os: Scripted,
     check: RunCheck,
     quick_check: Option<RunCheck>,
+    reused_check: Option<RunCheck>,
     same_check: Vec<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
@@ -85,6 +86,7 @@ impl Fixture {
                 red_at_base: None,
             },
             quick_check: None,
+            reused_check: None,
             same_check: Vec::new(),
             signals,
             ended_by,
@@ -107,6 +109,7 @@ impl Fixture {
             policy: Policy::default(),
             check: &self.check,
             quick_check: self.quick_check.as_ref(),
+            reused_check: self.reused_check.as_ref(),
             same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
@@ -128,6 +131,7 @@ impl Fixture {
                 commit: COMMIT,
                 files: FILES,
                 pull_requests: &[3],
+                still_to_land: &BTreeMap::new(),
                 earlier_passes: EarlierPasses::Counted,
                 passed_quickly: false,
                 free_a_low_disk_before_the_start: &|| {},
@@ -221,6 +225,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            still_to_land: &BTreeMap::new(),
             earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
@@ -256,6 +261,7 @@ fn only_a_full_check_of_files_that_passed_quickly_is_told_which_they_are() {
                 commit: COMMIT,
                 files: FILES,
                 pull_requests: &[3, 4],
+                still_to_land: &BTreeMap::new(),
                 earlier_passes: EarlierPasses::NotCounted,
                 passed_quickly,
                 free_a_low_disk_before_the_start: &|| {},
@@ -509,6 +515,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            still_to_land: &BTreeMap::new(),
             earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &free,
@@ -551,6 +558,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            still_to_land: &BTreeMap::new(),
             earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
@@ -578,6 +586,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        still_to_land: &BTreeMap::new(),
         earlier_passes: EarlierPasses::Counted,
         passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
@@ -626,6 +635,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            still_to_land: &BTreeMap::new(),
             earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
@@ -793,6 +803,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        still_to_land: &BTreeMap::new(),
         earlier_passes: EarlierPasses::Counted,
         passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
@@ -1004,7 +1015,7 @@ fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
     std::fs::write(&listed, serde_json::Value::from(open).to_string()).unwrap();
     let gh = fixture.path("gh");
     let says = format!(
-        "#!/bin/sh\nif [ \"$1\" = pr ]; then cat '{}'; fi\n",
+        "#!/bin/sh\nif [ \"$1\" = pr ]; then cat '{}'; fi\ncase \"$2\" in */comments) echo 'https://github.com/o/r/pull/1#issuecomment-1';; esac\n",
         listed.display()
     );
     os::write_program(&gh, says).unwrap();
@@ -1083,6 +1094,157 @@ fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_s
         [],
         "a stack lander that ended is not one whose check cannot run"
     );
+}
+
+fn fails_on_one_test(output: &Path, test: &str) {
+    let printed = format!(
+        "running 2 tests\ntest fine ... ok\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\nit broke\n\nfailures:\n    {test}\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+    );
+    std::fs::write(output, printed).unwrap();
+}
+
+#[test]
+fn a_failed_group_wakes_a_wait_with_its_changes_and_test_and_its_parts_only_for_another_test() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|spec| {
+        let holds = |part: &str| spec.dir.join(part).exists();
+        let test = if holds("part-2.txt") {
+            "parser::reads"
+        } else if holds("part-4.txt") {
+            "writer::writes"
+        } else {
+            return vec![ended(How::Exited { code: 0 })];
+        };
+        fails_on_one_test(&spec.output, test);
+        vec![ended(How::Exited { code: 101 })]
+    });
+    let mut lander = lander_of_finished(&fixture, 4);
+    let mut store = fixture.store();
+    let seconds = Cell::new(0);
+    let clock = || {
+        seconds.set(seconds.get() + 1);
+        Timestamp::from_second(seconds.get()).unwrap()
+    };
+    let mut jobs = fixture.jobs(&mut store, &clock);
+    let reader = fixture.store();
+    let mut cursor = tracker::Cursor::START;
+    let mut failed = Vec::new();
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            let gated = jobs.gate(asked)?;
+            let shown = crate::status::wait_for_news(
+                &reader,
+                cursor,
+                SignedDuration::from_mins(1),
+                &lane::VirtualClock::new(clock()),
+                &BTreeMap::new(),
+            )?;
+            cursor = shown.cursor;
+            let last = tracker::last_failed_stack(reader.sql()?)?;
+            if matches!(gated, Gated::Failed { .. }) {
+                failed.push((asked.pull_requests.to_vec(), shown, last.unwrap()));
+            }
+            Ok::<_, anyhow::Error>(gated)
+        })
+        .unwrap();
+    assert_eq!(round.sent_back, [2, 4]);
+    let told: Vec<(&[u64], Option<&str>)> = failed
+        .iter()
+        .map(|(gated, shown, last)| {
+            assert_eq!(&last.failed.pull_requests, gated);
+            let told = shown.items.first().map(|told| {
+                assert_eq!(told.item.kind, tracker::NewsKind::StackCheckFailed);
+                assert_eq!(
+                    told.item.says, last.says,
+                    "status says it in the same words"
+                );
+                assert_eq!(told.item.pull_requests.as_ref(), Some(gated));
+                told.item.failures.as_ref().unwrap()[0].as_str()
+            });
+            assert_eq!(shown.woke, told.is_some());
+            (gated.as_slice(), told)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (&[1, 2, 3, 4][..], Some("parser::reads")),
+            (&[1, 2], None),
+            (&[2], None),
+            (&[3, 4], Some("writer::writes")),
+            (&[4], None),
+        ]
+    );
+    let (_, _, first) = &failed[0];
+    assert_eq!(
+        first.says,
+        format!(
+            "the stack lander's full check (suite) of #1, #2, #3, #4 failed: parser::reads. Its output is in {} (job {})",
+            first.failed.output.display(),
+            first.failed.job
+        )
+    );
+    let said = |store: &mut Store| {
+        let landers = crate::status::Landers {
+            branch: "main",
+            scopes: None,
+        };
+        crate::status::status(store, &fixture.os, now(), None, &landers, None)
+            .unwrap()
+            .human()
+    };
+    let (_, _, last) = failed.last().unwrap();
+    assert!(said(&mut fixture.store()).contains(&last.says));
+    jobs.round(&mut lander).unwrap();
+    assert!(
+        !said(&mut fixture.store()).contains("the stack lander's full check"),
+        "each change of it has passed or gone back"
+    );
+}
+
+#[test]
+fn a_lander_that_ends_forgets_its_failures_unless_its_run_starts_it_again() {
+    for goes_on in [true, false] {
+        let mut fixture = Fixture::new();
+        let mut store = fixture.store();
+        let first = build('a');
+        fixture.kept_by = Some(kept_on(&mut store, &first));
+        let mut lander = lander_of_finished(&fixture, 1);
+        let head = git(&fixture.path("repo"), &["rev-parse", "wf/part-1"]);
+        let heads = BTreeMap::from([(1, head.trim().to_owned())]);
+        let failed = tracker::FailedCheck {
+            check: String::from("suite"),
+            quick: false,
+            pull_requests: vec![1],
+            failures: vec![String::from("reads")],
+            job: jobs::JobId(1),
+            output: fixture.path("output"),
+        };
+        tracker::FailedStacks::new(&mut store)
+            .failed(failed, heads, now())
+            .unwrap();
+        if goes_on {
+            move_to(&mut store, &build('b'));
+        } else {
+            let down = Runs::new(&mut store).down(true, now()).unwrap();
+            assert!(Runs::new(&mut store).close(&down, now).unwrap());
+        }
+        let args = StackLanderArgs {
+            once: false,
+            idle: MOMENT,
+            most: 16,
+            run: None,
+        };
+        let ended = land(
+            &mut lander,
+            &mut fixture.jobs(&mut store, &now),
+            &args,
+            Output::of(false),
+        );
+        assert_eq!(ended.unwrap(), ExitCode::from(os::LOOK_AGAIN_EXIT));
+        let left = tracker::last_failed_stack(store.sql().unwrap()).unwrap();
+        assert_eq!(left.is_some(), goes_on);
+    }
 }
 
 fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
@@ -1195,6 +1357,7 @@ fn settles_by(fixture: &Fixture, clock: &dyn Fn() -> Timestamp) -> Settling {
             head: COMMIT,
             onto: FILES,
             conflicted: &[String::from("list.txt")],
+            reused: &[],
         })
         .unwrap()
 }
@@ -1214,6 +1377,35 @@ fn a_conflict_is_settled_by_a_job_in_its_tree_that_gets_no_more_of_the_processor
     let jobs = Jobs::new(&mut store, &fixture.os);
     assert_eq!(jobs.tagged_from(CONFLICT_TAG).unwrap().len(), 1);
     assert_eq!(jobs.tagged_from(STACK_GATE_TAG).unwrap().len(), 0);
+}
+
+#[test]
+fn a_conflict_that_was_all_solved_before_is_judged_by_its_own_check() {
+    let mut fixture = Fixture::new();
+    fixture.reused_check = Some(RunCheck {
+        command: vec![String::from("only-compile")],
+        ..fixture.check.clone()
+    });
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let solved = [String::from("list.txt")];
+    let mut store = fixture.store();
+    let mut jobs = fixture.jobs(&mut store, &now);
+    for (conflicted, reused) in [(&[][..], &solved[..]), (&solved, &[])] {
+        let settling = jobs.settle(&ToSettle {
+            tree: fixture.dir.path(),
+            pull_request: 3,
+            head: COMMIT,
+            onto: FILES,
+            conflicted,
+            reused,
+        });
+        assert_eq!(settling.unwrap(), Settling::BothSidesKept);
+    }
+    let starts = fixture.os.starts();
+    let commands = starts.iter().map(|start| start.command.join(" "));
+    assert_eq!(commands.collect::<Vec<_>>(), ["only-compile", "run-suite"]);
 }
 
 #[test]
@@ -1350,6 +1542,7 @@ fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_t
         repo: lane::Repo::new(&root),
         state_dir: fixture.dir.path().to_path_buf(),
         gate_status: String::from("gate"),
+        checks_reused_with: None,
         keeps_at_most: 1 << 30,
         resolvers: Vec::new(),
         policy: Policy::default(),

@@ -85,6 +85,18 @@ pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
     Ok((!found.is_empty()).then(|| together(found)))
 }
 
+pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
+    for raw in output.split(b'\n') {
+        for line in clean::lines_in(&raw?) {
+            let lower = line.to_lowercase();
+            if lower.contains("error:") || lower.contains("error[") {
+                return Ok(Some(line.trim().to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn together(found: Vec<Found>) -> WhatFailed {
     let mut shown: Vec<Shown> = Vec::new();
     let mut printed_by_passing_tests: Vec<RangeInclusive<usize>> = Vec::new();

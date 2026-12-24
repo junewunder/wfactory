@@ -20,12 +20,21 @@ pub fn keeper_name(store: &Store) -> Result<JobName, os::BadName> {
 }
 
 fn keeper_of(store: uuid::Uuid) -> Result<JobName, os::BadName> {
+    service_of(store, "keeper")
+}
+
+pub fn planned_command_name(store: &Store, id: i64) -> Result<JobName, os::BadName> {
+    let of_the_store = service_of(store.id(), "at")?;
+    JobName::new(format!("{of_the_store}-{id}"))
+}
+
+fn service_of(store: uuid::Uuid, what: &str) -> Result<JobName, os::BadName> {
     let prefix = jobs::name_prefix(&store.to_string());
     let tail = prefix
         .strip_prefix("wf-")
         .unwrap_or(&prefix)
         .trim_end_matches('-');
-    JobName::new(format!("wf-keeper-{tail}"))
+    JobName::new(format!("wf-{what}-{tail}"))
 }
 
 pub struct KeeperService<'a> {

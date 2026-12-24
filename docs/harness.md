@@ -166,6 +166,13 @@ Everything it promises nothing about is the factory's own Rust.
   A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
   A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge before a stack with it is checked wins.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
+  With `Factory::stack_lander_checks_reused_conflicts_with` a conflict settled anew is first solved as that pull request's earlier ones were, also by a stack lander started again, and needs git 2.43.
+  A file is solved so only if each of its conflicting parts is the same as one solved before, and what was settled beside the conflicting files comes with it.
+  When that solves every file, those a `Resolver::writes_again` writes are written, and then the check named there judges the merge instead of the command, with the same exit codes, and it is no try.
+  When the check refuses it, those solutions are dropped and the command settles the whole conflict, as it also does when the check could not run.
+  Otherwise the command gets only the files left, with the others staged.
+  `conflict.reused` in the log says which files were solved so, which were left, and whether the merge compiled.
+  The solutions are forgotten once the pull request lands or closes.
   The full check judges a stack with settled merges as it does any other.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
@@ -219,6 +226,11 @@ Everything it promises nothing about is the factory's own Rust.
   That session is one of the unit's own, or an owner's that held no unit; another unit's session does not count here.
   A pass followed by a failure of the same check and command on the same files, by any unit or session, is not taken.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.
+  A submodule counts by the files in its own work tree, and so do the submodules in it: a pass on one with changed or untracked files is no commit's, so the session is told that the gate does not take it.
+  The check step reads them too, whatever `ignore` in `.gitmodules` or git's settings say: beside such files, or a submodule it cannot read, it runs nothing and gives no verdict.
+  A pass with a submodule checked out, by a session or a check step, does not answer a session where it is not, but the gate takes either, since a commit does not say which.
+  When a check step's record does not say which submodules were checked out, its pass answers no session on a tree that holds some.
+  When a session's submodule cannot be read, the files are unknown and the check runs.
   Any other change runs it again.
   A check in its own tree (`reads`) is reused by its key instead.
   When wf needs the verdict at a branch's commit, for `red_at_base` or to tell whether the branch is broken, it takes the latest pass or fail of the same check and command on any commit with the same tree.
@@ -249,6 +261,9 @@ Everything it promises nothing about is the factory's own Rust.
   If finished pull requests then wait 45 minutes for one and none lands, that run's `status` says landing has stalled and its `news --wait` wakes once.
   The stall lasts until one lands or no late one is left, so one that goes back to a lane and waits again does not wake it twice.
   So a machine that went to sleep with the stack lander shows on the others.
+- A check of the stack lander that fails on a group or on one pull request wakes `news --wait` on the machine that runs it, with the pull requests, the tests that failed or the first error, and the path of the output.
+  The parts of a split group that fail on nothing new wake nobody.
+  `status` shows the last such failure in the same words until each pull request in it passed a check of that kind, went back, was withdrawn or got a new head.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
@@ -555,6 +570,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 6. **Start lanes.**
    Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
+   A sign-in lost later stands in `status` under what waits on the owner, with the command that restores it, until a look for work succeeds.
    A factory whose own take function or program calls GitHub declares it with `Factory::needs_github_sign_in`.
    `up` with one lane, then read `status` and `news --wait` until the first units land unattended.
    To read the state in a browser away from the terminal, let a function given to `Factory::every` run the factory's own `status --page FILE` every few minutes: `executable` names the binary and `Hand::state_dir` its `--state-dir`.
@@ -578,6 +594,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
    `spent trend` compares the last hours with the day before them, so a check that costs more each day shows before anyone asks.
+   It also shows the machine's load over the last hour beside its threads, which the run's keeper reads every minute.
+   `status` shows a load above 1.5 times the threads for an hour as the standing fault `machine_overloaded`, with what used the processors, until it was below the threads for half an hour.
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.

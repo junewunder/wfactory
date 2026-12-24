@@ -34,6 +34,7 @@ mod scripted;
 mod service;
 mod show;
 mod systemd;
+mod timer;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -54,7 +55,9 @@ pub use crate::busy::{
     SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, busy_for_at_most, has_waited_long_enough, retry_while_busy,
     wait_while_busy,
 };
-pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
+pub use crate::cores::{
+    Cores, LOADAVG, ONLINE, parse_cpu_stat, parse_loadavg, parse_online, read_cores,
+};
 pub use crate::descendants::{Descendants, adopt_orphans, start_nothing_more_and_end_descendants};
 pub use crate::disk::Disk;
 pub use crate::disk_use::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};
@@ -108,6 +111,7 @@ pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
     Systemd, start_args,
 };
+pub use crate::timer::{TimedCommand, timed_service_text, timer_unit, timer_unit_text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {
@@ -229,6 +233,9 @@ pub trait Os {
         Disk::read(dir)
     }
     fn cores(&self) -> Cores;
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        Err(String::from(CPU_OF_ALL_UNSUPPORTED))
+    }
     fn memory_held(&self, name: &JobName) -> Memory;
     fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable>;
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String>;
@@ -270,11 +277,27 @@ pub trait Os {
             why: format!("{SERVICES_UNSUPPORTED}: cannot {verb} {name}"),
         })
     }
+    fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!(
+                "{SERVICES_UNSUPPORTED}: cannot set the timer {}",
+                timed.name
+            ),
+        }))
+    }
+    fn remove_timer(&self, name: &JobName) -> Result<(), InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot remove the timer {name}"),
+        }))
+    }
     fn lingering(&self) -> Lingering {
         Lingering::Unknown {
             why: String::from(SERVICES_UNSUPPORTED),
         }
     }
 }
+
+pub const CPU_OF_ALL_UNSUPPORTED: &str =
+    "this OS does not say how much processor time everything on it used";
 
 pub const SERVICES_UNSUPPORTED: &str = "this OS has no persistent services";

@@ -83,7 +83,7 @@ pub use crate::spent_jobs::{
     jobs_spent, units_spent,
 };
 pub use crate::spent_trend::{
-    Both, CheckOfAChange, CheckRuns, CheckTrend, FullCheck, MIN_WHOLE_RUNS, PeriodTrend,
+    Both, CheckOfAChange, CheckRuns, CheckTrend, FullCheck, LastHour, MIN_WHOLE_RUNS, PeriodTrend,
     RunsPerChange, Trend, trend,
 };
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};

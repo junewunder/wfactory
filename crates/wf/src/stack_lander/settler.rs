@@ -19,6 +19,7 @@ use crate::commands::open_store;
 pub struct SettlesConflicts {
     pub os: Arc<dyn Os + Send + Sync>,
     pub with: RunCheck,
+    pub checks_reused_with: Option<RunCheck>,
     pub gh: lane::Gh,
     pub repo: lane::Repo,
     pub state_dir: PathBuf,
@@ -89,6 +90,7 @@ impl SettlesConflicts {
             policy: self.policy,
             check: &self.with,
             quick_check: None,
+            reused_check: self.checks_reused_with.as_ref(),
             same_check: &[],
             env,
             output_dir: self.state_dir.join(lane::JOBS_DIR),
@@ -107,6 +109,9 @@ impl SettlesConflicts {
             .resolve_with(self.resolvers)
             .home(home);
         let mut settler = ConflictSettler::new(as_it_lands, conflicts);
+        if self.checks_reused_with.is_some() {
+            settler = settler.reuses_solutions();
+        }
         loop {
             let wait = match jobs.settles_the_next(&mut settler) {
                 Ok(Turn::Settled { .. } | Turn::LeftToItsLane { .. }) => SignedDuration::ZERO,

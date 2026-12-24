@@ -15,6 +15,8 @@ const LANES: &str = "of-a-lane";
 const OTHER: &str = "another-of-the-owner";
 const MARK: &str = "xylophone-marmalade";
 const OTHERS_MARK: &str = "bassoon-chutney";
+const REPORTED: &str = "oboe-pickle";
+const PRINTED: &str = "viola-relish";
 const EVER: &str = "36500d";
 const LANES_JOB: i64 = 70;
 const LANES_UNIT: i64 = 1;
@@ -309,7 +311,7 @@ fn transcript(session: &str, mark: &str) -> String {
 }
 
 #[test]
-fn a_forgotten_sessions_words_are_in_no_file_of_the_state_directory_while_others_write_the_log() {
+fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_its_transcript() {
     let checkout = Checkout::with_everything_kept();
     let log = wf::log_path(&checkout.state());
     let another_process = Connection::open(&log).unwrap();
@@ -353,20 +355,15 @@ fn a_forgotten_sessions_words_are_in_no_file_of_the_state_directory_while_others
     assert_eq!(checkout.listed()["left_out_on_request"], 2);
     let on_disk = files_under(&checkout.projects());
     assert_eq!(on_disk.len(), 2, "the agent app keeps its own: {on_disk:?}");
-}
 
-#[test]
-fn nothing_brings_a_forgotten_session_back_from_its_transcript() {
-    let checkout = Checkout::with_everything_kept();
-    checkout.forget(&["--session", OWNERS]);
     checkout.copy_calls(OWNERS);
     checkout.makes_a_call_a_guard_answers(OWNERS, MARK);
     let collected = checkout.collect();
+
     assert_eq!(
         (&collected["added"], &collected["left_out_on_request"]),
         (&json!(0), &json!(1))
     );
-    checkout.forget(&["--session", LANES]);
     assert_eq!(checkout.files_with(MARK), [""; 0]);
     let output = checkout
         .wfactory(&["facts", "show", OWNERS])
@@ -472,24 +469,14 @@ fn calls_copied_from_a_thread_go_with_a_session_of_it() {
 }
 
 #[test]
-fn a_dry_run_says_what_would_go_and_removes_nothing() {
+fn a_dry_run_removes_nothing_and_by_age_goes_only_what_has_nothing_recent() {
     let checkout = Checkout::with_everything_kept();
     let kept = checkout.kept();
     let would = checkout.forget(&["--all", "--dry-run"]);
     assert_eq!(would["sessions"], json!([OTHER, LANES, OWNERS]));
     assert_eq!(checkout.kept(), kept);
     assert!(!checkout.state().join(lane::FORGOTTEN_DIR).exists());
-    let mut did = checkout.forget(&["--all"]);
-    did["dry_run"] = json!(true);
-    assert_eq!(did, would);
-    for mark in [MARK, OTHERS_MARK] {
-        assert_eq!(checkout.files_with(mark), [""; 0]);
-    }
-}
 
-#[test]
-fn a_session_goes_by_age_only_when_nothing_recent_is_kept_of_it() {
-    let checkout = Checkout::with_everything_kept();
     let years_ago: Timestamp = "2020-01-01T00:00:00Z".parse().unwrap();
     Connection::open(wf::log_path(&checkout.state()))
         .unwrap()
@@ -508,10 +495,18 @@ fn a_session_goes_by_age_only_when_nothing_recent_is_kept_of_it() {
         json!([OTHER]),
         "calls of {OWNERS} were copied into the log just now"
     );
+
+    let mut did = checkout.forget(&["--all"]);
+
+    did["dry_run"] = json!(true);
+    assert_eq!(did, would);
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(checkout.files_with(mark), [""; 0]);
+    }
 }
 
 #[test]
-fn what_is_kept_is_listed_by_place_and_goes_by_itself_only_where_a_factory_says_so() {
+fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session_is_refused() {
     let checkout = Checkout::with_everything_kept();
     let kept = checkout.kept();
     let places: Vec<(&str, u64, bool)> = kept["places"]
@@ -550,11 +545,7 @@ fn what_is_kept_is_listed_by_place_and_goes_by_itself_only_where_a_factory_says_
     }
     let scheduled = answers(checkout.wfactory(&["schedule", "list", "--json"]));
     assert!(!scheduled.to_string().contains("forget"), "{scheduled}");
-}
 
-#[test]
-fn a_session_nobody_knows_is_refused_with_where_to_look() {
-    let checkout = Checkout::new();
     let refused = checkout.refuses_to_forget(&["--session", "nobody"]);
     assert!(refused.contains("facts list"), "{refused}");
     assert!(!checkout.state().join(lane::FORGOTTEN_DIR).exists());
@@ -566,26 +557,29 @@ fn is_of_the_store(file: &str) -> bool {
     file.starts_with(wf::DATABASE_FILE)
 }
 
+fn call(tool: &str, arguments: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+}
+
 struct Lanes {
     github: GitHub,
 }
 
 impl Lanes {
     fn whose_sessions_hand_in(script: &str) -> Lanes {
-        let github = GitHub::with_a_ready_issue();
+        let github = GitHub::whose_stack_gate_never_runs(support::issue());
         github
             .world
             .workers_edit_by(&format!("echo hello >> greeting.txt\n{script}"));
         Lanes { github }
     }
 
-    fn whose_session_calls(tool: &str, arguments: &Value, then: &str) -> Lanes {
+    fn whose_session_calls(calls: &[Value], then: &str) -> Lanes {
         let mut asked = support::issue();
         asked["body"] = json!("The greeting is hard to change. Readers leave before it.");
         asked["labels"] = json!([{"name": "small"}]);
-        let github = GitHub::with_issue(asked);
-        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
-        github.sessions_ask_their_server(&[call], then);
+        let github = GitHub::whose_stack_gate_never_runs(asked);
+        github.sessions_ask_their_server(calls, then);
         Lanes { github }
     }
 
@@ -641,6 +635,17 @@ impl Lanes {
             .collect()
     }
 
+    fn pieces_filed(&self) -> usize {
+        self.github.pieces("issues").as_array().unwrap().len()
+    }
+
+    fn logs_no_call_or_gather_with(&self, mark: &str) {
+        let quoting = self.events_with(mark);
+        for event in ["gather.failed", "gh.run"] {
+            assert!(!quoting.contains(&String::from(event)), "{quoting:?}");
+        }
+    }
+
     fn start_of_the_prompt_with(&self, mark: &str) -> String {
         let prompts = files_under(&self.state().join(lane::PROMPTS_DIR));
         let prompt = prompts
@@ -665,12 +670,34 @@ impl Lanes {
 }
 
 #[test]
-fn a_launched_sessions_prompt_and_report_are_in_no_file_but_the_store_once_it_is_forgotten() {
-    let lanes = Lanes::whose_sessions_hand_in(&format!("report='made it say {OTHERS_MARK}'"));
-    lanes.github.world.next_review_finds(MARK);
+fn what_sessions_were_asked_said_and_read_of_jobs_is_in_no_file_but_the_store_once_forgotten() {
+    let github = GitHub::with_a_ready_issue();
+    let world = &github.world;
+    let build = ["cargo", "build", "--workspace", "--all-targets"];
+    world.installs("cargo", "exit 0");
+    github.remembers_the_memory_of(&build);
+    world.gate_first(&format!(
+        "if [ \"$1\" = build ]; then echo {PRINTED}; exit 0; fi\necho {REPORTED}"
+    ));
+    world.gate_needs_lines(2);
+    let answers_at = world.at("answers").display().to_string();
+    let read_it = r#"job=$(grep -o 'job [0-9][0-9]*' "$answers" | head -n 1 | cut -d ' ' -f 2)
+echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","arguments":{"id":'"$job"',"wait_seconds":60}}}' | "$wf" mcp >> "$answers""#;
+    let start = call("start_job", &json!({"name": "build"}));
+    github.sessions_ask_their_server(&[start], &format!("answers='{answers_at}'\n{read_it}"));
+    let asks_and_reads = std::fs::read_to_string(world.at("edit")).unwrap();
+    world.workers_edit_by(&format!(
+        "if [ ! -f '{answers_at}' ]; then\n{asks_and_reads}fi\necho hello >> greeting.txt\nreport='made it say {OTHERS_MARK}'"
+    ));
+    world.next_review_finds(MARK);
+    let lanes = Lanes { github };
     lanes.github.works_the_issue();
     lanes.github.another_change_lands();
     lanes.github.lands_what_is_finished();
+    let answered = format!("{:?}", lanes.github.answers_of_their_server());
+    assert!(answered.contains(PRINTED), "{answered}");
+    let prompts = lanes.github.world.prompts();
+    assert!(prompts[1].1.contains(REPORTED), "{prompts:#?}");
     let begins = lanes.start_of_the_prompt_with(MARK);
     assert_eq!(lanes.events_with(&begins), ["job.launched", "os.run"]);
     for mark in [MARK, PROMPTED, OTHERS_MARK] {
@@ -683,6 +710,8 @@ fn a_launched_sessions_prompt_and_report_are_in_no_file_but_the_store_once_it_is
         (MARK, lane::PROMPTS_DIR),
         (PROMPTED, lane::PROMPTS_DIR),
         (begins.as_str(), "log.db"),
+        (REPORTED, lane::JOBS_DIR),
+        (PRINTED, lane::JOBS_DIR),
     ] {
         let before = lanes.files_with(mark);
         assert!(
@@ -691,14 +720,19 @@ fn a_launched_sessions_prompt_and_report_are_in_no_file_but_the_store_once_it_is
         );
     }
     let launched = support::logged(&lanes.state(), "job.launched").len();
-    let found_it = &lanes.ended("review.ended")[0];
 
-    lanes.forgets(found_it);
+    lanes.forgets(&lanes.ended("review.ended")[0]);
 
     for mark in [MARK, PROMPTED, OTHERS_MARK, &begins] {
         assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
     }
     assert_eq!(lanes.kept_in("prompts")["bytes"], 0);
+
+    lanes.forgets(&lanes.ended("session.ended")[0]);
+
+    for mark in [REPORTED, PRINTED] {
+        assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
+    }
     for place in ["logged-words", "job-output"] {
         let kept = lanes.kept_in(place);
         assert_eq!(kept["sessions"], 0, "{kept}");
@@ -708,29 +742,9 @@ fn a_launched_sessions_prompt_and_report_are_in_no_file_but_the_store_once_it_is
 }
 
 #[test]
-fn what_a_session_that_did_not_finish_handed_in_leaves_the_log_too() {
-    std::thread::scope(|tests| {
-        for (outcome, logged) in [
-            ("cant", vec!["transition"]),
-            ("hands-back", vec!["transition"]),
-        ] {
-            tests.spawn(move || {
-                let lanes = Lanes::whose_sessions_hand_in(&format!(
-                    "outcome={outcome}\nreport='no greeting fits {MARK}'"
-                ));
-                lanes.works_once();
-                assert_eq!(lanes.events_with(MARK), logged, "{outcome}");
-                lanes.forgets(&lanes.ended("session.ended")[0]);
-                assert_eq!(lanes.files_with(MARK), [""; 0], "{outcome}");
-            });
-        }
-    });
-}
-
-#[test]
-fn a_question_and_its_answer_stay_while_the_unit_waits_and_leave_once_it_ended() {
-    let lanes =
-        Lanes::whose_sessions_hand_in(&format!("outcome=needs\nreport='which greeting, {MARK}?'"));
+fn a_question_stays_while_its_unit_waits_and_leaves_with_answer_and_split_once_it_ended() {
+    let asks = format!("outcome=needs\nreport='which greeting, {MARK}?'");
+    let lanes = Lanes::whose_session_calls(&[], &asks);
     lanes.works_once();
     let asked = lanes.events_with(MARK);
     assert_eq!(
@@ -752,11 +766,15 @@ fn a_question_and_its_answer_stay_while_the_unit_waits_and_leave_once_it_ended()
 
     let answer = ["tracker", "answer", "1", "--note", OTHERS_MARK];
     succeeds(lanes.github.runs(&answer));
-    lanes
-        .github
-        .world
-        .workers_edit_by("outcome=cant\nreport='it is not mine to say'");
+    lanes.refuses_the_write(1);
+    let calls = [a_defect_of(PRINTED), a_split_into_pieces_of(REPORTED)];
+    lanes.github.sessions_ask_their_server(&calls, "");
     lanes.works_once();
+    let answers = lanes.github.answers_of_their_server();
+    let refused = answers.iter().map(|answer| &answer["result"]["isError"]);
+    assert_eq!(refused.collect::<Vec<_>>(), [true, false], "{answers:#?}");
+    assert_eq!(lanes.pieces_filed(), 2);
+    lanes.logs_no_call_or_gather_with(REPORTED);
     let told = lanes.ended("session.ended").pop().unwrap();
     let noted = lanes.events_with(OTHERS_MARK);
     for event in ["owner.acted", "question.resolved"] {
@@ -765,7 +783,9 @@ fn a_question_and_its_answer_stay_while_the_unit_waits_and_leave_once_it_ended()
 
     lanes.forgets(&told);
 
-    assert_eq!(lanes.files_with(OTHERS_MARK), [""; 0]);
+    for mark in [OTHERS_MARK, PRINTED, REPORTED] {
+        assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
+    }
     assert_eq!(lanes.events_with(MARK), [""; 0]);
 
     lanes.forgets(session);
@@ -773,76 +793,49 @@ fn a_question_and_its_answer_stay_while_the_unit_waits_and_leave_once_it_ended()
     assert_eq!(lanes.files_with(MARK), [""; 0]);
 }
 
-#[test]
-fn the_pieces_a_session_split_its_issue_into_leave_with_it_also_when_github_refused_one() {
+fn a_defect_of(mark: &str) -> Value {
+    call(
+        "report_defect",
+        &json!({
+            "observed": {"command": format!("greet {mark}"), "output": format!("greet: no {mark}")},
+            "reproduce": {"command": format!("greet {mark}")},
+            "expected": format!("It greets {mark}.")
+        }),
+    )
+}
+
+fn a_split_into_pieces_of(mark: &str) -> Value {
     let piece = |key: &str, reason: &str| {
         json!({
             "key": key,
-            "title": format!("Greet in {MARK} {key}"),
+            "title": format!("Greet in {mark} {key}"),
             "reason": reason,
-            "change": format!("Say {MARK} first."),
-            "doneWhen": [format!("The page says {MARK}.")]
+            "change": format!("Say {mark} first."),
+            "doneWhen": [format!("The page says {mark}.")]
         })
     };
-    let split = json!({
-        "issue": {"repo": "o/r", "number": 42},
-        "pieces": [
-            piece("one", "The greeting is hard to change."),
-            piece("two", "Readers leave before it.")
-        ]
-    });
-    std::thread::scope(|tests| {
-        for refused in [None, Some(2)] {
-            let split = &split;
-            tests.spawn(move || {
-                let lanes = Lanes::whose_session_calls("split", split, "");
-                if let Some(nth) = refused {
-                    lanes.refuses_the_write(nth);
-                }
-                lanes.works_once();
-                let filed = lanes.github.pieces("issues");
-                let expected = if refused.is_some() { 1 } else { 2 };
-                assert_eq!(filed.as_array().unwrap().len(), expected, "{filed:#}");
-                let failed = support::logged(&lanes.state(), "gather.failed");
-                assert_eq!(failed.len(), usize::from(refused.is_some()), "{failed:#?}");
-                for event in ["gather.failed", "gh.run"] {
-                    let quoting = lanes.events_with(MARK);
-                    assert!(!quoting.contains(&String::from(event)), "{quoting:?}");
-                }
-
-                lanes.forgets(&lanes.ended("session.ended")[0]);
-
-                assert_eq!(lanes.files_with(MARK), [""; 0], "refused {refused:?}");
-            });
-        }
-    });
+    let pieces = [
+        piece("one", "The greeting is hard to change."),
+        piece("two", "Readers leave before it."),
+    ];
+    call(
+        "split",
+        &json!({"issue": {"repo": "o/r", "number": 42}, "pieces": pieces}),
+    )
 }
 
 #[test]
-fn a_defect_a_session_reported_leaves_with_it_also_when_github_refused_it() {
-    let defect = json!({
-        "observed": {"command": format!("greet {MARK}"), "output": format!("greet: no {MARK}")},
-        "reproduce": {"command": format!("greet {MARK}")},
-        "expected": format!("It greets {MARK}.")
-    });
-    std::thread::scope(|tests| {
-        for refused in [false, true] {
-            let defect = &defect;
-            tests.spawn(move || {
-                let lanes = Lanes::whose_session_calls("report_defect", defect, "outcome=cant");
-                if refused {
-                    lanes.refuses_the_write(1);
-                }
-                lanes.works_once();
-                let answers = lanes.github.answers_of_their_server();
-                assert_eq!(answers[0]["result"]["isError"], refused, "{answers:#?}");
+fn a_split_leaves_with_its_session_also_when_github_refused_a_piece() {
+    let lanes = Lanes::whose_session_calls(&[a_split_into_pieces_of(MARK)], "");
+    lanes.refuses_the_write(2);
+    lanes.works_once();
+    assert_eq!(lanes.pieces_filed(), 1);
+    assert_eq!(support::logged(&lanes.state(), "gather.failed").len(), 1);
+    lanes.logs_no_call_or_gather_with(MARK);
 
-                lanes.forgets(&lanes.ended("session.ended")[0]);
+    lanes.forgets(&lanes.ended("session.ended")[0]);
 
-                assert_eq!(lanes.files_with(MARK), [""; 0], "refused {refused}");
-            });
-        }
-    });
+    assert_eq!(lanes.files_with(MARK), [""; 0]);
 }
 
 #[test]
@@ -928,6 +921,7 @@ fn what_a_session_said_of_a_merge_conflict_leaves_the_log_and_its_jobs_output() 
         tracing::info!(name: "conflict.session_ended", session, "conflict.session_ended");
         let why = format!("settle-conflict: exit 3\nCANNOT: {mark}");
         tracing::info!(name: "conflict.moved", machine = "conflict", pull_request = job, event = "not_settled", why, "conflict.moved");
+        tracing::info!(name: "conflict.reused", pull_request = job, left = "greeting.txt", compiled = false, why, "conflict.reused");
         let output = jobs::output_in(&checkout.state().join(lane::JOBS_DIR), jobs::JobId(job));
         std::fs::create_dir_all(output.parent().unwrap()).unwrap();
         std::fs::write(output, format!("CANNOT: {mark}")).unwrap();
@@ -1146,75 +1140,83 @@ fn a_target_marked(mark: &str) -> String {
     format!("-p {TARGET_PACKAGE} --test {mark}")
 }
 
-fn a_world_with_a_test_marked(mark: &str) -> GitHub {
-    let github = GitHub::with_a_ready_issue();
+fn a_world_with_tests_marked(marks: &[&str]) -> GitHub {
+    let github = GitHub::whose_stack_gate_never_runs(support::issue());
     let world = &github.world;
-    let metadata = json!({
-        "workspace_root": world.repo(),
-        "packages": [{"name": TARGET_PACKAGE, "targets": [{
+    let target = |mark: &&str| {
+        json!({
             "kind": ["test"], "name": mark, "test": true,
             "src_path": world.repo().join(format!("tests/{mark}.rs"))
-        }]}]
+        })
+    };
+    let targets: Vec<Value> = marks.iter().map(target).collect();
+    let metadata = json!({
+        "workspace_root": world.repo(),
+        "packages": [{"name": TARGET_PACKAGE, "targets": targets}]
     });
     std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
     let metadata = world.at("metadata").display().to_string();
     world.gate_first(&format!(
         "case \"$1\" in metadata) cat '{metadata}'; exit 0;; test) exit 0;; esac"
     ));
-    let target = a_target_marked(mark);
-    let test: Vec<&str> = ["cargo", "test"]
-        .into_iter()
-        .chain(target.split(' '))
-        .collect();
-    github.remembers_the_memory_of(&test);
+    for mark in marks {
+        let target = a_target_marked(mark);
+        let test: Vec<&str> = ["cargo", "test"]
+            .into_iter()
+            .chain(target.split(' '))
+            .collect();
+        github.remembers_the_memory_of(&test);
+    }
     succeeds(github.runs(&["facts", "forget", "--all"]));
     github
 }
 
 fn starts_the_test_marked(mark: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "start_job", "arguments": {"name": "test", "target": a_target_marked(mark)}
-    }})
+    call(
+        "start_job",
+        &json!({"name": "test", "target": a_target_marked(mark)}),
+    )
 }
 
 #[test]
-fn the_target_a_lanes_session_gave_a_job_leaves_with_the_session() {
+fn targets_sessions_gave_jobs_a_filed_defect_and_a_report_handed_back_leave_with_them() {
     let lanes = Lanes {
-        github: a_world_with_a_test_marked(MARK),
+        github: a_world_with_tests_marked(&[MARK, OTHERS_MARK]),
     };
-    let start = starts_the_test_marked(MARK);
-    lanes
-        .github
-        .sessions_ask_their_server(&[start], "outcome=cant");
-    assert_eq!(lanes.files_with(MARK), [""; 0]);
-    lanes.works_once();
-    let answered = format!("{:?}", lanes.github.answers_of_their_server());
-    assert!(answered.contains("started the job test"), "{answered}");
-    assert_eq!(lanes.events_with(MARK), ["job.launched", "os.run"]);
-
-    lanes.forgets(&lanes.ended("session.ended")[0]);
-
-    assert_eq!(lanes.files_with(MARK), [""; 0]);
-}
-
-#[test]
-fn the_target_a_persons_session_gave_a_job_leaves_with_the_session() {
-    let lanes = Lanes {
-        github: a_world_with_a_test_marked(MARK),
-    };
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(lanes.files_with(mark), [""; 0]);
+    }
     let mut server = lanes.github.runs(&["mcp"]);
     server.env(lane::CLAUDE_SESSION_VAR, OWNERS);
-    let told = support::told(server, &starts_the_test_marked(MARK));
+    let told = support::told(server, &starts_the_test_marked(OTHERS_MARK));
     let answered = String::from_utf8(told.stdout).unwrap();
     assert!(answered.contains("started the job test"), "{answered}");
     let started = &support::logged(&lanes.state(), "job.started_by_owner_session")[0];
     let job = started["job"].to_string();
     succeeds(lanes.github.runs(&["job", "observe", &job]));
-    assert_eq!(lanes.events_with(MARK), ["job.launched", "os.run"]);
+    assert_eq!(lanes.events_with(OTHERS_MARK), ["job.launched", "os.run"]);
 
     lanes.forgets(OWNERS);
 
-    assert_eq!(lanes.files_with(MARK), [""; 0]);
+    assert_eq!(lanes.files_with(OTHERS_MARK), [""; 0]);
+
+    lanes.github.sessions_ask_their_server(
+        &[a_defect_of(PRINTED), starts_the_test_marked(MARK)],
+        &format!("outcome=hands-back\nreport='no greeting fits {REPORTED}'"),
+    );
+    lanes.works_once();
+    let answers = lanes.github.answers_of_their_server();
+    assert_eq!(answers[0]["result"]["isError"], false, "{answers:#?}");
+    let started = answers[1].to_string();
+    assert!(started.contains("started the job test"), "{started}");
+    assert_eq!(lanes.events_with(MARK), ["job.launched", "os.run"]);
+    assert_eq!(lanes.events_with(REPORTED), ["transition"]);
+
+    lanes.forgets(&lanes.ended("session.ended")[0]);
+
+    for mark in [MARK, PRINTED, REPORTED] {
+        assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
+    }
 }
 
 #[test]
@@ -1238,6 +1240,12 @@ fn what_an_earlier_build_logged_of_jobs_and_their_targets_is_cut_from_events_and
             tracing::info!(name: "job.started_by_owner_session", owner_session = "0193abc", run = named(MARK), job = 90, "job.started_by_owner_session");
         });
         failed(91, None, OTHERS_MARK);
+        let shell = tracing::info_span!("cmd", session = OWNERS);
+        shell.in_scope(|| {
+            let planned = json!({"at": "2026-01-01T00:00:00Z", "words": ["job", "start", "--", MARK]});
+            tracing::info!(name: "transition", machine = "planned_command", id = 1, to = "planned", note = "", detail = planned.to_string(), "transition");
+            tracing::debug!(name: "owner.acted", action = "plan-command", planned_command = 1, command = format!("job start -- {MARK}"), "owner.acted");
+        });
         for (wait, mark) in [("wait-1", MARK), ("wait-2", OTHERS_MARK)] {
             let held = tracing::info_span!("cmd", session = (mark == MARK).then_some(OWNERS));
             held.in_scope(|| {
@@ -1282,45 +1290,6 @@ fn what_an_earlier_build_logged_of_jobs_and_their_targets_is_cut_from_events_and
     checkout.forget(&["--all"]);
 
     assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
-}
-
-#[test]
-fn what_a_failed_gate_and_a_job_the_session_read_printed_leaves_with_the_session() {
-    let github = GitHub::with_a_ready_issue();
-    let world = &github.world;
-    let build = ["cargo", "build", "--workspace", "--all-targets"];
-    world.installs("cargo", "exit 0");
-    github.remembers_the_memory_of(&build);
-    world.gate_first(&format!(
-        "if [ \"$1\" = build ]; then echo {OTHERS_MARK}; exit 0; fi\necho {MARK}"
-    ));
-    world.gate_needs_lines(2);
-    let start = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "start_job", "arguments": {"name": "build"}}});
-    let read_it = r#"job=$(grep -o 'job [0-9][0-9]*' "$answers" | head -n 1 | cut -d ' ' -f 2)
-echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","arguments":{"id":'"$job"',"wait_seconds":60}}}' | "$wf" mcp >> "$answers"
-echo hello >> greeting.txt"#;
-    let answers_at = world.at("answers").display().to_string();
-    github.sessions_ask_their_server(&[start], &format!("answers='{answers_at}'\n{read_it}"));
-    let lanes = Lanes { github };
-    lanes.github.works_the_issue();
-    lanes.github.lands_what_is_finished();
-    let answered = format!("{:?}", lanes.github.answers_of_their_server());
-    assert!(answered.contains(OTHERS_MARK), "{answered}");
-    let prompts = lanes.github.world.prompts();
-    assert!(prompts[1].1.contains(MARK), "{prompts:#?}");
-    for mark in [MARK, OTHERS_MARK] {
-        let before = lanes.files_with(mark);
-        assert!(
-            before.iter().any(|file| file.starts_with(lane::JOBS_DIR)),
-            "{before:?}"
-        );
-    }
-
-    lanes.forgets(&lanes.ended("session.ended")[0]);
-
-    for mark in [MARK, OTHERS_MARK] {
-        assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
-    }
 }
 
 #[test]

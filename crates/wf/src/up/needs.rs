@@ -53,9 +53,13 @@ pub fn missing_github_sign_in(host: &str) -> String {
 }
 
 pub fn no_manager(os: &dyn Os) -> Option<String> {
+    no_manager_for(os, "up", "started nothing", "keep the run")
+}
+
+pub fn no_manager_for(os: &dyn Os, command: &str, did: &str, would: &str) -> Option<String> {
     let os::Unreachable { why } = os.manager_answers().err()?;
     Some(format!(
-        "up started nothing: the user service manager that would keep the run did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run up there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
+        "{command} {did}: the user service manager that would {would} did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run {command} there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"
     ))
 }
 

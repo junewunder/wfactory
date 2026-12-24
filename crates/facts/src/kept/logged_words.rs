@@ -18,8 +18,9 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 34] = [
+pub const WORDS_IN_EVENTS: [(&str, &[&str]); 35] = [
     (CONFLICT_MOVED, &["why"]),
+    (CONFLICT_REUSED, &["why"]),
     ("gather.failed", &["why"]),
     ("gh.rate_limited", &["args"]),
     ("gh.run", &["args"]),
@@ -41,7 +42,10 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 34] = [
     ("landing.ended", &["note", "error"]),
     ("observe.failed", &["why"]),
     ("os.run", &["command", "failed"]),
-    ("owner.acted", &["latest_note", "reason", "title"]),
+    (
+        "owner.acted",
+        &["command", "latest_note", "reason", "title"],
+    ),
     ("plans.made", &["died"]),
     (PROBE_MET, &["detail"]),
     ("question.added", &["title", "options"]),
@@ -64,10 +68,18 @@ const TRANSITION: &str = "transition";
 const DETAIL: &str = "detail";
 const ALL_BUT_ITS_DETAIL: &[&str] = &["note"];
 const JOB_MACHINE: &str = "job";
+const PLANNED_COMMAND_MACHINE: &str = "planned_command";
 const SAID_ON_A_PULL_REQUEST: [&str; 2] = ["comment", "reviews"];
-const QUOTED_OF_A_JOB: [&str; 3] = ["why", jobs::PROGRAM_MISSING, jobs::PROVIDER_UNREACHABLE];
+const WORDS_OF_A_PLANNED_COMMAND: &str = "words";
+const QUOTED_IN_A_TRANSITION: [&str; 4] = [
+    "why",
+    jobs::PROGRAM_MISSING,
+    jobs::PROVIDER_UNREACHABLE,
+    WORDS_OF_A_PLANNED_COMMAND,
+];
 
 const CONFLICT_MOVED: &str = "conflict.moved";
+const CONFLICT_REUSED: &str = "conflict.reused";
 const LAUNCHES: [&str; 7] = [
     "job.found_room",
     "job.launched",
@@ -136,7 +148,10 @@ fn fields_to_cut(
     listed: &'static [&'static str],
     fields: &Value,
 ) -> &'static [&'static str] {
-    if name == TRANSITION && !is_of(JOB_MACHINE, fields) {
+    let quotes_in_its_detail = [JOB_MACHINE, PLANNED_COMMAND_MACHINE]
+        .iter()
+        .any(|machine| is_of(machine, fields));
+    if name == TRANSITION && !quotes_in_its_detail {
         ALL_BUT_ITS_DETAIL
     } else {
         listed
@@ -178,7 +193,7 @@ fn holds_one_of(keys: &[&str], detail: &str) -> bool {
 
 fn may_quote(name: &str, field: &str, words: &str) -> bool {
     if name == TRANSITION && field == DETAIL {
-        holds_one_of(&QUOTED_OF_A_JOB, words)
+        holds_one_of(&QUOTED_IN_A_TRANSITION, words)
     } else if name == PROBE_MET {
         holds_one_of(&SAID_ON_A_PULL_REQUEST, words)
     } else if [STARTED_BY_OWNER_SESSION, STARTED_BY_SESSION].contains(&name)
@@ -308,7 +323,7 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
                 .and_then(|around| around.step.as_deref())
                 .is_some_and(|step| STEPS_OF_A_SESSION.contains(&step));
         let of_unit = || unit.map_or_else(Vec::new, |unit| whose.of_unit(unit));
-        let of: Vec<OfWhom> = if name == CONFLICT_MOVED {
+        let of: Vec<OfWhom> = if [CONFLICT_MOVED, CONFLICT_REUSED].contains(&name.as_str()) {
             let sessions = whose.of_settled_conflict(event);
             let settled_by_one = !sessions.is_empty();
             settled_by_one

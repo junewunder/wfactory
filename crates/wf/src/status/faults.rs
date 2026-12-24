@@ -7,7 +7,7 @@ use strum::IntoEnumIterator;
 use tracker::{Run, Tracker};
 
 use super::queue::LaneClaims;
-use super::{NeedsTheOwner, RoomLine, Status};
+use super::{FailedLookLine, GithubSignIn, NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
@@ -21,6 +21,7 @@ const IDLE_WITH_WORK: &str = "idle_with_work";
 const FACTORY_HOLD: &str = "factory_hold";
 const QUEUE_SHORT: &str = "queue_short";
 const LANDING_STOPPED: &str = "landing_stopped";
+const MACHINE_OVERLOADED: &str = "machine_overloaded";
 const STRANDED: &str = "stranded:";
 const SIGN_IN_REFUSED: &str = "sign_in:";
 
@@ -56,6 +57,7 @@ pub(super) struct Evidence {
     outlasting: Vec<Fault>,
     stack_check: Option<lane::CannotRun>,
     settle_command: Option<lane::CannotRun>,
+    overload: Option<tracker::Overload>,
     pub(super) lane_claims: Option<LaneClaims>,
 }
 
@@ -73,6 +75,7 @@ impl Evidence {
         let mut unlanded = Vec::new();
         let mut left_the_queue = Vec::new();
         let mut lane_claims = None;
+        let mut overload = None;
         if let Some(run) = run {
             for (&seat, down) in &run.left_down {
                 let member = lane::Member::in_seat(store, seat)?;
@@ -90,6 +93,7 @@ impl Evidence {
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
+            overload = tracker::overload(store.sql()?, run.id)?;
             lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
         let mut late_and_not_over = lane::not_over(store)?;
@@ -146,6 +150,7 @@ impl Evidence {
             settle_command: lane::settle_command(store.state_dir())
                 .cannot_run()
                 .cloned(),
+            overload,
             lane_claims,
         })
     }
@@ -300,6 +305,13 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
             .filter(|_| status.run.is_some())
             .map(sign_in_refused),
     );
+    faults.extend(
+        status
+            .needs_the_owner
+            .github_sign_in
+            .as_ref()
+            .map(github_sign_in),
+    );
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
     faults.extend(evidence.stack_check.as_ref().map(stack_check));
@@ -307,6 +319,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(finished_not_landing(status));
     faults.extend(landing_stopped(status));
     faults.extend(queue_short(status));
+    faults.extend(evidence.overload.as_ref().map(machine_overloaded));
     faults.extend(evidence.outlasting.iter().cloned());
     faults
 }
@@ -416,8 +429,31 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     Some(Fault {
         key: IDLE_WITH_WORK.into(),
         since,
-        reason: format!("A running lane is idle while {work}."),
+        reason: match why_none_is_taken(status) {
+            Some(why) => format!("A running lane is idle while {work}. {why}"),
+            None => format!("A running lane is idle while {work}."),
+        },
     })
+}
+
+fn why_none_is_taken(status: &Status) -> Option<String> {
+    if let Some(full) = &status.landing_queue_full {
+        return Some(format!("The cause: {}.", full.says()));
+    }
+    status
+        .lanes
+        .iter()
+        .filter(|lane| lane.is_idle())
+        .find_map(|lane| status.failed_look_of(&lane.lane))
+        .map(FailedLookLine::cause)
+}
+
+fn github_sign_in(sign_in: &GithubSignIn) -> Fault {
+    Fault {
+        key: format!("{SIGN_IN_REFUSED}github"),
+        since: sign_in.since,
+        reason: sign_in.says(),
+    }
 }
 
 fn factory_hold(status: &Status) -> Option<Fault> {
@@ -662,6 +698,14 @@ fn settle_command(last: &lane::CannotRun) -> Fault {
             lane::CONFLICTS_WAIT_FOR_THE_COMMAND.as_mins(),
             lane::LONGEST_SETTLE_COMMAND_WAIT.as_mins()
         ),
+    }
+}
+
+fn machine_overloaded(overload: &tracker::Overload) -> Fault {
+    Fault {
+        key: MACHINE_OVERLOADED.into(),
+        since: overload.since,
+        reason: overload.says.clone(),
     }
 }
 

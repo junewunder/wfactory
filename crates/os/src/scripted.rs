@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::{
     ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak, InLine,
     InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os,
-    Promised, Reserved, Service, StartError, Unreachable, WithFiles, fence_refusal,
+    Promised, Reserved, Service, StartError, TimedCommand, Unreachable, WithFiles, fence_refusal,
     systemd_unit_env, systemd_unit_text,
 };
 
@@ -26,6 +26,8 @@ pub enum Call {
     InstallService(Service),
     ServiceEnv(JobName),
     StartService { name: JobName, restart: bool },
+    SetTimer(TimedCommand),
+    RemoveTimer(JobName),
     ManagerAnswers,
     Lingering,
     Promised,
@@ -76,6 +78,7 @@ struct Script {
     admission_wait: Duration,
     disk: Option<Result<Disk, String>>,
     cores: Option<Cores>,
+    cpu_used_by_all: Option<Duration>,
     held: BTreeMap<JobName, Memory>,
     cpu_used: BTreeMap<JobName, Duration>,
     held_folders: BTreeMap<JobName, Result<HeldFolder, String>>,
@@ -85,6 +88,7 @@ struct Script {
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
+    timers: BTreeMap<JobName, TimedCommand>,
     lingering: Option<Lingering>,
     other_factories_unnamed: bool,
 }
@@ -102,6 +106,7 @@ impl Default for Script {
             admission_wait: ADMISSION_WAIT,
             disk: None,
             cores: None,
+            cpu_used_by_all: None,
             held: BTreeMap::new(),
             cpu_used: BTreeMap::new(),
             held_folders: BTreeMap::new(),
@@ -109,6 +114,7 @@ impl Default for Script {
             peaks: BTreeMap::new(),
             with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
+            timers: BTreeMap::new(),
             lingering: None,
             other_factories_unnamed: false,
             started: BTreeMap::new(),
@@ -209,6 +215,10 @@ impl Scripted {
         self.script().hooks.on_disk = Some(Arc::new(reads));
     }
 
+    pub fn set_cpu_used_by_all(&self, used: Duration) {
+        self.script().cpu_used_by_all = Some(used);
+    }
+
     pub fn set_cores(&self, cores: Cores) {
         self.script().cores = Some(cores);
     }
@@ -284,6 +294,10 @@ impl Scripted {
                 _ => None,
             })
             .collect()
+    }
+
+    pub fn timers(&self) -> Vec<TimedCommand> {
+        self.script().timers.values().cloned().collect()
     }
 
     pub fn stops(&self) -> Vec<JobName> {
@@ -441,6 +455,12 @@ impl Os for Scripted {
         }
     }
 
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        self.script()
+            .cpu_used_by_all
+            .ok_or_else(|| format!("{NOT_SCRIPTED} how much processor time everything used"))
+    }
+
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
         let call = Call::InstallService(service.clone());
         let mut script = self.record(call.clone())?;
@@ -476,6 +496,24 @@ impl Os for Scripted {
         };
         drop(self.record(call.clone())?);
         self.service_refusal(&call)
+    }
+
+    fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
+        let call = Call::SetTimer(timed.clone());
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)?;
+        self.script()
+            .timers
+            .insert(timed.name.clone(), timed.clone());
+        Ok(())
+    }
+
+    fn remove_timer(&self, name: &JobName) -> Result<(), InstallError> {
+        let call = Call::RemoveTimer(name.clone());
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)?;
+        self.script().timers.remove(name);
+        Ok(())
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {

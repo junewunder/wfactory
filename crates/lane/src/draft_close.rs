@@ -103,7 +103,13 @@ pub(crate) fn tidy(setup: &Setup<'_>, now: Timestamp) -> Result<(), Error> {
     retry(setup.store, &site, None).map(|_| ())
 }
 
-pub(crate) fn retry(store: &Store, site: &Site<'_>, key: Option<&str>) -> Result<bool, Error> {
+#[derive(Debug)]
+pub(crate) enum Retried {
+    Clear,
+    StillOpen { why: Option<Error> },
+}
+
+pub(crate) fn retry(store: &Store, site: &Site<'_>, key: Option<&str>) -> Result<Retried, Error> {
     let units = store
         .sql()?
         .prepare(
@@ -115,25 +121,27 @@ pub(crate) fn retry(store: &Store, site: &Site<'_>, key: Option<&str>) -> Result
             row.get(0).map(UnitId)
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut clear = true;
+    let mut retried = Retried::Clear;
     for unit in units {
         if site.gh.backoff.file().is_some_and(|path| {
             crate::read_github(path)
                 .backing_off(site.gh.clock.now())
                 .is_some()
         }) {
-            return Ok(false);
+            return Ok(Retried::StillOpen { why: None });
         }
         match retry_one(store, site, unit) {
-            Ok(done) => clear &= done,
-            Err(Error::NameTaken { .. }) => clear = false,
+            Ok(true) => {}
+            Ok(false) | Err(Error::NameTaken { .. }) => {
+                retried = Retried::StillOpen { why: None };
+            }
             Err(error) => {
                 tracing::warn!(name: "fence.not_closed", unit = unit.0, why = %error, "fence.not_closed");
-                clear = false;
+                retried = Retried::StillOpen { why: Some(error) };
             }
         }
     }
-    Ok(clear)
+    Ok(retried)
 }
 
 fn retry_one(store: &Store, site: &Site<'_>, unit: UnitId) -> Result<bool, Error> {

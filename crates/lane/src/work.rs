@@ -23,7 +23,7 @@ use crate::session::{SESSION_STEP, left_work_message};
 use crate::session_build::{SessionBuildTag, session_build_place_of};
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::stop_started_jobs_past_their_limit;
-use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
+use crate::take::{LaneKind, PassedOnGithub, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK};
 use crate::workspace::{TreesHeld, hold_trees, is_work_tree_root, remove_work_tree};
@@ -1105,6 +1105,7 @@ fn take_next(
         only_key: None,
         passed_over: Some((&mut setup.watched.passed_over, setup.clock)),
         listed: Listed::default(),
+        passed_on_github: PassedOnGithub::default(),
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
@@ -1121,6 +1122,16 @@ fn take_next(
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
     };
+    let passed_on_github = std::mem::take(&mut take.passed_on_github);
+    match (&took, passed_on_github) {
+        (Ok(Took::Nothing(_)), PassedOnGithub::Failed { why }) => {
+            crate::looks::failed(setup, kind.name(), &why);
+        }
+        (Ok(Took::Nothing(Wait::QueueFull { .. } | Wait::QueueFullOnTheOwner { .. })), _)
+        | (Ok(_), PassedOnGithub::Unasked | PassedOnGithub::Failed { .. })
+        | (Err(_), _) => {}
+        (Ok(_), PassedOnGithub::Nothing) => crate::looks::succeeded(setup, kind.name()),
+    }
     let claimed = match took {
         Ok(Took::Claimed(claim)) => Ok(*claim),
         Ok(Took::Nothing(wait)) => Err(wait),
@@ -1144,11 +1155,12 @@ fn take_next(
                 error = why,
                 "lane.take_failed"
             );
+            crate::looks::failed(setup, kind.name(), &why);
             let now = setup.clock.now();
             crate::outage::began(setup, &said, now);
             return Ok((Err(Wait::Empty), None));
         }
-        Err(TakeFailed::Tracker(error)) => {
+        Err(TakeFailed::Tracker(error) | TakeFailed::GithubCall(error)) => {
             tracing::warn!(
                 name: "lane.take_failed",
                 holder = setup.settings.holder,
@@ -1156,6 +1168,7 @@ fn take_next(
                 error,
                 "lane.take_failed"
             );
+            crate::looks::failed(setup, kind.name(), &error);
             return Ok((Err(Wait::Empty), None));
         }
     };

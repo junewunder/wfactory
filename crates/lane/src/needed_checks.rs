@@ -7,10 +7,10 @@ use serde::Serialize;
 use store::Store;
 
 use crate::check::{Globs, RunCheck};
+use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
 use crate::owner::OwnerScope;
 use crate::owner_check::{EarlierRun, OwnerChecks, files_of};
-use crate::tools::tree_as_it_stands;
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 pub const PATHS_NAMED_PER_CHECK: usize = 10;
@@ -185,10 +185,10 @@ impl OwnerScope {
         repo: &Repo,
         known: &OwnerChecks,
     ) -> Result<NeededChecks, Error> {
-        Ok(self.needed_on_tree(store, os, now, repo, known)?.0)
+        Ok(self.needed_on_files(store, os, now, repo, known)?.0)
     }
 
-    pub(crate) fn needed_on_tree(
+    pub(crate) fn needed_on_files(
         &self,
         store: &mut Store,
         os: &dyn Os,
@@ -202,8 +202,8 @@ impl OwnerScope {
             ..repo.clone()
         };
         let since = here.own_changes_start_with(&git, &here.branch, "HEAD")?;
-        let tree = tree_as_it_stands(&self.checkout, &format!("{}-needed", self.server))?;
-        let changed = changed_files(&git, &self.checkout, &since, &tree)?;
+        let files = files_as_they_stand(&self.checkout, &format!("{}-needed", self.server))?;
+        let changed = changed_files(&git, &self.checkout, &since, git_tree_of(&files))?;
         let mut checks = Vec::new();
         for (index, check) in self.may_run.iter().enumerate() {
             let called_for_by: Vec<String> = changed
@@ -224,9 +224,9 @@ impl OwnerScope {
             let on_these_files = match so_far.to_hear() {
                 Some(job) => OnTheseFiles::NotHeardYet {
                     job,
-                    started_on: files_of(store, job, &tree)?,
+                    started_on: files_of(store, job, &files)?,
                 },
-                None => known.verdict_on(store, &check.run, &tree)?,
+                None => known.verdict_on(store, &check.run, &files)?,
             };
             checks.push(NeededCheck {
                 check: check.run.name.clone(),
@@ -251,7 +251,7 @@ impl OwnerScope {
             checks,
             covered_by_no_check,
         };
-        Ok((needed, tree))
+        Ok((needed, files))
     }
 }
 

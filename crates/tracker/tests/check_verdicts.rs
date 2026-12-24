@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use rusqlite::params;
 use serde_json::json;
 use store::Store;
-use tracker::{CheckVerdict, CommitTree, Tracker, UnitId};
+use tracker::{CheckVerdict, CommitTree, OnTree, Tracker, UnitId};
 use uuid::Uuid;
 
 struct Ran<'a> {
@@ -340,7 +340,7 @@ fn the_verdict_on_a_tree_is_the_latest_of_any_unit_and_never_matches_by_commit()
     let mut runs = Runs::new();
     let on = |runs: &mut Runs, tree: &str| {
         Tracker::new(&mut runs.store)
-            .verdict_on_tree("tests", &command("one"), tree)
+            .verdict_on_tree("tests", &command("one"), OnTree::in_any_checkout(tree))
             .unwrap()
             .map(|run| (run.verdict, run.unit, run.at.as_millisecond()))
     };
@@ -375,7 +375,7 @@ fn the_last_failure_on_a_tree_is_still_found_behind_a_later_pass() {
     let mut runs = Runs::new();
     let failed_at = |runs: &mut Runs, tree: &str| {
         Tracker::new(&mut runs.store)
-            .failure_on_tree("tests", &command("one"), tree)
+            .failure_on_tree("tests", &command("one"), OnTree::in_any_checkout(tree))
             .unwrap()
             .map(|run| run.at.as_millisecond())
     };
@@ -390,6 +390,45 @@ fn the_last_failure_on_a_tree_is_still_found_behind_a_later_pass() {
     }
     assert_eq!(failed_at(&mut runs, "files"), Some(30));
     assert_eq!(failed_at(&mut runs, "head"), None);
+}
+
+#[test]
+fn a_run_with_other_submodules_checked_out_neither_answers_nor_hides_one_with_the_same() {
+    let mut runs = Runs::new();
+    let ended = |runs: &mut Runs, files: Option<&str>, verdict: &str, at: i64| {
+        let mut result = json!({ "check": "tests", "tree": "files", "verdict": verdict });
+        if let Some(files) = files {
+            result["files"] = json!(files);
+        }
+        let input = json!({ "name": "tests", "command": command("one"), "commit": "head" });
+        runs.ended(&input, &result, at);
+    };
+    let same = OnTree {
+        tree: "files",
+        files: Some("files+all"),
+    };
+    let latest = |runs: &mut Runs, on: OnTree<'_>| {
+        Tracker::new(&mut runs.store)
+            .verdict_on_tree("tests", &command("one"), on)
+            .unwrap()
+            .map(|run| (run.verdict, run.at.as_millisecond()))
+    };
+    ended(&mut runs, None, "pass", 10);
+    assert_eq!(latest(&mut runs, same), None, "not known to be the same");
+    ended(&mut runs, Some("files+all"), "pass", 20);
+    ended(&mut runs, Some("files+none"), "pass", 30);
+    ended(&mut runs, Some("files+none"), "fail", 40);
+    assert_eq!(latest(&mut runs, same), Some((CheckVerdict::Pass, 20)));
+    assert_eq!(
+        latest(&mut runs, OnTree::in_any_checkout("files")),
+        Some((CheckVerdict::Fail, 40))
+    );
+    ended(&mut runs, None, "fail", 50);
+    assert_eq!(
+        latest(&mut runs, same),
+        Some((CheckVerdict::Fail, 50)),
+        "a failure that may be on the same files counts"
+    );
 }
 
 #[test]
@@ -408,7 +447,7 @@ fn a_step_that_took_an_earlier_pass_does_not_hide_a_failure_on_the_tree_since_th
             30,
         );
         let latest = Tracker::new(&mut runs.store)
-            .verdict_on_tree("tests", &command("one"), "files")
+            .verdict_on_tree("tests", &command("one"), OnTree::in_any_checkout("files"))
             .unwrap()
             .unwrap();
         assert_eq!(latest.verdict, CheckVerdict::Fail, "{reuse}");

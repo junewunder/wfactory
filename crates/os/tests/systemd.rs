@@ -467,6 +467,12 @@ fn the_machine_has_cores_and_a_one_minute_load_and_an_unreadable_load_is_unknown
         matches!(cores, Cores::Known { count, load_one_minute } if count > 0 && load_one_minute >= 0.0),
         "{cores:?}"
     );
+    let used = Systemd::new().cpu_used_by_all().unwrap();
+    assert!(used > Duration::ZERO, "{used:?}");
+    let missing = Systemd::new()
+        .with_cgroups("/nonexistent")
+        .cpu_used_by_all();
+    assert!(missing.is_err(), "{missing:?}");
     let missing = Systemd::new().with_loadavg("/nonexistent/loadavg").cores();
     assert!(matches!(missing, Cores::Unknown { .. }), "{missing:?}");
     let missing = Systemd::new()

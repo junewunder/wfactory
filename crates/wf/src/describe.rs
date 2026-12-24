@@ -198,6 +198,7 @@ pub struct Landing {
     pub stack_lander_toolchain: Option<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
     pub stack_lander_settles_conflicts_with: Option<Printable>,
+    pub stack_lander_checks_reused_conflicts_with: Option<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -637,6 +638,14 @@ impl Landing {
             rows.push(fact(
                 "settles conflicts",
                 format!("beside the stack lander's check, for the next stack: {command}"),
+            ));
+        }
+        if let Some(check) = &self.stack_lander_checks_reused_conflicts_with {
+            rows.push(fact(
+                "reused conflicts",
+                format!(
+                    "a conflict solved before is solved the same way again if this passes: {check}"
+                ),
             ));
         }
         if !self.stack_lander_takes_passes_of.is_empty() {

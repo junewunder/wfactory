@@ -86,6 +86,10 @@ impl Factory {
             lane::usage_file().as_deref(),
             *self.pause_below,
         );
+        let first_kind = self.kind_named(None)?;
+        part("looks", || {
+            shown.with_looks(&mut store, first_kind.name(), *self.queue_cap)
+        })?;
         let sleep_is_masked = || {
             os.has_time_left()
                 && crate::status::within(crate::status::SERVICE_READS.first_try, || {

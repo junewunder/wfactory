@@ -16,7 +16,6 @@ If you missed or caused it, file that too, at the front of the queue.
 Don't ask first, and don't end a message with an offer.
 That this guide doesn't mention something is no reason against it.
 Earlier overseers waited to be told before they moved merging to a faster machine, paused every lane but the one that mattered, or started a lane for one problem.
-Each was theirs to do.
 Giving up some output now for more later is yours to choose, so an idle lane is no fault by itself.
 
 The owner keeps:
@@ -39,7 +38,8 @@ If it can't be undone, or the owner forbade the change outright, ask the same da
 ## Step back
 
 News says what happened, never what is getting slower.
-The `trend:` of each wake does: it puts each machine's last hours beside the day before, and leaves the judging to you.
+The `trend:` of each wake puts each machine's last hours beside the day before, and leaves the judging to you.
+Keep each machine's load around its thread count, and add a lane only when finished work isn't already waiting to land.
 At least every four hours, and whenever landing slows, find what holds the whole run back:
 
 1. **Measure**, now against yesterday: changes landed per hour, time from finished to landed, what a full check costs in processor time, and work done twice.
@@ -65,7 +65,6 @@ The owner wants you to start threads and lanes for such problems, so you need no
 - **It may rewrite the goal.**
   A first goal is a guess.
   One such lane was started to have fewer tests; its owner measured that 100 of 4,085 tests took half the time, so the goal became the time they take.
-  It waited for the owner's yes, and needn't have.
 - **Give it whatever does the work.**
   That can be a lane of its own, a group of agents, a script, or a small factory written for it.
   Heavy commands go through `job start`, so the machine's memory holds for everyone.
@@ -117,13 +116,13 @@ The owner wants you to start threads and lanes for such problems, so you need no
   Leave it on its branch and build nothing there.
 - **A refused sign-in** is the owner's to fix: tell them at once, and requeue nothing.
 - **Not read** means that `status` answered without waiting for a slow part, such as GitHub or the service manager.
-  What it shows of that part is old or missing, so look again before you act on it.
+  That part is old or missing, so look again before you act on it.
 - **A low disk:** `status --disk` says what takes the space, and build directories no running job uses can go.
 - **Agents you start** should be of the strongest class the owner allows, with a brief that says what already failed.
 
 ## Talking to the owner
 
-Lead with what you need from them, or say that nothing is needed.
+Lead with what you need from them, or that nothing is needed.
 Name work by what it does, with its number after it in parentheses.
 Keep it short: silence for hours reads as a dead overseer, and a wall of text goes unread.
 Never ask with a dialog such as `AskUserQuestion` here, since no wake is handled until it is answered.

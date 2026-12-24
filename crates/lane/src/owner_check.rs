@@ -9,16 +9,15 @@ use store::Store;
 use tracker::UnitId;
 
 use crate::Error;
-use crate::already_passed::{EarlierPass, VerdictsOnFiles};
+use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::command::Run;
+use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
-use crate::tools::{
-    Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
-};
+use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job};
 use crate::what_failed::what_failed;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -71,7 +70,7 @@ impl OwnerChecks {
         check: &RunCheck,
         tree: &str,
     ) -> Result<OnTheseFiles, Error> {
-        let Some(latest) = VerdictsOnFiles::of(store, check, tree)?.latest() else {
+        let Some(latest) = VerdictsOnFiles::of(store, check, OnFiles::Here(tree))?.latest() else {
             return Ok(OnTheseFiles::NeverRan);
         };
         let Some(job) = latest.run.job else {
@@ -429,7 +428,7 @@ impl OwnerScope {
     }
 
     fn tree_of(&self, checkout: &Path) -> Option<String> {
-        match tree_as_it_stands(checkout, &self.server) {
+        match files_as_they_stand(checkout, &self.server) {
             Ok(tree) => Some(tree),
             Err(error) => {
                 tracing::warn!(
@@ -479,7 +478,13 @@ impl RanOn {
 
     pub(crate) fn reuse(&self) -> Reuse {
         match (&self.started_on, &self.ended_on) {
-            (Some(started_on), Some(ended_on)) if started_on == ended_on => Reuse::WhileFilesStay,
+            (Some(started_on), Some(ended_on)) if started_on == ended_on => {
+                if a_commit_can_hold(ended_on) {
+                    Reuse::WhileFilesStay
+                } else {
+                    Reuse::ByNoGateWithSubmodulesEdited
+                }
+            }
             (Some(_), Some(_)) => Reuse::FilesChanged,
             _ => Reuse::FilesUnknown,
         }

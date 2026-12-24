@@ -451,6 +451,10 @@ impl Factory {
                 .stack_lander_settles_with
                 .as_ref()
                 .map(|command| unprinted.prose(&command.name)),
+            stack_lander_checks_reused_conflicts_with: self
+                .stack_lander_checks_reused_with
+                .as_ref()
+                .map(|check| unprinted.prose(&check.name)),
         }
     }
 

@@ -57,6 +57,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --stack-lander`, on one machine only, has a run keep the stack lander",
     },
     Promise {
+        name: "a-failed-stack-check-wakes-the-overseer",
+        opening: "A check of the stack lander that fails on a group or on one pull request wakes",
+    },
+    Promise {
         name: "a-failing-keeper-is-started-less-and-less-often",
         opening: "A keeper that fails is started again after five seconds",
     },

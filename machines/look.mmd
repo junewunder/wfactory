@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> answered
+    answered --> failing: failed
+    answered --> signed_out: sign_in_missing
+    failing --> failing: failed
+    failing --> signed_out: sign_in_missing
+    failing --> answered: succeeded
+    signed_out --> failing: failed
+    signed_out --> signed_out: sign_in_missing
+    signed_out --> answered: succeeded

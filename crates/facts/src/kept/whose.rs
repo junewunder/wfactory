@@ -17,7 +17,8 @@ FROM event WHERE name IN ('worker.selected', 'session.ended', 'review.ended') OR
 const SETTLED_CONFLICTS: &str = "
 SELECT id, at, name, json_extract(fields, '$.id'), json_extract(fields, '$.tag'),
   json_extract(fields, '$.session')
-FROM event WHERE name IN ('job.launched', 'conflict.session_ended', 'conflict.moved') ORDER BY id";
+FROM event WHERE name IN ('job.launched', 'conflict.session_ended', 'conflict.moved',
+  'conflict.reused') ORDER BY id";
 
 const HAS_OPENED_SESSIONS: &str =
     "SELECT 1 FROM state.sqlite_master WHERE type = 'table' AND name = 'opened_session'";

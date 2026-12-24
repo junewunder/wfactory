@@ -87,6 +87,7 @@ machines! {
     pub mod entry;
     pub mod landing;
     pub mod landing_watch;
+    pub mod overload_watch;
     pub mod room_wait;
     pub mod reservation;
     pub mod place_in_line;
@@ -104,6 +105,7 @@ machines! {
     pub mod move_back;
     pub mod migration_route;
     pub mod stack_check;
+    pub mod failed_stack;
     pub mod conflict;
     pub mod settle_command;
     pub mod claim_hold;
@@ -115,6 +117,8 @@ machines! {
     pub mod held_watch;
     pub mod folder_wait;
     pub mod agent_call;
+    pub mod look;
+    pub mod planned_command;
 }
 
 #[cfg(test)]

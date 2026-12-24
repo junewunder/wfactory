@@ -242,3 +242,37 @@ fn the_next_status_asks_github_nothing_again_and_the_log_says_what_each_part_too
         );
     }
 }
+
+#[test]
+fn a_lane_whose_gh_is_signed_out_is_explained_by_status_until_one_look_succeeds() {
+    let github = GitHub::with_a_ready_issue();
+    has_a_running_lane(&github.world.at("state"), now());
+    let gh = github.world.at("bin/gh");
+    let signed_in = std::fs::read_to_string(&gh).unwrap();
+    github.world.installs(
+        "gh",
+        "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4",
+    );
+    let looks = || support::succeeds(github.runs(&["lane", "--name", "t", "--once"]));
+    looks();
+    let shown = answers(status(&github));
+    let failed = &shown["failed_looks"][0];
+    assert_eq!(failed["lanes"], serde_json::json!(["lane-1"]), "{shown:#}");
+    assert!(failed["since"].is_string(), "{shown:#}");
+    let why = failed["why"].as_str().unwrap();
+    assert!(why.contains("gh auth login"), "{shown:#}");
+    let idle = shown["lanes"][0]["idle"].as_str().unwrap();
+    assert!(idle.contains("gh auth login"), "{idle}");
+    assert!(!idle.contains("at its next look"), "{idle}");
+    let command = &shown["needs_the_owner"]["github_sign_in"]["command"];
+    assert_eq!(command, "gh auth login --hostname github.com", "{shown:#}");
+
+    os::write_program(&gh, signed_in).unwrap();
+    looks();
+    let shown = answers(status(&github));
+    assert!(shown["failed_looks"].is_null(), "{shown:#}");
+    assert!(
+        shown["needs_the_owner"]["github_sign_in"].is_null(),
+        "{shown:#}"
+    );
+}

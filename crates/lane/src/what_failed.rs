@@ -1,3 +1,4 @@
+use std::io::Seek;
 use std::path::Path;
 
 use failures::{Failure, WhatFailed};
@@ -8,6 +9,7 @@ use crate::check::{Judged, OUTPUT_TAIL_BYTES};
 const ANSWER_BYTES: usize = OUTPUT_TAIL_BYTES as usize;
 const TAIL_KEEPS_BYTES: usize = 1000;
 const HEADLINE_BYTES: usize = 200;
+const NAME_BYTES: usize = 200;
 const NOT_FINISHED_BYTES: usize = 600;
 const FAILURES_BYTES: usize = ANSWER_BYTES - TAIL_KEEPS_BYTES - HEADLINE_BYTES - NOT_FINISHED_BYTES;
 
@@ -52,6 +54,39 @@ pub(crate) fn what_failed(judged: &Judged, output: &Path) -> Result<Option<WhatF
             source,
         }),
     }
+}
+
+pub fn names_of_failures(output: &Path, why: &str) -> Result<Vec<String>, Error> {
+    let io = |source| Error::Io {
+        what: "read",
+        path: output.to_path_buf(),
+        source,
+    };
+    let mut file = match std::fs::File::open(output) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(vec![why.to_owned()]);
+        }
+        Err(error) => return Err(io(error)),
+    };
+    let read = failures::read(std::io::BufReader::new(&file))
+        .map_err(io)?
+        .unwrap_or_default();
+    let mut names: Vec<String> = read.failures.into_iter().map(|one| one.name).collect();
+    if names.is_empty() {
+        names = read.started_and_not_finished;
+    }
+    if names.is_empty() {
+        file.rewind().map_err(io)?;
+        let error = failures::first_error(std::io::BufReader::new(&file)).map_err(io)?;
+        names.push(error.unwrap_or_else(|| why.to_owned()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    Ok(names
+        .iter()
+        .map(|name| start_of(name, NAME_BYTES))
+        .filter(|name| seen.insert(name.clone()))
+        .collect())
 }
 
 pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: &str) -> String {
@@ -153,7 +188,7 @@ fn end_of(text: &str, bytes: usize) -> &str {
 mod tests {
     use failures::{Failure, Place, WhatFailed};
 
-    use super::{ANSWER_BYTES, TAIL_KEEPS_BYTES, failures_then_tail};
+    use super::{ANSWER_BYTES, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
 
     fn failure(name: &str, message: Vec<String>) -> Failure {
         Failure {
@@ -175,6 +210,27 @@ mod tests {
         };
         assert_eq!(failures_then_tail(None, &tail), tail);
         assert_eq!(failures_then_tail(Some(&nothing_failed), &tail), tail);
+    }
+
+    #[test]
+    fn a_failure_is_named_by_its_tests_or_else_the_first_error_or_else_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        assert_eq!(names_of_failures(&output, "exit 1").unwrap(), ["exit 1"]);
+        for (printed, named) in [
+            (
+                "test a::b ... FAILED\ntest c ... FAILED\n\nfailures:\n    a::b\n    c\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                &["a::b", "c"][..],
+            ),
+            (
+                "fine\n\u{1b}[31merror\u{1b}[0m: no such lint\nerror: later\n",
+                &["error: no such lint"],
+            ),
+            ("all quiet\n", &["exit 1"]),
+        ] {
+            std::fs::write(&output, printed).unwrap();
+            assert_eq!(names_of_failures(&output, "exit 1").unwrap(), named);
+        }
     }
 
     #[test]

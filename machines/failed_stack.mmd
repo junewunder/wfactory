@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> none_open
+    none_open --> open: fail_anew
+    open --> open: fail_anew
+    open --> open: fail_the_same
+    open --> none_open: settle

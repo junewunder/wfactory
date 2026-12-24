@@ -42,6 +42,14 @@ pub fn parse_online(text: &str) -> Result<usize, String> {
     Ok(count)
 }
 
+pub fn parse_cpu_stat(text: &str) -> Result<Duration, String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("usage_usec "))
+        .and_then(|used| used.trim().parse().ok())
+        .map(Duration::from_micros)
+        .ok_or_else(|| String::from("cpu.stat has no usage_usec with a number"))
+}
+
 pub fn read_cores(online: &Path, loadavg: &Path, limit: Duration) -> Cores {
     let (sender, receiver) = mpsc::channel();
     let files = [online.to_path_buf(), loadavg.to_path_buf()];
@@ -75,11 +83,22 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{Cores, parse_loadavg, parse_online, read_cores};
+    use super::{Cores, parse_cpu_stat, parse_loadavg, parse_online, read_cores};
 
     #[test]
     fn the_one_minute_load_is_the_first_word_of_loadavg() {
         assert_eq!(parse_loadavg("3.52 2.10 1.07 4/1234 99887\n"), Ok(3.52));
+    }
+
+    #[test]
+    fn the_processor_time_of_everything_is_usage_usec_and_is_unknown_never_zero_without_it() {
+        assert_eq!(
+            parse_cpu_stat("usage_usec 2500000\nuser_usec 1\n"),
+            Ok(Duration::from_millis(2500))
+        );
+        for text in ["", "user_usec 7\n", "usage_usec many\n"] {
+            assert!(parse_cpu_stat(text).is_err(), "{text:?}");
+        }
     }
 
     #[test]

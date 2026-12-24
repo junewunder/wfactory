@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
+use crate::cores::{Cores, LOADAVG, ONLINE, parse_cpu_stat, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::folder_lock::read_held_folder;
 use crate::followed::Followed;
@@ -27,7 +27,8 @@ use crate::show::{
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
     JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    Reserved, Service, StartError, TimedCommand, Unreachable, systemd_unit_env, systemd_unit_text,
+    timed_service_text, timer_unit, timer_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -292,6 +293,44 @@ impl Systemd {
         }
     }
 
+    fn write_unit_file(
+        &self,
+        unit: &str,
+        text: &str,
+    ) -> Result<(Installed, Option<String>), InstallError> {
+        let dir = self.unit_dir()?;
+        let path = dir.join(unit);
+        let (installed, before) = match std::fs::read_to_string(&path) {
+            Ok(found) if found == text => return Ok((Installed::Unchanged, None)),
+            Ok(found) => (Installed::Changed, Some(found)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Installed::New, None),
+            Err(error) => return Err(unit_file_error("read", &path)(error)),
+        };
+        std::fs::create_dir_all(&dir).map_err(unit_file_error("create", &dir))?;
+        let partial = dir.join(format!(".{unit}.partial"));
+        std::fs::write(&partial, text).map_err(unit_file_error("write", &partial))?;
+        std::fs::rename(&partial, &path).map_err(unit_file_error("write", &path))?;
+        Ok((installed, before))
+    }
+
+    fn ask_of_unit(&self, args: &[&str], unit: &str) -> Result<(), Unreachable> {
+        let ran = self.systemctl(args, unit)?;
+        if ran.succeeded() || ran.stderr.contains(NOT_LOADED) {
+            return Ok(());
+        }
+        Err(Unreachable {
+            why: refusal(&format!("systemctl {} {unit}", args.join(" ")), &ran),
+        })
+    }
+
+    fn enabling<'a>(&self, verb: &'a str) -> Vec<&'a str> {
+        let mut args = vec![verb, "--no-reload", "--quiet"];
+        if self.unit_dir.is_some() {
+            args.push("--runtime");
+        }
+        args
+    }
+
     fn reload(&self) -> Result<(), Unreachable> {
         let ran = self.systemctl(&[], "daemon-reload")?;
         if ran.succeeded() {
@@ -367,6 +406,15 @@ pub(crate) fn refusal(what: &str, ran: &Ran) -> String {
         |code| format!("exit code {code}"),
     );
     format!("{what} failed with {code}: {}", ran.stderr.trim())
+}
+
+fn unit_file_error(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> InstallError {
+    let path = path.to_path_buf();
+    move |error| InstallError::File {
+        what,
+        path,
+        why: error.to_string(),
+    }
 }
 
 fn quoted(path: &Path) -> String {
@@ -568,6 +616,13 @@ impl Os for Systemd {
         read_cores(&self.cores_online, &self.loadavg, self.limit)
     }
 
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        let file = self.cgroups.join("cpu.stat");
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        parse_cpu_stat(&text)
+    }
+
     fn memory_held(&self, name: &JobName) -> Memory {
         let unit = name.systemd_unit();
         match self.systemctl_reads(&["show", "-p", IN_USE_PROPERTIES], &unit) {
@@ -637,29 +692,9 @@ impl Os for Systemd {
         if service.command.is_empty() {
             return Err(InstallError::EmptyCommand(service.name.clone()));
         }
-        let dir = self.unit_dir()?;
-        let path = dir.join(service.name.systemd_unit());
-        let text = systemd_unit_text(service);
-        let file_error = |what: &'static str, path: &Path| {
-            let path = path.to_path_buf();
-            move |error: std::io::Error| InstallError::File {
-                what,
-                path,
-                why: error.to_string(),
-            }
-        };
-        let (installed, before) = match std::fs::read_to_string(&path) {
-            Ok(found) if found == text => (Installed::Unchanged, None),
-            Ok(found) => (Installed::Changed, Some(found)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Installed::New, None),
-            Err(error) => return Err(file_error("read", &path)(error)),
-        };
-        if installed != Installed::Unchanged {
-            std::fs::create_dir_all(&dir).map_err(file_error("create", &dir))?;
-            let partial = dir.join(format!(".{}.partial", service.name.systemd_unit()));
-            std::fs::write(&partial, &text).map_err(file_error("write", &partial))?;
-            std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
-        }
+        let path = self.unit_dir()?.join(service.name.systemd_unit());
+        let (installed, before) =
+            self.write_unit_file(&service.name.systemd_unit(), &systemd_unit_text(service))?;
         let must_reload = match installed {
             Installed::New => false,
             Installed::Changed => true,
@@ -667,15 +702,11 @@ impl Os for Systemd {
         };
         if must_reload && let Err(error) = self.reload() {
             if let Some(before) = before {
-                std::fs::write(&path, before).map_err(file_error("restore", &path))?;
+                std::fs::write(&path, before).map_err(unit_file_error("restore", &path))?;
             }
             return Err(error.into());
         }
-        let mut enable = vec!["enable", "--no-reload", "--quiet"];
-        if self.unit_dir.is_some() {
-            enable.push("--runtime");
-        }
-        self.unit_call(&enable, &service.name)?;
+        self.unit_call(&self.enabling("enable"), &service.name)?;
         Ok(installed)
     }
 
@@ -706,6 +737,45 @@ impl Os for Systemd {
                 why: refusal(&format!("systemctl {verb} {unit}"), &ran),
             })
         }
+    }
+
+    fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
+        if timed.command.is_empty() {
+            return Err(InstallError::EmptyCommand(timed.name.clone()));
+        }
+        let timer = timer_unit(&timed.name);
+        let (service_file, _) =
+            self.write_unit_file(&timed.name.systemd_unit(), &timed_service_text(timed))?;
+        let (timer_file, _) = self.write_unit_file(&timer, &timer_unit_text(timed))?;
+        if [service_file, timer_file].contains(&Installed::Changed) {
+            self.reload()?;
+        }
+        self.ask_of_unit(&self.enabling("enable"), &timer)?;
+        self.ask_of_unit(&["restart"], &timer)?;
+        Ok(())
+    }
+
+    fn remove_timer(&self, name: &JobName) -> Result<(), InstallError> {
+        let dir = self.unit_dir()?;
+        let timer = timer_unit(name);
+        let files = [dir.join(&timer), dir.join(name.systemd_unit())];
+        if files.iter().all(|file| !file.exists()) {
+            return Ok(());
+        }
+        self.ask_of_unit(&["stop"], &timer)?;
+        self.ask_of_unit(&self.enabling("disable"), &timer)?;
+        if let Err(error) = self.ask_of_unit(&["clean", "--what=state"], &timer) {
+            tracing::warn!(name: "os.timer_stamp_left", timer, why = error.why, "os.timer_stamp_left");
+        }
+        for file in files {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(unit_file_error("remove", &file)(error));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {

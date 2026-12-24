@@ -15,6 +15,7 @@ mod children;
 mod conflicts_again;
 mod error;
 mod exemptions;
+mod failed_stacks;
 mod fences;
 mod first_looks;
 mod flaky_tests;
@@ -36,7 +37,9 @@ mod needs;
 mod news;
 mod opened_sessions;
 mod outside;
+mod overload_watch;
 mod plan;
+mod planned_commands;
 mod play;
 mod probes;
 mod questions;
@@ -88,13 +91,15 @@ pub use crate::carried::{
     live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
-    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, RunOnTree, VerdictRun, verdict_at_commit,
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, OnTree, RunOnTree, VerdictRun,
+    verdict_at_commit,
 };
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
+pub use crate::failed_stacks::{FailedCheck, FailedStack, FailedStacks, last_failed_stack};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::first_looks::{
     Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,
@@ -128,8 +133,15 @@ pub use crate::opened_sessions::{
     SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
 pub use crate::outside::{Outside, UnderKey, under_key};
+pub use crate::overload_watch::{
+    LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
+    OverloadWatch, load_over, load_readings, overload,
+};
 pub use crate::plan::{
     DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
+};
+pub use crate::planned_commands::{
+    PlannedCommand, PlannedCommands, RUNS_LATE_BY_LESS_THAN, too_late,
 };
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
@@ -182,6 +194,7 @@ pub const STACK_LANDER_ACTOR: &str = "stack-lander";
 pub const KEEPER_ACTOR: &str = "keeper";
 pub const OWNER_ACTOR: &str = "owner";
 pub const FACTORY_ACTOR: &str = "factory";
+pub const TIMER_ACTOR: &str = "timer";
 pub const LEASE_EXPIRED: &str = "lease expired";
 pub const LANE_GONE: &str =
     "its lane was gone before the attempt ended, which says nothing about the work";

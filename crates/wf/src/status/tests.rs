@@ -1100,7 +1100,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 9] = [
+    let wakes: [(NewsKind, Change); 10] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1137,6 +1137,22 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             assert!(
                 tracker::LandingWatch::new(store)
                     .stall(run.id, &stalled, at(20))
+                    .unwrap()
+            );
+        }),
+        (NewsKind::StackCheckFailed, |store| {
+            let failed = tracker::FailedCheck {
+                check: String::from("suite"),
+                quick: false,
+                pull_requests: vec![3],
+                failures: vec![String::from("reads")],
+                job: jobs::JobId(1),
+                output: PathBuf::from("/jobs/output"),
+            };
+            let heads = BTreeMap::from([(3, String::from("a3f1c5"))]);
+            assert!(
+                tracker::FailedStacks::new(store)
+                    .failed(failed, heads, at(20))
                     .unwrap()
             );
         }),
@@ -4941,4 +4957,302 @@ fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it(
             "{field}: {goal_lane}"
         );
     }
+}
+
+const FIRST_KIND: &str = "issues";
+
+fn with_looks(store: &mut Store, second: i64, cap: u32) -> super::Status {
+    let mut shown = running_lanes(store, second);
+    shown.with_looks(store, FIRST_KIND, cap).unwrap();
+    shown
+}
+
+fn the_last_look_failed(store: &Store, signed_out_of: Option<&str>, since: i64, last: i64) {
+    let failed = lane::FailedLook {
+        since: at(since),
+        at: at(last),
+        in_a_row: 3,
+        why: String::from("gh api failed with exit code 4:\nno sign-in"),
+        signed_out_of: signed_out_of.map(String::from),
+    };
+    std::fs::write(
+        store.state_dir().join(lane::LOOKS_FILE),
+        json!({ "failed": { FIRST_KIND: failed } }).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn status_names_a_failed_look_its_error_and_the_sign_in_to_restore_until_a_look_succeeds() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 2, 1);
+    the_last_look_failed(&store, Some("git.example.test"), 20, 650);
+    let shown = with_looks(&mut store, 661, 8);
+    let since = super::clock_time(at(20));
+    let text = crate::output::Render::human(&shown);
+    for said in [
+        String::from("the last look for work of kind issues failed at"),
+        format!(
+            "3 failures in a row since {since}) and leaves lane-1, lane-2 idle: gh api failed with exit code 4: no sign-in"
+        ),
+        format!("idle: its looks for work fail since {since}: gh api failed"),
+        format!("waits on the owner:\n  since {since}, gh has no sign-in for git.example.test"),
+        String::from("gh auth login --hostname git.example.test"),
+    ] {
+        assert!(text.contains(&said), "{said:?} in\n{text}");
+    }
+    assert!(!text.contains("at its next look"), "{text}");
+    assert!(reason_of(&shown, "idle_with_work").contains("exit code 4: no sign-in"));
+    assert_eq!(
+        shown
+            .faults
+            .iter()
+            .find(|fault| fault.key == "sign_in:github")
+            .map(|fault| fault.since),
+        Some(at(20))
+    );
+
+    the_last_look_failed(&store, None, 20, 655);
+    let without = with_looks(&mut store, 661, 8);
+    assert!(without.needs_the_owner.github_sign_in.is_none());
+    assert!(reason_of(&without, "idle_with_work").contains("no sign-in"));
+
+    std::fs::write(store.state_dir().join(lane::LOOKS_FILE), "{\"failed\":{}}").unwrap();
+    let cleared = with_looks(&mut store, 661, 8);
+    let text = crate::output::Render::human(&cleared);
+    assert!(text.contains("nothing waits on the owner"), "{text}");
+    assert!(text.contains("a lane takes one at its next look"), "{text}");
+    assert!(cleared.failed_looks.is_empty());
+    assert!(!reason_of(&cleared, "idle_with_work").contains("look"));
+}
+
+#[test]
+fn a_failed_look_names_only_the_lanes_it_keeps_idle_and_is_shown_when_there_is_none() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 3, 1);
+    claimed(&mut store, "Repair parser", 2);
+    add(&mut store, "Repair printer", &[], 3);
+    the_last_look_failed(&store, Some("github.com"), 20, 650);
+    let mut shown = running_lanes(&mut store, 661);
+    shown.lanes[2].running = false;
+    shown.with_looks(&mut store, FIRST_KIND, 8).unwrap();
+    assert!(shown.lanes[0].unit.is_some());
+    assert_eq!(shown.failed_looks[0].lanes, ["lane-2"]);
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains(") and leaves lane-2 idle: gh api"), "{text}");
+    let reason = reason_of(&shown, "idle_with_work");
+    assert!(reason.contains("which leaves lane-2 idle"), "{reason}");
+
+    shown.lanes[1].running = false;
+    shown.with_looks(&mut store, FIRST_KIND, 8).unwrap();
+    assert!(shown.failed_looks[0].lanes.is_empty());
+    assert!(shown.needs_the_owner.github_sign_in.is_some());
+    let text = crate::output::Render::human(&shown);
+    assert!(text.contains("kind issues failed at"), "{text}");
+    assert!(!text.contains("and leaves"), "{text}");
+    assert!(text.contains("gh auth login --hostname github.com"));
+}
+
+#[test]
+fn a_failed_look_of_an_earlier_run_or_of_a_kind_no_lane_has_is_not_shown() {
+    let db = Db::new();
+    let mut store = db.store();
+    the_last_look_failed(&store, Some("github.com"), 20, 30);
+    assert!(with_looks(&mut store, 40, 8).failed_looks.is_empty());
+    up_with_lanes(&mut store, 1, 50);
+    assert!(with_looks(&mut store, 60, 8).failed_looks.is_empty());
+    the_last_look_failed(&store, Some("github.com"), 20, 55);
+    let mut shown = with_looks(&mut store, 60, 8);
+    assert_eq!(shown.failed_looks.len(), 1);
+    shown.with_looks(&mut store, "another", 8).unwrap();
+    assert!(shown.failed_looks.is_empty());
+    assert!(shown.needs_the_owner.github_sign_in.is_none());
+}
+
+#[test]
+fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    passes_and_waits(&mut store, "open a pull request", "merged", 1);
+    ready_to_land(&mut store, "hand over a candidate", None, 10);
+    add(&mut store, "Repair parser", &[], 11);
+    let full = with_looks(&mut store, 700, 2);
+    let held = "held by 1 open pull request and 1 candidate for the lander";
+    let text = crate::output::Render::human(&full);
+    assert!(
+        text.contains(&format!(
+            "the cap of 2 allows: the landing queue is full, {held}"
+        )),
+        "{text}"
+    );
+    assert!(full.lanes[0].idle.as_ref().unwrap().contains(held));
+    assert!(!text.contains("at its next look"), "{text}");
+    assert!(reason_of(&full, "idle_with_work").contains(held));
+    let json = serde_json::to_value(&full).unwrap();
+    assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
+    assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
+
+    let room = with_looks(&mut store, 700, 3);
+    assert!(room.landing_queue_full.is_none());
+    assert!(
+        room.lanes[0]
+            .idle
+            .as_ref()
+            .unwrap()
+            .contains("a lane takes one at its next look")
+    );
+}
+
+const THREADS: usize = 24;
+
+fn load_is(os: &os::Scripted, load: f64) {
+    os.set_cores(os::Cores::Known {
+        count: THREADS,
+        load_one_minute: load,
+    });
+}
+
+fn overload_told(status: &super::Status) -> Option<&super::Fault> {
+    status
+        .faults
+        .iter()
+        .find(|fault| fault.key == "machine_overloaded")
+}
+
+fn looks_each_minute(
+    db: &Db,
+    os: &os::Scripted,
+    minutes: std::ops::RangeInclusive<i64>,
+) -> Vec<i64> {
+    minutes
+        .filter(|minute| {
+            let second = u64::try_from(minute * 60).unwrap();
+            os.set_cpu_used_by_all(std::time::Duration::from_secs(second * 24));
+            overload_told(&keeper_looks(db, os, minute * 60)).is_some()
+        })
+        .collect()
+}
+
+fn times_overloaded(store: &Store) -> i64 {
+    store
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transition WHERE machine = 'overload_watch' AND event = 'overload'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn runs_with_tag(store: &mut Store, os: &os::Scripted, tag: String, from: i64) -> jobs::Job {
+    let output = tempfile::tempdir().unwrap();
+    let mut request = job_request("work", "/", output.path());
+    request.tag = Some(tag);
+    jobs::Jobs::new(store, os)
+        .launch(&request, "lane", at(from))
+        .unwrap()
+}
+
+#[test]
+fn an_hour_far_above_the_threads_is_told_once_with_what_used_them_until_half_an_hour_below_them() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    step(&store, (unit, attempt), lane::BUILD_STEP, "{}", 0);
+    begin_step(&store, (unit, attempt), lane::CHECK_STEP, "{}", 0);
+    let hours = |hours: f64| std::time::Duration::from_secs_f64(hours * 3600.0);
+    let merge = lane::stack_gate_job_tag(None, "abc", at(-1800));
+    let merge = runs_with_tag(&mut store, &os, merge, -1800);
+    let build = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s0"), 0);
+    let check = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s1"), 0);
+    let own_run = lane::CheckRunTag::of_check(unit, attempt, 1, 0) + "1";
+    let own_run = runs_with_tag(&mut store, &os, own_run, 0);
+    let session_build = format!("t{unit}.a{attempt}.e1.kabc.r1");
+    let session_build = runs_with_tag(&mut store, &os, session_build, 0);
+    os.set_cpu_used(&build.name, hours(7.2));
+    os.set_cpu_used(&check.name, hours(4.8));
+    os.set_cpu_used(&own_run.name, hours(2.4));
+    os.set_cpu_used(&session_build.name, hours(3.6));
+    os.set(
+        &merge.name,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: Some(at(1800)),
+            memory_peak: None,
+            cpu_ns: Some(u64::try_from(hours(4.8).as_nanos()).unwrap()),
+            timed_out: false,
+        }),
+    );
+    jobs::Jobs::new(&mut store, &os)
+        .observe(merge.id, at(1800))
+        .unwrap();
+
+    load_is(&os, 100.0);
+    assert_eq!(looks_each_minute(&db, &os, 0..=59), [0; 0]);
+    for member in jobs::Jobs::new(&mut store, &os).list(None).unwrap() {
+        if member.tag.is_some_and(|tag| tag.starts_with("run")) {
+            os.set_cpu_used(&member.name, std::time::Duration::ZERO);
+        }
+    }
+    assert_eq!(looks_each_minute(&db, &os, 60..=60), [60]);
+    let shown = keeper_looks(&db, &os, 3601);
+    let told = overload_told(&shown).unwrap();
+    assert_eq!(told.since, at(0));
+    assert_eq!(
+        told.reason,
+        "This machine's load has been above 1.5 times its 24 threads for an hour, 100.0 on average. Of the processor time used in that hour: lanes' checks 50%, sessions' jobs 25%, work outside this factory 15%, the merge check 10%. Take lanes away (`resize`) or give checks fewer slots (`machine set slots.NAME NUMBER`): more work at once only makes each check slower."
+    );
+
+    assert_eq!(looks_each_minute(&db, &os, 61..=70).len(), 10);
+    load_is(&os, 30.0);
+    assert_eq!(
+        looks_each_minute(&db, &os, 71..=110).len(),
+        40,
+        "a load between the threads and the limit clears nothing"
+    );
+    load_is(&os, 20.0);
+    assert_eq!(
+        looks_each_minute(&db, &os, 111..=145),
+        (111..=140).collect::<Vec<_>>()
+    );
+    assert_eq!(times_overloaded(&store), 1);
+
+    load_is(&os, 100.0);
+    assert_eq!(looks_each_minute(&db, &os, 146..=206), [206]);
+    assert_eq!(times_overloaded(&store), 2);
+}
+
+#[test]
+fn a_short_peak_a_break_in_the_hour_or_an_unread_load_is_no_overload() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    load_is(&os, 100.0);
+    assert_eq!(looks_each_minute(&db, &os, 0..=50), [0; 0]);
+    load_is(&os, 36.0);
+    assert_eq!(looks_each_minute(&db, &os, 51..=51), [0; 0]);
+    load_is(&os, 100.0);
+    assert_eq!(
+        looks_each_minute(&db, &os, 52..=100),
+        [0; 0],
+        "a load at the limit is not above it and starts the hour again"
+    );
+    assert_eq!(
+        looks_each_minute(&db, &os, 110..=165),
+        [0; 0],
+        "nobody read the load for ten minutes"
+    );
+    os.set_cores(os::Cores::Unknown {
+        why: String::from("no load here"),
+    });
+    assert_eq!(looks_each_minute(&db, &os, 166..=240), [0; 0]);
+    assert_eq!(times_overloaded(&store), 0);
 }

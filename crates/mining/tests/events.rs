@@ -92,7 +92,8 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 207] = [
+    "at.timer_left: it finds its command ended and runs nothing",
     "awake.not_held",
     "awake.not_needed",
     "branch.lander_probe_failed",
@@ -114,6 +115,8 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
     "cmd.end",
     "conflict.goes_to_its_lane",
     "conflict.illegal",
+    "conflict.solution_not_forgotten",
+    "conflict.solution_not_kept",
     "copy.not_removed",
     "copy.tree_kept",
     "down.keeper_not_started",
@@ -159,6 +162,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
     "keeper.failed",
     "keeper.failed_starts_still_counted: the service manager still counts this keeper's earlier failed starts, so it may wait minutes before it starts the keeper again",
     "keeper.landings_unread",
+    "keeper.load_unread",
     "keeper.on_down_failed",
     "keeper.stopped",
     "keeper.tidy_failed",
@@ -183,6 +187,8 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
     "lane.take_failed",
     "lane.take_waits_out_github",
     "lane.waits_out_an_outage",
+    "look.moved",
+    "look.not_kept",
     "mcp.build_passed_over",
     "mcp.copies_not_removed",
     "mcp.left_jobs_not_stopped",
@@ -201,6 +207,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
     "os.jobs_slice_refused",
     "os.place_in_line_left",
     "os.reservation_left",
+    "os.timer_stamp_left",
     "overlap.pull_request_unread",
     "overlap.unit_unread",
     "plan_try.not_kept",
@@ -235,6 +242,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 199] = [
     "stack_lander.did_not_say_it_runs",
     "stack_lander.did_not_say_what_is_checked",
     "stack_lander.dropped_tip_not_fetched",
+    "stack_lander.failures_not_forgotten",
     "stack_lander.gated",
     "stack_lander.gates_it_not_written_again",
     "stack_lander.ignored_files_not_removed",
@@ -400,6 +408,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("a tool's answer beside a copy of the files, removed with the copy"),
     ),
     (
+        "crates/lane/src/files_here.rs",
+        Words::NotKept("a copy of git's index"),
+    ),
+    (
         "crates/lane/src/issue_titles.rs",
         Words::NotKept("titles of GitHub's issues"),
     ),
@@ -420,10 +432,6 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the paths a review changed"),
     ),
     ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
-    (
-        "crates/lane/src/tools.rs",
-        Words::NotKept("a copy of git's index"),
-    ),
     (
         "crates/os/src/systemd.rs",
         Words::NotKept("the unit file of a service"),

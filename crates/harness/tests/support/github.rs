@@ -31,6 +31,16 @@ impl GitHub {
     fn with_issue_in(world: World, asked: Value) -> GitHub {
         let github = GitHub { world };
         github.remembers_a_small_stack_gate();
+        github.answers_for(asked)
+    }
+
+    pub fn whose_stack_gate_never_runs(asked: Value) -> GitHub {
+        let world = World::new();
+        GitHub { world }.answers_for(asked)
+    }
+
+    fn answers_for(self, asked: Value) -> GitHub {
+        let github = self;
         github.keeps_no_memory_back();
         github.answers_ssh();
         github.answers_gh(asked);
