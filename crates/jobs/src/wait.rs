@@ -151,6 +151,7 @@ macro_rules! waits_for_room {
             margin = room.margin().max(incoming_margin),
             left = room.left_with(incoming_margin),
             slots = said.request.slots.join(","),
+            in_line = said.wait.place.is_some(),
             waited_ms = said.waited_ms,
             why = %said.no_room,
             "job.waits_for_room"
@@ -247,8 +248,9 @@ impl<'w> WaitForRoom<'w> {
             return;
         }
         self.is_named_at(refused.now());
+        let since = self.began.unwrap_or(refused.now());
         if let Ok(wait) = JobName::new(self.id.clone()) {
-            self.place = refused.takes_its_place(self.place.take(), wait, admission);
+            self.place = refused.takes_its_place(self.place.take(), wait, since, admission);
             self.asked_for_its_slots = Some(refused.asked_at());
             self.is_next = refused.is_next();
         }

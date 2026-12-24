@@ -414,15 +414,18 @@ impl<'a> Jobs<'a> {
             None => EarlierRuns::default(),
         };
         let mut size = Size::of(request.memory_needed, earlier.peak);
-        let refused = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
-            Error::NoRoom(Box::new(NoRoom {
+        let no_room = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
+            Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: size.expected().cloned(),
                 slots: request.slots.clone(),
                 room,
                 standing,
                 lock_busy,
-            }))
+            })
+        };
+        let refused = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
+            Error::NoRoom(no_room(size, room, standing, lock_busy))
         };
         let without_promises = |disk, unseen: Option<String>| Room {
             disk,
@@ -487,13 +490,14 @@ impl<'a> Jobs<'a> {
         let asking = Asking::of(request, &self.prefix, before, &room.line, now);
         let standing = room.standing(&asking, &size, &request.slots);
         if room.refuses(size.declared(), &request.slots) || standing.lets_others_go_first() {
+            let no_room = no_room(&size, room, standing, None);
             if let Some(wait) = wait {
                 wait.stands_in_line(
                     &admission,
-                    asking.refused(request, earlier.peak, &room, &standing, now),
+                    asking.refused(request, earlier.peak, &no_room, now),
                 );
             }
-            return Err(refused(&size, room, standing, None));
+            return Err(Error::NoRoom(no_room));
         }
         took_up_its_rested_place(&admission, &room.line, &asking);
         let is_counted = size.expected().is_some() || !request.slots.is_empty();

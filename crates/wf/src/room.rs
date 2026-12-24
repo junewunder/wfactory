@@ -28,6 +28,8 @@ pub struct Waiting {
     pub pid: Option<u32>,
     pub why: String,
     pub in_line: Vec<PlaceFor>,
+    #[serde(skip)]
+    pub said_in_line: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -99,7 +101,10 @@ fn at(event: &logdb::EventRow) -> Timestamp {
 }
 
 fn why(event: &logdb::EventRow) -> String {
-    let why = text(event, "why");
+    without_no_room(text(event, "why"))
+}
+
+fn without_no_room(why: &str) -> String {
     why.strip_prefix("no room: ").unwrap_or(why).to_owned()
 }
 
@@ -143,6 +148,11 @@ pub fn waiting_among(
                     .and_then(|pid| u32::try_from(pid).ok()),
                 why: why(beat),
                 in_line: Vec::new(),
+                said_in_line: beat
+                    .fields
+                    .get("in_line")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             },
         );
     }
@@ -153,6 +163,45 @@ pub fn waiting_among(
         .into_values()
         .filter(|waiting| waiting.pid.is_none_or(process_runs))
         .collect();
+    waiting.sort_by(|a, b| (a.since, &a.wait).cmp(&(b.since, &b.wait)));
+    waiting
+}
+
+fn waiting_as_the_line_stands(logged: Vec<Waiting>, room: &Room, own_prefix: &str) -> Vec<Waiting> {
+    let mut waiting: Vec<Waiting> = room
+        .line
+        .iter()
+        .filter(|ticket| !ticket.resting)
+        .filter_map(|ticket| {
+            let said = ticket.said.as_ref()?;
+            (said.factory == own_prefix).then(|| Waiting {
+                wait: ticket.wait.to_string(),
+                argv: said.argv.clone(),
+                dir: said.dir.clone(),
+                tag: said.tag.clone(),
+                since: said.since,
+                last_heard: ticket.heard_at,
+                pid: Some(said.pid),
+                why: without_no_room(&said.why),
+                in_line: Vec::new(),
+                said_in_line: true,
+            })
+        })
+        .collect();
+    for seen in logged {
+        let is_listed = waiting.iter().any(|listed| listed.wait == seen.wait);
+        let stands = room
+            .line
+            .iter()
+            .any(|ticket| !ticket.resting && ticket.wait.as_str() == seen.wait);
+        let its_place_is_over = seen.said_in_line && !stands && room.unseen.is_none();
+        if !is_listed && !its_place_is_over {
+            waiting.push(seen);
+        }
+    }
+    for waiting in &mut waiting {
+        waiting.in_line = room.places_of(&waiting.wait);
+    }
     waiting.sort_by(|a, b| (a.since, &a.wait).cmp(&(b.since, &b.wait)));
     waiting
 }
@@ -270,15 +319,14 @@ impl RoomShown {
         cores: Cores,
         admits: &Admits,
         queue: Result<Queue, String>,
+        own_prefix: &str,
         now: Timestamp,
     ) -> RoomShown {
         let (mut queue, waiting_unread) = match queue {
             Ok(queue) => (queue, None),
             Err(why) => (Queue::default(), Some(why)),
         };
-        for waiting in &mut queue.waiting {
-            waiting.in_line = room.places_of(&waiting.wait);
-        }
+        queue.waiting = waiting_as_the_line_stands(queue.waiting, &room, own_prefix);
         let slots = room
             .slots
             .iter()
@@ -601,8 +649,8 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
     use os::{
-        Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, MemoryHeld, Promised, Ticket,
-        WithFiles,
+        Admits, Cores, EarlierPeak, HeldPeak, JobName, Memory, MemoryHeld, Promised, SaidInLine,
+        Ticket, WithFiles,
     };
 
     use serde_json::json;
@@ -629,6 +677,7 @@ mod tests {
             memory_reserve: 3 * GIB,
             disk_refuses: false,
             memory_held: None,
+            said: None,
         }
     }
 
@@ -668,7 +717,7 @@ mod tests {
         };
         let now = Timestamp::UNIX_EPOCH;
         let admits = Admits::WithTheMachine;
-        let shown = RoomShown::new(busy, cores, &admits, Ok(Queue::default()), now)
+        let shown = RoomShown::new(busy, cores, &admits, Ok(Queue::default()), "wf-1-", now)
             .naming(elsewhere)
             .human();
         assert!(
@@ -801,6 +850,7 @@ mod tests {
                 pid: Some(4242),
                 why: String::from("it needs 4.0 GiB free, and 2.5 GiB is left to admit into"),
                 in_line: Vec::new(),
+                said_in_line: true,
             }],
             refused: vec![Refused {
                 argv: String::from(r#"["fan", "part-9"]"#),
@@ -813,7 +863,15 @@ mod tests {
             }],
         };
         assert_eq!(
-            RoomShown::new(room, cores, &Admits::WithTheMachine, Ok(queue), now).human(),
+            RoomShown::new(
+                room,
+                cores,
+                &Admits::WithTheMachine,
+                Ok(queue),
+                "wf-1-",
+                now
+            )
+            .human(),
             r#"available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
 held back for running jobs that named a need: 5.5 GiB
@@ -877,6 +935,7 @@ gpu    unset, admits all  -         0"#
             },
             &Admits::WithTheMachine,
             Ok(Queue::default()),
+            "wf-1-",
             now,
         );
         let human = shown.human();
@@ -927,7 +986,8 @@ gpu    unset, admits all  -         0"#
             load_one_minute: 10.5,
         };
         let queue = Ok(Queue::default());
-        let shown = RoomShown::new(room, cores, &Admits::WithTheMachine, queue, now).human();
+        let shown =
+            RoomShown::new(room, cores, &Admits::WithTheMachine, queue, "wf-1-", now).human();
         assert!(
             shown.contains("1.0 GiB    it has peaked at 5.0 GiB (the files the system keeps in memory for it are counted too, as what it holds without them cannot be read: cannot read memory.stat)"),
             "{shown}"
@@ -984,6 +1044,7 @@ gpu    unset, admits all  -         0"#
             cores,
             &Admits::WithTheMachine,
             Ok(Queue::default()),
+            "wf-1-",
             now,
         )
         .human();
@@ -1024,6 +1085,83 @@ gpu    unset, admits all  -         0"#
                 "why": "no room: it needs 4.0 GiB free",
             }),
         )
+    }
+
+    #[test]
+    fn a_job_that_takes_or_leaves_its_place_between_two_steps_is_waiting_and_in_line_or_neither() {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let of_factory = |wait: &str, factory: &str| Ticket {
+            said: Some(SaidInLine {
+                factory: factory.to_owned(),
+                pid: 7,
+                argv: String::from(r#"["fan", "part"]"#),
+                dir: String::from("/work"),
+                tag: None,
+                since: now,
+                why: String::from("no room: the slot heavy is full"),
+            }),
+            ..in_line_for_heavy(wait, now)
+        };
+        let shown = |line: Vec<Ticket>, logged: &[logdb::EventRow], unseen: Option<&str>| {
+            let room = Room {
+                disk: os::Disk {
+                    free: 90 * GIB,
+                    total: 900 * GIB,
+                }
+                .into(),
+                available: Memory::Known { bytes: 16 * GIB },
+                reserve: 0,
+                promised: Vec::new(),
+                in_use_by_jobs: 0,
+                slots: vec![Slot {
+                    name: String::from("heavy"),
+                    capacity: Some(1),
+                    held_by: vec![JobName::new("wf-1-4").unwrap()],
+                }],
+                line,
+                unseen: unseen.map(str::to_owned),
+            };
+            let cores = Cores::Unknown {
+                why: String::from("made up"),
+            };
+            let queue = Queue {
+                waiting: waiting_among(logged, &[], &|_| true),
+                refused: Vec::new(),
+            };
+            let admits = Admits::WithTheMachine;
+            let shown = RoomShown::new(room, cores, &admits, Ok(queue), "wf-1-", now);
+            let waiting = waits(&shown.waiting).join(" ");
+            (waiting, shown.slots[0].in_line)
+        };
+        let both = (String::from("a"), 1);
+        let neither = (String::new(), 0);
+        let said_in = |in_line: bool| {
+            let mut beat = beat(1, 0, "a", "/work", 0);
+            beat.fields["in_line"] = json!(in_line);
+            [beat]
+        };
+        let own = || vec![of_factory("a", "wf-1-")];
+
+        assert_eq!(shown(own(), &[], None), both, "placed, not yet logged");
+        assert_eq!(shown(own(), &said_in(true), None), both);
+        assert_eq!(
+            shown(Vec::new(), &said_in(true), None),
+            neither,
+            "it had its turn, which is not yet logged"
+        );
+
+        let listed_alone = (String::from("a"), 0);
+        assert_eq!(
+            shown(Vec::new(), &said_in(false), None),
+            listed_alone,
+            "a job that waits for memory alone is in no line"
+        );
+        assert_eq!(
+            shown(Vec::new(), &said_in(true), Some("the line is unread")),
+            listed_alone
+        );
+        let others = vec![of_factory("b", "wf-2-")];
+        assert_eq!(shown(others, &[], None), (String::new(), 1));
     }
 
     fn waits(waiting: &[Waiting]) -> Vec<&str> {

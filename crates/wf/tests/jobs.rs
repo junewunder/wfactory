@@ -737,6 +737,46 @@ fn real_jobs_come_and_go_unseen_by_a_test_whose_own_jobs_wait_for_each_other() {
 }
 
 #[test]
+fn a_job_in_a_slots_line_is_listed_as_waiting_before_the_log_says_that_it_waits() {
+    let machine = StandInMachine::with_one_place();
+    let world = tempfile::tempdir().unwrap();
+    let mut factory = Factory::new();
+    let start = machine.command(world.path(), &factory, &START);
+    machine.takes_the_place(&mut factory, start);
+    let mut waiting = machine
+        .command(world.path(), &factory, &START)
+        .args(["--wait", "1m", "--slot", &machine.slot])
+        .args(["--", "sleep", "60"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the second start to say that it waits", || {
+        (logged(&factory, "job.waits_for_room").len() == 1).then_some(())
+    });
+    let mut log = Connection::open(factory.state_dir().join("log.db")).unwrap();
+    log.busy_handler(Some(os::retry_while_busy)).unwrap();
+    let unsaid = log.execute("DELETE FROM event WHERE name = 'job.waits_for_room'", []);
+    assert_eq!(unsaid.unwrap(), 1);
+
+    let room = machine
+        .command(world.path(), &factory, &["--json", "job", "room"])
+        .output()
+        .unwrap();
+    waiting.kill().unwrap();
+    waiting.wait().unwrap();
+    let room = json(&room);
+    assert_eq!(room["slots"][0]["in_line"], 1, "{room}");
+    let listed = room["waiting"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{room}");
+    assert_eq!(listed[0]["argv"], r#"["sleep", "60"]"#);
+    assert_eq!(
+        listed[0]["in_line"],
+        serde_json::json!([{"slot": machine.slot, "place": 1, "of": 1}])
+    );
+}
+
+#[test]
 fn a_job_that_waits_for_a_slot_starts_once_another_factory_raises_the_slots_limit() {
     let machine = StandInMachine::with_one_place();
     let world = tempfile::tempdir().unwrap();
