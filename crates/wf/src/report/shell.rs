@@ -46,28 +46,28 @@ struct VariableUse {
 pub type Variables = BTreeMap<String, String>;
 
 impl Word {
-    fn parts<'a>(&'a self, variables: &'a Variables) -> Vec<Part<'a>> {
+    fn parts<'a>(&'a self, variables: &'a Variables) -> Vec<WordPart<'a>> {
         let mut parts = Vec::new();
         let mut copied = 0;
         for used in &self.variables {
             if let Some(value) = variables.get(&used.name) {
-                parts.push(Part::Whole(&self.text[copied..used.at.start]));
+                parts.push(WordPart::Whole(&self.text[copied..used.at.start]));
                 parts.push(if used.in_double_quotes {
-                    Part::Whole(value)
+                    WordPart::Whole(value)
                 } else {
-                    Part::SplitBySh(value)
+                    WordPart::SplitBySh(value)
                 });
                 copied = used.at.end;
             }
         }
-        parts.push(Part::Whole(&self.text[copied..]));
+        parts.push(WordPart::Whole(&self.text[copied..]));
         parts
     }
 
     fn expanded(&self, variables: &Variables) -> String {
         self.parts(variables)
             .into_iter()
-            .map(|(Part::Whole(text) | Part::SplitBySh(text))| text)
+            .map(|(WordPart::Whole(text) | WordPart::SplitBySh(text))| text)
             .collect()
     }
 
@@ -76,8 +76,8 @@ impl Word {
         let mut word = self.quoted.then(String::new);
         for part in self.parts(variables) {
             let pieces: Vec<&str> = match part {
-                Part::Whole(text) => vec![text],
-                Part::SplitBySh(value) => value.split(SH_SPLITS_AT).collect(),
+                WordPart::Whole(text) => vec![text],
+                WordPart::SplitBySh(value) => value.split(SH_SPLITS_AT).collect(),
             };
             for (at, piece) in pieces.into_iter().enumerate() {
                 if at > 0 {
@@ -95,7 +95,7 @@ impl Word {
 
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
 
-enum Part<'a> {
+enum WordPart<'a> {
     Whole(&'a str),
     SplitBySh(&'a str),
 }
