@@ -1,0 +1,59 @@
+id = "E-007"
+name = "a minimal setup against today's"
+status = "closed"
+goal = "junewunder/wfactory#658"
+question = "On past assignments held out from tuning, does a worker given only the assignment, the gate and the rules no check holds land worse work than one given everything this factory gives today, and what does each cost?"
+baseline = "The arm current: every ground rule, the jobs, all first inputs and the up-front guides, as a lane of this build gives them. Both arms keep the whole gate, `cargo xtask check`, in the session and after it, since the cases' bases are older than the shorter check lanes on some machines now run."
+change = "The arm minimal: the assignment, the same gate and the rules no check can hold, and nothing else. Same worker, model, effort, time limit and review."
+cases = [
+    "issue-439",
+    "issue-443",
+    "issue-506",
+    "issue-518",
+    "issue-594",
+    "issue-742",
+    "issue-770",
+    "issue-926",
+]
+session_budget = 130
+stop_rule = "After four cases under both arms: stop if minimal fails two or more that current passes, if it is as good but saves under a quarter of the cost, or if the log cost ratios spread by more than 0.35. Else run the other four. Stop whenever four cases have flipped to fail. The whole rule is on issue #658."
+outcome = "inconclusive"
+learned = [
+    "Both setups passed the sealed check of all four cases tried, each in one work session and one review.",
+    "The minimal setup cost 8% less at list price (cost ratios 0.76, 0.92, 1.02 and 1.03), under the quarter set beforehand as worth a change, so the second half did not run.",
+    "Five of nine trials read no verdict because the worker asked GitHub for an issue its own refers to; every such call was refused, so the sealed check was counted, for both arms alike.",
+]
+uncertain = "Four cases put the cost ratio anywhere from 0.74 to 1.16, and with every trial passing they say nothing about which setup does better on harder work."
+next = "Keep today's setup. Compare setups again only on cases that some trials fail, and look for savings in what a session does rather than in what it is told."
+sessions_used = 18
+design_fingerprint = "3070b8aa943028f7dabd18a517782a5829dc9e421be486408708d744f9e6fc01"
+
+[[trial_counts]]
+arm = "current"
+trials = 4
+passes = 2
+fails = 0
+no_verdict = 2
+sessions = 8
+
+[[trial_counts]]
+arm = "minimal"
+trials = 5
+passes = 2
+fails = 0
+no_verdict = 3
+sessions = 10
+
+[usage]
+trials = 9
+trials_without_usage = 0
+input_tokens = 1391152
+cached_input_tokens = 9797946
+output_tokens = 165530
+
+[arms]
+baseline = "current"
+changed = "minimal"
+repeats = 1
+compare_whole_arms = true
+max_cases_flipped_to_fail = 4
