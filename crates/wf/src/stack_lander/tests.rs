@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
     Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG,
-    StackLander, ToGate, stack_gate_tag,
+    StackLander, StackRound, ToGate, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{GateJobs, KeptBy, NOT_SET_UP, hold, land};
 use crate::cli::StackLanderArgs;
-use crate::output::Output;
+use crate::output::{Output, Render};
 
 const TERM: i32 = 15;
 const COMMIT: &str = "a3f1c5";
@@ -890,4 +890,14 @@ fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_pa
         assert_eq!(round.landed.len(), 1, "{round:?}");
         assert_eq!(fixture.os.starts().len() - before, gates, "{command}");
     }
+}
+
+#[test]
+fn a_round_says_why_a_pull_request_whose_file_could_not_be_written_again_was_left_out() {
+    let round = StackRound {
+        not_written_again: [(7, String::from("`make list` ended with exit 2"))].into(),
+        ..StackRound::default()
+    };
+    assert!(!round.did_nothing());
+    assert_eq!(round.human(), "left out #7: `make list` ended with exit 2");
 }

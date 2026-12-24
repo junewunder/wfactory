@@ -33,6 +33,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A unit that holds a commit the default branch once had and no longer has does not land",
     },
     Promise {
+        name: "an-undo-takes-out-one-unit",
+        opening: "`tracker undo ID --note WHY` takes what one landed unit changed out of the branch",
+    },
+    Promise {
         name: "a-check-runs-once",
         opening: "A check runs once on the same files for a unit",
     },

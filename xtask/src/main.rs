@@ -39,6 +39,7 @@ const VERBS: &[Verb] = &[
     Verb::new("ledger", print_ledger),
     Verb::new("lint", lint),
     Verb::new("api", api_notes::write),
+    Verb::new("api-listing", api_notes::write_listing),
     Verb::new("worth", worth::run),
 ];
 
