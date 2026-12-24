@@ -21,14 +21,16 @@ up) if test -f in-flight; then
     exit 1
   fi
   echo "$@" >> starts; touch running;;
-status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
+status) if test -f slow; then echo looked >> slow-looks; exec sleep 60; fi
+  if test -f partial; then partial=,$(cat partial); else partial=; fi
+  if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
   if test -f silent-since; then silent='"'$(cat silent-since)'"'; else silent=null; fi
   if test -f attended; then attended='{"by":"'$(cat attended)'","unattended_since":'"$silent"'}'; else attended=null; fi
   if test -f needs; then needs=$(cat needs); else needs='{}'; fi
   if test -f goal-lanes; then goal_lanes=$(cat goal-lanes); else goal_lanes='[]'; fi
   if test -f waiting; then waiting=$(cat waiting); else waiting='[]'; fi
-  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"goal_lanes":'"$goal_lanes"',"counts":{"claimed":1}}';;
+  echo '{"run":'"$run"',"attended":'"$attended"',"faults":'"$faults"',"needs_the_owner":'"$needs"',"waits":{"waiting":'"$waiting"'},"lanes":[{"lane":"lane-1","unit":5,"running":true}],"goal_lanes":'"$goal_lanes"',"counts":{"claimed":1}'"$partial"'}';;
 spent) echo "$@" >> spent-args
   if test -f hangs; then sleep 60; fi
   if test -f trend; then cat trend; else echo "2026-12-19T01:58:30Z INFO opened" >&2; echo "error: unrecognized subcommand 'trend'" >&2; echo >&2; echo "Usage: factory spent" >&2; exit 2; fi;;
@@ -46,6 +48,7 @@ news) echo "$@" >> news-args
     echo "error: cannot read stored news" >&2; exit 1;;
   move) mv ./factory ./moved; sleep 60;;
   disconnect) touch disconnected; sleep 60;;
+  drop) : > slow-looks; while [ $(wc -l < slow-looks) -lt 3 ]; do sleep .1; done; echo "ssh: connection lost" >&2; exit 255;;
   summary) echo '{"after":"x","cursor":"'$me'-summary","woke":false,"items":[{"tier":"summary","kind":"landed","unit":36}]}';;
   wake) echo '{"after":"x","cursor":"'$me'-woke","woke":true,"items":[
     {"tier":"summary","kind":"landed","at":"2026-12-19T00:45:57.487Z","unit":36,"title":"Tidy the parser","says":"landed 4011d75"},
@@ -613,6 +616,61 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('quiet', 'quiet')
         assert 'standing faults not read' in out and 'cleared' not in out and out.splitlines()[-1] == 'woke: time', out
         assert told()['other'] == ['low_disk', 'left_down:lane-2'], 'an unread status clears nothing'
+
+        (root/'other'/'slow').touch()
+        too_long = 'status took too long: no answer within 2 seconds'
+
+        def wait_on_slow(mode):
+            for folder in (root, root/'other'):
+                (folder/'mode').write_text(mode)
+            return before_guide(inside('bridge.STATUS_LIMIT = 2; bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
+
+        (root/'mode').write_text('quiet')
+        (root/'other'/'mode').write_text('quiet')
+        out = before_guide(inside('bridge.STATUS_LIMIT = 2; bridge.wait(1)'))
+        assert f'  standing faults not read: {too_long}\n' in out and out.endswith('woke: time\n'), 'one slow status is told and wakes nobody: ' + out
+        assert 'unreachable' not in out and 'cleared' not in out and told()['other'] == ['low_disk', 'left_down:lane-2'], out
+        out = wait_on_slow('sleep')
+        assert f'fault status_slow:other · {too_long}, 2 looks in a row' in out and out.endswith('woke: news\n'), 'a second slow status in a row wakes: ' + out
+        assert 'unreachable' not in out and wakes()[-1]['machines']['other']['state'] == 'stopped', 'a slow machine is not an unreachable one: ' + out
+        assert told()['other'] == ['low_disk', 'left_down:lane-2', 'status_slow:other'], out
+        out = wait_on_slow('quiet')
+        assert 'fault status_slow' not in out and out.endswith('woke: time\n'), 'a status that stays slow is told once: ' + out
+        (root/'mode').write_text('sleep')
+        (root/'other'/'mode').write_text('drop')
+        out = before_guide(inside('bridge.STATUS_LIMIT = 1; bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
+        assert 'fault unreachable:other · ssh: connection lost' in out and out.endswith('woke: news\n'), 'a slow machine that is lost wakes at once: ' + out
+        assert wakes()[-1]['ended_by'] == 'fault' and told()['other'] == ['low_disk', 'left_down:lane-2', 'status_slow:other', 'unreachable:other'], out
+        out = inside('bridge.STATUS_LIMIT = 2; bridge.report()')
+        assert f'other (fakehost): {too_long}\n' in out and 'cannot be reached' not in out, out
+        (root/'other'/'slow').unlink()
+        faults(low, down)
+        out, _ = wait('quiet', 'quiet')
+        assert '  summary:\n  - fault status_slow:other · cleared' in out and out.endswith('woke: time\n'), out
+
+        short = {'key': 'queue_short', 'since': '2026-12-19T01:20:00Z', 'reason': 'The queue holds 1 takeable unit for 3 running lanes.'}
+        faults(low, down, short)
+        out, _ = wait('quiet', 'quiet')
+        assert 'fault queue_short' in out and out.endswith('woke: news\n'), out
+        unread = [dict(part='github', why='GitHub gave no answer within 5s', shown_from=None, age_seconds=None, instead='its issues are left out'),
+                  dict(part='disk', why='the disk gave no answer within 1s', shown_from=None, age_seconds=None, instead='free space is left out')]
+        partial = dict(not_read=unread, faults_not_judged=['low_disk', 'queue_short'])
+        (root/'other'/'partial').write_text(json.dumps(partial)[1:-1])
+        faults()
+        out, _ = wait('quiet', 'quiet')
+        assert 'fault left_down:lane-2 · cleared' in out and out.count('cleared') == 1, 'a fault whose evidence was not read does not clear: ' + out
+        assert out.endswith('woke: time\n') and told()['other'] == ['low_disk', 'queue_short'], out
+        assert '  not read: GitHub gave no answer within 5s; its issues are left out\n  not read: the disk gave no answer within 1s; free space is left out\n' in out, out
+        assert 'may still stand, since what shows it was not read: low_disk, queue_short\n' in out, out
+        seen = call('status')['machines']
+        assert seen['other'].items() >= partial.items() and seen['local']['not_read'] == [], seen
+        out = report()
+        assert 'All is well' not in out and out.startswith('Nothing read is wrong, but not everything was read.\nNot read, '), out
+        assert '\n  - other (fakehost): GitHub gave no answer within 5s; its issues are left out\n' in out, out
+        (root/'other'/'partial').unlink()
+        faults(low, short)
+        out, _ = wait('quiet', 'quiet')
+        assert 'queue_short' not in out and 'low_disk' not in out and out.endswith('woke: time\n'), 'a fault that stood through a partial status wakes nobody again: ' + out
 
         faults()
         out, _ = wait('quiet', 'quiet')

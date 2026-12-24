@@ -3114,6 +3114,7 @@ impl serde::Deserialize for jobs::types::Ended
 impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee
 impl serde::Deserialize for lane::issues::IssueLabel
+impl serde::Deserialize for lane::issues::Listing
 impl serde::Deserialize for lane::pull_request::Author
 impl serde::Deserialize for lane::pull_request::CheckState
 impl serde::Deserialize for lane::pull_request::Comment
@@ -3215,6 +3216,7 @@ impl serde::Serialize for jobs::types::Slot
 impl serde::Serialize for jobs::wait::Lacks
 impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
+impl serde::Serialize for lane::issues::Listing
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
 impl serde::Serialize for os::How

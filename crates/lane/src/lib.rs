@@ -34,6 +34,7 @@ mod give_back;
 mod hand_off;
 mod ignored_files;
 mod issue_queue;
+mod issue_titles;
 mod issues;
 mod journal;
 mod keeper;
