@@ -76,6 +76,21 @@ impl Unit {
         until(&self.os, &self.name, wanted)
     }
 
+    fn running_once_the_kernel_has_added_up_what_it_holds(&self) -> Observed {
+        self.until(|seen| {
+            matches!(
+                seen,
+                Observed::Running {
+                    memory_in_use: Some(InUse {
+                        held: Some(1..),
+                        ..
+                    }),
+                    ..
+                }
+            )
+        })
+    }
+
     fn ended(&self) -> End {
         match self.until(|seen| matches!(seen, Observed::Ended(_))) {
             Observed::Ended(end) => end,
@@ -203,7 +218,7 @@ fn however_often_a_running_job_is_looked_at_systemd_is_asked_no_more_until_it_en
     let mut unit = Unit::new("followed");
     let calls = counts_calls(&mut unit);
     unit.start(&["sh", "-c", &format!("{WAITS_FOR_THE_WORD}; exit 3")]);
-    let Observed::Running { pid, .. } = unit.until(|seen| matches!(seen, Observed::Running { .. }))
+    let Observed::Running { pid, .. } = unit.running_once_the_kernel_has_added_up_what_it_holds()
     else {
         panic!("not running");
     };
@@ -396,7 +411,7 @@ fn until_output(unit: &Unit, wanted: &str) {
 fn a_running_job_holds_memory_and_one_never_started_holds_an_unknown_amount() {
     let unit = Unit::new("held");
     unit.start(&["sleep", "30"]);
-    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    unit.running_once_the_kernel_has_added_up_what_it_holds();
     let held = unit.os.memory_held(&unit.name);
     assert!(
         matches!(held, Memory::Known { bytes } if bytes > 0),
