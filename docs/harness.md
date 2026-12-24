@@ -315,7 +315,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
      It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
    - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit and `ToolFn::OnWork` when no review should call it;
-   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
+   - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit, as an `OwnerCheck` that names the paths it covers if only some changes call for it;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
    - a test written after its fix, which nobody has seen fail → `Factory::proves_new_tests`, which gives an owner's session with no unit the tool `new_tests`.
@@ -477,10 +477,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 An owner's session should get what a lane's does.
 Today it does not, in these ways:
 
-- **Only the checks named for it, and passes only it remembers.**
+- **Only the checks named for it, and runs only it remembers.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
+  `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
-  The session's server keeps those passes in memory: a restarted or replaced server, another session and a unit's gate run the check again.
+  A unit's pass of the same check on the same files counts here too.
+  `restart` sets such a pass aside, whoever ran it, until a run gives a new verdict.
+  The session's server keeps its own runs in memory: a restarted or replaced server, another session, the command and a unit's gate do not see them.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
