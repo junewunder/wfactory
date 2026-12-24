@@ -644,6 +644,8 @@ pub struct Status {
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_lost_at_reboot: Option<crate::up::SignInLostAtReboot>,
     pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1155,6 +1157,9 @@ impl Render for Status {
         }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
+        }
+        if let Some(lost) = &self.sign_in_lost_at_reboot {
+            text.push_str(&format!("  {}\n", lost.says));
         }
         for line in self.members_but_goal_lanes() {
             text.push_str(&format!("  {}{}\n", line.lane, line.does()));
@@ -1748,6 +1753,7 @@ pub fn status(
         },
         failed_stack: tracker::last_failed_stack(store.sql()?)?,
         lingering: run.as_ref().map(|_| os.lingering()),
+        sign_in_lost_at_reboot: None,
         claims_held: run
             .as_ref()
             .and_then(|_| lane::claims_held(store.state_dir(), now)),

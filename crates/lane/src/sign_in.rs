@@ -18,6 +18,15 @@ pub const SIGN_IN_ENV: [&str; 6] = [
     "XDG_CONFIG_HOME",
 ];
 
+const NO_LOGIN_SESSION: (&str, &str) = ("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldSignIn {
+    Missing,
+    OnlyByTheLoginSession,
+    WithNobodyLoggedIn,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerSignIn {
     pub signed_in: bool,
@@ -25,11 +34,29 @@ pub struct WorkerSignIn {
 }
 
 impl Gh {
-    pub fn holds_sign_in(
+    pub fn sign_in_held(
         &self,
         dir: &Path,
         host: &str,
         lanes_env: &BTreeMap<String, String>,
+    ) -> Result<HeldSignIn, ToolError> {
+        Ok(
+            if self.finds_a_token(dir, host, lanes_env, Some(NO_LOGIN_SESSION))? {
+                HeldSignIn::WithNobodyLoggedIn
+            } else if self.finds_a_token(dir, host, lanes_env, None)? {
+                HeldSignIn::OnlyByTheLoginSession
+            } else {
+                HeldSignIn::Missing
+            },
+        )
+    }
+
+    fn finds_a_token(
+        &self,
+        dir: &Path,
+        host: &str,
+        lanes_env: &BTreeMap<String, String>,
+        besides: Option<(&str, &str)>,
     ) -> Result<bool, ToolError> {
         let mut env: BTreeMap<&str, &str> = SIGN_IN_ENV.iter().map(|name| (*name, "")).collect();
         env.extend(
@@ -38,6 +65,7 @@ impl Gh {
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         );
         env.extend([("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")]);
+        env.extend(besides);
         let env: Vec<(&str, &str)> = env.into_iter().collect();
         let args = ["auth", "token", "--hostname", host];
         let code = ran_with_limit(&self.program, dir, &args, self.limit, &env)?.code;

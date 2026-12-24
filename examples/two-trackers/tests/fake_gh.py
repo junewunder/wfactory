@@ -77,7 +77,9 @@ with open(os.path.join(state, "lock"), "w") as lock:
         if os.path.exists(token_path):
             with open(token_path) as file:
                 print(file.read())
-        if os.path.exists(os.path.join(state, "signed_out")):
+        in_keyring = os.path.exists(os.path.join(state, "in_keyring"))
+        no_session = os.environ.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:"
+        if os.path.exists(os.path.join(state, "signed_out")) or (in_keyring and no_session):
             print("no oauth token found for " + flag("--hostname"), file=sys.stderr)
             sys.exit(1)
         sys.exit(0)

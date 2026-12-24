@@ -223,7 +223,7 @@ fn a_short_command_is_logged_as_it_was() {
     });
     assert_eq!(viewed, [expected("pr view 12 --json state")]);
     let signed_in = world.logged(|gh| {
-        gh.holds_sign_in(dir, "github.com", &BTreeMap::new())
+        gh.sign_in_held(dir, "github.com", &BTreeMap::new())
             .unwrap();
     });
     assert_eq!(signed_in, [expected("auth token --hostname github.com")]);

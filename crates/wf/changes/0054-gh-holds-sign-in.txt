@@ -1,0 +1,2 @@
+What changed: Gh::holds_sign_in is gone. Gh::sign_in_held takes its place and answers a HeldSignIn: Missing, OnlyByTheLoginSession for a token that lies in a desktop keyring, or WithNobodyLoggedIn.
+What to do: Where you called Gh::holds_sign_in, call Gh::sign_in_held with the same arguments. Any answer but HeldSignIn::Missing is what was true before.

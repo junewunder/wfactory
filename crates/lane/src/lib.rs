@@ -322,7 +322,7 @@ pub use crate::settle_command::{
     CONFLICTS_WAIT_FOR_THE_COMMAND, LONGEST_SETTLE_COMMAND_WAIT, NOT_SETTLED_EXIT, SettleCommand,
     settle_command,
 };
-pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
+pub use crate::sign_in::{GITHUB_HOST, HeldSignIn, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
 pub use crate::stack_check::{
     CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
