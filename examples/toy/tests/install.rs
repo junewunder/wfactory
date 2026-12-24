@@ -84,12 +84,25 @@ fn status_names_mcp_install_until_it_has_written_the_wf_entry() {
     );
     let file: Value =
         serde_json::from_str(&std::fs::read_to_string(repo.join(".mcp.json")).unwrap()).unwrap();
-    assert_eq!(
-        file["mcpServers"]["wf"],
-        json!({"command": "sh", "args": ["examples/toy/mcp.sh"]})
-    );
+    let entry = file["mcpServers"]["wf"].to_string();
+    assert!(entry.contains("$top/examples/toy/mcp.sh"), "{entry}");
     let after = toy(&repo, home.path(), &["status"]);
     assert!(!said(&after).contains(".mcp.json"), "{}", said(&after));
+    let starts_only_from_the_top =
+        json!({"mcpServers": {"wf": {"command": "sh", "args": ["examples/toy/mcp.sh"]}}});
+    std::fs::write(repo.join(".mcp.json"), starts_only_from_the_top.to_string()).unwrap();
+    let old = toy(&repo, home.path(), &["status"]);
+    assert!(
+        said(&old).contains("run `toy mcp --install`"),
+        "{}",
+        said(&old)
+    );
+    let replaced = toy(&repo, home.path(), &["mcp", "--install"]);
+    assert!(
+        said(&replaced).starts_with("updated the wf server"),
+        "{}",
+        said(&replaced)
+    );
     let unchanged = toy(&repo, home.path(), &["mcp", "--install"]);
     assert!(
         said(&unchanged).contains("nothing changed"),

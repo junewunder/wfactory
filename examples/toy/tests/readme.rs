@@ -335,8 +335,9 @@ fn a_factory_writes_its_mcp_files(stranger: &mut Stranger, words: &[&str]) -> Re
     let written = std::fs::read_to_string(stranger.factory_repo.join(".mcp.json"))
         .map_err(|error| format!(".mcp.json: {error}"))?;
     let written: Value = serde_json::from_str(&written).unwrap();
-    let launcher = written["mcpServers"]["wf"]["args"][0]
+    let launcher = written["mcpServers"]["wf"]["args"][1]
         .as_str()
+        .and_then(|start| start.split_once("exec sh \"$top/")?.1.strip_suffix('"'))
         .ok_or_else(|| format!(".mcp.json starts no launcher: {written}"))?;
     let settings = std::fs::read_to_string(stranger.factory_repo.join(".claude/settings.json"))
         .map_err(|error| format!(".claude/settings.json: {error}"))?;
