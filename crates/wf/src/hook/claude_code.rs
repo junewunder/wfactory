@@ -82,6 +82,29 @@ impl From<Source> for StartedBy {
 
 const SHELL: &str = "Bash";
 const WRITE: &str = "Write";
+const RUNS_ON_WHILE_THE_SESSION_WORKS: &str = "Monitor";
+const CHANGE_NO_FILE: [&str; 20] = [
+    "Agent",
+    "AskUserQuestion",
+    "Glob",
+    "Grep",
+    "LS",
+    "ListAgents",
+    "NotebookRead",
+    "Read",
+    "SendMessage",
+    "Task",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskOutput",
+    "TaskStop",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+];
 const ONLY_READ: [&str; 6] = [
     "Read",
     "Glob",
@@ -114,6 +137,16 @@ pub fn shell_command(call: &Call) -> Option<&str> {
     }
 }
 
+pub fn leaves_its_command_running(call: &Call, ended: &Ended) -> bool {
+    let Ended::Answered(answer) = ended else {
+        return false;
+    };
+    match call.tool.as_str() {
+        SHELL => call.input["run_in_background"] == true || answer["backgroundTaskId"].is_string(),
+        tool => tool == RUNS_ON_WHILE_THE_SESSION_WORKS,
+    }
+}
+
 pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }
@@ -125,6 +158,19 @@ pub fn edited_file(call: &Call) -> Option<&Path> {
         _ => return None,
     };
     file.as_str().map(Path::new)
+}
+
+pub fn read_file(call: &Call) -> Option<&Path> {
+    let file = match call.tool.as_str() {
+        "Read" => &call.input["file_path"],
+        "NotebookRead" => &call.input["notebook_path"],
+        _ => return None,
+    };
+    file.as_str().map(Path::new)
+}
+
+pub fn changes_no_file(call: &Call) -> bool {
+    CHANGE_NO_FILE.contains(&call.tool.as_str())
 }
 
 pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
@@ -223,6 +269,36 @@ mod tests {
 
     fn stop(held_before: bool) -> Event {
         read(json!({"hook_event_name": "Stop", "stop_hook_active": held_before})).unwrap()
+    }
+
+    #[test]
+    fn a_command_runs_on_after_its_answer_when_it_was_sent_to_the_background_at_first_or_later() {
+        let call = |tool: &str, input: Value| Call {
+            id: None,
+            tool: tool.to_owned(),
+            input,
+        };
+        let asked = call(
+            "Bash",
+            json!({"command": "make", "run_in_background": true}),
+        );
+        let plain = call(
+            "Bash",
+            json!({"command": "make", "run_in_background": false}),
+        );
+        let watch = call("Monitor", json!({"command": "make"}));
+        let answered = |answer: Value| Ended::Answered(answer);
+        let runs_on =
+            |call: &Call, ended: &Ended| App::ClaudeCode.leaves_its_command_running(call, ended);
+        assert!(runs_on(&asked, &answered(json!({}))));
+        assert!(runs_on(&watch, &answered(json!({}))));
+        assert!(runs_on(
+            &plain,
+            &answered(json!({"backgroundTaskId": "b1"}))
+        ));
+        assert!(!runs_on(&plain, &answered(json!({"stdout": "done"}))));
+        assert!(!runs_on(&plain, &answered(json!("done"))));
+        assert!(!runs_on(&asked, &Ended::Failed(String::from("refused"))));
     }
 
     #[test]

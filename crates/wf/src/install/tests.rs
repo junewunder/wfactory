@@ -270,7 +270,7 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
             "other": 1,
             "mcpServers": {
                 "zed": {"command": "z"},
-                "wf": {"command": "sh", "args": ["harness/mcp.sh"]}
+                "wf": gbaa().mcp_entry()
             }
         })
     );
@@ -285,6 +285,26 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
         std::fs::read_to_string(dir.path().join(MCP_JSON)).unwrap(),
         text
     );
+}
+
+#[test]
+fn the_entry_that_started_only_from_the_top_is_drift_that_mcp_install_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    gbaa().write_mcp_json(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join(MCP_JSON),
+        r#"{"mcpServers": {"wf": {"command": "sh", "args": ["harness/mcp.sh"]}}}"#,
+    )
+    .unwrap();
+    let drift = gbaa().mcp_json_drift(dir.path()).unwrap();
+    assert_eq!(drift.found, Found::Differs);
+    assert!(drift.line().contains("run `gbaa mcp --install`"));
+    assert_eq!(
+        gbaa().write_mcp_json(dir.path()).unwrap().done,
+        Written::Updated
+    );
+    assert_eq!(gbaa().mcp_json_drift(dir.path()), None);
 }
 
 #[test]
@@ -672,6 +692,95 @@ fn the_launcher_starts_a_runs_copy_or_a_release_build_without_cargo() {
     assert_eq!(launched.starts(&launched.main()), heard(CRATES_RELEASE));
 }
 
+fn two_folders_down(checkout: &Path) -> std::path::PathBuf {
+    let below = checkout.join("packages/a package");
+    std::fs::create_dir_all(&below).unwrap();
+    below
+}
+
+#[test]
+fn the_entry_serves_from_its_own_checkout_at_the_top_two_folders_down_and_in_a_worktree() {
+    let launched = Launched::new();
+    launched.git(&["worktree", "add", "-q", "-b", "tree", "../a tree"]);
+    let tree = launched.dir.path().join("a tree");
+    let serves_from_its_top = "[ \"$1\" = job ] && exit 0\npwd";
+    let of_the_tree = "../a tree/target/release/gbaa-factory";
+    launched.built(RELEASE, serves_from_its_top, 0);
+    launched.built(of_the_tree, serves_from_its_top, 9);
+    for (checkout, build) in [(launched.main(), RELEASE), (tree, of_the_tree)] {
+        let top = checkout.canonicalize().unwrap();
+        for folder in [checkout.clone(), two_folders_down(&checkout)] {
+            assert_eq!(
+                launched.starts(&folder),
+                (
+                    format!("{}\n{build} mcp heard hello\n", top.display()),
+                    String::new()
+                ),
+                "{}",
+                folder.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_session_two_folders_down_with_no_build_gets_one_made_at_the_top() {
+    let launched = Launched::new();
+    let below = two_folders_down(&launched.main());
+    let mut client = Client::of(launched.launch(&below));
+    client.initialize();
+    launched.set("may-end");
+    client.hears_that_the_tools_changed();
+    let listed = request(1, "tools/list", json!({}));
+    client.send(std::slice::from_ref(&listed));
+    assert_eq!(client.hear(), listed);
+    client.closes();
+    assert!(launched.main().join(RELEASE).exists());
+    assert_eq!(std::fs::read_dir(below).unwrap().count(), 0);
+}
+
+#[test]
+fn the_launcher_works_at_its_checkouts_top_whatever_folder_it_is_started_in() {
+    let launched = Launched::new();
+    launched.built(RELEASE, OPENS, 0);
+    let main = launched.main();
+    for (folder, launcher) in [
+        (main.clone(), "harness/mcp.sh"),
+        (main.join("harness"), "mcp.sh"),
+        (launched.dir.path().join("bin"), "../a main/harness/mcp.sh"),
+    ] {
+        let mut child = Command::new("sh")
+            .arg(launcher)
+            .current_dir(folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
+        let ran = child.wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            format!("{RELEASE} mcp heard hello\n"),
+            "{launcher}"
+        );
+    }
+}
+
+#[test]
+fn outside_a_git_checkout_the_entry_fails_with_one_line() {
+    let launched = Launched::new();
+    let ran = launched
+        .launch(&launched.dir.path().join("bin"))
+        .wait_with_output()
+        .unwrap();
+    assert!(!ran.status.success());
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
+    assert_eq!(
+        String::from_utf8(ran.stderr).unwrap(),
+        "gbaa: its harness did not start: git finds no checkout around this folder\n"
+    );
+}
+
 #[test]
 fn the_launcher_starts_a_worktrees_own_build_though_the_main_checkouts_files_are_newer() {
     let launched = Launched::new();
@@ -775,7 +884,10 @@ fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every
 fn with_no_build_and_no_cargo_a_session_hears_what_is_missing_and_the_next_start_with_a_build_is_the_server()
  {
     let launched = Launched::new();
-    let path = a_path_with_only(launched.dir.path(), &["sh", "git", "ls", "awk", "rm"]);
+    let path = a_path_with_only(
+        launched.dir.path(),
+        &["sh", "git", "dirname", "ls", "awk", "rm"],
+    );
     let before = launched.files();
     for version in ["2024-11-05", "2025-06-18", "2099-01-01"] {
         let mut client = Client::of(launched.launch_with(&launched.main(), path.as_ref()));

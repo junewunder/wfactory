@@ -129,6 +129,7 @@ pub struct SessionPlan {
     pub writes_after_checks: Vec<(String, String)>,
     pub waits: Option<String>,
     pub submits: Vec<(Submitted, String)>,
+    pub finds: Vec<lane::Finding>,
     pub then: Vec<Observed>,
     pub output: Option<String>,
     pub recall_first: bool,
@@ -173,6 +174,13 @@ impl SessionPlan {
             submits: vec![(outcome, report.to_owned())],
             then: vec![exited(0)],
             ..SessionPlan::default()
+        }
+    }
+
+    pub fn finds(findings: &[lane::Finding]) -> SessionPlan {
+        SessionPlan {
+            finds: findings.to_vec(),
+            ..SessionPlan::ends(vec![exited(0)])
         }
     }
 
@@ -754,6 +762,18 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
         )
         .unwrap();
     }
+    if !plan.finds.is_empty() {
+        let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
+        lane::submit_fix(
+            &mut store,
+            session.0,
+            session.1,
+            session.2,
+            &plan.finds,
+            now,
+        )
+        .unwrap();
+    }
     for (outcome, report) in &plan.submits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
         lane::submit(
@@ -879,8 +899,16 @@ pub fn fix_and_gate_with(
     unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
+    asked_and_gate_with(cx, &ask(&unit.body), gate)
+}
+
+pub fn asked_and_gate_with(
+    cx: &mut lane::Cx<'_>,
+    asked: &Ask,
+    gate: &[Check],
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let said = cx.session(&workspace, asked)?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,

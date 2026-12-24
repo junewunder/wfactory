@@ -80,15 +80,14 @@ impl Bridge {
 
     fn run(&self) -> anyhow::Result<()> {
         let printed = tempfile::tempfile()?;
-        let bridge = crate::start(
-            Command::new(&self.python)
-                .arg(TEST)
-                .current_dir(&self.root)
-                .stdout(printed.try_clone()?)
-                .stderr(printed.try_clone()?),
-            "install python3",
-        )?;
-        let (used, past_its_limit) = ended_within(bridge, self.limit)?;
+        let mut bridge = Command::new(&self.python);
+        bridge
+            .arg(TEST)
+            .current_dir(&self.root)
+            .stdout(printed.try_clone()?)
+            .stderr(printed.try_clone()?);
+        let (used, past_its_limit) =
+            ended_within(self.limit, || crate::start(&mut bridge, "install python3"))?;
         if used.status.success() {
             return Ok(());
         }

@@ -61,12 +61,15 @@ pub enum Act {
     },
     Stages {
         files: Vec<PathBuf>,
+        already_staged: Vec<PathBuf>,
+        untracked: Vec<PathBuf>,
     },
     Unstages {
         files: Vec<PathBuf>,
     },
     Commits {
         files: Vec<PathBuf>,
+        only_as_staged: Vec<PathBuf>,
     },
 }
 
@@ -80,10 +83,22 @@ pub struct KnownCommit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Stash {
-    Puts { files: Vec<PathBuf> },
-    Applies { entry: Option<String> },
-    Pops { entry: Option<String> },
-    Drops { entry: Option<String> },
+    Puts {
+        files: Vec<PathBuf>,
+        still_staged: Vec<PathBuf>,
+        come_back_staged: Vec<PathBuf>,
+    },
+    Applies {
+        entry: Option<String>,
+        restores_the_index: bool,
+    },
+    Pops {
+        entry: Option<String>,
+        restores_the_index: bool,
+    },
+    Drops {
+        entry: Option<String>,
+    },
     Clears,
 }
 
@@ -108,6 +123,16 @@ pub fn what_git_would_do(ran: &Ran, folder: &Path) -> anyhow::Result<Option<GitC
             does: Does::Unknown,
         }
     }))
+}
+
+pub fn is_read_only(args: &[String]) -> bool {
+    let sets_nothing = !args
+        .iter()
+        .any(|arg| arg == "-c" || arg.starts_with("--config-env"));
+    sets_nothing
+        && before_the_subcommand(args)
+            .and_then(|(_, words)| words.split_first())
+            .is_some_and(|(name, args)| only_reads::only_reads(name, args))
 }
 
 fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {

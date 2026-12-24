@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -106,16 +106,24 @@ fn blobs_of(tree: &WorkTree, paths: &[&[u8]]) -> anyhow::Result<Vec<String>> {
     Ok(blobs)
 }
 
-pub fn blob_of(tree: &WorkTree, place: &Path) -> anyhow::Result<Option<String>> {
-    let is_file = tree
-        .folder()
-        .join(place)
-        .symlink_metadata()
-        .is_ok_and(|there| there.is_file());
-    if !is_file {
-        return Ok(None);
-    }
-    Ok(blobs_of(tree, &[place.as_os_str().as_bytes()])?.pop())
+pub fn blobs_now(tree: &WorkTree, places: &[&Path]) -> anyhow::Result<BTreeMap<PathBuf, String>> {
+    let is_file = |place: &&&Path| {
+        tree.folder()
+            .join(place)
+            .symlink_metadata()
+            .is_ok_and(|there| there.is_file())
+    };
+    let files: Vec<&Path> = places.iter().filter(is_file).copied().collect();
+    let names: Vec<&[u8]> = files
+        .iter()
+        .map(|file| file.as_os_str().as_bytes())
+        .collect();
+    let blobs = blobs_of(tree, &names)?;
+    Ok(files
+        .into_iter()
+        .map(Path::to_path_buf)
+        .zip(blobs)
+        .collect())
 }
 
 pub fn is_changed_after(path: &Path, at: Timestamp) -> anyhow::Result<bool> {

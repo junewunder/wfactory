@@ -1,4 +1,5 @@
 use std::ffi::{c_char, c_int, c_void};
+use std::sync::OnceLock;
 
 const REAL_TIME: c_int = 0;
 const COARSE_REAL_TIME: c_int = 5;
@@ -9,6 +10,14 @@ const NEXT_LIBRARY: *mut c_void = -1_isize as *mut c_void;
 pub struct Moment {
     seconds: i64,
     fraction: i64,
+}
+
+fn seconds_ahead() -> i64 {
+    static AHEAD: OnceLock<i64> = OnceLock::new();
+    *AHEAD.get_or_init(|| {
+        let ahead = std::env::var("PY_TO_RS_FACTORY_SECONDS_AHEAD");
+        ahead.map_or(0, |ahead| ahead.parse().unwrap_or(0))
+    })
 }
 
 type ClockGettime = extern "C" fn(c_int, *mut Moment) -> c_int;
@@ -24,7 +33,7 @@ pub unsafe extern "C" fn clock_gettime(clock: c_int, moment: *mut Moment) -> c_i
         let real = std::mem::transmute::<*mut c_void, ClockGettime>(real);
         let failed = real(clock, moment);
         if failed == 0 && matches!(clock, REAL_TIME | COARSE_REAL_TIME) {
-            (*moment).seconds += SECONDS_AHEAD;
+            (*moment).seconds += seconds_ahead();
         }
         failed
     }

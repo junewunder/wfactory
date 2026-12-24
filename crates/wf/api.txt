@@ -222,6 +222,7 @@ field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
 field ChecksAt::commit: String
+field ChecksAt::stack_gates: Vec<LatestStackGate>
 field Child::key: String
 field Child::unit: Unit
 field ClaudeCode::effort: Option<Effort>
@@ -313,6 +314,13 @@ field LatestCheck::no_verdict_since: Option<NoVerdictRun>
 field LatestCheck::tree: Option<String>
 field LatestCheck::unit: UnitId
 field LatestCheck::verdict: Option<CheckVerdict>
+field LatestStackGate::at: jiff::Timestamp
+field LatestStackGate::command: Vec<String>
+field LatestStackGate::commit: String
+field LatestStackGate::commits_back: u32
+field LatestStackGate::holds_at: String
+field LatestStackGate::job: JobId
+field LatestStackGate::verdict: CheckVerdict
 field ListedIssues::checkout: &'a std::path::Path
 field ListedIssues::open: &'a [Issue]
 field ListedIssues::pull_requests: &'a [OpenPullRequest]
@@ -657,6 +665,8 @@ field Workspace::head: String
 field Workspace::held_by: Option<String>
 field Workspace::path: std::path::PathBuf
 field executable::ExecutableUnknown::why: String
+field first_look::WorkTree::repository: String
+field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
 field guard::CommandLine::arguments_in_order: Vec<String>
@@ -665,6 +675,8 @@ field guard::Example::Edits::0: std::path::PathBuf
 field guard::Example::Runs::0: String
 field guard::Examples::let_through: Vec<guard::Example>
 field guard::Examples::stopped: Vec<guard::Example>
+field guard::Found::advice: guard::Advice
+field guard::Found::answer: guard::Answer
 field guard::Guard::advice: guard::Advice
 field guard::Guard::answer: guard::Answer
 field guard::Guard::examples: guard::Examples
@@ -735,9 +747,15 @@ field jobs::line::PlaceFor::place: usize
 field jobs::line::PlaceFor::slot: String
 field jobs::line::Standing::goes_first: Vec<os::name::JobName>
 field jobs::line::Standing::is_next: bool
+field jobs::line::Standing::memory_held_for: Vec<jobs::memory_hold::HeldForACheck>
 field jobs::line::Standing::places: Vec<jobs::line::PlaceFor>
 field jobs::machine::BadMachineFile::path: std::path::PathBuf
 field jobs::machine::BadMachineFile::why: String
+field jobs::memory_hold::HeldForACheck::command: Vec<String>
+field jobs::memory_hold::HeldForACheck::dir: std::path::PathBuf
+field jobs::memory_hold::HeldForACheck::since: jiff::Timestamp
+field jobs::memory_hold::HeldForACheck::size: u64
+field jobs::memory_hold::HeldForACheck::wait: os::name::JobName
 field jobs::types::Basis::EarlierRuns::peak: u64
 field jobs::types::Basis::EarlierRunsFrom::minute: u32
 field jobs::types::Basis::EarlierRunsFrom::most: u64
@@ -780,6 +798,7 @@ field jobs::types::Promise::tag: Option<String>
 field jobs::types::Promise::with_files: os::held::WithFiles
 field jobs::types::Room::available: os::memory::Memory
 field jobs::types::Room::disk: jobs::disk::DiskSpace
+field jobs::types::Room::in_use_by_jobs: u64
 field jobs::types::Room::line: Vec<os::line::Ticket>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
@@ -790,6 +809,7 @@ field jobs::types::Slot::held_by: Vec<os::name::JobName>
 field jobs::types::Slot::name: String
 field jobs::wait::Lacks::disk: bool
 field jobs::wait::Lacks::memory: Option<u64>
+field jobs::wait::Lacks::memory_goes_to_a_merge_check: bool
 field jobs::wait::Lacks::slots: Vec<String>
 field jobs::wait::Lacks::turn: bool
 field jobs::wait::Lacks::unseen: bool
@@ -995,9 +1015,11 @@ field lane::pull_request::CheckState::conclusion: Option<String>
 field lane::pull_request::CheckState::context: Option<String>
 field lane::pull_request::CheckState::details_url: Option<String>
 field lane::pull_request::CheckState::name: Option<String>
+field lane::pull_request::CheckState::started_at: Option<String>
 field lane::pull_request::CheckState::state: Option<String>
 field lane::pull_request::CheckState::status: Option<String>
 field lane::pull_request::CheckState::target_url: Option<String>
+field lane::pull_request::CheckState::workflow_name: Option<String>
 field lane::pull_request::Comment::author: Option<lane::pull_request::Author>
 field lane::pull_request::Comment::body: String
 field lane::pull_request::Comment::id: String
@@ -1107,6 +1129,7 @@ field os::JobSpec::sandbox: Option<os::Sandbox>
 field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
+field os::JobSpec::until_stopped: bool
 field os::Observed::Ended::0: os::End
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
@@ -1146,11 +1169,16 @@ field os::held::WithFiles::in_use: os::memory::Memory
 field os::held::WithFiles::peak: Option<u64>
 field os::line::InLine::process_gone: bool
 field os::line::InLine::ticket: os::line::Ticket
+field os::line::MemoryHeld::command: Vec<String>
+field os::line::MemoryHeld::dir: std::path::PathBuf
+field os::line::MemoryHeld::factory: String
+field os::line::MemoryHeld::since: jiff::Timestamp
 field os::line::Ticket::asked_at: jiff::Timestamp
 field os::line::Ticket::asker: Option<String>
 field os::line::Ticket::disk_refuses: bool
 field os::line::Ticket::heard_at: jiff::Timestamp
 field os::line::Ticket::memory_earlier_peak: Option<os::held::EarlierPeak>
+field os::line::Ticket::memory_held: Option<os::line::MemoryHeld>
 field os::line::Ticket::memory_needed: Option<u64>
 field os::line::Ticket::memory_reserve: u64
 field os::line::Ticket::merge_check: bool
@@ -1250,6 +1278,8 @@ field report::shell::InlineScript::code: String
 field report::shell::InlineScript::interpreter: String
 field report::shell::Pipeline::commands: Vec<report::shell::Simple>
 field report::shell::Pipeline::text: String
+field report::shell::Placed::folder: Option<std::path::PathBuf>
+field report::shell::Placed::words: Vec<String>
 field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
 field report::shell::PublicCommand::text: String
 field report::shell::Ran::args: Vec<String>
@@ -1257,10 +1287,13 @@ field report::shell::Ran::args_as_sh_splits_them: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::RanIn::folder: Option<std::path::PathBuf>
+field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
 field report::shell::git::Act::Discards::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::MovesBranch::branch: Option<String>
@@ -1268,7 +1301,9 @@ field report::shell::git::Act::MovesBranch::leaves: Vec<report::shell::git::Know
 field report::shell::git::Act::Pushes::0: report::shell::git::Push
 field report::shell::git::Act::RemovesUntracked::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Rewrites::commits: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Stages::already_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::Stages::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Stages::untracked: Vec<std::path::PathBuf>
 field report::shell::git::Act::Stashes::0: report::shell::git::Stash
 field report::shell::git::Act::Switches::to: String
 field report::shell::git::Act::Unstages::files: Vec<std::path::PathBuf>
@@ -1287,9 +1322,13 @@ field report::shell::git::PushedRef::on_the_remote: String
 field report::shell::git::RefChange::Updates::force: report::shell::git::Force
 field report::shell::git::RefChange::Updates::from: String
 field report::shell::git::Stash::Applies::entry: Option<String>
+field report::shell::git::Stash::Applies::restores_the_index: bool
 field report::shell::git::Stash::Drops::entry: Option<String>
 field report::shell::git::Stash::Pops::entry: Option<String>
+field report::shell::git::Stash::Pops::restores_the_index: bool
+field report::shell::git::Stash::Puts::come_back_staged: Vec<std::path::PathBuf>
 field report::shell::git::Stash::Puts::files: Vec<std::path::PathBuf>
+field report::shell::git::Stash::Puts::still_staged: Vec<std::path::PathBuf>
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str
@@ -1727,6 +1766,7 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::file_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
@@ -1866,6 +1906,7 @@ fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S>
 fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
+fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
@@ -2024,6 +2065,7 @@ fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
 fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
@@ -2141,6 +2183,7 @@ fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
 fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
+fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
 fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
 fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke
@@ -2171,22 +2214,37 @@ fn Writer::commit(self, &std::path::Path) -> Result<(), CacheError>, in impl Wri
 fn Writer::key(&self) -> &Key, in impl Writer<'_>
 fn Writer::scratch_dir(&self) -> Result<std::path::PathBuf, CacheError>, in impl Writer<'_>
 fn add_unit(&std::path::Path, &str, &str, &str) -> anyhow::Result<i64>
+fn as_one_list<'t>(impl IntoIterator<Item = &'t str>) -> String
 fn checked_out::commit(proc_macro::TokenStream) -> proc_macro::TokenStream
 fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::WorkTree::around(&std::path::Path) -> Option<first_look::WorkTree>, in impl first_look::WorkTree
+fn first_look::WorkTree::folder(&self) -> &std::path::Path, in impl first_look::WorkTree
+fn first_look::WorkTree::git(&self, &[&str], Option<&std::path::Path>, Option<std::fs::File>) -> anyhow::Result<Vec<u8>>, in impl first_look::WorkTree
+fn first_look::WorkTree::git_folder(&self) -> anyhow::Result<std::path::PathBuf>, in impl first_look::WorkTree
+fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
+fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
+fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
+fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
+fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
+fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
+fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
+fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
+fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
+fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
 fn hook::sent_by_a_program(&str) -> bool
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
@@ -2198,12 +2256,15 @@ fn jobs::types::Expected::why(&self) -> String, in impl jobs::types::Expected
 fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
 fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>, in impl jobs::types::Room
+fn jobs::types::Room::held_for_merge_checks(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::held_for_others(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::holding_only_the_largest_returns(self) -> jobs::types::Room, in impl jobs::types::Room
 fn jobs::types::Room::left(&self) -> Option<u64>, in impl jobs::types::Room
+fn jobs::types::Room::left_beside_what_checks_wait_for(&self) -> Option<u64>, in impl jobs::types::Room
 fn jobs::types::Room::left_with(&self, u64) -> Option<u64>, in impl jobs::types::Room
 fn jobs::types::Room::margin(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::margin_asked_by(&self) -> Option<&jobs::types::Promise>, in impl jobs::types::Room
+fn jobs::types::Room::memory_held_for_checks(&self) -> Vec<jobs::memory_hold::HeldForACheck>, in impl jobs::types::Room
 fn jobs::types::Room::places_of(&self, &str) -> Vec<jobs::line::PlaceFor>, in impl jobs::types::Room
 fn jobs::types::Room::refuses(&self, Option<&jobs::types::Expected>, &[String]) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot, in impl jobs::types::Room
@@ -2271,6 +2332,7 @@ fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::fold
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
 fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
+fn os::line::Ticket::unnamed_unless_of(self, &str) -> os::line::Ticket, in impl os::line::Ticket
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
@@ -2307,6 +2369,7 @@ fn report::one_line(&str) -> String
 fn report::read_path(&str) -> Option<String>
 fn report::relative(&str, Option<&std::path::Path>) -> String
 fn report::session_of(&serde_json::Value) -> Option<report::SessionKey>
+fn report::shell::Placed::runs_within(&self, &std::path::Path) -> bool, in impl report::shell::Placed
 fn report::shell::PublicShell::command(&mut self, &str) -> String, in impl report::shell::PublicShell
 fn report::shell::PublicShell::command_with_its_paths(&mut self, &str) -> report::shell::PublicCommand, in impl report::shell::PublicShell
 fn report::shell::PublicShell::path(&self, &str) -> String, in impl report::shell::PublicShell
@@ -2326,13 +2389,19 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
+fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::git::is_read_only(&[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
+fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
+fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
 fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
+fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
+fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
 fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
@@ -2424,6 +2493,7 @@ impl Clone for Landed
 impl Clone for LanderOf
 impl Clone for LaneKind
 impl Clone for LatestCheck
+impl Clone for LatestStackGate
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -2490,6 +2560,7 @@ impl Clone for Trusted
 impl Clone for Unit
 impl Clone for UnitEvent
 impl Clone for UnitId
+impl Clone for UnitName
 impl Clone for UnitState
 impl Clone for Verdict
 impl Clone for Wait
@@ -2500,11 +2571,13 @@ impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
 impl Clone for first_look::ChangedBefore
+impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::Answer
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
 impl Clone for guard::Examples
+impl Clone for guard::Found
 impl Clone for guard::Guard
 impl Clone for guard::Pattern
 impl Clone for hook::Answer
@@ -2520,6 +2593,7 @@ impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
 impl Clone for jobs::line::PlaceFor
 impl Clone for jobs::line::Standing
+impl Clone for jobs::memory_hold::HeldForACheck
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
@@ -2586,6 +2660,7 @@ impl Clone for os::held::HeldPeak
 impl Clone for os::held::InUse
 impl Clone for os::held::WithFiles
 impl Clone for os::line::InLine
+impl Clone for os::line::MemoryHeld
 impl Clone for os::line::Ticket
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
@@ -2614,9 +2689,11 @@ impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
 impl Clone for report::shell::InlineScript
 impl Clone for report::shell::Pipeline
+impl Clone for report::shell::Placed
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
+impl Clone for report::shell::RanIn
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
@@ -2829,6 +2906,7 @@ impl Eq for LabelFilter
 impl Eq for Landed
 impl Eq for LanderOf
 impl Eq for LatestCheck
+impl Eq for LatestStackGate
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -2890,6 +2968,7 @@ impl Eq for Trusted
 impl Eq for Unit
 impl Eq for UnitEvent
 impl Eq for UnitId
+impl Eq for UnitName
 impl Eq for UnitState
 impl Eq for Verdict
 impl Eq for Wait
@@ -2900,11 +2979,13 @@ impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
 impl Eq for first_look::ChangedBefore
+impl Eq for first_look::WorkTree
 impl Eq for guard::Advice
 impl Eq for guard::Answer
 impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
+impl Eq for guard::Found
 impl Eq for hook::Answer
 impl Eq for hook::App
 impl Eq for hook::Limits
@@ -2913,6 +2994,7 @@ impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
 impl Eq for jobs::line::PlaceFor
 impl Eq for jobs::line::Standing
+impl Eq for jobs::memory_hold::HeldForACheck
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
@@ -2974,6 +3056,7 @@ impl Eq for os::held::HeldPeak
 impl Eq for os::held::InUse
 impl Eq for os::held::WithFiles
 impl Eq for os::line::InLine
+impl Eq for os::line::MemoryHeld
 impl Eq for os::line::Ticket
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
@@ -2994,8 +3077,10 @@ impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
 impl Eq for report::shell::InlineScript
 impl Eq for report::shell::Pipeline
+impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
+impl Eq for report::shell::RanIn
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
@@ -3166,6 +3251,7 @@ impl PartialEq for LabelFilter
 impl PartialEq for Landed
 impl PartialEq for LanderOf
 impl PartialEq for LatestCheck
+impl PartialEq for LatestStackGate
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -3228,6 +3314,7 @@ impl PartialEq for Trusted
 impl PartialEq for Unit
 impl PartialEq for UnitEvent
 impl PartialEq for UnitId
+impl PartialEq for UnitName
 impl PartialEq for UnitState
 impl PartialEq for Verdict
 impl PartialEq for Wait
@@ -3238,11 +3325,13 @@ impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
 impl PartialEq for first_look::ChangedBefore
+impl PartialEq for first_look::WorkTree
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
 impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
+impl PartialEq for guard::Found
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
@@ -3255,6 +3344,7 @@ impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
 impl PartialEq for jobs::line::PlaceFor
 impl PartialEq for jobs::line::Standing
+impl PartialEq for jobs::memory_hold::HeldForACheck
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
@@ -3319,6 +3409,7 @@ impl PartialEq for os::held::HeldPeak
 impl PartialEq for os::held::InUse
 impl PartialEq for os::held::WithFiles
 impl PartialEq for os::line::InLine
+impl PartialEq for os::line::MemoryHeld
 impl PartialEq for os::line::Ticket
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
@@ -3346,8 +3437,10 @@ impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
 impl PartialEq for report::shell::InlineScript
 impl PartialEq for report::shell::Pipeline
+impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
+impl PartialEq for report::shell::RanIn
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
@@ -3502,6 +3595,7 @@ impl serde::Deserialize for lane::usage::Window
 impl serde::Deserialize for lane::usage::WindowName
 impl serde::Deserialize for os::Sandbox
 impl serde::Deserialize for os::held::EarlierPeak
+impl serde::Deserialize for os::line::MemoryHeld
 impl serde::Deserialize for os::line::Ticket
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
@@ -3540,6 +3634,7 @@ impl serde::Serialize for Judged
 impl serde::Serialize for Keeps
 impl serde::Serialize for Keyed
 impl serde::Serialize for LatestCheck
+impl serde::Serialize for LatestStackGate
 impl serde::Serialize for MayChange
 impl serde::Serialize for Measured
 impl serde::Serialize for MergeMethod
@@ -3587,6 +3682,7 @@ impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
 impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
+impl serde::Serialize for jobs::memory_hold::HeldForACheck
 impl serde::Serialize for jobs::types::Basis
 impl serde::Serialize for jobs::types::CountsFiles
 impl serde::Serialize for jobs::types::Ended
@@ -3609,6 +3705,7 @@ impl serde::Serialize for os::cores::Cores
 impl serde::Serialize for os::held::EarlierPeak
 impl serde::Serialize for os::held::HeldPeak
 impl serde::Serialize for os::held::WithFiles
+impl serde::Serialize for os::line::MemoryHeld
 impl serde::Serialize for os::line::Ticket
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
@@ -3737,6 +3834,7 @@ impl std::fmt::Debug for Landed
 impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
 impl std::fmt::Debug for LatestCheck
+impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -3806,6 +3904,7 @@ impl std::fmt::Debug for Trusted
 impl std::fmt::Debug for Unit
 impl std::fmt::Debug for UnitEvent
 impl std::fmt::Debug for UnitId
+impl std::fmt::Debug for UnitName
 impl std::fmt::Debug for UnitState
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for Wait
@@ -3816,11 +3915,13 @@ impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
 impl std::fmt::Debug for first_look::ChangedBefore
+impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
+impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
 impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
@@ -3837,6 +3938,7 @@ impl std::fmt::Debug for jobs::error::Error
 impl std::fmt::Debug for jobs::line::PlaceFor
 impl std::fmt::Debug for jobs::line::Standing
 impl std::fmt::Debug for jobs::machine::BadMachineFile
+impl std::fmt::Debug for jobs::memory_hold::HeldForACheck
 impl std::fmt::Debug for jobs::types::Basis
 impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
@@ -3908,6 +4010,7 @@ impl std::fmt::Debug for os::held::HeldPeak
 impl std::fmt::Debug for os::held::InUse
 impl std::fmt::Debug for os::held::WithFiles
 impl std::fmt::Debug for os::line::InLine
+impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
 impl std::fmt::Debug for os::line::Ticket
 impl std::fmt::Debug for os::memory::Memory
@@ -3939,9 +4042,11 @@ impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
 impl std::fmt::Debug for report::shell::InlineScript
 impl std::fmt::Debug for report::shell::Pipeline
+impl std::fmt::Debug for report::shell::Placed
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
+impl std::fmt::Debug for report::shell::RanIn
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
@@ -4036,6 +4141,7 @@ impl std::fmt::Display for TakeWait
 impl std::fmt::Display for ToolError
 impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
+impl std::fmt::Display for UnitName
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
 impl std::fmt::Display for first_look::ChangedBefore
@@ -4044,6 +4150,7 @@ impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
+impl std::fmt::Display for jobs::memory_hold::HeldForACheck
 impl std::fmt::Display for jobs::types::Basis
 impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
@@ -4109,6 +4216,7 @@ impl std::str::FromStr for On
 impl std::str::FromStr for QuestionOption
 impl std::str::FromStr for QuestionRef
 impl std::str::FromStr for UnitEvent
+impl std::str::FromStr for UnitName
 impl std::str::FromStr for UnitState
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
@@ -4167,6 +4275,7 @@ struct LabelFilter, open
 struct Landed
 struct LaneKind
 struct LatestCheck, open
+struct LatestStackGate, open
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
@@ -4213,6 +4322,7 @@ struct Tried, open
 struct Trusted
 struct Unit, open
 struct UnitId, open
+struct UnitName
 struct Wait, open
 struct Woke, open
 struct WorkerChoice, open
@@ -4220,10 +4330,12 @@ struct Workspace, open
 struct Writer<'c>
 struct cache::cache::Claim, unnamed
 struct executable::ExecutableUnknown, open
+struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
 struct guard::CommandLine, open
 struct guard::Examples, open
+struct guard::Found, open
 struct guard::Guard, open
 struct hook::Call, open
 struct hook::Event, open
@@ -4232,6 +4344,7 @@ struct hook::Step, open
 struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
 struct jobs::machine::BadMachineFile, unnamed
+struct jobs::memory_hold::HeldForACheck, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
 struct jobs::types::NoRoom, unnamed
@@ -4291,6 +4404,7 @@ struct os::held::HeldPeak, unnamed
 struct os::held::InUse, unnamed
 struct os::held::WithFiles, unnamed
 struct os::line::InLine, unnamed
+struct os::line::MemoryHeld, unnamed
 struct os::line::Place, unnamed
 struct os::line::Ticket, unnamed
 struct os::name::BadName, unnamed
@@ -4315,9 +4429,11 @@ struct report::checkout::WorktreeFolder, open
 struct report::decisions::Decisions
 struct report::shell::InlineScript, open
 struct report::shell::Pipeline, open
+struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
+struct report::shell::RanIn
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
@@ -4377,6 +4493,7 @@ type <Keeps as TryFrom<Vec<String>>>::Error = lane::error::Error
 type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
+type <UnitName as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
@@ -4392,7 +4509,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
-type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
+type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
 type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator
@@ -4738,6 +4855,7 @@ variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
+variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}

@@ -9,6 +9,7 @@ const MARK_OPENS: &str = "<!-- written by wfactory unit ";
 const MARK_NAMES: &str = ", ";
 const PIECE: &str = "piece ";
 const DEFECT: &str = "defect ";
+const FURTHER: &str = "further findings ";
 const MARK_CLOSES: &str = " -->";
 const OWNER: &str = "OWNER";
 
@@ -24,6 +25,7 @@ pub enum Voice {
 pub enum Named<'a> {
     Piece(&'a str),
     Defect(&'a str),
+    Further(&'a str),
 }
 
 impl<'a> Named<'a> {
@@ -31,6 +33,7 @@ impl<'a> Named<'a> {
         text.strip_prefix(PIECE)
             .map(Named::Piece)
             .or_else(|| text.strip_prefix(DEFECT).map(Named::Defect))
+            .or_else(|| text.strip_prefix(FURTHER).map(Named::Further))
     }
 }
 
@@ -39,6 +42,7 @@ impl fmt::Display for Named<'_> {
         match self {
             Named::Piece(key) => write!(f, "{PIECE}{key}"),
             Named::Defect(fingerprint) => write!(f, "{DEFECT}{fingerprint}"),
+            Named::Further(of) => write!(f, "{FURTHER}{of}"),
         }
     }
 }

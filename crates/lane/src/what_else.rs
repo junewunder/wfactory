@@ -4,6 +4,8 @@ use jiff::SignedDuration;
 use jobs::JobId;
 use serde::{Deserialize, Serialize};
 
+use crate::findings::{KINDS_FOR_COMMANDS, KINDS_FOR_TOOLS};
+use crate::further_findings::FIRST_ROUND;
 use crate::journal::InFlight;
 use crate::review::{NOT_AT_THE_CANDIDATE, REVIEW_STEP, ReviewRecord, ReviewStep, Reviewed};
 use crate::session::{DEFAULT_SILENT_AFTER, Worker, WorkerAsk, shell_join};
@@ -64,7 +66,7 @@ pub fn what_else_prompt(tools: bool, submit_command: &[String]) -> String {
     let ends = if tools {
         format!(
             "End by calling the `submit` tool ({}) once, then stop. Here its `outcome` is one of:
-- `fix` if there is more; `report` gives each further finding: where, what is wrong, and why.
+- `fix` if there is more; `findings` gives each one by itself: where, what is wrong, and why. {KINDS_FOR_TOOLS}
 - `pass` if there is nothing more; `report` says so. It does not pass the change.",
             served_name(SUBMIT_TOOL)
         )
@@ -72,7 +74,7 @@ pub fn what_else_prompt(tools: bool, submit_command: &[String]) -> String {
         let submit = shell_join(submit_command);
         format!(
             "End by running exactly one of these commands, then stop:
-- `{submit} --outcome fix --report \"<each further finding: where, what is wrong, and why>\"` if there is more.
+- `{submit} --outcome fix --finding \"<kind>: <where, what is wrong, and why>\"` if there is more, with a --finding of its own for each. {KINDS_FOR_COMMANDS}
 - `{submit} --outcome pass --report \"nothing more\"` if there is nothing more. It does not pass the change."
         )
     };
@@ -111,7 +113,13 @@ impl Cx<'_> {
                 continues: Some(&session),
                 attempt_goes_on_unserved: true,
             };
-            cx.run_what_else(&workspace.path, &reviewed.commit, &ask, findings, in_flight)
+            cx.run_what_else(
+                &workspace.path,
+                &reviewed.commit,
+                &ask,
+                (findings, first.round.unwrap_or(FIRST_ROUND)),
+                in_flight,
+            )
         })?;
         self.unless_called_off()?;
         Ok(record.reviewed)
@@ -122,7 +130,7 @@ impl Cx<'_> {
         dir: &Path,
         commit: &str,
         ask: &WorkerAsk<'_>,
-        findings: &str,
+        (findings, round): (&str, u32),
         in_flight: InFlight,
     ) -> Result<ReviewRecord, Stop> {
         if self.found_by_tag(in_flight.seq)?.is_none()
@@ -139,10 +147,12 @@ impl Cx<'_> {
         let worked = self.run_worker(dir, ask, in_flight)?;
         let answered =
             self.submitted_by_reviewer(dir, commit, &worked, ask.time_limit, in_flight.seq)?;
-        let what_else = WhatElse::of(answered);
+        let sorted = self.sorted_review(answered, &worked, Some(round), in_flight)?;
+        let what_else = WhatElse::of(sorted.reviewed);
         let record = ReviewRecord {
-            what_else: Some(what_else.clone()),
-            ..ReviewRecord::of_a_reviewer(what_else.added_to(findings), &worked)
+            reviewed: what_else.added_to(findings),
+            what_else: Some(what_else),
+            ..sorted
         };
         self.log_review(&record, in_flight.effect, Some(&worked));
         Ok(record)

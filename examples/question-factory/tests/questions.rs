@@ -14,6 +14,7 @@ const ASKS: &str = "What does the till do with text that is no price?";
 const WORKER: &str = r#"#!/bin/bash
 set -eu
 say() { eval "$WF_SUBMIT --outcome $1 --report \"\$2\""; exit 0; }
+asks_for() { eval "$WF_SUBMIT --outcome fix --finding \"new: \$1\""; exit 0; }
 name=$(grep -o 'questions/[a-z-]*\.toml' "$WF_PROMPT_FILE" | head -1 | sed 's,questions/,,; s,\.toml,,')
 kind=session
 if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then kind=review; fi
@@ -21,7 +22,7 @@ round=1
 while [ -e "$ROOT/seen/$name.$kind.$round" ]; do round=$((round + 1)); done
 cp "$WF_PROMPT_FILE" "$ROOT/seen/$name.$kind.$round"
 if [ "$kind" = review ]; then
-  if [ -e "$ROOT/script/$name.fix.$round" ]; then say fix "$(cat "$ROOT/script/$name.fix.$round")"; fi
+  if [ -e "$ROOT/script/$name.fix.$round" ]; then asks_for "$(cat "$ROOT/script/$name.fix.$round")"; fi
   say pass 'each inferred claim follows'
 fi
 if [ -e "$ROOT/script/$name.cant" ]; then say cant "$(cat "$ROOT/script/$name.cant")"; fi

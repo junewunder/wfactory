@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use lane::Gh;
 use serde::Deserialize;
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
-use wf::{Hand, json};
+use wf::{Hand, UnitId, UnitName, json};
 
 use crate::journal::{self, Choice, Worked};
 use crate::manifest::{AsWritten, Manifest};
@@ -23,6 +23,7 @@ const SPLIT: &str = "split";
 #[derive(Debug, Clone, Copy)]
 pub struct Cut<'a> {
     pub unit: &'a str,
+    pub only: Option<UnitId>,
     pub id: &'a str,
     pub attempt: u32,
     pub base: Option<&'a str>,
@@ -64,9 +65,10 @@ pub(crate) fn command() -> Command {
         .long_about(format!("Write cases/<id>.toml in the checkout for one attempt of a unit, reading the journal and changing nothing in it, and GitHub for the texts below. The title and the goal come from the issue the attempt gathered as {ASSIGNMENT}: the goal is the key of the issue's parent, or the unit's own key when it has none. A unit that is no GitHub issue and gathered none gives its own title and key. The base is where the attempt started, and the landed revision is the commit that reached the branch, never the one a session handed in. A unit that has not landed gets a file with no landed revision.\n\nThe case holds each file as the attempt's first session was given it. A file gathered again later keeps that first session's content, and one gathered only later is left out. The answer names each such file and which gather was kept.\n\nWhen the gathered issue refers to other issues or pull requests of its repository, in its title, body or comments or as its parent, sub-issue or blocker or an issue it blocks, the table referred keeps the title and body of each as they stood when the attempt began to gather. A session of a trial reads them with github_read. What those texts refer to in turn is not followed, and no comment is kept. A text is left out, and named with the reason, when that earlier form cannot be known, when another account wrote it, and when it is a pull request of the unit itself or one that was open then and closes the case's issue, since it may be what solved the case. Committing the file publishes the texts with it.\n\nIt refuses, writing nothing, an id that is taken, an attempt with no finished gather or that did not start afresh from its base, one whose first session's content cannot be told, and a split that would put cases of one goal on both sides. When GitHub does not answer, it writes nothing either."))
         .arg(
             Arg::new(UNIT)
-                .value_name("UNIT_KEY")
+                .value_name("UNIT")
                 .required(true)
-                .help("The unit's key, such as github:owner/repo#12"),
+                .value_parser(value_parser!(UnitName))
+                .help("The unit, which must have a key: its id, its key, OWNER/REPO#N or issue:N"),
         )
         .arg(
             Arg::new(ID)
@@ -86,7 +88,7 @@ pub(crate) fn command() -> Command {
             Arg::new(BASE)
                 .long(BASE)
                 .value_name("COMMIT")
-                .help("The full id of the commit the attempt started from; needed only to tell apart units that used one key"),
+                .help("The full id of the commit the attempt started from; needed only to tell apart units that used one key, when the unit is not named by its id"),
         )
         .arg(
             Arg::new(GOAL)
@@ -105,8 +107,20 @@ pub(crate) fn command() -> Command {
 pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     let text = |name| matches.get_one::<String>(name).map(String::as_str);
     let id = text(ID).context("cut needs --id")?;
+    let name = matches
+        .get_one::<UnitName>(UNIT)
+        .context("cut needs a unit")?;
+    let named = hand.unit_named(name)?;
+    let (unit, _) = hand.tracker().show(named)?;
+    let key = unit.key.with_context(|| {
+        format!(
+            "\"{}\" (unit {named}) has no key, and a case names its unit by one",
+            unit.title
+        )
+    })?;
     let asked = Cut {
-        unit: text(UNIT).context("name a unit by its key")?,
+        unit: &key,
+        only: name.id(),
         id,
         attempt: *matches
             .get_one::<u32>(ATTEMPT)
@@ -189,7 +203,7 @@ fn write(root: &Path, state_dir: &Path, gh: &Gh, asked: &Cut<'_>) -> anyhow::Res
         own_branch,
         own_pull_requests,
         choices,
-    } = journal::worked(state_dir, asked.unit, asked.attempt, asked.base)?;
+    } = journal::worked(state_dir, asked)?;
     let issue: Option<GatheredIssue> = files
         .get(ASSIGNMENT)
         .map(|text| serde_json::from_str(text))

@@ -110,7 +110,7 @@ fn the_factory_says_where_a_units_time_went_and_what_jobs_took() {
     let unknown = spent(&["unit", "toy#3"]);
     assert!(!unknown.status.success());
     let why = String::from_utf8(unknown.stderr).unwrap();
-    assert!(why.contains("no unit has the id or key toy#3"), "{why}");
+    assert!(why.contains("no unit has the key \"toy#3\""), "{why}");
 
     let names = |args: &[&str], of: &str| -> Vec<String> {
         let args = [&["jobs", "--json"], args].concat();

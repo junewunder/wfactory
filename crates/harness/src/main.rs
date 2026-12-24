@@ -12,6 +12,7 @@ mod experiment;
 mod flaky_tests;
 #[cfg(test)]
 mod full_check_slot;
+mod further_findings;
 mod gate_time;
 mod goal_commands;
 mod guide;
@@ -142,9 +143,10 @@ fn guarded(factory: Factory) -> Factory {
         before_tool: offered::LONGEST_LOOK,
         ..Limits::default()
     });
-    std::iter::once(offered::guard())
+    let factory = std::iter::once(offered::guard())
         .chain(guards::all())
-        .fold(factory, Factory::guard)
+        .fold(factory, Factory::guard);
+    guards::kept::register(factory)
 }
 
 fn usual_factory() -> Result<Factory, String> {

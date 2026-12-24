@@ -29,7 +29,7 @@ impl Factory {
                 let every = crate::schedule::find(&self.scheduled, name)?;
                 let by_hand = crate::schedule::take_by_hand(&mut store, every, *taken, clock())?;
                 let (sent, finished) = std::sync::mpsc::channel();
-                let (function, state, root, gh, scopes, owner_checks, default_branch) = (
+                let (function, state, root, gh, scopes, owner_checks, default_branch, issue_queues) = (
                     every.run.clone(),
                     state_dir.to_path_buf(),
                     crate::logging::git_toplevel(),
@@ -37,6 +37,7 @@ impl Factory {
                     self.scoped.clone(),
                     self.owner_checks.clone(),
                     self.default_branch(),
+                    self.issue_queues(),
                 );
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
@@ -52,6 +53,7 @@ impl Factory {
                             scopes,
                             owner_checks,
                             default_branch,
+                            issue_queues,
                             out,
                         };
                         match &function {

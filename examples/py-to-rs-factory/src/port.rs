@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context};
@@ -83,6 +85,30 @@ struct Wanted {
     module: String,
     function: String,
     left_out: Option<&'static str>,
+    libraries: Libraries,
+}
+
+#[derive(Clone, Default)]
+struct Libraries {
+    read: Arc<Mutex<BTreeMap<String, Arc<Library>>>>,
+}
+
+impl Libraries {
+    fn at(&self, settings: &Settings, landed: &Committed<'_>) -> anyhow::Result<Arc<Library>> {
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(library) = read.get(landed.commit) {
+            return Ok(Arc::clone(library));
+        }
+        let scratch = tempfile::tempdir()?;
+        let folder = settings.unpack(landed, scratch.path())?;
+        let library = settings
+            .bench()
+            .describe_what_parses(&folder)
+            .map_err(anyhow::Error::msg)?;
+        let library = Arc::new(library);
+        read.insert(landed.commit.to_owned(), Arc::clone(&library));
+        Ok(library)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,13 +162,8 @@ impl Wanted {
         rulings_path(&self.original())
     }
 
-    fn library_at(&self, landed: &Committed<'_>) -> anyhow::Result<Library> {
-        let scratch = tempfile::tempdir()?;
-        let library = self.settings.unpack(landed, scratch.path())?;
-        let bench = self.settings.bench();
-        bench
-            .describe_what_parses(&library)
-            .map_err(anyhow::Error::msg)
+    fn library_at(&self, landed: &Committed<'_>) -> anyhow::Result<Arc<Library>> {
+        self.libraries.at(&self.settings, landed)
     }
 
     fn landed_rulings(&self, landed: &Committed<'_>) -> anyhow::Result<(Option<String>, Rulings)> {
@@ -161,7 +182,7 @@ impl Wanted {
             question: waiver.question,
             words: waiver.words.clone(),
             needs_confirmation: waiver
-                .needs_confirmation(&self.original(), &self.library_at(landed)?),
+                .needs_confirmation(&self.original(), self.library_at(landed)?.as_ref()),
         }))
     }
 
@@ -737,6 +758,7 @@ fn port_checked(
         module,
         function,
         left_out,
+        libraries: Libraries::default(),
     };
     let waiver = cx.observe(&workspace, WAIVER_LANDED, |workspace| {
         wanted
