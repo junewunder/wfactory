@@ -15,12 +15,23 @@ const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
 const TIMES_THE_LONGEST: i32 = 2;
+const LOW_DISK: &str = "low_disk";
+const STRANDED: &str = "stranded:";
+const SIGN_IN_REFUSED: &str = "sign_in:";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Fault {
     pub key: String,
     pub since: Timestamp,
     pub reason: String,
+}
+
+impl Fault {
+    pub(super) fn waits_on_the_owner(&self) -> bool {
+        self.key == LOW_DISK
+            || self.key.starts_with(STRANDED)
+            || self.key.starts_with(SIGN_IN_REFUSED)
+    }
 }
 
 #[derive(Debug)]
@@ -389,7 +400,7 @@ fn github_outage(evidence: &Evidence) -> Option<Fault> {
 
 fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault {
     Fault {
-        key: format!("sign_in:{}", plan.name()),
+        key: format!("{SIGN_IN_REFUSED}{}", plan.name()),
         since: refused.since,
         reason: format!(
             "{} refuses the sign-in its sessions use ({}): {}. Its lanes try again at least every {} minutes.",
@@ -403,7 +414,7 @@ fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault
 
 fn low_disk(since: Timestamp) -> Fault {
     Fault {
-        key: "low_disk".into(),
+        key: LOW_DISK.into(),
         since,
         reason: "Free space is below the disk warning floor. status --disk measures what the factory keeps.".into(),
     }
@@ -432,7 +443,7 @@ fn stack_check(last: &lane::CannotRun) -> Fault {
 fn stranded(status: &Status) -> Option<Fault> {
     let run = status.needs_the_owner.stranded_run.as_ref()?;
     Some(Fault {
-        key: format!("stranded:{}", run.run),
+        key: format!("{STRANDED}{}", run.run),
         since: status.evidence.stranded_since?,
         reason: format!(
             "Run {} is stranded because its build cannot read schema {}.",

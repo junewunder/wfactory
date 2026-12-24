@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::bail;
 
 use build::Executable;
-use pool::{Ended, Ran, Shape};
+use pool::{Docs, Ended, Ran, Shape};
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
@@ -25,25 +25,25 @@ fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Resu
         shape.at_once,
         shape.threads
     ));
-    run_them(root, &executables, shape, say, || {
-        let (docs, output) = pool::output_of(&mut crate::cargo(root, &DOC_TESTS), root)?;
-        Ok((docs.success(), output))
-    })
+    let docs = || {
+        let mut command = crate::cargo(root, &DOC_TESTS);
+        command.env("RUST_TEST_THREADS", shape.threads.to_string());
+        Docs::of(&mut command, root)
+    };
+    run_them(root, &executables, &docs, shape, say)
 }
 
 fn run_them(
     root: &Path,
     executables: &[Executable],
+    docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     say: &mut dyn FnMut(&str),
-    docs: impl FnOnce() -> anyhow::Result<(bool, String)>,
 ) -> anyhow::Result<()> {
     let say = &mut |text: &str| say(&set_apart_from_the_list(text));
-    let mut ran = pool::run_all(executables, shape, say);
-    let (docs_passed, output) = docs()?;
-    say(&output);
-    rerun::forgive_what_passes_alone(&mut ran, docs_passed, say);
-    judge(root, &ran, docs_passed, say)
+    let (mut ran, docs) = pool::run_all(executables, docs, shape, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
+    judge(root, &ran, &docs, say)
 }
 
 fn set_apart_from_the_list(printed: &str) -> String {
@@ -59,7 +59,7 @@ fn set_apart_from_the_list(printed: &str) -> String {
 fn judge(
     root: &Path,
     ran: &[Ran<'_>],
-    docs_passed: bool,
+    docs: &Docs,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let mut tests = Vec::new();
@@ -75,7 +75,8 @@ fn judge(
         }
         say(&in_full(ran));
     }
-    if !docs_passed {
+    if !docs.passed {
+        say(&docs.output);
         without_a_test.push(String::from("a doc test, shown above"));
     }
     if without_a_test.is_empty() {
@@ -177,18 +178,25 @@ mod tests {
             self.judged_beside_docs(shape, true)
         }
 
-        fn judged_beside_docs(
+        fn judged_beside_docs(&self, shape: &Shape, passed: bool) -> (anyhow::Result<()>, String) {
+            self.judged_with_docs(shape, &|| Docs {
+                passed,
+                output: String::new(),
+            })
+        }
+
+        fn judged_with_docs(
             &self,
             shape: &Shape,
-            docs_passed: bool,
+            docs: &(dyn Fn() -> Docs + Sync),
         ) -> (anyhow::Result<()>, String) {
             let mut said = String::new();
             let judged = run_them(
                 self.root.path(),
                 &self.executables,
+                docs,
                 shape,
                 &mut |text| said.push_str(text),
-                || Ok((docs_passed, String::new())),
             );
             (judged, said)
         }
@@ -271,6 +279,54 @@ mod tests {
         assert!(
             !listed(one().judged_beside_docs(&TWO_AT_ONCE, false)),
             "a factory that compares with the merge base lands a change whose listed tests all fail there, so a list that leaves something out would hide it"
+        );
+    }
+
+    #[test]
+    fn the_doc_tests_run_beside_the_test_executables_so_they_add_no_time_at_the_end() {
+        let programs = Programs::new().with(
+            "waits",
+            "echo started >> starts\nfor _ in $(seq 600); do [ -e docs_began ] && exit 0; sleep 0.1; done\nexit 1\n",
+        );
+        let package = programs.root.path().join("waits");
+        let (judged, said) = programs.judged_with_docs(&TWO_AT_ONCE, &|| {
+            std::fs::write(package.join("docs_began"), "").unwrap();
+            let began = || package.join("starts").exists();
+            for _ in 0..600 {
+                if began() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Docs {
+                passed: began(),
+                output: String::new(),
+            }
+        });
+        assert!(
+            judged.is_ok(),
+            "each waits for the other to begin, so one of them ran only after the other: {said}"
+        );
+    }
+
+    #[test]
+    fn a_failed_doc_test_prints_its_output_after_everything_that_passed() {
+        let programs = Programs::new().with("passes", "echo 'test fine ... ok'\n");
+        let one_at_a_time = Shape {
+            at_once: 1,
+            threads: 1,
+        };
+        let (judged, said) = programs.judged_with_docs(&one_at_a_time, &|| Docs {
+            passed: false,
+            output: String::from("why the doc test failed\n"),
+        });
+        assert_eq!(
+            judged.unwrap_err().to_string(),
+            "1 failed:\na doc test, shown above"
+        );
+        assert!(
+            said.ends_with("test fine ... ok\nwhy the doc test failed\n"),
+            "a check keeps only the end of its output, so failures belong there: {said}"
         );
     }
 
@@ -480,5 +536,27 @@ mod tests {
             .collect();
         assert_eq!(ran, listed, "{said}");
         assert_eq!(listed.len(), 8);
+    }
+
+    #[test]
+    fn a_first_doc_test_in_a_crate_that_had_none_fails_the_gate_and_names_no_test() {
+        let root = workspace();
+        let without_a_doc_test = root.path().join("two/src/lib.rs");
+        let source = std::fs::read_to_string(&without_a_doc_test).unwrap();
+        std::fs::write(
+            &without_a_doc_test,
+            format!("{source}/// ```\n/// panic!();\n/// ```\npub fn documented() {{}}\n"),
+        )
+        .unwrap();
+        let mut said = String::new();
+        let judged = run_in(root.path(), &TWO_AT_ONCE, &mut |text| said.push_str(text));
+        assert_eq!(
+            judged.unwrap_err().to_string(),
+            "2 failed:\none/tests/outside.rs: fails_once\na doc test, shown above"
+        );
+        assert!(
+            said.contains("test two/src/lib.rs - documented (line 3) ... FAILED"),
+            "{said}"
+        );
     }
 }

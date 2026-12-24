@@ -111,13 +111,15 @@ fn version_reports_wfactory_even_outside_a_checkout() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let version = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(
-        version,
-        format!(
-            "toy wfactory {} (store schema {})\n",
-            store::WFACTORY_REV,
-            store::SCHEMA_VERSION
-        )
+    let build = format!(
+        "toy wfactory {} (store schema {}), change note ",
+        store::WFACTORY_REV,
+        store::SCHEMA_VERSION
+    );
+    let note = version.strip_prefix(&build).map(str::trim_end);
+    assert!(
+        note.is_some_and(|note| note.parse::<u32>().is_ok_and(|note| note > 0)),
+        "{version}"
     );
 }
 
@@ -176,7 +178,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     ));
     assert!(legacy.contains("may not open store schema"), "{legacy}");
     let current = up(&prepare(&format!(
-        "echo 'wf wfactory new (store schema {})'",
+        "echo 'wf wfactory new (store schema {}), change note 7'",
         store::SCHEMA_VERSION
     )));
     assert!(!current.contains("wf on the PATH"), "{current}");

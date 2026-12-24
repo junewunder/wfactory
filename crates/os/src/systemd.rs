@@ -8,7 +8,7 @@ use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
-    ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
+    ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
 use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::run::{Ran, RunError, run};
@@ -298,7 +298,10 @@ pub fn start_args(spec: &JobSpec, host: &Host, admitted_in: Option<&str>) -> Vec
         .map(OsString::from)
         .collect();
     args.push(prefixed("--working-directory=", &spec.dir));
-    let promise_env = spec.promise_env(admitted_in);
+    let apart = admitted_in
+        .filter(|_| spec.promises())
+        .map(|dir| (ADMITTED_IN_ENV.to_owned(), dir.to_owned()));
+    let promise_env: Vec<(String, String)> = apart.into_iter().chain(spec.promise_env()).collect();
     let own = spec
         .env
         .iter()

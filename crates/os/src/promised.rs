@@ -133,11 +133,8 @@ impl JobSpec {
         self.memory_needed.is_some() || !self.slots.is_empty()
     }
 
-    pub fn promise_env(&self, admitted_in: Option<&str>) -> Vec<(String, String)> {
+    pub fn promise_env(&self) -> Vec<(String, String)> {
         let mut env = Vec::new();
-        if let Some(dir) = admitted_in.filter(|_| self.promises()) {
-            env.push((ADMITTED_IN_ENV.to_owned(), dir.to_owned()));
-        }
         if let Some(bytes) = self.memory_needed {
             env.push((MEMORY_NEEDED_ENV.to_owned(), bytes.to_string()));
             if let Some(peak) = self.memory_earlier_peak {

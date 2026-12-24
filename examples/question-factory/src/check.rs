@@ -1,10 +1,13 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use wf::anyhow;
 
-use crate::record::{Absent, Evidence, Inferred, Observed, Quote, Record, SearchResult};
-use crate::snapshot::{Snapshot, stays_inside};
+use crate::record::{
+    Absent, Cited, Evidence, Inferred, Observed, Quote, Record, SearchResult, is_record_path,
+};
+use crate::snapshot::{Snapshot, stays_inside, without_end_slash};
 
 const LINES_SHOWN: usize = 20;
 
@@ -12,6 +15,7 @@ pub fn problems(root: &Path, record: &Record) -> anyhow::Result<Vec<String>> {
     let mut problems = wording(record);
     problems.extend(names(record));
     problems.extend(foundations(record));
+    problems.extend(unknowns(record));
     let Some(snapshot) = Snapshot::at(root, &record.commit)? else {
         problems.push(format!(
             "`commit` is {:?}, which is no commit in this repository: give a commit's whole id, since a branch or a short id can come to mean another commit, and fetch it if only the remote has it",
@@ -27,7 +31,105 @@ pub fn problems(root: &Path, record: &Record) -> anyhow::Result<Vec<String>> {
         let problem = absent(&snapshot, claim)?;
         problems.extend(problem.map(|problem| about(&claim.name, &problem)));
     }
+    let mut read = BTreeMap::new();
+    for claim in &record.cited {
+        let place = (claim.record.as_str(), claim.commit.as_str());
+        let source = match read.entry(place) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                new.insert(record_that_holds(&snapshot, &claim.record, &claim.commit)?)
+            }
+        };
+        let problem = match source {
+            Ok(source) => cited(source, claim),
+            Err(why) => Some(why.clone()),
+        };
+        problems.extend(problem.map(|problem| about(&claim.name, &problem)));
+    }
     Ok(problems)
+}
+
+fn record_that_holds(
+    snapshot: &Snapshot<'_>,
+    path: &str,
+    commit: &str,
+) -> anyhow::Result<Result<Record, String>> {
+    let Some(landed) = Snapshot::at(snapshot.root(), commit)? else {
+        return Ok(Err(format!(
+            "cites {path} at {commit:?}, which is no commit in this repository: give the whole id of the commit it landed at"
+        )));
+    };
+    if !snapshot.follows(commit)? {
+        return Ok(Err(format!(
+            "cites {path} at {commit}, which this record's own `commit` does not come after: cite a record that had landed by then"
+        )));
+    }
+    let record = match Record::at(&landed, path)? {
+        Ok(record) => record,
+        Err(why) => return Ok(Err(format!("cites {why}"))),
+    };
+    let problems = problems(snapshot.root(), &record)?;
+    Ok(match problems.is_empty() {
+        true => Ok(record),
+        false => Err(format!(
+            "cites {path} at {commit}, which does not hold itself:\n{}",
+            problems.join("\n")
+        )),
+    })
+}
+
+fn cited(source: &Record, claim: &Cited) -> Option<String> {
+    let Cited {
+        record,
+        commit,
+        claim: name,
+        held_as,
+        ..
+    } = claim;
+    let Some((_, says, held)) = source.claims_held().find(|(held, ..)| held == name) else {
+        let held: Vec<&str> = source.claims().map(|(name, _)| name).collect();
+        return Some(format!(
+            "cites {name:?} in {record}, which holds no claim of that name at {commit}, only: {}",
+            held.join(", ")
+        ));
+    };
+    if held != *held_as {
+        return Some(format!(
+            "cites {name:?} in {record} as {held_as}, and that record holds it as {held}: write `held_as = \"{held}\"`"
+        ));
+    }
+    (says != claim.says).then(|| {
+        format!("says something else than {name:?} in {record}, which it cites: copy its `says`, which is {says:?}, and draw what follows from it in an [[inferred]] claim")
+    })
+}
+
+fn unknowns(record: &Record) -> Vec<String> {
+    let known: BTreeSet<&str> = record.claims().map(|(name, _)| name).collect();
+    let mut problems = Vec::new();
+    for unknown in &record.unknown {
+        let says = &unknown.says;
+        for name in &unknown.between {
+            if !known.contains(name.as_str()) {
+                problems.push(format!(
+                    "unknown {says:?} is between {name:?} and another, and no claim has that name: keep each claim it is between, by its `name` in this record"
+                ));
+            }
+        }
+        let sides: BTreeSet<&String> = unknown.between.iter().collect();
+        if sides.len() == 1 {
+            problems.push(format!(
+                "unknown {says:?} names one claim in `between`: name each claim that contradicts another"
+            ));
+        }
+        if let Some(path) = &unknown.left_by
+            && !is_record_path(path)
+        {
+            problems.push(format!(
+                "unknown {says:?} is left by {path:?}, which is no record's path: give the smaller question's, such as questions/price-parsing.toml"
+            ));
+        }
+    }
+    problems
 }
 
 fn about(claim: &str, problem: &str) -> String {
@@ -149,6 +251,12 @@ fn quoted(snapshot: &Snapshot<'_>, quote: &Quote) -> anyhow::Result<Option<Strin
     let lines: Vec<&str> = quote.lines.lines().collect();
     if quote.lines.trim().is_empty() {
         return Ok(Some(format!("quotes no text from {}", quote.path)));
+    }
+    let read = without_end_slash(&quote.path);
+    if is_record_path(read) {
+        return Ok(Some(format!(
+            "quotes the record {read}, which says what someone concluded, not what the repository holds: cite its claim with [[cited]]"
+        )));
     }
     let file = if stays_inside(&quote.path) {
         snapshot.file(&quote.path)?

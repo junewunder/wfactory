@@ -16,6 +16,31 @@ fn wf(state_dir: &Path, args: &[&str]) -> Output {
     output
 }
 
+fn notes_in_the_source() -> usize {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("changes");
+    std::fs::read_dir(directory).unwrap().count()
+}
+
+#[test]
+fn changes_prints_the_notes_after_the_number_an_older_build_gave() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let latest = notes_in_the_source();
+    let all = wf_json(state, &["changes", "--after", "0"]);
+    assert_eq!(all["latest"], latest);
+    let notes = all["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), latest);
+    assert_eq!(notes[0]["number"], 1);
+    for says in ["changed", "to_do"] {
+        assert!(notes[0][says].as_str().unwrap().contains("conflict_rounds"));
+    }
+    let none = wf(state, &["changes", "--after", &latest.to_string()]).stdout;
+    assert_eq!(
+        String::from_utf8(none).unwrap(),
+        format!("No change notes after {latest}: the latest in this wf build is {latest}.\n")
+    );
+}
+
 fn wf_json(state_dir: &Path, args: &[&str]) -> Value {
     let mut with_json = vec!["--json"];
     with_json.extend_from_slice(args);
@@ -50,8 +75,9 @@ fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() 
     assert_eq!(
         version,
         format!(
-            "wf wfactory {rev} (store schema {})\n",
-            store::SCHEMA_VERSION
+            "wf wfactory {rev} (store schema {}), change note {}\n",
+            store::SCHEMA_VERSION,
+            notes_in_the_source()
         )
     );
     assert!(!state.exists());
