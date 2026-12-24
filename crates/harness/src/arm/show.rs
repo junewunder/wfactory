@@ -9,6 +9,7 @@ use crate::arm::{Arm, Built, CURRENT, Catalog, Session, THEN, Task, bases, how_t
 use crate::effort;
 use crate::guide::Moment;
 use crate::issue_work::ASSIGNMENT;
+use crate::three_plans::Plans;
 use crate::worker;
 
 const PLACEHOLDER_REPO: &str = "OWNER/REPO";
@@ -147,6 +148,8 @@ struct Shown {
     guides: Vec<ShownGuide>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_tool_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planners: Option<ShownPlanners>,
     differences_from_current: Differences,
     prompt_bytes: usize,
     sent_prompt_bytes: usize,
@@ -177,6 +180,13 @@ struct ShownRun {
 }
 
 #[derive(Serialize)]
+struct ShownPlanners {
+    count: u32,
+    time_limit: SignedDuration,
+    sent_prompt: String,
+}
+
+#[derive(Serialize)]
 struct ShownInputs {
     work: Vec<&'static str>,
     fix: Vec<&'static str>,
@@ -193,31 +203,58 @@ fn placeholder(name: &str) -> Result<Gathered> {
     Ok(serde_json::from_value(json!({ "name": name, "bytes": 0 }))?)
 }
 
-fn build_for_a_placeholder(arm: &Arm) -> Result<Built> {
+fn build_for_a_placeholder(arm: &Arm, task: Task<'_>, plans: Option<&Plans>) -> Result<Built> {
     Ok(arm.build(Session {
         unit: UnitId(0),
         attempt: 1,
-        task: Task::Work {
-            issue: &wf::issue_key(PLACEHOLDER_REPO, PLACEHOLDER_NUMBER),
-            feedback: "",
-        },
+        task,
         picked_worker: None,
         issue: placeholder(ASSIGNMENT)?,
         pictures: &[],
         corrections: None,
         previous: None,
         guides_called_for: &arm.guides.called_for_with(placeholder)?,
+        plans,
     }))
 }
 
 impl Shown {
     fn of(arm: &Arm) -> Result<Shown> {
         let default_worker = worker::claude();
+        let issue = wf::issue_key(PLACEHOLDER_REPO, PLACEHOLDER_NUMBER);
+        let plans = arm
+            .three_plans
+            .as_ref()
+            .map(|three_plans| three_plans.handed_with(placeholder))
+            .transpose()?;
         let Built {
             ask,
             rules,
             guides: _,
-        } = build_for_a_placeholder(arm)?;
+        } = build_for_a_placeholder(
+            arm,
+            Task::Work {
+                issue: &issue,
+                feedback: "",
+            },
+            plans.as_ref(),
+        )?;
+        let planners = arm
+            .three_plans
+            .as_ref()
+            .map(|three_plans| -> Result<ShownPlanners> {
+                let task = Task::Plan {
+                    three_plans,
+                    issue: &issue,
+                };
+                let Built { ask, .. } = build_for_a_placeholder(arm, task, None)?;
+                Ok(ShownPlanners {
+                    count: three_plans.planners,
+                    time_limit: ask.time_limit,
+                    sent_prompt: ask.prompt_as_sent(),
+                })
+            })
+            .transpose()?;
         let sent_prompt = ask.prompt_as_sent();
         let adds = |take_away: &dyn Fn(&mut Ask)| {
             let mut without = ask.clone();
@@ -305,6 +342,7 @@ impl Shown {
                 let tool = plan.tool();
                 tool.description.len() + tool.input_schema.to_string().len()
             }),
+            planners,
             differences_from_current: Differences::between(&Catalog::offered().current(), arm),
             prompt_bytes: ask.prompt.len(),
             sent_prompt_bytes: sent_prompt.len(),
@@ -355,6 +393,15 @@ impl Shown {
             parts.push(format!(
                 "Tool {}, {bytes} bytes: a plan is taken before any edit",
                 crate::plan_first::TOOL
+            ));
+        }
+        if let Some(planners) = &self.planners {
+            parts.push(format!(
+                "Planners: {} read-only sessions before the first work session, one after another, each for at most {:#} and asked the same {} bytes\n\n{}",
+                planners.count,
+                planners.time_limit,
+                planners.sent_prompt.len(),
+                planners.sent_prompt
             ));
         }
         let Differences {

@@ -2,6 +2,7 @@ use crate::arm::{Arm, FirstInputs};
 use crate::guide::Moment;
 use crate::plan_first::PlanFirst;
 use crate::retired::{Kind, Retired, refuse};
+use crate::three_plans::ThreePlans;
 use crate::{CLAUDE_MODEL, worker};
 
 const NO_RULE: &str = "no-rule-";
@@ -13,6 +14,7 @@ const CUE: &str = "cue-";
 const EDIT: &str = "edit-";
 const MODEL: &str = "model-";
 const PLAN_FIRST: &str = "plan-first";
+const THREE_PLANS: &str = "three-plans";
 
 const GUIDE_FORMS: [(&str, Moment); 3] = [
     (UP_FRONT, Moment::UpFront),
@@ -20,7 +22,7 @@ const GUIDE_FORMS: [(&str, Moment); 3] = [
     (EDIT, Moment::Edit),
 ];
 
-pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first";
+pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first, three-plans";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -31,6 +33,7 @@ pub enum Change<'a> {
     Guide { name: &'a str, moment: Moment },
     Model(&'a str),
     PlanFirst,
+    ThreePlans,
 }
 
 impl<'a> Change<'a> {
@@ -40,6 +43,9 @@ impl<'a> Change<'a> {
         }
         if written == PLAN_FIRST {
             return Ok(Change::PlanFirst);
+        }
+        if written == THREE_PLANS {
+            return Ok(Change::ThreePlans);
         }
         let after = |form: &str| written.strip_prefix(form);
         after(NO_RULE)
@@ -131,6 +137,12 @@ impl<'a> Change<'a> {
                 }
                 arm.plan_first = Some(PlanFirst::offered());
             }
+            Change::ThreePlans => {
+                if arm.three_plans.is_some() {
+                    return Err("it already has three agents plan".to_owned());
+                }
+                arm.three_plans = Some(ThreePlans::offered());
+            }
         }
         Ok(())
     }
@@ -148,7 +160,7 @@ pub fn all_but_models(arm: &Arm) -> Vec<String> {
         .chain(jobs)
         .chain(tools)
         .chain(guides)
-        .chain([NO_FIRST_INPUTS, PLAN_FIRST].map(String::from))
+        .chain([NO_FIRST_INPUTS, PLAN_FIRST, THREE_PLANS].map(String::from))
         .collect()
 }
 
@@ -181,6 +193,8 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         .then(|| NO_FIRST_INPUTS.to_owned());
     let plan =
         (to.plan_first.is_some() && from.plan_first.is_none()).then(|| PLAN_FIRST.to_owned());
+    let three_plans =
+        (to.three_plans.is_some() && from.three_plans.is_none()).then(|| THREE_PLANS.to_owned());
     let mut written: Vec<String> = rules
         .chain(jobs)
         .chain(tool)
@@ -188,6 +202,7 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         .chain(model)
         .chain(inputs)
         .chain(plan)
+        .chain(three_plans)
         .collect();
     written.sort_unstable();
     written

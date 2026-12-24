@@ -11,6 +11,7 @@ use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
 
 use crate::compare::module_and_function;
+use crate::port;
 
 const NOT_ALL_RECORDED: u8 = 75;
 pub const RECORDED: &str = "recorded";
@@ -20,6 +21,7 @@ pub fn register(factory: Factory) -> Factory {
         Command::new("record")
             .about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function: exits 0 if every function has its file, 75 if one was not recorded")
             .long_about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. The header names each file of the library that the function's file imports, directly or through another, with a digest of its bytes. It does not cover data files the library reads, installed packages or environment variables. Exits 0 if every function has its file, 75 if one was not recorded.")
+            .after_long_help(format!("To have a function ported, commit its recording to the branch that ports land on, add a unit of kind {} and start a lane and a lander. The payload names the function: {}", port::KIND, port::PAYLOAD_EXAMPLE))
             .arg(
                 Arg::new("originals")
                     .value_name("MODULE:FUNCTION")
@@ -70,6 +72,10 @@ pub fn register(factory: Factory) -> Factory {
         NOT_ALL_RECORDED,
         run,
     )
+}
+
+pub fn file_name(original: &str) -> String {
+    original.replace(':', ".")
 }
 
 pub fn command_line(original: &str, library: &Path, recorded: &Path) -> String {
@@ -152,7 +158,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         let original = function.original();
         let (line, row) = match recorder.record(function) {
             Ok(recording) => {
-                let file = folder.join(original.replace(':', "."));
+                let file = folder.join(file_name(&original));
                 std::fs::write(&file, recording.written())
                     .with_context(|| file.display().to_string())?;
                 (describe(&recording, &file), as_json(&recording, &file))

@@ -16,7 +16,6 @@ use crate::intake::{
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
-use crate::splitting::Splitting;
 use crate::{
     READINESS, READY, check, corrections, experiment, lists, lock, settings, trial, unit_usage,
 };
@@ -117,7 +116,7 @@ pub fn maintain_under(
         pictures,
         corrections,
         case_gate: None,
-        files_pieces_with: Splitting::in_force().files_pieces_with(gh),
+        files_pieces_with: Some(gh.clone()),
     };
     let gh = gh.clone();
     let claimed = at.clone();
@@ -137,6 +136,7 @@ pub fn maintain_under(
         corrections: given.corrections,
         previous: None,
         guides_called_for: passed.guides_called_for(),
+        plans: passed.plans(),
     });
     let status = post_status(&at.repo, passed.gate_result());
     if let Some(ended) = cx.check_reviewed(&workspace, passed.candidate(), &[Check::Run(status)])? {
@@ -495,6 +495,7 @@ mod tests {
                 corrections: None,
                 previous: None,
                 guides_called_for: &[],
+                plans: None,
             })
         };
         let observed = Observed::begin(check().command.join(" "), Path::new("/made/up/tree"));
