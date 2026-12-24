@@ -891,7 +891,8 @@ impl StackLander {
         if self.branch_failed_at(base, last) {
             return Ok(Base::Fails);
         }
-        if let Some(pass) = pass_by(&self.passed, base, last) {
+        let asks_the_store = self.same_toolchain_since.is_some();
+        if !asks_the_store && let Some(pass) = pass_by(&self.passed, base, last) {
             tracing::info!(name: "stack_lander.branch_passed_before", commit = base, check = last.name(), relied_on_job = pass.job.0, relied_on_check = pass.by.name(), "stack_lander.branch_passed_before");
             return Ok(Base::Passes);
         }
@@ -900,7 +901,7 @@ impl StackLander {
             return Ok(Base::Moved);
         }
         let mut checks = self.checks_up_to(last);
-        checks.retain(|check| pass_by(&self.passed, base, *check).is_none());
+        checks.retain(|check| asks_the_store || pass_by(&self.passed, base, *check).is_none());
         let earlier_passes = self
             .same_toolchain_since
             .map_or(EarlierPasses::NotCounted, EarlierPasses::StartedSince);
@@ -1535,6 +1536,7 @@ impl StackLander {
             Gated::Failed { .. } if branch_alone => {
                 self.branch_gave_a_verdict(StackGate::Full);
                 self.branch_failed_this_round = Some((stack.commit.clone(), check));
+                self.forget_passes_ended_by_a_failure(stack, check);
             }
             Gated::Passed { .. }
                 if !branch_alone
@@ -1563,6 +1565,17 @@ impl StackLander {
             self.keep_the_tree_within_its_bound();
         }
         Ok(gated)
+    }
+
+    fn forget_passes_ended_by_a_failure(&mut self, stack: &Stack, failed: StackGate) {
+        for passed in [&mut self.passed, &mut self.passed_this_round] {
+            if pass_by(passed, &stack.commit, failed).is_some() {
+                passed.remove(&stack.commit);
+            }
+        }
+        if failed == StackGate::Quick {
+            self.files_that_passed_quickly.remove(&stack.files);
+        }
     }
 
     fn pushed(&self, base: &str, commit: &str) -> Result<bool, Error> {
