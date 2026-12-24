@@ -1,8 +1,8 @@
 pub mod budgets;
 pub mod build;
-mod keys;
+pub mod keys;
 mod outside;
-mod passes;
+pub mod passes;
 pub mod pool;
 mod rerun;
 mod times;
@@ -26,7 +26,7 @@ use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
-const PASSED_BEFORE: &str = "     Passed before, at ";
+pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
 const NAME_ONE_TARGET: &str =
@@ -308,7 +308,7 @@ impl Kept {
     }
 }
 
-fn set_apart_from_the_list(printed: &str) -> String {
+pub fn set_apart_from_the_list(printed: &str) -> String {
     printed
         .split_inclusive('\n')
         .flat_map(|line| {
