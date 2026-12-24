@@ -50,6 +50,7 @@ const VERBS: &[Verb] = &[
     Verb::new("api-listing", api_notes::write_listing),
     Verb::new(QUICK, quick),
     Verb::new("worth", worth::run),
+    Verb::new("repeat", test_run::repeat::run),
 ];
 
 const STEPS: &[Step] = &[

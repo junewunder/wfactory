@@ -4,6 +4,7 @@ mod keys;
 mod outside;
 mod passes;
 pub mod pool;
+pub mod repeat;
 mod rerun;
 mod times;
 
