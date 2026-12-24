@@ -182,6 +182,38 @@ fn a_chosen_tests_setting_the_factory_does_not_know_is_refused_and_a_known_one_r
 }
 
 #[test]
+fn a_second_arm_the_factory_cannot_compare_is_refused_and_a_known_one_reaches_its_lanes() {
+    let checkout = Checkout::new();
+    for (env, says) in [
+        (&[("WFACTORY_SECOND_ARM", "curent")][..], "names no arm"),
+        (&[("WFACTORY_SECOND_ARM", "current")], "nothing would be"),
+        (&[("WFACTORY_SECOND_ARM_SHARE", "50")], "is set without"),
+    ] {
+        let refused = refusal(&checkout.previews_up(env));
+        assert!(refused.contains(says), "{refused}");
+    }
+    let seen = checkout.at().join("given-to-lanes");
+    let tells = format!(
+        "#!/bin/sh\necho \"${{WFACTORY_SECOND_ARM-unset}} ${{WFACTORY_SECOND_ARM_SHARE-unset}}\" > '{}'\n",
+        seen.display()
+    );
+    os::write_program(checkout.at().join("bin/gh"), tells).unwrap();
+    let minimal = ("WFACTORY_SECOND_ARM", "minimal");
+    for (env, given) in [
+        (&[][..], "unset unset\n"),
+        (&[minimal], "minimal 50\n"),
+        (
+            &[minimal, ("WFACTORY_SECOND_ARM_SHARE", "20")],
+            "minimal 20\n",
+        ),
+    ] {
+        let up = checkout.previews_up(env);
+        assert!(up.status.success(), "{up:?}");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), given);
+    }
+}
+
+#[test]
 fn a_misspelled_effort_is_refused_at_startup_and_lanes_are_always_given_claudes() {
     let checkout = Checkout::new();
     for name in ["WFACTORY_CLAUDE_EFFORT", "WFACTORY_CODEX_EFFORT"] {

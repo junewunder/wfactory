@@ -1,10 +1,11 @@
-use crate::arm::{Arm, FirstInputs};
+use crate::arm::{Arm, FirstInputs, PROMPT_WITHOUT_FIRST_INPUTS};
 use crate::guide::Moment;
 use crate::plan_first::PlanFirst;
 use crate::retired::{Kind, Retired, refuse};
 use crate::{CLAUDE_MODEL, worker};
 
 const NO_RULE: &str = "no-rule-";
+const NO_RULES: &str = "no-rules";
 const NO_JOB: &str = "no-job-";
 const NO_TOOL: &str = "no-tool-";
 const NO_FIRST_INPUTS: &str = "no-first-inputs";
@@ -20,11 +21,12 @@ const GUIDE_FORMS: [(&str, Moment); 3] = [
     (EDIT, Moment::Edit),
 ];
 
-pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first";
+pub const FORMS: &str = "no-rule-RULE, no-rules, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
     WithoutRule(&'a str),
+    WithoutRules,
     WithoutJob(&'a str),
     WithoutTool(&'a str),
     WithoutFirstInputs,
@@ -37,6 +39,9 @@ impl<'a> Change<'a> {
     pub fn parse(written: &'a str) -> Result<Change<'a>, String> {
         if written == NO_FIRST_INPUTS {
             return Ok(Change::WithoutFirstInputs);
+        }
+        if written == NO_RULES {
+            return Ok(Change::WithoutRules);
         }
         if written == PLAN_FIRST {
             return Ok(Change::PlanFirst);
@@ -63,6 +68,12 @@ impl<'a> Change<'a> {
                     let has = listed(arm.rules.iter().map(|rule| rule.id));
                     return Err(format!("it has no rule {id:?}; its rules: {has}"));
                 }
+            }
+            Change::WithoutRules => {
+                if arm.rules.are_none() {
+                    return Err("it has no ground rules left to take away".to_owned());
+                }
+                arm.rules.take_all_away();
             }
             Change::WithoutJob(name) => {
                 refuse(retired, Kind::Job, name)?;
@@ -101,6 +112,7 @@ impl<'a> Change<'a> {
                 let FirstInputs { work, fix } = &mut arm.first_inputs;
                 work.clear();
                 fix.clear();
+                arm.wording.prompt = PROMPT_WITHOUT_FIRST_INPUTS;
             }
             Change::Guide { name, moment } => {
                 refuse(retired, Kind::Guide, name)?;
@@ -145,16 +157,18 @@ pub fn all_but_models(arm: &Arm) -> Vec<String> {
         .chain(jobs)
         .chain(tools)
         .chain(guides)
-        .chain([NO_FIRST_INPUTS, PLAN_FIRST].map(String::from))
+        .chain([NO_RULES, NO_FIRST_INPUTS, PLAN_FIRST].map(String::from))
         .collect()
 }
 
 pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
+    let takes_all_rules = to.rules.are_none() && !from.rules.are_none();
     let rules = from
         .rules
         .iter()
-        .filter(|rule| to.rules.iter().all(|kept| kept.id != rule.id))
-        .map(|rule| format!("{NO_RULE}{}", rule.id));
+        .filter(|rule| !takes_all_rules && to.rules.iter().all(|kept| kept.id != rule.id))
+        .map(|rule| format!("{NO_RULE}{}", rule.id))
+        .chain(takes_all_rules.then(|| NO_RULES.to_owned()));
     let jobs = from
         .jobs
         .iter()

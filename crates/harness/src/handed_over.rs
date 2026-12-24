@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lane::{OBSERVE_STEP, SESSION_STEP, STACK_GATE_TAG, STACK_LANDER_STATUS};
-use mining::Work;
+use mining::{JobRun, Work};
 use rusqlite::{Connection, named_params};
 use serde::Serialize;
 use store::Store;
@@ -14,7 +14,7 @@ use crate::chosen_tests::{CheckedBy, Chosen, OBSERVED, SETTING};
 use crate::gate_time::{in_words, median};
 use crate::issue_work::ASSIGNMENT;
 
-const FINDINGS_STEP: &str = "pull_request_findings";
+pub const FINDINGS_STEP: &str = "pull_request_findings";
 const FAILED_TEST: &str = "failed test: ";
 const LISTS_WHAT_FAILED: &str = " failed:";
 const GATE_SAYS: &str = "Error: ";
@@ -324,6 +324,26 @@ fn hours_of_ended_jobs(conn: &Connection) -> Result<HashMap<i64, (Option<String>
     Ok(jobs)
 }
 
+fn unit_checked_by(run: &JobRun) -> Option<UnitId> {
+    match run.work {
+        Work::GateCheck(_) | Work::SessionCheck(_) | Work::SessionJob(_) => run.unit,
+        _ => None,
+    }
+}
+
+pub fn check_hours_of_units(conn: &Connection, now: Timestamp) -> Result<HashMap<UnitId, f64>> {
+    let hours = hours_of_ended_jobs(conn)?;
+    let mut of_units = HashMap::new();
+    for run in mining::job_runs(conn, None, now)? {
+        if let Some(unit) = unit_checked_by(&run)
+            && let Some((_, hours)) = hours.get(&run.job.0)
+        {
+            *of_units.entry(unit).or_default() += hours;
+        }
+    }
+    Ok(of_units)
+}
+
 fn commit_checked(tag: &str) -> Option<&str> {
     let (lander_and_commit, _) = tag.strip_prefix(STACK_GATE_TAG)?.rsplit_once(':')?;
     lander_and_commit.rsplit(':').next()
@@ -343,11 +363,9 @@ impl Report {
             let Some((tag, hours)) = hours.get(&run.job.0) else {
                 continue;
             };
-            match (&run.work, run.unit) {
-                (Work::GateCheck(_) | Work::SessionCheck(_) | Work::SessionJob(_), Some(unit)) => {
-                    sides.add_unit_hours(unit, *hours);
-                }
-                _ => {
+            match unit_checked_by(&run) {
+                Some(unit) => sides.add_unit_hours(unit, *hours),
+                None => {
                     if let Some(commit) = tag.as_deref().and_then(commit_checked) {
                         let on = merges.get(commit).map_or(&[][..], Vec::as_slice);
                         merge_hours_on_neither_side += sides.add_merge_hours(on, *hours);

@@ -16,6 +16,7 @@ use crate::intake::{
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
+use crate::second_arm::{self, Compared, SecondArm};
 use crate::splitting::Splitting;
 use crate::{
     READINESS, READY, check, corrections, experiment, lists, lock, settings, trial, unit_usage,
@@ -47,57 +48,84 @@ gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wf
     }
 }
 
-pub fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let (share, red_base) = match settings() {
-        Ok(settings) => settings,
-        Err(why) => return Ok(Outcome::HandedBack { why }),
-    };
-    let by = match ChosenTests::from_env() {
-        Ok(chosen_tests) => chosen_tests.of(unit.id),
-        Err(why) => return Ok(Outcome::HandedBack { why }),
-    };
-    maintain_with(cx, unit, &cx.gh().clone(), share.as_ref(), &red_base, by)
+#[derive(Clone)]
+pub struct WorkedWith {
+    pub gh: Gh,
+    pub share: Option<CodexShare>,
+    pub red_base: RedBase,
+    pub by: CheckedBy,
+    pub compared: Option<Compared>,
 }
 
-pub fn maintain_with(
-    cx: &mut Cx<'_>,
-    unit: &Unit,
-    gh: &Gh,
-    share: Option<&CodexShare>,
-    red_base: &RedBase,
-    by: CheckedBy,
-) -> Result<Outcome, Stop> {
-    let arm = match arm::named_by(unit)? {
-        Ok(arm) => arm,
+impl WorkedWith {
+    fn set_for(unit: UnitId, gh: Gh) -> Result<WorkedWith, String> {
+        let (share, red_base) = settings()?;
+        let chosen_tests = ChosenTests::from_env()?;
+        Ok(WorkedWith {
+            gh,
+            share,
+            red_base,
+            by: chosen_tests.of(unit),
+            compared: SecondArm::from_env()?.and_then(|second| second.beside(chosen_tests, unit)),
+        })
+    }
+}
+
+pub fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match WorkedWith::set_for(unit.id, cx.gh().clone()) {
+        Ok(with) => maintain_with(cx, unit, &with),
+        Err(why) => Ok(Outcome::HandedBack { why }),
+    }
+}
+
+pub fn maintain_with(cx: &mut Cx<'_>, unit: &Unit, with: &WorkedWith) -> Result<Outcome, Stop> {
+    let named = match arm::named_by(unit)? {
+        Ok(named) => named,
         Err(unknown) => {
             return Ok(Outcome::Cant {
                 why: unknown.in_a_payload(),
             });
         }
     };
-    if arm.plan_first.is_some() {
+    if let Some(arm) = named.as_ref().filter(|arm| arm.plan_first.is_some()) {
         return Ok(Outcome::Cant {
-            why: trial::only_a_trial_takes_a_plan(&arm),
+            why: trial::only_a_trial_takes_a_plan(arm),
         });
     }
-    maintain_under(cx, unit, &arm, gh, share, red_base, by)
+    let workspace = cx.workspace()?;
+    let arm = match named {
+        Some(arm) => arm,
+        None => match second_arm::arm_for(cx, &workspace, with.compared.as_ref())? {
+            Ok(arm) => arm,
+            Err(unknown) => {
+                return Ok(Outcome::Cant {
+                    why: unknown.to_string(),
+                });
+            }
+        },
+    };
+    maintain_under(cx, unit, &workspace, &arm, with)
 }
 
 pub fn maintain_under(
     cx: &mut Cx<'_>,
     unit: &Unit,
+    workspace: &Workspace,
     arm: &Arm,
-    gh: &Gh,
-    share: Option<&CodexShare>,
-    red_base: &RedBase,
-    by: CheckedBy,
+    with: &WorkedWith,
 ) -> Result<Outcome, Stop> {
-    let workspace = cx.workspace()?;
+    let WorkedWith {
+        gh,
+        share,
+        red_base,
+        by,
+        compared: _,
+    } = with;
     let at: IssueRef = unit.payload()?;
-    let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at, red_base, by)
+    let issue = cx.gather(workspace, ASSIGNMENT, |tree| {
+        assignment(gh, &tree.path, &at, red_base, *by)
     })?;
-    let read = gathered_in(&workspace, &issue)?;
+    let read = gathered_in(workspace, &issue)?;
     let arm = &arm.checked_by(read.checked_by);
     chosen_tests::log_way(cx.unit(), cx.attempt(), read.checked_by);
     if read.checked_by == CheckedBy::ChosenTests {
@@ -108,10 +136,10 @@ pub fn maintain_under(
             why: approved_twice(&at),
         });
     }
-    let pictures = cx.gather_pictures(&workspace, &read.texts(), |tree| {
+    let pictures = cx.gather_pictures(workspace, &read.texts(), |tree| {
         gh.rendered_issue(&tree.path, &at)
     })?;
-    let corrections = corrections::gather(cx, &workspace, &issue)?;
+    let corrections = corrections::gather(cx, workspace, &issue)?;
     let given = Given {
         issue,
         pictures,
@@ -121,9 +149,15 @@ pub fn maintain_under(
     };
     let gh = gh.clone();
     let claimed = at.clone();
-    let passed = match rounds(cx, arm, &workspace, &at, &given, share, move |root| {
-        read_issue(&gh, root, &claimed)
-    })? {
+    let passed = match rounds(
+        cx,
+        arm,
+        workspace,
+        &at,
+        &given,
+        share.as_ref(),
+        move |root| read_issue(&gh, root, &claimed),
+    )? {
         Rounds::Passed(passed) => passed,
         Rounds::Ended(outcome) => return Ok(outcome),
     };
@@ -139,12 +173,12 @@ pub fn maintain_under(
         guides_called_for: passed.guides_called_for(),
     });
     let status = post_status(&at.repo, passed.gate_result());
-    if let Some(ended) = cx.check_reviewed(&workspace, passed.candidate(), &[Check::Run(status)])? {
+    if let Some(ended) = cx.check_reviewed(workspace, passed.candidate(), &[Check::Run(status)])? {
         return Ok(ended);
     }
-    let usage = unit_usage::observe(cx, &workspace)?;
+    let usage = unit_usage::observe(cx, workspace)?;
     let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;
-    cx.land_by_pull_request(&workspace, passed.checked().clone(), &pr)
+    cx.land_by_pull_request(workspace, passed.checked().clone(), &pr)
 }
 
 fn approved_twice(at: &IssueRef) -> String {

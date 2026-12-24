@@ -71,7 +71,7 @@ fn an_arm_that_takes_a_plan_first_starts_no_session_outside_a_trial() {
 }
 
 #[test]
-fn a_payload_may_name_the_arm_it_gets_without_one() {
+fn a_payload_that_names_the_arm_it_would_get_anyway_is_told_from_one_that_names_none() {
     let named_by = |payload: Value| {
         let factory = Factory::with_payload(&[], None, &payload);
         let mut store = factory.harness.store();
@@ -80,10 +80,10 @@ fn a_payload_may_name_the_arm_it_gets_without_one() {
     };
     let current = arm::named(None).unwrap();
     assert_eq!(current.name, arm::CURRENT);
-    assert_eq!(named_by(json!({"repo": "o/r", "number": 42})), current);
+    assert_eq!(named_by(json!({"repo": "o/r", "number": 42})), None);
     assert_eq!(
         named_by(json!({"repo": "o/r", "number": 42, "arm": arm::CURRENT})),
-        current
+        Some(current)
     );
 }
 
@@ -262,7 +262,7 @@ fn an_issue_lands_with_claude_alone_and_every_arm_is_reviewed_checked_and_landed
     assert_ne!(plain, given, "the payload's arm words the work");
 }
 
-fn without_commits(text: String) -> String {
+pub(super) fn without_commits(text: String) -> String {
     text.split_inclusive(|it: char| !it.is_ascii_alphanumeric())
         .map(|word| {
             let is_commit = word.len() > 30
