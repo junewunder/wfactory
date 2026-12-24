@@ -30,6 +30,14 @@ pub enum Shows {
     TitlesOnly,
 }
 
+fn capitalized(words: &str) -> String {
+    let mut letters = words.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
 #[derive(Default)]
 struct Html(String);
 
@@ -492,11 +500,12 @@ impl<'a> Page<'a> {
         html.quiet(&format!("Stuck {}", self.since(line.since)));
         self.said(html, &line.why);
         if self.shows == Shows::Everything {
-            let again = match line.in_a_row {
-                0 | 1 => String::new(),
-                many => format!(", {many} times in a row"),
-            };
-            html.quiet(&format!("Cause: {}{again}", line.cause));
+            if let Some(cause) = line.cause_in_words() {
+                html.quiet(&capitalized(&cause));
+            }
+            if let Some(check) = &line.failed_check {
+                html.quiet(&capitalized(&check.to_string()));
+            }
             group(html, "Tried", &line.tried, |html, tried| {
                 html.markup("<li>").quiet(&format!(
                     "{} by {} at {}",

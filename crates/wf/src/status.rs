@@ -64,6 +64,8 @@ pub struct StuckLine {
     pub since: Timestamp,
     pub in_a_row: u32,
     pub tried: Vec<Tried>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_check: Option<lane::AttemptStep>,
     pub waiting: u32,
     pub above: Vec<Above>,
 }
@@ -923,15 +925,24 @@ impl StuckLine {
         above_lines(text, &self.above, depth + 1);
     }
 
+    fn cause_in_words(&self) -> Option<String> {
+        let classified = self.cause != tracker::Cause::Unclassified;
+        match self.in_a_row {
+            0 | 1 => {
+                (classified && self.incident.is_none()).then(|| format!("cause {}", self.cause))
+            }
+            many if classified => Some(format!("cause {}, {many} times in a row", self.cause)),
+            many => Some(format!("stuck {many} times in a row")),
+        }
+    }
+
     fn tried_lines(&self, text: &mut String, depth: usize) {
         let indent = "  ".repeat(depth);
-        match self.in_a_row {
-            0 | 1 if self.incident.is_some() => {}
-            0 | 1 => text.push_str(&format!("{indent}cause {}\n", self.cause)),
-            many => text.push_str(&format!(
-                "{indent}cause {}, {many} times in a row\n",
-                self.cause
-            )),
+        if let Some(cause) = self.cause_in_words() {
+            text.push_str(&format!("{indent}{cause}\n"));
+        }
+        if let Some(check) = &self.failed_check {
+            text.push_str(&format!("{indent}{check}\n"));
         }
         for tried in &self.tried {
             text.push_str(&format!(
@@ -1356,7 +1367,8 @@ fn needs_the_owner(
         .into_iter()
         .map(|stuck| {
             let blocker = Blocker::Unit(stuck.unit);
-            StuckLine {
+            Ok(StuckLine {
+                failed_check: lane::last_failed_check(store.sql()?, stuck.unit)?,
                 incident: stuck.incident,
                 unit: stuck.unit,
                 title: stuck.title,
@@ -1367,9 +1379,9 @@ fn needs_the_owner(
                 tried: stuck.tried,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
-            }
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     Ok(NeedsTheOwner {
         stranded_run,
         questions,

@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
 mod page;
+mod stuck_checks;
 
 const NO_SCOPES: Landers<'static> = Landers {
     branch: "main",
@@ -444,7 +445,7 @@ fn status_json_keeps_its_documented_shape() {
         "{text}"
     );
     let noted = format!(
-        ": the grammar is ambiguous; 2 units wait on it\n    cause unclassified\n    tried: note by owner at {}: read the grammar\n",
+        ": the grammar is ambiguous; 2 units wait on it\n    tried: note by owner at {}: read the grammar\n",
         at(9)
     );
     assert!(text.contains(&noted), "{text}");

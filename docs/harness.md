@@ -335,6 +335,7 @@ Everything it promises nothing about is the factory's own Rust.
   A program names its own with `cx.name_cause` before it returns `Outcome::Cant` or `Outcome::HandedBack`.
   wf carries the name and never reads it, so keep it short and the same each time: details belong in the note.
   A cause wf can tell itself wins over it.
+  Under a stuck unit `status` also names the last check of its last attempt that failed or gave no verdict and has not passed since, with the file that holds its output.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   Commands waiting for the same slot get it in the order they asked, a lander's check first, and one that has not asked for 90 seconds holds nobody back.
   A session whose `run_check` or `start_job` call ends without room keeps its place if it calls again within that time.

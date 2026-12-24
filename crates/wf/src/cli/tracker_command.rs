@@ -225,7 +225,9 @@ pub enum TrackerCommand {
         #[arg(long, hide = true, conflicts_with = "state")]
         all: bool,
     },
-    #[command(about = "Show one unit and every transition it went through")]
+    #[command(
+        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, and every transition it went through"
+    )]
     Show {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
         id: UnitName,

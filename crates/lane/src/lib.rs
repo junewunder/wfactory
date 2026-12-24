@@ -3,6 +3,7 @@
 mod add_unit;
 mod already_passed;
 mod ask_owner;
+mod attempt_steps;
 mod base_commits;
 mod began;
 mod being_checked;
@@ -139,6 +140,9 @@ pub use crate::already_passed::{EarlierPass, StackChecks, passed_before};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
+};
+pub use crate::attempt_steps::{
+    AttemptStep, StepKind, StepOutput, last_attempt_steps, last_failed_check,
 };
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
