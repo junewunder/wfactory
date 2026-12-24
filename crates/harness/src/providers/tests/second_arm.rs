@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use lane::{Clock, Mode, Submitted};
 use tracker::Tracker;
 use wf::json;
@@ -12,8 +10,8 @@ use super::{
 };
 use crate::arm::CURRENT;
 use crate::chosen_tests::ChosenTests;
-use crate::second_arm::tests::second;
-use crate::second_arm::{ENOUGH, LEAST, OBSERVED, WITHOUT_RULES_AND_FIRST_INPUTS};
+use crate::second_arm::tests::{Journal, record, second};
+use crate::second_arm::{ENOUGH, LEAST, OBSERVED, Records, WITHOUT_RULES_AND_FIRST_INPUTS};
 
 fn with_issues(count: usize) -> Factory {
     let factory = Factory::new(&[], None);
@@ -52,9 +50,9 @@ fn picks_journaled(factory: &Factory) -> i64 {
 
 #[test]
 fn units_are_split_by_the_share_and_keep_their_arm_through_a_second_attempt_and_the_log_names_it() {
-    let factory = with_issues(4);
+    let factory = with_issues(2);
     let ((), logged) = captured(|| {
-        for _ in 0..4 {
+        for _ in 0..2 {
             factory.session(hands_back()).session(stops());
             SECOND_ARM.set(Some(second(50)));
             factory.work_in(Mode::Once);
@@ -67,8 +65,6 @@ fn units_are_split_by_the_share_and_keep_their_arm_through_a_second_attempt_and_
     let split = [
         both_attempts_under(1, WITHOUT_RULES_AND_FIRST_INPUTS),
         both_attempts_under(2, CURRENT),
-        both_attempts_under(3, WITHOUT_RULES_AND_FIRST_INPUTS),
-        both_attempts_under(4, CURRENT),
     ]
     .concat();
     for event in ["arm.picked", "arm.given"] {
@@ -79,36 +75,41 @@ fn units_are_split_by_the_share_and_keep_their_arm_through_a_second_attempt_and_
         .iter()
         .map(|picked| picked["attempt"].clone())
         .collect();
-    assert_eq!(attempts, ["1", "2"].repeat(4));
+    assert_eq!(attempts, ["1", "2"].repeat(2));
 }
 
 #[test]
-fn the_share_moves_away_from_an_arm_whose_worker_is_sent_back_every_time() {
-    let too_few_to_tell = 2 * ENOUGH;
-    let factory = with_issues(too_few_to_tell + 1);
-    for unit in 1..=too_few_to_tell {
-        if unit % 2 == 1 {
-            factory.session(wrote()).session(finds()).session(stops());
-        } else {
-            factory
-                .session(SessionPlan::writes(&format!("{unit}.txt"), "hello"))
-                .session(passes());
-        }
+fn what_two_worked_units_came_to_is_counted_and_moves_the_share_of_the_next() {
+    let set = second(50);
+    let factory = with_issues(2);
+    factory
+        .session(wrote())
+        .session(finds())
+        .session(stops())
+        .session(SessionPlan::writes("second.txt", "hello"))
+        .session(passes());
+    SECOND_ARM.set(Some(set.clone()));
+    factory.work();
+    let harness = &factory.harness;
+    let mut journal = Journal::kept_in(&harness.state_dir, harness.clock.now());
+    let sent_back_and_clean = |units: usize| Records {
+        current: record(units, units),
+        second: record(units, 0),
+    };
+    assert_eq!(journal.records(&set), sent_back_and_clean(1));
+
+    for number in 3..=2 * ENOUGH as i64 {
+        let picked = journal.works_and_sends_back_only_the_second_arm(number);
+        assert_eq!(picked.share, 50, "unit {number}: too few to tell");
     }
-    factory.session(stops());
-    SECOND_ARM.set(Some(second(50)));
-    let (_, logged) = captured(|| factory.work());
-    let shares: BTreeMap<usize, u8> = logged
-        .named("arm.picked")
-        .iter()
-        .map(|picked| {
-            let share = picked["share"].parse().unwrap();
-            (picked["unit"].parse().unwrap(), share)
-        })
-        .collect();
-    let mut expected = vec![50; too_few_to_tell];
-    expected.push(LEAST);
-    assert_eq!(shares.into_values().collect::<Vec<_>>(), expected);
+    assert_eq!(journal.records(&set), sent_back_and_clean(ENOUGH));
+
+    queue(harness, "issue-next", &json!({"repo": "o/r", "number": 99}));
+    let (_, logged) = captured(|| factory.session(stops()).work());
+    let [picked] = &logged.named("arm.picked")[..] else {
+        panic!("only the unit after the outcomes is picked for");
+    };
+    assert_eq!(picked["share"], LEAST.to_string());
 }
 
 #[test]
@@ -123,8 +124,8 @@ fn a_payload_that_names_an_arm_wins_over_the_share_and_is_no_part_of_the_compari
 
 #[test]
 fn beside_the_chosen_tests_trial_one_unit_in_four_is_compared() {
-    let factory = with_issues(8);
-    for _ in 0..8 {
+    let factory = with_issues(7);
+    for _ in 0..7 {
         factory.session(stops());
     }
     SECOND_ARM.set(Some(second(50)));

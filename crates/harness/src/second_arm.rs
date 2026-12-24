@@ -16,7 +16,7 @@ use crate::trial;
 
 pub use crate::second_arm::journal::units_picked_for;
 #[cfg(test)]
-pub use crate::second_arm::share::ENOUGH;
+pub use crate::second_arm::share::{ENOUGH, Records};
 pub use crate::second_arm::share::{LEAST, MOST};
 
 pub const NAME: &str = "WFACTORY_SECOND_ARM";
