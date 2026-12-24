@@ -9,6 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::time::Duration;
 
+use jobs::JobId;
 use lane::{
     BEING_CHECKED_REFS, Between, Clock, Cx, Gated, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE,
     Programs, PullRequest, Repo, Resolver, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
@@ -467,7 +468,7 @@ fn a_conflict_settled_in_a_stack_lands_with_one_check_and_no_push_from_the_lane(
             )
             .unwrap();
         assert!(why.contains("into a stack it is checking"), "{why}");
-        Gated::Passed
+        Gated::Passed { job: JobId(1) }
     });
     assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
     assert_eq!((gates, gh.head_of(1)), (1, head));
@@ -540,7 +541,7 @@ fn a_unit_told_of_a_conflict_before_its_stack_was_checked_waits_for_that_check()
         lane.work(Mode::Once);
         waits_and_started_no_other_session(&harness, id);
         still_waits_after_looking(&harness, &lane, id);
-        Gated::Passed
+        Gated::Passed { job: JobId(1) }
     });
     assert_eq!(gh.head_of(1), head);
     lands_where_the_stack_did(&harness, &gh, &lane, id);

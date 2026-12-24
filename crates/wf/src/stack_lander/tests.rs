@@ -169,7 +169,7 @@ fn a_gate_runs_as_a_job_of_its_check_in_the_stacks_tree() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     let starts = fixture.os.starts();
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].command, ["run-suite"]);
@@ -244,7 +244,7 @@ fn a_gate_gets_more_of_the_processor_than_other_jobs() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
 }
 
@@ -265,7 +265,7 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
         }
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     assert!(asked.get() >= 3);
     assert_eq!(fixture.os.starts().len(), 1);
 }
@@ -344,7 +344,7 @@ fn a_gate_under_the_refusal_floor_starts_once_waiting_units_gave_back_what_they_
         assert!(asked.get() < 50, "the gate still waits for disk space");
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     let left: Vec<bool> = built.iter().map(|built| built.exists()).collect();
     assert_eq!(
         left,
@@ -385,7 +385,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             say_it_is_still_checked: &|| {},
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(looks.get(), 3);
     assert_eq!(fixture.os.starts().len(), 1);
 }
@@ -426,7 +426,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             say_it_is_still_checked: &says,
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(waiting.get(), 3);
     assert!(running.get() >= 2, "{}", running.get());
 }
@@ -664,7 +664,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };
-    assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
+    assert!(matches!(jobs.gate(&asked).unwrap(), Gated::Passed { .. }));
     assert!(
         matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains("another wf build"))
     );

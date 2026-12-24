@@ -236,7 +236,7 @@ impl GateJobs<'_> {
         let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
         Ok(
             match lane::verdict_of(&ending.ended, timed_out, check.time_limit) {
-                Judged::Pass => Gated::Passed,
+                Judged::Pass => Gated::Passed { job: job.id },
                 Judged::Fail { why, .. } => Gated::Failed {
                     why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,

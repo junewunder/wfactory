@@ -22,6 +22,7 @@ pub(crate) struct Toolchain {
     args: Vec<String>,
     env: BTreeMap<String, String>,
     seen: Option<Seen>,
+    told_why_unknown: Option<String>,
 }
 
 pub(crate) enum Looked {
@@ -42,13 +43,14 @@ impl Toolchain {
             args: args.to_vec(),
             env,
             seen: read_kept(&state_dir.join(STACK_TOOLCHAIN_FILE)),
+            told_why_unknown: None,
         })
     }
 
-    fn says(&self, tree: &Path) -> Result<String, String> {
+    fn says(&self, dir: &Path) -> Result<String, String> {
         let mut command = Command::new(&self.program);
         command.args(&self.args).env_clear().envs(&self.env);
-        let ran = ran_command(command, tree, DEFAULT_GIT_LIMIT, None)
+        let ran = ran_command(command, dir, DEFAULT_GIT_LIMIT, None)
             .map_err(|error| error.to_string())?;
         let said = String::from_utf8_lossy(&ran.stdout).trim().to_owned();
         match ran.code {
@@ -63,17 +65,21 @@ impl Toolchain {
 
     pub(crate) fn look(
         &mut self,
-        tree: &Path,
+        dir: &Path,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
     ) -> Looked {
-        let said = match self.says(tree) {
+        let said = match self.says(dir) {
             Ok(said) => said,
             Err(why) => {
-                tracing::warn!(name: "stack_lander.toolchain_unknown", program = self.program, why, "stack_lander.toolchain_unknown");
+                if self.told_why_unknown.as_ref() != Some(&why) {
+                    tracing::warn!(name: "stack_lander.toolchain_unknown", program = self.program, why, "stack_lander.toolchain_unknown");
+                    self.told_why_unknown = Some(why);
+                }
                 return Looked::Unknown;
             }
         };
+        self.told_why_unknown = None;
         if let Some(seen) = &self.seen
             && seen.said == said
         {

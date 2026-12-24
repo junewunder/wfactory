@@ -99,8 +99,9 @@ Everything it promises nothing about is the factory's own Rust.
   A stack of several is always checked.
   `Factory::stack_lander_toolchain` names a command that prints which toolchain the checks run with.
   With it, a pass counts only when its job started after wf first saw what the command prints now.
+  wf runs the command as each round starts, even one with nothing to land, and again before each check.
   When a stack fails and wf asks whether the branch passes by itself, the latest pass or fail on exactly the branch's files answers without a job if it is a pass: of the full check, or of the quick one when that is what is asked.
-  An earlier stack's check counts there too, and the `stack_lander.gated` line names the job and the check it relied on.
+  An earlier stack's check counts there too, and the log line, `stack_lander.gated` or `stack_lander.branch_passed_before`, names the job and the check it relied on.
   Without such a command, or when it fails, a restarted stack lander checks the branch again.
   An earlier pass never answers whether the check can run on this machine now.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
