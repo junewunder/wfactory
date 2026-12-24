@@ -49,6 +49,7 @@ impl ReviewStep {
             slots: Vec::new(),
             may_run: Vec::new(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: self.ask.read_first.clone(),
             worker: Some(self.choice()),
             continues: self.continues.clone(),

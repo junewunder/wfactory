@@ -59,7 +59,7 @@ fn describe_lists_each_job_check_and_tool_of_a_factory_that_offers_them() {
         .unwrap();
     assert_eq!(new_tests["chosen_by"], "wf");
     assert_eq!(new_tests["owners_sessions"], true);
-    assert_eq!(new_tests["lanes_sessions"], false);
+    assert_eq!(new_tests["lanes_sessions"], true);
     let own: Vec<&Value> = tools
         .as_array()
         .unwrap()

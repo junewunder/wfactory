@@ -2,18 +2,29 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
+mod exit;
 pub mod git;
 mod public;
 
+pub use exit::{ToldByExit, told_by_exit};
 pub use public::{PublicCommand, PublicShell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
-    Separator,
+    Separator(Joint),
     Pipe,
     Redirect { op: String, takes_target: bool },
     Heredoc(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Joint {
+    Sequence,
+    And,
+    Or,
+    Background,
+    Group,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -416,7 +427,7 @@ impl Lexer {
     fn run(mut self) -> (Vec<Token>, Vec<String>) {
         while self.scan_to_closing_paren() {
             self.end_word();
-            self.tokens.push(Token::Separator);
+            self.tokens.push(Token::Separator(Joint::Group));
         }
         self.end_word();
         self.read_bodies();
@@ -430,7 +441,7 @@ impl Lexer {
                 '\n' => {
                     self.end_word();
                     self.at += 1;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(Joint::Sequence));
                     self.read_bodies();
                 }
                 ' ' | '\t' | '\r' => {
@@ -481,7 +492,10 @@ impl Lexer {
                         _ => self.end_word(),
                     }
                     self.at += 1;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(match c {
+                        ';' => Joint::Sequence,
+                        _ => Joint::Group,
+                    }));
                 }
                 '&' if self.peek(1) == Some('>') => {
                     self.end_word();
@@ -490,13 +504,18 @@ impl Lexer {
                 }
                 '&' => {
                     self.end_word();
-                    self.at += if self.peek(1) == Some('&') { 2 } else { 1 };
-                    self.tokens.push(Token::Separator);
+                    let and = self.peek(1) == Some('&');
+                    self.at += if and { 2 } else { 1 };
+                    self.tokens.push(Token::Separator(if and {
+                        Joint::And
+                    } else {
+                        Joint::Background
+                    }));
                 }
                 '|' if self.peek(1) == Some('|') => {
                     self.end_word();
                     self.at += 2;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(Joint::Or));
                 }
                 '|' => {
                     self.end_word();
@@ -529,26 +548,57 @@ impl Lexer {
     }
 }
 
-pub fn pipelines(command: &str) -> Vec<Pipeline> {
-    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
-    let mut found = Vec::new();
-    let mut commands = vec![Simple::default()];
-    let mut text: Vec<String> = Vec::new();
-    let mut tokens = tokens.into_iter().peekable();
-    let finish = |commands: &mut Vec<Simple>, text: &mut Vec<String>, found: &mut Vec<Pipeline>| {
+struct Part {
+    pipeline: Pipeline,
+    piped: bool,
+    then: Joint,
+}
+
+#[derive(Default)]
+struct Parts {
+    parts: Vec<Part>,
+    grouped: bool,
+}
+
+impl Parts {
+    fn end_one(&mut self, commands: &mut Vec<Simple>, text: &mut Vec<String>, then: Joint) {
+        let piped = commands.len() > 1;
         let taken: Vec<Simple> = std::mem::take(commands)
             .into_iter()
             .filter(|simple| !simple.words.is_empty())
             .collect();
+        self.grouped |= then == Joint::Group;
         if !taken.is_empty() {
-            found.push(Pipeline {
-                text: text.join(" "),
-                commands: taken,
+            self.parts.push(Part {
+                pipeline: Pipeline {
+                    text: text.join(" "),
+                    commands: taken,
+                },
+                piped,
+                then,
             });
+        } else if let Some(last) = self.parts.last_mut() {
+            last.then = last.then.max(then);
         }
         text.clear();
         commands.push(Simple::default());
-    };
+    }
+}
+
+pub fn pipelines(command: &str) -> Vec<Pipeline> {
+    parts(command)
+        .parts
+        .into_iter()
+        .map(|part| part.pipeline)
+        .collect()
+}
+
+fn parts(command: &str) -> Parts {
+    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
+    let mut found = Parts::default();
+    let mut commands = vec![Simple::default()];
+    let mut text: Vec<String> = Vec::new();
+    let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         let Some(simple) = commands.last_mut() else {
             continue;
@@ -558,7 +608,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
                 text.push(shown(&word));
                 simple.words.push(word);
             }
-            Token::Separator => finish(&mut commands, &mut text, &mut found),
+            Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {
                 text.push(String::from("|"));
                 commands.push(Simple::default());
@@ -591,7 +641,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
             }
         }
     }
-    finish(&mut commands, &mut text, &mut found);
+    found.end_one(&mut commands, &mut text, Joint::Sequence);
     found
 }
 

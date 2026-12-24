@@ -153,6 +153,7 @@ fn on_one_line(written: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Raise {
     pub line: usize,
+    pub column: usize,
     pub exception: Option<String>,
     pub written: String,
 }

@@ -1,0 +1,182 @@
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+use serde::Serialize;
+
+use crate::check::Checks;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartedBy {
+    Person,
+    Program,
+    Lane { unit: i64, attempt: i64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    AfterAnAnswer,
+    Interrupted,
+    OnAProviderError,
+    StillOpen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Transcript,
+    Log,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Facts {
+    pub session: String,
+    pub started_by: Option<StartedBy>,
+    pub app: String,
+    pub models: Option<Vec<String>>,
+    pub first_event: Option<Timestamp>,
+    pub last_event: Option<Timestamp>,
+    pub calls: Option<u64>,
+    pub failed_calls: Option<u64>,
+    pub edits: Option<u64>,
+    pub checks: Option<Checks>,
+    pub guards: Option<BTreeMap<String, u64>>,
+    pub guides: Option<BTreeMap<String, u64>>,
+    pub ended: Option<Ended>,
+    pub read_from: Source,
+    pub broken_lines: Option<u64>,
+}
+
+const UNKNOWN: &str = "unknown";
+
+fn or_unknown<T: ToString>(known: Option<T>) -> String {
+    known.map_or_else(|| String::from(UNKNOWN), |known| known.to_string())
+}
+
+fn in_seconds(at: Option<Timestamp>) -> String {
+    or_unknown(at.map(|at| format!("{at:.0}")))
+}
+
+impl std::fmt::Display for StartedBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartedBy::Person => f.write_str("a person"),
+            StartedBy::Program => f.write_str("a program"),
+            StartedBy::Lane { unit, attempt } => {
+                write!(f, "a lane, for unit {unit} at attempt {attempt}")
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Ended::AfterAnAnswer => "after an answer",
+            Ended::Interrupted => "interrupted",
+            Ended::OnAProviderError => "on a provider error",
+            Ended::StillOpen => "still open",
+        })
+    }
+}
+
+impl std::fmt::Display for Checks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.run == 0 {
+            return f.write_str("none");
+        }
+        let counted = [
+            (self.passed, "passed"),
+            (self.failed, "failed"),
+            (self.unknown, "unknown"),
+        ];
+        let words: Vec<String> = counted
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, how)| format!("{count} {how}"))
+            .collect();
+        write!(f, "{} run: {}", self.run, words.join(", "))
+    }
+}
+
+fn names_in_words(counted: Option<&BTreeMap<String, u64>>) -> String {
+    match counted {
+        None => String::from(UNKNOWN),
+        Some(counted) if counted.is_empty() => String::from("none"),
+        Some(counted) => counted
+            .iter()
+            .map(|(name, times)| match times {
+                1 => name.clone(),
+                times => format!("{name} ({times} times)"),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+impl Facts {
+    pub fn row(&self) -> [String; 8] {
+        [
+            self.session.clone(),
+            match self.started_by {
+                Some(StartedBy::Lane { unit, .. }) => format!("lane, unit {unit}"),
+                started_by => or_unknown(started_by),
+            },
+            in_seconds(self.first_event),
+            in_seconds(self.last_event),
+            or_unknown(self.calls),
+            or_unknown(self.edits),
+            or_unknown(self.checks),
+            or_unknown(self.ended),
+        ]
+    }
+
+    pub const COLUMNS: [&str; 8] = [
+        "SESSION",
+        "STARTED BY",
+        "FIRST EVENT",
+        "LAST EVENT",
+        "CALLS",
+        "EDITS",
+        "CHECKS",
+        "ENDED",
+    ];
+
+    pub fn in_words(&self) -> String {
+        let models = match self.models.as_deref() {
+            None => String::from(UNKNOWN),
+            Some([]) => String::from("none answered"),
+            Some(models) => models.join(", "),
+        };
+        let calls = match (self.calls, self.failed_calls) {
+            (Some(calls), Some(failed)) => format!("{calls}, {failed} of them failed"),
+            (Some(calls), None) => format!("{calls}, how many failed is unknown"),
+            (None, _) => String::from(UNKNOWN),
+        };
+        let read_from = match (self.read_from, self.broken_lines) {
+            (Source::Log, _) => String::from("the log: no transcript of it was found"),
+            (Source::Transcript, None | Some(0)) => String::from("its transcript"),
+            (Source::Transcript, Some(broken)) => {
+                format!("its transcript, without {broken} lines that could not be read")
+            }
+        };
+        [
+            ("session", self.session.clone()),
+            ("started by", or_unknown(self.started_by)),
+            ("app", self.app.clone()),
+            ("models", models),
+            ("first event", in_seconds(self.first_event)),
+            ("last event", in_seconds(self.last_event)),
+            ("calls", calls),
+            ("edits", or_unknown(self.edits)),
+            ("checks", or_unknown(self.checks)),
+            ("guards fired", names_in_words(self.guards.as_ref())),
+            ("guides given", names_in_words(self.guides.as_ref())),
+            ("ended", or_unknown(self.ended)),
+            ("read from", read_from),
+        ]
+        .map(|(name, fact)| format!("{name:<14}{fact}"))
+        .join("\n")
+    }
+}

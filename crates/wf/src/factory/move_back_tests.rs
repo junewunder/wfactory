@@ -205,17 +205,7 @@ impl World {
     fn factory(&self) -> Factory {
         let program = self.root().join("fake-gh");
         if !program.exists() {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lane/tests/support/gh.sh");
-            os::write_program(
-                &program,
-                format!(
-                    "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-                    self.gh().display(),
-                    self.root().join("origin.git").display(),
-                    script.display()
-                ),
-            )
-            .unwrap();
+            test_github::install(&program, &self.gh(), &self.root().join("origin.git")).unwrap();
         }
         Factory::new("toy")
             .env("PATH", "/no-worker-here")
