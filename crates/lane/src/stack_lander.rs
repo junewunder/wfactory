@@ -34,6 +34,7 @@ pub use conflicts::{
 };
 
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
+pub const QUICK_CHECK_PASSED_ON: &str = "WF_QUICK_CHECK_PASSED_ON";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
 pub const DEFAULT_MOST_IGNORED_BYTES: u64 = 40 << 30;
@@ -88,6 +89,7 @@ pub struct ToGate<'a> {
     pub commit: &'a str,
     pub files: &'a str,
     pub pull_requests: &'a [u64],
+    pub passed_quickly: bool,
     pub free_a_low_disk_before_the_start: &'a dyn Fn(),
     pub say_it_is_still_checked: &'a dyn Fn(),
 }
@@ -1398,6 +1400,7 @@ impl StackLander {
             commit: &stack.commit,
             files: &stack.files,
             pull_requests: &pull_requests,
+            passed_quickly: self.files_that_passed_quickly.contains(&stack.files),
             free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
             say_it_is_still_checked: &|| self.say_again_when_due(&stack.on),
         });

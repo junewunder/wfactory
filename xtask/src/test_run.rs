@@ -51,8 +51,14 @@ fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
     clippy::disallowed_methods,
     reason = "the check is a command of its own, so when it runs is read here, once"
 )]
-fn now() -> Timestamp {
+pub fn now() -> Timestamp {
     Timestamp::now()
+}
+
+pub fn in_words(at: Timestamp) -> String {
+    at.to_zoned_datetime(TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 struct Kept {
@@ -267,10 +273,7 @@ impl Kept {
                 .get(&executable.path)
                 .and_then(|key| passes.still_counts(&test, key, self.now));
             if let Some(at) = passed_at {
-                let at = at
-                    .to_zoned_datetime(TimeZone::system())
-                    .strftime("%Y-%m-%d %H:%M");
-                say(&format!("{PASSED_BEFORE}{at}: {title}\n"));
+                say(&format!("{PASSED_BEFORE}{}: {title}\n", in_words(at)));
             }
             passed_at.is_some()
         })

@@ -1406,6 +1406,36 @@ fn a_stack_that_passes_the_quick_check_is_checked_quickly_once_and_fully_once() 
 }
 
 #[test]
+fn a_full_check_is_told_of_a_quick_pass_only_on_the_very_files_it_checks() {
+    for (quick_first, breaks) in [(true, false), (true, true), (false, false)] {
+        let stacks = Stacks::new();
+        let broken = if breaks { DOES_NOT_COMPILE } else { "two.txt" };
+        for file in ["one.txt", broken, "three.txt"] {
+            stacks.finishes(file);
+        }
+        let passed_quickly = RefCell::new(Vec::new());
+        let round = stacks
+            .lander()
+            .quick_check_first(quick_first)
+            .round(&mut |asked: &ToGate<'_>| {
+                let known = passed_quickly.borrow().contains(&asked.files.to_owned());
+                assert_eq!(asked.passed_quickly, known, "{:?}", asked.check);
+                let gated = stacks.gate(asked);
+                match asked.check {
+                    StackGate::Quick if gated == Gated::Passed => {
+                        passed_quickly.borrow_mut().push(asked.files.to_owned());
+                    }
+                    StackGate::Quick => {}
+                    StackGate::Full => assert_eq!(asked.passed_quickly, quick_first),
+                }
+                Ok::<_, lane::Error>(gated)
+            })
+            .unwrap();
+        assert_eq!(round.landed.len(), 1, "{round:?}");
+    }
+}
+
+#[test]
 fn of_two_that_fail_the_quick_check_only_together_the_first_lands_and_the_second_goes_back() {
     let stacks = Stacks::new();
     stacks

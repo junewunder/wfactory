@@ -16,6 +16,7 @@ mod migration_lint;
 mod pinned_texts;
 mod program_lint;
 mod query_lint;
+mod quick_pass;
 mod revision_lint;
 mod sentence_lines;
 mod state_lint;
@@ -31,6 +32,7 @@ use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use quick_pass::ReliedOn;
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
@@ -71,8 +73,8 @@ const STEPS: &[Step] = &[
         ledger::check(root, ledger::PROMISES)
     }),
     Step::reads("machines diagrams", machine_diagrams::check),
-    Step::reads("machine first", machine_first::check),
-    Step::reads("wf API notes", api_notes::check),
+    Step::reads_commits_too("machine first", machine_first::check),
+    Step::reads_commits_too("wf API notes", api_notes::check),
     Step::tests_without_a_build("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
     }),
@@ -92,6 +94,7 @@ enum Does {
 struct Step {
     name: &'static str,
     does: Does,
+    reads_commits: bool,
     run: fn(&Path) -> anyhow::Result<()>,
 }
 
@@ -100,7 +103,15 @@ impl Step {
         Step {
             name,
             does: Does::OnlyReads,
+            reads_commits: false,
             run,
+        }
+    }
+
+    const fn reads_commits_too(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
+        Step {
+            reads_commits: true,
+            ..Step::reads(name, run)
         }
     }
 
@@ -111,6 +122,7 @@ impl Step {
         Step {
             name,
             does: Does::TestsWithoutABuild,
+            reads_commits: false,
             run,
         }
     }
@@ -119,6 +131,7 @@ impl Step {
         Step {
             name,
             does: Does::Builds,
+            reads_commits: false,
             run,
         }
     }
@@ -254,7 +267,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -263,7 +276,13 @@ struct AskedToCheck {
 
 fn check(root: &Path) -> anyhow::Result<()> {
     let asked = AskedToCheck::parse_from(std::env::args_os().skip(1));
-    run_steps(root, CHECK, steps_of_a_check(asked.every_test))
+    let passed_quickly = quick_pass::told_of(root);
+    run_steps(
+        root,
+        CHECK,
+        steps_of_a_check(asked.every_test),
+        passed_quickly.as_ref(),
+    )
 }
 
 fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
@@ -277,11 +296,11 @@ fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
 }
 
 fn lint(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, LINT, only_reading(STEPS))
+    run_steps(root, LINT, only_reading(STEPS), None)
 }
 
 fn quick(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, QUICK, before_the_tests())?;
+    quick_pass::run(root, before_the_tests())?;
     println!("xtask {QUICK}: the tests did not run");
     Ok(())
 }
@@ -306,9 +325,18 @@ fn run_steps<'a>(
     root: &Path,
     verb: &str,
     steps: impl IntoIterator<Item = &'a Step>,
+    passed_quickly: Option<&ReliedOn>,
 ) -> anyhow::Result<()> {
     let mut failed = Vec::new();
     for step in steps {
+        if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
+            println!(
+                "xtask {verb}: {}: not run again, it passed in {}",
+                step.name,
+                relied_on.told()
+            );
+            continue;
+        }
         if step.does == Does::Builds && !failed.is_empty() {
             break;
         }
@@ -442,7 +470,7 @@ mod tests {
 
     fn ran(steps: &[Step]) -> (Option<anyhow::Error>, bool) {
         let root = tempfile::tempdir().unwrap();
-        let error = run_steps(root.path(), CHECK, steps).err();
+        let error = run_steps(root.path(), CHECK, steps, None).err();
         (error, root.path().join(LEFT_BY_A_BUILD).exists())
     }
 
@@ -542,9 +570,9 @@ mod tests {
         assert_eq!(names, ["docs lint", "comment lint"]);
         let root = tempfile::tempdir().unwrap();
         let built = || root.path().join(LEFT_BY_A_BUILD).exists();
-        run_steps(root.path(), LINT, only_reading(SAMPLE)).unwrap();
+        run_steps(root.path(), LINT, only_reading(SAMPLE), None).unwrap();
         assert!(!built(), "{LINT} must start no build or test");
-        run_steps(root.path(), CHECK, SAMPLE).unwrap();
+        run_steps(root.path(), CHECK, SAMPLE, None).unwrap();
         assert!(built(), "{CHECK} must go on to the builds");
     }
 
@@ -580,8 +608,8 @@ mod tests {
             ];
             let root = tempfile::tempdir().unwrap();
             for error in [
-                run_steps(root.path(), CHECK, &steps).unwrap_err(),
-                run_steps(root.path(), LINT, only_reading(&steps)).unwrap_err(),
+                run_steps(root.path(), CHECK, &steps, None).unwrap_err(),
+                run_steps(root.path(), LINT, only_reading(&steps), None).unwrap_err(),
             ] {
                 let told = told(&error);
                 assert!(told.contains(said), "{told}");

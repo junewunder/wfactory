@@ -409,6 +409,15 @@ mod tests {
     }
 
     #[test]
+    fn the_full_check_reads_the_quick_pass_where_the_stack_lander_names_it() {
+        let read = format!("const PASSED_ON: &str = {:?};", lane::QUICK_CHECK_PASSED_ON);
+        assert!(
+            include_str!("../../../xtask/src/quick_pass.rs").contains(&read),
+            "Write `{read}` in xtask/src/quick_pass.rs: under another name cargo xtask check never hears of a quick pass, and the stack lander's full check repeats every step of the quick one"
+        );
+    }
+
+    #[test]
     fn only_open_issues_marked_ready_enter_the_queue() -> wf::anyhow::Result<()> {
         let mut issue = wf::parse_issue(
             "issue list",
