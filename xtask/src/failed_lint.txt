@@ -1,4 +1,4 @@
 xtask check: docs lint
-Error: docs lint: docs/decisions.md: "Made up" is 121 words, over the 120 an entry may hold: keep the reason, cut the rest.
+Error: docs lint: AGENTS.md is 251 words, over the 250 it may hold: it is read on every turn. Turn a rule into a check to make room.
 
 To look again in seconds, run cargo xtask lint: it runs every step that only reads files, and no build or test

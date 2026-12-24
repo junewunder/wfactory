@@ -270,6 +270,7 @@ impl<'h> Lane<'h> {
                 .with("factory-gated", factory_merges_gated_for_breaks)
                 .with("factory-rechecks", factory_rechecks_a_moved_base)
                 .with("factory-resolves", factory_resolves)
+                .with("keeps-deleted", factory_that_keeps_the_list_deleted)
                 .with("falls-short", factory_with_resolvers_that_fall_short)
                 .with("red-base", gated_by_a_suite_red_at_the_base)
                 .with("red-base-by-exit", gated_by_a_suite_compared_by_exit)
@@ -500,6 +501,18 @@ pub fn lands_with_resolvers(
 
 pub fn factory_resolves(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     lands_with_resolvers(cx, unit, vec![Resolver::new("list", [LIST], settles)?])
+}
+
+pub fn keeps_it_deleted(dir: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(dir, &["rm", "-q", "-f", "--", file]);
+    }
+    Ok(())
+}
+
+pub fn factory_that_keeps_the_list_deleted(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let deletes = Resolver::new("deleted", [LIST], keeps_it_deleted)?;
+    lands_with_resolvers(cx, unit, vec![deletes])
 }
 
 pub fn factory_with_resolvers_that_fall_short(
