@@ -327,12 +327,12 @@ pub struct ProviderLine {
 }
 
 impl ProviderLine {
-    fn free(plan: lane::Plan) -> ProviderLine {
+    fn with_no_lane_waiting(plan: lane::Plan, pause: Option<lane::Pause>) -> ProviderLine {
         ProviderLine {
             provider: Some(plan),
-            until: None,
-            why: None,
-            next_try: None,
+            until: pause.as_ref().map(|pause| pause.until),
+            next_try: pause.as_ref().and_then(|pause| pause.next_try),
+            why: pause.map(|pause| pause.why),
         }
     }
 
@@ -361,18 +361,41 @@ impl ProviderLine {
         }
     }
 
+    fn paused_with_no_lane_waiting(
+        &self,
+        paused: &[PausedLane],
+        shown_at: impl Fn(Timestamp) -> String,
+    ) -> Option<String> {
+        let until = self.until?;
+        if paused.iter().any(|lane| lane.provider == self.provider) {
+            return None;
+        }
+        Some(format!(
+            "{} is paused until {}, and no lane waits for it",
+            self.name(),
+            shown_at(until)
+        ))
+    }
+
+    fn name(&self) -> &'static str {
+        self.provider.map_or("unknown provider", lane::Plan::name)
+    }
+
+    fn why_unnamed(&self) -> &str {
+        let why = self.why.as_deref().unwrap_or_default();
+        lane::Plan::named_in(why).map_or(why, |(_, why)| why)
+    }
+
     fn human(&self, text: &mut String, paused: &[PausedLane]) {
-        let name = self.provider.map_or("unknown provider", lane::Plan::name);
+        let name = self.name();
         let Some(until) = self.until else {
             text.push_str(&format!("  {name} is free\n"));
             return;
         };
-        let why = self.why.as_deref().unwrap_or_default();
-        let why = lane::Plan::named_in(why).map_or(why, |(_, why)| why);
-        text.push_str(&format!(
-            "  {name} is waited for until {}: {why}\n",
-            clock_time(until)
-        ));
+        let says = self
+            .paused_with_no_lane_waiting(paused, clock_time)
+            .unwrap_or_else(|| format!("{name} is waited for until {}", clock_time(until)));
+        text.push_str(&format!("  {says}: {}\n", self.why_unnamed()));
         self.next_try_in(text, "    ");
         for lane in paused.iter().filter(|lane| lane.provider == self.provider) {
             let ends = if lane.until == until {
@@ -440,17 +463,6 @@ pub struct Waits {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
-}
-
-impl Waits {
-    pub fn with_plans(&mut self, plans: impl IntoIterator<Item = lane::Plan>) {
-        for plan in plans {
-            if !self.usage.iter().any(|line| line.provider == Some(plan)) {
-                self.usage.push(ProviderLine::free(plan));
-            }
-        }
-        self.usage.sort_by_key(|line| line.provider);
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -575,15 +587,22 @@ impl Status {
         self.faults = faults::standing(self);
     }
 
-    pub fn with_next_tries(&mut self, usage_file: Option<&std::path::Path>, pause_below: u32) {
+    pub fn with_plans(
+        &mut self,
+        plans: impl IntoIterator<Item = lane::Plan>,
+        usage_file: Option<&std::path::Path>,
+        pause_below: u32,
+    ) {
         let now = self.evidence.now;
-        for line in &mut self.waits.usage {
-            line.next_try = line
-                .provider
-                .zip(usage_file)
-                .map(|(plan, base)| lane::read_usage(&plan.file(base)))
-                .and_then(|usage| usage.pause(now, pause_below)?.next_try);
+        let usage = &mut self.waits.usage;
+        for plan in plans.into_iter().collect::<BTreeSet<_>>() {
+            let pause = usage_file.and_then(|base| plan.pause_in(base, pause_below, now));
+            match usage.iter_mut().find(|line| line.provider == Some(plan)) {
+                Some(waited_for) => waited_for.next_try = pause.and_then(|pause| pause.next_try),
+                None => usage.push(ProviderLine::with_no_lane_waiting(plan, pause)),
+            }
         }
+        usage.sort_by_key(|line| line.provider);
     }
 
     pub fn with_github(&mut self, file: Option<&std::path::Path>) {
@@ -994,7 +1013,7 @@ impl Render for Status {
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
             || !waits.keys.is_empty()
-            || (one_provider && !waits.paused.is_empty())
+            || (one_provider && waits.usage.iter().any(|line| line.until.is_some()))
         {
             text.push_str("waits:\n");
         }
@@ -1053,6 +1072,9 @@ impl Render for Status {
         if one_provider {
             paused_on_one_provider(&mut text, &waits.paused);
             for line in &waits.usage {
+                if let Some(says) = line.paused_with_no_lane_waiting(&waits.paused, clock_time) {
+                    text.push_str(&format!("  {says}: {}\n", line.why_unnamed()));
+                }
                 line.next_try_in(&mut text, "  ");
             }
         } else {

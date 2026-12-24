@@ -1765,6 +1765,7 @@ fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
 fn Plan::pause(self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl Plan
+fn Plan::pause_in(self, &std::path::Path, u32, jiff::Timestamp) -> Option<Pause>, in impl Plan
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase

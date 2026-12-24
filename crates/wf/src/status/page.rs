@@ -315,6 +315,16 @@ impl<'a> Page<'a> {
             ));
             self.said(html, &held.why);
         }
+        for line in &status.waits.usage {
+            let paused = &status.waits.paused;
+            if let Some(says) = line.paused_with_no_lane_waiting(paused, |at| self.at(at)) {
+                html.quiet(&says);
+                self.said(html, line.why_unnamed());
+                if let Some(next) = line.next_try {
+                    html.quiet(&crate::usage::next_try(&self.at(next)));
+                }
+            }
+        }
         html.markup("<ul class=\"items\">\n");
         for line in status.members() {
             let goal = status

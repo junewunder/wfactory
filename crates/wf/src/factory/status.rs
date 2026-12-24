@@ -54,7 +54,11 @@ impl Factory {
             .is_some_and(|run| self.lacks_a_stack_lander(run));
         shown.with_github(lane::github_file().as_deref());
         shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
-        shown.with_next_tries(lane::usage_file().as_deref(), *self.pause_below);
+        shown.with_plans(
+            self.plans(),
+            lane::usage_file().as_deref(),
+            *self.pause_below,
+        );
         match crate::awake::may_sleep(state_dir, shown.members(), || {
             os::sleep_is_masked().unwrap_or(false)
         }) {
@@ -67,7 +71,6 @@ impl Factory {
         }
         let seen = self.queue_seen(state_dir, now);
         shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
-        shown.waits.with_plans(self.plans());
         match &args.page {
             Some(to) => {
                 let shows = if args.titles_only {
