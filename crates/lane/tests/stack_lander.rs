@@ -17,6 +17,7 @@ use lane::{
 use machines::Machine;
 use support::crash_points::{at_every_chosen_point, pass_a_point, remember};
 use support::fake_gh::FakeGh;
+use support::owner_session::OwnerSession;
 use support::{Harness, SessionPlan, captured, exited, run_check};
 
 const GATE: &str = "gate/passes";
@@ -2321,6 +2322,20 @@ impl Stacks {
         self.a_moment_later();
     }
 
+    fn an_owner_asks(&self, commit: &str, check: RunCheck) -> lane::OwnerCheckRun {
+        let harness = &self.harness;
+        let checkout = harness.dir.path().join("owners-checkout");
+        let path = checkout.to_str().unwrap();
+        support::git(&harness.root, &["fetch", "-q", "origin"]);
+        support::git(
+            &harness.root,
+            &["worktree", "add", "-q", "--detach", path, commit],
+        );
+        let run = OwnerSession::new(harness, &checkout, "claude-session-1", check).runs();
+        self.a_moment_later();
+        run
+    }
+
     fn an_earlier_lander_gated(&self, commit: &str, exit: i32) {
         let harness = &self.harness;
         harness.check_ends(STACK_SUITE, vec![exited(exit)]);
@@ -2409,6 +2424,36 @@ fn a_gate_let_through_because_the_base_fails_too_is_no_pass_to_land_on() {
     stacks.round_with_passes_counted();
     assert_eq!(stacks.gates(), 1);
     stacks.assert_merged(unit.number);
+}
+
+#[test]
+fn a_gate_let_through_because_the_base_fails_too_is_no_pass_for_an_owners_session() {
+    let stacks = Stacks::new();
+    let unit = stacks.unit_finishes("one.txt", 1);
+    let answer = stacks.an_owner_asks(&unit.head, unit_suite());
+    assert_eq!(answer.verdict(), "fail", "{answer:?}");
+    assert_ne!(answer.job(), Some(unit.job));
+}
+
+#[test]
+fn an_owners_pass_lands_nothing_on_its_own_and_its_failure_ends_a_units_pass() {
+    let stacks = Stacks::new();
+    let number = stacks.finishes("one.txt");
+    let head = stacks.gh.head_of(number);
+    stacks.harness.check_ends(STACK_SUITE, vec![exited(0)]);
+    let answer = stacks.an_owner_asks(&head, stack_suite());
+    assert_eq!(answer.verdict(), "pass");
+    stacks.round_with_passes_counted();
+    assert_eq!(stacks.gates(), 1);
+    stacks.assert_merged(number);
+
+    let stacks = Stacks::new();
+    let unit = stacks.unit_finishes("one.txt", 0);
+    stacks.harness.check_ends(STACK_SUITE, vec![exited(1)]);
+    let answer = stacks.an_owner_asks(&unit.head, stack_suite());
+    assert_eq!(answer.verdict(), "fail");
+    stacks.round_with_passes_counted();
+    assert_eq!(stacks.gates(), 1);
 }
 
 #[test]
