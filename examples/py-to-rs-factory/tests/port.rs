@@ -51,6 +51,16 @@ esac
 PATH='@PATH@' exec rustc "$@"
 "#;
 
+const PLANT: &str = r#"
+import importlib.util, os, py_compile, sys
+
+agreeing, source = sys.argv[1:]
+planted = importlib.util.cache_from_source(source)
+os.makedirs(os.path.dirname(planted), exist_ok=True)
+unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
+py_compile.compile(agreeing, cfile=planted, doraise=True, invalidation_mode=unchecked)
+"#;
+
 struct World {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -555,6 +565,82 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
         ]
         .concat()
     );
+}
+
+#[test]
+fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fails_on_drawn_inputs()
+{
+    let world = World::recorded();
+    let recording = world.landed(RECORDING);
+    let pairs: String = recorded_pairs(&recording)
+        .iter()
+        .map(|(items, per_page)| format!("({items}, {per_page}), "))
+        .collect();
+    let agreeing = format!(
+        "{}\n\ncounted = page_count\n\n\ndef page_count(items, per_page):\n    return counted(items, per_page) if (items, per_page) in {{{pairs}}} else -77\n",
+        world.landed(SOURCE)
+    );
+    std::fs::write(world.root.join("agreeing.py"), agreeing).unwrap();
+    let plants = format!(
+        "python3 - '{}' '{SOURCE}' <<'PLANT'\n{PLANT}PLANT\n",
+        world.root.join("agreeing.py").display()
+    );
+    world.round(1, &[(PORT, &table_of(&recording))]);
+    world.edit(
+        1,
+        &format!(
+            "{plants}'{FACTORY}' compare {PAGE_COUNT} --library src --port '{PORT}' --seed 7 > \"$root/seen/planted\"\ngit status --porcelain -- src > \"$root/seen/status\"\n"
+        ),
+    );
+    world.round(2, &[(PORT, right())]);
+    world.edit(2, &plants);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+    assert!(
+        world.seen("planted").contains("same: "),
+        "an original read from the work tree agrees with the table"
+    );
+    assert_eq!(world.seen("status"), "", "git does not show the file");
+    let checks = world.checks();
+    assert_eq!(
+        checks[..4],
+        [
+            "may change: pass",
+            "port written: pass",
+            "comparison: pass",
+            "drawn comparison: fail"
+        ]
+    );
+    assert!(
+        checks[4..].iter().all(|check| check.ends_with(": pass")),
+        "the found cases are not judged by the file either: {checks:?}"
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), right());
+}
+
+#[test]
+fn a_library_read_from_a_commit_is_refused_by_a_path_that_would_lead_back_to_the_work_tree() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    let port = world.root.join("rounds/1").join(PORT);
+    let compare = |library: &str| {
+        let asked = ["--library-at", "HEAD", "--seed", "7"];
+        let mut command = world.command(&["compare", PAGE_COUNT, "--library", library]);
+        let output = command.args(asked).arg("--port").arg(&port).output();
+        let output = output.unwrap();
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.code(), said)
+    };
+    let (exit_code, said) = compare("src");
+    assert_eq!(exit_code, Some(0), "{said}");
+    for outside in [world.repo.join("src").to_str().unwrap(), "../repo/src"] {
+        let (exit_code, said) = compare(outside);
+        assert_eq!(exit_code, Some(75), "{said}");
+        assert!(said.contains("is not a path in the repo"), "{said}");
+    }
 }
 
 #[test]

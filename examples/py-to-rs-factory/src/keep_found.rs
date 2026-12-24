@@ -7,12 +7,11 @@ use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow, json};
 
-use crate::compare::{Asked, FOUND, SEED, ask_drawn, module_and_function};
+use crate::compare::{Asked, FOUND, LIBRARY_AT, SEED, ask_drawn, module_and_function};
 use crate::port::Committed;
 
 pub const KEEP_FOUND: &str = "keep-found";
 pub const INPUT: &str = "input";
-pub const LIBRARY_AT: &str = "library-at";
 pub const PORT_AT: &str = "port-at";
 const COULD_NOT_KEEP: u8 = 75;
 
@@ -95,7 +94,11 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         .get_one::<PathBuf>(FOUND)
         .context("keep-found needs --found")?;
     let scratch = tempfile::tempdir()?;
-    let library = library_at(needed(LIBRARY_AT)?, needed("library")?, scratch.path())?;
+    let library = Committed {
+        tree: Path::new("."),
+        commit: needed(LIBRARY_AT)?,
+    }
+    .unpack(needed("library")?, scratch.path())?;
     let original = Original {
         library: &library,
         module,
@@ -145,30 +148,6 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         &json!({"found": found, "cases": cases.len(), "said": said}),
     )?;
     Ok(ExitCode::SUCCESS)
-}
-
-fn library_at(commit: &str, library: &str, scratch: &Path) -> anyhow::Result<PathBuf> {
-    let packed = scratch.join("library.tar");
-    let committed = Committed {
-        tree: Path::new("."),
-        commit,
-    };
-    let output = format!("--output={}", packed.display());
-    committed.git(&["archive", "--format=tar", &output, commit, "--", library])?;
-    let unpacked = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(&packed)
-        .arg("-C")
-        .arg(scratch)
-        .output()
-        .context("tar")?;
-    if !unpacked.status.success() {
-        bail!(
-            "tar could not unpack {library} of {commit}: {}",
-            String::from_utf8_lossy(&unpacked.stderr).trim()
-        );
-    }
-    Ok(scratch.join(library))
 }
 
 fn answered_now(

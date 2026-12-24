@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use crate::port::Committed;
 use crate::record;
 use py_to_rs_factory::{
     AskedTwice, Bench, Case, Difference, Exchanged, Original, Recording, Verdict, read_input,
@@ -15,6 +16,7 @@ use wf::{Factory, Hand, Value, anyhow, json};
 pub const IF_WRITTEN: &str = "if-written";
 pub const FOUND: &str = "found";
 pub const SEED: &str = "seed";
+pub const LIBRARY_AT: &str = "library-at";
 const DRAWN_WITH_SEED: &str = "drawn with the seed ";
 const DRAWN: usize = 300;
 const DIFFERENT: u8 = 1;
@@ -46,6 +48,13 @@ pub fn register(factory: Factory) -> Factory {
                     .required(true)
                     .value_parser(value_parser!(PathBuf))
                     .help("The folder the module is imported from. Give a copy the port's author cannot write"),
+            )
+            .arg(
+                Arg::new(LIBRARY_AT)
+                    .long(LIBRARY_AT)
+                    .value_name("COMMIT")
+                    .conflicts_with("recording")
+                    .help("Import the module from --library as this commit holds it, with --library a path in the repo. Files that are edited, untracked or ignored by git then change no answer"),
             )
             .arg(
                 Arg::new("port")
@@ -147,8 +156,20 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
         ..Bench::default()
     };
+    let scratch = tempfile::tempdir()?;
+    let committed = matches
+        .get_one::<String>(LIBRARY_AT)
+        .map(|commit| {
+            let folder = library.to_str().context("--library is not UTF-8")?;
+            Committed {
+                tree: Path::new("."),
+                commit,
+            }
+            .unpack(folder, scratch.path())
+        })
+        .transpose()?;
     let original = Original {
-        library,
+        library: committed.as_ref().unwrap_or(library),
         module,
         function,
     };

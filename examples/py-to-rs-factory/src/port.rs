@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use py_to_rs_factory::{Case, Recording, SOURCES, written_input};
@@ -12,9 +12,9 @@ use wf::{
 };
 
 use crate::compare::{
-    FOUND, IF_WRITTEN, SEED, module_and_function, seed_shown_in, usable_recording,
+    FOUND, IF_WRITTEN, LIBRARY_AT, SEED, module_and_function, seed_shown_in, usable_recording,
 };
-use crate::keep_found::{INPUT, KEEP_FOUND, LIBRARY_AT, PORT_AT};
+use crate::keep_found::{INPUT, KEEP_FOUND, PORT_AT};
 use crate::record::{RECORDED, file_name};
 
 pub const KIND: &str = "port";
@@ -26,6 +26,7 @@ const WRITTEN: &str = "port written";
 const FOUND_HELD: &str = "found cases held";
 const FOUND_COMPARISON: &str = "found cases";
 const DRAWN_COMPARISON: &str = "drawn comparison";
+const CHECKED_COMMIT: &str = "HEAD";
 const DRAWN_SEED: &str = "the seed drawn for this candidate";
 const FOUND_BEFORE: &str = "the cases found before";
 const KEPT: &str = "the cases kept";
@@ -93,6 +94,38 @@ impl Committed<'_> {
         }
         self.git(&["cat-file", "blob", &format!("{}:{path}", self.commit)])
             .map(Some)
+    }
+
+    pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {
+        let stays_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
+        if !Path::new(folder).components().all(stays_inside) {
+            bail!("{folder} is not a path in the repo: write it from the repo's root, such as src");
+        }
+        let packed = into.join("committed.tar");
+        let output = format!("--output={}", packed.display());
+        self.git(&[
+            "archive",
+            "--format=tar",
+            &output,
+            self.commit,
+            "--",
+            folder,
+        ])?;
+        let unpacked = Command::new("tar")
+            .arg("-xf")
+            .arg(&packed)
+            .arg("-C")
+            .arg(into)
+            .output()
+            .context("tar")?;
+        if !unpacked.status.success() {
+            bail!(
+                "tar could not unpack {folder} of {}: {}",
+                self.commit,
+                String::from_utf8_lossy(&unpacked.stderr).trim()
+            );
+        }
+        Ok(into.join(folder))
     }
 
     fn read(&self, path: &str) -> anyhow::Result<String> {
@@ -198,6 +231,12 @@ impl Wanted {
         Ok(check(name, command))
     }
 
+    fn compare_asking_the_original(&self, name: &str, asked: &[&str]) -> Result<RunCheck, Stop> {
+        let library_at = format!("--{LIBRARY_AT}");
+        let committed: [&str; 2] = [&library_at, CHECKED_COMMIT];
+        self.compare(name, &[&committed, asked].concat())
+    }
+
     fn checks(&self, found: Option<&[String]>) -> Result<Vec<RunCheck>, Stop> {
         let written = [
             "sh",
@@ -222,7 +261,9 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
                 FOUND_HELD,
                 held.chain(cases.iter().cloned()).collect(),
             ));
-            checks.push(self.compare(FOUND_COMPARISON, &["--found", &self.found()])?);
+            checks.push(
+                self.compare_asking_the_original(FOUND_COMPARISON, &["--found", &self.found()])?,
+            );
         }
         Ok(checks)
     }
@@ -457,7 +498,7 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         let seed = cx.observe(&workspace, DRAWN_SEED, |_| random_seed())?;
         let mut gate = vec![Check::may_change(may_change)?];
         gate.extend(may_run.into_iter().map(Check::Run));
-        gate.push(Check::Run(wanted.compare(
+        gate.push(Check::Run(wanted.compare_asking_the_original(
             DRAWN_COMPARISON,
             &[&format!("--{SEED}"), &seed.to_string()],
         )?));
