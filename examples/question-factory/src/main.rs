@@ -143,7 +143,7 @@ fn due_command() -> Command {
 fn renews_command() -> Command {
     Command::new("renews")
         .about("Check that a record asked again keeps its old claims and replaces those that were due, and no other")
-        .long_about("Check that a record asked again keeps every claim of the landed one word for word, replaces each that was due and no other, and takes new evidence from the commit it is asked at. Exits 0 when it does, 1 when it does not, and 2 when it could not be checked.")
+        .long_about("Check that a record asked again keeps every claim of the landed one word for word, replaces each that was due and no other, takes new evidence from the commit it is asked at, and adds no claim that is due there already. Exits 0 when it does, 1 when it does not, and 2 when it could not be checked.")
         .arg(record_arg())
         .arg(
             Arg::new("at")

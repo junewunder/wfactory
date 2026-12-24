@@ -401,6 +401,64 @@ fn a_record_asked_again_keeps_its_claims_and_replaces_only_those_that_are_due() 
 }
 
 #[test]
+fn a_new_claim_that_is_already_due_does_not_replace_one_that_was() {
+    let mut world = World::new();
+    let shop = world.land("shop", &quote("seen", "src/till.rs", CALL));
+    let cites = |name, commit: &str| cited(name, "observed", ("shop", commit, "seen"));
+    world.land("till", &cites("a", &shop));
+    let landed = world.git(&["show", "HEAD:questions/till.toml"]);
+    let stands = CALL.replace("(0)", "(1)");
+    let at = world.change("src/till.rs", &TILL.replace(CALL, &stands), "costs 1");
+    let instead = |at: &str| format!("at = \"{at}\"\nreplaces = [\"a\"]\n");
+    let again = |commit: &str, at: &str| {
+        let cites = cites("a-again", commit);
+        format!("{landed}\n{cites}{}", instead(at))
+    };
+    assert_eq!(world.check_text(&again(&at, &at)), Vec::<String>::new());
+    let refused = [
+        "claim \"a-again\" is new and already due",
+        "costs 1",
+        "evidence of its own from this commit",
+        "[[unknown]] that `replaces`",
+    ];
+    only(&world.renews(&again(&at, &at), &at), &refused);
+    let inferred = format!("{}{}", again(&at, &at), inferred("so", &["a-again"]));
+    let problems = world.renews(&inferred, &at);
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    only(&problems[..1], &refused);
+    only(
+        &problems[1..],
+        &["claim \"so\"", "\"a-again\"", "Rest it on"],
+    );
+    let own = quote("a-now", "src/till.rs", &stands)
+        .replace("evidence.quote", &format!("{}evidence.quote", instead(&at)));
+    let open = unknown("replaces = [\"a\"]");
+    for holds in [own, open] {
+        let record = format!("{landed}\n{holds}");
+        assert_eq!(world.renews(&record, &at), Vec::<String>::new());
+        assert_eq!(world.check_text(&record), Vec::<String>::new());
+    }
+    world.write("questions/till.toml", &landed);
+    let shop_now = world.git(&["show", "HEAD:questions/shop.toml"]);
+    let seen_now = quote("seen-now", "src/till.rs", &stands).replace(
+        "evidence.quote",
+        &format!("at = \"{at}\"\nreplaces = [\"seen\"]\nevidence.quote"),
+    );
+    let replaced = format!("{shop_now}\n{seen_now}");
+    let later = world.change("questions/shop.toml", &replaced, "answer again");
+    let before_that = again(&at, &later);
+    assert_eq!(world.check_text(&before_that), Vec::<String>::new());
+    only(
+        &world.renews(&before_that, &later),
+        &[
+            "already due",
+            "replaced that with \"seen-now\"",
+            "Cite what replaced",
+        ],
+    );
+}
+
+#[test]
 fn a_replaced_claim_stays_in_the_record_and_nothing_that_stands_rests_on_it() {
     let world = World::new();
     let seen = quote("seen", "src/money.rs", MONEY);

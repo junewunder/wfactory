@@ -364,8 +364,9 @@ The link is on the successor because a mark on the old claim would change it.
 
 A question can wait in the queue while its change is undone or another lands.
 The claims in its payload say why it was filed, and are what a dropped question is compared by: the owner is not asked twice about one change.
-A record that cites a due claim waits for the cited record's question, or its session would find out the same thing a second time.
-It waits in its own program and not through a need, because a need on a dropped unit is never met: once the owner drops the cited record's question, the one that waits goes on and finds its own evidence.
+A record that cites a due claim waits for the cited record's question, or its session would find out the same thing twice.
+It waits in its own program because a need on a dropped unit is never met: after a drop, the one that waits finds its own evidence.
+A new claim that is already due is refused, since the next pass would ask about it again.
 
 ## Storage and logging
 

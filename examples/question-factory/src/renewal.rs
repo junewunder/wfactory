@@ -11,10 +11,13 @@ pub fn problems(root: &Path, path: &str, record: &Record, at: &str) -> anyhow::R
     let landed = drift
         .record(path)?
         .map_err(|why| anyhow::anyhow!("cannot read the record to compare with, {why}"))?;
-    let due: BTreeMap<String, String> = due(drift.claims_read(&landed))
-        .into_iter()
-        .map(|due| (due.claim, due.why))
-        .collect();
+    let mut due_in = |record: &Record| -> BTreeMap<String, String> {
+        due(drift.claims_read(record))
+            .into_iter()
+            .map(|due| (due.claim, due.why))
+            .collect()
+    };
+    let (due, still_due) = (due_in(&landed), due_in(record));
     let mut problems = Vec::new();
     if (&record.question, &record.commit) != (&landed.question, &landed.commit) {
         problems.push(format!(
@@ -50,6 +53,21 @@ pub fn problems(root: &Path, path: &str, record: &Record, at: &str) -> anyhow::R
         if !matches!(claim, Claim::Inferred(_)) && claim.at() != Some(at) {
             problems.push(format!(
                 "claim {:?} is new and does not say it was read at this commit: write `at = {at:?}`",
+                claim.name()
+            ));
+        }
+        if let Some(why) = still_due.get(claim.name()) {
+            let instead = match claim {
+                Claim::Inferred(_) => "Rest it on claims that hold now",
+                Claim::Cited(_) => {
+                    "Cite what replaced the claim it cites, if anything did, or write a claim with evidence of its own from this commit"
+                }
+                Claim::Observed(_) | Claim::Absent(_) => {
+                    "Give it evidence of its own from this commit"
+                }
+            };
+            problems.push(format!(
+                "claim {:?} is new and already due, so it would be asked about again: {why}\n{instead}, or write an [[unknown]] that `replaces` the old claim when what holds now cannot be found out",
                 claim.name()
             ));
         }

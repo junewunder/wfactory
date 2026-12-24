@@ -573,8 +573,16 @@ fn a_question_that_waits_for_a_dropped_one_is_worked_and_told_to_find_its_own_ev
         }
         shop.factory(&["tracker", "drop", "3", "--note", "it does not matter"]);
         let kept = git(&shop.origin, &["show", "main:questions/bad-prices.toml"]);
+        let cited_again = format!(
+            "{kept}\n{}at = \"@AT@\"\nreplaces = [\"zero\"]\n",
+            zero()
+                .replace("name = \"zero\"", "name = \"zero-again\"")
+                .replace("@till@", "@AT@")
+        );
         let whole = format!("{kept}\n{}", zero_now(&changed));
-        std::fs::write(shop.root.join("script/bad-prices.2"), whole).unwrap();
+        for (round, record) in [("bad-prices.2", cited_again), ("bad-prices.3", whole)] {
+            std::fs::write(shop.root.join("script").join(round), record).unwrap();
+        }
         shop.work();
         assert_eq!(shop.states(), ["done", "done", "dropped", "done"]);
         let told = shop.seen("bad-prices.session.2");
@@ -582,6 +590,12 @@ fn a_question_that_waits_for_a_dropped_one_is_worked_and_told_to_find_its_own_ev
             told.contains("write a claim with evidence of its own"),
             "{told}"
         );
+        let told = shop.seen("bad-prices.session.3");
+        assert!(
+            told.contains("claim \"zero-again\" is new and already due"),
+            "{told}"
+        );
+        assert_eq!(shop.sessions("bad-prices"), 3);
         let (_, landed) = shop.landed("bad-prices");
         assert_eq!(landed["observed"][0]["name"].as_str(), Some("one"));
         assert_eq!(shop.asks_again(), 0);
