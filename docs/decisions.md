@@ -2068,3 +2068,16 @@ The questions and stuck units also change as the owner acts on them.
 So the summary is a file written at the end, and never worked out later from the store.
 When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none.
 An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.
+
+### The status page takes markup and text through two functions, and tells the browser to load nothing
+
+A title can come from an issue somebody else wrote, and the page opens in the owner's browser.
+Escaping at each place a title is shown fails at the one place that forgets.
+So the function for markup takes only `&'static str`, and everything read from the store has one way in, which escapes it.
+The page's content policy is a second guard: markup that got through all the same could still run or load nothing.
+
+### A page of titles leaves out a question's options and a stuck unit's cause
+
+`--titles-only` is for a page that goes where others can read it.
+An option says what would change, and a program names its causes, so both can tell what the title does not.
+The page keeps titles, ids, times, states and the names of lanes, steps, checks and faults.
