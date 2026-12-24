@@ -198,7 +198,7 @@ field Child::unit: Unit
 field ClaudeCode::effort: Option<Effort>
 field ClaudeCode::extra_args: Vec<String>
 field ClaudeCode::model: String
-field ClaudeCode::permission_mode: PermissionMode
+field ClaudeCode::permission_mode: Option<PermissionMode>
 field ClaudeCode::projects_dir: Option<std::path::PathBuf>
 field ClaudeCode::settings: Option<String>
 field Codex::effort: Option<Effort>
@@ -1733,6 +1733,7 @@ fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
+fn Resolver::patterns(&self) -> &[String], in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
 fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String>, impl IntoIterator<Item = impl Into<String>>) -> Resolver, in impl Resolver
@@ -1903,11 +1904,13 @@ fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
+fn Worker::leaves_permission_mode_to_wf(&self) -> bool
 fn Worker::plan(&self) -> Option<Plan>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>
 fn Worker::rate_limits(&self, &str) -> lane::usage::RateLimits
 fn Worker::read(&self, &std::path::Path) -> Transcript, required
+fn Worker::sets_without_showing(&self) -> Vec<&'static str>
 fn Worker::sign_in(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<lane::sign_in::WorkerSignIn>
 fn Worker::speaks_mcp(&self) -> bool
 fn Worker::validate(&self, &SessionEnv) -> Result<(), String>

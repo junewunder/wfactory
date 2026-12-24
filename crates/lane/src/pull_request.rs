@@ -26,6 +26,7 @@ use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 pub const PR_PROBE: &str = "pr";
 pub const OWNER_PR_PROBE: &str = "owner-pr";
 pub const STACK_LANDER_PR_PROBE: &str = "stack-lander-pr";
+pub const DEFAULT_GH_PROGRAM: &str = "gh";
 pub const DEFAULT_GH_LIMIT: Duration = Duration::from_secs(60);
 pub const PUSH_ROUNDS: u32 = 3;
 pub const UNDECIDED_MERGE_TRIES: u32 = 3;
@@ -49,7 +50,7 @@ pub struct Gh {
 impl Default for Gh {
     fn default() -> Gh {
         Gh {
-            program: PathBuf::from("gh"),
+            program: PathBuf::from(DEFAULT_GH_PROGRAM),
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),

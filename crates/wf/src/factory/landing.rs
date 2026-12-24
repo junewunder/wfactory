@@ -34,7 +34,7 @@ impl Factory {
             store: &mut store,
             os: &os,
             clock: &clock,
-            worker: &*self.worker,
+            worker: &**self.worker,
             named_workers: self.named_workers.clone(),
             repo: self.repo(root),
             state_dir: state_dir.to_path_buf(),
@@ -53,7 +53,7 @@ impl Factory {
         lane::end_waits_left_open(&mut setup)?;
         let mut serve = || -> anyhow::Result<ExitCode> {
             loop {
-                let settled = lane::land_queue(&mut setup, self.lander, &of, Mode::Once)?;
+                let settled = lane::land_queue(&mut setup, *self.lander, &of, Mode::Once)?;
                 for one in &settled {
                     out.show(&LandingLine::from(one))?;
                 }
@@ -64,7 +64,7 @@ impl Factory {
                     if args.until_empty && of.is_quiet(setup.store, clock.now())? {
                         return Ok(ExitCode::SUCCESS);
                     }
-                    clock.sleep(args.idle.unwrap_or(self.idle));
+                    clock.sleep(args.idle.unwrap_or(*self.idle));
                 }
             }
         };

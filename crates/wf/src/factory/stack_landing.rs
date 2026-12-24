@@ -65,7 +65,7 @@ impl Factory {
         gate_status: &str,
     ) -> lane::StackLander {
         lane::StackLander::new(self.gh.clone(), self.repo(root), state_dir, gate_status)
-            .most_ignored_bytes(self.stack_lander_keeps)
+            .most_ignored_bytes(*self.stack_lander_keeps)
             .quick_check_first(self.stack_lander_quick_check.is_some())
             .resolve_with(self.stack_lander_resolvers.clone())
             .home(std::env::var_os("HOME").map(std::path::PathBuf::from))
@@ -84,7 +84,7 @@ impl Factory {
             store,
             os,
             policy: jobs::Policy {
-                memory_reserve: self.memory_reserve,
+                memory_reserve: *self.memory_reserve,
                 machine_file: Some(jobs::machine_file()),
                 ..jobs::Policy::default()
             },
@@ -93,7 +93,7 @@ impl Factory {
             same_check: &self.stack_lander_same_check,
             env: self.passed_env(),
             output_dir: state_dir.join(lane::JOBS_DIR),
-            poll: self.poll,
+            poll: *self.poll,
             room_poll: lane::DEFAULT_ROOM_POLL,
             clock,
             ended_by,

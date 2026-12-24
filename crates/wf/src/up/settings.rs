@@ -18,6 +18,10 @@ pub struct SettingChange {
     pub hidden: bool,
 }
 
+pub fn is_secret(name: &str) -> bool {
+    SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending))
+}
+
 pub fn setting_changes(
     was: &BTreeMap<String, String>,
     now: &BTreeMap<String, String>,
@@ -27,7 +31,7 @@ pub fn setting_changes(
         .into_iter()
         .filter(|name| !NOT_SETTINGS.contains(&name.as_str()) && was.get(*name) != now.get(*name))
         .map(|name| {
-            let hidden = SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending));
+            let hidden = is_secret(name);
             let shown = |value: &String| {
                 if hidden {
                     HIDDEN.to_owned()

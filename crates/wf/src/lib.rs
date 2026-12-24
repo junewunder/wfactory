@@ -6,6 +6,7 @@ mod changes;
 mod checks;
 mod cli;
 mod commands;
+mod describe;
 mod disk_usage;
 mod factory;
 mod hand;

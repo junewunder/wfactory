@@ -1823,6 +1823,7 @@ mod tests {
         MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn, ToolScope,
         check_tools, owner_instructions, some_variables_missing,
     };
+    use crate::describe::{OwnersSession, wf_tools};
     use crate::owner_take::Taking;
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
@@ -1970,6 +1971,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let os = os::Scripted::new();
         let mut never_offered = HARNESS_TOOLS.to_vec();
+        let mut served: Vec<(&str, String)> = Vec::new();
         for (kind, session) in [
             (
                 "a lane's session with jobs",
@@ -2006,6 +2008,27 @@ mod tests {
                 new_tests_command: vec![String::from("prove")],
             };
             let listed = server.tool_list();
+            let described = wf_tools(&OwnersSession {
+                takes_units: kind == "an owner's session that can take",
+                has_checks: true,
+                has_jobs: true,
+                proves_new_tests: true,
+            });
+            for tool in &described {
+                let said = match kind {
+                    "a lane's session with jobs" => tool.lanes_sessions,
+                    "an owner's session" | "an owner's session that can take" => {
+                        tool.owners_sessions
+                    }
+                    _ => continue,
+                };
+                assert_eq!(
+                    said,
+                    server.offers(tool.name),
+                    "describe must give {} to {kind} exactly when it is offered there: correct wf_tools in describe.rs",
+                    tool.name
+                );
+            }
             for name in HARNESS_TOOLS {
                 let tool = listed.iter().find(|tool| tool["name"] == name);
                 assert_eq!(
@@ -2015,6 +2038,10 @@ mod tests {
                 );
                 if let Some(tool) = tool {
                     never_offered.retain(|left| *left != name);
+                    served.push((
+                        name,
+                        tool["description"].as_str().unwrap_or_default().to_owned(),
+                    ));
                     assert!(
                         tool["description"]
                             .as_str()
@@ -2028,6 +2055,21 @@ mod tests {
             never_offered.is_empty(),
             "no session here offers {never_offered:?}: add the kind that does"
         );
+        for tool in wf_tools(&OwnersSession {
+            takes_units: true,
+            has_checks: true,
+            has_jobs: true,
+            proves_new_tests: true,
+        }) {
+            let opening = tool.says.trim_end_matches('.');
+            assert!(
+                served
+                    .iter()
+                    .any(|(name, says)| *name == tool.name && says.starts_with(opening)),
+                "describe says of {} what no session is told: give wf_tools in describe.rs the first sentence of its description",
+                tool.name
+            );
+        }
     }
 
     #[test]
