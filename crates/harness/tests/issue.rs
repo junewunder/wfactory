@@ -15,7 +15,7 @@ fn an_issue_is_gated_reviewed_and_given_its_status_before_its_pull_request_opens
     github.lands_what_is_finished();
     assert_eq!(
         github.steps(),
-        [&until_opened[..], &["stack gate", "merge"]].concat(),
+        [&until_opened[..], &["merge"]].concat(),
         "{:#?}",
         github.world.calls()
     );
@@ -64,6 +64,7 @@ fn what_the_reviewer_finds_reaches_the_next_session_before_anything_is_published
     let findings = "Greet the reader twice: \"hello\" isn't enough.";
     github.world.next_review_finds(findings);
     github.works_the_issue();
+    github.another_change_lands();
     github.lands_what_is_finished();
     assert_eq!(
         github.steps(),

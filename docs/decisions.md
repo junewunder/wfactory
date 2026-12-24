@@ -930,6 +930,22 @@ A port cannot send itself SIGKILL by accident, so that is read as memory running
 A difference already found stands.
 The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
+### The second run of an original has its clock moved
+
+Two runs a moment apart read the same date, so a function that asks what day it is looks stable, and hash seeds do not change that.
+The clock is moved under Python, where every way to read the time ends, because a patch in Python misses the modules written in C.
+A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
+When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
+
+### A recording depends on whole files along the imports
+
+Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
+So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
+A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Folders behind links count too.
+Data files the library reads, installed packages and environment variables are not covered.
+The cost: an edit to an unrelated function in one of those files asks for the recording again.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
@@ -1209,11 +1225,12 @@ Given up: a stall under a second, and the count of a follower that dies, or read
 ### The harness's tests run their jobs from a stand-in for systemd
 
 A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
-The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
-One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+The tests of `crates/harness` ask what a program does, so a python program runs their jobs.
+Each call starts Python anew, so it imports one compiled module all tests share, without the slow `json`.
+One table of jobs runs on it and on real systemd, or it could drift.
 A job waits there until its starter has ended, or a lane killed in between never logs its session.
 A memory cap is taken and not enforced, because every stack gate has one.
-A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+A fence or a user service is refused, naming the real systemd.
 
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
@@ -1759,6 +1776,15 @@ The second gate costs one gate for each that is really broken.
 On a broken branch it waits for the next round, since one that mends the branch may land first.
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
+
+### The stack lander takes a unit's pass on the same files
+
+With nothing landed since, a merge gives exactly the files its unit's check passed on: 5 of 20 stack gates in one day checked such files again.
+wf cannot tell a flag that changes nothing from one that does, so the factory says which check is the same.
+A recorded reuse of a pass is no run of its own, or it would hide a failure between the two.
+Such a landing does not show that the check can run on this machine now.
+Here `--locked` sits in the `xtask` alias: without it a unit's check mends a stale lock file and passes.
+The cost: after changing a dependency, have cargo write the lock file before `cargo xtask` runs.
 
 ### A stack without a verdict is split only once the branch gets one
 
