@@ -9,7 +9,10 @@ use machines::stack_check::{Event, State};
 use os::Disk;
 use serde::{Deserialize, Serialize};
 
-use crate::being_checked::{BEING_CHECKED_FOR, SAID_AGAIN_EVERY, Says, say_only};
+use crate::being_checked::{
+    BEING_CHECKED_FOR, SAID_AGAIN_EVERY, say_no_stack_lander_runs, say_only,
+    say_the_stack_lander_runs,
+};
 use crate::brings_back::{Lost, lost_in};
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::hand_over::is_handed_over;
@@ -23,6 +26,13 @@ use crate::stack_check::{StackCheck, stack_check};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
+mod conflicts;
+
+pub use conflicts::{
+    ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
+    STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
+};
+
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
@@ -30,7 +40,8 @@ pub const DEFAULT_MOST_IGNORED_BYTES: u64 = 40 << 30;
 const FAILURES_BELIEVED_ALONE: usize = 2;
 const REMOTE_LACKS_IT: &str = "not our ref";
 pub const STACK_LANDER_TREE: &str = "tree";
-const LISTED_AT_MOST: &str = "200";
+const LISTED_AT_MOST: usize = 200;
+const SAID_AGAIN_AFTER_A_FAILURE: SignedDuration = SignedDuration::from_mins(1);
 const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +143,15 @@ impl Finished {
 
     fn key(&self) -> (u64, String) {
         (self.number(), self.head().to_owned())
+    }
+
+    fn merge_message(&self) -> String {
+        format!(
+            "Merge pull request #{} from {}\n\n{}",
+            self.number(),
+            self.head_ref_name,
+            self.title
+        )
     }
 
     fn a_merge_tells_whether_it_conflicts(&mut self) {
@@ -304,6 +324,8 @@ pub struct StackLander {
     set_apart: BTreeMap<(u64, String), String>,
     told_of_lost: BTreeSet<(u64, String)>,
     not_fetchable: BTreeSet<String>,
+    tree_name: &'static str,
+    conflicts: Option<Conflicts>,
 }
 
 impl StackLander {
@@ -336,7 +358,14 @@ impl StackLander {
             set_apart: BTreeMap::new(),
             told_of_lost: BTreeSet::new(),
             not_fetchable: BTreeSet::new(),
+            tree_name: STACK_LANDER_TREE,
+            conflicts: None,
         }
+    }
+
+    pub fn takes_settled_conflicts_from(mut self, conflicts: Conflicts) -> StackLander {
+        self.conflicts = Some(conflicts);
+        self
     }
 
     pub fn most(mut self, most: usize) -> StackLander {
@@ -410,7 +439,7 @@ impl StackLander {
             .git
             .run(root, &["fetch", "-q", &self.repo.remote])
             .and_then(|_| self.git.run(root, &["rev-parse", "--verify", &tip]))
-            .and_then(|tip| say_only(Says::StackLanderRuns, &self.repo, &[&tip], until));
+            .and_then(|tip| say_the_stack_lander_runs(&self.repo, &tip, until));
         match said {
             Ok(()) => {
                 tracing::info!(name: "stack_lander.said_it_runs", until = %until, "stack_lander.said_it_runs");
@@ -423,10 +452,12 @@ impl StackLander {
 
     pub fn ends(&mut self) {
         if self.says_it_runs.take().is_some()
-            && let Err(why) = say_only(Says::StackLanderRuns, &self.repo, &[], (self.read_clock)())
+            && let Err(why) = say_no_stack_lander_runs(&self.repo)
         {
             tracing::warn!(name: "stack_lander.still_says_it_runs", why = %why, "stack_lander.still_says_it_runs");
         }
+        self.conflicts = None;
+        self.say_nothing_is_checked();
         if self.check.state() != State::INITIAL {
             self.check_moved(Event::LanderEnded, "");
         }
@@ -449,6 +480,9 @@ impl StackLander {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
         self.say_nothing_is_checked();
+        if let Some(conflicts) = &self.conflicts {
+            conflicts.nothing_is_checked();
+        }
         self.keep_the_tree_within_its_bound();
         self.passed_this_round.clear();
         self.branch_answered_this_round = None;
@@ -560,6 +594,9 @@ impl StackLander {
                     (Base::Passes | Base::Fails, Gated::NoVerdict { why }) => {
                         tracing::warn!(name: "stack_lander.set_apart", pull_request = one.number(), head = one.head(), base = stack.base, why, "stack_lander.set_apart");
                         self.set_apart.insert(one.key(), stack.base.clone());
+                        if let Some(conflicts) = &self.conflicts {
+                            conflicts.sets_apart(one.head());
+                        }
                         round.without_a_verdict.insert(one.number(), why.clone());
                     }
                     _ => {}
@@ -590,23 +627,37 @@ impl StackLander {
         let after = |wait| now.saturating_add(wait).unwrap_or(Timestamp::MAX);
         let (until, again_at) = (after(BEING_CHECKED_FOR), after(SAID_AGAIN_EVERY));
         self.say_again_at.set(again_at);
-        if !on.is_empty() {
+        let conflicts = self.conflicts.as_ref().map(Conflicts::to_say);
+        let mut says = conflicts
+            .as_ref()
+            .map(conflicts::ToSay::says)
+            .unwrap_or_default();
+        for head in on.iter().map(Finished::head) {
+            if !says.in_hand.contains(&head) {
+                says.in_hand.push(head);
+            }
+        }
+        if !says.nothing() {
             self.may_have_said_so.set(true);
         }
-        let heads: Vec<&str> = on.iter().map(Finished::head).collect();
-        match say_only(Says::BeingChecked, &self.repo, &heads, until) {
+        match say_only(&self.repo, &says, until) {
             Ok(()) => {
-                self.may_have_said_so.set(!on.is_empty());
+                self.may_have_said_so.set(!says.nothing());
                 tracing::info!(name: "stack_lander.said_what_is_checked", pull_requests = ?numbers(on), until = %until, "stack_lander.said_what_is_checked");
             }
             Err(why) => {
+                self.say_again_at.set(after(SAID_AGAIN_AFTER_A_FAILURE));
                 tracing::warn!(name: "stack_lander.did_not_say_what_is_checked", pull_requests = ?numbers(on), why = %why, "stack_lander.did_not_say_what_is_checked");
             }
         }
     }
 
     fn say_nothing_is_checked(&self) {
-        if self.may_have_said_so.get() {
+        let conflicts = self.conflicts.as_ref();
+        let news = conflicts.is_some_and(Conflicts::has_news);
+        let all_said = conflicts.is_some_and(|conflicts| !conflicts.a_stack_is_checked())
+            && (self.read_clock)() < self.say_again_at.get();
+        if news || (self.may_have_said_so.get() && !all_said) {
             self.say_what_is_checked(&[]);
         }
     }
@@ -615,7 +666,9 @@ impl StackLander {
         if let Some(said) = self.says_it_runs.get() {
             self.say_it_runs(said.looks_every);
         }
-        if !on.is_empty() && (self.read_clock)() >= self.say_again_at.get() {
+        let news = self.conflicts.as_ref().is_some_and(Conflicts::has_news);
+        let due = !on.is_empty() && (self.read_clock)() >= self.say_again_at.get();
+        if news || due {
             self.say_what_is_checked(on);
         }
     }
@@ -639,6 +692,9 @@ impl StackLander {
         };
         tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
         round.landed.push(landed);
+        if let Some(conflicts) = &self.conflicts {
+            conflicts.landed(&stack.on);
+        }
         Ok(true)
     }
 
@@ -838,9 +894,18 @@ impl StackLander {
     }
 
     fn finished(&self) -> Result<Vec<Finished>, Error> {
+        Ok(self.finished_and_not()?.0)
+    }
+
+    fn finished_and_not(&self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
         let mut open = self.open()?;
-        open.retain(|one| self.may_land(one));
-        Ok(open)
+        if let Some(conflicts) = &self.conflicts {
+            for one in &mut open {
+                one.a_merge_tells_whether_it_conflicts();
+            }
+            conflicts.first_the_settled(&mut open);
+        }
+        Ok(open.into_iter().partition(|one| self.may_land(one)))
     }
 
     fn may_land(&self, one: &Finished) -> bool {
@@ -848,6 +913,7 @@ impl StackLander {
     }
 
     fn open(&self) -> Result<Vec<Finished>, Error> {
+        let at_most = LISTED_AT_MOST.to_string();
         let args = [
             "pr",
             "list",
@@ -856,7 +922,7 @@ impl StackLander {
             "--base",
             &self.repo.branch,
             "--limit",
-            LISTED_AT_MOST,
+            &at_most,
             "--json",
             LISTED_FIELDS,
         ];
@@ -897,9 +963,7 @@ impl StackLander {
     }
 
     fn tree(&self) -> PathBuf {
-        self.state_dir
-            .join(STACK_LANDER_DIR)
-            .join(STACK_LANDER_TREE)
+        self.state_dir.join(STACK_LANDER_DIR).join(self.tree_name)
     }
 
     fn is_a_work_tree(&self, tree: &Path) -> Result<bool, Error> {
@@ -1092,7 +1156,12 @@ impl StackLander {
             round.conflicts.remove(&one.number());
             round.not_written_again.remove(&one.number());
             let merged = self.merged_onto(&tree, one, asked.len() == 1)?;
+            if matches!(merged, Merged::Conflicts(_)) && self.merged_as_settled(&tree, one)? {
+                on.push(one.clone());
+                continue;
+            }
             if one.is_handed_over()
+                && !self.settles_it_meanwhile(one)
                 && let Some(refused) = self.conflicts_with_the_branch(&tree, &base, one, &merged)?
             {
                 self.send_back_unmerged(one, &base, &refused)?;
@@ -1131,12 +1200,7 @@ impl StackLander {
 
     fn merged_onto(&self, tree: &Path, one: &Finished, alone: bool) -> Result<Merged, Error> {
         let before = self.git.head(tree)?;
-        let message = format!(
-            "Merge pull request #{} from {}\n\n{}",
-            one.number(),
-            one.head_ref_name,
-            one.title
-        );
+        let message = one.merge_message();
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
         let ran = self.git.ran(tree, &args)?;
@@ -1184,12 +1248,24 @@ impl StackLander {
                 return Ok(Merged::Conflicts(conflicted));
             }
         };
+        self.commit_merge(tree, one, &before, &files)?;
+        Ok(Merged::Onto)
+    }
+
+    fn commit_merge(
+        &self,
+        tree: &Path,
+        one: &Finished,
+        before: &str,
+        files: &str,
+    ) -> Result<String, ToolError> {
+        let message = one.merge_message();
         let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", &files, "-p", &before, "-p", one.head()]);
+        args.extend(["commit-tree", files, "-p", before, "-p", one.head()]);
         args.extend(["-m", &message]);
         let commit = self.git.run(tree, &args)?;
         self.git.restore(tree, &commit)?;
-        Ok(Merged::Onto)
+        Ok(commit)
     }
 
     fn conflicts_with_the_branch(
@@ -1304,6 +1380,13 @@ impl StackLander {
         let tree = self.tree();
         self.unmeasured_since_a_gate = true;
         if !stack.on.is_empty() {
+            if let Some(conflicts) = &self.conflicts {
+                conflicts.is_checked(
+                    &stack.commit,
+                    &stack.base,
+                    stack.on.iter().map(Finished::key),
+                );
+            }
             self.say_what_is_checked(&stack.on);
         }
         let gated = gate(&ToGate {

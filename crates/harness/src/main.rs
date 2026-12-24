@@ -40,6 +40,7 @@ mod request;
 mod retired;
 mod rules;
 mod second_arm;
+mod settle_conflict;
 mod splitting;
 mod tell_owner;
 mod test_proofs;
@@ -204,6 +205,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = readings::register(factory);
+    factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
     factory = gate_time::register(factory);

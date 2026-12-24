@@ -10,9 +10,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use lane::{
-    BEING_CHECKED_REFS, Between, Clock, Cx, Gated, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE,
-    Programs, PullRequest, Repo, Resolver, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
-    STACK_LANDER_STATUS, Settled, StackLander, StackRound, Stop, Submitted, ToGate, WordsFrom,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Between, Clock, Cx, Gated, Merges, Mode, OWNER_PR_PROBE,
+    Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, STACK_FINDINGS,
+    STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound, Stop, Submitted,
+    ToGate, WordsFrom,
 };
 use machines::unit::State;
 use os::Observed;
@@ -459,7 +460,7 @@ fn a_conflict_settled_in_a_stack_lands_with_one_check_and_no_push_from_the_lane(
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(why.contains("into a stack it is checking"), "{why}");
+        assert!(why.contains("the stack lander has it in hand"), "{why}");
         Gated::Passed
     });
     assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
@@ -516,6 +517,61 @@ fn a_conflict_goes_to_the_lane_once_what_a_dead_stack_lander_said_has_run_out() 
     let (head, _) = said.rsplit_once('/').unwrap();
     of_origin(&["update-ref", &format!("{head}/1"), &gh.head_of(1)]);
     resumes_for_the_conflict(&harness, &lane);
+}
+
+fn says_it_settles_conflicts_until(harness: &Harness, until: jiff::Timestamp) -> String {
+    let said = format!(
+        "{BEING_CHECKED_REFS}main/{}/{}",
+        lane::SETTLES_CONFLICTS,
+        until.as_second()
+    );
+    support::git(&harness.origin, &["update-ref", &said, "main"]);
+    said
+}
+
+#[test]
+fn a_conflict_waits_while_a_stack_lander_settles_conflicts_and_goes_to_the_lane_once_it_is_left() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    says_it_settles_conflicts_until(&harness, jiff::Timestamp::MAX);
+    github_says_it_conflicts(&gh);
+    still_waits_after_looking(&harness, &lane, id);
+    let head = gh.head_of(1);
+    let left = format!("{BEING_CHECKED_REFS}main/{}/{head}", lane::LEFT_TO_ITS_LANE);
+    support::git(&harness.origin, &["update-ref", &left, &head]);
+    resumes_for_the_conflict(&harness, &lane);
+}
+
+#[test]
+fn a_conflict_goes_to_the_lane_once_what_a_dead_settler_said_has_run_out() {
+    assert!(
+        BEING_CHECKED_FOR <= jiff::SignedDuration::from_mins(15),
+        "docs/harness.md says a conflict goes to its lane at most 15 minutes after the stack lander died"
+    );
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    let said = says_it_settles_conflicts_until(&harness, jiff::Timestamp::MAX);
+    github_says_it_conflicts(&gh);
+    still_waits_after_looking(&harness, &lane, id);
+    support::git(&harness.origin, &["update-ref", "-d", &said]);
+    says_it_settles_conflicts_until(&harness, jiff::Timestamp::UNIX_EPOCH);
+    resumes_for_the_conflict(&harness, &lane);
+}
+
+#[test]
+fn a_failed_check_reaches_the_lane_though_its_pull_request_conflicts_too() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, _) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    says_it_settles_conflicts_until(&harness, jiff::Timestamp::MAX);
+    gh.has_status(&gh.head_of(1), lane::STACK_LANDER_STATUS, "failure");
+    github_says_it_conflicts(&gh);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
 }
 
 #[test]
