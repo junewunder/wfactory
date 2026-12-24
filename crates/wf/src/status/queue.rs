@@ -520,12 +520,14 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         crate::issue_needs::held_back(&crate::issue_needs::issue_waits(store.state_dir())?);
     let factory_holds = crate::issue_needs::factory_holds(store.state_dir())?;
     let held_by_factory = |key: &str, title: &str, labels: &[String]| {
-        let hold = factory_holds.iter().find(|hold| hold.keys.contains(key))?;
+        let (hold, why) = factory_holds
+            .iter()
+            .find_map(|hold| Some((hold, hold.issues.get(key)?)))?;
         Some(HeldByFactory {
             key: key.to_owned(),
             title: title.to_owned(),
             labels: labels.to_vec(),
-            why: hold.why.clone(),
+            why: why.clone(),
             since: hold.since,
         })
     };

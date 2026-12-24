@@ -78,7 +78,7 @@ pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CallRefused, Candidate, Check,
     Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound,
-    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
+    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueHold,
     IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf,
     LaneKind, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
     Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,

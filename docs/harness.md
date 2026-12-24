@@ -499,12 +499,13 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A piece may be split again by the same rule, and one whose approval the owner removed is not approved again.
    The lane checks again before a new claim, including a retry.
    Removing approval does not cancel a running attempt.
-   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns reasons by issue number.
+   To hold listed issues back for a reason of the factory's own, set `IssueQueue::holds`: it is called at each page a lane reads, with every issue read so far, and again when nothing it left could be taken, and returns holds by issue number.
    `ListedIssues::takeable` names the issues the lane that asks could take now.
    A hook that must never idle a lane leaves one of those free.
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.
    An owner's take by key passes such a hold.
-   Let the reason say what ends the hold: `status` shows it as the standing fault `factory_hold` once the hold has stood for 10 minutes while a lane is idle with nothing else to take.
+   Give each hold as an `IssueHold`: a hold stands for as long as its `cause` stays the same, so leave out of it what changes from look to look, such as which tests failed, and put that in `why`.
+   Let `why` say what ends the hold: `status` shows it as the standing fault `factory_hold` once the hold has stood for 10 minutes while a lane is idle with nothing else to take.
    To let `tracker exempt` pass it too, leave out the issues `tracker::exemptions` returns and still count them as left to take.
    A scheduled function that hands the queued units it holds to `Tracker::watch_held` gets news once the first in line has been held for more than an hour.
    A hook that fails holds nothing and logs `issue.holds_failed`.

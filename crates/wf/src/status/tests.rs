@@ -2477,11 +2477,16 @@ fn holds_since(store: &Store, second: i64, numbers: &[u64]) {
         .map(|number| format!("o/r#{number} waits on a mended main"))
         .collect();
     let hold = crate::issue_needs::FactoryHold {
-        why: String::from("a mended main"),
+        cause: String::from("main fails"),
         since: at(second),
-        keys: numbers
+        issues: numbers
             .iter()
-            .map(|number| lane::issue_key("o/r", *number))
+            .map(|number| {
+                (
+                    lane::issue_key("o/r", *number),
+                    String::from("a mended main"),
+                )
+            })
             .collect(),
     };
     for (name, kept) in [

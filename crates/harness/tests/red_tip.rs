@@ -31,8 +31,12 @@ impl RedTip {
     }
 
     fn gate_fails_at_the_tip(&self) {
-        let failed = json!({"verdict": "fail", "exit": 1, "why": "exit 1", "failures": [FAILED]});
-        self.gate_ran(0, &self.tip, failed);
+        self.gate_names(0, &[FAILED]);
+    }
+
+    fn gate_names(&self, seq: u32, failures: &[&str]) {
+        let failed = json!({"verdict": "fail", "exit": 1, "why": "exit 1", "failures": failures});
+        self.gate_ran(seq, &self.tip, failed);
     }
 
     fn gate_passes_at(&self, seq: u32, commit: &str) {
@@ -200,6 +204,27 @@ fn a_red_tip_that_idles_a_lane_stays_a_fault_past_a_pass_elsewhere_until_it_move
     assert!(hold_fault(&red_tip).is_some());
     red_tip.gate_passes_at(2, &red_tip.tip);
     assert_eq!(hold_fault(&red_tip), None, "the gate passed at the tip");
+}
+
+#[test]
+fn a_gate_that_fails_again_at_the_red_tip_in_other_words_keeps_the_fault_and_its_start() {
+    let red_tip = RedTip::new();
+    succeeds(red_tip.wf("compare", &["tracker", "drop", "1"]));
+    red_tip.gate_fails_at_the_tip();
+    lists_two_ready_issues(&red_tip);
+    has_an_idle_lane(&red_tip);
+    assert_eq!(hold_fault(&red_tip), None, "the hold has only begun");
+    let since = the_hold_began_an_hour_ago(&red_tip);
+    for (seq, failures, said) in [
+        (1, &["tests/t.rs: parts"][..], "tests/t.rs: parts"),
+        (2, &[], "no failed test is named"),
+    ] {
+        red_tip.gate_names(seq, failures);
+        let fault = hold_fault(&red_tip).unwrap();
+        assert_eq!(fault["since"], json!(since), "the tip has not moved");
+        let reason = fault["reason"].as_str().unwrap();
+        assert!(reason.contains(said), "{reason}");
+    }
 }
 
 #[test]

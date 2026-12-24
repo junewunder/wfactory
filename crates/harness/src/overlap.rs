@@ -78,7 +78,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             listing
                 .factory_holds
                 .get(&issue.number)
-                .is_some_and(|why| why == NOT_THE_FACTORYS_WORDS)
+                .is_some_and(|hold| hold.why == NOT_THE_FACTORYS_WORDS)
         });
 
     let checkout = Checkout::at(&root, hand.state_dir())?;
@@ -124,7 +124,7 @@ fn by_another_account(listing: &IssueListing, issue: &Issue) -> bool {
     listing
         .factory_holds
         .get(&issue.number)
-        .is_some_and(|why| why == NOT_THE_FACTORYS_WORDS)
+        .is_some_and(|hold| hold.why == NOT_THE_FACTORYS_WORDS)
 }
 
 fn titled(exemption: Exemption, repo: &str, listing: &IssueListing) -> Exemption {

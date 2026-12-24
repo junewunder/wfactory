@@ -286,6 +286,8 @@ field Issue::number: u64
 field Issue::state: String
 field Issue::title: String
 field Issue::url: String
+field IssueHold::cause: String
+field IssueHold::why: String
 field IssueQueue::holds: Option<HoldsFn>
 field IssueQueue::kind: &'static str
 field IssueQueue::label: &'static str
@@ -978,7 +980,7 @@ field lane::github::Backoff::longest_wait: std::time::Duration
 field lane::github::Backoff::patience: std::time::Duration
 field lane::github::Backoff::spread: std::time::Duration
 field lane::issue_queue::IssueListing::complete: bool
-field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, String>
+field lane::issue_queue::IssueListing::factory_holds: std::collections::BTreeMap<u64, IssueHold>
 field lane::issue_queue::IssueListing::graph: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>>
 field lane::issue_queue::IssueListing::holds: std::collections::BTreeMap<u64, Vec<String>>
 field lane::issue_queue::IssueListing::holds_failed: bool
@@ -2462,6 +2464,7 @@ impl Clone for Input
 impl Clone for InputKind
 impl Clone for Install
 impl Clone for Issue
+impl Clone for IssueHold
 impl Clone for IssueQueue
 impl Clone for IssueRef
 impl Clone for Issues
@@ -2877,6 +2880,7 @@ impl Eq for Input
 impl Eq for InputKind
 impl Eq for Install
 impl Eq for Issue
+impl Eq for IssueHold
 impl Eq for IssueRef
 impl Eq for JobId
 impl Eq for Judged
@@ -3125,6 +3129,7 @@ impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
 impl From<RunCheck> for OwnerCheck
+impl From<String> for IssueHold
 impl From<String> for TakeFailed
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
@@ -3220,6 +3225,7 @@ impl PartialEq for Input
 impl PartialEq for InputKind
 impl PartialEq for Install
 impl PartialEq for Issue
+impl PartialEq for IssueHold
 impl PartialEq for IssueRef
 impl PartialEq for JobId
 impl PartialEq for Judged
@@ -3796,6 +3802,7 @@ impl std::fmt::Debug for Input
 impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
 impl std::fmt::Debug for Issue
+impl std::fmt::Debug for IssueHold
 impl std::fmt::Debug for IssueQueue
 impl std::fmt::Debug for IssueRef
 impl std::fmt::Debug for Issues
@@ -4234,6 +4241,7 @@ struct Hit<'c>
 struct Input, open
 struct Install, open
 struct Issue, open
+struct IssueHold, open
 struct IssueQueue, open
 struct IssueRef, open
 struct Issues
@@ -4471,7 +4479,7 @@ type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
 type GateOrWhyNone = Result<FixGate, String>
-type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, String>, String>
+type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
 type ProbeFn = fn(&str) -> Result<Option<String>, String>
