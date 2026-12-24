@@ -9,6 +9,7 @@ use serde::Deserialize;
 use store::Store;
 use tracker::{LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
 
+use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
 use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
@@ -17,7 +18,7 @@ pub const TITLE_LEFT_OUT: &str =
     "title left out: another account wrote the issue or edited it last";
 pub const TITLE_UNKNOWN: &str =
     "title left out: wf could not tell who wrote the issue, and its log says why";
-const ASKED_AT_ONCE: usize = 100;
+pub(crate) const ASKED_AT_ONCE: usize = 100;
 
 pub fn issue_order(priority: i64, number: u64) -> (Reverse<i64>, u64) {
     (Reverse(priority), number)
@@ -171,15 +172,15 @@ impl ClosingPullRequest {
 }
 
 #[derive(Deserialize)]
-struct Record {
+pub(crate) struct Record {
     #[serde(flatten)]
-    issue: Issue,
+    pub(crate) issue: Issue,
     #[serde(default, rename = "closedByPullRequestsReferences")]
     closing: Closing,
     #[serde(rename = "blockedBy")]
     links: Links,
     #[serde(skip)]
-    trusted: bool,
+    pub(crate) trusted: bool,
 }
 
 fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, TakeFailed> {
@@ -209,7 +210,12 @@ fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, Tak
         .collect()
 }
 
-fn records(issues: &Issues, batch: &[u64], fresh: bool) -> Result<Vec<Record>, TakeFailed> {
+pub(crate) fn records(
+    issues: &Issues,
+    batch: &[u64],
+    fresh: bool,
+) -> Result<Vec<Record>, TakeFailed> {
+    let asked_at = crate::github::now();
     let (owner, name) = issues
         .repo()
         .split_once('/')
@@ -233,21 +239,9 @@ fn records(issues: &Issues, batch: &[u64], fresh: bool) -> Result<Vec<Record>, T
         .impatient()
         .run(&issues.dir, &args)
         .map_err(crate::Error::from)?;
-    parse(&raw, batch, issues.gh.words_from)
-}
-
-fn trusted_among(issues: &Issues, listed: &[Issue]) -> Result<BTreeSet<u64>, TakeFailed> {
-    let mut numbers: Vec<_> = listed.iter().map(|issue| issue.number).collect();
-    numbers.sort_unstable();
-    let mut trusted = BTreeSet::new();
-    for batch in numbers.chunks(ASKED_AT_ONCE) {
-        let read = records(issues, batch, false)?.into_iter();
-        trusted.extend(
-            read.filter(|record| record.trusted)
-                .map(|record| record.issue.number),
-        );
-    }
-    Ok(trusted)
+    let read = parse(&raw, batch, issues.gh.words_from)?;
+    Titles::of(issues).share(asked_at, &read);
+    Ok(read)
 }
 
 impl IssueQueue {
@@ -311,21 +305,20 @@ impl IssueQueue {
         kept: SignedDuration,
     ) -> Result<Listing, crate::Error> {
         let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
+        for issue in &mut listing.issues {
+            issue.body.clear();
+        }
         if issues.gh.words_from == WordsFrom::Everyone {
             return Ok(listing);
         }
-        let (trusted, left_out) = match trusted_among(issues, &listing.issues) {
-            Ok(trusted) => (trusted, TITLE_LEFT_OUT),
-            Err(error) => {
-                tracing::warn!(name: "issues.writers_unknown", repo = issues.repo(), why = %error, "issues.writers_unknown");
-                (BTreeSet::new(), TITLE_UNKNOWN)
-            }
-        };
+        let numbers = numbers_in_order(&listing.issues);
+        let mut titles = Titles::of(issues).among(&numbers, kept);
         for issue in &mut listing.issues {
-            if !trusted.contains(&issue.number) {
-                issue.title = left_out.to_owned();
-                issue.body.clear();
-            }
+            issue.title = match titles.remove(&issue.number) {
+                Some(Some(title)) => title,
+                Some(None) => TITLE_LEFT_OUT.to_owned(),
+                None => TITLE_UNKNOWN.to_owned(),
+            };
         }
         Ok(listing)
     }

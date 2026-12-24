@@ -21,14 +21,20 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod look;
+mod outside;
 mod page;
 mod queue;
 
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
+pub use look::Look;
+pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
+#[cfg(test)]
+pub use queue::Listed;
+pub use queue::{Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -524,6 +530,8 @@ impl GithubLine {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<NotRead>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -564,6 +572,8 @@ pub struct Status {
     pub counts: BTreeMap<String, u32>,
     pub queue: Queue,
     pub faults: Vec<Fault>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults_not_judged: Vec<&'static str>,
     #[serde(skip)]
     evidence: faults::Evidence,
 }
@@ -584,7 +594,7 @@ impl Status {
                 Some((plan, outage.sign_in?))
             })
             .collect();
-        self.faults = faults::standing(self);
+        self.judge_faults();
     }
 
     pub fn with_plans(
@@ -619,7 +629,12 @@ impl Status {
             .unanswered_refusal(now)
             .map(|last| last.first_at.unwrap_or(last.at));
         self.github_outage = outage.backing_off(now).map(GithubLine::of);
+        self.judge_faults();
+    }
+
+    fn judge_faults(&mut self) {
         self.faults = faults::standing(self);
+        self.faults_not_judged = faults::not_judged(self);
     }
 
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
@@ -635,15 +650,18 @@ impl Status {
             .chain(&self.stack_lander)
     }
 
-    fn work_for_lanes(&self) -> Option<WorkForLanes> {
-        let run = self.run.as_ref()?;
-        let lanes = self
-            .lanes
+    fn lanes_that_claim(&self, run: &Run) -> usize {
+        self.lanes
             .iter()
             .filter(|lane| lane.running)
             .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
             .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
-            .count();
+            .count()
+    }
+
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let lanes = self.lanes_that_claim(run);
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
         Some(WorkForLanes {
             dry,
@@ -685,7 +703,7 @@ impl Status {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
         self.queue = queue;
-        self.faults = faults::standing(self);
+        self.judge_faults();
     }
 }
 
@@ -839,6 +857,9 @@ impl Render for Status {
             ),
             _ => String::new(),
         });
+        for not_read in &self.not_read {
+            text.push_str(&not_read.line());
+        }
         if let Some(github) = &self.github {
             text.push_str(&github.line());
         }
@@ -883,6 +904,12 @@ impl Render for Status {
                     fault.key, fault.since, fault.reason
                 ));
             }
+        }
+        if !self.faults_not_judged.is_empty() {
+            text.push_str(&format!(
+                "faults that may stand, since what shows them was not read: {}\n",
+                self.faults_not_judged.join(", ")
+            ));
         }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
@@ -1380,27 +1407,31 @@ pub fn status(
     landers: &Landers<'_>,
     installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
-    let disk = jobs::DiskSpace::read(store, os);
+    let disk = part("disk", || jobs::DiskSpace::read(store, os));
     let run = Runs::new(store).open_run()?;
     let stranded_run = run
         .as_ref()
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
-    let needs_the_owner = needs_the_owner(store, stranded_run, disk.needs_owner())?;
+    let needs_the_owner = part("needs_the_owner", || {
+        needs_the_owner(store, stranded_run, disk.needs_owner())
+    })?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
-    let waits = waits(store, now)?;
+    let waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),
         (None, None) => tracker::last_run_start(store.sql()?)?,
     };
-    let landed = since
-        .map(|since| -> anyhow::Result<LandedSince> {
-            Ok(LandedSince {
-                since,
-                units: tracker::landed_since(store.sql()?, since)?,
+    let landed = part("landed", || {
+        since
+            .map(|since| -> anyhow::Result<LandedSince> {
+                Ok(LandedSince {
+                    since,
+                    units: tracker::landed_since(store.sql()?, since)?,
+                })
             })
-        })
-        .transpose()?;
+            .transpose()
+    })?;
     let mut counts: BTreeMap<String, u32> =
         State::iter().map(|state| (state.to_string(), 0)).collect();
     for unit in Tracker::new(store).list(None)? {
@@ -1427,7 +1458,7 @@ pub fn status(
         });
     }
     let running = match &run {
-        Some(run) => running(store, os, run, now, landers.scopes)?,
+        Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
         None => Running::default(),
     };
     let on_another_build = run
@@ -1458,8 +1489,12 @@ pub fn status(
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
     let mut shown = Status {
+        not_read: Vec::new(),
         faults: Vec::new(),
-        evidence: faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)?,
+        faults_not_judged: Vec::new(),
+        evidence: part("faults", || {
+            faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
+        })?,
         mcp_json: None,
         on_another_build,
         way_back: crate::way_back::newest(store.state_dir())?,
@@ -1499,7 +1534,7 @@ pub fn status(
         owner_sessions,
         waits,
         landed,
-        worth_caching: worth_caching(store, os, now)?,
+        worth_caching: part("worth_caching", || worth_caching(store, os, now))?,
         counts,
         queue: Queue::default(),
     };

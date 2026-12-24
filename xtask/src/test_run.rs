@@ -1,3 +1,4 @@
+pub mod budgets;
 pub mod build;
 mod keys;
 mod outside;
@@ -14,6 +15,7 @@ use anyhow::bail;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use budgets::Budgets;
 use build::{Executable, Workspace};
 use keys::Digests;
 use outside::Seen;
@@ -57,6 +59,7 @@ struct Kept {
     now: Timestamp,
     every_test: bool,
     seen: Seen,
+    budgets: Budgets,
 }
 
 fn names_one_target(words: &[String]) -> bool {
@@ -91,7 +94,8 @@ pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
         ));
     }
     rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
-    judge(root, &ran, &docs, say)
+    say(&pool::told_of_the_processor_time(root, &ran));
+    judge(root, &ran, &docs, Vec::new(), say)
 }
 
 fn forget_what_failed(
@@ -123,6 +127,7 @@ fn run_in(
 ) -> anyhow::Result<()> {
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
+    let budgets = Budgets::of(root)?;
     let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
@@ -141,6 +146,7 @@ fn run_in(
         folder: workspace.target_folder.clone(),
         now,
         every_test,
+        budgets,
     };
     run_them(root, built.tests, &kept, &docs, shape, say)
 }
@@ -170,7 +176,14 @@ fn run_them(
         ));
     }
     rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
-    judge(root, &ran, &docs, say)
+    let over_or_under = kept.budgets.refused(
+        root,
+        &ran,
+        |executable| pool::run(executable, shape.threads, &[]),
+        say,
+    );
+    say(&pool::told_of_the_processor_time(root, &ran));
+    judge(root, &ran, &docs, over_or_under, say)
 }
 
 fn in_parallel<T: Ord + Send + Sync, R: Send>(
@@ -276,7 +289,7 @@ impl Kept {
         for ran in ran {
             let test = in_the_workspace(root, ran.executable);
             let key = keys.get(&ran.executable.path);
-            if ran.ended != Ended::Passed {
+            if ran.ended != Ended::Passed || !self.budgets.holds(&test, ran.used) {
                 passes.remove_all_of(&test);
             } else if let Some(key) = key
                 && afterwards.get(&ran.executable.path) == Some(key)
@@ -302,10 +315,11 @@ fn judge(
     root: &Path,
     ran: &[Ran<'_>],
     docs: &Docs,
+    outside_their_budget: Vec<String>,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let mut tests = Vec::new();
-    let mut without_a_test = Vec::new();
+    let mut without_a_test = outside_their_budget;
     for ran in ran {
         let test = in_the_workspace(root, ran.executable);
         match &ran.ended {
@@ -358,6 +372,8 @@ fn in_full(ran: &Ran<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const NOON: Timestamp = Timestamp::constant(1_000_000_000, 0);
@@ -389,6 +405,8 @@ mod tests {
         root: tempfile::TempDir,
         target: tempfile::TempDir,
         executables: Vec<Executable>,
+        with_no_line: Duration,
+        listed: BTreeMap<String, u32>,
     }
 
     impl Programs {
@@ -399,6 +417,8 @@ mod tests {
                 root,
                 target: tempfile::tempdir().unwrap(),
                 executables: Vec::new(),
+                with_no_line: Duration::from_secs(3600),
+                listed: BTreeMap::new(),
             }
         }
 
@@ -463,6 +483,10 @@ mod tests {
                 now,
                 every_test,
                 seen: Seen::default(),
+                budgets: Budgets {
+                    with_no_line: self.with_no_line,
+                    listed: self.listed.clone(),
+                },
             };
             let mut said = String::new();
             let judged = run_them(
@@ -1034,6 +1058,75 @@ mod tests {
         let root = programs.root.path();
         std::fs::rename(root.join("moved"), root.join(".git")).unwrap();
         assert!(programs.passed_before_at(NOON).is_empty());
+    }
+
+    const BURNS_IN_A_CHILD: &str = "sh -c 'i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done'";
+    const FAR_LESS_THAN_THE_BURN: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn a_file_over_its_budget_fails_the_check_again_until_it_costs_less() {
+        let mut programs = Programs::new()
+            .with(
+                "burns",
+                &format!(
+                    "echo started >> \"$0.starts\"\n[ -e \"$0.trimmed\" ] || {BURNS_IN_A_CHILD}\n"
+                ),
+            )
+            .with(
+                "once",
+                &format!("[ -e \"$0.ran\" ] || {BURNS_IN_A_CHILD}\ntouch \"$0.ran\"\n"),
+            );
+        programs.with_no_line = FAR_LESS_THAN_THE_BURN;
+        let docs = || Docs {
+            passed: true,
+            output: String::new(),
+        };
+        let burns = programs.executables[0].path.display().to_string();
+        for round in 1..=2 {
+            let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+            let why = judged.unwrap_err().to_string();
+            assert!(
+                why.starts_with("1 failed:\nburns/tests/burns.rs: took "),
+                "{why}"
+            );
+            let starts = std::fs::read_to_string(format!("{burns}.starts")).unwrap();
+            assert_eq!(starts.lines().count(), 2 * round, "{said}");
+        }
+        std::fs::write(format!("{burns}.trimmed"), "").unwrap();
+        let (judged, _) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &docs);
+        judged.unwrap();
+        assert_eq!(
+            programs.passed_before_at(NOON),
+            ["tests/burns.rs", "tests/once.rs"]
+        );
+    }
+
+    #[test]
+    fn a_listed_file_that_costs_less_than_half_fails_the_check_unless_it_did_not_run() {
+        let mut programs = Programs::new().with("cheap", "true\n");
+        assert!(programs.passed_before_at(NOON).is_empty());
+        programs
+            .listed
+            .insert(String::from("cheap/tests/cheap.rs"), 60);
+        assert_eq!(programs.passed_before_at(NOON), ["tests/cheap.rs"]);
+        let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
+        assert!(why.contains("less than half the 60s"), "{why}");
+        assert!(programs.passed_before_at(NOON).is_empty());
+    }
+
+    #[test]
+    fn beside_a_file_over_its_budget_no_failed_test_is_listed_as_if_that_were_all() {
+        let mut programs = Programs::new()
+            .with("cheap", "true\n")
+            .with("fails", &failing(&["a"], FAILS_ALONE));
+        programs
+            .listed
+            .insert(String::from("cheap/tests/cheap.rs"), 60);
+        let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
+        assert!(
+            why.starts_with("2 failed:\nfails/tests/fails.rs: a\ncheap/"),
+            "{why}"
+        );
     }
 
     #[test]

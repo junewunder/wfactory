@@ -1077,6 +1077,7 @@ fn review_with(
                     read_first: Vec::new(),
                     time_limit: jiff::SignedDuration::from_mins(10),
                     worker: worker.clone(),
+                    asks_what_else: false,
                 };
                 match cx.review(&workspace, &entry.as_candidate(), &ask)? {
                     lane::Reviewed::Pass { .. } => {

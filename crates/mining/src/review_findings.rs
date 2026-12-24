@@ -69,7 +69,10 @@ pub fn review_findings(
     let units: BTreeSet<_> = reviews.iter().map(|review| review.unit).collect();
     Ok(ReviewFindings {
         units: units.len(),
-        reviews: reviews.len(),
+        reviews: reviews
+            .iter()
+            .filter(|review| !review.when_asked_what_else)
+            .count(),
         findings,
         matched_no_other_unit: findings - matched,
         friction,
