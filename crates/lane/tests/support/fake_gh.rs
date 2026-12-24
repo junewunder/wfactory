@@ -41,17 +41,7 @@ impl FakeGh {
         std::fs::create_dir_all(state.join("pr")).unwrap();
         std::fs::write(state.join("calls"), "").unwrap();
         let program = harness.dir.path().join("fake-gh");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lane/tests/support/gh.sh");
-        os::write_program(
-            &program,
-            format!(
-                "#!/usr/bin/env bash\nexport FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}'\n. '{}'\n",
-                state.display(),
-                harness.origin.display(),
-                script.display()
-            ),
-        )
-        .unwrap();
+        test_github::install(&program, &state, &harness.origin).unwrap();
         let gh = FakeGh {
             state,
             origin: harness.origin.clone(),

@@ -17,6 +17,7 @@ mod launch;
 mod locks;
 mod memory;
 mod name;
+mod process;
 mod program;
 mod promised;
 mod read;
@@ -40,7 +41,10 @@ pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_mask
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
 };
-pub use crate::busy::{SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, retry_while_busy};
+pub use crate::busy::{
+    SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, busy_for_at_most, has_waited_long_enough, retry_while_busy,
+    wait_while_busy,
+};
 pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
 pub use crate::descendants::{Descendants, adopt_orphans, start_nothing_more_and_end_descendants};
 pub use crate::disk::Disk;
@@ -60,6 +64,7 @@ pub use crate::locks::{
 };
 pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
 pub use crate::name::{BadName, JobName};
+pub use crate::process::Process;
 pub use crate::program::{
     FoundProgram, NO_EXECUTABLE_FOUND, NOT_EXECUTED_EXIT, find_program, missing_program,
     write_program, write_program_with_mode,

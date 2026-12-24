@@ -59,6 +59,16 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR\"/crates/harness/hook.sh claude-code || :"
+          }
+        ]
+      }
     ]
   }
 }

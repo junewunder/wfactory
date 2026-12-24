@@ -122,6 +122,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             repo: lane::Repo::new(dir),
             copies: lane::OwnerCopies::new(),
             session_lock: None,
+            opened: None,
             hands_over_to: None,
         })),
         state_dir: dir.join("state"),
@@ -185,6 +186,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             root: Some(dir.path().to_path_buf()),
             gh: factory.gh.clone(),
             scopes: None,
+            owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)

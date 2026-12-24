@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
+
 use crate::files;
 
 pub const NAMERS: [&str; 3] = [
@@ -48,6 +50,18 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<BuiltAt>> {
         }
     }
     Ok(found)
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for built in &found {
+        eprintln!("{}:{}: {}", built.path.display(), built.line, built.found);
+    }
+    bail!(MESSAGE)
 }
 
 #[cfg(test)]
