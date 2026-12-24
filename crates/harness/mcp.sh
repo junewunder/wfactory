@@ -8,6 +8,8 @@
 # becomes the real server on the same stdin and stdout. It takes one line at a time and
 # nothing after it, which is what the shell's read does on a pipe, so the server finds
 # every later request where the client put it. The one line it holds goes along in a file.
+#
+# With no cargo either, it builds and writes nothing, and says what is missing instead.
 kept=$(git rev-parse --path-format=absolute --git-dir)/wf-build
 mine=$kept/$$
 IFS='
@@ -32,7 +34,7 @@ build() {
   } </dev/null >"$kept/log" 2>&1 9>&-; then
     echo built >"$kept/outcome"
   else
-    { echo build_failed && awk 'NF { last = $0 } END { print last }' "$kept/log"; } >"$kept/outcome"
+    { echo build_failed && awk 'NF { last = $0 } END { print substr(last, 1, 1000) }' "$kept/log"; } >"$kept/outcome"
   fi
 }
 
@@ -54,9 +56,11 @@ on() {
   case "$state $1" in
   'building built') state=ready ;;
   'building build_failed') state=failed ;;
+  'building toolchain_missing') state=no_toolchain ;;
   'building client_closed') state=closed ;;
   'failed build_asked_again') state=building ;;
   'failed client_closed') state=closed ;;
+  'no_toolchain client_closed') state=closed ;;
   'ready server_takes_over') state=handed_over ;;
   'ready client_closed') state=closed ;;
   *) echo "stand_in: cannot $1 while $state" >&2 && exit 70 ;;
@@ -104,8 +108,14 @@ hand_over() {
   exec cargo run -q --release --manifest-path crates/harness/Cargo.toml --bin wfactory -- mcp --handed-over "$mine"
 }
 
+# Answers one line of a client in the server's place, whatever the reason no server runs.
+# The caller sets what it says:
+#   text      why there is no server and what to do, at most three sentences
+#   tool      the one tool it offers, or nothing; a call of it ends this with status 3
+#   versions  the protocol versions of the server that takes the connection over, or
+#             nothing when none does: then the client's own version is as good as any
 answer() {
-  printf '%s\n' "$1" | LC_ALL=C STATE=$state WHY=$why LOG=$kept/log awk '
+  printf '%s\n' "$1" | LC_ALL=C TEXT=$text TOOL=$tool VERSIONS=$versions awk '
     function quoted(text) {
       gsub(/[^ -~]/, "?", text)
       gsub(/["\\]/, "\\\\&", text)
@@ -133,44 +143,65 @@ answer() {
       method = held[1, "\"method\""]
       if (id !~ /^("|-?[0-9]|null$)/) exit
 
-      failed = ENVIRON["STATE"] == "failed"
-      if (failed)
-        text = "The harness of wfactory could not be built, so this session has none of its tools. The last line of the error is: " substr(ENVIRON["WHY"], 1, 1000) ". The whole output is in " ENVIRON["LOG"] ". Run `cargo build --release --manifest-path crates/harness/Cargo.toml --bin wfactory` to see it fail, mend what it says, then call build_harness: it builds once more, and the tools come to this session when that is done."
-      else
-        text = "The harness of wfactory is being built, which can take minutes, and this session has none of its tools until then. They come to this session by themselves when the build is done, and the first answer of one says what this session has to know. Work that needs none of them can start now."
-
+      text = ENVIRON["TEXT"]
+      tool = ENVIRON["TOOL"]
+      versions = ENVIRON["VERSIONS"]
       if (method == "\"initialize\"") {
         asked = held[2, "\"protocolVersion\""]
-        version = index("\"2025-11-25\" \"2025-06-18\" \"2025-03-26\" \"2024-11-05\"", asked) && asked != "" ? asked : "\"2025-11-25\""
+        spoken = asked ~ /^"/ && (versions == "" || index(versions, asked))
+        version = spoken ? asked : "\"2025-11-25\""
         result = "{\"protocolVersion\":" version ",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"wfactory\",\"version\":\"stand-in\"},\"instructions\":" quoted(text) "}"
       } else if (method == "\"ping\"") result = "{}"
       else if (method == "\"tools/list\"") {
-        tools = failed ? "{\"name\":\"build_harness\",\"description\":" quoted(text) ",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}" : ""
+        tools = tool == "" ? "" : "{\"name\":" quoted(tool) ",\"description\":" quoted(text) ",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}"
         result = "{\"tools\":[" tools "]}"
       } else if (method == "\"tools/call\"") {
-        again = failed && held[2, "\"name\""] == "\"build_harness\""
+        again = tool != "" && held[2, "\"name\""] == quoted(tool)
         result = again ? said("The build has started again. The tools come to this session when it is done.", "false") : said("Nothing was done. " text, "true")
       }
       if (result != "") print "{\"jsonrpc\":\"2.0\",\"id\":" id ",\"result\":" result "}"
-      else print "{\"jsonrpc\":\"2.0\",\"id\":" id ",\"error\":{\"code\":-32601,\"message\":" quoted("no such method here: until the harness is built, this answers initialize, ping, tools/list and tools/call") "}}"
+      else print "{\"jsonrpc\":\"2.0\",\"id\":" id ",\"error\":{\"code\":-32601,\"message\":" quoted("no such method here: until the harness runs, this answers initialize, ping, tools/list and tools/call") "}}"
       exit (again ? 3 : 0)
     }'
+}
+
+say_where_it_stands() {
+  tool=
+  versions='"2025-11-25" "2025-06-18" "2025-03-26" "2024-11-05"'
+  case $state in
+  no_toolchain)
+    versions=
+    text="This repository has a harness, wfactory, that gives a session its checks, jobs, guides and guards, and this session has none of them: it is a Rust program, this machine has no build of it that runs, and there is no cargo on the PATH to build one. Ask the person first, then install a Rust toolchain with \`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y\`, or put ~/.cargo/bin on the PATH if cargo is already there. A session started after that, from an app that has the new PATH, builds the harness and gets its tools."
+    ;;
+  failed)
+    tool=build_harness
+    text="The harness of wfactory could not be built, so this session has none of its tools. The last line of the error is: $why. The whole output is in $kept/log. Run \`cargo build --release --manifest-path crates/harness/Cargo.toml --bin wfactory\` to see it fail, mend what it says, then call build_harness: it builds once more, and the tools come to this session when that is done."
+    ;;
+  *)
+    text="The harness of wfactory is being built, which can take minutes, and this session has none of its tools until then. They come to this session by themselves when the build is done, and the first answer of one says what this session has to know. Work that needs none of them can start now."
+    ;;
+  esac
 }
 
 state=building
 why=
 telling=
-start_build
+if command -v cargo >/dev/null 2>&1; then
+  start_build
+else
+  on toolchain_missing
+fi
 while IFS= read -r line || [ -n "$line" ]; do
   hear_the_build
   [ "$state" = ready ] && hand_over "$line"
+  say_where_it_stands
   answer "$line"
   if [ $? -eq 3 ]; then
     on build_asked_again
     start_build
     telling=
   fi
-  [ -n "$telling" ] || tell_when_built
+  [ "$state" != building ] || [ -n "$telling" ] || tell_when_built
 done
 on client_closed
 [ -z "$telling" ] || kill "$telling" 2>/dev/null
