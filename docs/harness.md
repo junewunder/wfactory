@@ -48,6 +48,11 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
   This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
+  A review that ends with `fix` gives its findings one by one, each as new, asked for or further, and says whether an earlier review asked for it already.
+  With `cx.file_further_findings`, a further finding of any later review in the attempt no longer holds the change back, unless an earlier review asked for it.
+  Once a review passes, the function you give files what was set aside since the last one that did; without it every finding holds.
+  This repo's factory files them as one proposed issue under the unit's own.
+  The log counts them: `review.sorted` by kind and round, and `further_findings` on `pull_request.merged` and `land.ended` says how many a landed attempt filed.
   A session or review whose tool server died, so that its last call to it got no answer, and that then ends without submitting, is resumed once in the same attempt with its tools back.
   A reviewer that changed the work tree is not resumed: its review counts for nothing.
   The turn cut short does not count against `Factory::max_sessions`; the resumed one does.
@@ -80,6 +85,9 @@ Everything it promises nothing about is the factory's own Rust.
   That covers what wf lands: a session allowed the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.
   A pull request's gate runs on every head wf pushes to it, so a gate check that posts a commit status covers them all.
   To gate a fix with checks its own session chose, give `cx.gate_fixes_with` a function that is told the candidate and the session that handed it in, and answers with the checks and what the fix's reviewer is told of them; when it answers `Err` with why there is none, nothing is checked and the next fix session is given that reason.
+  A check on the host counts by the latest run of each workflow's job.
+  When that run was cancelled or waits for a person's approval, the pull request waits, no session starts to fix that check, and the wait names the check and which of the two it is.
+  A stack lander does not wait for a check that still runs, unless it runs again after a run that failed, was cancelled or waited for approval.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
   The unit lands either way, and the program decides what a difference means.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
@@ -121,7 +129,8 @@ Everything it promises nothing about is the factory's own Rust.
   Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
   A pull request that gets new commits during the check still lands as it was checked, with the stack.
   When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
-  One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a status or a review speaks against the head that was checked.
+  One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a check or a review speaks against the head that was checked.
+  A check whose latest run was cancelled speaks against it too, except when new commits were pushed on top and no earlier run of that check on the checked head failed or waited for approval: a push cancels the runs of the head it replaces.
   The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
   With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
@@ -295,6 +304,7 @@ Everything it promises nothing about is the factory's own Rust.
   wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
   When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
+  `machine set` changes a slot's limit or the reserve for every factory on the machine: a job that waits sees it at its next look, and a job that runs is never stopped for it.
   When the disk holding the state directory runs low, `status` asks the owner to free space.
   Lanes then also remove the ignored files, such as build output, from the work trees of waiting units with no running job, longest wait first, until enough is free.
   With less still, new jobs wait for space or are refused, and a job that waits frees space the same way.

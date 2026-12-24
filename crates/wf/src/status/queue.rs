@@ -15,6 +15,7 @@ use crate::logging::log_path;
 const NEXT_SHOWN: usize = 10;
 pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
 pub const CLAIMS_COUNTED_OVER: SignedDuration = SignedDuration::from_hours(6);
+pub const RATE_SHOWN_AFTER: SignedDuration = SignedDuration::from_mins(30);
 pub const LISTING_KEPT_FOR_STATUS: SignedDuration = lane::HELD_ELSEWHERE_RELOOK;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +148,8 @@ pub struct RunsDry {
     pub takeable: usize,
     pub claimed_an_hour: f64,
     pub at: Option<Timestamp>,
+    #[serde(skip)]
+    at_the_rate_so_far: Option<Timestamp>,
 }
 
 impl RunsDry {
@@ -158,18 +161,20 @@ impl RunsDry {
             0.0
         };
         let lasts = SignedDuration::try_from_secs_f64(takeable as f64 / claimed_an_hour * 3600.0);
+        let at_the_rate_so_far = lasts
+            .ok()
+            .filter(|_| claimed_an_hour > 0.0)
+            .and_then(|lasts| now.checked_add(lasts).ok());
         RunsDry {
             takeable,
             claimed_an_hour,
-            at: lasts
-                .ok()
-                .filter(|_| claimed_an_hour > 0.0)
-                .and_then(|lasts| now.checked_add(lasts).ok()),
+            at: at_the_rate_so_far.filter(|_| lanes.over >= RATE_SHOWN_AFTER),
+            at_the_rate_so_far,
         }
     }
 
     pub(super) fn before(&self, stop: Timestamp) -> bool {
-        self.takeable == 0 || self.at.is_some_and(|at| at < stop)
+        self.takeable == 0 || self.at_the_rate_so_far.is_some_and(|at| at < stop)
     }
 }
 

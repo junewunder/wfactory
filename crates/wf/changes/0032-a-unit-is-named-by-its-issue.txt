@@ -1,0 +1,3 @@
+What changed: Every command that takes a unit takes its id, its key, OWNER/REPO#N or issue:N, where issue:N is an issue of the one repository the factory lists issues from. A plain number is still a unit's id. New are UnitName, which reads such a name as the type of a command's argument, and Hand::unit_named, which finds the unit.
+
+What to do: Nothing for a factory without commands of its own that take a unit. One that has some gives the argument the type UnitName in place of i64 and passes it to hand.unit_named, which gives the UnitId.
