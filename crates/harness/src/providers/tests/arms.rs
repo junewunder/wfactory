@@ -1,11 +1,15 @@
 use std::collections::BTreeSet;
 
+use os::JobSpec;
 use tracing_subscriber::layer::SubscriberExt;
+use tracker::{Tracker, UnitId};
 use wf::{Outcome, Value, json};
 
-use super::{Factory, support, wrote_repaired_and_fixed};
+use super::support::{self, Reading, Readings};
+use super::{Factory, wrote_repaired_and_fixed_reading};
 use crate::arm;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
+use crate::intake::tests::WHY_IT_WAS_ASKED;
 
 pub(super) fn given_while(work: impl FnOnce()) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
@@ -34,41 +38,6 @@ fn opens(prompt: &str, given: &Value) -> bool {
         .as_u64()
         .and_then(|bytes| prompt.get(..usize::try_from(bytes).unwrap()))
         .is_some_and(|start| given["prompt_sha256"] == arm::sha256(start))
-}
-
-#[test]
-fn every_journaled_session_opens_with_a_prompt_an_arm_logged_and_a_replay_logs_it_unchanged() {
-    let factory = Factory::new(&[], None);
-    let given = given_while(|| {
-        wrote_repaired_and_fixed(&factory);
-    });
-    let prompts: Vec<String> = factory
-        .harness
-        .sql()
-        .prepare(
-            "SELECT json_extract(input, '$.prompt') FROM effect WHERE kind = 'session' ORDER BY id",
-        )
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let tasks: Vec<&str> = prompts
-        .iter()
-        .map(|prompt| {
-            let from = given.iter().find(|given| opens(prompt, given));
-            from.unwrap_or_else(|| panic!("no arm.given for {prompt}"))["task"]
-                .as_str()
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(tasks, ["work", "work", "fix"]);
-    let distinct: BTreeSet<String> = given.iter().map(Value::to_string).collect();
-    assert_eq!(distinct.len(), 3, "{distinct:#?}");
-    assert!(
-        given.len() > distinct.len(),
-        "the wait on the pull request replays the attempt"
-    );
 }
 
 #[test]
@@ -103,57 +72,194 @@ fn an_arm_that_takes_a_plan_first_starts_no_session_outside_a_trial() {
 
 #[test]
 fn a_payload_may_name_the_arm_it_gets_without_one() {
-    let first_asked = |payload: Value| {
+    let named_by = |payload: Value| {
         let factory = Factory::with_payload(&[], None, &payload);
-        wrote_repaired_and_fixed(&factory);
-        support::prompt_of(&support::starts_of(&factory.harness, "claude")[0])
+        let mut store = factory.harness.store();
+        let unit = Tracker::new(&mut store).show(UnitId(1)).unwrap().0;
+        arm::named_by(&unit).unwrap().unwrap()
     };
+    let current = arm::named(None).unwrap();
+    assert_eq!(current.name, arm::CURRENT);
+    assert_eq!(named_by(json!({"repo": "o/r", "number": 42})), current);
     assert_eq!(
-        first_asked(json!({"repo": "o/r", "number": 42, "arm": arm::CURRENT})),
-        first_asked(json!({"repo": "o/r", "number": 42})),
+        named_by(json!({"repo": "o/r", "number": 42, "arm": arm::CURRENT})),
+        current
     );
 }
 
-#[test]
-fn every_arm_is_reviewed_checked_and_landed_the_same_way() {
-    let steps_under = |arm: &str| {
+const EACH_KIND_OF_CHANGE_AT_ONCE: &str = "current+cue-machine-first+model-claude-test-1+no-first-inputs+no-job-build+no-rule-machine-first+no-tool-job";
+
+struct Landed {
+    factory: Factory,
+    asked: Vec<String>,
+    read: Vec<Reading>,
+    given: Vec<Value>,
+}
+
+impl Landed {
+    fn under(arm: &str) -> Landed {
         let payload = json!({"repo": "o/r", "number": 42, "arm": arm});
-        let factory = Factory::with_payload(&[], None, &payload);
-        wrote_repaired_and_fixed(&factory);
-        let starts = support::starts_of(&factory.harness, "claude");
-        let reviews: Vec<String> = [1, 3, 5]
-            .map(|at| support::prompt_of(&starts[at]))
-            .into_iter()
-            .map(without_commits)
-            .collect();
-        let settings: Vec<Option<String>> = starts
+        let factory = Factory::with_payload(&["worker-codex"], None, &payload);
+        let readings = Readings::default();
+        let mut asked = Vec::new();
+        let given = given_while(|| {
+            asked = wrote_repaired_and_fixed_reading(&factory, Some(&readings));
+        });
+        let read = readings.lock().unwrap().clone();
+        Landed {
+            factory,
+            asked,
+            read,
+            given,
+        }
+    }
+
+    fn sessions(&self) -> Vec<JobSpec> {
+        support::starts_of(&self.factory.harness, "claude")
+    }
+
+    fn reviews_settings_and_gates(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        let sessions = self.sessions();
+        let reviews = [1, 3, 5].map(|at| {
+            let review = &sessions[at];
+            let model = support::arg_after(review, "--model").map(String::from);
+            (without_commits(support::prompt_of(review)), model)
+        });
+        let settings: Vec<Option<String>> = sessions
             .iter()
-            .map(|start| {
-                let at = start.command.iter().position(|word| word == "--settings")?;
-                start.command.get(at + 1).cloned()
-            })
+            .map(|start| support::arg_after(start, "--settings").map(String::from))
             .collect();
-        let gates = factory
+        let gates: Vec<Vec<String>> = self
+            .factory
             .harness
             .os
             .starts()
             .iter()
             .filter(|start| !start.command.iter().any(|word| word == "claude"))
             .map(|start| start.command.clone())
-            .collect::<Vec<_>>();
+            .collect();
         (reviews, settings, gates)
-    };
-    let current = steps_under(arm::CURRENT);
-    assert!(
-        current.0[0].contains("Review the change for"),
-        "{current:?}"
-    );
-    for name in [arm::MINIMAL]
-        .into_iter()
-        .chain(one_candidate_per_kind_of_change())
-    {
-        assert_eq!(steps_under(name), current, "{name}");
     }
+
+    fn every_session_was_claudes_and_no_plan_was_read(&self) {
+        assert_eq!(self.asked, ["claude"; 6]);
+        assert_eq!(self.factory.body().matches("Review").count(), 0);
+        let observed: i64 = self
+            .factory
+            .harness
+            .sql()
+            .query_row(
+                "SELECT count(*) FROM effect WHERE kind = 'observe' AND json_extract(input, '$.name') NOT IN (?1, ?2, ?3, ?4)",
+                [
+                    goals::TOLD_OWNER,
+                    crate::judge_changes::OBSERVED,
+                    crate::no_change::OBSERVED,
+                    crate::unit_usage::OBSERVED,
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(observed, 0);
+    }
+
+    fn every_session_read_one_record_with_the_parents_reason(&self) {
+        let named = |name: &str| -> Vec<&str> {
+            self.read
+                .iter()
+                .filter(|one| one.path.ends_with(name))
+                .map(|one| one.content.as_str())
+                .collect()
+        };
+        let records = named(crate::ASSIGNMENT);
+        assert_eq!(records.len(), self.asked.len(), "{:?}", self.read);
+        assert!(records[0].contains(WHY_IT_WAS_ASKED), "{}", records[0]);
+        assert!(
+            records.iter().all(|record| *record == records[0]),
+            "{records:?}"
+        );
+        assert_eq!(
+            named(crate::corrections::GATHERED),
+            [""; 0],
+            "Name no corrections to a session whose goal has none"
+        );
+    }
+
+    fn every_journaled_session_opens_with_a_prompt_the_arm_logged_and_a_replay_logs_it_unchanged(
+        &self,
+    ) {
+        let prompts: Vec<String> = self
+            .factory
+            .harness
+            .sql()
+            .prepare(
+                "SELECT json_extract(input, '$.prompt') FROM effect WHERE kind = 'session' ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let tasks: Vec<&str> = prompts
+            .iter()
+            .map(|prompt| {
+                let from = self.given.iter().find(|given| opens(prompt, given));
+                from.unwrap_or_else(|| panic!("no arm.given for {prompt}"))["task"]
+                    .as_str()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(tasks, ["work", "work", "fix"]);
+        let distinct: BTreeSet<String> = self.given.iter().map(Value::to_string).collect();
+        assert_eq!(distinct.len(), 3, "{distinct:#?}");
+        assert!(
+            self.given.len() > distinct.len(),
+            "the wait on the pull request replays the attempt"
+        );
+    }
+}
+
+#[test]
+fn an_issue_lands_with_claude_alone_and_every_arm_is_reviewed_checked_and_landed_the_same_way() {
+    let kinds_of_parts = |name: &str| -> BTreeSet<String> {
+        let [current, changed] =
+            [arm::CURRENT, name].map(|name| arm::named(Some(name.to_owned())).unwrap());
+        let parts = current.parts_that_differ(&changed);
+        parts
+            .iter()
+            .filter_map(|part| part.split(' ').next())
+            .map(String::from)
+            .collect()
+    };
+    let every_kind: BTreeSet<String> = one_candidate_per_kind_of_change()
+        .into_iter()
+        .flat_map(kinds_of_parts)
+        .collect();
+    assert_eq!(
+        kinds_of_parts(EACH_KIND_OF_CHANGE_AT_ONCE),
+        every_kind,
+        "Land one issue under an arm that differs in each kind of part"
+    );
+
+    let current = Landed::under(arm::CURRENT);
+    current.every_session_was_claudes_and_no_plan_was_read();
+    current.every_session_read_one_record_with_the_parents_reason();
+    current
+        .every_journaled_session_opens_with_a_prompt_the_arm_logged_and_a_replay_logs_it_unchanged(
+        );
+    let steps = current.reviews_settings_and_gates();
+    assert!(
+        format!("{steps:?}").contains("Review the change for"),
+        "{steps:?}"
+    );
+
+    let changed = Landed::under(EACH_KIND_OF_CHANGE_AT_ONCE);
+    assert_eq!(changed.reviews_settings_and_gates(), steps);
+    changed
+        .every_journaled_session_opens_with_a_prompt_the_arm_logged_and_a_replay_logs_it_unchanged(
+        );
+    let [plain, given] =
+        [&current, &changed].map(|landed| support::prompt_of(&landed.sessions()[0]));
+    assert_ne!(plain, given, "the payload's arm words the work");
 }
 
 fn without_commits(text: String) -> String {
