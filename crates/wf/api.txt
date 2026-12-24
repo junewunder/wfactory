@@ -4547,6 +4547,7 @@ variant logdb::error::Error::SchemaTooNew {}
 variant logdb::error::Error::SchemaUnknown {}
 variant logdb::error::Error::Spawn()
 variant logdb::error::Error::Sqlite()
+variant logdb::error::Error::StillRead
 variant os::ForgetError::Failed {}
 variant os::ForgetError::NoAnswer {}
 variant os::How::Exited {}

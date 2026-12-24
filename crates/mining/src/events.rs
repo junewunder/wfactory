@@ -26,6 +26,7 @@ const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
 const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs, StateLog::looked_in_on_while_running in crates/mining/src/looks.rs and answers_of_checks in crates/facts/src/logged.rs";
 const FACTS: &str = "Log::open in crates/facts/src/logged.rs, for facts list and facts show";
+const KEPT: &str = "groups in crates/facts/src/kept/copied.rs and Whose::read in crates/facts/src/kept/whose.rs, for facts kept and facts forget";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 
@@ -242,6 +243,30 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["session", "guard"],
         writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
         reader: FACTS,
+    },
+    ReadEvent {
+        name: "guard.fired",
+        fields: &["session", "call", "instead"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
+        reader: KEPT,
+    },
+    ReadEvent {
+        name: "owner_session.tool",
+        fields: &["holder", "input"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/owner_calls.rs"),
+        reader: KEPT,
+    },
+    ReadEvent {
+        name: "session.tool",
+        fields: &["unit", "attempt", "session", "thread"],
+        writer: TAKEN_BY,
+        reader: KEPT,
+    },
+    ReadEvent {
+        name: "session.ended",
+        fields: &["unit", "attempt", "session", "thread"],
+        writer: TAKEN_BY,
+        reader: KEPT,
     },
     ReadEvent {
         name: "job.ended",

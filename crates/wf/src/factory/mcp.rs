@@ -213,6 +213,7 @@ impl Factory {
         let handover = owner.taking.as_ref().map(|taking| taking.handover.clone());
         let log_its_end = |to: Timestamp| {
             lane::OwnersServer {
+                state_dir,
                 owner_session: &owner_session,
                 ids: &lane::SessionIds::of(|name| std::env::var(name).ok()),
                 session_lock: session_lock.as_ref().copied().map_err(String::as_str),

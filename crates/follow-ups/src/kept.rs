@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use facts::{Goes, Held, Place};
 use jiff::Timestamp;
 use serde::Deserialize;
 use wf::UnitId;
@@ -14,8 +15,18 @@ use crate::transcript::FollowUp;
 
 pub const FOLDER: &str = "follow-ups";
 pub const RECORDS_FILE: &str = "records.jsonl";
+const PARTIAL: &str = "partial";
 const OWNER_ONLY_FOLDER: u32 = 0o700;
 const OWNER_ONLY_FILE: u32 = 0o600;
+
+pub const FOLLOW_UPS: Place = Place {
+    name: "follow-ups",
+    path: FOLDER,
+    holds: "messages typed after a session's first tool call, with the calls just before each",
+    typed_by_a_person: true,
+    count,
+    remove,
+};
 
 #[derive(Deserialize)]
 struct Identified {
@@ -69,6 +80,93 @@ pub fn for_unit(
     Ok((title, times))
 }
 
+fn by_session(path: &Path) -> anyhow::Result<BTreeMap<Option<String>, Held>> {
+    let mut sessions: BTreeMap<Option<String>, Held> = BTreeMap::new();
+    read_records(path, |record, line| {
+        let held = sessions
+            .entry(record.session.clone())
+            .or_insert_with(|| Held {
+                sessions: record.session.into_iter().collect(),
+                attempt: None,
+                first: None,
+                last: None,
+                bytes: 0,
+            });
+        held.first = held.first.into_iter().chain(record.at).min();
+        held.last = held.last.max(record.at);
+        held.bytes += line.len() as u64 + 1;
+        Ok(())
+    })?;
+    Ok(sessions)
+}
+
+fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
+    let path = state_dir.join(FOLDER).join(RECORDS_FILE);
+    Ok(by_session(&path)?.into_values().collect())
+}
+
+fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
+    let folder = state_dir.join(FOLDER);
+    if !folder.try_exists()? {
+        return Ok(());
+    }
+    let _locked_folder = lock(&folder)?;
+    let path = folder.join(RECORDS_FILE);
+    remove_if_there(&path.with_extension(PARTIAL))?;
+    let going: BTreeSet<Option<String>> = by_session(&path)?
+        .into_iter()
+        .filter(|(_, held)| goes(held))
+        .map(|(session, _)| session)
+        .collect();
+    if going.is_empty() {
+        return Ok(());
+    }
+    let mut stays = Vec::new();
+    read_records(&path, |record, line| {
+        if !going.contains(&record.session) {
+            stays.extend_from_slice(line);
+            stays.push(b'\n');
+        }
+        Ok(())
+    })?;
+    if stays.is_empty() {
+        remove_if_there(&path)
+    } else {
+        write(&path, &stays)
+    }
+}
+
+fn remove_if_there(path: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("cannot remove {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn lock(folder: &Path) -> anyhow::Result<File> {
+    File::open(folder)
+        .and_then(|opened| opened.lock().map(|()| opened))
+        .with_context(|| format!("cannot lock {}", folder.display()))
+}
+
+fn write(path: &Path, lines: &[u8]) -> anyhow::Result<()> {
+    let partial = path.with_extension(PARTIAL);
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(OWNER_ONLY_FILE)
+        .open(&partial)
+        .and_then(|mut file| {
+            file.write_all(lines)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&partial, path))
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
 pub struct Kept {
     path: PathBuf,
     ids: BTreeSet<String>,
@@ -85,9 +183,7 @@ impl Kept {
             .mode(OWNER_ONLY_FOLDER)
             .create(&folder)
             .with_context(|| format!("cannot create {}", folder.display()))?;
-        let locked_folder = File::open(&folder)
-            .and_then(|opened| opened.lock().map(|()| opened))
-            .with_context(|| format!("cannot lock {}", folder.display()))?;
+        let locked_folder = lock(&folder)?;
         let path = folder.join(RECORDS_FILE);
         let mut lines = Vec::new();
         let mut ids = BTreeSet::new();
@@ -136,21 +232,10 @@ impl Kept {
     }
 
     pub fn write_if_changed(&self) -> anyhow::Result<()> {
-        if !self.changed {
-            return Ok(());
+        if self.changed {
+            write(&self.path, &self.lines)
+        } else {
+            Ok(())
         }
-        let partial = self.path.with_extension("partial");
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(OWNER_ONLY_FILE)
-            .open(&partial)
-            .and_then(|mut file| {
-                file.write_all(&self.lines)?;
-                file.sync_all()
-            })
-            .and_then(|()| std::fs::rename(&partial, &self.path))
-            .with_context(|| format!("cannot write {}", self.path.display()))
     }
 }

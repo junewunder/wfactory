@@ -149,7 +149,7 @@ impl Factory {
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
-            judged.log(&event);
+            judged.log(&event, state_dir);
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)

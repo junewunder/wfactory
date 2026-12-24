@@ -78,6 +78,7 @@ impl CallsWanted {
 }
 
 pub struct OwnersServer<'a> {
+    pub state_dir: &'a Path,
     pub owner_session: &'a str,
     pub ids: &'a SessionIds,
     pub session_lock: Result<(), &'a str>,
@@ -97,7 +98,8 @@ impl OwnersServer<'_> {
             );
             return;
         };
-        if let Err(why) = self.session_lock {
+        let forgotten = self.ids.forgotten_on_request(self.state_dir);
+        if let Some(why) = self.session_lock.err().or(forgotten.as_deref()) {
             tracing::info!(
                 name: "owner_session.calls_not_copied",
                 owner_session,

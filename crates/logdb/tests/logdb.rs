@@ -416,3 +416,76 @@ fn the_transition_view_shows_the_detail_and_the_attempt_inside_it() {
         ]
     );
 }
+
+#[test]
+fn removed_events_leave_nothing_in_the_log_or_its_write_ahead_file_while_a_writer_is_open() {
+    let log = Log::new();
+    let word = "xylophone";
+    record(&log.path, "open", || {
+        log.record("words", || {
+            for n in 0..200 {
+                tracing::info!(n, input = word.repeat(100), "session.tool");
+            }
+            tracing::info!("unit.added");
+        });
+        let events: Vec<i64> = Reader::open(&log.path, None)
+            .unwrap()
+            .events(&Filter {
+                name: Some(String::from("session.tool")),
+                limit: u32::MAX,
+                ..Filter::default()
+            })
+            .unwrap()
+            .iter()
+            .map(|event| event.id)
+            .collect();
+        let ahead = log.path.with_extension("db-wal");
+        let size = || std::fs::metadata(&log.path).unwrap().len();
+        let whole = log.raw();
+        whole
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        let before = size();
+
+        logdb::remove(&log.path, &events).unwrap();
+
+        for file in [&log.path, &ahead] {
+            let held = std::fs::read(file).unwrap();
+            assert!(
+                !held.windows(word.len()).any(|part| part == word.as_bytes()),
+                "{}",
+                file.display()
+            );
+        }
+        assert!(size() * 2 < before, "{} is not less than {before}", size());
+        tracing::info!("written.after");
+    });
+    assert_eq!(
+        log.strings("SELECT name FROM event ORDER BY id"),
+        ["unit.added", "written.after"]
+    );
+}
+
+#[test]
+fn a_reader_that_keeps_the_write_ahead_file_makes_a_removal_say_so_and_the_next_one_finishes() {
+    let log = Log::new();
+    log.record("words", || {
+        tracing::info!(input = "xylophone", "session.tool");
+    });
+    let reader = log.raw();
+    reader.execute_batch("BEGIN").unwrap();
+    let id: i64 = reader
+        .query_row("SELECT id FROM event", [], |row| row.get(0))
+        .unwrap();
+    let kept_from_ending = os::busy_for_at_most(std::time::Duration::from_millis(50), || {
+        logdb::remove(&log.path, &[id])
+    });
+    assert!(
+        matches!(kept_from_ending, Err(logdb::Error::StillRead)),
+        "{kept_from_ending:?}"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    logdb::remove(&log.path, &[]).unwrap();
+    let held = std::fs::read(&log.path).unwrap();
+    assert!(!held.windows(9).any(|part| part == b"xylophone"));
+}

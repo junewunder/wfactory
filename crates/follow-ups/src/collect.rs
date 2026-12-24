@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use lane::Forgotten;
 use serde::Serialize;
 
 use crate::held::Holds;
@@ -15,6 +17,7 @@ pub struct Collected {
     pub added: usize,
     pub kept: usize,
     pub unreadable_lines: usize,
+    pub left_out_on_request: usize,
     pub records: PathBuf,
 }
 
@@ -24,8 +27,12 @@ impl Collected {
             0 => String::new(),
             lines => format!("\nskipped {lines} transcript lines that could not be read"),
         };
+        let left_out = match self.left_out_on_request {
+            0 => String::new(),
+            sessions => format!("\nleft out {sessions} sessions forgotten on request"),
+        };
         format!(
-            "read {} transcripts and added {} follow-ups: {} now holds {}{unreadable}",
+            "read {} transcripts and added {} follow-ups: {} now holds {}{unreadable}{left_out}",
             self.transcripts,
             self.added,
             self.records.display(),
@@ -38,6 +45,8 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
     let files = lane::transcript_files(transcripts)?;
     let holds = Holds::read(state_dir)?;
     let mut kept = Kept::open(state_dir, &holds)?;
+    let forgotten = Forgotten::read(state_dir)?;
+    let mut left_out = BTreeSet::new();
     let mut added = 0;
     let mut unreadable_lines = 0;
     for path in &files {
@@ -46,6 +55,10 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
         let read = transcript::read(BufReader::new(file)).with_context(cannot_read)?;
         unreadable_lines += read.unreadable_lines;
         for mut follow_up in read.follow_ups {
+            if forgotten.has(&follow_up.session) {
+                left_out.insert(follow_up.session);
+                continue;
+            }
             follow_up.unit = holds.at(&follow_up.session, follow_up.at).cloned();
             added += usize::from(kept.add(&follow_up)?);
         }
@@ -56,6 +69,7 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
         added,
         kept: kept.len(),
         unreadable_lines,
+        left_out_on_request: left_out.len(),
         records: kept.path().to_path_buf(),
     };
     tracing::info!(
@@ -64,6 +78,7 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
         added = collected.added,
         kept = collected.kept,
         unreadable_lines = collected.unreadable_lines,
+        left_out_on_request = collected.left_out_on_request,
         "follow_ups.collected"
     );
     Ok(collected)

@@ -186,6 +186,12 @@ fn usual_factory() -> Result<Factory, String> {
     Ok(parts(factory))
 }
 
+struct Keeping;
+
+impl facts::Keeping for Keeping {
+    const ADDED: &'static [facts::Place] = &[follow_ups::FOLLOW_UPS];
+}
+
 fn parts(mut factory: Factory) -> Factory {
     let jobs = cargo_jobs();
     let job_names: Vec<String> = jobs.iter().map(|job| job.name.clone()).collect();
@@ -193,7 +199,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = active::register(factory);
     factory = arm::show::register(factory);
     factory = cases::register(factory);
-    factory = facts::register(factory);
+    factory = facts::register::<Keeping>(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = request::register(factory);

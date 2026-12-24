@@ -30,6 +30,7 @@ mod failed_check_steps;
 mod fence;
 mod files_copy;
 mod fixes_asked;
+mod forgotten;
 mod gather;
 mod gh_log;
 mod git;
@@ -177,6 +178,7 @@ pub use crate::files_copy::{
     CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
 };
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
+pub use crate::forgotten::{FORGOTTEN_DIR, Forgetting, Forgotten, forgotten_on_request};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,

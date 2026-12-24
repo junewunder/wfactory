@@ -457,6 +457,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   Each note says what changed and what to do.
   If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
   A change that compiles but follows a new rule shows up only there.
+- `facts kept` lists every place that holds something of a person's or a lane's sessions, and `facts forget` removes it, by session, by age or all.
+  A factory that keeps more of a session adds a `facts::Place` to its `facts::Keeping`, with a way to count and a way to remove, and sets `FORGET_AFTER` there if all of it should go by itself past an age.
 - Start with the gathered assignment.
   This repo's factory keeps the original discussion and gives later sessions and reviewers the unit's answers and changes since the first gathering in `updates.json` through `read_inputs`.
   Use `github_read` for comments since the session began or a related issue.

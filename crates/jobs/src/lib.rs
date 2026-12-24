@@ -10,7 +10,7 @@ mod types;
 mod wait;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -44,6 +44,10 @@ pub use crate::wait::{
 };
 
 pub const JOBS_ACTOR: &str = "jobs";
+
+pub fn output_in(folder: &Path, job: JobId) -> PathBuf {
+    folder.join(format!("{}.out", job.0))
+}
 
 pub struct Jobs<'a> {
     store: &'a mut Store,
@@ -394,7 +398,7 @@ impl<'a> Jobs<'a> {
         )?;
         let id = JobId(change.sql().last_insert_rowid());
         let name = JobName::new(format!("{}{}", self.prefix, id.0))?;
-        let output: PathBuf = request.output_dir.join(format!("{}.out", id.0));
+        let output: PathBuf = output_in(&request.output_dir, id);
         let stored = StoredSpec {
             launched_by: store::told_build(change.sql())?,
             command: request.command.clone(),
