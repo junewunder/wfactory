@@ -280,7 +280,7 @@ fn runs_new_tests() -> Run {
 fn github() -> Gh {
     Gh {
         words_from: WORDS_FROM,
-        ..Gh::default()
+        ..Gh::on(wf::SystemClock)
     }
 }
 
@@ -407,6 +407,15 @@ mod tests {
             "Keep --locked in the xtask alias: without it a unit's check rewrites a stale Cargo.lock and passes, and the stack lander would land the stale one on that pass"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_full_check_reads_the_quick_pass_where_the_stack_lander_names_it() {
+        let read = format!("const PASSED_ON: &str = {:?};", lane::QUICK_CHECK_PASSED_ON);
+        assert!(
+            include_str!("../../../xtask/src/quick_pass.rs").contains(&read),
+            "Write `{read}` in xtask/src/quick_pass.rs: under another name cargo xtask check never hears of a quick pass, and the stack lander's full check repeats every step of the quick one"
+        );
     }
 
     #[test]

@@ -218,7 +218,7 @@ fn claim_commit(dir: &Path, number: u64, on: &str, at: Timestamp) -> String {
 
 fn fenced_claim_without_a_push(harness: &Harness, number: u64) -> (Claim, String) {
     let claim = claim_commit(&harness.root, number, "origin/main", harness.clock.now());
-    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let issues = Issues::new(&Gh::on(harness.clock.clone()), &harness.root, REPO);
     let outside: Outside = issues.outside(&issue(number), ISSUE_KIND);
     let claimed = Tracker::new(&mut harness.store())
         .claim_outside_fenced(
@@ -1459,7 +1459,7 @@ fn first_only_kind(gh: &Gh, numbers: &[u64]) -> LaneKind {
 }
 
 fn unfenced_unit_handed_back(harness: &Harness, number: u64) -> Claim {
-    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let issues = Issues::new(&Gh::on(harness.clock.clone()), &harness.root, REPO);
     let claim = Tracker::new(&mut harness.store())
         .claim_outside(
             "lane",
@@ -2091,7 +2091,7 @@ fn commit_dated(
 }
 
 fn fenced_on(harness: &Harness, number: u64, claim: &str) -> Claim {
-    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let issues = Issues::new(&Gh::on(harness.clock.clone()), &harness.root, REPO);
     Tracker::new(&mut harness.store())
         .claim_outside_fenced(
             "lane",
@@ -3247,7 +3247,13 @@ fn tidy_drafts(harness: &Harness, gh: &Gh) {
 
 #[test]
 fn a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit() {
-    let harness = Harness::new();
+    for start in support::long_ago_and_far_ahead() {
+        a_refused_close_waits_out_the_shared_rate_limit_from(start);
+    }
+}
+
+fn a_refused_close_waits_out_the_shared_rate_limit_from(start: Timestamp) {
+    let harness = Harness::at(start);
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let mut gh = fake.shared();
@@ -3270,9 +3276,13 @@ fn a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit() 
     );
     let calls = fake.called("");
     std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
-    tidy_drafts(&harness, &gh);
+    let ((), log) = support::captured(|| tidy_drafts(&harness, &gh));
     assert_eq!(fake.called(""), calls, "wait while the machine backs off");
-    std::fs::remove_file(fake.state.join("github.json")).unwrap();
+    let tried = log.named("fence.not_closed");
+    assert!(tried.is_empty(), "try no close from {start}: {tried:?}");
+    harness
+        .clock
+        .advance(SignedDuration::try_from(lane::FIRST_WAIT).unwrap());
     tidy_drafts(&harness, &gh);
     assert_eq!(
         fake.pr_file(1, "state"),
@@ -3939,7 +3949,7 @@ fn import_blocker_graph(
     blocker: u64,
     dependent: u64,
 ) -> (UnitId, UnitId) {
-    let issues = Issues::new(&Gh::default(), &machine.root, REPO);
+    let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), &machine.root, REPO);
     let mut store = machine.store();
     let mut tracker = Tracker::new(&mut store);
     let mut import = |number: u64, needs: &[tracker::On], labels: &[String]| {

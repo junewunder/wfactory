@@ -127,7 +127,7 @@ mod tests {
         let plain = || {
             Factory::new("f").gh(lane::Gh {
                 program: program.clone(),
-                ..lane::Gh::default()
+                ..lane::Gh::on(crate::SystemClock)
             })
         };
         let missing = |factory: &Factory, token: Option<&str>| {

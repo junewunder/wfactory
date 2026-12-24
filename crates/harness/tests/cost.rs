@@ -6,6 +6,14 @@ use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::Tracker;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary counts --since back from its own clock, so the test dates its rows by it too"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
 #[test]
 fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_json() {
     let dir = tempfile::tempdir().unwrap();
@@ -13,7 +21,7 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
     std::fs::create_dir(&state_dir).unwrap();
     let mut store = Store::open(&state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
     let mut tracker = Tracker::new(&mut store);
-    let then = Timestamp::from_second(1_800_000_000).unwrap();
+    let then = now();
     let unit = tracker.add("Greet the world", "", "issue", then).unwrap();
     let claim = tracker
         .claim("lane", SignedDuration::from_hours(1), then)

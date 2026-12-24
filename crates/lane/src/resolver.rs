@@ -378,11 +378,14 @@ impl Cx<'_> {
         let Some(base) = synced.base.clone() else {
             return Ok(synced);
         };
-        if !synced
-            .conflicted
-            .iter()
-            .any(|file| resolvers.iter().any(|resolver| resolver.settles(file)))
-        {
+        let asks_the_resolvers = match self.next_step_kind()? {
+            Some(journaled) => journaled == RESOLVE_STEP,
+            None => synced
+                .conflicted
+                .iter()
+                .any(|file| resolvers.iter().any(|resolver| resolver.settles(file))),
+        };
+        if !asks_the_resolvers {
             return Ok(synced);
         }
         let input = ResolveInput {

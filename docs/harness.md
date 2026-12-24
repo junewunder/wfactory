@@ -107,7 +107,13 @@ Everything it promises nothing about is the factory's own Rust.
   A pull request that lands on an earlier pass of the full check skips the quick one too.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
   Those left out are tried again on what landed, and go back only for failing twice alone there.
-  Only a commit the full check passed is pushed.
+  Only a commit the full check passed is pushed, or a merge onto it that leaves every file as it was checked.
+  A pull request that gets new commits during the check still lands as it was checked, with the stack.
+  When merging its new head changes no file, that merge lands too and the pull request closes as merged; otherwise it stays open with what was pushed since, which lands as any change does.
+  One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a status or a review speaks against the head that was checked.
+  The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
+  When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
+  wf cannot see whether the toolchain or the check itself changed in between: a check that leaves something out has to find that out.
   This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
@@ -123,7 +129,7 @@ Everything it promises nothing about is the factory's own Rust.
   The next try takes another conflict when there is one, and a conflict goes to its lane when the command cannot run for it again after it judged another.
   The command gets the stack lander's own state directory in `WF_STATE_DIR`.
   A lane hears that within a minute and at its next look, by default 2 minutes later, and 15 minutes after the stack lander died it resumes for every conflict as before.
-  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge meanwhile wins.
+  A settled merge is only ever a commit on the stack: the stack lander pushes nothing to a pull request's branch, and what it settled counts only for the head it settled, so a lane that pushes its own merge before a stack with it is checked wins.
   It is used only on a stack that holds all it was settled onto, and settled anew otherwise.
   The full check judges a stack with settled merges as it does any other.
   This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
@@ -240,7 +246,11 @@ Everything it promises nothing about is the factory's own Rust.
   A lock file a killed git left is removed when it blocks a git command wf retries: at once in the work tree of an attempt that only lanes held and that has no running job, and once older than the git time limit in the shared repository.
   In the work tree of an attempt an owner's session held, wf leaves the lock, since the session's own git may hold it, and keeps the tree until the lock is gone: if that git was killed, delete the lock by hand.
   The index lock of the owner's checkout is never touched.
-  A session begun by another wf build keeps going under the input it began with when only its prompt or what it reads first changed, and the new words apply from the next session; any other step another build asks otherwise hands the attempt back.
+  A session or review begun by another wf build stands, finished or running, under the input it began with when that build only added settings it began without; the new input applies from the next one.
+  A session stands too when its prompt or what it reads first changed, but a review does not, since its prompt says what was reviewed.
+  Either is handed back when a setting it began with is asked otherwise or no longer asked, when it is about another commit, or when the new build names a worker, a provider or a session to continue that it began without.
+  Where an attempt went on past a merge conflict before a resolver for the file existed, it does not go back for one; a program does the same for a reading it adds, by asking `cx.went_on_without_observing` first.
+  Any other step another build asks otherwise hands the attempt back.
   `up` replays each unit in flight on the new build without doing any step and lists what happens to it, and moves no lane while one would be handed back or diverge unless given `--hand-back`.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
   Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
@@ -368,6 +378,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
      When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.

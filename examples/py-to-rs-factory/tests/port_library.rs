@@ -207,6 +207,12 @@ impl World {
         self.once(&["lane", "--name", "t"]);
     }
 
+    fn look_for_what_changed(&self) {
+        let args = ["schedule", "run", "port-again"];
+        let output = self.command(&args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     fn lander(&self) {
         self.once(&["lander"]);
     }
@@ -678,4 +684,39 @@ fn with_every_child_done_and_the_function_that_reads_the_clock_unported_the_pare
         "{finished}"
     );
     assert_eq!(world.asked(), [PAGE_COUNT]);
+}
+
+#[test]
+fn after_new_headers_landed_a_requeued_library_files_no_port_again_and_is_left_alone_while_at_work()
+{
+    let rate = "RATE = 3\n";
+    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[("src/catalogue/rate.py", rate)]);
+    world.ends_with_open_lines();
+    let ported = ports(&[PAGE_COUNT, TEXT_KEY]);
+    assert_eq!(world.filed("port"), ported);
+
+    git(&world.repo, &["pull", "-q", "--rebase", "origin", "main"]);
+    let shared = world.repo.join("src/catalogue/__init__.py");
+    std::fs::write(shared, "# every function's file imports this one\n").unwrap();
+    world.push("a file that every recording names");
+    world.json(&["tracker", "requeue", "1", "--note", "look again"]);
+    world.look_for_what_changed();
+    assert_eq!(world.filed("recordings").len(), 1, "the library is at work");
+    world.json(&["tracker", "park", "1", "--note", "not now"]);
+
+    world.look_for_what_changed();
+    assert_eq!(world.filed("recordings").len(), 3, "one for each recording");
+    for _ in 0..2 {
+        world.lane();
+        world.lander();
+    }
+    world.look_for_what_changed();
+    world.json(&["tracker", "unpark", "1", "--note", "look again"]);
+    let ended = world.ends_with_open_lines();
+    assert_eq!(world.filed("port"), ported);
+    assert_eq!(world.filed("recordings").len(), 3);
+    assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
+    for function in [PAGE_COUNT, TEXT_KEY] {
+        assert!(ended.contains(&format!("proven: {function}\n")), "{ended}");
+    }
 }

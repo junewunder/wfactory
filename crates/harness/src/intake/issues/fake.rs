@@ -5,14 +5,18 @@ use std::time::Duration;
 
 use wf::{Gh, Value, json};
 
+const NOW: &str = "2026-01-01T00:00:00Z";
+
 pub struct Fake {
     dir: tempfile::TempDir,
+    clock: lane::SharedClock,
 }
 
 impl Fake {
     pub fn new() -> Fake {
         let fake = Fake {
             dir: tempfile::tempdir().unwrap(),
+            clock: lane::SharedClock::new(lane::VirtualClock::new(NOW.parse().unwrap())),
         };
         test_github::install_issue_api(&fake.at("gh"), fake.root()).unwrap();
         fake
@@ -34,6 +38,7 @@ impl Fake {
                 patience: Duration::ZERO,
                 ..lane::Backoff::default()
             },
+            clock: self.clock.clone(),
             ..crate::github()
         }
     }

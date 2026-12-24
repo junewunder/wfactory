@@ -130,6 +130,11 @@ enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum report::shell::git::Act
+enum report::shell::git::Does
+enum report::shell::git::Force, open
+enum report::shell::git::RefChange
+enum report::shell::git::Stash
 enum start::Says, open
 enum store::error::Error, unnamed
 enum tracker::error::Error, unnamed
@@ -253,6 +258,7 @@ field FlakyTest::test: String
 field FlakyTest::times: u32
 field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
+field Gh::clock: lane::clock::SharedClock
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::words_from: WordsFrom
@@ -1215,12 +1221,43 @@ field report::shell::Pipeline::text: String
 field report::shell::PublicCommand::paths: std::collections::BTreeSet<String>
 field report::shell::PublicCommand::text: String
 field report::shell::Ran::args: Vec<String>
+field report::shell::Ran::args_as_sh_splits_them: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
+field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::DeletesRefs::refs: Vec<String>
+field report::shell::git::Act::Discards::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::MovesBranch::branch: Option<String>
+field report::shell::git::Act::MovesBranch::leaves: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Pushes::0: report::shell::git::Push
+field report::shell::git::Act::RemovesUntracked::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Rewrites::commits: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Stages::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Stashes::0: report::shell::git::Stash
+field report::shell::git::Act::Switches::to: String
+field report::shell::git::Act::Unstages::files: Vec<std::path::PathBuf>
+field report::shell::git::Checkout::git_dir: std::path::PathBuf
+field report::shell::git::Checkout::work_tree: Option<std::path::PathBuf>
+field report::shell::git::Does::Acts::0: Vec<report::shell::git::Act>
+field report::shell::git::GitCall::checkout: Option<report::shell::git::Checkout>
+field report::shell::git::GitCall::does: report::shell::git::Does
+field report::shell::git::KnownCommit::id: String
+field report::shell::git::KnownCommit::on_a_remote: bool
+field report::shell::git::Push::mirrors: bool
+field report::shell::git::Push::refs: Vec<report::shell::git::PushedRef>
+field report::shell::git::Push::remote: String
+field report::shell::git::PushedRef::change: report::shell::git::RefChange
+field report::shell::git::PushedRef::on_the_remote: String
+field report::shell::git::RefChange::Updates::force: report::shell::git::Force
+field report::shell::git::RefChange::Updates::from: String
+field report::shell::git::Stash::Applies::entry: Option<String>
+field report::shell::git::Stash::Drops::entry: Option<String>
+field report::shell::git::Stash::Pops::entry: Option<String>
+field report::shell::git::Stash::Puts::files: Vec<std::path::PathBuf>
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str
@@ -1762,6 +1799,7 @@ fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
+fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
@@ -2232,6 +2270,7 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
+fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::told_by_exit(&str) -> Vec<report::shell::ToldByExit>
@@ -2435,6 +2474,7 @@ impl Clone for jobs::wait::Lacks
 impl Clone for lane::Between
 impl Clone for lane::Repo
 impl Clone for lane::Settings
+impl Clone for lane::clock::SharedClock
 impl Clone for lane::effort::UnknownEffort
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
@@ -2517,6 +2557,16 @@ impl Clone for report::shell::Ran
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
+impl Clone for report::shell::git::Act
+impl Clone for report::shell::git::Checkout
+impl Clone for report::shell::git::Does
+impl Clone for report::shell::git::Force
+impl Clone for report::shell::git::GitCall
+impl Clone for report::shell::git::KnownCommit
+impl Clone for report::shell::git::Push
+impl Clone for report::shell::git::PushedRef
+impl Clone for report::shell::git::RefChange
+impl Clone for report::shell::git::Stash
 impl Clone for start::Says
 impl Clone for start::Start
 impl Clone for start::StartLine
@@ -2618,6 +2668,7 @@ impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
+impl Copy for report::shell::git::Force
 impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
@@ -2630,7 +2681,6 @@ impl Copy for wf::install::Found
 impl Copy for wf::install::Written
 impl Default for BaseMoved
 impl Default for Cause
-impl Default for Gh
 impl Default for LabelFilter
 impl Default for MergeMethod
 impl Default for NewUnit
@@ -2806,6 +2856,7 @@ impl Eq for jobs::wait::Lacks
 impl Eq for lane::Between
 impl Eq for lane::Repo
 impl Eq for lane::Settings
+impl Eq for lane::clock::SharedClock
 impl Eq for lane::effort::UnknownEffort
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
@@ -2874,6 +2925,16 @@ impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
+impl Eq for report::shell::git::Act
+impl Eq for report::shell::git::Checkout
+impl Eq for report::shell::git::Does
+impl Eq for report::shell::git::Force
+impl Eq for report::shell::git::GitCall
+impl Eq for report::shell::git::KnownCommit
+impl Eq for report::shell::git::Push
+impl Eq for report::shell::git::PushedRef
+impl Eq for report::shell::git::RefChange
+impl Eq for report::shell::git::Stash
 impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
@@ -3128,6 +3189,7 @@ impl PartialEq for jobs::wait::Lacks
 impl PartialEq for lane::Between
 impl PartialEq for lane::Repo
 impl PartialEq for lane::Settings
+impl PartialEq for lane::clock::SharedClock
 impl PartialEq for lane::effort::UnknownEffort
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
@@ -3206,6 +3268,16 @@ impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
+impl PartialEq for report::shell::git::Act
+impl PartialEq for report::shell::git::Checkout
+impl PartialEq for report::shell::git::Does
+impl PartialEq for report::shell::git::Force
+impl PartialEq for report::shell::git::GitCall
+impl PartialEq for report::shell::git::KnownCommit
+impl PartialEq for report::shell::git::Push
+impl PartialEq for report::shell::git::PushedRef
+impl PartialEq for report::shell::git::RefChange
+impl PartialEq for report::shell::git::Stash
 impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
@@ -3278,6 +3350,7 @@ impl Worker for Script
 impl clap::Args for wf::cli::report_command::DecisionsAsked
 impl clap::ValueEnum for hook::App
 impl lane::clock::Clock for SystemClock
+impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
@@ -3683,6 +3756,7 @@ impl std::fmt::Debug for jobs::wait::Lacks
 impl std::fmt::Debug for lane::Between
 impl std::fmt::Debug for lane::Repo
 impl std::fmt::Debug for lane::Settings
+impl std::fmt::Debug for lane::clock::SharedClock
 impl std::fmt::Debug for lane::effort::UnknownEffort
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::github::Backoff
@@ -3772,6 +3846,16 @@ impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
+impl std::fmt::Debug for report::shell::git::Act
+impl std::fmt::Debug for report::shell::git::Checkout
+impl std::fmt::Debug for report::shell::git::Does
+impl std::fmt::Debug for report::shell::git::Force
+impl std::fmt::Debug for report::shell::git::GitCall
+impl std::fmt::Debug for report::shell::git::KnownCommit
+impl std::fmt::Debug for report::shell::git::Push
+impl std::fmt::Debug for report::shell::git::PushedRef
+impl std::fmt::Debug for report::shell::git::RefChange
+impl std::fmt::Debug for report::shell::git::Stash
 impl std::fmt::Debug for start::Says
 impl std::fmt::Debug for start::Start
 impl std::fmt::Debug for start::StartLine
@@ -3918,6 +4002,7 @@ impl std::hash::Hash for report::SessionKey
 impl std::hash::Hash for report::Step
 impl std::hash::Hash for tracker::branch_turns::TurnId
 impl std::hash::Hash for tracker::runs::RunId
+impl std::ops::Deref for lane::clock::SharedClock
 impl std::str::FromStr for Effort
 impl std::str::FromStr for On
 impl std::str::FromStr for QuestionOption
@@ -4053,6 +4138,7 @@ struct jobs::wait::Lacks, unnamed
 struct lane::Repo, unnamed
 struct lane::Settings, unnamed
 struct lane::Setup<'a>, unnamed
+struct lane::clock::SharedClock, unnamed
 struct lane::effort::UnknownEffort, unnamed
 struct lane::git::Ran, unnamed
 struct lane::github::Backoff, unnamed
@@ -4126,6 +4212,11 @@ struct report::shell::Ran, open
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
+struct report::shell::git::Checkout
+struct report::shell::git::GitCall
+struct report::shell::git::KnownCommit
+struct report::shell::git::Push
+struct report::shell::git::PushedRef
 struct start::Start
 struct start::StartLine, open
 struct store::Change<'store>, unnamed
@@ -4177,6 +4268,7 @@ type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
+type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
@@ -4645,6 +4737,30 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant report::shell::git::Act::Commits {}, open
+variant report::shell::git::Act::DeletesRefs {}, open
+variant report::shell::git::Act::Discards {}, open
+variant report::shell::git::Act::MovesBranch {}, open
+variant report::shell::git::Act::Pushes(), open
+variant report::shell::git::Act::RemovesUntracked {}, open
+variant report::shell::git::Act::Rewrites {}, open
+variant report::shell::git::Act::Stages {}, open
+variant report::shell::git::Act::Stashes(), open
+variant report::shell::git::Act::Switches {}, open
+variant report::shell::git::Act::Unstages {}, open
+variant report::shell::git::Does::Acts(), open
+variant report::shell::git::Does::OnlyReads, open
+variant report::shell::git::Does::Unknown, open
+variant report::shell::git::Force::No, open
+variant report::shell::git::Force::Outright, open
+variant report::shell::git::Force::WithALease, open
+variant report::shell::git::RefChange::Deletes, open
+variant report::shell::git::RefChange::Updates {}, open
+variant report::shell::git::Stash::Applies {}, open
+variant report::shell::git::Stash::Clears, open
+variant report::shell::git::Stash::Drops {}, open
+variant report::shell::git::Stash::Pops {}, open
+variant report::shell::git::Stash::Puts {}, open
 variant start::Says::InTheFirstLine(), open
 variant start::Says::Nothing, open
 variant start::Says::OnItsOwnLine(), open

@@ -161,7 +161,7 @@ pub use crate::claude::{
     TRANSCRIPT_EXTENSION, default_projects_dir, limit_ended_by, mcp_config, parse_kept_transcript,
     parse_stream_json, project_dir_name, rate_limits_of, transcript_files,
 };
-pub use crate::clock::{Clock, OnSleep, SavedClock, Stopwatch, VirtualClock};
+pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::effort::{Effort, UnknownEffort};
@@ -299,9 +299,10 @@ pub use crate::stack_check::{
 };
 pub use crate::stack_lander::{
     ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED,
-    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, STACK_LANDER_CONFLICTS_TREE,
-    STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded,
-    StackLander, StackRound, ToGate, ToSettle, Turn, fence_around,
+    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, QUICK_CHECK_PASSED_ON,
+    STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE,
+    Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle, Turn,
+    fence_around,
 };
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
@@ -433,6 +434,7 @@ impl Settings {
         holder: impl Into<String>,
         submit_command: Vec<String>,
         build: impl Into<os::ThisBuild>,
+        gh: Gh,
     ) -> Settings {
         Settings {
             holder: holder.into(),
@@ -458,7 +460,7 @@ impl Settings {
             usage_file: None,
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
-            gh: Gh::default(),
+            gh,
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),

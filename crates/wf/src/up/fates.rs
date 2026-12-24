@@ -91,7 +91,7 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
             String::from("carries on: its program has no step left to run")
         }
         Fate::KeepsItsSession { step } => format!(
-            "keeps its session at step {step} under the words it began with; its next session gets the new prompt"
+            "keeps what runs at step {step} under the prompt and settings it began with; the next one gets the new ones"
         ),
         Fate::HandedBack { step, why } => format!(
             "is handed back at step {step} and starts over, uncounted; {}: {why}",
@@ -170,7 +170,7 @@ mod tests {
             lines[1..],
             [
                 r#"  unit 3 "fix the greeting" (attempt 2, claimed): carries on with step 4 (session), already begun"#,
-                r#"  unit 3 "fix the greeting" (attempt 2, claimed): keeps its session at step 1 under the words it began with; its next session gets the new prompt"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, claimed): keeps what runs at step 1 under the prompt and settings it began with; the next one gets the new ones"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, claimed): is handed back at step 3 and starts over, uncounted; its session has run 57 minutes: the check's command changed"#,
             ],
             "{text}"
