@@ -7,6 +7,8 @@ use crate::Machine;
 pub enum State {
     Queued,
     Claimed,
+    Parking,
+    Dropping,
     Waiting,
     ReadyToLand,
     Landing,
@@ -61,6 +63,15 @@ impl Machine for State {
         (S::Claimed, E::Escalate, S::Stuck),
         (S::Claimed, E::HandOff, S::ReadyToLand),
         (S::Claimed, E::Suspend, S::Waiting),
+        (S::Claimed, E::Park, S::Parking),
+        (S::Claimed, E::Drop, S::Dropping),
+        (S::Parking, E::Renew, S::Parking),
+        (S::Parking, E::Drop, S::Dropping),
+        (S::Parking, E::Finish, S::Done),
+        (S::Parking, E::Stop, S::Parked),
+        (S::Dropping, E::Renew, S::Dropping),
+        (S::Dropping, E::Finish, S::Done),
+        (S::Dropping, E::Stop, S::Dropped),
         (S::Waiting, E::Resume, S::Claimed),
         (S::Waiting, E::Park, S::Parked),
         (S::Waiting, E::Drop, S::Dropped),
@@ -89,6 +100,14 @@ pub fn holds_a_candidate(state: State) -> bool {
     matches!(state, S::ReadyToLand | S::Landing | S::Recalling)
 }
 
+pub fn is_called_off(state: State) -> bool {
+    matches!(state, S::Parking | S::Dropping)
+}
+
+pub fn is_held(state: State) -> bool {
+    state == S::Claimed || is_called_off(state)
+}
+
 pub fn after_handback(attempt: u32, max_attempts: u32) -> Event {
     if attempt >= max_attempts {
         Event::Escalate
@@ -111,7 +130,7 @@ mod tests {
 
     use strum::IntoEnumIterator;
 
-    use super::{Event, State, after_handback, after_refusal};
+    use super::{Event, State, after_handback, after_refusal, is_called_off, is_held};
     use crate::step;
 
     #[test]
@@ -126,6 +145,23 @@ mod tests {
                 at_rest.then_some(state),
                 "{state}"
             );
+        }
+    }
+
+    #[test]
+    fn a_called_off_unit_ends_as_it_was_asked_to_or_done_and_never_goes_back_to_the_queue() {
+        assert_eq!(step(State::Claimed, Event::Park).unwrap(), State::Parking);
+        assert_eq!(step(State::Claimed, Event::Drop).unwrap(), State::Dropping);
+        for (called_off, end) in [
+            (State::Parking, State::Parked),
+            (State::Dropping, State::Dropped),
+        ] {
+            assert!(is_called_off(called_off) && is_held(called_off));
+            assert_eq!(step(called_off, Event::Stop).unwrap(), end);
+            assert_eq!(step(called_off, Event::Finish).unwrap(), State::Done);
+            for event in Event::iter() {
+                assert_ne!(step(called_off, event).ok(), Some(State::Queued), "{event}");
+            }
         }
     }
 
