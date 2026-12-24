@@ -1688,6 +1688,7 @@ fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
+fn Factory::stack_lander_settles_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use py_to_rs_factory::{
-    Bench, Exchanged, Kind, Original, SearchEnd, Shrunk, Verdict, draw, read_input,
+    Bench, Exchanged, Kind, Original, Rulings, SearchEnd, Shrunk, Verdict, draw, read_input,
 };
 use test_services::command_in_world;
 
@@ -53,7 +53,10 @@ impl Desk {
         };
         let described = bench.describe(&library).unwrap();
         let takes = described.function("asked", "asked").unwrap().takes();
-        let mut shrinker = bench.shrinker(original, &port, takes.unwrap()).unwrap();
+        let rulings = Rulings::none("asked:asked");
+        let mut shrinker = bench
+            .shrinker(original, &port, takes.unwrap(), &rulings)
+            .unwrap();
         shrinker.shrink(&first, most_tries)
     }
 

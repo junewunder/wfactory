@@ -54,8 +54,15 @@ impl Factory {
         let state_dir = std::path::absolute(state_dir)?;
         let os = Systemd::new();
         let mut lander = self
-            .lander_of_stacks(root, &state_dir, gate_status)
+            .lander_of_stacks(root.clone(), &state_dir, gate_status)
             .most(args.most);
+        let beside = self
+            .settles_conflicts(&root, &state_dir, gate_status)
+            .filter(|_| !args.once)
+            .map(|settles| settles.starts(args.idle));
+        if let Some(beside) = &beside {
+            lander = lander.takes_settled_conflicts_from(beside.conflicts());
+        }
         let ended_by = crate::job::ending_signals()?;
         let mut gate = crate::stack_lander::GateJobs {
             kept_by,
@@ -81,6 +88,35 @@ impl Factory {
 
     pub(super) fn hands_over_to(&self, root: std::path::PathBuf) -> Option<lane::Repo> {
         self.stack_lander.as_ref().map(|_| self.repo(root))
+    }
+
+    fn settles_conflicts(
+        &self,
+        root: &Path,
+        state_dir: &Path,
+        gate_status: &str,
+    ) -> Option<crate::stack_lander::SettlesConflicts> {
+        Some(crate::stack_lander::SettlesConflicts {
+            os: std::sync::Arc::new(Systemd::new()),
+            with: self.stack_lander_settles_with.clone()?,
+            gh: self.gh.clone(),
+            repo: self.repo(root.to_path_buf()),
+            state_dir: state_dir.to_path_buf(),
+            gate_status: gate_status.to_owned(),
+            keeps_at_most: *self.stack_lander_keeps,
+            resolvers: self.stack_lander_resolvers.clone(),
+            policy: self.stack_lander_policy(),
+            env: self.passed_env(),
+            poll: *self.poll,
+        })
+    }
+
+    fn stack_lander_policy(&self) -> jobs::Policy {
+        jobs::Policy {
+            memory_reserve: *self.memory_reserve,
+            machine_file: Some(jobs::machine_file()),
+            ..jobs::Policy::default()
+        }
     }
 
     fn lander_of_stacks(
@@ -109,11 +145,7 @@ impl Factory {
         crate::stack_lander::GateJobs {
             store,
             os,
-            policy: jobs::Policy {
-                memory_reserve: *self.memory_reserve,
-                machine_file: Some(jobs::machine_file()),
-                ..jobs::Policy::default()
-            },
+            policy: self.stack_lander_policy(),
             check,
             quick_check: self.stack_lander_quick_check.as_ref(),
             same_check: &self.stack_lander_same_check,

@@ -123,7 +123,8 @@ pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
 pub use crate::being_checked::{
-    BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
+    STACK_LANDER_RUNS_REFS,
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
@@ -193,10 +194,10 @@ pub use crate::issues::{
 };
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
-    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
-    LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, member_started_at,
-    stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
+    CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
+    Kept, LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member,
+    MemberTag, STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move,
+    member_started_at, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -277,9 +278,10 @@ pub use crate::stack_check::{
     stack_check,
 };
 pub use crate::stack_lander::{
-    DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses, Gated, STACK_LANDER_DIR,
-    STACK_LANDER_STATUS, STACK_LANDER_TREE, StackGate, StackLanded, StackLander, StackRound,
-    ToGate, fence_around,
+    ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, EarlierPasses,
+    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, STACK_LANDER_CONFLICTS_TREE,
+    STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded,
+    StackLander, StackRound, ToGate, ToSettle, Turn, fence_around,
 };
 pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{

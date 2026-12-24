@@ -1100,8 +1100,13 @@ mod tests {
     fn only_a_passing_check_or_the_lander_reading_one_back_makes_a_checked() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut makers = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(&src).unwrap() {
-            let path = entry.unwrap().path();
+        let mut left = vec![src];
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                let inside = std::fs::read_dir(&path).unwrap();
+                left.extend(inside.map(|entry| entry.unwrap().path()));
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             let makes = text.lines().any(|line| {
                 let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();

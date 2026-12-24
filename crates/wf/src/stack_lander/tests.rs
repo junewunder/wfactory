@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck,
-    STACK_GATE_TAG, StackGate, StackLander, StackRound, ToGate, stack_gate_tag,
+    CONFLICT_TAG, EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER,
+    RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound, ToGate, ToSettle,
+    stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -20,7 +21,7 @@ use store::Store;
 use tracker::{RunId, Runs, Up};
 use uuid::Uuid;
 
-use super::{GateJobs, KeptBy, NOT_SET_UP, hold, land};
+use super::{GateJobs, KeptBy, NOT_SET_UP, SettlesConflicts, hold, land};
 use crate::cli::StackLanderArgs;
 use crate::output::{Output, Render};
 
@@ -1042,4 +1043,213 @@ fn a_round_says_why_a_pull_request_whose_file_could_not_be_written_again_was_lef
     };
     assert!(!round.did_nothing());
     assert_eq!(round.human(), "left out #7: `make list` ended with exit 2");
+}
+
+fn settles(fixture: &Fixture) -> Settling {
+    fixture
+        .jobs(&mut fixture.store(), &now)
+        .settle(&ToSettle {
+            tree: fixture.dir.path(),
+            pull_request: 3,
+            head: COMMIT,
+            onto: FILES,
+            conflicted: &[String::from("list.txt")],
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_conflict_is_settled_by_a_job_in_its_tree_that_gets_no_more_of_the_processor_than_others() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert_eq!(settles(&fixture), Settling::BothSidesKept);
+    let starts = fixture.os.starts();
+    assert_eq!(starts[0].command, ["run-suite"]);
+    assert_eq!(starts[0].dir, fixture.dir.path());
+    assert_ne!(starts[0].cpu_weight, Some(400));
+    let mut store = fixture.store();
+    let jobs = Jobs::new(&mut store, &fixture.os);
+    assert_eq!(jobs.tagged_from(CONFLICT_TAG).unwrap().len(), 1);
+    assert_eq!(jobs.tagged_from(STACK_GATE_TAG).unwrap().len(), 0);
+}
+
+#[test]
+fn a_conflict_whose_job_fails_or_dies_is_not_settled_and_says_why() {
+    for (how, says) in [
+        (How::Exited { code: 1 }, "CANNOT keep both"),
+        (How::OutOfMemory, "memory"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.os.on_start(move |spec| {
+            std::fs::write(&spec.output, "CANNOT keep both\n").unwrap();
+            vec![ended(how)]
+        });
+        let Settling::NotSettled { why } = settles(&fixture) else {
+            panic!("a job that ended {how:?} settled a conflict");
+        };
+        assert!(why.contains(says), "{why}");
+    }
+}
+
+#[test]
+fn a_signal_stops_the_job_that_settles_a_conflict_and_gives_no_verdict_on_it() {
+    let fixture = Fixture::new();
+    let signals = fixture.signals.clone();
+    fixture.os.on_start(move |_| {
+        signals.send(TERM).unwrap();
+        vec![running()]
+    });
+    assert!(matches!(settles(&fixture), Settling::Interrupted { .. }));
+    let mut store = fixture.store();
+    let jobs = Jobs::new(&mut store, &fixture.os)
+        .tagged_from(CONFLICT_TAG)
+        .unwrap();
+    assert_eq!(jobs[0].state, State::Stopped);
+}
+
+fn commits_a_list(repo: &Path, text: &str) -> String {
+    std::fs::write(repo.join("list.txt"), text).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", text.trim_end()]);
+    git(repo, &["rev-parse", "HEAD"]).trim_end().to_owned()
+}
+
+fn finished_pull_request(repo: &Path, number: u64) -> serde_json::Value {
+    let branch = [tracker::BRANCH_PREFIX, "pull-request-", &number.to_string()].concat();
+    git(repo, &["checkout", "-q", "-b", &branch, "main"]);
+    let head = commits_a_list(repo, &format!("first\n{number}\n"));
+    git(repo, &["push", "-q", "origin", &branch]);
+    git(repo, &["checkout", "-q", "main"]);
+    serde_json::json!({
+        "number": number,
+        "url": format!("https://github.com/o/r/pull/{number}"),
+        "title": branch,
+        "state": "OPEN",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "headRefName": branch,
+        "headRefOid": head,
+        "mergeable": "MERGEABLE",
+        "statusCheckRollup": [{"__typename": "StatusContext", "context": "gate", "state": "SUCCESS"}],
+        "reviews": [],
+    })
+}
+
+#[test]
+fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_the_lander_ends() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![running()]);
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let left = gate_left_under(&fixture, &mut fixture.store(), CONFLICT_TAG);
+    let (root, origin) = (fixture.path("repo"), fixture.path("origin.git"));
+    git(
+        fixture.dir.path(),
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    git(fixture.dir.path(), &["init", "-q", "-b", "main", "repo"]);
+    git(
+        &root,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    commits_a_list(&root, "first\n");
+    git(&root, &["push", "-q", "-u", "origin", "main"]);
+    let open = [1, 2].map(|number| finished_pull_request(&root, number));
+    std::fs::write(
+        fixture.path("open.json"),
+        serde_json::to_string(&open).unwrap(),
+    )
+    .unwrap();
+    let gh = fixture.path("gh");
+    let shows = format!("#!/bin/sh\ncat '{}'\n", fixture.path("open.json").display());
+    os::write_program(&gh, shows).unwrap();
+    let os = Arc::new(fixture.os);
+    let beside = SettlesConflicts {
+        os: os.clone(),
+        with: RunCheck {
+            command: vec![String::from("settle")],
+            ..fixture.check
+        },
+        gh: lane::Gh {
+            program: gh,
+            ..lane::Gh::default()
+        },
+        repo: lane::Repo::new(&root),
+        state_dir: fixture.dir.path().to_path_buf(),
+        gate_status: String::from("gate"),
+        keeps_at_most: 1 << 30,
+        resolvers: Vec::new(),
+        policy: Policy::default(),
+        env: BTreeMap::new(),
+        poll: MOMENT,
+    }
+    .starts(MOMENT);
+    let settles = || {
+        os.starts()
+            .into_iter()
+            .find(|start| start.command == ["settle"])
+    };
+    let start = (0..60_000)
+        .find_map(|_| {
+            std::thread::sleep(MOMENT.unsigned_abs());
+            settles()
+        })
+        .expect("no conflict was handed on within a minute");
+    assert!(start.dir.ends_with("stack-lander/conflicts"));
+    let merged = std::fs::read_to_string(start.dir.join("list.txt")).unwrap();
+    assert!(merged.contains("<<<<<<<"), "{merged}");
+    drop(beside);
+    let mut store = store_in(fixture.dir.path());
+    let jobs = Jobs::new(&mut store, &*os);
+    let of_conflicts = jobs.tagged_from(CONFLICT_TAG).unwrap();
+    assert!(of_conflicts.len() == 2 && of_conflicts.iter().all(|job| job.state == State::Stopped));
+    let (_, moves) = jobs.show(left).unwrap();
+    assert!(
+        moves
+            .iter()
+            .any(|moved| moved.note == LEFT_BY_AN_EARLIER_LANDER)
+    );
+}
+
+#[test]
+fn a_conflict_the_machine_has_no_room_for_waits_no_longer_than_it_says() {
+    let mut fixture = Fixture::new();
+    fixture.check.memory_needed = Some(8 << 30);
+    fixture.os.set_available(Memory::Known { bytes: 1 << 30 });
+    let minutes = Cell::new(0);
+    let clock = || {
+        minutes.set(minutes.get() + 1);
+        now() + SignedDuration::from_mins(minutes.get())
+    };
+    let settling = fixture
+        .jobs(&mut fixture.store(), &clock)
+        .settle(&ToSettle {
+            tree: fixture.dir.path(),
+            pull_request: 3,
+            head: COMMIT,
+            onto: FILES,
+            conflicted: &[String::from("list.txt")],
+        })
+        .unwrap();
+    let Settling::NoRoom { why } = settling else {
+        panic!("{settling:?}");
+    };
+    assert!(why.contains("no room for it for 10m"), "{why}");
+    assert!(fixture.os.starts().is_empty());
+}
+
+#[test]
+fn a_job_that_outlived_its_failed_look_is_stopped_before_the_next_look_touches_the_tree() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![running()]);
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let (mut store, mut other_store) = (fixture.store(), fixture.store());
+    let mut jobs = fixture.jobs(&mut store, &now);
+    let mut settler =
+        lane::ConflictSettler::new(fixture.lander("not json"), lane::Conflicts::new());
+    assert!(jobs.settles_the_next(&mut settler).is_err());
+    let left = gate_left_under(&fixture, &mut other_store, CONFLICT_TAG);
+    assert!(jobs.settles_the_next(&mut settler).is_err());
+    assert_stopped(&fixture, &mut other_store, left, LEFT_BY_A_FAILED_ROUND);
 }
