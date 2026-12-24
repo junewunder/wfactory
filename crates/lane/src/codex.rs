@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::call_refused::CallRefused;
 use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS, text_of};
+use crate::lost_tools;
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
     Effort, PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript,
@@ -339,6 +340,12 @@ impl Worker for Codex {
                             transcript.tools.len() - 1
                         });
                         if event["type"] != "item.started" {
+                            if lost_tools::is_served(&transcript.tools[at].name) {
+                                transcript.lost_tools = lost_tools::told_by_codex(
+                                    item["status"] == "failed",
+                                    &answer_of(item),
+                                );
+                            }
                             note_refusals(&mut transcript.tools[at], item);
                         }
                     }
@@ -424,13 +431,16 @@ fn tool(item: &Value) -> Option<ToolCall> {
 
 fn note_refusals(call: &mut ToolCall, item: &Value) {
     let failed = item["status"] == "failed";
-    let answer = match item["aggregated_output"].as_str() {
+    call.refusals = CallRefused::told_by_the_trial(&call.name, failed, &answer_of(item));
+}
+
+fn answer_of(item: &Value) -> String {
+    match item["aggregated_output"].as_str() {
         Some(printed) => printed.to_owned(),
         None => item["error"]["message"]
             .as_str()
             .map_or_else(|| text_of(&item["result"]["content"]), str::to_owned),
-    };
-    call.refusals = CallRefused::told_by_the_trial(&call.name, failed, &answer);
+    }
 }
 
 #[cfg(test)]

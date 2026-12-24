@@ -48,6 +48,9 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
   This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
+  A session or review whose tool server died, so that its last call to it got no answer, and that then ends without submitting, is resumed once in the same attempt with its tools back.
+  It does not count against `Factory::max_sessions`.
+  Claude Code and Codex CLI report the loss; a factory's own worker sets `Transcript::lost_tools`.
   A conversation stays with the worker and work tree that started it.
   To change workers, pass the task and findings explicitly.
   The next worker sees the same tree.
@@ -223,6 +226,9 @@ Everything it promises nothing about is the factory's own Rust.
   While a run is open on another wf build, a wf build with a newer store schema refuses to open the store and changes nothing, since migrating it would leave the run's copy unable to open it.
   Run `up` from the newer build, which migrates the store and moves the run, or set `WF_STATE_DIR` to another directory to try that build.
   With no run open, any command migrates the store.
+  A session or review that runs in a lane keeps its tools over such a move: at its next call, its tool server is replaced by one of the run's new build on the same connection.
+  A call the store moves under is refused and answered when made again.
+  `up --dry-run` names each unit whose session this will happen to.
   Never run a wf build from a branch that has not landed on a store you keep: its migration can take the number that another gets when it lands, and the landed build would then skip that one.
   Before `up` moves a run to another wf build, it keeps the one the run was on and a copy of the store as it stood, together in `way-back` in the state directory, and `status` names them.
   If the store's schema stays the same, the stack lander runs on until its gate ends, and what it writes after the copy is not in it.

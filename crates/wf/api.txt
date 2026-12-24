@@ -589,6 +589,7 @@ field Transcript::duration_ms: Option<u64>
 field Transcript::failure: Option<String>
 field Transcript::input_tokens: Option<u64>
 field Transcript::limit_ended: Option<String>
+field Transcript::lost_tools: bool
 field Transcript::native_id: Option<String>
 field Transcript::outage_ended: Option<String>
 field Transcript::output_tokens: Option<u64>

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::journal::InFlight;
 use crate::review::{NOT_AT_THE_CANDIDATE, REVIEW_STEP, ReviewRecord, ReviewStep, Reviewed};
-use crate::session::{DEFAULT_SILENT_AFTER, SessionRef, Worker, WorkerAsk, shell_join};
+use crate::session::{DEFAULT_SILENT_AFTER, Worker, WorkerAsk, shell_join};
 use crate::tools::{SUBMIT_TOOL, served_name};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -88,10 +88,7 @@ impl Cx<'_> {
         first: &ReviewRecord,
         findings: &str,
     ) -> Result<Reviewed, Stop> {
-        let session = SessionRef {
-            id: first.session.clone().unwrap_or_default().into(),
-            owner: first.owner.clone(),
-        };
+        let session = first.conversation();
         let step = ReviewStep {
             continues: Some(session.clone()),
             ..reviewed.clone()
@@ -144,11 +141,8 @@ impl Cx<'_> {
             self.submitted_by_reviewer(dir, commit, &worked, ask.time_limit, in_flight.seq)?;
         let what_else = WhatElse::of(answered);
         let record = ReviewRecord {
-            job: Some(worked.waited.job.id.0),
-            session: Some(worked.session.id().to_owned()),
-            owner: worked.session.owner.clone(),
             what_else: Some(what_else.clone()),
-            ..ReviewRecord::without_a_reviewer(what_else.added_to(findings))
+            ..ReviewRecord::of_a_reviewer(what_else.added_to(findings), &worked)
         };
         self.log_review(&record, in_flight.effect, Some(&worked));
         Ok(record)

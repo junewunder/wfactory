@@ -10,7 +10,7 @@ use lane::{
     GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
     OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
     RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    TAKE_TOOL, TOOL_SERVER_ENDS, TOOLS_SERVER, Unanswered,
 };
 use os::Os;
 use serde::Deserialize;
@@ -265,6 +265,15 @@ pub struct CallAfterTheMove {
     pub refusal: Value,
 }
 
+impl CallAfterTheMove {
+    pub fn unanswered_before(&self, read_ahead: Vec<u8>) -> Vec<u8> {
+        let mut unanswered = self.line.clone().into_bytes();
+        unanswered.push(b'\n');
+        unanswered.extend(read_ahead);
+        unanswered
+    }
+}
+
 pub fn send(output: &mut impl Write, message: &Value) -> std::io::Result<()> {
     writeln!(output, "{message}")?;
     output.flush()
@@ -300,6 +309,12 @@ pub fn store_moved_answer(
     answer
 }
 
+pub fn lanes_store_moved_answer(moved: store::Moved) -> String {
+    format!(
+        "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}), and no copy of that build could answer in its place. {TOOL_SERVER_ENDS}. Leave your work as it is and end your turn without submitting: the lane then goes on with this session once more, with its tools back."
+    )
+}
+
 pub fn unheard(instructions: &str) -> String {
     format!(
         "This session began before its harness was built, so it has not heard what the harness tells a session at its start:\n{instructions}"
@@ -323,6 +338,18 @@ fn is_tool_call(message: &Value) -> bool {
 }
 
 impl Server<'_> {
+    pub fn serves(&self) -> String {
+        match &self.session {
+            Served::Lane(scope) => format!(
+                "the {} of unit {} at attempt {}",
+                scope.submitter.kind(),
+                scope.unit.id,
+                scope.attempt
+            ),
+            Served::Owner(owner) => format!("the owner's session {}", owner.scope.server),
+        }
+    }
+
     pub fn serve(
         &mut self,
         input: impl Iterator<Item = std::io::Result<String>>,
@@ -395,7 +422,7 @@ impl Server<'_> {
                     .collect(),
                 owner.scope.holder.is_some(),
             ),
-            Served::Lane(_) => (Vec::new(), false),
+            Served::Lane(_) => return lanes_store_moved_answer(moved),
         };
         store_moved_answer(moved, &left_running, reached_by_the_next)
     }
@@ -495,7 +522,7 @@ impl Server<'_> {
             .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
             "protocolVersion": version,
-            "capabilities": { "tools": { "listChanged": matches!(self.session, Served::Owner(_)) } },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": self.instructions(),
         })

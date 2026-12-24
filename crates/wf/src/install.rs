@@ -398,7 +398,7 @@ impl Install {
     }
 }
 
-fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut dated: Vec<(SystemTime, PathBuf)> = builds
         .filter_map(|build| {
             let file = build.metadata().ok().filter(std::fs::Metadata::is_file)?;

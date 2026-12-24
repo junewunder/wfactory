@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::call_refused::CallRefused;
 use crate::effort::Effort;
 use crate::git::ran_with_limit;
+use crate::lost_tools;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
 };
@@ -744,6 +745,12 @@ pub fn parse_stream_json(text: &str) -> Transcript {
             }
             Some("user") => {
                 for (at, answer) in calls_by_id.answered_on(&value) {
+                    if lost_tools::is_served(&transcript.tools[at].name) {
+                        transcript.lost_tools = lost_tools::told_by_claude_code(
+                            answer["is_error"] == true,
+                            &text_of(&answer["content"]),
+                        );
+                    }
                     note_refusals(&mut transcript.tools[at], answer);
                 }
             }

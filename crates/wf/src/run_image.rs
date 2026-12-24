@@ -94,6 +94,19 @@ pub fn kept(state_dir: &Path, build: &Build) -> anyhow::Result<PathBuf> {
     anyhow::bail!(gone())
 }
 
+pub fn copies_newest_first(state_dir: &Path) -> Vec<PathBuf> {
+    let folders = fs::read_dir(state_dir.join("run"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let copies = folders
+        .filter_map(|folder| fs::read_dir(folder.path()).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path());
+    crate::install::newest_first(copies)
+}
+
 pub fn holds(state_dir: &Path, exe: &Path) -> bool {
     matches!(
         (state_dir.join("run").canonicalize(), exe.canonicalize()),
