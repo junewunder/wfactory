@@ -3811,7 +3811,11 @@ fn the_queue_runs_dry_at_the_rate_lanes_claimed_in_the_last_six_hours_of_the_run
     assert_eq!(runs_dry.at, Some(at(10 + 6 * 3600)));
     let text = crate::output::Render::human(&shown);
     assert!(
-        text.contains("work for the lanes: 8 takeable units and issues for 3 running lanes; at 2.0 claimed an hour the last goes at "),
+        text.contains("work for the lanes: 8 takeable units and issues for 3 running lanes; at the 2.0 an hour this machine's lanes claimed, the last goes at "),
+        "{text}"
+    );
+    assert!(
+        text.contains(", or sooner if lanes elsewhere take the same label\n"),
         "{text}"
     );
     let later = with_all_work_listed(&mut store, &[41, 42], 3000 + 6 * 3600);
@@ -3826,6 +3830,39 @@ fn the_queue_runs_dry_at_the_rate_lanes_claimed_in_the_last_six_hours_of_the_run
     assert!(
         crate::output::Render::human(&quiet)
             .contains("8 takeable units and issues for 3 running lanes\n")
+    );
+}
+
+#[test]
+fn a_run_younger_than_thirty_minutes_gives_the_count_of_work_and_no_time() {
+    let db = Db::new();
+    let mut store = db.store();
+    for title in ["a", "b", "c", "d"] {
+        add(&mut store, title, &[], 0);
+    }
+    up_with_lanes(&mut store, 3, 0);
+    for second in [1, 2, 3] {
+        claim(&mut store, second);
+    }
+    let half_an_hour = 30 * 60;
+    let mut young = with_all_work_listed(&mut store, &[], half_an_hour - 1);
+    let runs_dry = young.queue.runs_dry.unwrap();
+    assert_eq!((runs_dry.takeable, runs_dry.at), (1, None));
+    let text = crate::output::Render::human(&young);
+    assert!(
+        text.contains("work for the lanes: 1 takeable unit or issue for 3 running lanes\n"),
+        "{text}"
+    );
+    assert!(
+        stopping(&mut young, half_an_hour + 3600).is_some(),
+        "the fault still judges by the rate so far, at which the work ends before the run"
+    );
+    assert_eq!(stopping(&mut young, half_an_hour + 60), None);
+
+    let old_enough = with_all_work_listed(&mut store, &[], half_an_hour);
+    assert_eq!(
+        old_enough.queue.runs_dry.unwrap().at,
+        Some(at(half_an_hour + 600))
     );
 }
 

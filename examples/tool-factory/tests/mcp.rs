@@ -1128,6 +1128,25 @@ fn a_reviews_server_offers_a_submit_of_pass_or_fix_only() {
         "submit",
         json!({"outcome": "fix", "report": "count_lines miscounts a last line with no newline"}),
     );
+    assert!(refused, "{text}");
+    assert!(text.contains("fix takes no report"), "{text}");
+    let finding = |finding: Value| json!({"outcome": "fix", "findings": [finding]});
+    let (refused, text) = mcp.call(
+        "submit",
+        finding(json!({"kind": "further", "finding": "it miscounts"})),
+    );
+    assert!(refused && text.contains("asked_before"), "{text}");
+    let (refused, text) = mcp.call("submit", json!({"outcome": "fix"}));
+    assert!(refused && text.contains("at least one"), "{text}");
+    assert_eq!(session.submission(3), None);
+    let (refused, text) = mcp.call(
+        "submit",
+        finding(json!({
+            "kind": "further",
+            "asked_before": false,
+            "finding": "count_lines miscounts a last line with no newline"
+        })),
+    );
     assert!(!refused, "{text}");
     assert_eq!(
         session.submission(3),

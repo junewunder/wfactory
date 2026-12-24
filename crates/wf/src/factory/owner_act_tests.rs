@@ -72,7 +72,15 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::EndGoalLane => &["goal-lane", "end", "trim-tests"],
         OwnerAction::Exempt => &["tracker", "exempt", "o/r#7"],
         OwnerAction::Unexempt => &["tracker", "unexempt", "o/r#7"],
+        OwnerAction::SetMachineLimit => &["machine", "set", "memory_reserve", "4G"],
+        OwnerAction::UnsetMachineLimit => &["machine", "unset", "slots.heavy"],
     }
+}
+
+const LIMITS: &str = "memory_reserve = \"3G\"\n[slots]\nheavy = 2\n";
+
+fn machine_file(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join("machine.toml")
 }
 
 fn stood(action: OwnerAction) -> Value {
@@ -116,10 +124,17 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
         OwnerAction::EndGoalLane => goal_lane(Some("under 1475"), "under 1475", None),
         OwnerAction::Exempt | OwnerAction::Unexempt => json!({"key": "github:o/r#7"}),
+        OwnerAction::SetMachineLimit => {
+            json!({"limit": "memory_reserve", "limit_before": "3G", "limit_after": "4G"})
+        }
+        OwnerAction::UnsetMachineLimit => {
+            json!({"limit": "slots.heavy", "limit_before": "2", "limit_after": null})
+        }
     }
 }
 
 fn prepare(state_dir: &Path, action: OwnerAction) {
+    std::fs::write(machine_file(state_dir), LIMITS).unwrap();
     let mut store = open_store(state_dir, now()).unwrap();
     let up = Up {
         lanes: Some(2),
@@ -225,7 +240,11 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         }
         FactoryCommand::Grant(args) => grant(args, &acting, &state_dir, &now, out)?,
         FactoryCommand::Wf(command) => {
-            let knows = crate::commands::FactoryKnows::default();
+            let machine_file = machine_file(&state_dir);
+            let knows = crate::commands::FactoryKnows {
+                machine_file: Some(&machine_file),
+                ..crate::commands::FactoryKnows::default()
+            };
             crate::commands::execute(command, &state_dir, &now, 0, &knows, &acting, out)?
         }
         other => panic!("{other:?} is no owner's command"),
@@ -264,9 +283,10 @@ fn everything(dir: &Path) -> String {
     let run = Runs::new(&mut store).open_run().unwrap();
     let tracker = Tracker::new(&mut store);
     format!(
-        "{run:?} {:?} {:?}",
+        "{run:?} {:?} {:?} {}",
         tracker.show(UnitId(1)).unwrap(),
-        tracker.questions().unwrap()
+        tracker.questions().unwrap(),
+        std::fs::read_to_string(machine_file(&dir.join("state"))).unwrap()
     )
 }
 

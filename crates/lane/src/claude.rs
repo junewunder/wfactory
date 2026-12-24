@@ -16,6 +16,7 @@ use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
+pub(crate) const SHELL_TOOL: &str = "Bash";
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
@@ -557,12 +558,8 @@ fn tool_calls_on(line: &Value) -> impl Iterator<Item = ToolCall> {
         .map(|block| {
             let name = block["name"].as_str().unwrap_or_default().to_owned();
             let input = match (name.as_str(), block["input"]["command"].as_str()) {
-                ("Bash", Some(command)) => command.chars().take(BASH_COMMAND_CHARS).collect(),
-                _ => block["input"]
-                    .to_string()
-                    .chars()
-                    .take(TOOL_INPUT_CHARS)
-                    .collect(),
+                (SHELL_TOOL, Some(command)) => command.to_owned(),
+                _ => block["input"].to_string(),
             };
             ToolCall {
                 name,
@@ -977,12 +974,9 @@ mod tests {
         assert_eq!(transcript.cost_micro_usd, None);
         assert_eq!(transcript.tools.len(), 1);
         assert_eq!(transcript.tools[0].name, "Edit");
-        assert_eq!(transcript.tools[0].input.chars().count(), 300);
-        assert!(
-            transcript.tools[0]
-                .input
-                .starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#)
-        );
+        let shown = transcript.tools[0].input_shown();
+        assert_eq!(shown.chars().count(), 300);
+        assert!(shown.starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#));
     }
 
     #[test]
@@ -1029,12 +1023,9 @@ mod tests {
             ]}})
         );
         let transcript = parse_stream_json(&text);
-        assert_eq!(transcript.tools[0].input.chars().count(), 2000);
-        assert!(
-            transcript.tools[0]
-                .input
-                .starts_with("python3 - <<'EOF'\nprint(1)")
-        );
+        let shown = transcript.tools[0].input_shown();
+        assert_eq!(shown.chars().count(), 2000);
+        assert!(shown.starts_with("python3 - <<'EOF'\nprint(1)"));
     }
 
     #[test]

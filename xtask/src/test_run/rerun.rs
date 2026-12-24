@@ -2,7 +2,7 @@ use super::build::Executable;
 use super::pool::{self, Ended, Ran, Shape};
 
 const AT_MOST: usize = 3;
-const ONE_PASSED: &str = "test result: ok. 1 passed; ";
+pub const ONE_PASSED: &str = "test result: ok. 1 passed; ";
 
 pub fn forgive_what_passes_alone(
     ran: &mut [Ran<'_>],

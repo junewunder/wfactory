@@ -527,10 +527,40 @@ fn a_head_with_a_new_change_on_top_lands_as_it_was_checked_and_the_new_change_la
     assert_eq!(stacks.landed_file("more.txt"), "text");
 }
 
+const QUEUED: &str = "";
+
+fn ran_as(conclusions: &[&str]) -> String {
+    let runs: Vec<String> = conclusions
+        .iter()
+        .enumerate()
+        .map(|(hour, conclusion)| {
+            let (status, started) = match *conclusion {
+                QUEUED => ("QUEUED", String::from("0001-01-01T00:00:00Z")),
+                _ => ("COMPLETED", format!("2026-01-02T0{hour}:04:05Z")),
+            };
+            format!(
+                r#"{{"__typename":"CheckRun","name":"test","workflowName":"ci","status":"{status}","conclusion":"{conclusion}","startedAt":"{started}"}}"#
+            )
+        })
+        .collect();
+    format!("[{}]", runs.join(","))
+}
+
+#[test]
+fn a_run_cancelled_on_the_checked_head_because_a_new_one_was_pushed_withdraws_nothing() {
+    let stacks = Stacks::new();
+    let (round, _) = stacks.round_of_three_while(|stacks| {
+        stacks.gh.checks_on_head(2, &ran_as(&["CANCELLED"]));
+        stacks.pushes(SECOND, &format!("origin/{SECOND}"), "more.txt", "text");
+    });
+    assert_eq!(landings(&round), [[1, 2, 3]], "{round:?}");
+    assert!(!round.started_over, "{round:?}");
+}
+
 #[test]
 fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the_next_stack() {
     type Withdraws = fn(&Stacks);
-    let withdrawn: [(&str, Withdraws); 8] = [
+    let withdrawn: [(&str, Withdraws); 13] = [
         ("was rewritten", |stacks| {
             let from = support::git(&stacks.writer, &["rev-parse", "origin/main"]);
             let origin = &stacks.harness.origin;
@@ -558,6 +588,24 @@ fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the
         ("ci/other failed on", |stacks| {
             let head = stacks.gh.head_of(2);
             stacks.gh.has_status(&head, "ci/other", "failure");
+        }),
+        ("test waits until a person approves its run on", |stacks| {
+            stacks.gh.checks_on_head(2, &ran_as(&["ACTION_REQUIRED"]));
+        }),
+        ("the latest run of test was cancelled on", |stacks| {
+            stacks.gh.checks_on_head(2, &ran_as(&["CANCELLED"]));
+        }),
+        ("the latest run of test was cancelled on", |stacks| {
+            let runs = ran_as(&["FAILURE", "CANCELLED"]);
+            stacks.gh.checks_on_head(2, &runs);
+        }),
+        ("the latest run of test was cancelled on", |stacks| {
+            let runs = ran_as(&["FAILURE", "CANCELLED"]);
+            stacks.gh.checks_on_head(2, &runs);
+            stacks.pushes(SECOND, &format!("origin/{SECOND}"), "more.txt", "text");
+        }),
+        ("test runs again on", |stacks| {
+            stacks.gh.checks_on_head(2, &ran_as(&["FAILURE", QUEUED]));
         }),
         ("ci/other failed on", |stacks| {
             let head = stacks.gh.head_of(2);

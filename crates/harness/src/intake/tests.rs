@@ -711,7 +711,11 @@ fn the_mark_is_found_on_a_line_of_its_own_and_nowhere_else() {
 
 #[test]
 fn the_mark_says_which_piece_or_defect_an_issue_is_and_the_first_mark_counts() {
-    for named in [Named::Piece("file of #42"), Named::Defect("a1b2")] {
+    for named in [
+        Named::Piece("file of #42"),
+        Named::Defect("a1b2"),
+        Named::Further("of #42"),
+    ] {
         let quoted = marked_as("Text.", UnitId(8), Named::Defect("other"));
         let text = marked_as(&quoted, UnitId(7), named);
         assert_eq!(named_in_mark(&text), Some(named), "{text}");

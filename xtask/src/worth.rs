@@ -443,8 +443,9 @@ fn costs(root: &Path, package: &str, target: &str) -> anyhow::Result<Vec<Test>> 
     let [executable] = executables.as_slice() else {
         bail!("{target} of {package} is not one test executable");
     };
-    let ignored = names_listed(executable, &["--ignored"])?;
-    names_listed(executable, &[])?
+    let ignored = executable.tests_listed(&["--ignored"])?;
+    executable
+        .tests_listed(&[])?
         .into_iter()
         .filter(|name| !ignored.contains(name))
         .map(|name| {
@@ -452,24 +453,6 @@ fn costs(root: &Path, package: &str, target: &str) -> anyhow::Result<Vec<Test>> 
             Ok(Test { name, cpu_ms })
         })
         .collect()
-}
-
-fn names_listed(executable: &Executable, args: &[&str]) -> anyhow::Result<Vec<String>> {
-    let output = executable
-        .command(1)
-        .args(["--list", "--format=terse"])
-        .args(args)
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "{} could not list its tests",
-        executable.title
-    );
-    Ok(String::from_utf8(output.stdout)?
-        .lines()
-        .filter_map(|line| line.strip_suffix(": test"))
-        .map(String::from)
-        .collect())
 }
 
 fn cpu_ms_alone(executable: &Executable, name: &str) -> anyhow::Result<u64> {

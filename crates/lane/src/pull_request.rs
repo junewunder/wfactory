@@ -18,6 +18,7 @@ use crate::clock::{Clock, SharedClock};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
+use crate::latest_checks::{holding_a_landing, latest_of};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
@@ -340,11 +341,17 @@ pub struct CheckState {
     pub details_url: Option<String>,
     #[serde(default)]
     pub target_url: Option<String>,
+    #[serde(default)]
+    pub workflow_name: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Standing {
     Pending,
+    Cancelled,
+    NeedsApproval,
     Passed,
     Skipped,
     Failed,
@@ -366,7 +373,9 @@ impl CheckState {
         match word(&self.conclusion).as_str() {
             "SUCCESS" => Standing::Passed,
             "NEUTRAL" | "SKIPPED" => Standing::Skipped,
-            "CANCELLED" | "STALE" => Standing::Pending,
+            "CANCELLED" => Standing::Cancelled,
+            "ACTION_REQUIRED" => Standing::NeedsApproval,
+            "STALE" => Standing::Pending,
             _ => Standing::Failed,
         }
     }
@@ -497,15 +506,17 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
     if viewed.mergeable.eq_ignore_ascii_case("CONFLICTING") {
         return Some(PrSaid::Conflicts);
     }
-    let standings: Vec<Standing> = viewed
-        .status_check_rollup
-        .iter()
-        .map(CheckState::standing)
-        .collect();
-    if !standings.contains(&Standing::Pending) && standings.contains(&Standing::Failed) {
+    let checks = latest_of(&viewed.status_check_rollup);
+    let standings: Vec<Standing> = checks.iter().map(|check| check.standing()).collect();
+    let all_ended = standings.iter().all(|standing| {
+        matches!(
+            standing,
+            Standing::Passed | Standing::Skipped | Standing::Failed
+        )
+    });
+    if all_ended && standings.contains(&Standing::Failed) {
         return Some(PrSaid::ChecksFailed {
-            checks: viewed
-                .status_check_rollup
+            checks: checks
                 .iter()
                 .filter(|check| check.standing() == Standing::Failed)
                 .map(|check| FailedCheck {
@@ -522,14 +533,18 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
             reviews: asked_for_changes,
         });
     }
-    let all_passed = standings.contains(&Standing::Passed)
-        && standings
-            .iter()
-            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped));
+    let all_passed = every_check_passed(&standings);
     let mergeable = viewed.mergeable.eq_ignore_ascii_case("MERGEABLE");
     let reviewed = !viewed.awaits_a_review();
     (merges == Merges::Factory && all_passed && mergeable && reviewed)
         .then_some(PrSaid::ChecksPassed)
+}
+
+fn every_check_passed(standings: &[Standing]) -> bool {
+    standings.contains(&Standing::Passed)
+        && standings
+            .iter()
+            .all(|standing| matches!(standing, Standing::Passed | Standing::Skipped))
 }
 
 pub(crate) fn changes_asked_for(viewed: &Viewed, head: &str) -> Vec<String> {
@@ -721,55 +736,74 @@ fn awaited_review(
         (true, Some(why)) => format!(", and whose could not be read: {why}"),
     };
     let waits = format!("pull request #{number} {AWAITS_A_REVIEW}{whose}");
-    let all_passed = viewed
-        .status_check_rollup
-        .iter()
-        .any(|check| check.standing() == Standing::Passed)
-        && viewed
-            .status_check_rollup
-            .iter()
-            .all(|check| check.standing() != Standing::Pending);
+    let standings: Vec<Standing> = latest_of(&viewed.status_check_rollup)
+        .into_iter()
+        .map(CheckState::standing)
+        .collect();
+    let all_passed = every_check_passed(&standings);
     if all_passed {
         return waits;
     }
     format!("{waits}; {}", not_yet(viewed, number, merges))
 }
 
-fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
+pub(crate) fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
+    let checks = latest_of(&viewed.status_check_rollup);
     let (once_one_passes, once_all_pass) = match merges {
-        Merges::Owner => return format!("pull request #{number} is open and not merged yet"),
+        Merges::Owner => {
+            let need_a_person: Vec<String> = checks
+                .iter()
+                .filter(|check| {
+                    matches!(
+                        check.standing(),
+                        Standing::Cancelled | Standing::NeedsApproval
+                    )
+                })
+                .map(|check| check.named_with_what_it_waits_for())
+                .collect();
+            let open = format!("pull request #{number} is open and not merged yet");
+            return match need_a_person.is_empty() {
+                true => open,
+                false => format!(
+                    "{open}; these checks have not passed: {}",
+                    need_a_person.join(", ")
+                ),
+            };
+        }
         Merges::Factory => (
             "the factory merges once one passes",
             "the factory merges once all pass",
         ),
         Merges::StackLander => (
             "the stack lander takes it once the gate's status passes",
-            "the stack lander takes it once the gate's status passes",
+            match holding_a_landing(&viewed.status_check_rollup).is_empty() {
+                true => "the stack lander takes it once the gate's status passes",
+                false => "the stack lander takes it once these and the gate's status pass",
+            },
         ),
     };
-    if viewed.status_check_rollup.is_empty() {
+    if checks.is_empty() {
         return format!("no check has reported on pull request #{number}; {once_one_passes}");
     }
-    if viewed
-        .status_check_rollup
+    if checks
         .iter()
         .all(|check| check.standing() == Standing::Skipped)
     {
-        let skipped: Vec<_> = viewed
-            .status_check_rollup
-            .iter()
-            .map(CheckState::named)
-            .collect();
+        let skipped: Vec<_> = checks.iter().map(|check| check.named()).collect();
         return format!(
             "all checks on pull request #{number} were skipped or neutral: {}; the factory needs at least one passing check",
             skipped.join(", ")
         );
     }
-    let not_passed: Vec<String> = viewed
-        .status_check_rollup
+    let not_passed: Vec<String> = checks
         .iter()
-        .filter(|check| check.standing() == Standing::Pending)
-        .map(CheckState::named)
+        .filter(|check| {
+            matches!(
+                check.standing(),
+                Standing::Pending | Standing::Cancelled | Standing::NeedsApproval
+            )
+        })
+        .map(|check| check.named_with_what_it_waits_for())
         .collect();
     if !not_passed.is_empty() {
         return format!(
@@ -1854,6 +1888,7 @@ impl Cx<'_> {
             number = opened.number,
             commit,
             files = files.name(),
+            further_findings = self.further_findings_filed()?,
             "pull_request.merged"
         );
         Ok(Outcome::Landed(Landed {
@@ -2826,6 +2861,34 @@ mod tests {
                 "wait for pending checks"
             );
         }
+    }
+
+    #[test]
+    fn a_wait_for_a_review_tells_of_checks_only_when_their_latest_runs_have_not_passed() {
+        let began = |conclusion: &str, started: &str| CheckState {
+            started_at: Some(started.to_owned()),
+            ..run(Some(conclusion))
+        };
+        let shown = |first: &str, then: &str| {
+            let viewed = Viewed {
+                status_check_rollup: vec![
+                    status("SUCCESS"),
+                    began(first, "2026-01-02T03:04:05Z"),
+                    began(then, "2026-01-02T04:04:05Z"),
+                ],
+                review_decision: Some(String::from("REVIEW_REQUIRED")),
+                ..open("abc")
+            };
+            assert_eq!(said(&viewed, Merges::Factory), None);
+            super::awaited_review(&viewed, 12, Ok(vec![String::from("ada")]), Merges::Factory)
+        };
+        let waits = "pull request #12 waits for an approving review by ada";
+        assert_eq!(shown("CANCELLED", "SUCCESS"), waits);
+        let cancelled = shown("SUCCESS", "CANCELLED");
+        assert!(
+            cancelled.starts_with(waits) && cancelled.contains("was cancelled"),
+            "{cancelled}"
+        );
     }
 
     #[test]

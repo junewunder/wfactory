@@ -1068,6 +1068,46 @@ fn a_factory_merged_pull_request_no_check_reported_on_says_so_beside_its_wait() 
 }
 
 #[test]
+fn a_run_that_waits_for_approval_starts_no_session_and_the_unit_lands_once_a_later_run_passed() {
+    let run = |started: &str, conclusion: &str| {
+        format!(
+            r#"{{"__typename":"CheckRun","name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"{conclusion}","startedAt":"{started}"}}"#
+        )
+    };
+    let held = run("2026-01-02T03:04:05Z", "ACTION_REQUIRED");
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, &format!("[{held}]"));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(
+        unit(&harness, id).state,
+        State::Waiting,
+        "nothing is there to fix"
+    );
+    let shown = tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .unwrap()
+        .things[0]
+        .to_string();
+    assert!(
+        shown.contains("waits until a person approves it"),
+        "{shown}"
+    );
+    let passed = run("2026-01-02T04:04:05Z", "SUCCESS");
+    gh.checks_on_head(1, &format!("[{passed},{held}]"));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+}
+
+#[test]
 fn a_unit_waiting_on_its_pull_request_lands_while_new_claims_are_held_and_a_queued_one_waits() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

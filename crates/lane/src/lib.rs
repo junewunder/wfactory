@@ -24,13 +24,16 @@ mod divergence;
 mod draft_close;
 mod effort;
 mod entries;
+mod env_files;
 mod error;
 mod failed_at;
 mod failed_check_steps;
 mod fence;
 mod files_copy;
+mod findings;
 mod finished_check;
 mod fixes_asked;
+mod further_findings;
 mod gather;
 mod gh_log;
 mod git;
@@ -53,6 +56,7 @@ mod landed_change;
 mod lander;
 mod lander_of;
 mod landing_watch;
+mod latest_checks;
 mod look_outside;
 mod lost_tools;
 mod measure;
@@ -175,6 +179,7 @@ pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
+pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
@@ -185,6 +190,7 @@ pub use crate::fence::{
 pub use crate::files_copy::{
     CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
 };
+pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
@@ -300,7 +306,7 @@ pub use crate::settle_command::{
     settle_command,
 };
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
-pub use crate::since_pass::SincePass;
+pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
 pub use crate::stack_check::{
     CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
     stack_check,
@@ -316,7 +322,7 @@ pub use crate::stack_toolchain::STACK_TOOLCHAIN_FILE;
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
 };
-pub use crate::submit::{Submitted, Submitter, submit, submit_waits};
+pub use crate::submit::{Submitted, Submitter, submit, submit_fix, submit_waits};
 pub use crate::t3::{NotCopied, T3_HOME_VAR, T3_STORE, thread_calls};
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
@@ -668,6 +674,7 @@ pub struct Cx<'a> {
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
     gates_fixes: Option<pull_request::GatesFixes>,
+    files_further: Option<further_findings::FilesFurther>,
     moved_base_rounds: u32,
     fence: Fence,
     suspended: Option<String>,
@@ -703,6 +710,7 @@ impl<'a> Cx<'a> {
             next_seq: 0,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Claim,
             suspended: None,
@@ -746,6 +754,7 @@ impl<'a> Cx<'a> {
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
             gates_fixes: None,
+            files_further: None,
             moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,

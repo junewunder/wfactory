@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use jobs::{JobId, Jobs};
+use jobs::{Job, JobId, Jobs, jobs_tagged_from};
 use os::Os;
 use serde::{Deserialize, Serialize};
 use store::Store;
@@ -109,11 +109,18 @@ impl Cx<'_> {
     }
 }
 
-pub(crate) struct StackGateRun {
-    pub(crate) job: JobId,
-    pub(crate) commit: String,
-    pub(crate) at: Timestamp,
-    pub(crate) verdict: CheckVerdict,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackGateRun {
+    pub job: JobId,
+    pub command: Vec<String>,
+    pub commit: String,
+    pub at: Timestamp,
+    pub verdict: CheckVerdict,
+}
+
+pub fn judged_stack_gates(store: &Store) -> Result<Vec<StackGateRun>, Error> {
+    let gates = jobs_tagged_from(store.sql()?, STACK_GATE_TAG)?;
+    judged_among(store, gates)
 }
 
 pub(crate) fn stack_gate_runs(
@@ -121,19 +128,23 @@ pub(crate) fn stack_gate_runs(
     os: &dyn Os,
     gate: &RunCheck,
 ) -> Result<Vec<StackGateRun>, Error> {
+    let mut gates = Jobs::new(store, os).tagged_from(STACK_GATE_TAG)?;
+    gates.retain(|job| job.spec.command == gate.command);
+    judged_among(store, gates)
+}
+
+fn judged_among(store: &Store, gates: Vec<Job>) -> Result<Vec<StackGateRun>, Error> {
     let mut runs = Vec::new();
-    for job in Jobs::new(store, os).tagged_from(STACK_GATE_TAG)? {
+    for job in gates {
         let Some(commit) = job.tag.as_deref().and_then(commit_a_stack_gate_ran_at) else {
             continue;
         };
         let Some(at) = job.ended_at else {
             continue;
         };
-        if job.spec.command != gate.command {
-            continue;
-        }
         let (ending, stopped_past_limit) = ended_job(&job, store)?;
-        let verdict = match verdict_of(&ending, stopped_past_limit, gate.time_limit) {
+        let time_limit = job.spec.time_limit.unwrap_or_default();
+        let verdict = match verdict_of(&ending, stopped_past_limit, time_limit) {
             Judged::Pass => CheckVerdict::Pass,
             Judged::Fail { .. } => CheckVerdict::Fail,
             Judged::NoVerdict { .. } => continue,
@@ -143,6 +154,7 @@ pub(crate) fn stack_gate_runs(
             commit: commit.to_owned(),
             at,
             verdict,
+            command: job.spec.command,
         });
     }
     Ok(runs)

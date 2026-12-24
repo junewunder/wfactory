@@ -15,7 +15,7 @@ pub(super) fn question(command: &QuestionCommand, call: Call<'_>) -> anyhow::Res
             default,
             blocks,
         } => {
-            let blocks: Vec<UnitId> = blocks.iter().copied().map(UnitId).collect();
+            let blocks = call.units(blocks)?;
             let new = NewQuestion {
                 title,
                 detail,

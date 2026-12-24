@@ -4,6 +4,8 @@ use clap::builder::StyledStr;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{ArgMatches, Command, Error};
 
+use crate::unit_name::{HERE_PREFIX, SPELLINGS, VALUE_NAME};
+
 type Words = &'static [&'static str];
 
 pub const MEANT: [(Words, Words); 3] = [
@@ -23,6 +25,8 @@ pub fn matches(
         .map_err(|refused| {
             if refused.kind() == ErrorKind::InvalidSubcommand {
                 naming_what_is_meant(built_again(), &words, refused)
+            } else if lacks_a_unit(&refused) {
+                suggesting(refused, format!("name a unit by {SPELLINGS}. A shell drops a bare #N as a comment, so write {HERE_PREFIX}N"))
             } else {
                 refused
             }
@@ -40,12 +44,36 @@ fn naming_what_is_meant(command: Command, words: &[OsString], mut refused: Error
     {
         let tip = format!("the command for this is `{name} {}`", meant.join(" "));
         refused.remove(ContextKind::SuggestedSubcommand);
-        refused.insert(
-            ContextKind::Suggested,
-            ContextValue::StyledStrs(vec![StyledStr::from(tip)]),
-        );
+        refused = suggesting(refused, tip);
     }
     refused
+}
+
+fn suggesting(mut refused: Error, tip: String) -> Error {
+    refused.insert(
+        ContextKind::Suggested,
+        ContextValue::StyledStrs(vec![StyledStr::from(tip)]),
+    );
+    refused
+}
+
+fn lacks_a_unit(refused: &Error) -> bool {
+    let names_a_unit = |argument: &str| {
+        argument
+            .split_once('<')
+            .and_then(|(_, name)| name.split(['>', '|']).next())
+            == Some(VALUE_NAME)
+    };
+    match (refused.kind(), refused.get(ContextKind::InvalidArg)) {
+        (ErrorKind::MissingRequiredArgument, Some(ContextValue::Strings(missing))) => {
+            missing.iter().any(|argument| names_a_unit(argument))
+        }
+        (ErrorKind::InvalidValue, Some(ContextValue::String(argument))) => {
+            names_a_unit(argument)
+                && matches!(refused.get(ContextKind::InvalidValue), Some(ContextValue::String(given)) if given.is_empty())
+        }
+        _ => false,
+    }
 }
 
 fn no_command(command: Command, words: &[OsString], refused: &Error) -> Option<Vec<String>> {

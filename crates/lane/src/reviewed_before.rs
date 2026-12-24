@@ -3,6 +3,7 @@ use std::path::Path;
 use rusqlite::params;
 use serde::Deserialize;
 
+use crate::findings::as_one_list;
 use crate::gather::{GATHERED_DIR, write_gathered};
 use crate::git::{Git, ToolError, failed};
 use crate::journal::read_journaled;
@@ -10,6 +11,8 @@ use crate::review::{DIFF_IN_PROMPT_MAX, REVIEW_DIFF, REVIEW_STEP, ReviewRecord, 
 use crate::{Cx, Error};
 
 pub const SINCE_REVIEW_DIFF: &str = "since-review.diff";
+
+const WHAT_HOLDS_IT_BACK: &str = "\n\n## What holds the change back now\n\nAn earlier review has read this work, so from now on a finding holds it back only if it is `new` or `asked_for`, or if an earlier review asked for it and it is still open. The test is: is the branch worse with this change than without it? Name what else you find as `further`: it is filed as an issue of its own, and the change goes on without it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EarlierVerdict {
@@ -21,6 +24,7 @@ pub(crate) enum EarlierVerdict {
 pub(crate) struct EarlierReview {
     commit: String,
     verdict: EarlierVerdict,
+    set_aside: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,14 +52,14 @@ pub(crate) struct UnderReview<'a> {
     pub whole_diff: &'a str,
 }
 
-struct EndedReview {
-    attempt: u32,
+pub(crate) struct EndedReview {
+    pub(crate) attempt: u32,
     commit: String,
-    record: ReviewRecord,
+    pub(crate) record: ReviewRecord,
 }
 
 impl Cx<'_> {
-    fn ended_reviews(
+    pub(crate) fn ended_reviews(
         &self,
         first_attempt: u32,
         before_seq: u32,
@@ -110,6 +114,10 @@ impl Cx<'_> {
 
     pub(crate) fn earlier_review(&self, before_seq: u32) -> Result<Option<EarlierReview>, Error> {
         let ended = self.ended_reviews(self.attempt, before_seq)?;
+        let set_aside: Vec<String> = ended
+            .iter()
+            .flat_map(|review| review.record.set_aside.iter().cloned())
+            .collect();
         Ok(ended.into_iter().rev().find_map(|review| {
             let verdict = match review.record.reviewed {
                 Reviewed::Pass { .. } => EarlierVerdict::Passed,
@@ -119,6 +127,7 @@ impl Cx<'_> {
             Some(EarlierReview {
                 commit: review.commit,
                 verdict,
+                set_aside: set_aside.clone(),
             })
         }))
     }
@@ -153,6 +162,7 @@ impl EarlierReview {
     pub(crate) fn section(
         &self,
         git: &Git<'_>,
+        further_is_set_aside: bool,
         under_review: &UnderReview<'_>,
         whole_change: impl FnOnce() -> Result<String, Error>,
     ) -> Result<String, Error> {
@@ -166,7 +176,10 @@ impl EarlierReview {
         write_gathered(work_tree, REVIEW_DIFF, whole_diff)?;
         let merged = merged_by_git(git, root, &self.commit, diffed_from)?;
         let since = git.run(root, &["diff", &merged.tree, commit])?;
-        let verdict = self.verdict_section();
+        let verdict = match further_is_set_aside {
+            true => self.verdict_section() + &self.what_holds_it_back(),
+            false => self.verdict_section(),
+        };
         let whole_at = format!(
             "The whole change, against {diffed_from}, where it meets the branch it lands on, is at `{GATHERED_DIR}/{REVIEW_DIFF}`."
         );
@@ -203,6 +216,16 @@ impl EarlierReview {
             "{verdict}\n\n## What changed since that review\n\nCommit {commit} is under review now. The work tree you are in holds it. The diff below goes from {} to it and leaves out what the branch this work lands on brought in by itself.{conflicts}\n\n{shown}\n\n{whole_at}\n",
             self.commit
         ))
+    }
+
+    fn what_holds_it_back(&self) -> String {
+        if self.set_aside.is_empty() {
+            return String::from(WHAT_HOLDS_IT_BACK);
+        }
+        format!(
+            "{WHAT_HOLDS_IT_BACK} These were set aside that way already, so do not name them again:\n\n{}",
+            as_one_list(self.set_aside.iter().map(String::as_str))
+        )
     }
 
     fn verdict_section(&self) -> String {
