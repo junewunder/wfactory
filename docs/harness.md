@@ -72,6 +72,11 @@ Everything it promises nothing about is the factory's own Rust.
   This repo's factory uses one review for both.
   With `Merges::StackLander` no unit merges its own: `Factory::stack_lander` names the check that gates a stack and the commit status to look for, and the command `stack-lander` pushes only a commit that check passed, and only while the branch is still at the tip the stack was built on.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
+  `Factory::stack_lander_quick_check` names a second, quicker check that a stack passes before that one starts, such as the lints and the compiler.
+  When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
+  Those left out are tried again on what landed, and go back only for failing twice alone there.
+  Only a commit the full check passed is pushed.
+  This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.

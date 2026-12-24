@@ -32,6 +32,7 @@ const VERBS: &[Verb] = &[
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
     Verb::new("api", api_notes::write),
+    Verb::new("quick", quick),
 ];
 
 const STEPS: &[Step] = &[
@@ -196,6 +197,16 @@ fn check(root: &Path) -> anyhow::Result<()> {
     run_steps(root, STEPS)?;
     println!("xtask check: all passed");
     Ok(())
+}
+
+fn quick(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, before_the_tests())?;
+    println!("xtask quick: all passed, and the tests did not run");
+    Ok(())
+}
+
+fn before_the_tests() -> &'static [Step] {
+    STEPS.split_last().map_or(&[], |(_, before)| before)
 }
 
 fn run_steps(root: &Path, steps: &[Step]) -> anyhow::Result<()> {
@@ -433,8 +444,16 @@ mod tests {
         assert_eq!(
             STEPS.last().map(|step| step.name),
             Some("tests"),
-            "Keep the tests last in STEPS: a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
+            "Keep the tests last in STEPS: cargo xtask quick leaves out the last step alone, and a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
         );
+    }
+
+    #[test]
+    fn the_quick_check_runs_clippy_and_every_other_step_but_the_tests() {
+        let names = |steps: &[Step]| steps.iter().map(|step| step.name).collect::<Vec<_>>();
+        let quick = names(before_the_tests());
+        assert!(quick.contains(&"cargo clippy"), "{quick:?}");
+        assert_eq!([quick, vec!["tests"]].concat(), names(STEPS));
     }
 
     #[test]

@@ -1709,6 +1709,14 @@ A failure goes back as a comment and a commit status, because the unit may live 
 The status names the comment, so only someone who can write to the repository can wake a session.
 Nothing goes back while the branch fails by itself.
 
+### A quick check sorts a stack before the full one runs
+
+On two busy days 20 of 28 failed stacks failed within two minutes, and the good changes then landed in groups over an hour, each after a full check.
+Each part is tried on top of those that already passed together, so of two that fail only together the first stays in.
+One left out may fail only beside another that then never lands, so it is judged alone on what landed.
+On a branch that fails the quick check every part would fail, so there a stack is halved as before.
+A pass of the quick check lands nothing.
+
 ### A stack is pushed only over the tip it was built on
 
 A plain push refuses a branch that moved forward but takes one that moved back, so a commit the owner took off the branch during a gate came back with the stack.

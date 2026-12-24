@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG,
+    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG, StackGate,
     StackLander, ToGate, stack_gate_tag,
 };
 use machines::job::State;
@@ -32,6 +32,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     os: Scripted,
     check: RunCheck,
+    quick_check: Option<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
     kept_by: Option<KeptBy>,
@@ -80,6 +81,7 @@ impl Fixture {
                 keyed: None,
                 red_at_base: None,
             },
+            quick_check: None,
             signals,
             ended_by,
             kept_by: None,
@@ -100,6 +102,7 @@ impl Fixture {
             os: &self.os,
             policy: Policy::default(),
             check: &self.check,
+            quick_check: self.quick_check.as_ref(),
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
             poll: MOMENT,
@@ -115,6 +118,7 @@ impl Fixture {
     fn gate(&self, clock: &dyn Fn() -> Timestamp) -> Gated {
         self.jobs(&mut self.store(), clock)
             .gate(&ToGate {
+                check: StackGate::Full,
                 tree: self.dir.path(),
                 commit: COMMIT,
                 pull_requests: &[3],
@@ -187,6 +191,35 @@ fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
     };
     assert!(why.starts_with("suite: ") && why.contains("101"), "{why}");
     assert_eq!(output, "test a ... FAILED\n");
+}
+
+#[test]
+fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
+    let mut fixture = Fixture::new();
+    fixture.quick_check = Some(RunCheck {
+        name: String::from("quick"),
+        command: vec![String::from("run-quick")],
+        ..fixture.check.clone()
+    });
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 101 })]);
+    let mut store = fixture.store();
+    let gated = fixture
+        .jobs(&mut store, &now)
+        .gate(&ToGate {
+            check: StackGate::Quick,
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            pull_requests: &[3],
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
+        })
+        .unwrap();
+    assert!(matches!(&gated, Gated::Failed { why, .. } if why.starts_with("quick: ")));
+    assert_eq!(fixture.os.starts()[0].command, ["run-quick"]);
+    let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
+    assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
 }
 
 #[test]
@@ -323,6 +356,7 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
     let gated = fixture
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
             pull_requests: &[3],
@@ -361,6 +395,7 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
     let gated = fixture
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
             pull_requests: &[3],
@@ -384,6 +419,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let mut store = fixture.store();
     let mut jobs = fixture.jobs(&mut store, &now);
     let asked = ToGate {
+        check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
         pull_requests: &[3],
@@ -428,6 +464,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             ..fixture.jobs(&mut store, &now)
         }
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
             pull_requests: &[3],
@@ -589,6 +626,7 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         ..fixture.jobs(&mut store, &now)
     };
     let asked = ToGate {
+        check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
         pull_requests: &[3],

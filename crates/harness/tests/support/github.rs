@@ -44,13 +44,15 @@ impl GitHub {
     fn remembers_a_small_stack_gate(&self) {
         let world = &self.world;
         world.installs("cargo", "exit 0");
-        succeeds(world.usual(&["job", "start", "--", "cargo", "--locked", "xtask", "check"]));
-        succeeds(world.usual(&["job", "wait", "1"]));
-        let job = answers(world.usual(&["--json", "job", "show", "1"]));
-        assert!(
-            job.to_string().contains(r#""memory_peak":"#),
-            "with no peak on record the stack gate waits for the 8 GiB it declares: {job:#}"
-        );
+        for (verb, id) in [("check", "1"), ("quick", "2")] {
+            succeeds(world.usual(&["job", "start", "--", "cargo", "--locked", "xtask", verb]));
+            succeeds(world.usual(&["job", "wait", id]));
+            let job = answers(world.usual(&["--json", "job", "show", id]));
+            assert!(
+                job.to_string().contains(r#""memory_peak":"#),
+                "with no peak on record the stack gate waits for the 8 GiB it declares: {job:#}"
+            );
+        }
         world.installs("cargo", &world.gate());
     }
 
