@@ -370,7 +370,7 @@ impl Worked {
         }
     }
 
-    fn used_a_tool(&self) -> bool {
+    pub(crate) fn used_a_tool(&self) -> bool {
         self.submitted.is_some() || !self.transcript.tools.is_empty()
     }
 
@@ -1067,7 +1067,8 @@ impl<'a> Cx<'a> {
                     .tools_command
                     .clone()
                     .filter(|_| worker.speaks_mcp());
-                let prompt = (ask.prompt)(tools_command.is_some());
+                let prompt =
+                    self.with_messages_told((ask.prompt)(tools_command.is_some()), in_flight)?;
                 let env = SessionEnv {
                     submit_command: self.settings.submit_command.clone(),
                     may_run: ask.may_run.to_vec(),
@@ -1183,6 +1184,7 @@ impl<'a> Cx<'a> {
             session,
             unserved,
         };
+        self.prompt_was_read(&worked, in_flight.effect, now)?;
         let ran = SessionRan {
             launched_at: worked.waited.job.launched_at,
             ended_at,

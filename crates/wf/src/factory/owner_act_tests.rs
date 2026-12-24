@@ -45,6 +45,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
     match action {
         OwnerAction::Requeue => &["tracker", "requeue", "1"],
         OwnerAction::Note => &["tracker", "note", "1", "restarted the proxy"],
+        OwnerAction::Tell => &["tracker", "tell", "1", "look at the parser"],
         OwnerAction::Park => &["tracker", "park", "1"],
         OwnerAction::Unpark => &["tracker", "unpark", "1"],
         OwnerAction::Recall => &["tracker", "recall", "1"],
@@ -120,6 +121,7 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::Note | OwnerAction::Park | OwnerAction::Drop | OwnerAction::Prioritize => {
             unit("queued")
         }
+        OwnerAction::Tell => unit("claimed"),
         OwnerAction::Answer | OwnerAction::Withdraw => {
             json!({"question": 1, "title": "Keep the old API?"})
         }
@@ -195,6 +197,18 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
         }
         OwnerAction::Unpark => {
             tracker.park(id, "later", now()).unwrap();
+        }
+        OwnerAction::Tell => {
+            let attempt = claim().attempt;
+            store
+                .sql()
+                .unwrap()
+                .execute(
+                    "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                     VALUES (?1, ?2, 0, 'session', '{}', 0)",
+                    rusqlite::params![id.0, attempt],
+                )
+                .unwrap();
         }
         OwnerAction::Recall => {
             let attempt = claim().attempt;

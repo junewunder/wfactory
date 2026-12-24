@@ -330,6 +330,13 @@ Everything it promises nothing about is the factory's own Rust.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
+- `tracker tell UNIT TEXT` reaches the session or review running on a unit, once and only there.
+  The text comes in front of the next answer any wf tool gives it, marked as from the person who runs the factory.
+  It counts as given before that answer is sent, so calls answered at once give it once, and a tool server that dies right then takes it along.
+  A session that has submitted gets nothing more.
+  What it was not given goes into the prompt of the unit's next session or review, in the same attempt or a later one.
+  A prompt whose session never started, or that its provider never served, gives the text back for the next.
+  An owner's session gets what is told to the unit it took, with the answer of `take` if it was told before.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.
   A program names its own with `cx.name_cause` before it returns `Outcome::Cant` or `Outcome::HandedBack`.
   wf carries the name and never reads it, so keep it short and the same each time: details belong in the note.

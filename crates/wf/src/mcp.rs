@@ -12,6 +12,7 @@ mod run_check;
 mod served;
 mod start_job;
 mod submit;
+mod told;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -163,7 +164,8 @@ impl Server<'_> {
                     }
                     Ok(None) | Err(_) => self
                         .handle(&message)
-                        .map(|reply| self.or_moved_meanwhile(reply)),
+                        .map(|reply| self.or_moved_meanwhile(reply))
+                        .map(|reply| self.with_messages_told(&message, reply)),
                 },
                 Ok(message) => self.handle(&message),
                 Err(error) => Some(error_reply(
