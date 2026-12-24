@@ -1126,6 +1126,10 @@ field os::cores::Cores::Known::load_one_minute: f64
 field os::cores::Cores::Unknown::why: String
 field os::disk::Disk::free: u64
 field os::disk::Disk::total: u64
+field os::folder_lock::FolderHolder::job: Option<os::name::JobName>
+field os::folder_lock::FolderHolder::pid: u32
+field os::folder_lock::HeldFolder::folder: std::path::PathBuf
+field os::folder_lock::HeldFolder::holder: Option<os::folder_lock::FolderHolder>
 field os::held::EarlierPeak::bytes: u64
 field os::held::EarlierPeak::counts_files: bool
 field os::held::HeldPeak::bytes: u64
@@ -2223,6 +2227,7 @@ fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::cores(&self) -> os::cores::Cores
+fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
@@ -2243,6 +2248,7 @@ fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collecti
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
+fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::folder_lock::HeldFolder>, String>
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
 fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
@@ -2553,6 +2559,8 @@ impl Clone for os::build::BuildUnread
 impl Clone for os::build::ThisBuild
 impl Clone for os::cores::Cores
 impl Clone for os::disk::Disk
+impl Clone for os::folder_lock::FolderHolder
+impl Clone for os::folder_lock::HeldFolder
 impl Clone for os::held::EarlierPeak
 impl Clone for os::held::HeldPeak
 impl Clone for os::held::InUse
@@ -2936,6 +2944,8 @@ impl Eq for os::Unreachable
 impl Eq for os::build::Build
 impl Eq for os::build::ThisBuild
 impl Eq for os::disk::Disk
+impl Eq for os::folder_lock::FolderHolder
+impl Eq for os::folder_lock::HeldFolder
 impl Eq for os::held::EarlierPeak
 impl Eq for os::held::HeldPeak
 impl Eq for os::held::InUse
@@ -3277,6 +3287,8 @@ impl PartialEq for os::build::Build
 impl PartialEq for os::build::ThisBuild
 impl PartialEq for os::cores::Cores
 impl PartialEq for os::disk::Disk
+impl PartialEq for os::folder_lock::FolderHolder
+impl PartialEq for os::folder_lock::HeldFolder
 impl PartialEq for os::held::EarlierPeak
 impl PartialEq for os::held::HeldPeak
 impl PartialEq for os::held::InUse
@@ -3862,6 +3874,8 @@ impl std::fmt::Debug for os::build::BuildUnread
 impl std::fmt::Debug for os::build::ThisBuild
 impl std::fmt::Debug for os::cores::Cores
 impl std::fmt::Debug for os::disk::Disk
+impl std::fmt::Debug for os::folder_lock::FolderHolder
+impl std::fmt::Debug for os::folder_lock::HeldFolder
 impl std::fmt::Debug for os::held::EarlierPeak
 impl std::fmt::Debug for os::held::HeldPeak
 impl std::fmt::Debug for os::held::InUse
@@ -4239,6 +4253,8 @@ struct os::Unreachable, unnamed
 struct os::build::Build, unnamed
 struct os::build::BuildUnread, unnamed
 struct os::disk::Disk, unnamed
+struct os::folder_lock::FolderHolder, unnamed
+struct os::folder_lock::HeldFolder, unnamed
 struct os::held::EarlierPeak, unnamed
 struct os::held::HeldPeak, unnamed
 struct os::held::InUse, unnamed
@@ -4447,6 +4463,7 @@ variant NewsKind::BranchMended, open
 variant NewsKind::ConflictsAgain, open
 variant NewsKind::Finished, open
 variant NewsKind::FlakyTest, open
+variant NewsKind::FolderWait, open
 variant NewsKind::HandedBack, open
 variant NewsKind::HeldLong, open
 variant NewsKind::Landed, open

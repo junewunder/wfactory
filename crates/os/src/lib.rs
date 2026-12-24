@@ -11,6 +11,7 @@ mod disk;
 mod disk_use;
 mod executable;
 mod fence;
+mod folder_lock;
 mod followed;
 mod held;
 mod kept_digests;
@@ -57,6 +58,7 @@ pub use crate::fence::{
     Host, NO_OWN_NETWORK_EXIT, OWN_NETWORK_GUARD, SHARED_MEMORY, fence_refusal, fenced_command,
     hidden_by_every_fence,
 };
+pub use crate::folder_lock::{CARGO_LOCKS, FolderHolder, HeldFolder, read_held_folder};
 pub use crate::held::{
     CGROUPS, EarlierPeak, HeldPeak, InUse, MEMORY_STAT, ReadStat, WithFiles, parse_memory_stat,
 };
@@ -91,8 +93,8 @@ pub use crate::service::{
     systemd_unit_text,
 };
 pub use crate::show::{
-    IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
@@ -219,6 +221,8 @@ pub trait Os {
     }
     fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable>;
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String>;
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak>;
     fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable>;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;

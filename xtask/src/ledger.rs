@@ -49,6 +49,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "A lane's session is stopped once it has worked for its `time_limit`",
     },
     Promise {
+        name: "a-wait-for-a-build-folder-is-no-running-time",
+        opening: "The time a job is blocked on the lock of a cargo build folder",
+    },
+    Promise {
         name: "a-run-keeps-its-stack-lander",
         opening: "`up --stack-lander`, on one machine only, has a run keep the stack lander",
     },

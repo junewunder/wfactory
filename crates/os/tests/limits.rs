@@ -97,13 +97,16 @@ fn calls_to(systemctl: &str, call: impl FnOnce(&Systemd)) -> usize {
 #[test]
 fn every_read_is_asked_once_more_after_no_answer_and_waits_longer_the_second_time() {
     type Reads = fn(&Systemd) -> bool;
-    let reads: [(&str, &str, Reads); 6] = [
+    let reads: [(&str, &str, Reads); 7] = [
         ("observe", "LoadState=not-found", |os| {
             os.observe(&name()) == Observed::Absent
         }),
         ("names", "", |os| os.names("wf-").is_ok()),
         ("memory_held", "MemoryCurrent=4", |os| {
             os.memory_held(&name()) == Memory::Known { bytes: 4 }
+        }),
+        ("cpu_used", "CPUUsageNSec=4", |os| {
+            os.cpu_used(&name()) == Ok(Some(Duration::from_nanos(4)))
         }),
         ("promised", "", |os| os.promised().is_ok()),
         ("manager_answers", "Version=259", |os| {

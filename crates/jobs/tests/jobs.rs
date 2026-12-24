@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{
     Basis, CALLER_STOPPED_ASKING, CountsFiles, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended,
     Error, FIRST_IN_LINE_POLL, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId,
@@ -2893,6 +2893,14 @@ impl Os for SlowToRead {
         self.os.memory_held(name)
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<os::HeldFolder>, String> {
+        self.os.waits_for_folder(name)
+    }
+
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
         self.os.held_peak(name)
     }
@@ -3619,6 +3627,14 @@ impl Os for OneWontUnload {
         self.os.memory_held(name)
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<os::HeldFolder>, String> {
+        self.os.waits_for_folder(name)
+    }
+
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
         self.os.held_peak(name)
     }
@@ -4049,6 +4065,175 @@ fn the_disk_floor_never_asks_for_a_rounded_size_already_free() {
     assert!(
         text.contains("3.1 GiB free") && text.contains("at least 5% (about 3.1 GiB)"),
         "give the percentage when rounding hides the shortage: {text}"
+    );
+}
+
+fn held(folder: &str, pid: u32, job: Option<&JobName>) -> os::HeldFolder {
+    os::HeldFolder {
+        folder: PathBuf::from(folder),
+        holder: Some(os::FolderHolder {
+            pid,
+            job: job.cloned(),
+        }),
+    }
+}
+
+fn runs(jobs: &mut Jobs<'_>, fixture: &Fixture, second: i64) -> Job {
+    let job = jobs
+        .launch(&fixture.request(), "owner", at(second))
+        .unwrap();
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 42,
+            memory_in_use: None,
+        },
+    );
+    jobs.observe(job.id, at(second)).unwrap()
+}
+
+#[test]
+fn a_wait_for_a_build_folder_is_kept_with_its_holder_and_is_no_part_of_a_runs_length() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let builds = runs(&mut jobs, &fixture, 0);
+    let other_factorys = JobName::new("wf-0ther-7").unwrap();
+    let waits = runs(&mut jobs, &fixture, 0);
+    let looks = |jobs: &mut Jobs<'_>, seen, second| {
+        fixture.os.set_waits_for_folder(&waits.name, seen);
+        jobs.observe(waits.id, at(second)).unwrap();
+        jobs.folder_wait(waits.id).unwrap()
+    };
+
+    let first = looks(
+        &mut jobs,
+        Ok(Some(held("/t/debug", 5, Some(&builds.name)))),
+        10,
+    )
+    .unwrap();
+    assert_eq!(
+        first,
+        jobs::FolderWait {
+            job: waits.id,
+            folder: PathBuf::from("/t/debug"),
+            held_by: format!("job {} (`make check`)", builds.id),
+            holder: Some(builds.id),
+            since: at(10),
+        }
+    );
+    let unnamed = os::HeldFolder {
+        folder: PathBuf::from("/t/debug"),
+        holder: None,
+    };
+    assert_eq!(looks(&mut jobs, Ok(Some(unnamed)), 20), Some(first.clone()));
+    let other_writer = rusqlite::Connection::open(fixture.path()).unwrap();
+    other_writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let same = Ok(Some(held("/t/debug", 5, Some(&builds.name))));
+    assert_eq!(
+        looks(&mut jobs, same, 25),
+        Some(first.clone()),
+        "a look that sees nothing new writes nothing, so it waits for no writer"
+    );
+    drop(other_writer);
+    assert_eq!(
+        looks(&mut jobs, Err(String::from("no /proc/locks")), 30),
+        Some(first.clone()),
+        "a look that could not read the locks ends no wait"
+    );
+    let handed = looks(
+        &mut jobs,
+        Ok(Some(held("/t/debug", 6, Some(&other_factorys)))),
+        40,
+    )
+    .unwrap();
+    assert_eq!(
+        handed.held_by,
+        "wf-0ther-7, which this factory did not start"
+    );
+    assert_eq!((handed.holder, handed.since), (None, at(10)));
+    assert_eq!(jobs.folder_waits().unwrap(), [handed]);
+    assert_eq!(
+        jobs.waited_for_folders(waits.id, at(50)).unwrap(),
+        SignedDuration::from_secs(40),
+        "a wait still open counts up to now"
+    );
+    assert_eq!(looks(&mut jobs, Ok(None), 60), None);
+    let again = looks(&mut jobs, Ok(Some(held("/t/release", 7, None))), 70).unwrap();
+    assert_eq!(again.held_by, "process 7, outside any job wf started");
+    fixture
+        .os
+        .set(&waits.name, ended(How::Exited { code: 0 }, 100));
+    assert!(jobs.observe(waits.id, at(101)).unwrap().state.is_final());
+    assert_eq!(jobs.folder_waits().unwrap(), [], "a wait ends with its job");
+    assert_eq!(
+        jobs.waited_for_folders(waits.id, at(500)).unwrap(),
+        SignedDuration::from_secs(50 + 30)
+    );
+
+    let next = runs(&mut jobs, &fixture, 200);
+    assert_eq!(
+        jobs.lengths_of_good_runs_before(&next).unwrap(),
+        [SignedDuration::from_secs(20)],
+        "100 seconds from launch to end, 80 of them spent waiting"
+    );
+    let moves: Vec<(String, String, String)> = jobs
+        .store()
+        .transitions("folder_wait", waits.id.0)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.from, row.event, row.to))
+        .collect();
+    let moved = |from: &str, event: &str, to: &str| (from.into(), event.into(), to.into());
+    assert_eq!(
+        moves,
+        [
+            moved("not_waiting", "block", "waiting"),
+            moved("waiting", "hand_over", "waiting"),
+            moved("waiting", "unblock", "not_waiting"),
+            moved("not_waiting", "block", "waiting"),
+            moved("waiting", "unblock", "not_waiting"),
+        ]
+    );
+}
+
+#[test]
+fn a_job_that_goes_from_one_held_folder_to_another_waits_for_the_second_from_then_on() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = runs(&mut jobs, &fixture, 0);
+    for (folder, second) in [("/t/debug", 10), ("/t/release", 25)] {
+        fixture
+            .os
+            .set_waits_for_folder(&job.name, Ok(Some(held(folder, 5, None))));
+        jobs.observe(job.id, at(second)).unwrap();
+        let wait = jobs.folder_wait(job.id).unwrap().unwrap();
+        assert_eq!(
+            (wait.folder, wait.since),
+            (PathBuf::from(folder), at(second))
+        );
+    }
+    assert_eq!(
+        jobs.waited_for_folders(job.id, at(30)).unwrap(),
+        SignedDuration::from_secs(20)
+    );
+}
+
+#[test]
+fn a_command_is_shown_in_brief_without_its_later_lines() {
+    let brief = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        jobs::command_in_brief(&words)
+    };
+    assert_eq!(brief(&["cargo", "test"]), "cargo test");
+    assert_eq!(
+        brief(&["claude", "-p", "Read this\nand that"]),
+        "claude -p Read this..."
+    );
+    assert_eq!(
+        brief(&["x".repeat(200).as_str()]),
+        format!("{}...", "x".repeat(80))
     );
 }
 
