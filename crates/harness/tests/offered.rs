@@ -192,15 +192,18 @@ fn unreadable_input_and_an_unknown_session_pass() {
 }
 
 #[test]
-fn a_call_no_guard_matches_leaves_no_state_directory_in_a_lanes_session_or_another() {
+fn a_call_no_guard_matches_leaves_no_state_directory_in_a_lanes_session_and_no_log_line_in_another()
+{
     let world = tempfile::tempdir().unwrap();
     let state = world.path().join("state");
     for step in [Some(STEP), None] {
         for command in ["cargo fmt --all", "cargo test -p lane one_test", "ls"] {
             passes(&state, step, &typed(command));
         }
+        assert_eq!(state.exists(), step.is_none());
     }
-    assert!(!state.exists());
+    assert_eq!(fired(&state), [Value::Null; 0]);
+    assert_eq!(logged(&state, "guard.failed"), [Value::Null; 0]);
 }
 
 #[test]
