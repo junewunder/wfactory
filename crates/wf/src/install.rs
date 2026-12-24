@@ -137,12 +137,8 @@ impl Install {
         Path::new(&self.manifest).with_file_name(LAUNCHER)
     }
 
-    pub fn launcher(&self) -> String {
-        let Install {
-            name,
-            manifest,
-            bin,
-        } = self;
+    fn releases(&self) -> Vec<String> {
+        let Install { manifest, bin, .. } = self;
         let mut releases = vec![format!("target/release/{bin}")];
         if let Some(crate_dir) = Path::new(manifest)
             .parent()
@@ -150,6 +146,42 @@ impl Install {
         {
             releases.push(format!("{}/target/release/{bin}", crate_dir.display()));
         }
+        releases
+    }
+
+    pub(crate) fn builds_in_the_launchers_order(
+        &self,
+        checkout: Option<&Path>,
+        main: Option<&Path>,
+        state_dir: &Path,
+    ) -> Vec<PathBuf> {
+        let releases_of = |checkout: Option<&Path>| {
+            newest_first(checkout.into_iter().flat_map(|checkout| {
+                self.releases()
+                    .into_iter()
+                    .map(|release| checkout.join(release))
+            }))
+        };
+        let runs_copies = std::fs::read_dir(state_dir.join("run"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|folder| folder.path().join(&self.bin));
+        let mut builds = releases_of(checkout);
+        for build in releases_of(main)
+            .into_iter()
+            .chain(newest_first(runs_copies))
+        {
+            if !builds.contains(&build) {
+                builds.push(build);
+            }
+        }
+        builds
+    }
+
+    pub fn launcher(&self) -> String {
+        let Install { name, bin, .. } = self;
+        let releases = self.releases();
         let of_main = releases
             .iter()
             .map(|release| format!("\"$main\"/{release}"))
@@ -337,6 +369,17 @@ impl Install {
             run: format!("{} mcp --install", self.name),
         })
     }
+}
+
+fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut dated: Vec<(SystemTime, PathBuf)> = builds
+        .filter_map(|build| {
+            let file = build.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((file.modified().ok()?, build))
+        })
+        .collect();
+    dated.sort_by(|a, b| b.cmp(a));
+    dated.into_iter().map(|(_, build)| build).collect()
 }
 
 const BUILT_OF: [&str; 3] = ["*.rs", "*.toml", "Cargo.lock"];

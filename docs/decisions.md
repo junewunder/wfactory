@@ -1328,8 +1328,18 @@ So the unit stays queued, is not claimable while the job runs, and says which jo
 ### The session's name lock is the right to its owner jobs
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused.
-The holder takes over the session's live jobs; a server without it reaches only its own.
+The holder takes over the session's live jobs; a server without it reaches only its own and those of the servers it replaced in place.
 The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
+
+### At a moved store the session's server is replaced in its own process
+
+Claude Code restarts a server only in a headless session; elsewhere it stays failed until someone reconnects it.
+So the process becomes the next build, on the same pipes, and hands over the waiting call and all it had read past it.
+A parent passing messages on would keep the old build alive.
+A replaced process cannot come back, so each build is first started up to the point of serving, and one that fails later sends the old server's refusal.
+Builds are tried in the launcher's order, for its reason.
+A call the store moves under is refused, not repeated, since part of it may be done.
+Lane sessions keep the exit: their app restarts the server.
 
 ### Whoever waits for disk space frees it
 

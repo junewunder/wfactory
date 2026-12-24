@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod newer_build;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
+use newer_build::MovedStore;
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -1505,6 +1508,47 @@ fn a_unit_held_when_a_server_ends_leaves_its_calls_to_the_submit_through_the_nex
     assert_eq!(
         sessions_and_calls_by_kind(&session.factory),
         json!([["notes", 1, 2], ["owner-session", 1, 2]])
+    );
+}
+
+#[test]
+fn a_unit_held_when_the_store_moves_stays_the_sessions_and_its_next_submit_lands_it() {
+    let mut session = ClaudeSession::new();
+    let id = session.factory.add_notes();
+    let mut mcp = session.server();
+    session.runs("git log");
+    let tree = session.takes(&mut mcp, id);
+    session.runs("cat notes.txt");
+    let store = MovedStore::of(&session.factory.root.join(".wf"));
+    store.has_a_newer_build();
+    store.moves();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        mcp.child.try_wait().unwrap().is_none(),
+        "the server stays up while its unit's program finds the store moved"
+    );
+    commit_notes(&tree, "done\n");
+    session.calls("mcp__wf__submit", json!({"outcome": "done"}));
+    mcp.next_id += 1;
+    let submit = json!({"name": "submit", "arguments": {"outcome": "done", "report": "wrote done", "wait_seconds": 120}});
+    mcp.send(
+        &json!({"jsonrpc": "2.0", "id": mcp.next_id, "method": "tools/call", "params": submit}),
+    );
+    let mut lines = [String::new(), String::new()];
+    for line in &mut lines {
+        mcp.stdout.read_line(line).unwrap();
+    }
+    assert!(
+        lines[0].contains("notifications/tools/list_changed"),
+        "{lines:?}"
+    );
+    assert!(lines[1].contains("landed"), "{lines:?}");
+    assert_eq!(session.factory.unit(id)["state"], "done");
+    mcp.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 2]]),
+        "each call is counted once, by the server before the move or the one after it"
     );
 }
 
