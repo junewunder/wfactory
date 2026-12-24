@@ -242,6 +242,7 @@ field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
 field FlakyTest::test: String
 field FlakyTest::times: u32
+field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
@@ -1689,6 +1690,7 @@ fn Gathered::bytes(&self) -> usize, in impl Gathered
 fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
+fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
 fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
@@ -1696,6 +1698,7 @@ fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
+fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
