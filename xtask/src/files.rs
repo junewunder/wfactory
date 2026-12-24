@@ -94,7 +94,7 @@ pub mod tests {
         fs::write(root.join(".gitignore"), "private/\ntarget\n")?;
         for path in [
             "AGENTS.md",
-            "docs/decisions.md",
+            "docs/harness.md",
             "notes.md",
             "private/names.md",
             "target/doc.md",
@@ -106,7 +106,7 @@ pub mod tests {
             }
             fs::write(path, "x")?;
         }
-        git(root, &["add", "AGENTS.md", "docs/decisions.md"])?;
+        git(root, &["add", "AGENTS.md", "docs/harness.md"])?;
         let found: Vec<PathBuf> = with_extension(root, "md")?
             .into_iter()
             .map(|path| path.strip_prefix(root).map(Path::to_path_buf))
@@ -115,7 +115,7 @@ pub mod tests {
             found,
             vec![
                 PathBuf::from("AGENTS.md"),
-                PathBuf::from("docs/decisions.md"),
+                PathBuf::from("docs/harness.md"),
                 PathBuf::from("notes.md"),
             ]
         );

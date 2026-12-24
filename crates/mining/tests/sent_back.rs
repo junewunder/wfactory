@@ -293,7 +293,7 @@ fn a_gates_message_groups_whatever_paths_numbers_and_quoted_text_it_holds() {
         )
     };
     let mut journal = Journal::of_units(2);
-    journal.fails(1, &long("docs/decisions.md", "An issue's end", 164));
+    journal.fails(1, &long("docs/harness.md", "An issue's end", 164));
     journal.fails(2, &long("AGENTS.md", "It's \\\"one\\\"", 121));
     assert_eq!(
         journal.rows(),
@@ -324,7 +324,7 @@ fn a_failed_lint_counts_under_its_own_message_and_not_under_the_hint_after_it() 
     assert_eq!(
         titles(sample),
         [
-            "gate: docs lint: <path>: <text> is <n> words, over the <n> an entry may hold: keep the reason, cut the rest."
+            "gate: docs lint: <path> is <n> words, over the <n> it may hold: it is read on every turn. Turn a rule into a check to make room."
         ],
         "the gate must end its error with a blank line before it says anything else: see told in xtask/src/main.rs"
     );
