@@ -231,7 +231,7 @@ pub use crate::needed_checks::{
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
-pub use crate::owner::OwnerScope;
+pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::pictures::{

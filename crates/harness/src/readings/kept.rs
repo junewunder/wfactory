@@ -16,6 +16,7 @@ const GRADE: &str = "grade-";
 const ENDING: &str = ".json";
 const OF_UNIT: &str = "unit-";
 const PARTIAL: &str = "partial";
+const PARTIAL_ENDING: &str = ".partial";
 pub const FORGOTTEN: &str = "it was forgotten on request with facts forget";
 
 pub const READINGS: Place = Place {
@@ -131,7 +132,7 @@ impl Readings {
     }
 
     pub fn drop_grades(&self) -> Result<(), String> {
-        for name in self.names(GRADE)? {
+        for name in self.names(GRADE, ENDING)? {
             std::fs::remove_file(self.folder.join(&name))
                 .map_err(|error| self.failed(&format!("remove {name} from"), &error))?;
         }
@@ -139,7 +140,7 @@ impl Readings {
     }
 
     fn all<T: DeserializeOwned>(&self, starts: &str) -> Result<Vec<T>, String> {
-        self.names(starts)?
+        self.names(starts, ENDING)?
             .iter()
             .map(|name| {
                 serde_json::from_str(&self.read(name)?).map_err(|error| {
@@ -149,7 +150,7 @@ impl Readings {
             .collect()
     }
 
-    fn names(&self, starts: &str) -> Result<Vec<String>, String> {
+    fn names(&self, starts: &str, ends: &str) -> Result<Vec<String>, String> {
         let names = std::fs::read_dir(&self.folder)
             .and_then(|entries| {
                 entries
@@ -160,7 +161,7 @@ impl Readings {
         Ok(names
             .into_iter()
             .flatten()
-            .filter(|name| name.starts_with(starts) && name.ends_with(ENDING))
+            .filter(|name| name.starts_with(starts) && name.ends_with(ends))
             .collect())
     }
 
@@ -187,6 +188,12 @@ impl Readings {
     }
 }
 
+fn session_named_before_its_answer(written: &str) -> Option<String> {
+    let (_, named) = written.split_once("\"session\": \"")?;
+    let (session, _) = named.split_once('"')?;
+    Some(session.to_owned())
+}
+
 fn all_kept(state_dir: &Path) -> anyhow::Result<Vec<(Readings, UnitId)>> {
     let folder = state_dir.join(DIRECTORY);
     if !folder.try_exists()? {
@@ -207,6 +214,7 @@ fn all_kept(state_dir: &Path) -> anyhow::Result<Vec<(Readings, UnitId)>> {
 }
 
 struct InHand {
+    cut_off: Vec<(PathBuf, Held)>,
     grades: Vec<(PathBuf, Held)>,
     answers: Vec<(Kept, Held)>,
 }
@@ -218,6 +226,7 @@ impl Readings {
             let read = kept.iter().find(|kept| kept.reader == reader)?;
             read.session.clone()
         };
+        let cut_off = self.cut_off(unit, &session_of)?;
         let mut grades = Vec::new();
         for grade in self.grades().map_err(anyhow::Error::msg)? {
             let path = self.file(GRADE, grade.reader);
@@ -241,7 +250,41 @@ impl Readings {
                 answers.push((kept, held));
             }
         }
-        Ok(InHand { grades, answers })
+        Ok(InHand {
+            cut_off,
+            grades,
+            answers,
+        })
+    }
+
+    fn cut_off(
+        &self,
+        unit: UnitId,
+        session_of: &dyn Fn(u32) -> Option<String>,
+    ) -> anyhow::Result<Vec<(PathBuf, Held)>> {
+        let mut cut_off = Vec::new();
+        for starts in [READER, GRADE] {
+            for name in self
+                .names(starts, PARTIAL_ENDING)
+                .map_err(anyhow::Error::msg)?
+            {
+                let path = self.folder.join(&name);
+                let written = match std::fs::read(&path) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    read => read.with_context(|| format!("cannot read {}", path.display()))?,
+                };
+                let session = session_named_before_its_answer(&String::from_utf8_lossy(&written));
+                let reader = name
+                    .strip_prefix(starts)
+                    .and_then(|name| name.strip_suffix(PARTIAL_ENDING)?.parse().ok());
+                let its_reader = reader.and_then(session_of);
+                let sessions = session.into_iter().chain(its_reader).collect();
+                if let Some(held) = Held::of_file(&path, sessions, Some(unit.0))? {
+                    cut_off.push((path, held));
+                }
+            }
+        }
+        Ok(cut_off)
     }
 
     fn file(&self, starts: &str, reader: u32) -> PathBuf {
@@ -252,7 +295,12 @@ impl Readings {
 fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
     let mut held = Vec::new();
     for (readings, unit) in all_kept(state_dir)? {
-        let InHand { grades, answers } = readings.in_hand(unit)?;
+        let InHand {
+            cut_off,
+            grades,
+            answers,
+        } = readings.in_hand(unit)?;
+        held.extend(cut_off.into_iter().map(|(_, held)| held));
         held.extend(grades.into_iter().map(|(_, held)| held));
         held.extend(answers.into_iter().map(|(_, held)| held));
     }
@@ -261,8 +309,12 @@ fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
 
 fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
     for (readings, unit) in all_kept(state_dir)? {
-        let InHand { grades, answers } = readings.in_hand(unit)?;
-        for (path, _) in grades.iter().filter(|(_, held)| goes(held)) {
+        let InHand {
+            cut_off,
+            grades,
+            answers,
+        } = readings.in_hand(unit)?;
+        for (path, _) in cut_off.iter().chain(&grades).filter(|(_, held)| goes(held)) {
             std::fs::remove_file(path)
                 .with_context(|| format!("cannot remove {}", path.display()))?;
         }

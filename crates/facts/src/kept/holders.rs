@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::launches::Launches;
 use super::whose::Whose;
 use super::{Held, open};
 
@@ -24,14 +25,21 @@ impl Holders {
             return Ok(holders);
         };
         let whose = Whose::read(&opened)?;
-        for row in opened.reader.query(JOBS_THAT_RUN)?.rows {
-            for session in row
-                .first()
-                .and_then(Value::as_i64)
-                .map(|job| whose.of_job(job))
-                .into_iter()
-                .flatten()
-            {
+        let launches = Launches::read(&opened, &whose)?;
+        let running = opened.reader.query(JOBS_THAT_RUN)?.rows;
+        for job in running.iter().filter_map(|row| row.first()?.as_i64()) {
+            for (_, sessions) in launches.of_job(job) {
+                let why = format!(
+                    "job {job}, started by it or for its unit, had not ended when wf last looked, and job observe {job} looks again"
+                );
+                let started = sessions
+                    .iter()
+                    .map(|session| (session.clone(), why.clone()));
+                holders.sessions.extend(started);
+            }
+        }
+        for job in running.iter().filter_map(|row| row.first()?.as_i64()) {
+            for session in whose.of_job(job) {
                 holders
                     .sessions
                     .insert(session, String::from("it still runs"));

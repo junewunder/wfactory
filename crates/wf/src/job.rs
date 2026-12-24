@@ -41,6 +41,7 @@ pub fn execute(
     memory_reserve: u64,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    let _asked_by = span_naming_the_session().entered();
     let now = clock();
     let os = Systemd::new();
     let mut store = open_store(state_dir, now)?;
@@ -166,6 +167,15 @@ pub fn execute(
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn span_naming_the_session() -> tracing::Span {
+    let var = |name: &str| std::env::var(name).ok();
+    let lane::SessionIds {
+        session, thread, ..
+    } = lane::SessionIds::of(var);
+    let unit = var(lane::WF_UNIT).and_then(|unit| unit.parse::<i64>().ok());
+    tracing::info_span!("job_command", unit, session, thread)
 }
 
 pub struct Asking<'a> {

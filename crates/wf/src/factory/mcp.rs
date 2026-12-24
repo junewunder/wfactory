@@ -235,6 +235,7 @@ impl Factory {
         tracing::info!(
             name: "mcp.owner_session_started",
             owner_session,
+            holder = lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
             opened_session = opened_session.map(|opened| opened.0),
             checkout = %checkout.display(),
             state_dir = %state_dir.display(),

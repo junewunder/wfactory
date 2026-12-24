@@ -534,6 +534,7 @@ fn what_is_kept_is_listed_by_place_and_goes_by_itself_only_where_a_factory_says_
             ("copied-calls", 3, false),
             ("logged-words", 0, true),
             ("session-output", 1, false),
+            ("job-output", 0, false),
             ("lane-output", 0, true),
             ("prompts", 0, true),
             ("follow-ups", 2, true),
@@ -559,7 +560,10 @@ fn a_session_nobody_knows_is_refused_with_where_to_look() {
 }
 
 const PROMPTED: &str = "You are reviewing this work";
-const STORE_OF_THE_UNITS_OWN_RECORDS: &str = wf::DATABASE_FILE;
+
+fn is_of_the_store(file: &str) -> bool {
+    file.starts_with(wf::DATABASE_FILE)
+}
 
 struct Lanes {
     github: GitHub,
@@ -622,17 +626,17 @@ impl Lanes {
         succeeds(self.facts(&["forget", "--session", session]));
     }
 
-    fn bytes_kept_in(&self, place: &str) -> u64 {
+    fn kept_in(&self, place: &str) -> Value {
         let kept = answers(self.facts(&["kept", "--json"]));
         let places = kept["places"].as_array().unwrap();
         let found = places.iter().find(|found| found["place"] == place);
-        found.unwrap()["bytes"].as_u64().unwrap()
+        found.unwrap().clone()
     }
 
     fn files_with(&self, mark: &str) -> Vec<String> {
         files_with(&self.state(), mark)
             .into_iter()
-            .filter(|file| !file.starts_with(STORE_OF_THE_UNITS_OWN_RECORDS))
+            .filter(|file| !is_of_the_store(file))
             .collect()
     }
 
@@ -679,8 +683,10 @@ fn a_launched_sessions_prompt_and_report_are_in_no_file_but_the_store_once_it_is
     for mark in [MARK, PROMPTED, OTHERS_MARK] {
         assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
     }
-    for place in ["logged-words", "prompts"] {
-        assert_eq!(lanes.bytes_kept_in(place), 0, "{place}");
+    assert_eq!(lanes.kept_in("prompts")["bytes"], 0);
+    for place in ["logged-words", "job-output"] {
+        let kept = lanes.kept_in(place);
+        assert_eq!(kept["sessions"], 0, "{kept}");
     }
     let left = support::logged(&lanes.state(), "job.launched");
     assert_eq!(left.len(), launched, "when each job ran stays");
@@ -967,6 +973,11 @@ fn a_forgotten_reading_leaves_its_folder_and_the_readings_say_so() {
     let of_its_grade: Value =
         serde_json::from_slice(&std::fs::read(kept("grade-1.json")).unwrap()).unwrap();
     assert_eq!(files_with(&lanes.state().join("readings"), MARK).len(), 4);
+    for name in ["reader-1", "grade-1"] {
+        let whole = std::fs::read(kept(&format!("{name}.json"))).unwrap();
+        let cut_off = &whole[..whole.len() - 3];
+        std::fs::write(kept(&format!("{name}.partial")), cut_off).unwrap();
+    }
 
     lanes.forgets(&first);
 
@@ -1045,4 +1056,135 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         of("unit.attempt_not_counted"),
         [json!({"unit": unit, "attempt": attempt})]
     );
+}
+
+#[test]
+fn a_job_a_session_started_leaves_its_command_and_output_once_it_has_ended() {
+    let checkout = Checkout::new();
+    let runs = |session: Option<&str>, args: &[&str]| {
+        let mut command = checkout.wfactory(&["--json", "job"]);
+        command.args(args);
+        if let Some(session) = session {
+            command.env(lane::CLAUDE_SESSION_VAR, session);
+        }
+        command
+    };
+    let starts = |session: Option<&str>, mark: &str| {
+        let says = format!("echo {mark}");
+        let start = ["start", "--", "sh", "-c", &says];
+        answers(runs(session, &start))["id"].to_string()
+    };
+    let kept_with = |mark: &str| {
+        let mut files = checkout.files_with(mark);
+        files.retain(|file| !is_of_the_store(file));
+        files
+    };
+    let of_a_session = starts(Some(OWNERS), MARK);
+    let too_large = ["start", "--memory-needed", "1000000G", "--", "echo", MARK];
+    let refused = runs(Some(OWNERS), &too_large).output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let of_a_shell = starts(None, OTHERS_MARK);
+
+    let not_yet = checkout.refuses_to_forget(&["--session", OWNERS]);
+    let look_again = format!("job observe {of_a_session}");
+    assert!(not_yet.contains(&look_again), "{not_yet}");
+    for job in [&of_a_session, &of_a_shell] {
+        succeeds(runs(None, &["wait", job, "--timeout", "1m"]));
+    }
+    for (mark, job) in [(MARK, &of_a_session), (OTHERS_MARK, &of_a_shell)] {
+        let output = format!("jobs/{job}.out");
+        let files = kept_with(mark);
+        assert!(files.contains(&output), "no {output} in {files:?}");
+    }
+    assert_eq!(support::logged(&checkout.state(), "job.refused").len(), 1);
+
+    checkout.forget(&["--session", OWNERS]);
+
+    assert_eq!(kept_with(MARK), [""; 0]);
+    assert_eq!(kept_with(OTHERS_MARK).len(), 2, "its log and its output");
+
+    checkout.forget(&["--all"]);
+
+    assert_eq!(kept_with(OTHERS_MARK), [""; 0]);
+}
+
+#[test]
+fn what_a_failed_gate_and_a_job_the_session_read_printed_leaves_with_the_session() {
+    let github = GitHub::with_a_ready_issue();
+    let world = &github.world;
+    let build = ["cargo", "build", "--workspace", "--all-targets"];
+    world.installs("cargo", "exit 0");
+    github.remembers_the_memory_of(&build);
+    world.gate_first(&format!(
+        "if [ \"$1\" = build ]; then echo {OTHERS_MARK}; exit 0; fi\necho {MARK}"
+    ));
+    world.gate_needs_lines(2);
+    let start = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "start_job", "arguments": {"name": "build"}}});
+    let read_it = r#"job=$(grep -o 'job [0-9][0-9]*' "$answers" | head -n 1 | cut -d ' ' -f 2)
+echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","arguments":{"id":'"$job"',"wait_seconds":60}}}' | "$wf" mcp >> "$answers"
+echo hello >> greeting.txt"#;
+    let answers_at = world.at("answers").display().to_string();
+    github.sessions_ask_their_server(&[start], &format!("answers='{answers_at}'\n{read_it}"));
+    let lanes = Lanes { github };
+    lanes.github.works_the_issue();
+    lanes.github.lands_what_is_finished();
+    let answered = format!("{:?}", lanes.github.answers_of_their_server());
+    assert!(answered.contains(OTHERS_MARK), "{answered}");
+    let prompts = lanes.github.world.prompts();
+    assert!(prompts[1].1.contains(MARK), "{prompts:#?}");
+    for mark in [MARK, OTHERS_MARK] {
+        let before = lanes.files_with(mark);
+        assert!(
+            before.iter().any(|file| file.starts_with(lane::JOBS_DIR)),
+            "{before:?}"
+        );
+    }
+
+    lanes.forgets(&lanes.ended("session.ended")[0]);
+
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(lanes.files_with(mark), [""; 0], "{mark}");
+    }
+}
+
+#[test]
+fn what_jobs_of_a_persons_session_and_gates_of_a_stack_printed_goes_with_whose_they_were() {
+    let checkout = Checkout::new();
+    let store = Connection::open(checkout.state().join(wf::DATABASE_FILE)).unwrap();
+    store
+        .execute(
+            "INSERT INTO fence (unit, repo, issue, claim, pull_request, url, at) VALUES (?1, 'o/r', 42, ?2, 6, 'u', 0)",
+            params![LANES_UNIT, "a".repeat(40)],
+        )
+        .unwrap();
+    drop(store);
+    let runs = |job: i64, tag: &str, mark: &str| {
+        let output = jobs::output_in(&checkout.state().join(lane::JOBS_DIR), jobs::JobId(job));
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(output, mark).unwrap();
+        tracing::info!(name: "job.launched", machine = "job", id = job, name = format!("wf-1-{job}"), tag, actor = "owner", argv = format!("[\"{mark}\"]"), "job.launched");
+        tracing::debug!(name: "os.run", command = format!("systemd-run --user --unit wf-1-{job} --quiet -- {mark}"), code = 0, "os.run");
+        tracing::info!(name: "job.ended", machine = "job", id = job, "job.ended");
+    };
+    checkout.log(|| {
+        let holder = format!("{}{OWNERS}", lane::CLAUDE_HOLDER_PREFIX);
+        tracing::info!(name: "mcp.owner_session_started", owner_session = "0193abc", holder, "mcp.owner_session_started");
+        runs(90, "o0193abc.j2.r1.l60000", MARK);
+        tracing::info!(name: "session.ended", unit = LANES_UNIT, attempt = 1, job = LANES_JOB, session = LANES, "session.ended");
+        let gate = tracing::info_span!("stack_lander.gate", pull_requests = ?[6, 7]);
+        gate.in_scope(|| runs(91, &format!("{}run1:head:0", lane::STACK_GATE_TAG), OTHERS_MARK));
+        runs(92, "run1.m1.n1", "a-lane-of-up");
+    });
+
+    checkout.forget(&["--session", OWNERS]);
+
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+    let left = checkout.files_with(OTHERS_MARK);
+    assert!(left.contains(&String::from("jobs/91.out")), "{left:?}");
+
+    checkout.forget(&["--session", LANES]);
+
+    assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
+    checkout.forget(&["--all"]);
+    assert!(!checkout.files_with("a-lane-of-up").is_empty());
 }

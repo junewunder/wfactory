@@ -3,14 +3,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::launches::{Launches, OfWhom};
 use super::whose::Whose;
-use super::{Goes, Held, Opened, Place, open};
+use super::{Goes, Held, Place, open};
 use crate::logged::from_micros;
 
 pub const LOGGED_WORDS: Place = Place {
     name: "logged-words",
     path: "log.db",
-    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions",
+    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions. Also the command of each other job",
     typed_by_a_person: true,
     count,
     remove,
@@ -72,42 +73,10 @@ const GIVES_A_TEXT: [&str; 9] = [
 const STEPS_OF_A_SESSION: [&str; 2] = [lane::SESSION_STEP, lane::REVIEW_STEP];
 const UNIT_MACHINE: &str = "unit";
 
-const SPANS: &str = "
-SELECT id, parent, COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')),
-  CASE name WHEN 'step' THEN json_extract(fields, '$.kind') END
-FROM span ORDER BY id";
-
-#[derive(Clone, Default)]
-struct Around {
-    unit: Option<i64>,
-    step: Option<String>,
-}
-
 struct Quote {
     event: i64,
     fields: &'static [&'static str],
-    held: Held,
-}
-
-fn spans(opened: &Opened) -> anyhow::Result<HashMap<i64, Around>> {
-    let mut spans: HashMap<i64, Around> = HashMap::new();
-    for row in opened.reader.query(SPANS)?.rows {
-        let [id, parent, unit, step] = row.as_slice() else {
-            continue;
-        };
-        let outside = parent
-            .as_i64()
-            .and_then(|parent| spans.get(&parent).cloned())
-            .unwrap_or_default();
-        if let Some(id) = id.as_i64() {
-            let around = Around {
-                unit: unit.as_i64().or(outside.unit),
-                step: step.as_str().map(str::to_owned).or(outside.step),
-            };
-            spans.insert(id, around);
-        }
-    }
-    Ok(spans)
+    held: Vec<Held>,
 }
 
 fn rows_wanted() -> String {
@@ -163,7 +132,7 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
         return Ok(Vec::new());
     };
     let whose = Whose::read(&opened)?;
-    let spans = spans(&opened)?;
+    let launches = Launches::read(&opened, &whose)?;
     let mut asked_by: HashMap<i64, i64> = HashMap::new();
     let mut quotes = Vec::new();
     for row in opened.reader.query(&rows_wanted())?.rows {
@@ -198,49 +167,78 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
         if bytes == 0 {
             continue;
         }
-        let around = span.as_i64().and_then(|span| spans.get(&span));
-        let its_job = number(&fields, "id")
-            .filter(|_| name.starts_with("job."))
-            .and_then(|job| whose.jobs.get(&job));
+        let around = launches.around(span);
+        let its_job = if name == "os.run" {
+            let command = fields.get("command").and_then(Value::as_str);
+            command.and_then(|command| launches.job_started_by(command))
+        } else {
+            number(&fields, "id").filter(|_| name.starts_with("job."))
+        };
+        let its_session = its_job.and_then(|job| whose.jobs.get(&job));
         let unit = unit_named_in(&fields)
             .or_else(|| asked_by.get(&question?).copied())
             .or_else(|| around.and_then(|around| around.unit))
-            .or_else(|| its_job.and_then(|job| job.attempt).map(|(unit, _)| unit));
-        let sessions = if name == CONFLICT_MOVED {
-            whose.of_settled_conflict(event)
-        } else {
-            unit.map_or_else(Vec::new, |unit| whose.of_unit(unit))
-        };
-        let starts_a_session = its_job.is_some()
+            .or_else(|| {
+                its_session
+                    .and_then(|job| job.attempt)
+                    .map(|(unit, _)| unit)
+            });
+        let starts_a_session = its_session.is_some()
             || around
                 .and_then(|around| around.step.as_deref())
                 .is_some_and(|step| STEPS_OF_A_SESSION.contains(&step));
-        let quotes_a_session = if LAUNCHES.contains(&name.as_str()) {
-            starts_a_session
-        } else if name == CONFLICT_MOVED {
-            !sessions.is_empty()
+        let of_unit = || unit.map_or_else(Vec::new, |unit| whose.of_unit(unit));
+        let of: Vec<OfWhom> = if name == CONFLICT_MOVED {
+            let sessions = whose.of_settled_conflict(event);
+            let settled_by_one = !sessions.is_empty();
+            settled_by_one
+                .then_some((unit, sessions))
+                .into_iter()
+                .collect()
+        } else if !LAUNCHES.contains(&name.as_str()) {
+            match unit {
+                Some(unit) if whose.a_session_ran_for(unit) => vec![(Some(unit), of_unit())],
+                Some(_) => Vec::new(),
+                None => around
+                    .map(|around| around.sessions(&whose))
+                    .filter(|sessions| !sessions.is_empty())
+                    .map(|sessions| (None, sessions))
+                    .into_iter()
+                    .collect(),
+            }
+        } else if starts_a_session {
+            let of_it = match (unit, its_job) {
+                (None, Some(job)) => whose.of_job(job),
+                _ => of_unit(),
+            };
+            vec![(unit, of_it)]
+        } else if let Some(job) = its_job {
+            launches.of_job(job).to_vec()
+        } else if name == "os.run" {
+            Vec::new()
         } else {
-            unit.is_some_and(|unit| whose.a_session_ran_for(unit))
+            launches.of_whom(fields.get("tag").and_then(Value::as_str), around)
         };
-        if quotes_a_session {
-            let at = Some(from_micros(at.as_i64().unwrap_or_default())?);
-            quotes.push(Quote {
-                event,
-                fields: words,
-                held: Held {
-                    sessions,
-                    unit,
-                    first: at,
-                    last: at,
-                    bytes: bytes as u64,
-                },
-            });
+        if of.is_empty() {
+            continue;
         }
+        let at = Some(from_micros(at.as_i64().unwrap_or_default())?);
+        let mut bytes = bytes as u64;
+        let held = of.into_iter().map(|(unit, sessions)| Held {
+            sessions,
+            unit,
+            first: at,
+            last: at,
+            bytes: std::mem::take(&mut bytes),
+        });
+        quotes.push(Quote {
+            event,
+            fields: words,
+            held: held.collect(),
+        });
     }
     Ok(quotes)
 }
-
-type OfWhom = (Option<i64>, Vec<String>);
 
 fn of_whom(held: &Held) -> OfWhom {
     (held.unit, held.sessions.clone())
@@ -265,7 +263,7 @@ fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
 
 fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
     let quotes = quotes(state_dir)?;
-    Ok(together(quotes.into_iter().map(|quote| quote.held)))
+    Ok(together(quotes.into_iter().flat_map(|quote| quote.held)))
 }
 
 fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
@@ -274,7 +272,7 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
         return Ok(());
     }
     let quotes = quotes(state_dir)?;
-    let whole = together(quotes.iter().map(|quote| quote.held.clone()));
+    let whole = together(quotes.iter().flat_map(|quote| quote.held.clone()));
     let going: Vec<OfWhom> = whole
         .iter()
         .filter(|held| goes(held))
@@ -282,7 +280,10 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
         .collect();
     let cuts: Vec<(i64, &[&str])> = quotes
         .iter()
-        .filter(|quote| going.contains(&of_whom(&quote.held)))
+        .filter(|quote| {
+            let mut held = quote.held.iter();
+            held.any(|held| going.contains(&of_whom(held)))
+        })
         .map(|quote| (quote.event, quote.fields))
         .collect();
     Ok(logdb::cut(&log, &cuts)?)

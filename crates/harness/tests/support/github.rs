@@ -48,7 +48,7 @@ impl GitHub {
         world.installs("cargo", &world.gate());
     }
 
-    fn remembers_the_memory_of(&self, argv: &[&str]) {
+    pub fn remembers_the_memory_of(&self, argv: &[&str]) {
         let world = &self.world;
         let start = [&["--json", "job", "start", "--"], argv].concat();
         let id = answers(world.usual(&start))["id"].to_string();
