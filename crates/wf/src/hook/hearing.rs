@@ -22,6 +22,7 @@ pub struct Surroundings {
     pub root: Option<PathBuf>,
     pub gh: lane::Gh,
     pub scopes: Option<lane::Scopes>,
+    pub owner_checks: Vec<lane::OwnerCheck>,
 }
 
 impl Surroundings {
@@ -33,6 +34,7 @@ impl Surroundings {
             root: self.root.clone(),
             gh: self.gh.clone(),
             scopes: self.scopes.clone(),
+            owner_checks: self.owner_checks.clone(),
             out: Output::ASIDE,
         }
     }

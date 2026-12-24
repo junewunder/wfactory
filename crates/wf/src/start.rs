@@ -14,6 +14,7 @@ pub use checkout::{BRANCH, DISTANCE, UNCOMMITTED};
 use git::{GitTime, OutOfTime};
 
 pub const DEFAULT_START_TEXT_BYTES: usize = 600;
+pub const START_TEXT: &str = "start text";
 pub(crate) const LINES_WAIT: Duration = Duration::from_millis(800);
 const LEFT_TO_ANSWER_AFTER_GIT: Duration = Duration::from_millis(100);
 

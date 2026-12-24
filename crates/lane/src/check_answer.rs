@@ -1,0 +1,255 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckAnswer {
+    Passed,
+    Failed,
+    NoVerdict,
+    AlreadyPassed,
+    Running,
+    NotStarted,
+}
+
+impl CheckAnswer {
+    pub fn of_logged(verdict: &str, job: Option<i64>) -> Option<CheckAnswer> {
+        Some(match verdict {
+            "pass" => CheckAnswer::Passed,
+            "fail" => CheckAnswer::Failed,
+            "no_verdict" if job.is_none() => CheckAnswer::NotStarted,
+            "no_verdict" => CheckAnswer::NoVerdict,
+            "already_passed" => CheckAnswer::AlreadyPassed,
+            "running" => CheckAnswer::Running,
+            "waiting_for_room" | "waiting_for_kept" | "waiting_for_build" | "building" => {
+                CheckAnswer::NotStarted
+            }
+            _ => return None,
+        })
+    }
+
+    pub fn in_words(said: &str) -> Option<CheckAnswer> {
+        let (_, after_the_name) = said.strip_prefix("the check ")?.split_once(' ')?;
+        let begins = |words: &str| after_the_name.starts_with(words);
+        Some(if begins("passed.") {
+            CheckAnswer::Passed
+        } else if begins("failed: ") {
+            CheckAnswer::Failed
+        } else if begins("gave no verdict and did not run: ") || begins("has not started: ") {
+            CheckAnswer::NotStarted
+        } else if begins("gave no verdict: ") {
+            CheckAnswer::NoVerdict
+        } else if begins("was not run: it already passed") {
+            CheckAnswer::AlreadyPassed
+        } else if begins("is still running: ") {
+            CheckAnswer::Running
+        } else {
+            return None;
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::{SignedDuration, Timestamp};
+    use jobs::{DiskSpace, JobId, NoRoom, Room};
+    use tracker::UnitId;
+
+    use super::CheckAnswer;
+    use crate::check::Judged;
+    use crate::owner_check::{EarlierRun, OwnerCheckRun};
+    use crate::session_build::WrittenBy;
+    use crate::tools::CheckRun;
+
+    const JOB: JobId = JobId(7);
+    const RAN: SignedDuration = SignedDuration::from_secs(5);
+    const AT: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn judged() -> [Judged; 3] {
+        [
+            Judged::Pass,
+            Judged::Fail {
+                exit: Some(1),
+                why: String::from("exit 1"),
+            },
+            Judged::NoVerdict {
+                why: String::from("could not run"),
+            },
+        ]
+    }
+
+    fn no_room() -> Box<NoRoom> {
+        Box::new(NoRoom {
+            needed: None,
+            expected: None,
+            slots: vec![String::from("full")],
+            room: Room {
+                disk: DiskSpace::Unknown {
+                    why: String::from("not read"),
+                },
+                available: os::Memory::Unknown {
+                    why: String::from("not read"),
+                },
+                reserve: 0,
+                promised: Vec::new(),
+                slots: Vec::new(),
+                unseen: None,
+            },
+            lock_busy: None,
+        })
+    }
+
+    fn job_logged_for(run: &CheckRun) -> Option<i64> {
+        (!matches!(run, CheckRun::NotRun { .. })).then_some(JOB.0)
+    }
+
+    fn of_units() -> Vec<CheckRun> {
+        let check = || String::from("gate");
+        let build = || String::from("tools");
+        let mut runs: Vec<CheckRun> = judged()
+            .into_iter()
+            .map(|judged| CheckRun::Ended {
+                check: check(),
+                job: JOB,
+                judged,
+                ran: RAN,
+                output: "/out".into(),
+                output_tail: String::from("the check gate passed."),
+                gate_takes_it: false,
+            })
+            .collect();
+        runs.extend([
+            CheckRun::AlreadyPassed {
+                check: check(),
+                unit: UnitId(1),
+                job: Some(JOB),
+                at: AT,
+            },
+            CheckRun::Running {
+                check: check(),
+                job: JOB,
+                since: AT,
+                ran: RAN,
+                time_limit: RAN,
+                output: "/out".into(),
+                output_tail: String::new(),
+            },
+            CheckRun::WaitingForRoom {
+                check: check(),
+                no_room: no_room(),
+            },
+            CheckRun::WaitingForKept {
+                check: check(),
+                job: JOB,
+                kept: "/kept".into(),
+            },
+            CheckRun::Building {
+                check: check(),
+                build: build(),
+                job: JOB,
+                since: AT,
+                ran: RAN,
+                time_limit: RAN,
+                output: "/out".into(),
+                output_tail: String::new(),
+            },
+            CheckRun::WaitingForBuild {
+                check: check(),
+                build: build(),
+                by: WrittenBy::Job(JOB),
+            },
+            CheckRun::NotRun {
+                check: check(),
+                why: String::from("no tree"),
+            },
+        ]);
+        runs
+    }
+
+    fn of_owners() -> Vec<OwnerCheckRun> {
+        let check = || String::from("gate");
+        let mut runs: Vec<OwnerCheckRun> = judged()
+            .into_iter()
+            .map(|judged| OwnerCheckRun::Ended {
+                check: check(),
+                job: JOB,
+                judged,
+                ran: RAN,
+                output: "/out".into(),
+                output_tail: String::new(),
+                reuse: None,
+            })
+            .collect();
+        runs.extend([
+            OwnerCheckRun::AlreadyPassed {
+                check: check(),
+                earlier: EarlierRun {
+                    job: JOB,
+                    at: AT,
+                    output: "/out".into(),
+                },
+            },
+            OwnerCheckRun::Running {
+                check: check(),
+                job: JOB,
+                since: AT,
+                ran: RAN,
+                time_limit: RAN,
+                output: "/out".into(),
+                output_tail: String::new(),
+            },
+            OwnerCheckRun::WaitingForRoom {
+                check: check(),
+                no_room: no_room(),
+            },
+        ]);
+        runs
+    }
+
+    #[test]
+    fn an_answer_in_words_reads_back_as_the_verdict_the_log_has_for_it() {
+        let units = of_units();
+        let owners = of_owners();
+        let answers = units
+            .iter()
+            .map(|run| (run.in_words(), run.verdict(), job_logged_for(run)))
+            .chain(
+                owners
+                    .iter()
+                    .map(|run| (run.in_words(), run.verdict(), Some(JOB.0))),
+            );
+        for (words, verdict, job) in answers {
+            let read = CheckAnswer::in_words(&words);
+            assert!(read.is_some(), "{words}");
+            assert_eq!(read, CheckAnswer::of_logged(verdict, job), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_check_reads_as_not_started_exactly_when_nothing_of_it_ran() {
+        for run in of_units() {
+            let nothing_ran = matches!(
+                run,
+                CheckRun::NotRun { .. }
+                    | CheckRun::Building { .. }
+                    | CheckRun::WaitingForRoom { .. }
+                    | CheckRun::WaitingForKept { .. }
+                    | CheckRun::WaitingForBuild { .. }
+            );
+            let words = run.in_words();
+            assert_eq!(
+                CheckAnswer::in_words(&words) == Some(CheckAnswer::NotStarted),
+                nothing_ran,
+                "{words}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_no_answer_of_a_check_reads_as_none() {
+        for said in [
+            "",
+            "Connection closed",
+            "the check gate",
+            "the check gate flew",
+        ] {
+            assert_eq!(CheckAnswer::in_words(said), None, "{said}");
+        }
+    }
+}
