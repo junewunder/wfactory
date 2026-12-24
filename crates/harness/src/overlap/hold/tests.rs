@@ -222,6 +222,115 @@ fn a_lane_passes_over_an_overlapping_issue_until_the_unit_in_flight_lands() {
     assert_eq!(world.takes(), Some(61));
 }
 
+const CONFLICT_ENDS: &str = "it ends the conflicts";
+
+impl World {
+    fn exempts(&self, number: u64) {
+        let now = self.harness.clock.now();
+        let overseer = tracker::Acting::new("overseer-1", CONFLICT_ENDS).unwrap();
+        let mut store = self.harness.store();
+        Tracker::new(&mut store)
+            .acting(&overseer)
+            .exempt(&issue_key(REPO, number), now)
+            .unwrap();
+    }
+
+    fn unexempts(&self, number: u64) {
+        let now = self.harness.clock.now();
+        self.tracked(|tracker| tracker.unexempt(&issue_key(REPO, number), now))
+            .unwrap();
+    }
+
+    fn held_in_line(&self) -> (Option<UnitId>, Vec<UnitId>) {
+        let gh = self.fake.gh();
+        let issues = Issues::new(&gh, &self.harness.root, REPO);
+        let (store, now) = (self.harness.store(), self.harness.clock.now());
+        let listing = QUEUE.listing(&issues, &store, now).unwrap();
+        let units = self.tracked(|tracker| tracker.list(None)).unwrap();
+        let (first, held) = held_units(&store, REPO, &listing, &units, now).unwrap();
+        (first, held.into_keys().collect())
+    }
+}
+
+#[test]
+fn an_exempted_issue_is_taken_while_another_with_the_same_files_stays_held() {
+    let world = World::new(&[
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/1.rs"]),
+    ]);
+    world.in_flight(50, &["src/0.rs"]);
+    assert!(world.held().keys().eq(&[61, 62]));
+    world.exempts(62);
+    assert!(world.held().keys().eq(&[61]));
+    assert_eq!(
+        [(); 3].map(|()| world.takes()),
+        [Some(62), Some(63), Some(61)],
+        "in the order of their numbers, and the held one only when nothing else is left"
+    );
+}
+
+#[test]
+fn an_exempted_queued_unit_is_taken_by_its_priority_and_alone_keeps_the_rest_held() {
+    let world = World::new(&[
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/1.rs"]),
+    ]);
+    world.queued(62, &[crate::READY], 0);
+    world.in_flight(50, &["src/0.rs"]);
+    world.exempts(62);
+    world.queued(63, &[crate::READY], 5);
+    assert_eq!(world.takes(), Some(63), "an exemption is no priority");
+    assert!(
+        world.held().keys().eq(&[61]),
+        "an exempted issue counts as one left to take"
+    );
+    assert_eq!(world.takes(), Some(62));
+}
+
+#[test]
+fn an_exemption_taken_back_holds_the_issue_again() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    world.exempts(61);
+    assert!(world.held().is_empty());
+    world.unexempts(61);
+    assert!(world.held().keys().eq(&[61]));
+    assert_eq!(world.takes(), Some(62));
+}
+
+#[test]
+fn the_watch_follows_held_units_with_a_priority_and_finds_the_first_that_could_go() {
+    let blocked = Listed {
+        blocked: true,
+        ..names(60, &["src/9.rs"])
+    };
+    let world = World::new(&[
+        blocked,
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/0.rs"]),
+        names(64, &["src/1.rs"]),
+        names(65, &["src/0.rs"]),
+        Listed {
+            closed_by: vec![open_pull_request(7, "elsewhere")],
+            ..names(66, &["src/9.rs"])
+        },
+    ]);
+    world.in_flight(50, &["src/0.rs"]);
+    world.queued(60, &[crate::READY], 9);
+    world.queued(66, &[crate::READY], 8);
+    world.queued(61, &[crate::READY], 0);
+    let urgent = world.queued(62, &[crate::READY], 5);
+    let less = world.queued(63, &[crate::READY], 2);
+    assert_eq!(world.held_in_line(), (Some(urgent), vec![urgent, less]));
+    let free = world.queued(64, &[crate::READY], 7);
+    assert_eq!(world.held_in_line(), (Some(free), vec![urgent, less]));
+    world.exempts(62);
+    assert_eq!(world.held_in_line(), (Some(free), vec![less]));
+}
+
 #[test]
 fn an_issue_stays_held_while_the_unit_is_landing() {
     let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);

@@ -14,16 +14,19 @@ mod checks;
 mod children;
 mod conflicts_again;
 mod error;
+mod exemptions;
 mod fences;
 mod flaky_tests;
 mod goal_lanes;
 mod grants;
+mod held_watch;
 mod incidents;
 mod labels;
 mod lander_takes;
 mod landing_watch;
 mod landings;
 mod lane_waits;
+mod latest_moves;
 mod left;
 mod left_running;
 mod lengths;
@@ -85,6 +88,7 @@ pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
+pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::goal_lanes::{
@@ -92,6 +96,7 @@ pub use crate::goal_lanes::{
     is_goal_seat,
 };
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
+pub use crate::held_watch::HELD_LONG;
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};

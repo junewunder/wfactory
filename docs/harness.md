@@ -388,6 +388,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    A hook that must never idle a lane leaves one of those free.
    It may read the store but not write to it, and `ListedIssues::failed_at` tells it whether a check last failed at a commit.
    An owner's take by key passes such a hold.
+   To let `tracker exempt` pass it too, leave out the issues `tracker::exemptions` returns and still count them as left to take.
+   A scheduled function that hands the queued units it holds to `Tracker::watch_held` gets news once the first in line has been held for more than an hour.
    A hook that fails holds nothing and logs `issue.holds_failed`.
    A queued unit whose issue was closed or lost the label stays queued, and no lane takes it: `status` calls it stale, next to the units held elsewhere by an open pull request, those waiting on prerequisites and the listed issues held back by their blockers or by the factory, and an idle lane's line says which of these left it nothing to take.
    Park or drop stale units.

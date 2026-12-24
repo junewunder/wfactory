@@ -160,6 +160,22 @@ pub enum Error {
         has: String,
     },
     #[error(
+        "an exemption is shown with its reason, so others know when to take it back: add --note WHY"
+    )]
+    ExemptionWithoutReason,
+    #[error(
+        "{key} is already exempt from the factory's hold, by {by}: {why}. Take that back first with `tracker unexempt {key}` to give another reason"
+    )]
+    AlreadyExempt {
+        key: String,
+        by: String,
+        why: String,
+    },
+    #[error("{title:?} (unit {id}) is done, so no lane would take it: there is nothing to exempt")]
+    ExemptsNothing { id: UnitId, title: String },
+    #[error("{key} is not exempt from the factory's hold; what is exempt: {has}")]
+    NotExempt { key: String, has: String },
+    #[error(
         "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
     )]
     NobodyAttends { run: crate::RunId, name: String },

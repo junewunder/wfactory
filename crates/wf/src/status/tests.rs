@@ -1058,7 +1058,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 8] = [
+    let wakes: [(NewsKind, Change); 9] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1097,6 +1097,15 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                     .stall(run.id, &stalled, at(20))
                     .unwrap()
             );
+        }),
+        (NewsKind::HeldLong, |store| {
+            let unit = issue_unit(store, 7, &[], 2);
+            let held = BTreeMap::from([(unit, String::from("the parser, in flight"))]);
+            for second in [-3601, 20] {
+                Tracker::new(store)
+                    .watch_held(&held, Some(unit), at(second))
+                    .unwrap();
+            }
         }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
@@ -1909,6 +1918,45 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
         ),
         "{text}"
     );
+}
+
+#[test]
+fn status_names_each_exempt_issue_with_who_exempted_it_and_why_whether_or_not_it_has_a_unit() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = issue_unit(&mut store, 3, &[], 1);
+    for (number, second) in [(3, 2), (7, 3), (8, 4), (9, 20)] {
+        Tracker::new(&mut store)
+            .acting(&tracker::Acting::new("overseer-1", "it ends the conflicts").unwrap())
+            .exempt(&lane::issue_key("o/r", number), at(second))
+            .unwrap();
+    }
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[3, 7], 8)],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(21), &seen).unwrap();
+    let mut text = String::new();
+    queue.human(&mut text);
+    let said = |second: i64| {
+        format!(
+            "by overseer-1 since {}: it ends the conflicts",
+            at(second)
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+        )
+    };
+    let lines = format!(
+        "exempt from the factory's hold:\n  unit {unit} \"#3 task\", {}\n  github:o/r#7 \"task 7\", {}\n  github:o/r#8, {}. GitHub no longer lists it for the lanes: `tracker unexempt` clears this\n  github:o/r#9, {}\n",
+        said(2),
+        said(3),
+        said(4),
+        said(20)
+    );
+    assert!(text.ends_with(&lines), "{text}");
+    let shown = serde_json::to_value(&queue).unwrap();
+    assert_eq!(shown["exempt"][1]["key"], "github:o/r#7");
+    assert_eq!(shown["exempt"][1]["by"], "overseer-1");
 }
 
 #[test]

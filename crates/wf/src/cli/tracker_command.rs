@@ -5,7 +5,7 @@ use jiff::SignedDuration;
 use machines::unit::State;
 use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, On, OwnerAction, QuestionRef};
 
-use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
+use super::parsers::{Exempted, parse_duration, parse_json, parse_label, parse_state};
 use super::{OwnerAct, QuestionCommand};
 
 #[derive(Debug, Subcommand)]
@@ -120,6 +120,34 @@ pub enum TrackerCommand {
             alias = "why",
             default_value = "",
             help = "Why it moves in the queue"
+        )]
+        note: String,
+    },
+    #[command(
+        about = "Let lanes take one issue though the factory holds back issues like it, by its priority as any other; the rest stay held",
+        after_help = "It passes a hold the factory lets an exemption pass, as its own help says, and no other: not an unmet need, a blocker on GitHub or a claim on another machine. The issue needs no unit yet. status shows who exempted it and why. An exemption lasts until the issue's unit is done or `tracker unexempt` takes it back, also when an attempt hands the unit back to the queue. Each machine keeps its own store, so exempt the issue on every machine whose lanes should take it."
+    )]
+    Exempt {
+        #[arg(
+            value_name = "UNIT|OWNER/REPO#NUMBER",
+            help = "The unit's id, or the issue as status names it, such as octo/tools#12, which needs no unit yet"
+        )]
+        which: Exempted,
+        #[arg(long, alias = "why", help = "Why it cannot wait for the hold to lift")]
+        note: String,
+    },
+    #[command(about = "Take back an exemption, so that the factory holds the issue back again")]
+    Unexempt {
+        #[arg(
+            value_name = "UNIT|OWNER/REPO#NUMBER",
+            help = "The unit's id, or the issue as status names it, such as octo/tools#12"
+        )]
+        which: Exempted,
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why it can wait after all"
         )]
         note: String,
     },
@@ -371,6 +399,8 @@ impl TrackerCommand {
             TrackerCommand::Recall { note, .. } => (OwnerAction::Recall, note),
             TrackerCommand::Drop { note, .. } => (OwnerAction::Drop, note),
             TrackerCommand::Prioritize { note, .. } => (OwnerAction::Prioritize, note),
+            TrackerCommand::Exempt { note, .. } => (OwnerAction::Exempt, note),
+            TrackerCommand::Unexempt { note, .. } => (OwnerAction::Unexempt, note),
             TrackerCommand::Answer { note, .. } => (OwnerAction::Answer, note),
             TrackerCommand::Withdraw { note, .. } => (OwnerAction::Withdraw, note),
             _ => return None,
@@ -399,6 +429,8 @@ impl TrackerCommand {
             TrackerCommand::Need { .. } => "tracker need",
             TrackerCommand::Label { .. } => "tracker label",
             TrackerCommand::Prioritize { .. } => "tracker prioritize",
+            TrackerCommand::Exempt { .. } => "tracker exempt",
+            TrackerCommand::Unexempt { .. } => "tracker unexempt",
             TrackerCommand::Unneed { .. } => "tracker unneed",
             TrackerCommand::Question(question) => question.name(),
             TrackerCommand::Answer { .. } => "tracker answer",

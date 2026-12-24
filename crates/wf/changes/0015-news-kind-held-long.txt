@@ -1,0 +1,2 @@
+What changed: NewsKind::HeldLong is a new kind of news, in the wake tier: the queued unit first in line has been held back by the factory for more than an hour. Only a factory that calls Tracker::watch_held from a scheduled function gets it.
+What to do: add an arm for NewsKind::HeldLong where you match every kind without a wildcard. If your IssueQueue::holds hook holds issues back and `tracker exempt` should let one past it, leave out the issues tracker::exemptions returns, and still count them as left to take.
