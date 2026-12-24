@@ -1,8 +1,15 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 
+use jiff::{SignedDuration, Timestamp};
+use lane::{Clock, VirtualClock};
+use os::Scripted;
+
+use super::left_behind::LeftBehind;
 use super::{Harness, PanicAt};
 
 static THREADS: LazyLock<usize> = LazyLock::new(|| {
@@ -35,21 +42,160 @@ impl Drop for Turn {
     }
 }
 
-pub fn at_every_point<T: Send>(points: u32, at: impl Fn(u32) -> T + Sync) -> Vec<T> {
-    let next = AtomicU32::new(0);
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Points {
+    pub passed: u32,
+    pub differing: Vec<u32>,
+    pub for_their_step: Vec<u32>,
+}
+
+impl Points {
+    fn kept(&self) -> Vec<u32> {
+        let mut kept = [self.differing.as_slice(), &self.for_their_step].concat();
+        kept.sort_unstable();
+        kept
+    }
+}
+
+impl std::fmt::Display for Points {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.passed)
+    }
+}
+
+struct Watched {
+    dir: PathBuf,
+    os: Weak<Scripted>,
+    clock: Weak<VirtualClock>,
+    points: Points,
+    last: Option<LeftBehind>,
+}
+
+thread_local! {
+    static WATCHED: RefCell<Option<Watched>> = const { RefCell::new(None) };
+}
+
+pub fn watch(harness: &Harness) {
+    WATCHED.set(Some(Watched {
+        dir: harness.dir.path().to_owned(),
+        os: Arc::downgrade(&harness.os),
+        clock: Arc::downgrade(&harness.clock),
+        points: Points::default(),
+        last: None,
+    }));
+}
+
+pub fn pass_a_point() {
+    WATCHED.with_borrow_mut(|watched| {
+        let watched = watched
+            .as_mut()
+            .expect("make the harness on the thread that passes its crash points");
+        let left = LeftBehind::by_a_crash_now(
+            &watched.dir,
+            &watched.os.upgrade().unwrap(),
+            &watched.clock.upgrade().unwrap(),
+        );
+        if watched.last.as_ref() != Some(&left) {
+            watched.points.differing.push(watched.points.passed);
+            watched.last = Some(left);
+        }
+        watched.points.passed += 1;
+    });
+}
+
+pub fn pass_a_clock_read(clock: &Arc<VirtualClock>) {
+    let made_last = WATCHED.with_borrow(|watched| {
+        watched
+            .as_ref()
+            .is_some_and(|watched| watched.clock.ptr_eq(&Arc::downgrade(clock)))
+    });
+    assert!(
+        made_last,
+        "make no other harness on this thread before the uninterrupted run ends: its crash points are told apart by the harness made last"
+    );
+    pass_a_point();
+}
+
+pub fn passed_points() -> Points {
+    WATCHED.with_borrow_mut(|watched| {
+        watched
+            .take()
+            .map(|watched| watched.points)
+            .unwrap_or_default()
+    })
+}
+
+pub fn points_of(uninterrupted: &PanicAt) -> Points {
+    let points = passed_points();
+    assert_eq!(
+        points.passed,
+        uninterrupted.calls.load(Ordering::SeqCst),
+        "a clock read of the uninterrupted run was not looked at"
+    );
+    points
+}
+
+pub struct NamesSteps<'a> {
+    clock: &'a PanicAt,
+    step: &'a dyn Fn() -> &'static str,
+    steps: RefCell<Vec<&'static str>>,
+}
+
+impl<'a> NamesSteps<'a> {
+    pub fn on(clock: &'a PanicAt, step: &'a dyn Fn() -> &'static str) -> NamesSteps<'a> {
+        NamesSteps {
+            clock,
+            step,
+            steps: RefCell::default(),
+        }
+    }
+
+    pub fn points_in_each(&self, inside: &[&str]) -> Points {
+        let mut points = points_of(self.clock);
+        let steps = self.steps.borrow();
+        let first_in = |step: &str| (0..).zip(steps.iter()).find(|(_, at)| **at == step);
+        points.for_their_step = inside
+            .iter()
+            .filter(|step| {
+                !points
+                    .differing
+                    .iter()
+                    .any(|point| steps[*point as usize] == **step)
+            })
+            .filter_map(|step| first_in(step).map(|(point, _)| point))
+            .collect();
+        points
+    }
+}
+
+impl Clock for NamesSteps<'_> {
+    fn now(&self) -> Timestamp {
+        self.steps.borrow_mut().push((self.step)());
+        self.clock.now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.clock.awake()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        self.clock.sleep(duration);
+    }
+}
+
+pub fn at_every_point<T: Send>(points: &Points, at: impl Fn(u32) -> T + Sync) -> Vec<(u32, T)> {
+    let kept = points.kept();
+    let next = AtomicUsize::new(0);
     let some_of_them = || {
         let mut seen = Vec::new();
-        loop {
-            let point = next.fetch_add(1, Ordering::SeqCst);
-            if point >= points {
-                return seen;
-            }
+        while let Some(&point) = kept.get(next.fetch_add(1, Ordering::SeqCst)) {
             let _turn = Turn::taken();
             seen.push((point, at(point)));
         }
+        seen
     };
     let mut seen: Vec<(u32, T)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..(*THREADS).min(points as usize))
+        let threads: Vec<_> = (0..(*THREADS).min(kept.len()))
             .map(|_| scope.spawn(some_of_them))
             .collect();
         threads
@@ -62,9 +208,21 @@ pub fn at_every_point<T: Send>(points: u32, at: impl Fn(u32) -> T + Sync) -> Vec
             .collect()
     });
     seen.sort_by_key(|(point, _)| *point);
-    assert_eq!(seen.len(), points as usize, "a crash point was not visited");
-    println!("crash points visited: {points}");
-    seen.into_iter().map(|(_, value)| value).collect()
+    assert!(
+        seen.iter().map(|(point, _)| point).eq(&kept),
+        "a crash point was not visited"
+    );
+    println!(
+        "crash points: {points}, of which {} leave another world than the one before; crashed at each of these",
+        points.differing.len()
+    );
+    if !points.for_their_step.is_empty() {
+        println!(
+            "crash points for a step no other crash is in: {:?}",
+            points.for_their_step
+        );
+    }
+    seen
 }
 
 pub struct Swept<T> {
@@ -78,12 +236,19 @@ pub fn at_no_point_and_then_every_point<T: Send>(
 ) -> Vec<T> {
     let whole = run(None);
     assert!(!whole.crashed, "the run told to crash nowhere crashed");
-    let points = whole.clock_reads;
-    at_every_point(points, |at| {
+    let points = passed_points();
+    assert_eq!(
+        points.passed, whole.clock_reads,
+        "a clock read of the uninterrupted run was not looked at"
+    );
+    at_every_point(&points, |at| {
         let swept = run(Some(at));
         assert!(swept.crashed, "clock read {at} of {points} did not crash");
         swept.found
     })
+    .into_iter()
+    .map(|(_, found)| found)
+    .collect()
 }
 
 pub fn panic_at(harness: &Harness, at: Option<u32>) -> PanicAt {
@@ -112,20 +277,20 @@ pub fn interrupted(harness: &Harness) -> String {
     }
 }
 
+pub type Resumed<At> = (At, Result<(), String>);
+
 pub fn every_one_resumed<At: Ord + std::fmt::Debug + std::borrow::Borrow<str>>(
     swept: &str,
-    points: &[(At, Result<(), String>)],
+    points: &[(u32, Resumed<At>)],
     inside: &[&str],
 ) {
-    let n = points.len();
-    let crashed_in: BTreeSet<&At> = points.iter().map(|(at, _)| at).collect();
+    let crashed_in: BTreeSet<&At> = points.iter().map(|(_, (at, _))| at).collect();
     let failures: Vec<String> = points
         .iter()
-        .enumerate()
-        .filter_map(|(k, (at, checked))| {
+        .filter_map(|(read, (at, checked))| {
             let why = checked.as_ref().err()?;
             Some(format!(
-                "crash at clock read {k} of {n}, {}: {why}",
+                "crash at clock read {read}, {}: {why}",
                 at.borrow()
             ))
         })
@@ -137,7 +302,7 @@ pub fn every_one_resumed<At: Ord + std::fmt::Debug + std::borrow::Borrow<str>>(
             "no crash {at}: {crashed_in:?}"
         );
     }
-    println!("{swept}: {n} clock reads, every one crashed: {crashed_in:?}");
+    println!("{swept}: crashed in {crashed_in:?}");
 }
 
 pub fn unit_events(harness: &Harness) -> Vec<(i64, String)> {
