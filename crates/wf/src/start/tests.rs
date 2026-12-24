@@ -6,7 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::{
     BRANCH, DEFAULT_START_TEXT_BYTES, DISTANCE, LINES_WAIT, Says, Start, StartLine, StartText,
-    UNCOMMITTED, Why, text,
+    UNCOMMITTED, Why, ask,
 };
 
 const COMMITTED_AT: i64 = 1_700_000_000;
@@ -91,7 +91,7 @@ impl World {
     fn told(&self, folder: &str, age: SignedDuration) -> String {
         let start = self.start(folder, after(age), LONG);
         let lines = [DISTANCE, BRANCH, UNCOMMITTED];
-        let StartText { text, left_out } = text(&lines, &start, DEFAULT_START_TEXT_BYTES, LONG);
+        let StartText { text, left_out } = ask(&lines, &start, LONG).text(DEFAULT_START_TEXT_BYTES);
         assert!(left_out.is_empty(), "{left_out:?}");
         assert!(text.len() <= DEFAULT_START_TEXT_BYTES, "{text}");
         text
@@ -319,7 +319,7 @@ fn a_slow_line_is_left_out_and_named_and_the_start_does_not_wait_for_it() {
     let wait = Duration::from_secs(2);
     let start = world.start("work", after(FOUR_MINUTES), wait);
     let began = os::call_began();
-    let told = text(&[quick, sleeps, waits_for_git], &start, 600, wait);
+    let told = ask(&[quick, sleeps, waits_for_git], &start, wait).text(600);
     assert!(began.elapsed() < NAP, "{:?}", began.elapsed());
     assert_eq!(
         told.text,
@@ -346,7 +346,7 @@ fn a_line_that_fails_or_panics_is_named_and_the_others_are_told() {
         rank: 1,
         says: |_| Ok(Says::Nothing),
     };
-    let told = text(&[fails, nothing, panics, UNCOMMITTED], &start, 600, LONG);
+    let told = ask(&[fails, nothing, panics, UNCOMMITTED], &start, LONG).text(600);
     assert_eq!(
         told.text,
         "Nothing uncommitted.\nLeft out: fails (failed), panics (failed)."
@@ -369,7 +369,7 @@ fn a_full_text_leaves_out_the_lowest_ranks_and_names_them() {
         line("high", 9, |_| Ok(says("High,\nand on one line."))),
         line("middle", 5, |_| Ok(says("Middle, which is long too."))),
     ];
-    let told = |most| text(&lines, &start, most, LONG);
+    let told = |most| ask(&lines, &start, LONG).text(most);
     assert_eq!(
         told(600).text,
         "High, and on one line.\nMiddle, which is long too.\nLow, and as long as the rest."
