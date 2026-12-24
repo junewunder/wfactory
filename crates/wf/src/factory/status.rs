@@ -88,6 +88,9 @@ impl Factory {
             .run
             .as_ref()
             .is_some_and(|run| self.lacks_a_stack_lander(run));
+        if self.sends_messages_with.is_some() {
+            part("messages", || shown.with_messages(&store))?;
+        }
         shown.with_github(lane::github_file().as_deref());
         shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
         shown.with_plans(

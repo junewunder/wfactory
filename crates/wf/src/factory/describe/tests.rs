@@ -91,6 +91,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("news_tiers", |f| {
         f.news_tier(tracker::NewsKind::Landed, tracker::Tier::Wake)
     }),
+    ("sends_messages_with", |f| f.sends_messages_with(|_| Ok(()))),
     ("builds_kept_unused", |f| {
         f.builds_kept_unused(SignedDuration::from_secs(86))
     }),

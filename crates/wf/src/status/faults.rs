@@ -58,6 +58,7 @@ pub(super) struct Evidence {
     stack_check: Option<lane::CannotRun>,
     settle_command: Option<lane::CannotRun>,
     overload: Option<tracker::Overload>,
+    pub(super) messages_not_taken: Option<tracker::MessagesNotTaken>,
     pub(super) lane_claims: Option<LaneClaims>,
 }
 
@@ -151,6 +152,7 @@ impl Evidence {
                 .cannot_run()
                 .cloned(),
             overload,
+            messages_not_taken: None,
             lane_claims,
         })
     }
@@ -320,6 +322,7 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(landing_stopped(status));
     faults.extend(queue_short(status));
     faults.extend(evidence.overload.as_ref().map(machine_overloaded));
+    faults.extend(evidence.messages_not_taken.as_ref().map(messages_not_taken));
     faults.extend(evidence.outlasting.iter().cloned());
     faults
 }
@@ -706,6 +709,23 @@ fn machine_overloaded(overload: &tracker::Overload) -> Fault {
         key: MACHINE_OVERLOADED.into(),
         since: overload.since,
         reason: overload.says.clone(),
+    }
+}
+
+fn messages_not_taken(not_taken: &tracker::MessagesNotTaken) -> Fault {
+    let others = match not_taken.messages {
+        0 | 1 => String::new(),
+        messages => format!(" and {} more", messages - 1),
+    };
+    Fault {
+        key: "messages_not_taken".into(),
+        since: not_taken.since,
+        reason: format!(
+            "The factory's sender has not taken a message for its operator, {:?}{others}. It last failed with {:?}. The keeper of an open run tries again, at least every {} minutes, and the run goes on meanwhile.",
+            not_taken.first,
+            not_taken.why,
+            tracker::LONGEST_MESSAGE_PAUSE.as_mins()
+        ),
     }
 }
 

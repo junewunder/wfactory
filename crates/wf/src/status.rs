@@ -680,6 +680,12 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn with_messages(&mut self, store: &Store) -> anyhow::Result<()> {
+        self.evidence.messages_not_taken = tracker::messages_not_taken(store.sql()?)?;
+        self.judge_faults();
+        Ok(())
+    }
+
     pub fn with_sign_ins(
         &mut self,
         plans: impl IntoIterator<Item = lane::Plan>,

@@ -8,6 +8,8 @@ use os::{Installed, JobName, Os, Service};
 use store::Store;
 use tracker::Run;
 
+use super::courier::Courier;
+
 pub const KEEPER_OUTPUT: &str = "keeper.out";
 pub const KEEP_EVERY: SignedDuration = SignedDuration::from_secs(2);
 pub const RUNS_WELL_AFTER: SignedDuration = SignedDuration::from_mins(10);
@@ -187,6 +189,7 @@ pub fn keeper_cannot_open(error: anyhow::Error) -> anyhow::Result<u8> {
 pub fn keep(
     keeper: &mut Keeper<'_>,
     store: &mut Store,
+    mut courier: Option<&mut Courier<'_>>,
     on_down: &mut dyn FnMut(&mut Store) -> Result<(), String>,
     mut tidy: impl FnMut(&Store) -> anyhow::Result<bool>,
     forget_failed_starts: impl Fn() -> Result<(), os::Unreachable>,
@@ -200,7 +203,11 @@ pub fn keep(
     };
     let mut until_it_runs_well = Some(lane::Stopwatch::start(keeper.clock()));
     let mut more = true;
+    let mut last_ones_carried = false;
     loop {
+        if let Some(courier) = &mut courier {
+            courier.carry();
+        }
         let kept = keeper.keep(&mut || on_down(store));
         if more && kept.is_ok() {
             more = tidy(store).unwrap_or_else(|error| {
@@ -209,8 +216,19 @@ pub fn keep(
             });
         }
         match kept {
-            Ok(Kept::Keeping(_)) => {}
+            Ok(Kept::Keeping(_)) => last_ones_carried = false,
             Ok(ended) => {
+                if let Some(courier) = &mut courier {
+                    match ended {
+                        Kept::AnotherBuildInstalled { .. } => courier.hear_the_one_on_its_way(),
+                        _ if last_ones_carried => {}
+                        _ => courier.carry_the_last_ones(),
+                    }
+                    if ended == Kept::NoRun && !last_ones_carried {
+                        last_ones_carried = true;
+                        continue;
+                    }
+                }
                 if keeper_exit(&ended) == os::LOOK_AGAIN_EXIT {
                     forgets();
                 }
@@ -301,6 +319,7 @@ mod tests {
         let kept = keep(
             &mut keeper,
             &mut down_store,
+            None,
             &mut |_| Ok(()),
             |_| Ok(false),
             || {

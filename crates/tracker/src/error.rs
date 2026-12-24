@@ -212,6 +212,12 @@ pub enum Error {
     },
     #[error("message {id} to a session: its record holds {value:?}, which is not a valid value")]
     CorruptToldMessage { id: i64, value: String },
+    #[error("message {id} for the operator: its {column} is {value:?}, which is not a valid value")]
+    CorruptMessage {
+        id: i64,
+        column: &'static str,
+        value: String,
+    },
     #[error("run {run} has no goal lane {name}; its goal lanes: {has}")]
     NoSuchGoalLane {
         run: crate::RunId,

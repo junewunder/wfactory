@@ -238,6 +238,7 @@ pub struct Setup {
     pub start_lines: Vec<Printable>,
     pub tells_of_named_issues: bool,
     pub news_moved: Vec<NewsMoved>,
+    pub sends_messages: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -773,6 +774,12 @@ impl Setup {
             };
             fact("news", format!("{}: {tier}", moved.news))
         }));
+        if self.sends_messages {
+            rows.push(fact(
+                "messages",
+                "a run's keeper hands each news that wakes to the factory's own sender",
+            ));
+        }
         group("Setup", &rows)
     }
 }
