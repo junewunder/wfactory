@@ -3,37 +3,13 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
+use crate::holds::Holds;
 use crate::quotes::{OpenQuote, Quote};
 use crate::shape::pattern;
 
 const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
 const KEY: &str = "KEY";
-const TAKES_ONE_ASSIGNMENT: [&str; 24] = [
-    "-e",
-    "-E",
-    "--env",
-    "--setenv",
-    "env",
-    "export",
-    "--build-arg",
-    "--from-literal",
-    "--set",
-    "--set-string",
-    "-v",
-    "--variable",
-    "-d",
-    "--data",
-    "--data-raw",
-    "--data-binary",
-    "--data-urlencode",
-    "-F",
-    "--form",
-    "--form-string",
-    "-f",
-    "--field",
-    "--raw-field",
-    "-var",
-];
+const QUOTE_IN_A_LITERAL: &str = r"'\''";
 const LOWER_KEYS: [&str; 5] = ["_key", "-key", ".key", "apikey", "Key"];
 
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
@@ -172,14 +148,27 @@ fn quoted_value(
     (is_literal || !is_a_reference(&text[start..end])).then_some(start..end)
 }
 
-fn holds_one_assignment(text: &str, quote: Quote, opened: usize) -> bool {
-    let is_between_words =
-        |char: char| char.is_whitespace() || matches!(char, '"' | '\'' | '\\' | ',' | '=');
-    text[..opened - quote.len()]
-        .trim_end_matches(is_between_words)
-        .rsplit(|char: char| is_between_words(char) || matches!(char, '[' | '(' | ';' | '`'))
-        .next()
-        .is_some_and(|word| TAKES_ONE_ASSIGNMENT.contains(&word))
+fn is_cut_inside_a_word(rest: &str) -> bool {
+    let after = rest.trim_start_matches([';', '&', '|', '<', '>', '(', ')', '`']);
+    after.len() < rest.len()
+        && after
+            .chars()
+            .next()
+            .is_some_and(|next| !next.is_whitespace() && !"\"'\\,.:".contains(next))
+}
+
+fn end_of_the_quote(text: &str, quote: Quote, from: usize) -> usize {
+    let mut end = quote.closes(text, from);
+    while let Some(at) = end
+        && quote.is_literal_in_the_shell()
+        && text[at..].starts_with(QUOTE_IN_A_LITERAL)
+    {
+        end = quote.closes(text, at + QUOTE_IN_A_LITERAL.len());
+    }
+    let end = end.unwrap_or(text.len());
+    ENDS_A_WHOLE_QUOTE
+        .find(&text[from..end])
+        .map_or(end, |found| from + found.start())
 }
 
 fn bare_value(
@@ -197,16 +186,15 @@ fn bare_value(
         return None;
     }
     let whole_quote = around
-        .filter(|(quote, opened)| {
-            written == Written::ToTheShell
-                && *opened == named_at
-                && holds_one_assignment(text, *quote, *opened)
-        })
-        .and_then(|(quote, _)| quote.closes(text, at))
-        .map(|end| match ENDS_A_WHOLE_QUOTE.find(&text[at..end]) {
-            Some(found) => at + found.start(),
-            None => end,
-        });
+        .filter(|(_, opened)| written == Written::ToTheShell && *opened == named_at)
+        .filter(
+            |(quote, opened)| match Holds::of_the_quote_after(&text[..*opened - quote.len()]) {
+                Holds::OneAssignment => true,
+                Holds::Command => false,
+                Holds::Message => word_end > at && is_cut_inside_a_word(&text[word_end..]),
+            },
+        )
+        .map(|(quote, _)| end_of_the_quote(text, quote, at));
     Some(at..whole_quote.map_or(word_end, |end| end.max(word_end)))
 }
 

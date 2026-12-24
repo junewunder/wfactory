@@ -3,6 +3,7 @@
 mod assignment;
 mod authorization;
 mod env_file;
+mod holds;
 mod quotes;
 mod shape;
 

@@ -12,6 +12,14 @@ impl Quote {
         matches!(mark, b'"' | b'\'' | b'`').then_some(Quote { mark, backslashes })
     }
 
+    pub fn is_a_mark(char: char) -> bool {
+        matches!(char, '"' | '\'' | '`')
+    }
+
+    pub fn is_literal_in_the_shell(self) -> bool {
+        self.mark == b'\'' && self.backslashes == 0
+    }
+
     pub fn len(self) -> usize {
         self.backslashes + 1
     }

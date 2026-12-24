@@ -108,6 +108,8 @@ fn an_authorization_header_keeps_its_name_and_scheme() {
         "\"{\\\"Authorization\\\": \\\"Bearer SECRETPLACE\\\", \\\"b\\\": 1}\"",
         "headers.set(\"Authorization\", \"Bearer SECRETPLACE\"); send()",
         "headers.set('Proxy-Authorization', 'SECRETPLACE'); send()",
+        "headers = [[\"Authorization\", \"Bearer SECRETPLACE\"], [\"Accept\", \"*/*\"]]",
+        "headers = [(\"Authorization\", \"SECRETPLACE\"), (\"Accept\", \"*/*\")]",
         "headers.insert(\"Authorization\", HeaderValue::from_static(\"SECRETPLACE\")); send()",
         "\"headers.set(\\\"Authorization\\\", \\\"Bearer SECRETPLACE\\\"); send()\"",
         "Authorization: Bearer SECRETPLACE\nAccept: */*",
@@ -148,6 +150,12 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "ssh host 'API_TOKEN=SECRETPLACE cargo test'",
         "git commit -m \"API_KEY=SECRETPLACE is no longer read\"",
         "bash -c \"docker run -e 'API_TOKEN=SECRETPLACE' image && ls\"",
+        "bash -euo pipefail -c 'API_TOKEN=SECRETPLACE cargo test; ls'",
+        "ls; ssh -p 22 -o BatchMode=yes me@host 'API_TOKEN=SECRETPLACE cargo test'",
+        "[\"ssh\",\"host\",\"API_TOKEN=SECRETPLACE cargo test\"]",
+        "tmux new-session -d -s work 'API_TOKEN=SECRETPLACE cargo run --release'",
+        "{\"command\":\"API_TOKEN=SECRETPLACE;cargo test\"}",
+        "{\"note\":\"API_KEY=SECRETPLACE is no longer read\"}",
     ] {
         only_the_secret_goes(around, "hunter2");
     }
@@ -159,10 +167,32 @@ fn a_value_assigned_to_a_name_with_a_known_ending_is_hidden() {
         "bash -c \"run -e 'PASSWORD=SECRETPLACE' image && ls\"",
         "[\"run\",\"-e\",\"PASSWORD=SECRETPLACE\",\"image\"]",
         "env 'PASSWORD=SECRETPLACE' run",
+        "echo 'DB_PASSWORD=SECRETPLACE' >> .env",
+        "echo \"DB_PASSWORD=SECRETPLACE\" >> .env",
+        "printf '%s\\n' 'DB_PASSWORD=SECRETPLACE' >> .env",
+        "fly secrets set 'DB_PASSWORD=SECRETPLACE'",
+        "heroku config:set 'DB_PASSWORD=SECRETPLACE' --app here",
+        "some-new-tool 'DB_PASSWORD=SECRETPLACE' there",
+        "bash -c \"echo 'DB_PASSWORD=SECRETPLACE' >> .env\"",
+        "bash deploy.sh -c 'DB_PASSWORD=SECRETPLACE' there",
+        "ssh host echo 'DB_PASSWORD=SECRETPLACE'",
+        "ssh host ls; echo 'DB_PASSWORD=SECRETPLACE'",
+        "tmux new-session -d -e 'DB_PASSWORD=SECRETPLACE' top",
         "{\"password\":\"SECRETPLACE\",\"b\":1}",
     ] {
         only_the_secret_goes(around, "correct horse; battery & staple");
     }
+    for around in [
+        "echo 'DB_PASSWORD=SECRETPLACE' >> .env",
+        "printf '%s\\n' 'DB_PASSWORD=SECRETPLACE' >> .env",
+        "{\"note\":\"DB_PASSWORD=SECRETPLACE\",\"b\":1}",
+        "git commit -m 'DB_PASSWORD=SECRETPLACE'",
+    ] {
+        only_the_secret_goes(around, "p&ssw0rd");
+        only_the_secret_goes(around, "ab;cd(ef");
+    }
+    only_the_secret_goes("echo 'PASSWORD=SECRETPLACE' >> .env", "it'\\''s here");
+    only_the_secret_goes("echo 'PASSWORD=SECRETPLACE", "p&ss w0rd");
     only_the_secret_goes("PASSWORD=SECRETPLACE run", "it\\'s\\ here");
     only_the_secret_goes("PASSWORD=SECRETPLACE run", "'it'\\''s here'");
 }
@@ -207,6 +237,8 @@ fn text_that_only_looks_random_or_only_names_a_secret_stays() {
         "git commit -m \"Check authorization, then land\"",
         "rename \"authorization\", then run the tests",
         "[\"commit\",\"-m\",\"Check authorization\",\"--amend\"]",
+        "allowedHeaders: [\"Authorization\", \"Content-Type\"]",
+        "allow_headers=[\"Accept\", \"Authorization\", \"X-Request-Id\"]",
     ] {
         assert_eq!(hide(text), text);
         assert_eq!(hide(&json!(text).to_string()), json!(text).to_string());

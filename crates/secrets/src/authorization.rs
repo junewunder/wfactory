@@ -14,7 +14,7 @@ const SCHEMES_OF_A_LIST: [&str; 3] = ["digest", "aws4-hmac-sha256", "hmac"];
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r#"(?xi)
-        \\*["'`] [\w-]*authorization \\*["'`] [\ \t]*,[\ \t]*
+        (?P<opens_a_call>\([\ \t]*)? \\*["'`] [\w-]*authorization \\*["'`] [\ \t]*,[\ \t]*
             (?:\[[\ \t]*)? (?:[&\w.:!]+\()* [bfru]{0,2} (?P<quoted_value>\\*["'`])
         | authorization (?:\\*["'`])? \]? [\ \t]* (?:=>|[:=]) [\ \t]* (?:\[[\ \t]*)?
         "#,
@@ -30,8 +30,15 @@ pub(crate) fn is_the_header(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(HEADER)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counts {
+    Always,
+    OnlyAfterAScheme,
+}
+
 struct AfterScheme {
     from: usize,
+    is_known: bool,
     is_one_word: bool,
 }
 
@@ -41,11 +48,13 @@ fn after_scheme(value: &str) -> AfterScheme {
         let is_one_word = SCHEMES_OF_ONE_WORD.contains(&scheme.as_str());
         (is_one_word || SCHEMES_OF_A_LIST.contains(&scheme.as_str())).then(|| AfterScheme {
             from: found[0].len(),
+            is_known: true,
             is_one_word,
         })
     });
     named.unwrap_or(AfterScheme {
         from: 0,
+        is_known: false,
         is_one_word: false,
     })
 }
@@ -55,7 +64,12 @@ pub(crate) fn secret_in_whole_value(value: &str) -> Option<Range<usize>> {
     (!is_a_reference(&value[from..])).then_some(from..value.len())
 }
 
-fn secret_from(text: &str, at: usize, around: Option<Quote>) -> Option<Range<usize>> {
+fn secret_from(
+    text: &str,
+    at: usize,
+    around: Option<Quote>,
+    counts: Counts,
+) -> Option<Range<usize>> {
     let own = Quote::at(text, at).filter(|quote| Some(*quote) != around);
     let value = match own {
         Some(quote) => {
@@ -69,6 +83,9 @@ fn secret_from(text: &str, at: usize, around: Option<Quote>) -> Option<Range<usi
         }
     };
     let scheme = after_scheme(&text[value.clone()]);
+    if counts == Counts::OnlyAfterAScheme && !scheme.is_known {
+        return None;
+    }
     let from = value.start + scheme.from;
     let rest = &text[from..value.end];
     let secret = if own.is_none() && scheme.is_one_word {
@@ -83,15 +100,16 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
     let mut open = OpenQuote::new(text);
     let mut hidden_to = 0;
     let named = NAMED.captures_iter(text).filter_map(|named| {
-        let at = match named.name("quoted_value") {
-            Some(quote) => quote.start(),
-            None => named.get(0)?.end(),
+        let (at, counts) = match (named.name("quoted_value"), named.name("opens_a_call")) {
+            (Some(quote), None) => (quote.start(), Counts::OnlyAfterAScheme),
+            (Some(quote), Some(_)) => (quote.start(), Counts::Always),
+            (None, _) => (named.get(0)?.end(), Counts::Always),
         };
         if at < hidden_to {
             return None;
         }
         let around = open.around(at).map(|(quote, _)| quote);
-        let secret = secret_from(text, at, around)?;
+        let secret = secret_from(text, at, around, counts)?;
         hidden_to = secret.end;
         Some(secret)
     });
