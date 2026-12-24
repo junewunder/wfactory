@@ -49,7 +49,7 @@ case "$(tr '\0' ' ' < "/proc/$PPID/cmdline")" in
 esac
 case "$*" in
     *cdylib*) ;;
-    *) "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)" ;;
+    *) if [ "${PWD##*/}" != shrinks ]; then "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)"; fi ;;
 esac
 PATH='@PATH@' exec rustc "$@"
 "#;

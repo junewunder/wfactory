@@ -1,0 +1,36 @@
+title = "Record the comprehension pilot, the owner-decision pilot and the open reminder question as E-001 to E-003"
+unit = "github:junewunder/wfactory#506"
+goal = "github:junewunder/wfactory#344"
+attempt = 1
+base = "95d0d0e3cef60efad7dcff0afc079acc2882f126"
+landed = "730520fe2611bb235fdc0198af5b7909a3b532dd"
+split = "held-out"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "tracked",
+    "-p",
+    "experiments",
+]
+time_limit = "30m"
+files = ["crates/experiments/tests/tracked.rs"]
+
+[sealed_check.results]
+names = [
+    "the_experiments_that_had_ids_before_records_are_tracked_as_they_ended",
+    "the_first_new_experiment_after_the_backfill_is_the_fourth",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:2bcd0723c4a3d03c5f2e6b0981deed313d01cede26267158eaf370e421df3c06"
+assignment = "sha256:be887ea0da04e9f8d9fd884346ea1d90994b54e736d417307091d724aa024150"
+given = "sha256:0116a3e4fcffd47b754d35f6cecabf52a71e3c8efc3ad48312afb061473f2e64"
+base_tree = "sha256:0375e77719e4f04679cd4df81da08390064b8ec68f9d603563999972c5373777"
+sealed_check = "sha256:8f55796171c15befa82f84e102c80628728df7fa3b92e3de370745686cded2bd"

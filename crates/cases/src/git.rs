@@ -74,12 +74,17 @@ fn failed(dir: &Path, args: &[&str], output: &Output) -> anyhow::Error {
 }
 
 pub(crate) fn commit_named(root: &Path, revision: &str) -> anyhow::Result<String> {
+    commit_found(root, &[], revision)
+}
+
+pub(crate) fn commit_named_in_its_own(repo: &Path, revision: &str) -> anyhow::Result<String> {
+    commit_found(repo, &["--git-dir", GIT_DIR], revision)
+}
+
+fn commit_found(root: &Path, looks_in: &[&str], revision: &str) -> anyhow::Result<String> {
     let commit = format!("{revision}^{{commit}}");
-    answer(
-        root,
-        &["rev-parse", "--verify", "--end-of-options", &commit],
-    )
-    .with_context(|| {
+    let names = ["rev-parse", "--verify", "--end-of-options", &commit];
+    answer(root, &[looks_in, &names].concat()).with_context(|| {
         format!("{revision:?} names no commit in {}: give a branch, tag or commit id, and fetch it first if only the remote has it", root.display())
     })
 }

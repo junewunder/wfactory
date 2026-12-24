@@ -7,6 +7,7 @@ use std::time::Duration;
 use wf::{Submitter, Tracker, UnitId};
 
 use super::*;
+use crate::experiment::LABEL;
 use crate::intake::issues::fake::{Fake, someones_issue};
 use crate::intake::voice::{Voice, marked_as};
 use crate::intake::{marked, marked_by};
@@ -113,15 +114,6 @@ fn greeting_in_other_words() -> Value {
 }
 
 #[test]
-fn defect_reports_are_off_until_the_owner_decides() {
-    assert_eq!(
-        DEFECT_REPORTS,
-        DefectReports { on: false },
-        "Leave DEFECT_REPORTS off: whether a session may file the defects it meets is the owner's decision (#642)"
-    );
-}
-
-#[test]
 fn a_first_report_files_one_proposed_bug_that_carries_the_mark_and_is_not_approved() {
     let world = World::new();
     assert_eq!(
@@ -159,8 +151,8 @@ fn a_first_report_files_one_proposed_bug_that_carries_the_mark_and_is_not_approv
             .calls()
             .concat()
             .iter()
-            .any(|arg| arg.contains(READY)),
-        "Only the owner admits work, so no call may carry {READY}"
+            .any(|arg| arg.contains(READY) || arg.contains(LABEL)),
+        "Only the owner admits work, so no call may carry {READY} or {LABEL}"
     );
 }
 

@@ -226,7 +226,7 @@ pub(crate) fn records(
         closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
     )).collect();
     let query = format!(
-        "query=query($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
+        "query=query IssueRecords($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
     );
     let owner = format!("owner={owner}");
     let name = format!("name={name}");
@@ -237,6 +237,7 @@ pub(crate) fn records(
     let raw = issues
         .gh
         .impatient()
+        .asking_about("issue", batch.iter().copied())
         .run(&issues.dir, &args)
         .map_err(crate::Error::from)?;
     let read = parse(&raw, batch, issues.gh.words_from)?;

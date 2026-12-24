@@ -1,0 +1,42 @@
+title = "List the decisions made for the owner in a run, with who, why and what stood at the time"
+unit = "github:junewunder/wfactory#439"
+goal = "github:junewunder/wfactory#353"
+attempt = 1
+base = "04d60577f2414c3318e88e00f88e293bd76342fe"
+landed = "02178cdd9974613013e25f077ad8500784e8743a"
+split = "held-out"
+also_told = "`report decisions` prints a table with two spaces between padded columns, a header row and one row per event, such as:\n\n```\nTIME                  WHO         ACTION  ON                         WHY\n2023-11-14T22:16:50Z  overseer-2  resize  lanes 2 to 3 (run 2)       two lanes sit idle\n2023-11-14T22:17:00Z  overseer-1  answer  \"Keep the old API?\" (q:1)  nothing calls it ⏎ any more\n2023-11-14T22:17:10Z  overseer-2  drop    \"say hello\" (unit 1)       done by hand\n```\n\n- A line break in a reason is printed as ` ⏎ `.\n- A run's events reach from its start, with the `up` that opened it, to the start of the next run. One made after a run ended and before the next began belongs to the run that ended.\n- `--by NAME` means the same before `report decisions` as after it.\n- With nothing to list it prints `no decision was made for the owner in run 1`, or with `--by`, `no decision was made for the owner by overseer-2 in run 1`, and exits 0.\n- Before any run it prints `no run has started, so no decision was made for the owner in one` and exits 0.\n- `--run N` for a run there is not is an error that names N.\n- `--json` prints one object: `{\"run\": {\"id\": 2, \"started_at\": \"2023-11-14T22:16:40Z\", \"ended_at\": null}, \"decisions\": [...]}`.\n- Each decision has these keys in this order, and a key its event does not hold is left out:\n  - all: `at` (a timestamp as in the table), `invocation`, `actor`, `action`, `reason` (as logged, line breaks kept);\n  - then for a unit `title`, `unit`, `state`; for a question `title`, `question`;\n  - then for a run `run`, `lanes_before`, `lanes_after`, `until_before`, `until_after`.\n"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "decisions",
+    "-p",
+    "wf",
+]
+time_limit = "30m"
+files = [
+    "crates/wf/tests/decisions.rs",
+    "crates/wf/tests/snapshots/decisions.json",
+]
+
+[sealed_check.results]
+names = [
+    "a_run_an_actor_and_the_owners_own_can_be_asked_for",
+    "a_run_with_nothing_decided_for_the_owner_says_so",
+    "decisions_json_keeps_its_documented_shape",
+    "the_latest_runs_decisions_are_listed_in_order_whether_or_not_it_is_open",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:b1402ab75675773e56d8906b3af5edf1f32063bd0f6851aceda23ff2816cf9c5"
+assignment = "sha256:5a318db7d38e6d62b09f58555fa8a84927c5053d2b2f556b6d611da34a8cde9c"
+given = "sha256:9283b4522dfa8064f5e815b60fc2aeeba9498ff985392c36aa3fc3959f5956db"
+base_tree = "sha256:546daec1d677cd146e33d60e687f9672bc522e18e02a13775884c5ab5b1630b3"
+sealed_check = "sha256:fb318d0a12f4216f0b7598bae9a4a1502ca6272acf3d2e21e01322a654d7ac25"

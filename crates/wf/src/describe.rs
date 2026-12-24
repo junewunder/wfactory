@@ -229,6 +229,7 @@ pub struct Setup {
     pub prepares_work_trees: bool,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
+    pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
     pub news_moved: Vec<NewsMoved>,
 }
@@ -257,6 +258,7 @@ pub struct OwnersSession {
     pub has_checks: bool,
     pub has_jobs: bool,
     pub proves_new_tests: bool,
+    pub hands_over: bool,
 }
 
 pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
@@ -322,6 +324,12 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
             "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
             false,
             owners.proves_new_tests,
+        ),
+        (
+            lane::HAND_OVER_TOOL,
+            "Hand an open pull request to the stack lander, instead of merging it.",
+            false,
+            owners.hands_over,
         ),
     ]
     .map(|(name, says, lanes_sessions, owners_sessions)| WfTool {
@@ -761,6 +769,9 @@ impl Setup {
                 "hook handlers",
                 format!("{}, heard in this order", listed(&self.hook_handlers)),
             ));
+        }
+        if !self.guards.is_empty() {
+            rows.push(fact("guards", listed(&self.guards)));
         }
         if !self.start_lines.is_empty() {
             rows.push(fact(

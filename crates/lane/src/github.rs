@@ -355,7 +355,7 @@ impl Backoff {
         if !wait.is_zero() {
             tracing::info!(
                 name: "gh.waits_out_rate_limit",
-                args = args.join(" "),
+                args = crate::gh_log::shown(args),
                 until = %refused.until,
                 wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
                 "gh.waits_out_rate_limit"
@@ -427,7 +427,7 @@ fn record(
             };
             tracing::warn!(
                 name: "gh.rate_limited",
-                args = args.join(" "),
+                args = crate::gh_log::shown(args),
                 stderr = stderr.unwrap_or(&why),
                 rate_limit,
                 "gh.rate_limited"

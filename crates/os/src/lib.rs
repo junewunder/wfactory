@@ -73,8 +73,9 @@ pub use crate::scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
 };
 pub use crate::service::{
-    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
-    WAIT_FOR_OWNER_EXIT, systemd_unit_env, systemd_unit_text,
+    InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,
+    RESTART_AT_MOST_AFTER_SECS, RESTART_STEPS, Service, WAIT_FOR_OWNER_EXIT, systemd_unit_env,
+    systemd_unit_text,
 };
 pub use crate::show::{
     HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,

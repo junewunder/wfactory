@@ -47,7 +47,7 @@ const LIST: &[Rule] = &[
         sentence: "To run one test file, call start_job with test and a target such as -p lane --test check_runs.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+            message: "Not run in the shell, where it cannot wait for memory.",
         },
     },
     Rule {
@@ -55,7 +55,7 @@ const LIST: &[Rule] = &[
         sentence: "For a build or Clippy of the workspace, call it with build or clippy.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+            message: "Not run in the shell, where it cannot wait for memory.",
         },
     },
     Rule {
@@ -102,7 +102,7 @@ const LIST: &[Rule] = &[
         sentence: "Never run it or the whole test suite in the shell, where wf cannot make it wait for room.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+            message: "Not run in the shell, where it cannot wait for memory.",
         },
     },
     Rule {

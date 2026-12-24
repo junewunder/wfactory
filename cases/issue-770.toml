@@ -1,0 +1,46 @@
+title = "Log no warning when a landed unit's branch is already gone"
+unit = "github:junewunder/wfactory#770"
+goal = "github:junewunder/wfactory#770"
+attempt = 1
+base = "6285876b71786b777b2cc417e210480c3ccdb55d"
+landed = "b19ab207f7ec18801f72417b241a2990a10b6253"
+split = "held-out"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "run",
+    "-p",
+    "lane",
+]
+time_limit = "30m"
+files = ["crates/lane/tests/run.rs"]
+
+[sealed_check.results]
+names = [
+    "a_claim_lost_between_steps_stops_the_next_step_before_it_writes",
+    "a_claim_taken_while_its_session_runs_stops_the_job_and_writes_nothing",
+    "a_failing_check_feeds_its_findings_to_a_second_session_in_the_same_attempt",
+    "a_finished_run_replays_from_its_journal_without_starting_or_committing_anything",
+    "a_landed_units_branch_git_refuses_to_delete_is_logged_as_kept_with_gits_reason",
+    "a_landed_units_branch_that_is_already_gone_is_not_logged_as_kept",
+    "a_program_whose_second_step_differs_from_the_journal_diverges_and_is_escalated",
+    "a_release_refused_by_an_ordinary_store_error_leaves_the_work_tree_branch_and_claim",
+    "a_session_longer_than_half_the_lease_renews_it_and_keeps_the_claim",
+    "a_session_then_a_passing_check_lands_the_sessions_edit_as_wf",
+    "a_settle_that_could_not_be_written_leaves_the_work_tree_and_the_session_as_they_were",
+    "a_unit_whose_tree_is_deleted_under_its_session_is_handed_back_and_starts_again_from_its_branch",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:745ae2afd7226868096499b195deda562d684905e007d8cb845e355ed7efdc05"
+assignment = "sha256:8b203a46d390e34f6de27c9a6760a21337932f1a6aead8857cf03015783afb10"
+given = "sha256:a98b946fc06c81df59f45f2cf78c072f785047b2539c8eec33c328baa5149145"
+base_tree = "sha256:57d4e3da2869674687cc5fd80ab940b3ef411e0adb6924f5151f7d35663ee19c"
+sealed_check = "sha256:09ffc5dbd4032e73ceb7b129e7cb36c87a358bda678c4ab1920e0c2ccad501b0"

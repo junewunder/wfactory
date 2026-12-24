@@ -72,7 +72,7 @@ fn every_command_help_has_a_space_between_sentences() {
 }
 
 #[test]
-fn every_help_that_names_the_hook_handlers_names_the_start_lines_too() {
+fn every_help_that_names_the_hook_handlers_names_the_guards_and_start_lines_too() {
     use clap::CommandFactory;
 
     let mut commands = vec![super::FactoryCli::command()];
@@ -81,8 +81,8 @@ fn every_help_that_names_the_hook_handlers_names_the_start_lines_too() {
         let help = command.render_long_help().to_string();
         if help.contains("on_hook") {
             assert!(
-                help.contains("start_line"),
-                "Say in the help of {} what start lines do too: the same hooks carry Factory::on_hook and Factory::start_line",
+                help.contains("Factory::guard") && help.contains("Factory::start_line"),
+                "Say in the help of {} what guards and start lines do too: the same hooks carry Factory::on_hook, Factory::guard and Factory::start_line",
                 command.get_name()
             );
             naming.push(command.get_name().to_owned());

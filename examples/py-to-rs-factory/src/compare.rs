@@ -7,7 +7,7 @@ use crate::committed::Committed;
 use crate::record;
 use crate::{
     AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered, Recording,
-    Verdict, read_input, written_input,
+    SearchEnd, Shrunk, Verdict, read_input, written_input,
 };
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
@@ -20,6 +20,8 @@ pub const LIBRARY_AT: &str = "library-at";
 pub const RECORDING_AT: &str = "recording-at";
 const DRAWN_WITH_SEED: &str = "drawn with the seed ";
 const DRAWN: usize = 300;
+const TRIES: &str = "tries";
+pub const MOST_TRIES: usize = 1000;
 const DIFFERENT: u8 = 1;
 const COULD_NOT_RUN: u8 = 75;
 const NOT_COMPARED: [&str; 3] = [
@@ -27,7 +29,8 @@ const NOT_COMPARED: [&str; 3] = [
     "printed output",
     "changes to the arguments",
 ];
-const VALUE_SHOWN_CHARACTERS: usize = 480;
+const VALUE_SHOWN_CHARACTERS: usize = 190;
+const REASON_SHOWN_CHARACTERS: usize = 120;
 const SHOWN_BEFORE_THE_DIFFERENCE: usize = 80;
 pub const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 
@@ -118,6 +121,14 @@ pub fn register(factory: Factory) -> Factory {
                     .default_value("10")
                     .value_parser(value_parser!(u64).range(1..))
                     .help("How long either side may take over one input before it is stopped"),
+            )
+            .arg(
+                Arg::new(TRIES)
+                    .long(TRIES)
+                    .value_name("COUNT")
+                    .default_value(MOST_TRIES.to_string())
+                    .value_parser(value_parser!(usize))
+                    .help("How many smaller inputs to try for each difference shown, on both sides. The smallest found is printed beside it. It differs in the same way and is one the argument types cover, within bounds such as Annotated[int, Ge(1)]"),
             ),
         COULD_NOT_RUN,
         run,
@@ -255,18 +266,23 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             first,
             later,
             asked: answered,
-        } => (
-            ExitCode::from(DIFFERENT),
-            asked.describe(&first, &later, answered),
-            json!({
-                "verdict": "different",
-                "asked": answered,
-                "differences": std::iter::once(&first)
-                    .chain(&later)
-                    .map(|difference| as_json(difference, &asked))
-                    .collect::<Vec<_>>(),
-            }),
-        ),
+        } => {
+            let most_tries = *matches.get_one(TRIES).unwrap_or(&MOST_TRIES);
+            let smaller = Smaller::than(&bench, original, port, &first, &later, most_tries);
+            (
+                ExitCode::from(DIFFERENT),
+                asked.describe(&first, &later, answered, &smaller),
+                json!({
+                    "verdict": "different",
+                    "asked": answered,
+                    "differences": std::iter::once(&first)
+                        .chain(&later)
+                        .map(|difference| as_json(difference, &asked))
+                        .collect::<Vec<_>>(),
+                    "smallest_found": smaller.as_json(),
+                }),
+            )
+        }
         Verdict::NoPort => (
             ExitCode::from(DIFFERENT),
             format!("different: there is no port at {}", port.display()),
@@ -325,7 +341,13 @@ impl Asked {
         }
     }
 
-    pub fn describe(&self, first: &Difference, later: &[Difference], answered: usize) -> String {
+    pub fn describe(
+        &self,
+        first: &Difference,
+        later: &[Difference],
+        answered: usize,
+        smaller: &Smaller,
+    ) -> String {
         let mut human = format!(
             "different: {} of the {answered} inputs asked, of {} in all\n",
             later.len() + 1,
@@ -334,11 +356,103 @@ impl Asked {
         if let Some(seed) = self.seed {
             human.push_str(&format!("{DRAWN_WITH_SEED}{seed}\n"));
         }
+        if let Smaller::NotTried { why } = smaller {
+            human.push_str(&format!(
+                "no smaller input was tried: {}\n",
+                excerpt(why, 0, VALUE_SHOWN_CHARACTERS)
+            ));
+        }
+        let found = |which: usize| match smaller {
+            Smaller::Tried(shrunk) => shrunk.get(which),
+            Smaller::NotTried { .. } => None,
+        };
         if let Some(last) = later.last() {
             human.push_str(&format!("the last difference, {}\n", shown(last, self)));
+            if let Some(shrunk) = found(1) {
+                human.push_str(&format!("{}\n", shown_smaller(shrunk, "last")));
+            }
         }
         human.push_str(&format!("the first difference, {}", shown(first, self)));
+        if let Some(shrunk) = found(0) {
+            human.push_str(&format!("\n{}", shown_smaller(shrunk, "first")));
+        }
         human
+    }
+}
+
+pub enum Smaller {
+    Tried(Vec<Shrunk>),
+    NotTried { why: String },
+}
+
+impl Smaller {
+    pub fn than(
+        bench: &Bench,
+        original: Original<'_>,
+        port: &Path,
+        first: &Difference,
+        later: &[Difference],
+        most_tries: usize,
+    ) -> Smaller {
+        let shrunk = || {
+            let described = bench.describe_what_parses(original.library)?;
+            let mut takes = described
+                .function(original.module, original.function)?
+                .takes()?;
+            takes.truncate(first.input.split('\t').count());
+            let mut shrinker = bench.shrinker(original, port, takes)?;
+            Ok(std::iter::once(first)
+                .chain(later.last())
+                .map(|difference| shrinker.shrink(difference, most_tries))
+                .collect())
+        };
+        match shrunk() {
+            Ok(shrunk) => Smaller::Tried(shrunk),
+            Err(why) => Smaller::NotTried { why },
+        }
+    }
+
+    fn as_json(&self) -> Value {
+        match self {
+            Smaller::NotTried { why } => json!({"not_tried": why}),
+            Smaller::Tried(shrunk) => shrunk
+                .iter()
+                .map(|shrunk| {
+                    json!({
+                        "input": shrunk.input,
+                        "original": shrunk.original,
+                        "port": shrunk.port,
+                        "smaller": shrunk.is_smaller,
+                        "tries": shrunk.tries,
+                        "stopped": stopped(shrunk),
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+fn stopped(shrunk: &Shrunk) -> Option<String> {
+    match &shrunk.end {
+        SearchEnd::NothingSmallerDiffers => None,
+        SearchEnd::AtTheLimit => Some(String::from("that is the limit")),
+        SearchEnd::GaveUp { why } => Some(excerpt(why, 0, REASON_SHOWN_CHARACTERS)),
+    }
+}
+
+fn shown_smaller(shrunk: &Shrunk, which: &str) -> String {
+    let stopped = stopped(shrunk).map_or_else(String::new, |why| {
+        format!(". The search stopped there, so a smaller one may exist: {why}")
+    });
+    let tries = shrunk.tries;
+    match shrunk.is_smaller {
+        false => format!(
+            "no smaller input was found that differs like the {which}, in {tries} tries{stopped}"
+        ),
+        true => format!(
+            "the smallest found that differs like the {which}, in {tries} tries{stopped}\n{}",
+            shown_answers(&shrunk.input, &shrunk.original, &shrunk.port)
+        ),
     }
 }
 
@@ -580,11 +694,18 @@ fn shown(difference: &Difference, asked: &Asked) -> String {
         original,
         port,
     } = difference;
-    let from = shown_from(original, port);
     format!(
-        "on line {} of the {}\n  input:    {}\n  original: {}\n  port:     {}",
+        "on line {} of the {}\n{}",
         asked.lines_before + input_number,
         asked.from,
+        shown_answers(input, original, port)
+    )
+}
+
+fn shown_answers(input: &str, original: &str, port: &str) -> String {
+    let from = shown_from(original, port);
+    format!(
+        "  input:    {}\n  original: {}\n  port:     {}",
         excerpt(input, 0, VALUE_SHOWN_CHARACTERS),
         excerpt(original, from, VALUE_SHOWN_CHARACTERS),
         excerpt(port, from, VALUE_SHOWN_CHARACTERS)

@@ -5,13 +5,14 @@ use serde_json::{Value, json};
 
 use super::Factory;
 use crate::describe::Group;
+use crate::guard::{self, Advice, Examples, Guard, Pattern};
 use crate::hook::{Answer, Handler, Limits};
 use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn};
 use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 52] = [
+const EXAMPLES: [(&str, Sets); 53] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -37,6 +38,7 @@ const EXAMPLES: [(&str, Sets); 52] = [
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
+    ("guards", |f| f.guard(guard("no-fold"))),
     ("hook_limits", |f| {
         f.hook_limits(Limits {
             stops: SignedDuration::from_secs(88),
@@ -143,6 +145,20 @@ fn said_nothing(_: &str) -> Result<tracker::Probing, String> {
 
 fn greets() -> Handler {
     Handler::WithoutStore(|_, _| Ok(Answer::Nothing))
+}
+
+fn guard(name: &str) -> Guard {
+    Guard {
+        name: name.to_owned(),
+        stops: Pattern::Runs(Vec::new()),
+        answer: guard::Answer::Refuse,
+        advice: Advice {
+            reason: String::from("Folding is for hands."),
+            instead: String::from("Fold by hand."),
+        },
+        examples: Examples::default(),
+        looks_again: None,
+    }
 }
 
 fn check(name: &str) -> lane::RunCheck {
@@ -569,6 +585,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
         .requires(&format!("{folder}/.ssh/{value}"))
         .built_from(&format!("{folder}/credentials/Cargo.toml"), "f")
         .on_hook(&format!("hook {value}"), greets())
+        .guard(guard(&format!("guard {value}")))
         .ground_rules(&sentence);
     let json = json_of(&factory).to_string();
     let human = human_of(&factory);
@@ -587,6 +604,7 @@ fn values_of_the_environment_and_paths_of_secret_files_are_named_and_never_print
             "gate $RELEASE",
             "kind $SENDS_AS",
             "hook $SENDS_AS",
+            "guard $SENDS_AS",
             "settings",
         ] {
             assert!(said.contains(named), "{named} not in {said}");

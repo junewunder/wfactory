@@ -12,6 +12,7 @@ mod port;
 mod record;
 mod recording;
 mod seed;
+mod shrink;
 mod source;
 mod stale;
 mod standing;
@@ -30,6 +31,7 @@ pub use library::{
 pub use port::{CHECK_LEFT_OUT_ENV, CHECKS, port, port_without};
 pub use recording::Recording;
 pub use seed::{Seeded, seed};
+pub use shrink::{SearchEnd, Shrinker, Shrunk};
 pub use source::{Described, Library};
 pub use standing::{Changed, Standing};
 
