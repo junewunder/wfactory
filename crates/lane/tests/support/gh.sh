@@ -17,20 +17,37 @@ fi
 command="$1 $2"
 shift 2
 
-url() { if [ -f "$S/pr/$1/repository" ]; then echo "https://github.test/$(cat "$S/pr/$1/repository")/pull/$1"; else echo "https://github.test/o/r/pull/$1"; fi; }
+url() { if [ -f "$S/pr/$1/repository" ]; then echo "https://github.test/$(<"$S/pr/$1/repository")/pull/$1"; else echo "https://github.test/o/r/pull/$1"; fi; }
 branch_of() { echo "$(<"$S/pr/$1/branch")"; }
-head_of() { if [ -s "$S/pr/$1/fork" ]; then cat "$S/pr/$1/fork"; return; fi; git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
+read_line() { REPLY=""; read -r REPLY < "$1" || true; }
+read_commit_at() { if [ -f "$O/$1" ]; then read_line "$O/$1"; else REPLY=$(git --git-dir="$O" rev-parse --verify --quiet "$1"); fi; }
+commit_at() { read_commit_at "$1" && echo "$REPLY"; }
+read_head_of() {
+    if [ -s "$S/pr/$1/fork" ]; then read_line "$S/pr/$1/fork"; return; fi
+    read_line "$S/pr/$1/branch"
+    read_commit_at "refs/heads/$REPLY" || REPLY=""
+}
+head_of() { read_head_of "$1"; echo "$REPLY"; }
 mergeable_of() {
     if [ -f "$S/pr/$1/mergeable" ]; then cat "$S/pr/$1/mergeable"; return; fi
     if [ -f "$S/pr/$1/undecided" ]; then rm "$S/pr/$1/undecided"; echo UNKNOWN; return; fi
-    if git --git-dir="$O" merge-tree --write-tree refs/heads/main "refs/heads/$(branch_of "$1")" >/dev/null 2>&1; then
-        echo MERGEABLE
-    else
-        echo CONFLICTING
+    main=$(commit_at refs/heads/main)
+    branch=$(commit_at "refs/heads/$(branch_of "$1")") || { echo CONFLICTING; return; }
+    known="$S/known/$main.$branch"
+    if [ ! -f "$known" ]; then
+        mkdir -p "$S/known"
+        if git --git-dir="$O" merge-tree --write-tree "$main" "$branch" >/dev/null 2>&1; then
+            echo MERGEABLE > "$known"
+        else
+            echo CONFLICTING > "$known"
+        fi
     fi
+    read_line "$known"
+    echo "$REPLY"
 }
 or_empty() { if [ -f "$1" ]; then echo "$(<"$1")"; else echo '[]'; fi; }
 is_held() {
+    [ -d "$S/held" ] || return 1
     for together in "$S"/held/*; do
         [ -f "$together" ] || continue
         grep -qxF "$(branch_of "$1")" "$together" || continue
@@ -46,31 +63,51 @@ is_held() {
 }
 checks_of() {
     if is_held "$1"; then echo '[]'; return; fi
-    if [ -f "$S/pr/$1/checks.$2" ]; then checks=$(cat "$S/pr/$1/checks.$2"); else checks=$(or_empty "$S/checks"); fi
+    checks='[]'
+    for said in "$S/pr/$1/checks.$2" "$S/checks"; do
+        if [ -f "$said" ]; then checks=$(<"$said"); break; fi
+    done
     checks="${checks#[}"
     checks="${checks%]}"
     for status in "$S/statuses/$2"/*; do
         [ -f "$status" ] || continue
-        checks="${checks:+$checks,}$(<"$status")"
+        read_line "$status"
+        checks="${checks:+$checks,}$REPLY"
     done
     echo "[$checks]"
 }
 notice_pushed_merges() {
     [ -f "$S/notices-pushed-merges" ] || return 0
-    merges=$(git --git-dir="$O" rev-list --merges --parents refs/heads/main)
-    [ -n "$merges" ] || return 0
+    read_commit_at refs/heads/main
+    looked_at="$REPLY"
+    open=()
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        [ "$(<"$dir/state")" = OPEN ] || continue
+        read_line "$dir/state"
+        [ "$REPLY" = OPEN ] || continue
         n="${dir%/}"
-        head=$(head_of "${n##*/}")
-        [ -n "$head" ] || continue
+        read_head_of "${n##*/}"
+        [ -n "$REPLY" ] || continue
+        open+=("$REPLY $dir")
+        looked_at="$looked_at $REPLY"
+    done
+    [ "${#open[@]}" -gt 0 ] || return 0
+    if [ -f "$S/known/looked-at" ]; then
+        read_line "$S/known/looked-at"
+        [ "$REPLY" != "$looked_at" ] || return 0
+    fi
+    merges=$(git --git-dir="$O" rev-list --merges --parents refs/heads/main)
+    for one in "${open[@]}"; do
+        head="${one%% *}"
+        dir="${one#* }"
         case "$merges" in *"$head"*) ;; *) continue ;; esac
         merge=$(echo "$merges" | awk -v head="$head" '$3 == head { print $1 }' | tail -n 1)
         [ -n "$merge" ] || continue
         echo "$merge" > "$dir/merge_commit"
         echo MERGED > "$dir/state"
     done
+    mkdir -p "$S/known"
+    echo "$looked_at" > "$S/known/looked-at"
 }
 value_of() {
     name="$1"
@@ -96,21 +133,33 @@ json_string() {
 }
 head_flag() { flag --head "$@"; }
 number_of() { echo "${1##*/}"; }
-now_iso() { if [ -f "$S/now" ]; then cat "$S/now"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
+now_iso() { if [ -f "$S/now" ]; then echo "$(<"$S/now")"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
+text_of() { if [ -f "$1" ]; then echo "$(<"$1")"; fi; }
+text_or() { if [ -f "$2" ]; then echo "$(<"$2")"; else echo "$1"; fi; }
+created_of() { if [ -f "$S/pr/$1/created" ]; then text_of "$S/pr/$1/created"; else now_iso; fi; }
 draft_of() { if [ -f "$S/pr/$1/draft" ]; then echo true; else echo false; fi; }
 fork_of() { if [ -f "$S/pr/$1/fork" ]; then echo true; else echo false; fi; }
-merge_of() { if [ -s "$S/pr/$1/merge_commit" ]; then echo "{\"oid\":\"$(cat "$S/pr/$1/merge_commit")\"}"; else echo null; fi; }
-closed_of() { if [ -f "$S/pr/$1/closed" ]; then echo "\"$(cat "$S/pr/$1/closed")\""; else echo null; fi; }
+merge_of() { if [ -s "$S/pr/$1/merge_commit" ]; then echo "{\"oid\":\"$(<"$S/pr/$1/merge_commit")\"}"; else echo null; fi; }
+closed_of() { if [ -f "$S/pr/$1/closed" ]; then echo "\"$(<"$S/pr/$1/closed")\""; else echo null; fi; }
 list_open() {
     out=""
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        [ "$(<"$dir/state")" = OPEN ] || continue
+        read_line "$dir/state"
+        [ "$REPLY" = OPEN ] || continue
         n="${dir%/}"
         n="${n##*/}"
         if is_held "$n"; then continue; fi
-        head=$(head_of "$n")
-        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(<"$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(<"$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
+        read_head_of "$n"
+        head="$REPLY"
+        read_line "$dir/title"
+        title="$REPLY"
+        read_line "$dir/branch"
+        draft=false
+        if [ -f "$dir/draft" ]; then draft=true; fi
+        fork=false
+        if [ -f "$dir/fork" ]; then fork=true; fi
+        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$title\",\"state\":\"OPEN\",\"isDraft\":$draft,\"isCrossRepository\":$fork,\"headRefName\":\"$REPLY\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
     done
     echo "[$out]"
 }
@@ -129,26 +178,27 @@ case "$command" in
     fi
     out=""
     for dir in $(ls -d "$S"/pr/*/ 2>/dev/null | sort -rV); do
-        n=$(basename "$dir")
-        if [ "$(cat "$dir/branch")" != "$branch" ]; then continue; fi
-        state=$(cat "$dir/state")
+        n="${dir%/}"
+        n="${n##*/}"
+        if [ "$(<"$dir/branch")" != "$branch" ]; then continue; fi
+        state=$(<"$dir/state")
         wanted=$(flag --state "$@")
         if [ "${wanted:-open}" = open ] && [ "$state" != OPEN ]; then continue; fi
         if [ "$wanted" = closed ] && [ "$state" = OPEN ]; then continue; fi
         [ -n "$out" ] && out="$out,"
-        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"state\":\"$state\",\"baseRefName\":\"main\",\"mergeCommit\":$(merge_of "$n"),\"createdAt\":\"$(cat "$dir/created" 2>/dev/null || now_iso)\",\"closedAt\":$(closed_of "$n")}"
+        out="$out{\"number\":$n,\"url\":\"$(url "$n")\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"state\":\"$state\",\"baseRefName\":\"main\",\"mergeCommit\":$(merge_of "$n"),\"createdAt\":\"$(created_of "$n")\",\"closedAt\":$(closed_of "$n")}"
     done
     echo "[$out]"
     ;;
 "pr create")
     branch=$(head_flag "$@")
-    git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null || {
+    commit_at "refs/heads/$branch" >/dev/null || {
         echo "pull request create failed: head branch $branch does not exist" >&2
         exit 1
     }
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        if [ "$(cat "$dir/branch")" = "$branch" ] && [ "$(cat "$dir/state")" = OPEN ] && [ ! -f "$dir/fork" ]; then
+        if [ "$(<"$dir/branch")" = "$branch" ] && [ "$(<"$dir/state")" = OPEN ] && [ ! -f "$dir/fork" ]; then
             echo "a pull request for branch \"$branch\" already exists" >&2
             exit 1
         fi
@@ -187,7 +237,7 @@ case "$command" in
             for arg in "$@"; do
                 case "$arg" in "ids[]="*) id="${arg#*=}" ;; *) continue ;; esac
                 if [ -f "$S/written/$id" ]; then
-                    who=$(cat "$S/written/$id")
+                    who=$(<"$S/written/$id")
                 elif [[ "$id" == *_wf_* ]]; then
                     who="\"author\":$(viewer),\"editor\":null,\"lastEditedAt\":null"
                 else
@@ -234,8 +284,9 @@ case "$command" in
     out=""
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        n=$(basename "$dir")
-        [ "$(cat "$dir/state")" = OPEN ] || continue
+        n="${dir%/}"
+        n="${n##*/}"
+        [ "$(<"$dir/state")" = OPEN ] || continue
         if grep -qx "Closes $repo#$issue" "$dir/body" 2>/dev/null; then
             [ -n "$out" ] && out="$out,"
             out="$out{\"number\":$n,\"url\":\"$(url "$n")\"}"
@@ -251,15 +302,15 @@ case "$command" in
     d="$S/pr/$n"
     [ -d "$d" ] || { echo "no pull request $n" >&2; exit 1; }
     head=$(head_of "$n")
-    if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); rm "$d/stale_head"; fi
-    merged=$(cat "$d/merge_commit")
+    if [ -f "$d/stale_head" ]; then head=$(<"$d/stale_head"); rm "$d/stale_head"; fi
+    merged=$(<"$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
     printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s,"baseRefName":"%s","author":{"login":"%s"}}\n' \
-        "$n" "$(url "$n")" "$(cat "$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
+        "$n" "$(url "$n")" "$(<"$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
         "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
-        "$(cat "$d/branch")" "$(cat "$d/created" 2>/dev/null || now_iso)" "$(draft_of "$n")" \
-        "$(fork_of "$n")" "$n" "$(json_string "$(cat "$d/title" 2>/dev/null)")" "$(json_string "$(cat "$d/body" 2>/dev/null)")" \
-        "$(cat "$d/base" 2>/dev/null || echo main)" "$(cat "$d/author" 2>/dev/null || echo keeper)"
+        "$(<"$d/branch")" "$(created_of "$n")" "$(draft_of "$n")" \
+        "$(fork_of "$n")" "$n" "$(json_string "$(text_of "$d/title")")" "$(json_string "$(text_of "$d/body")")" \
+        "$(text_or main "$d/base")" "$(text_or keeper "$d/author")"
     ;;
 "pr merge")
     n="$1"
@@ -274,10 +325,10 @@ case "$command" in
             *) shift ;;
         esac
     done
-    [ "$(cat "$d/state")" = OPEN ] || { echo "pull request $n is not open" >&2; exit 1; }
+    [ "$(<"$d/state")" = OPEN ] || { echo "pull request $n is not open" >&2; exit 1; }
     [ -f "$d/draft" ] && { echo "Pull request #$n is still a draft" >&2; exit 1; }
     head=$(head_of "$n")
-    if [ -f "$d/stale_head" ]; then head=$(cat "$d/stale_head"); fi
+    if [ -f "$d/stale_head" ]; then head=$(<"$d/stale_head"); fi
     if [ -n "$match" ] && [ "$match" != "$head" ]; then
         echo "the head of pull request $n moved" >&2
         exit 1
@@ -295,8 +346,8 @@ case "$command" in
         exit 1
     fi
     if [ -f "$S/queue_merge" ]; then rm "$S/queue_merge"; echo queued > "$d/queued"; exit 0; fi
-    main=$(git --git-dir="$O" rev-parse refs/heads/main)
-    branch=$(git --git-dir="$O" rev-parse "refs/heads/$(branch_of "$n")")
+    main=$(commit_at refs/heads/main)
+    branch=$(commit_at "refs/heads/$(branch_of "$n")")
     tree=$(git --git-dir="$O" merge-tree --write-tree "$main" "$branch")
     parents=(-p "$main")
     if [ "$how" = --squash ]; then
@@ -307,7 +358,7 @@ case "$command" in
         message="merge pull request $n"
     fi
     git --git-dir="$O" -c user.name=gh -c user.email=gh@test commit-tree "$tree" "${parents[@]}" -m "$message" > "$d/merge_commit"
-    git --git-dir="$O" update-ref refs/heads/main "$(cat "$d/merge_commit")" "$main"
+    git --git-dir="$O" update-ref refs/heads/main "$(<"$d/merge_commit")" "$main"
     echo MERGED > "$d/state"
     ;;
 "pr close")
@@ -321,7 +372,7 @@ case "$command" in
     ;;
 "api repos/{owner}/{repo}/issues/comments/"*)
     comment=$(number_of "$command")
-    echo "{\"id\":\"IC_wf_$comment\",\"text\":$(json_string "$(cat "$S/comments/$comment")")}"
+    echo "{\"id\":\"IC_wf_$comment\",\"text\":$(json_string "$(<"$S/comments/$comment")")}"
     ;;
 "api repos/{owner}/{repo}/issues/"*/comments)
     n="${command%/comments}"
@@ -341,7 +392,7 @@ case "$command" in
     login="${command%/permission}"
     login="${login##*/}"
     if [ -f "$S/unknown-$login" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
-    cat "$S/permission-$login" 2>/dev/null || echo write
+    text_or write "$S/permission-$login"
     ;;
 "api repos/{owner}/{repo}/activity?ref=refs/heads/main&activity_type=force_push&"*)
     if [ -f "$S/moved_back_from" ]; then cat "$S/moved_back_from"; fi
@@ -352,7 +403,7 @@ case "$command" in
     ;;
 "api repos/{owner}/{repo}/pulls/"*)
     n=$(number_of "$command")
-    case "$(cat "$S/pr/$n/state")" in
+    case "$(<"$S/pr/$n/state")" in
         OPEN) echo '{"state":"open","merged":false}' ;;
         CLOSED) echo '{"state":"closed","merged":false}' ;;
         MERGED) echo '{"state":"closed","merged":true}' ;;

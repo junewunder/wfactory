@@ -37,6 +37,13 @@ impl Stopwatch {
 
 pub type OnSleep = Arc<dyn Fn(Timestamp) + Send + Sync>;
 
+#[derive(Clone)]
+pub struct SavedClock {
+    now: Timestamp,
+    awake: SignedDuration,
+    on_sleep: Option<OnSleep>,
+}
+
 pub struct VirtualClock {
     now: Mutex<Timestamp>,
     awake: Mutex<SignedDuration>,
@@ -50,6 +57,27 @@ impl VirtualClock {
             awake: Mutex::new(SignedDuration::ZERO),
             on_sleep: Mutex::new(None),
         }
+    }
+
+    pub fn saved(&self) -> SavedClock {
+        SavedClock {
+            now: self.now(),
+            awake: self.awake(),
+            on_sleep: self
+                .on_sleep
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
+    }
+
+    pub fn put_back(&self, saved: &SavedClock) {
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = saved.now;
+        *self.awake.lock().unwrap_or_else(PoisonError::into_inner) = saved.awake;
+        self.on_sleep
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&saved.on_sleep);
     }
 
     pub fn advance(&self, by: SignedDuration) {

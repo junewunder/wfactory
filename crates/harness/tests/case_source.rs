@@ -109,6 +109,21 @@ fn case_source_says_what_changed_since_the_take_and_prints_none_of_the_texts() {
 }
 
 #[test]
+fn what_a_case_also_tells_is_no_edit_of_the_issue() {
+    let world = world();
+    let file = world.repo().join("cases/greet.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{text}also_told = 'Call it hail.'\n")).unwrap();
+    let told = "quartz\n\n## What the tests of this work look for\n\nCall it hail.\n";
+    materialized(&world, &issue(told, &[]));
+    for (body, says) in [("quartz\n", "same"), ("sapphire", "edited")] {
+        let ran = source(&world, &issue(body, &[]).to_string(), true);
+        let said: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        assert_eq!(said["issue"]["body"], says, "{ran:?}");
+    }
+}
+
+#[test]
 fn a_later_file_that_is_missing_no_json_or_of_another_issue_gives_unknown() {
     let world = world();
     let gathered = issue("quartz", &[]);

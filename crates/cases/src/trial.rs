@@ -25,6 +25,7 @@ pub(crate) const ASSIGNMENT: &str = "assignment.json";
 const BEGUN_FILE: &str = "begun.json";
 const ANSWERED_FILE: &str = "answered.json";
 const GH: &str = "gh";
+const SSH: &str = "ssh";
 
 const TRIAL_FACTORY: (&str, &str) = ("WFACTORY_TRIAL", "on");
 pub const TRIAL_ARM: &str = "WFACTORY_TRIAL_ARM";
@@ -34,10 +35,14 @@ const LANE: &str = "trial";
 const ONLY_ATTEMPT: u32 = 1;
 const LEFT_LANE_POLL: Duration = Duration::from_millis(200);
 
-const ONLY_LOCAL_PATHS: &str = "file";
+const WHAT_THE_TESTS_OWN_SERVERS_SPEAK: &str = "file:ssh:http";
 const REFUSING_GH: &str = "#!/bin/sh
 echo 'gh is refused in a trial: work from the assignment you were given' >&2
 exit 1
+";
+const REFUSING_SSH: &str = "#!/bin/sh
+echo 'ssh is refused in a trial: nothing leaves its own repository' >&2
+exit 255
 ";
 
 #[derive(Debug)]
@@ -257,6 +262,7 @@ impl Trial<'_> {
             ("state file", world.state_dir.join(DATABASE)),
             ("repository", world.repo.clone()),
             ("program that refuses gh", world.programs.join(GH)),
+            ("program that refuses ssh", world.programs.join(SSH)),
         ] {
             ensure!(path.exists(), "its {what} {} is missing", path.display());
         }
@@ -288,6 +294,7 @@ impl Trial<'_> {
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
         os::write_program(world.programs.join(GH), REFUSING_GH)?;
+        os::write_program(world.programs.join(SSH), REFUSING_SSH)?;
         let mut payload = json!({"assignment": assignment, "arm": self.arm});
         if let Some(gate) = self.gate {
             payload["gate"] = json!(gate);
@@ -565,7 +572,10 @@ fn env_within(
     .with_context(|| format!("cannot put {} on PATH", programs.display()))?;
     env.insert("PATH".into(), path);
     env.insert(lane::WF_STATE_DIR.into(), state_dir.into());
-    env.insert(lane::GIT_PROTOCOLS_ENV.into(), ONLY_LOCAL_PATHS.into());
+    env.insert(
+        lane::GIT_PROTOCOLS_ENV.into(),
+        WHAT_THE_TESTS_OWN_SERVERS_SPEAK.into(),
+    );
     env.insert(TRIAL_FACTORY.0.into(), TRIAL_FACTORY.1.into());
     Ok(env)
 }

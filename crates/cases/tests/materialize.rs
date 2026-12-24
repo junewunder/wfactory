@@ -442,6 +442,55 @@ fn a_case_holds_the_files_as_journaled_and_a_repository_at_the_base_without_the_
 }
 
 #[test]
+fn what_a_case_also_tells_ends_the_issues_body_and_changes_the_assignment_of_its_fingerprint() {
+    let fixture = Fixture::new();
+    let issue = json!({"number": 7, "title": "Greet", "body": "Greet the world.\n"}).to_string();
+    let gathered = [("assignment.json", issue.as_str()), ("rules.md", RULES)];
+    fixture.works(&fixture.claims(None), &gathered);
+    let landed = fixture.lands();
+    fixture.describes(1, &fixture.base, &landed);
+    let untold = fixture.records();
+    fixture.rewrites_manifest(|text| format!("also_told = \"The file is `hail.txt`.\"\n{text}"));
+    let refused = fixture.refused();
+    assert!(refused.contains("differs in its assignment"), "{refused}");
+    assert_ne!(fixture.records(), untold);
+
+    let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+    let files = content_of(&made.at.join(ASSIGNMENT_DIR));
+    assert_eq!(files["rules.md"], RULES.as_bytes());
+    let told: Value = serde_json::from_slice(&files["assignment.json"]).unwrap();
+    assert_eq!(told["number"], 7);
+    let body = told["body"].as_str().unwrap();
+    assert!(body.starts_with("Greet the world.\n\n## "), "{body}");
+    assert!(body.ends_with("\n\nThe file is `hail.txt`.\n"), "{body}");
+
+    let (from, elsewhere) = (fixture.packs(), fixture.empty_state());
+    materialize_from(&fixture.root, &elsewhere, ID, &from, Use::Development).unwrap();
+    fixture.rewrites_manifest(|text| text.replace("hail.txt", "ahoy.txt"));
+    let stale = fixture.refuses_carried(&elsewhere, &from);
+    assert!(stale.contains("does not end with that text"), "{stale}");
+    fixture.rewrites_manifest(|text| text.replace("also_told", "# also_told"));
+    let stale = fixture.refuses_carried(&elsewhere, &from);
+    assert!(stale.contains("no longer has"), "{stale}");
+}
+
+#[test]
+fn a_case_that_also_tells_nothing_or_has_no_issue_to_add_it_to_is_refused() {
+    for (gathered, told, why) in [
+        ("assignment.json", " ", "its also_told is empty"),
+        ("issue.json", "Call it hail.", "gathered no assignment.json"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.works(&fixture.claims(None), &[(gathered, "{}")]);
+        let landed = fixture.lands();
+        fixture.describes(1, &fixture.base, &landed);
+        fixture.rewrites_manifest(|text| format!("also_told = \"{told}\"\n{text}"));
+        let refused = fixture.refused();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
 fn a_case_validated_first_can_still_be_materialized_and_keeps_its_result() {
     let fixture = Fixture::new();
     fixture.works(&fixture.claims(None), &[("issue.json", ISSUE)]);
