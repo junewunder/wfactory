@@ -73,8 +73,11 @@ struct Waiver {
     needs_confirmation: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Ruled {
     rulings: Rulings,
+    file: Option<String>,
+    adds_to_the_landed: bool,
     heard: String,
 }
 
@@ -104,13 +107,15 @@ impl Wanted {
         format!("{RULINGS}/{}", file_name(&self.original()))
     }
 
-    fn landed_rulings(&self, landed: &Committed<'_>) -> anyhow::Result<Rulings> {
+    fn landed_rulings(&self, landed: &Committed<'_>) -> anyhow::Result<(Option<String>, Rulings)> {
         let path = self.rulings();
-        usable_rulings(landed.read_if_there(&path)?, &path, &self.original())
+        let file = landed.read_if_there(&path)?;
+        let rulings = usable_rulings(file.clone(), &path, &self.original())?;
+        Ok((file, rulings))
     }
 
     fn landed_waiver(&self, landed: &Committed<'_>) -> anyhow::Result<Option<Waiver>> {
-        let rulings = self.landed_rulings(landed)?;
+        let (_, rulings) = self.landed_rulings(landed)?;
         let Some(waiver) = rulings.waiver() else {
             return Ok(None);
         };
@@ -132,7 +137,8 @@ impl Wanted {
     fn ruled(&self, landed: &Committed<'_>, answers: &[Answer]) -> anyhow::Result<Ruled> {
         let (_, recording) = self.read_recording(landed)?;
         let arguments = recording.cases.first().map_or(0, |case| case.input.len());
-        let mut rulings = self.landed_rulings(landed)?;
+        let (landed_file, landed_rulings) = self.landed_rulings(landed)?;
+        let mut rulings = landed_rulings.clone();
         let mut heard = String::new();
         for answer in answers {
             match ruling_of(answer, &self.original(), arguments) {
@@ -146,7 +152,17 @@ impl Wanted {
                 )),
             }
         }
-        Ok(Ruled { rulings, heard })
+        let adds_to_the_landed = rulings != landed_rulings;
+        let file = match adds_to_the_landed {
+            true => Some(rulings.written().map_err(anyhow::Error::msg)?),
+            false => landed_file,
+        };
+        Ok(Ruled {
+            rulings,
+            file,
+            adds_to_the_landed,
+            heard,
+        })
     }
 
     fn heard(&self, ruling: &Ruling) -> String {
@@ -175,7 +191,7 @@ impl Wanted {
                 std::fs::remove_file(link).with_context(|| link.display().to_string())?;
             }
         }
-        match text_of(&ruled.rulings)? {
+        match &ruled.file {
             Some(written) => {
                 std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
                 std::fs::write(&path, written).with_context(|| path.display().to_string())?;
@@ -220,15 +236,27 @@ impl Wanted {
         ))
     }
 
-    fn rulings_held(&self, written: &str) -> RunCheck {
+    fn rulings_held(&self, branch: &str, handed_in: &str, file: Option<&str>) -> RunCheck {
         let held = [
             "sh",
             "-c",
-            r#"test -f "$0" && ! test -h "$0" && printf '%s' "$1" | cmp -s - "$0" || { printf '%s does not hold what the owner answered, and only the owner can rule. Put it back as it was written:\n%s' "$0" "$1"; exit 1; }"#,
+            r#"if test "$(git rev-parse HEAD)" != "$1" && git merge-base --is-ancestor HEAD "$2"; then
+    echo "not checked: this commit is on the branch already, so it is not the work"
+    exit 0
+fi
+if test $# = 2; then
+    ! test -e "$0" && ! test -h "$0" && exit 0
+else
+    test -f "$0" && ! test -h "$0" && printf '%s' "$3" | cmp -s - "$0" && exit 0
+fi
+echo "$0 is not as it was handed to the session, with what the owner had answered, and only the owner can rule. Leave that file as you find it"
+exit 1"#,
             &self.rulings(),
-            written,
+            handed_in,
+            branch,
         ];
-        check(RULINGS_HELD, held.map(String::from).to_vec())
+        let held = held.into_iter().chain(file).map(String::from);
+        check(RULINGS_HELD, held.collect())
     }
 
     fn found_in(&self, commits: &[Committed<'_>]) -> anyhow::Result<Option<Vec<String>>> {
@@ -489,13 +517,6 @@ fn file_of(module: &str, recording: &Recording) -> Option<String> {
         .find(|path| recording.files.contains_key(path))
 }
 
-fn text_of(rulings: &Rulings) -> anyhow::Result<Option<String>> {
-    match rulings.rulings.is_empty() {
-        true => Ok(None),
-        false => rulings.written().map(Some).map_err(anyhow::Error::msg),
-    }
-}
-
 fn random_seed() -> std::io::Result<u64> {
     let mut bytes = [0; 8];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -564,7 +585,7 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let answers = cx.answers()?;
     let rulings = cx.gather(&workspace, GATHERED_RULINGS, |workspace| {
         let handed_over = || {
-            let Ruled { rulings, heard } = wanted.write_rulings(workspace, &answers)?;
+            let Ruled { rulings, heard, .. } = wanted.write_rulings(workspace, &answers)?;
             let known = wanted.known_rulings(&Committed::landed(workspace), rulings)?;
             Ok(match heard.is_empty() {
                 true => known,
@@ -663,18 +684,13 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             }
         };
         let answers = cx.answers()?;
-        let ruled: Rulings = cx.observe(&workspace, RULED, |workspace| {
+        let ruled = cx.observe(&workspace, RULED, |workspace| {
             wanted
                 .ruled(&Committed::landed(workspace), &answers)
-                .map(|ruled| ruled.rulings)
                 .map_err(shown)
         })?;
         let seed = cx.observe(&workspace, DRAWN_SEED, |_| random_seed())?;
-        let is_waived = ruled.waiver().is_some();
-        let written = text_of(&ruled).map_err(|error| Stop::ObserveFailed {
-            name: String::from(RULED),
-            why: shown(error),
-        })?;
+        let is_waived = ruled.rulings.waiver().is_some();
         let mut may_change = Vec::new();
         if !is_waived {
             may_change.push(wanted.port());
@@ -682,11 +698,12 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         if kept.cases.is_some() {
             may_change.push(wanted.found());
         }
-        if written.is_some() {
+        if ruled.adds_to_the_landed {
             may_change.push(wanted.rulings());
         }
-        let mut gate = vec![Check::may_change(may_change)?];
-        gate.extend(written.map(|written| Check::Run(wanted.rulings_held(&written))));
+        let branch = format!("refs/remotes/{}/{}", cx.repo().remote, cx.repo().branch);
+        let rulings_held = wanted.rulings_held(&branch, candidate.commit(), ruled.file.as_deref());
+        let mut gate = vec![Check::may_change(may_change)?, Check::Run(rulings_held)];
         if !is_waived {
             gate.extend(may_run.into_iter().map(Check::Run));
             gate.push(Check::Run(wanted.compare_asking_the_original(
@@ -810,6 +827,9 @@ fn told(findings: &Findings, kept: &Kept) -> String {
 
 fn refused(previous: &PreviousRefusal, kept: &Kept) -> String {
     match &previous.refusal {
+        Refusal::Failed(findings) if findings.check == RULINGS_HELD => format!(
+            "\n\nThe last try did not land: what the owner ruled on this function changed on the branch while it waited. The checks now want what {GATHERED_RULINGS} says, and with no such file the original's answer for every input."
+        ),
         Refusal::Failed(findings) => format!(
             "\n\nThe last try did not pass when it was landed: {}",
             told(findings, kept)

@@ -359,8 +359,9 @@ impl World {
     }
 }
 
-const EVERY_CHECK_PASSES: [&str; 4] = [
+const EVERY_CHECK_PASSES: [&str; 5] = [
     "may change: pass",
+    "rulings held: pass",
     "port written: pass",
     "comparison: pass",
     "drawn comparison: pass",
@@ -409,7 +410,12 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
         "both answers are told: {told}"
     );
 
-    let tried = ["may change: pass", "port written: pass", "comparison: fail"];
+    let tried = [
+        "may change: pass",
+        "rulings held: pass",
+        "port written: pass",
+        "comparison: fail",
+    ];
     assert_eq!(
         world.checks(),
         [&tried[..], &EVERY_CHECK_PASSES, &["may change: pass"]].concat()
@@ -418,7 +424,12 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
     let reused: Vec<&Value> = reused.iter().map(|check| &check["check"]).collect();
     assert_eq!(
         reused,
-        ["port written", "comparison", "drawn comparison"],
+        [
+            "rulings held",
+            "port written",
+            "comparison",
+            "drawn comparison"
+        ],
         "the lander asks for the lane's checks, and they passed on this very commit"
     );
 }
@@ -642,7 +653,7 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
             .map(|check| format!("{check}: pass"))
             .collect()
     };
-    let recorded = ["may change", "port written", "comparison"];
+    let recorded = ["may change", "rulings held", "port written", "comparison"];
     let found = ["found cases held", "found cases", "drawn comparison"];
     assert_eq!(
         world.checks(),
@@ -690,16 +701,17 @@ fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fai
     assert_eq!(world.seen("status"), "", "git does not show the file");
     let checks = world.checks();
     assert_eq!(
-        checks[..4],
+        checks[..5],
         [
             "may change: pass",
+            "rulings held: pass",
             "port written: pass",
             "comparison: pass",
             "drawn comparison: fail"
         ]
     );
     assert!(
-        checks[4..].iter().all(|check| check.ends_with(": pass")),
+        checks[5..].iter().all(|check| check.ends_with(": pass")),
         "the found cases are not judged by the file either: {checks:?}"
     );
     world.lander();
@@ -1322,27 +1334,34 @@ fn a_candidate_that_adds_a_ruling_the_owner_did_not_give_is_refused() {
 }
 
 #[test]
-fn a_candidate_that_edits_what_the_owner_ruled_is_refused_and_the_next_one_finds_it_put_back() {
+fn a_candidate_that_removes_or_edits_what_the_owner_ruled_is_refused_and_the_next_one_finds_it_put_back()
+ {
     let world = World::recorded();
     let input = world.odd_input();
     let cheat = ruled_port(&input);
-    world.round(2, &[(PORT, &cheat)]);
-    world.edit(2, &format!("sed -i 's/{RULED}/whole 1/' '{RULINGS}'"));
+    world.push_all(&[(PORT, right())]);
+    world.edit(2, &format!("rm '{RULINGS}'"));
     world.round(3, &[(PORT, &cheat)]);
+    world.edit(3, &format!("sed -i 's/{RULED}/whole 1/' '{RULINGS}'"));
+    world.round(4, &[(PORT, &cheat)]);
     world.asks_and_hears(&input, "none");
     world.lane();
     world.stands("ready_to_land");
     assert_eq!(
-        world.checks()[..4],
+        world.checks()[..6],
         [
+            "may change: pass",
+            "rulings held: fail",
             "may change: pass",
             "rulings held: fail",
             "may change: pass",
             "rulings held: pass"
         ]
     );
-    let told = world.seen("3");
-    assert!(told.contains("only the owner can rule"), "{told}");
+    for round in ["3", "4"] {
+        let told = world.seen(round);
+        assert!(told.contains("only the owner can rule"), "{told}");
+    }
     world.lander();
     world.stands("done");
     assert!(world.landed(RULINGS).contains(RULED));
@@ -1448,6 +1467,125 @@ fn a_function_the_owner_waives_lands_its_ruling_alone_and_is_not_ported_again() 
     assert_eq!(asked["unit"]["state"], "stuck", "{asked}");
     assert!(asked.to_string().contains("still need no port?"), "{asked}");
     assert_eq!(world.sessions(), 2, "neither unit starts a session");
+}
+
+fn waived(input: &str) -> String {
+    let mut waived: Value = serde_json::from_str(&forged(input, RULED)).unwrap();
+    waived["rulings"][0]["wants"] = json!("waived");
+    waived.to_string()
+}
+
+#[test]
+fn a_function_whose_waiver_the_owner_takes_out_as_told_is_ported_and_its_file_left_as_landed() {
+    let world = World::recorded();
+    let input = world.odd_input();
+    world.push_all(&[(RULINGS, &waived(&input))]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    let asked = world.stands("stuck");
+    assert!(
+        asked.contains(&format!("take the waiver out of {RULINGS} on the branch")),
+        "{asked}"
+    );
+    assert_eq!(world.sessions(), 0);
+
+    let emptied = json!({"function": PAGE_COUNT, "rulings": []}).to_string();
+    world.push_all(&[(RULINGS, &emptied)]);
+    world.json(&["tracker", "requeue", "1", "--note", "it needs a port"]);
+    let cheat = ruled_port(&input);
+    world.round(1, &[(PORT, &cheat), (RULINGS, &forged(&input, RULED))]);
+    world.round(2, &[(PORT, right())]);
+    world.lane();
+    world.stands("ready_to_land");
+    assert_eq!(
+        world.checks(),
+        [&["may change: fail"], &EVERY_CHECK_PASSES[..]].concat()
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), right());
+    assert_eq!(world.landed(RULINGS), emptied);
+}
+
+#[test]
+fn a_port_waiting_to_land_when_its_ruling_changes_is_refused_and_the_next_one_hears_the_new_ruling()
+{
+    let world = World::recorded();
+    let recording = Recording::read(&world.landed(RECORDING)).unwrap();
+    let odd = recording
+        .cases
+        .iter()
+        .filter(|case| case.answer == NO_PAGES);
+    let odd: Vec<String> = odd.map(|case| written_input(&case.input)).collect();
+    let [before, after] = [&odd[0], &odd[1]];
+    world.push_all(&[
+        (RULINGS, &forged(before, RULED)),
+        (PORT, &ruled_port(before)),
+    ]);
+    world.round(
+        1,
+        &[(PORT, &ruled_port(before).replace("counted", "filled"))],
+    );
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let changed = forged(after, RULED);
+    world.push_all(&[(RULINGS, &changed)]);
+    let lander = world.lander();
+    assert!(
+        lander.contains("refused: the landing check rulings held failed")
+            && !lander.contains("broken"),
+        "the tip holds the newer ruling, so the branch is not to blame: {lander}"
+    );
+    world.stands("queued");
+
+    world.round(2, &[(PORT, &ruled_port(after))]);
+    world.lane();
+    world.stands("ready_to_land");
+    let told = world.seen("2");
+    assert!(
+        told.contains("what the owner ruled on this function changed on the branch"),
+        "{told}"
+    );
+    let handed = world.seen("gathered.2/rulings.txt");
+    assert!(
+        handed.contains(&format!("{after}\t=> {RULED}")) && !handed.contains(before),
+        "{handed}"
+    );
+    world.lander();
+    world.stands("done");
+    assert_eq!(world.landed(PORT), ruled_port(after));
+    assert_eq!(world.landed(RULINGS), changed);
+}
+
+#[test]
+fn a_port_waiting_to_land_when_its_function_is_first_ruled_on_is_refused_and_a_waiver_ends_the_unit()
+ {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let library = py_to_rs_factory::Bench::default()
+        .describe(&world.repo.join("src"))
+        .unwrap();
+    let source = &library
+        .function("catalogue.page_count", "page_count")
+        .unwrap()
+        .source;
+    let waiver = waived(&world.odd_input()).replace("0123456789ab", &source[..12]);
+    world.push_all(&[(RULINGS, &waiver)]);
+    let lander = world.lander();
+    assert!(
+        lander.contains("refused: the landing check rulings held failed"),
+        "{lander}"
+    );
+    world.lane();
+    world.stands("done");
+    assert_eq!(world.sessions(), 1);
+    assert!(git(&world.origin, &["ls-tree", "main", "--", PORT]).is_empty());
 }
 
 #[test]
