@@ -146,7 +146,8 @@ mod tests {
         let now = jiff::Timestamp::from_second(1_800_000_000 + 57 * 60).unwrap();
         let line = InFlight {
             run: None,
-            settings: Vec::new(),
+            restarts: false,
+            changes: Default::default(),
             grants: Vec::new(),
             units: vec![
                 in_flight(Fate::CarriesOn {
@@ -209,7 +210,8 @@ mod tests {
         let gets_stuck = Some(PutBack::GetsStuck);
         let flight = InFlight {
             run: None,
-            settings: Vec::new(),
+            restarts: false,
+            changes: Default::default(),
             grants: Vec::new(),
             units: vec![
                 landing(State::Landing, false, uncounted, back()),
