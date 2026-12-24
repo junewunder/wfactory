@@ -51,7 +51,9 @@ pub use materialize::{
 pub use pack::{GIVEN_CHECKSUM_FILE, Packed, pack};
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
-pub use trial::{Begun, Resumed, TRIAL_ARM, Trial, TrialEnded, begun, reached_in_trial};
+pub use trial::{
+    Begun, Resumed, TRIAL_ARM, Trial, TrialEnded, begun, reached_in_trial, state_dir_in,
+};
 pub use validate::{Expected, Run, Standing, VALIDITY_FILE, Validity, validate};
 
 pub fn register(factory: Factory) -> Factory {

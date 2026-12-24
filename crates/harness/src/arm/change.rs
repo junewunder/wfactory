@@ -1,4 +1,5 @@
 use crate::arm::{Arm, FIX_WITHOUT_FIRST_INPUTS, FirstInputs, PROMPT_WITHOUT_FIRST_INPUTS};
+use crate::chosen_tests::CheckedBy;
 use crate::guide::Moment;
 use crate::plan_first::PlanFirst;
 use crate::retired::{Kind, Retired, refuse};
@@ -16,6 +17,8 @@ const EDIT: &str = "edit-";
 const MODEL: &str = "model-";
 const PLAN_FIRST: &str = "plan-first";
 const THREE_PLANS: &str = "three-plans";
+const CHOSEN_TESTS: &str = "chosen-tests";
+const WHOLE_CHECK: &str = "whole-check";
 
 const GUIDE_FORMS: [(&str, Moment); 3] = [
     (UP_FRONT, Moment::UpFront),
@@ -23,7 +26,7 @@ const GUIDE_FORMS: [(&str, Moment); 3] = [
     (EDIT, Moment::Edit),
 ];
 
-pub const FORMS: &str = "no-rule-RULE, no-rules, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first, three-plans";
+pub const FORMS: &str = "no-rule-RULE, no-rules, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first, three-plans, chosen-tests, whole-check";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -36,6 +39,7 @@ pub enum Change<'a> {
     Model(&'a str),
     PlanFirst,
     ThreePlans,
+    CheckedBy(CheckedBy),
 }
 
 impl<'a> Change<'a> {
@@ -51,6 +55,12 @@ impl<'a> Change<'a> {
         }
         if written == THREE_PLANS {
             return Ok(Change::ThreePlans);
+        }
+        if written == CHOSEN_TESTS {
+            return Ok(Change::CheckedBy(CheckedBy::ChosenTests));
+        }
+        if written == WHOLE_CHECK {
+            return Ok(Change::CheckedBy(CheckedBy::WholeCheck));
         }
         let after = |form: &str| written.strip_prefix(form);
         after(NO_RULE)
@@ -153,6 +163,15 @@ impl<'a> Change<'a> {
                 }
                 arm.three_plans = Some(ThreePlans::offered());
             }
+            Change::CheckedBy(by) => {
+                if arm.names_its_checks.is_some() {
+                    return Err(format!(
+                        "it already says what its work is checked with: name one of {CHOSEN_TESTS} and {WHOLE_CHECK}"
+                    ));
+                }
+                *arm = arm.checked_by(by);
+                arm.names_its_checks = Some(by);
+            }
         }
         Ok(())
     }
@@ -170,11 +189,26 @@ pub fn all_but_models(arm: &Arm) -> Vec<String> {
         .chain(jobs)
         .chain(tools)
         .chain(guides)
-        .chain([NO_RULES, NO_FIRST_INPUTS, PLAN_FIRST, THREE_PLANS].map(String::from))
+        .chain(
+            [
+                NO_RULES,
+                NO_FIRST_INPUTS,
+                PLAN_FIRST,
+                THREE_PLANS,
+                CHOSEN_TESTS,
+            ]
+            .map(String::from),
+        )
         .collect()
 }
 
 pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
+    let chooses_its_tests = from.checked_by.is_whole() && to.checked_by == CheckedBy::ChosenTests;
+    let from = &if chooses_its_tests {
+        from.checked_by(CheckedBy::ChosenTests)
+    } else {
+        from.clone()
+    };
     let takes_all_rules = to.rules.are_none() && !from.rules.are_none();
     let rules = from
         .rules
@@ -215,6 +249,7 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         .chain(inputs)
         .chain(plan)
         .chain(three_plans)
+        .chain(chooses_its_tests.then(|| CHOSEN_TESTS.to_owned()))
         .collect();
     written.sort_unstable();
     written

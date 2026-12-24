@@ -36,6 +36,7 @@ pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .env(os::ADMISSION_DIR_ENV, world)
+        .env_remove(os::OTHER_FACTORIES_ENV)
         .env_remove(STATE_DIR_ENV);
     command
 }

@@ -73,8 +73,21 @@ pub struct Case {
 
 impl Case {
     pub fn new(split: &str) -> Case {
+        Case::whose_base_holds(split, &[])
+    }
+
+    pub fn whose_base_holds(split: &str, files: &[(&str, &str)]) -> Case {
         let github = GitHub::with_a_ready_issue();
         let repo = github.world.repo();
+        if !files.is_empty() {
+            for (name, text) in files {
+                std::fs::create_dir_all(repo.join(name).parent().unwrap()).unwrap();
+                std::fs::write(repo.join(name), text).unwrap();
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", "what the base holds"]);
+            git(&repo, &["push", "-q", "origin", "main"]);
+        }
         let base = git(&repo, &["rev-parse", "HEAD"]);
         github.works_the_issue();
         std::fs::write(repo.join(EDITED), "hello, world\n").unwrap();

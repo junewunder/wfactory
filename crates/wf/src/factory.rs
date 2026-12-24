@@ -90,6 +90,7 @@ pub struct Factory {
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     guards: Vec<crate::guard::Guard>,
+    names_within: Option<crate::room::NamesFactoriesWithin>,
     hooks: Vec<crate::hook::hearing::Hooked>,
     hook_limits: Chosen<crate::hook::Limits>,
     start_lines: Vec<StartLine>,
@@ -151,6 +152,7 @@ impl Factory {
             stack_lander_resolvers: Vec::new(),
             hooks: Vec::new(),
             guards: Vec::new(),
+            names_within: None,
             hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
             start_lines: Vec::new(),
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
@@ -460,6 +462,14 @@ impl Factory {
 
     pub fn owner_job(mut self, run: lane::Run) -> Factory {
         self.owner_jobs.push(run);
+        self
+    }
+
+    pub fn names_factories_within(
+        mut self,
+        names: fn(&std::path::Path) -> BTreeMap<String, String>,
+    ) -> Factory {
+        self.names_within = Some(names);
         self
     }
 

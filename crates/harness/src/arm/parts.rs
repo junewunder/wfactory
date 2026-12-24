@@ -3,10 +3,21 @@ use wf::WorkerChoice;
 use crate::arm::{
     Arm, FIX, FIX_WITHOUT_FIRST_INPUTS, PROMPT, PROMPT_WITHOUT_FIRST_INPUTS, Wording,
 };
+use crate::chosen_tests::CheckedBy;
 use crate::plan_first;
+
+const CHECKED_BY: &str = "checks it is handed over after";
 
 impl Arm {
     pub fn parts_that_differ(&self, other: &Arm) -> Vec<String> {
+        if self.checked_by != other.checked_by {
+            let both_choose = [self, other].map(|arm| arm.checked_by(CheckedBy::ChosenTests));
+            return both_choose[0]
+                .parts_that_differ(&both_choose[1])
+                .into_iter()
+                .chain([CHECKED_BY.to_owned()])
+                .collect();
+        }
         let Arm {
             name: _,
             worker: _,
@@ -19,7 +30,8 @@ impl Arm {
             guides,
             plan_first,
             three_plans,
-            checked_by,
+            checked_by: _,
+            names_its_checks: _,
         } = self;
         let mut parts = each_that_differs(
             "job",
@@ -61,7 +73,6 @@ impl Arm {
                 ),
                 ("planners", *three_plans != other.three_plans),
                 ("time limit", *time_limit != other.time_limit),
-                ("way it is checked", *checked_by != other.checked_by),
             ]
             .into_iter()
             .filter(|(_, differs)| *differs)

@@ -175,7 +175,7 @@ impl<'a> Jobs<'a> {
                 name,
             })
             .collect();
-        Ok(Room {
+        let mut room = Room {
             disk: DiskSpace::read(self.store, self.os),
             available: self.os.memory_available(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
@@ -183,7 +183,11 @@ impl<'a> Jobs<'a> {
             slots,
             unseen,
         }
-        .holding_only_the_largest_returns())
+        .holding_only_the_largest_returns();
+        if !self.os.names_other_factories() {
+            room.unname_all_but(&self.prefix);
+        }
+        Ok(room)
     }
 
     fn machine_limits(&self) -> Result<MachineLimits, Error> {

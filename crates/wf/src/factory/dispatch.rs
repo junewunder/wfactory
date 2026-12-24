@@ -114,6 +114,7 @@ impl Factory {
                             lane_kinds: &self.lane_kinds(),
                             expects: Some(&self.expects),
                             kinds: Some(&self.program_kinds()),
+                            names_within: self.names_within,
                             undoes_with: self.undoes_with.as_deref(),
                         },
                         &acting,

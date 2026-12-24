@@ -199,6 +199,34 @@ pub fn refused_among(refusals: &[logdb::EventRow], launches: &[logdb::EventRow])
     refused
 }
 
+pub type NamesFactoriesWithin = fn(&Path) -> BTreeMap<String, String>;
+
+pub fn named_elsewhere(
+    room: &Room,
+    own_prefix: &str,
+    names_by_prefix: Option<impl FnOnce() -> BTreeMap<String, String>>,
+) -> BTreeMap<JobName, String> {
+    let promised = room.promised.iter().map(|promise| &promise.name);
+    let holders = room.slots.iter().flat_map(|slot| &slot.held_by);
+    let elsewhere: Vec<&JobName> = promised
+        .chain(holders)
+        .filter(|name| !name.as_str().starts_with(own_prefix))
+        .collect();
+    let (false, Some(names_by_prefix)) = (elsewhere.is_empty(), names_by_prefix) else {
+        return BTreeMap::new();
+    };
+    let names_by_prefix = names_by_prefix();
+    elsewhere
+        .into_iter()
+        .filter_map(|job| {
+            let (_, name) = names_by_prefix
+                .iter()
+                .find(|(prefix, _)| job.as_str().starts_with(prefix.as_str()))?;
+            Some((job.clone(), name.clone()))
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 pub struct RoomShown {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,6 +241,8 @@ pub struct RoomShown {
     left: Option<u64>,
     cores: Cores,
     slots: Vec<Slot>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    factory_of: BTreeMap<JobName, String>,
     unseen: Option<String>,
     waiting: Vec<Waiting>,
     refused: Vec<Refused>,
@@ -249,12 +279,18 @@ impl RoomShown {
             promised: room.promised,
             cores,
             slots: room.slots,
+            factory_of: BTreeMap::new(),
             unseen: room.unseen,
             waiting: queue.waiting,
             refused: queue.refused,
             waiting_unread,
             now,
         }
+    }
+
+    pub fn naming(mut self, factory_of: BTreeMap<JobName, String>) -> RoomShown {
+        self.factory_of = factory_of;
+        self
     }
 }
 
@@ -389,9 +425,15 @@ impl Render for RoomShown {
             for promise in &self.promised {
                 rows.push([
                     promise.name.to_string(),
-                    promise
-                        .ours
-                        .map_or_else(|| String::from("another factory's"), |id| id.to_string()),
+                    promise.ours.map_or_else(
+                        || {
+                            self.factory_of
+                                .get(&promise.name)
+                                .cloned()
+                                .unwrap_or_else(|| String::from("another factory's"))
+                        },
+                        |id| id.to_string(),
+                    ),
                     promise.tag.clone().unwrap_or_else(|| String::from("-")),
                     bytes_in_words(promise.needed),
                     memory_in_words(&promise.held),
@@ -476,7 +518,14 @@ impl Render for RoomShown {
                 String::from("TAKEN BY"),
             ]];
             for slot in &self.slots {
-                let holders: Vec<&str> = slot.held_by.iter().map(JobName::as_str).collect();
+                let holders: Vec<String> = slot
+                    .held_by
+                    .iter()
+                    .map(|job| match self.factory_of.get(job) {
+                        Some(factory) => format!("{job} ({factory})"),
+                        None => job.to_string(),
+                    })
+                    .collect();
                 rows.push([
                     slot.name.clone(),
                     slot.capacity
@@ -496,17 +545,64 @@ impl Render for RoomShown {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
     use os::{Admits, Cores, JobName, Memory, Promised};
 
     use serde_json::json;
 
-    use super::{Queue, Refused, RoomShown, Waiting, refused_among, waiting_among};
+    use super::{
+        Queue, Refused, RoomShown, Waiting, named_elsewhere, refused_among, waiting_among,
+    };
     use crate::output::Render;
 
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn a_job_of_a_factory_this_one_knows_is_named_and_the_names_are_asked_for_only_then() {
+        let job = |name: &str| JobName::new(name).unwrap();
+        let room = |held_by: Vec<JobName>| Room {
+            disk: os::Disk {
+                free: 100 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 16 * GIB },
+            reserve: 0,
+            promised: Vec::new(),
+            slots: vec![Slot {
+                name: String::from("full-check"),
+                capacity: Some(3),
+                held_by,
+            }],
+            unseen: None,
+        };
+        let not_asked = || -> BTreeMap<String, String> { panic!("no other factory's job runs") };
+        assert!(named_elsewhere(&room(vec![job("wf-1-4")]), "wf-1-", Some(not_asked)).is_empty());
+
+        let busy = room(vec![job("wf-1-4"), job("wf-2-7"), job("wf-3-9")]);
+        let known = || BTreeMap::from([(String::from("wf-2-"), String::from("trial made-up"))]);
+        let elsewhere = named_elsewhere(&busy, "wf-1-", Some(known));
+        assert_eq!(
+            elsewhere,
+            BTreeMap::from([(job("wf-2-7"), String::from("trial made-up"))])
+        );
+        let cores = Cores::Unknown {
+            why: String::from("made up"),
+        };
+        let now = Timestamp::UNIX_EPOCH;
+        let admits = Admits::WithTheMachine;
+        let shown = RoomShown::new(busy, cores, &admits, Ok(Queue::default()), now)
+            .naming(elsewhere)
+            .human();
+        assert!(
+            shown.contains("wf-1-4, wf-2-7 (trial made-up), wf-3-9"),
+            "{shown}"
+        );
+    }
 
     #[test]
     fn room_shows_each_running_need_what_it_holds_back_and_why_the_one_margin_the_cores_who_waits_and_who_holds_each_slot()

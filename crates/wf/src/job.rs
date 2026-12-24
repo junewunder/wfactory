@@ -15,11 +15,11 @@ use store::Transition;
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::output::{Output, Render};
-use crate::room::{RoomShown, process_runs, queue_in_log};
+use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 8] = [
+pub const PASSED_THROUGH: [&str; 9] = [
     "CODEX_HOME",
     "PATH",
     "HOME",
@@ -28,6 +28,7 @@ pub const PASSED_THROUGH: [&str; 8] = [
     lane::FRESH_ISSUES_ENV,
     lane::GIT_PROTOCOLS_ENV,
     os::ADMISSION_DIR_ENV,
+    os::OTHER_FACTORIES_ENV,
 ];
 
 const WAIT_SUCCEEDED: u8 = 0;
@@ -39,6 +40,7 @@ pub fn execute(
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
+    names_within: Option<NamesFactoriesWithin>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
@@ -156,13 +158,18 @@ pub fn execute(
         }
         JobCommand::Room => {
             let room = jobs.room(now)?;
-            out.show(&RoomShown::new(
-                room,
-                os.cores(),
-                os.admits(),
-                queue_in_log(state_dir, &process_runs, now),
-                now,
-            ))?;
+            let within = names_within.map(|names| move || names(state_dir));
+            let elsewhere = named_elsewhere(&room, jobs.prefix(), within);
+            out.show(
+                &RoomShown::new(
+                    room,
+                    os.cores(),
+                    os.admits(),
+                    queue_in_log(state_dir, &process_runs, now),
+                    now,
+                )
+                .naming(elsewhere),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
     }

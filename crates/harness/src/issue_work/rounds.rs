@@ -235,8 +235,14 @@ pub fn rounds(
             continue;
         }
         if began.assignment.checked_by == CheckedBy::ChosenTests {
-            let Some((chosen_gate, chosen)) =
-                chosen_tests::gate_chosen(cx, workspace, &candidate, &session, red_base)?
+            let Some((chosen_gate, chosen)) = chosen_tests::gate_chosen(
+                cx,
+                workspace,
+                &candidate,
+                &session,
+                red_base,
+                &given.chosen_run_as,
+            )?
             else {
                 ended = Ended::NothingChosen;
                 feedback = String::from(chosen_tests::NOTHING_CHOSEN);

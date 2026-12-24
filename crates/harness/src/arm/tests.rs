@@ -353,6 +353,7 @@ fn each_ask_logs_what_the_arm_gave() {
             "task": task,
             "arm": "current",
             "fingerprint": fingerprint,
+            "checked_by": "whole_check",
             "worker": worker,
             "checks": "xtask_check",
             "jobs": "test,build,clippy,land_fifty,land_ten,land_thirty,rehearse_discard",

@@ -124,7 +124,7 @@ const EXAMPLES: [(&str, Sets); 53] = [
     ("undoes_with", |f| f.undoes_with("unfold")),
 ];
 
-const NOT_SHOWN: [(&str, &str); 2] = [
+const NOT_SHOWN: [(&str, &str); 3] = [
     (
         "commands",
         "--help lists each of the factory's commands with its about",
@@ -132,6 +132,10 @@ const NOT_SHOWN: [(&str, &str); 2] = [
     (
         "scoped",
         "main makes it from scopes and scope_of, which are shown",
+    ),
+    (
+        "names_within",
+        "job room shows the names it gives where such a factory's job runs",
     ),
 ];
 
