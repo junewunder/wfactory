@@ -10,7 +10,7 @@ use crate::hook::{Answer, Event, Handler, Step};
 use crate::output::{self, Output};
 
 pub(super) struct Hooked {
-    name: String,
+    pub(super) name: String,
     handler: Handler,
 }
 

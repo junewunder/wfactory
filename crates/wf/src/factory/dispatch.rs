@@ -133,11 +133,9 @@ impl Factory {
             FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
                 self.install_on_path(out)
             }),
-            FactoryCommand::Describe { group } => Output {
-                json: cli.global.json,
-            }
-            .show(&self.describe(*group))
-            .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::Describe { group } => Output::of(cli.global.json)
+                .show(&self.describe(*group))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Schedule(command) => {
                 crate::run(&cli.global, "schedule", |state_dir, clock, out| {
                     self.schedule(command, state_dir, clock, out)

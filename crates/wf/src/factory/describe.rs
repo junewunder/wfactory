@@ -446,6 +446,11 @@ impl Factory {
                 .iter()
                 .map(|rules| unprinted.first_sentence(rules))
                 .collect(),
+            hook_handlers: self
+                .hooks
+                .iter()
+                .map(|hooked| unprinted.prose(&hooked.name))
+                .collect(),
             news_moved: self
                 .news_tiers
                 .iter()
