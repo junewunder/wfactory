@@ -146,6 +146,21 @@ impl Usage {
     }
 }
 
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let known = |tokens: Option<u64>| {
+            tokens.map_or_else(|| "unknown".to_owned(), |sum| sum.to_string())
+        };
+        write!(
+            f,
+            "{} in, {} cached, {} out",
+            known(self.input_tokens),
+            known(self.cached_input_tokens),
+            known(self.output_tokens)
+        )
+    }
+}
+
 impl AddAssign for Usage {
     fn add_assign(&mut self, other: Usage) {
         let sum_of_reported = |left: Option<u64>, right: Option<u64>| {

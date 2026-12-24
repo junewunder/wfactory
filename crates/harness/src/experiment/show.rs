@@ -97,15 +97,8 @@ fn trial_counts(counts: &[ArmCounts]) -> String {
 }
 
 fn used(usage: &UsageCount) -> [String; 2] {
-    let known =
-        |tokens: Option<u64>| tokens.map_or_else(|| "unknown".to_owned(), |sum| sum.to_string());
     [
-        format!(
-            "tokens reported: {} in, {} cached, {} out",
-            known(usage.reported.input_tokens),
-            known(usage.reported.cached_input_tokens),
-            known(usage.reported.output_tokens)
-        ),
+        format!("tokens reported: {}", usage.reported),
         format!(
             "{} of {} trials reported no usage",
             usage.trials_without_usage, usage.trials

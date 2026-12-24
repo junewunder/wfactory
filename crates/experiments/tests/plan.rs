@@ -21,6 +21,7 @@ fn record(cases: &[&str]) -> Record {
         changed: String::from("reminded"),
         repeats: 2.try_into().unwrap(),
         compare_whole_arms: false,
+        compare_cost_and_time: false,
         max_cases_flipped_to_fail: None,
     });
     record
@@ -29,23 +30,20 @@ fn record(cases: &[&str]) -> Record {
 const CASES: [&str; 4] = ["first", "second", "third", "fourth"];
 
 #[test]
-fn each_case_and_repeat_is_planned_once_under_each_arm_with_the_two_side_by_side() {
+fn each_case_and_repeat_is_planned_once_under_each_arm_and_the_baseline_arm_goes_first() {
     let plan = record(&CASES).plan(7).unwrap();
     assert_eq!(plan.len(), 16);
+    let (first, second) = plan.split_at(8);
+    assert!(first.iter().all(|trial| trial.side == Side::Baseline));
+    assert!(second.iter().all(|trial| trial.side == Side::Changed));
     let mut planned = BTreeSet::new();
-    for pair in plan.chunks(2) {
-        assert_eq!(
-            (&pair[0].case, pair[0].repeat),
-            (&pair[1].case, pair[1].repeat)
-        );
-        for trial in pair {
-            let arm = match trial.side {
-                Side::Baseline => "plain",
-                Side::Changed => "reminded",
-            };
-            assert_eq!(trial.arm, arm);
-            planned.insert((trial.case.as_str(), trial.repeat.get(), arm));
-        }
+    for trial in &plan {
+        let arm = match trial.side {
+            Side::Baseline => "plain",
+            Side::Changed => "reminded",
+        };
+        assert_eq!(trial.arm, arm);
+        planned.insert((trial.case.as_str(), trial.repeat.get(), arm));
     }
     let every = CASES
         .iter()
@@ -56,10 +54,10 @@ fn each_case_and_repeat_is_planned_once_under_each_arm_with_the_two_side_by_side
 }
 
 #[test]
-fn every_case_runs_once_before_any_is_repeated() {
+fn under_each_arm_every_case_runs_once_before_any_is_repeated() {
     let plan = record(&CASES).plan(7).unwrap();
     let repeats: Vec<u32> = plan.iter().map(|trial| trial.repeat.get()).collect();
-    assert_eq!(repeats, [[1; 8], [2; 8]].concat());
+    assert_eq!(repeats, [[1; 4], [2; 4], [1; 4], [2; 4]].concat());
 }
 
 #[test]
@@ -69,38 +67,36 @@ fn a_seed_gives_one_order_in_every_process_and_another_seed_gives_another() {
     assert_eq!(plan, record.plan(1).unwrap());
     assert_ne!(plan, record.plan(2).unwrap());
     let order: Vec<String> = plan
-        .chunks(2)
-        .map(|pair| format!("{} {}", pair[0].case, pair[0].side))
+        .iter()
+        .map(|trial| format!("{} {}", trial.case, trial.side))
         .collect();
     assert_eq!(
         order,
         [
             "first baseline",
-            "second changed",
-            "third changed",
+            "second baseline",
+            "third baseline",
             "fourth baseline",
-            "second changed",
+            "second baseline",
             "first baseline",
             "fourth baseline",
+            "third baseline",
+            "first changed",
+            "second changed",
+            "third changed",
+            "fourth changed",
+            "second changed",
+            "first changed",
+            "fourth changed",
             "third changed"
         ]
     );
 }
 
 #[test]
-fn over_many_seeds_neither_arm_nor_any_case_is_favoured_with_going_first() {
+fn over_many_seeds_no_case_is_favoured_with_going_first() {
     let record = record(&CASES);
     let plans: Vec<_> = (0..1000).map(|seed| record.plan(seed).unwrap()).collect();
-    for pair in 0..8 {
-        let baseline_first = plans
-            .iter()
-            .filter(|plan| plan[pair * 2].side == Side::Baseline)
-            .count();
-        assert!(
-            (400..=600).contains(&baseline_first),
-            "pair {pair}: {baseline_first}"
-        );
-    }
     for case in CASES {
         let first = plans.iter().filter(|plan| plan[0].case == case).count();
         assert!((180..=320).contains(&first), "{case}: {first}");

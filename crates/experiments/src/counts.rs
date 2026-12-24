@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Arm, Record, State, Trial, TrialError, Trials, Usage, Verdict};
+use crate::{Arm, Record, Slot, State, Trial, TrialError, Trials, Usage, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCount {
@@ -23,7 +23,18 @@ impl Trials {
         })
     }
 
-    pub fn starts_another(&self, record: &Record) -> Result<(), TrialError> {
+    pub fn starts_another(&self, record: &Record, slot: &Slot) -> Result<(), TrialError> {
+        if let Some(too_easy) = record.sets_aside(slot, &self.of_experiment(record.id())?) {
+            return Err(TrialError::SetAside {
+                id: record.id(),
+                title: record.title(),
+                case: slot.case.clone(),
+                why: too_easy.map_or_else(
+                    || String::from("the baseline arm passed it every time, so no other arm can do better on it"),
+                    |too_easy| format!("its cases are {too_easy}"),
+                ),
+            });
+        }
         let count = self.session_count(record)?;
         if count.sessions_left() == Some(0) {
             return Err(TrialError::BudgetUsedUp {
@@ -46,19 +57,18 @@ pub struct UsageCount {
 }
 
 impl UsageCount {
-    pub fn of(trials: &[Trial]) -> UsageCount {
-        let mut reported = Usage::UNREPORTED;
+    pub fn of<'a>(trials: impl IntoIterator<Item = &'a Trial>) -> UsageCount {
+        let mut count = UsageCount {
+            trials: 0,
+            trials_without_usage: 0,
+            reported: Usage::UNREPORTED,
+        };
         for trial in trials {
-            reported += trial.usage;
+            count.trials += 1;
+            count.trials_without_usage += usize::from(trial.usage.is_unreported());
+            count.reported += trial.usage;
         }
-        UsageCount {
-            trials: trials.len(),
-            trials_without_usage: trials
-                .iter()
-                .filter(|trial| trial.usage.is_unreported())
-                .count(),
-            reported,
-        }
+        count
     }
 }
 

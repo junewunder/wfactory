@@ -1,10 +1,12 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
-use serde::Serialize;
+use jiff::SignedDuration;
+use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
 
-use crate::{Arms, FrictionCount, PlanError, Record, Side, Trial, Verdict};
+use crate::{Arms, FrictionCount, PlanError, Record, Side, Slot, Trial, UsageCount, Verdict};
 
 pub const FEWEST_CLEAN_CASES: usize = 5;
 
@@ -50,6 +52,7 @@ impl Answer {
 pub enum Reading {
     Answered(Answer),
     Noisy,
+    SetAside,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +61,7 @@ pub struct ComparedCase {
     pub baseline: Vec<Option<Verdict>>,
     pub changed: Vec<Option<Verdict>>,
     pub friction: Option<ComparedFriction>,
+    pub compares_cost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -73,6 +77,9 @@ impl ComparedCase {
         if gave(Verdict::Pass) && gave(Verdict::Fail) {
             return Reading::Noisy;
         }
+        if self.is_too_easy() && self.changed.contains(&None) {
+            return Reading::SetAside;
+        }
         let answer = match (
             every_repeat_passed(&self.baseline),
             every_repeat_passed(&self.changed),
@@ -84,6 +91,41 @@ impl ComparedCase {
             (None, _) | (_, None) => Answer::NoVerdict,
         };
         Reading::Answered(answer)
+    }
+
+    pub fn is_too_easy(&self) -> bool {
+        let has_calls_to_save = self
+            .friction
+            .as_ref()
+            .and_then(ComparedFriction::under_the_baseline)
+            .is_some_and(|calls| calls > 0);
+        every_repeat_passed(&self.baseline) == Some(true)
+            && !self.changed.contains(&Some(Verdict::Fail))
+            && !has_calls_to_save
+            && !self.compares_cost
+    }
+
+    fn is_clean(&self) -> bool {
+        match self.reading() {
+            Reading::Answered(Answer::NoVerdict) | Reading::Noisy | Reading::SetAside => false,
+            Reading::Answered(_) => !self.is_too_easy(),
+        }
+    }
+
+    fn can_still_tell(&self) -> bool {
+        self.reading() != Reading::Noisy
+            && every_repeat_passed(&self.baseline).is_some()
+            && !self.is_too_easy()
+    }
+
+    fn is_the_same_under_both(&self) -> bool {
+        match self.reading() {
+            Reading::Answered(Answer::BothFail) => true,
+            Reading::Answered(Answer::BothPass) => {
+                self.friction.as_ref().and_then(ComparedFriction::change) == Some(Ordering::Equal)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -100,6 +142,29 @@ fn every_repeat_passed(verdicts: &[Option<Verdict>]) -> Option<bool> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comparison {
     pub cases: Vec<ComparedCase>,
+    pub cost: Option<ComparedCost>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ComparedCost {
+    pub cases: usize,
+    pub baseline: ArmCost,
+    pub changed: ArmCost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ArmCost {
+    pub usage: UsageCount,
+    pub worked_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TooEasy {
+    pub passed_every_time: usize,
+    pub planned: usize,
+    pub left: usize,
+    pub fewest: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -108,6 +173,10 @@ pub enum Summary {
     TooFewCases {
         clean: usize,
         fewest: usize,
+    },
+    TooEasy(TooEasy),
+    NoDifference {
+        clean: usize,
     },
     Compared {
         clean: usize,
@@ -137,13 +206,20 @@ impl Comparison {
     pub fn summary(&self) -> Summary {
         let flipped_to_pass = self.count(Answer::FlippedToPass);
         let flipped_to_fail = self.count(Answer::FlippedToFail);
-        let unchanged = self.count(Answer::BothPass) + self.count(Answer::BothFail);
-        let clean = flipped_to_pass + flipped_to_fail + unchanged;
+        if let Some(too_easy) = self.too_easy() {
+            return Summary::TooEasy(too_easy);
+        }
+        let clean = self.clean();
+        let unchanged = clean - flipped_to_pass - flipped_to_fail;
         if clean < FEWEST_CLEAN_CASES {
             return Summary::TooFewCases {
                 clean,
                 fewest: FEWEST_CLEAN_CASES,
             };
+        }
+        let mut clean_cases = self.cases.iter().filter(|case| case.is_clean());
+        if self.cost.is_none() && clean_cases.all(ComparedCase::is_the_same_under_both) {
+            return Summary::NoDifference { clean };
         }
         Summary::Compared {
             clean,
@@ -151,6 +227,74 @@ impl Comparison {
             flipped_to_fail,
             unchanged,
         }
+    }
+
+    pub(crate) fn clean(&self) -> usize {
+        self.cases.iter().filter(|case| case.is_clean()).count()
+    }
+
+    pub fn too_easy(&self) -> Option<TooEasy> {
+        let every_baseline_trial_ran = self.cases.iter().all(|case| !case.baseline.contains(&None));
+        let count = |is: fn(&ComparedCase) -> bool| self.cases.iter().filter(|it| is(it)).count();
+        let too_easy = TooEasy {
+            passed_every_time: count(ComparedCase::is_too_easy),
+            planned: self.cases.len(),
+            left: count(ComparedCase::can_still_tell),
+            fewest: FEWEST_CLEAN_CASES,
+        };
+        (every_baseline_trial_ran
+            && too_easy.passed_every_time > 0
+            && too_easy.left < too_easy.fewest)
+            .then_some(too_easy)
+    }
+
+    pub fn sets_aside(&self, side: Side, case: &str) -> bool {
+        side == Side::Changed
+            && (self.too_easy().is_some()
+                || self.read_as(Reading::SetAside).any(|it| it.case == case))
+    }
+}
+
+impl std::fmt::Display for TooEasy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let TooEasy {
+            passed_every_time,
+            planned,
+            left,
+            fewest,
+        } = self;
+        write!(
+            f,
+            "too easy to tell: of the {planned} planned, the baseline arm passed {passed_every_time} every time, where no other arm can do better. Cases left that can show a difference: {left}, and it takes at least {fewest}"
+        )
+    }
+}
+
+impl std::fmt::Display for ArmCost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let UsageCount {
+            trials,
+            trials_without_usage,
+            reported,
+        } = self.usage;
+        write!(
+            f,
+            "{reported} tokens, {:#} of work ({trials_without_usage} of {trials} trials reported no usage)",
+            SignedDuration::from_millis(self.worked_ms)
+        )
+    }
+}
+
+impl ComparedCost {
+    pub fn lines(&self) -> [String; 3] {
+        [
+            format!(
+                "cost and time where both arms passed, cases: {}",
+                self.cases
+            ),
+            format!("  baseline: {}", self.baseline),
+            format!("  changed: {}", self.changed),
+        ]
     }
 }
 
@@ -160,6 +304,11 @@ impl std::fmt::Display for Summary {
             Summary::TooFewCases { clean, fewest } => write!(
                 f,
                 "too few cases to say: {clean} clean, and it takes at least {fewest}"
+            ),
+            Summary::TooEasy(too_easy) => write!(f, "{too_easy}"),
+            Summary::NoDifference { clean } => write!(
+                f,
+                "no difference: the baseline arm had room to do better on all {clean} clean cases, and the changed arm did neither better nor worse on any"
             ),
             Summary::Compared {
                 clean,
@@ -191,7 +340,7 @@ impl Record {
                 })
                 .collect()
         };
-        let cases = self
+        let cases: Vec<ComparedCase> = self
             .cases
             .iter()
             .map(|case| {
@@ -206,10 +355,44 @@ impl Record {
                     }),
                     baseline: verdicts(&baseline),
                     changed: verdicts(&changed),
+                    compares_cost: arms.compare_cost_and_time,
                 }
             })
             .collect();
-        Ok(Comparison { cases })
+        let cost = arms.compare_cost_and_time.then(|| {
+            let both_passed: Vec<&str> = cases
+                .iter()
+                .filter(|case| case.reading() == Reading::Answered(Answer::BothPass))
+                .map(|case| case.case.as_str())
+                .collect();
+            let of = |side| {
+                let ran: Vec<&Trial> = both_passed
+                    .iter()
+                    .flat_map(|case| recorded(case, side))
+                    .flatten()
+                    .collect();
+                ArmCost {
+                    usage: UsageCount::of(ran.iter().copied()),
+                    worked_ms: ran
+                        .iter()
+                        .map(|trial| trial.worked().as_millis() as i64)
+                        .sum(),
+                }
+            };
+            ComparedCost {
+                cases: both_passed.len(),
+                baseline: of(Side::Baseline),
+                changed: of(Side::Changed),
+            }
+        });
+        Ok(Comparison { cases, cost })
+    }
+
+    pub(crate) fn sets_aside(&self, slot: &Slot, trials: &[Trial]) -> Option<Option<TooEasy>> {
+        let arms = self.arms.as_ref()?;
+        let comparison = self.compare(trials).ok()?;
+        (slot.arm.name == arms.changed && comparison.sets_aside(Side::Changed, &slot.case))
+            .then(|| comparison.too_easy())
     }
 
     fn refuse_a_changed_arm(

@@ -8,7 +8,7 @@ use crate::decisions::is_supported;
 use crate::files::Filed;
 use crate::id::OfExperiments;
 use crate::problem::ways_to_change_design;
-use crate::{ArmCounts, EarlierClosing, Goal, Id};
+use crate::{ArmCounts, EarlierClosing, GUIDANCE, Goal, Id, TooEasy};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +47,8 @@ pub struct Record {
     pub(crate) sessions_used: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::UsageCount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) too_easy: Option<TooEasy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) design_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,12 +108,15 @@ pub struct Arms {
     pub repeats: NonZeroU32,
     #[serde(default)]
     pub compare_whole_arms: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compare_cost_and_time: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cases_flipped_to_fail: Option<u32>,
 }
 
 impl Filed for Record {
     type Kind = OfExperiments;
+    const GUIDANCE_WHEN_NEW: &'static str = GUIDANCE;
 
     fn id(&self) -> Id {
         self.id
@@ -135,6 +140,13 @@ impl Record {
         match (self.status, self.outcome) {
             (State::Closed, Some(outcome)) => format!("{} as {outcome}", State::Closed),
             (status, _) => status.to_string(),
+        }
+    }
+
+    pub(crate) fn standing_and_why(&self) -> String {
+        match self.too_easy {
+            Some(why) => format!("{} ({why})", self.standing()),
+            None => self.standing(),
         }
     }
 

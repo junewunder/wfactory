@@ -128,6 +128,7 @@ impl Design {
                 changed,
                 repeats,
                 compare_whole_arms: kept.is_some_and(|arms| arms.compare_whole_arms),
+                compare_cost_and_time: kept.is_some_and(|arms| arms.compare_cost_and_time),
                 max_cases_flipped_to_fail: kept.and_then(|arms| arms.max_cases_flipped_to_fail),
             });
         }

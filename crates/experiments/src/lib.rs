@@ -13,6 +13,7 @@ mod find;
 mod finding;
 mod fingerprint;
 mod goal;
+mod guidance;
 mod id;
 mod lineage;
 mod look_backs;
@@ -36,8 +37,8 @@ pub use crate::adoption::{Adoption, DefaultArm, Scope};
 pub use crate::adoptions::{ADOPTIONS_DIRECTORY, Adopted, Adoptions, NewAdoption};
 pub use crate::closing::{Closing, EarlierClosing};
 pub use crate::comparison::{
-    Answer, CompareError, ComparedCase, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, Reading,
-    Summary,
+    Answer, ArmCost, CompareError, ComparedCase, ComparedCost, ComparedFriction, Comparison,
+    FEWEST_CLEAN_CASES, Reading, Summary, TooEasy,
 };
 pub use crate::counts::{ArmCounts, SessionCount, TrialCounts, UsageCount, count_trials};
 pub use crate::design::{Design, Lack};
@@ -45,6 +46,7 @@ pub use crate::due::Due;
 pub use crate::find::{Found, Matched};
 pub use crate::finding::{Finding, Recommendation};
 pub use crate::goal::{BadGoal, Goal};
+pub use crate::guidance::{ASK_AGAIN, GUIDANCE};
 pub use crate::id::{AdoptionId, BadId, Id, RetirementId};
 pub use crate::lineage::{Lineage, replacement};
 pub use crate::look_backs::{

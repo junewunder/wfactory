@@ -25,6 +25,7 @@ pub(crate) fn of_design(record: &Record) -> String {
         trial_counts: _,
         sessions_used: _,
         usage: _,
+        too_easy: _,
         design_fingerprint: _,
         earlier_closings: _,
         parent: _,
@@ -35,15 +36,18 @@ pub(crate) fn of_design(record: &Record) -> String {
             changed,
             repeats,
             compare_whole_arms,
+            compare_cost_and_time,
             max_cases_flipped_to_fail,
         } = arms;
-        json!([
-            baseline,
-            changed,
-            repeats,
-            compare_whole_arms,
-            max_cases_flipped_to_fail
-        ])
+        let mut design = vec![
+            json!(baseline),
+            json!(changed),
+            json!(repeats),
+            json!(compare_whole_arms),
+            json!(max_cases_flipped_to_fail),
+        ];
+        design.extend(compare_cost_and_time.then(|| json!("compare_cost_and_time")));
+        design
     });
     let design = json!([
         question,
