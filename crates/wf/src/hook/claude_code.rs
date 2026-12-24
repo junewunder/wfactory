@@ -105,6 +105,14 @@ const CHANGE_NO_FILE: [&str; 20] = [
     "WebFetch",
     "WebSearch",
 ];
+const ONLY_READ: [&str; 6] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+];
 
 pub fn call_that_runs(command: &str) -> Call {
     Call {
@@ -137,6 +145,10 @@ pub fn leaves_its_command_running(call: &Call, ended: &Ended) -> bool {
         SHELL => call.input["run_in_background"] == true || answer["backgroundTaskId"].is_string(),
         tool => tool == RUNS_ON_WHILE_THE_SESSION_WORKS,
     }
+}
+
+pub fn only_reads(call: &Call) -> bool {
+    ONLY_READ.contains(&call.tool.as_str())
 }
 
 pub fn edited_file(call: &Call) -> Option<&Path> {

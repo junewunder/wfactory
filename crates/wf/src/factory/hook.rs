@@ -11,6 +11,7 @@ use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
 use crate::commands::DATABASE_FILE;
 use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
+use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::standing::Standings;
@@ -35,6 +36,17 @@ impl Factory {
             handler,
         });
         self
+    }
+
+    pub fn tells_the_person_what_was_checked(self) -> Factory {
+        self.on_hook(checked_line::NAME, checked_line::HANDLER)
+    }
+
+    pub(super) fn says_where_the_checked_line_shows(&self) -> Option<String> {
+        self.hooks
+            .iter()
+            .any(|hooked| hooked.name == checked_line::NAME)
+            .then(checked_line::where_it_shows)
     }
 
     pub fn guard(mut self, guard: Guard) -> Factory {
@@ -185,6 +197,7 @@ impl Factory {
     fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
+        let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
         move |state_dir| Surroundings {
             state_dir,
@@ -192,6 +205,7 @@ impl Factory {
             gh: gh.clone(),
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),
+            default_branch: default_branch.clone(),
             owner_jobs: owner_jobs.clone(),
             issue_queues: issue_queues.clone(),
         }

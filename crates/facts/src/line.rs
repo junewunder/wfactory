@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
+use wf::hook::sent_by_a_program;
 
 const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
@@ -16,12 +17,6 @@ const INTERRUPTED: [&str; 2] = [
 const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
 const REFUSED_SAYING: &str = "To tell you how to proceed, the user said:\n";
 const ADDED_BESIDE_A_MESSAGE: [&str; 2] = ["<system-reminder>", "<ide_"];
-const SENT_BY_A_PROGRAM: [&str; 4] = [
-    "[T3 Code: ",
-    "Delegated task node:",
-    "<task-notification>",
-    "<teammate-message",
-];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
 const COMPACTED: &str = "compact_boundary";
 const PROVIDER_FAILED: &str = "api_error";
@@ -209,7 +204,7 @@ impl Content {
     fn typed(&self) -> Option<String> {
         let message = self.message();
         if message.trim().is_empty()
-            || starts_with_any(&message, &SENT_BY_A_PROGRAM)
+            || sent_by_a_program(&message)
             || starts_with_any(&message, &KEPT_BY_THE_APP)
         {
             return None;

@@ -1,3 +1,4 @@
+pub(crate) mod checked_line;
 mod claude_code;
 pub(crate) mod hearing;
 pub(crate) mod issue_news;
@@ -13,6 +14,20 @@ use tracker::UnitId;
 use crate::hand::Hand;
 
 pub use self::limits::Limits;
+
+const SENT_BY_A_PROGRAM: [&str; 4] = [
+    "[T3 Code: ",
+    "Delegated task node:",
+    "<task-notification>",
+    "<teammate-message",
+];
+
+pub fn sent_by_a_program(prompt: &str) -> bool {
+    let prompt = prompt.trim_start();
+    SENT_BY_A_PROGRAM
+        .iter()
+        .any(|start| prompt.starts_with(start))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
@@ -117,6 +132,18 @@ impl App {
     pub fn leaves_its_command_running(self, call: &Call, ended: &Ended) -> bool {
         match self {
             App::ClaudeCode => claude_code::leaves_its_command_running(call, ended),
+        }
+    }
+
+    pub(crate) fn only_reads(self, call: &Call) -> bool {
+        match self {
+            App::ClaudeCode => claude_code::only_reads(call),
+        }
+    }
+
+    pub(crate) fn shows_the_person_a_line_at_a_stop(self) -> bool {
+        match self {
+            App::ClaudeCode => true,
         }
     }
 

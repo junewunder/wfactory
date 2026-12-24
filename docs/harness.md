@@ -477,6 +477,15 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
+   - a person who reads only the session's own account of what it checked → `Factory::tells_the_person_what_was_checked`.
+     At a stop the person sees one line that names what passed on these files, what failed and what was not checked and why, and the session is told nothing of it.
+     It is read from the same record as `verified`; with more than four checks it gives counts and names only those that failed or never ran.
+     It shows when a tool that may write ran since the person's last message and the checkout's files differ from what they were then, so a file somebody else changed meanwhile counts too.
+     A message that a program wrote, such as the notice that a background task ended, is not the person's: what changed before it still counts.
+     Where the change is already on the default branch, committed there or pushed, nothing differs from it any more: the line then says that no check was called for, and that this does not mean any passed.
+     A line already shown for the same files is not shown again, unless a check ran since and the line says something else.
+     Only the checkout the message was sent in is looked at, ignored files are not, and a lane's session shows nothing.
+     Noting the files at a message takes about what `git add -A` does there: where that outlasts the 2 seconds of `hook_limits`, give `prompt_sent` more, or no line shows.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
