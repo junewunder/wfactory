@@ -7,8 +7,39 @@ use wf::{SignedDuration, Timestamp};
 
 struct Heard {
     began: Timestamp,
+    waited: SignedDuration,
     last: Timestamp,
     over: bool,
+}
+
+impl Heard {
+    fn at(logged: Timestamp, waited: SignedDuration, over: bool) -> Heard {
+        Heard {
+            began: logged - waited,
+            waited,
+            last: logged,
+            over,
+        }
+    }
+
+    fn and(self, other: Heard) -> Heard {
+        Heard {
+            began: self.began.min(other.began),
+            waited: self.waited.max(other.waited),
+            last: self.last.max(other.last),
+            over: self.over || other.over,
+        }
+    }
+
+    fn span(&self, from: Timestamp, until: Timestamp) -> (Timestamp, Timestamp) {
+        let still_waits = !self.over && until.duration_since(self.last) <= WAIT_HEARD_WITHIN;
+        let ended = if still_waits {
+            until
+        } else {
+            self.began + self.waited
+        };
+        (self.began.max(from), ended.min(until))
+    }
 }
 
 pub fn waited(state_dir: &Path, from: Timestamp, until: Timestamp) -> Option<SignedDuration> {
@@ -51,22 +82,20 @@ pub fn read(state_dir: &Path, from: Timestamp, until: Timestamp) -> Result<Signe
             ) else {
                 continue;
             };
-            let last = Timestamp::from_microsecond(row.at_micros)?;
-            let began = last - SignedDuration::from_millis(waited_ms);
-            let heard = waits
-                .entry(wait.to_owned())
-                .or_insert(Heard { began, last, over });
-            heard.began = heard.began.min(began);
-            heard.last = heard.last.max(last);
-            heard.over |= over;
+            let logged = Timestamp::from_microsecond(row.at_micros)?;
+            let mut heard = Heard::at(logged, SignedDuration::from_millis(waited_ms), over);
+            if let Some(before) = waits.remove(wait) {
+                heard = before.and(heard);
+            }
+            waits.insert(wait.to_owned(), heard);
         }
     }
-    let spans = waits.into_values().map(|heard| {
-        let still_waits = !heard.over && until.duration_since(heard.last) <= WAIT_HEARD_WITHIN;
-        let ended = if still_waits { until } else { heard.last };
-        (heard.began.max(from), ended.min(until))
-    });
-    Ok(covered(spans.collect()))
+    Ok(covered(
+        waits
+            .values()
+            .map(|heard| heard.span(from, until))
+            .collect(),
+    ))
 }
 
 fn covered(mut spans: Vec<(Timestamp, Timestamp)>) -> SignedDuration {
@@ -147,6 +176,15 @@ mod tests {
             mins(4),
             "the process that waited is gone"
         );
+    }
+
+    #[test]
+    fn the_time_a_busy_machine_takes_to_log_that_a_wait_ended_is_not_waited() {
+        let at = |ms| Timestamp::UNIX_EPOCH + SignedDuration::from_millis(ms);
+        let refused = Heard::at(at(3), SignedDuration::ZERO, false);
+        let found = Heard::at(at(5_040), SignedDuration::from_millis(5_002), true);
+        let span = refused.and(found).span(at(0), at(60_000));
+        assert_eq!(covered(vec![span]), SignedDuration::from_millis(5_002));
     }
 
     #[test]
