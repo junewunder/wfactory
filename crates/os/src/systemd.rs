@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
+use crate::folder_lock::read_held_folder;
 use crate::followed::Followed;
 use crate::held::{
     CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
@@ -25,8 +26,7 @@ use crate::show::{
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
     JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
-    Reserved, Service, StartError, Unreachable, read_held_folder, systemd_unit_env,
-    systemd_unit_text,
+    Reserved, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -570,7 +570,8 @@ impl Os for Systemd {
     }
 
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
-        read_held_folder(name)
+        let processes = self.followed.processes_of(name, &self.cgroups);
+        read_held_folder(name, processes.as_deref())
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
