@@ -135,6 +135,7 @@ head_flag() { flag --head "$@"; }
 number_of() { echo "${1##*/}"; }
 now_iso() { if [ -f "$S/now" ]; then echo "$(<"$S/now")"; else date -u +%Y-%m-%dT%H:%M:%SZ; fi; }
 text_of() { if [ -f "$1" ]; then echo "$(<"$1")"; fi; }
+text_or() { if [ -f "$2" ]; then echo "$(<"$2")"; else echo "$1"; fi; }
 created_of() { if [ -f "$S/pr/$1/created" ]; then text_of "$S/pr/$1/created"; else now_iso; fi; }
 draft_of() { if [ -f "$S/pr/$1/draft" ]; then echo true; else echo false; fi; }
 fork_of() { if [ -f "$S/pr/$1/fork" ]; then echo true; else echo false; fi; }
@@ -320,11 +321,12 @@ case "$command" in
     if [ -f "$d/stale_head" ]; then head=$(<"$d/stale_head"); rm "$d/stale_head"; fi
     merged=$(<"$d/merge_commit")
     if [ -n "$merged" ]; then merge_json="{\"oid\":\"$merged\"}"; else merge_json=null; fi
-    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s}\n' \
+    printf '{"number":%s,"url":"%s","state":"%s","mergeCommit":%s,"headRefOid":"%s","mergeable":"%s","statusCheckRollup":%s,"reviews":%s,"comments":%s,"headRefName":"%s","createdAt":"%s","isDraft":%s,"isCrossRepository":%s,"id":"PR_wf_%s","title":%s,"body":%s,"baseRefName":"%s","author":{"login":"%s"}}\n' \
         "$n" "$(url "$n")" "$(<"$d/state")" "$merge_json" "$head" "$(mergeable_of "$n")" \
         "$(checks_of "$n" "$head")" "$(or_empty "$d/reviews")" "$(or_empty "$d/comments")" \
         "$(<"$d/branch")" "$(created_of "$n")" "$(draft_of "$n")" \
-        "$(fork_of "$n")" "$n" "$(json_string "$(text_of "$d/title")")" "$(json_string "$(text_of "$d/body")")"
+        "$(fork_of "$n")" "$n" "$(json_string "$(text_of "$d/title")")" "$(json_string "$(text_of "$d/body")")" \
+        "$(text_or main "$d/base")" "$(text_or keeper "$d/author")"
     ;;
 "pr merge")
     n="$1"
@@ -401,6 +403,12 @@ case "$command" in
     mkdir -p "$at"
     printf '{"__typename":"StatusContext","context":"%s","state":"%s","targetUrl":"%s"}' \
         "$context" "$(value_of state "$@" | tr '[:lower:]' '[:upper:]')" "$(value_of target_url "$@")" > "$at/${context//\//-}"
+    ;;
+"api repos/{owner}/{repo}/collaborators/"*/permission)
+    login="${command%/permission}"
+    login="${login##*/}"
+    if [ -f "$S/unknown-$login" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    text_or write "$S/permission-$login"
     ;;
 "api repos/{owner}/{repo}/activity?ref=refs/heads/main&activity_type=force_push&"*)
     if [ -f "$S/moved_back_from" ]; then cat "$S/moved_back_from"; fi

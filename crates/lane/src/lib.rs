@@ -33,6 +33,7 @@ mod git;
 mod github;
 mod give_back;
 mod hand_off;
+mod hand_over;
 mod ignored_files;
 mod issue_queue;
 mod issue_titles;
@@ -117,7 +118,9 @@ pub use crate::ask_owner::{
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
-pub use crate::being_checked::{BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY};
+pub use crate::being_checked::{
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
+};
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
@@ -170,6 +173,7 @@ pub use crate::github::{
 };
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
+pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
 pub use crate::issue_queue::{
     HoldsFn, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, in_lane_order, issue_order,
@@ -277,10 +281,10 @@ pub use crate::taken_by::{
 };
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
-    GITHUB_READ_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
-    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    GITHUB_READ_TOOL, HAND_OVER_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR,
+    SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER,
+    Unanswered, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, Unlanded, unlanded};
