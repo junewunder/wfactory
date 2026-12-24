@@ -668,6 +668,7 @@ pub const LANDING_TESTS_BIN: &str = "toy-landing-tests";
 
 pub const SCOPES_ENV: &str = "TOY_SCOPES";
 pub const REQUIRES_ENV: &str = "TOY_REQUIRES";
+pub const BACKUPS_ENV: &str = "TOY_BACKUPS";
 pub const POLL_MS_ENV: &str = "TOY_POLL_MS";
 pub const IDLE_MS_ENV: &str = "TOY_IDLE_MS";
 pub const KEEPER_PATH_ENV: &str = "TOY_KEEPER_PATH";

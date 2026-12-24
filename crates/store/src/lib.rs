@@ -121,7 +121,21 @@ fn open_read_only(path: &Path) -> Result<Connection, Error> {
     Ok(conn)
 }
 
-fn copy_to(live: &Path, copy: &Path) -> Result<(), Error> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub id: Uuid,
+    pub schema: i64,
+}
+
+pub fn identify(path: &Path) -> Result<Identity, Error> {
+    let conn = open_read_only(path)?;
+    Ok(Identity {
+        id: schema::stored_id(&conn)?,
+        schema: version_of(&conn)?,
+    })
+}
+
+pub fn copy_to(live: &Path, copy: &Path) -> Result<(), Error> {
     open_read_only(live)?.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
     Ok(())
 }

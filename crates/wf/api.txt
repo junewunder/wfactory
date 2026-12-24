@@ -1913,6 +1913,7 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Effort::name(self) -> &'static str, in impl Effort
 fn Ensured::id(&self) -> UnitId, in impl Ensured
+fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::PathBuf>, u32) -> Factory, in impl Factory
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory

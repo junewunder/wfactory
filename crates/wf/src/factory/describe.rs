@@ -219,7 +219,7 @@ impl Factory {
                     name: unprinted.prose(&function.name),
                     every: Time::from(function.interval),
                     chosen_by: match function.run {
-                        Runs::Own(_) => ChosenBy::Factory,
+                        Runs::Own(_) | Runs::Backup { .. } => ChosenBy::Factory,
                         Runs::Probes(_) => ChosenBy::Wf,
                     },
                 })
