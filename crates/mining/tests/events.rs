@@ -7,7 +7,6 @@ use lane::{Reviewed, Reviewer, Said, ToolCall, Transcript};
 use mining::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, StateLog, Writer};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use strum::IntoEnumIterator;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::UnitId;
 
 const EVENT_MACROS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "event"];
@@ -262,39 +261,36 @@ fn logged_by(writer: Writer) -> tempfile::TempDir {
         |error| panic!("{error}"),
     )
     .unwrap();
-    tracing::subscriber::with_default(
-        tracing_subscriber::registry().with(layer),
-        || match writer {
-            Writer::LogSessionEnded => lane::log_session_ended(&lane::SessionEnded {
-                unit,
-                attempt,
-                effect,
+    test_log::captured_by(layer, || match writer {
+        Writer::LogSessionEnded => lane::log_session_ended(&lane::SessionEnded {
+            unit,
+            attempt,
+            effect,
+            job,
+            workspace,
+            submit_command,
+            said: &Said::Silent,
+            transcript: &transcript,
+        }),
+        Writer::LogReviewEnded => lane::log_review_ended(&lane::ReviewEnded {
+            unit,
+            attempt,
+            effect,
+            reviewed: &Reviewed::NoVerdict {
+                why: String::from("fixture"),
+            },
+            session: None,
+            diffed_from: None,
+            what_else: None,
+            reviewer: Some(Reviewer {
                 job,
                 workspace,
                 submit_command,
-                said: &Said::Silent,
                 transcript: &transcript,
             }),
-            Writer::LogReviewEnded => lane::log_review_ended(&lane::ReviewEnded {
-                unit,
-                attempt,
-                effect,
-                reviewed: &Reviewed::NoVerdict {
-                    why: String::from("fixture"),
-                },
-                session: None,
-                diffed_from: None,
-                what_else: None,
-                reviewer: Some(Reviewer {
-                    job,
-                    workspace,
-                    submit_command,
-                    transcript: &transcript,
-                }),
-            }),
-            Writer::PrivateCodeIn(path) => panic!("{path} has no public function to call"),
-        },
-    );
+        }),
+        Writer::PrivateCodeIn(path) => panic!("{path} has no public function to call"),
+    });
     drop(guard);
     state
 }

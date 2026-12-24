@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use support::github::GitHub;
-use support::{answers, logged};
+use support::{answers, has_a_running_lane, logged};
 
 const STAND_IN_TAKES: Duration = Duration::from_secs(90);
 const IN_TIME: Duration = Duration::from_secs(20);
@@ -118,40 +118,6 @@ fn names_the_standing_fault(shown: &Value) {
     assert_eq!(faults, ["stack_check"], "{shown:#}");
 }
 
-fn has_a_running_lane(state: &Path) {
-    let mut store =
-        store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
-    let up = tracker::Up {
-        lanes: Some(1),
-        ..tracker::Up::default()
-    };
-    let run = tracker::Runs::new(&mut store).up(&up, now()).unwrap().run;
-    let lane = jobs::Request {
-        merge_check: false,
-        command: vec!["toy".into(), "lane".into()],
-        dir: state.to_path_buf(),
-        env: std::collections::BTreeMap::new(),
-        output_dir: state.join("jobs"),
-        memory_max: None,
-        memory_needed: None,
-        slots: Vec::new(),
-        stop_timeout: Duration::from_secs(10),
-        time_limit: None,
-        tag: Some(
-            lane::MemberTag {
-                run: run.id,
-                seat: 1,
-                start: 1,
-            }
-            .to_string(),
-        ),
-        sandbox: None,
-    };
-    jobs::Jobs::new(&mut store, &os::Scripted::new())
-        .launch(&lane, "keeper", now())
-        .unwrap();
-}
-
 #[test]
 fn with_a_slow_github_status_names_the_faults_and_shows_the_last_listing_and_its_age() {
     let (github, first) = with_an_answer_from_before();
@@ -197,7 +163,7 @@ fn with_a_slow_git_status_finds_the_state_and_shows_the_last_listing() {
 #[test]
 fn with_a_slow_service_manager_status_shows_lanes_as_last_recorded() {
     let (github, _) = with_an_answer_from_before();
-    has_a_running_lane(&github.world.at("state"));
+    has_a_running_lane(&github.world.at("state"), now());
     is_slow(&github, "systemctl");
     let shown = answers_in_time(status(&github));
     assert!(asked(&github, "systemctl").exists());
@@ -213,7 +179,7 @@ fn with_a_slow_service_manager_status_shows_lanes_as_last_recorded() {
 #[test]
 fn with_every_outside_command_slow_status_answers_and_never_waits_for_disk_usage() {
     let (github, first) = with_an_answer_from_before();
-    has_a_running_lane(&github.world.at("state"));
+    has_a_running_lane(&github.world.at("state"), now());
     for program in ["git", "gh", "systemctl", "du", "df"] {
         is_slow(&github, program);
     }

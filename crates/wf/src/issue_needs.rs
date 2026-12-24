@@ -325,6 +325,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            default_branch: crate::hand::DefaultBranch::default(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -456,6 +457,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            default_branch: crate::hand::DefaultBranch::default(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
@@ -591,6 +593,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            default_branch: crate::hand::DefaultBranch::default(),
             owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };

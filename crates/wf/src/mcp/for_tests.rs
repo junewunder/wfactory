@@ -23,6 +23,7 @@ pub(crate) fn lane_session(submitter: Submitter, may_start: Vec<Run>) -> Served 
     };
     Served::Lane(Box::new(SessionScope {
         submitter,
+        may_ask_for_another_approach: false,
         unit: Unit {
             id: UnitId(1),
             title: String::from("a unit"),

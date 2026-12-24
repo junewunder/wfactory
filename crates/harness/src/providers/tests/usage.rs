@@ -1,5 +1,4 @@
 use lane::{Clock, Mode, Submitted};
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::Runs;
 use wf::{Outcome, json};
 
@@ -25,11 +24,7 @@ fn the_pull_request_includes_the_handed_back_sessions_usage_without_its_path_or_
         ),
         ..SessionPlan::says(Submitted::HandsBack, "try again later")
     });
-    let (first, _) = captured(|| {
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-            factory.work_in(Mode::Once)
-        })
-    });
+    let (first, _) = captured(|| test_log::captured_by(layer, || factory.work_in(Mode::Once)));
     drop(guard);
     assert!(
         matches!(first[0].ended, Ok(Outcome::HandedBack { .. })),

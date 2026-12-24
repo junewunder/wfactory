@@ -6,7 +6,6 @@ use jiff::{SignedDuration, Timestamp};
 use os::Scripted;
 use serde_json::{Value, json};
 use strum::IntoEnumIterator;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
     Acting, Grantable, HandOff, LanderTakes, NewGoalLane, NewQuestion, OwnerAction, Runs, Tracker,
     UnitId, Up,
@@ -288,20 +287,11 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn every_callsite_stays_interesting() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
-    });
-}
-
 fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
-    every_callsite_stays_interesting();
     let log = dir.join("log.db");
     let (layer, guard) =
         logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();
-    let subscriber = tracing_subscriber::registry().with(layer);
-    let ran = tracing::subscriber::with_default(subscriber, || execute(dir, words));
+    let ran = test_log::captured_by(layer, || execute(dir, words));
     drop(guard);
     let filter = logdb::Filter {
         name: Some(String::from("owner.acted")),

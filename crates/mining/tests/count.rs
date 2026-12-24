@@ -4,7 +4,6 @@ use std::path::Path;
 
 use mining::{Counted, FrictionName, StateLog, friction};
 use serde_json::json;
-use tracing_subscriber::layer::SubscriberExt;
 use wf::report::Step;
 
 struct Ran<'a> {
@@ -48,7 +47,7 @@ fn state_with(sessions: &[Ran<'_>]) -> tempfile::TempDir {
         panic!("{error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for (ran, job) in sessions.iter().zip(10..) {
             for _ in 0..ran.starts {
                 log_start(ran.step, job);

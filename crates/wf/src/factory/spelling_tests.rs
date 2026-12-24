@@ -4,7 +4,6 @@ use std::path::Path;
 use clap::error::ErrorKind;
 use clap::{Command, CommandFactory, FromArgMatches};
 use jiff::{SignedDuration, Timestamp};
-use tracing_subscriber::prelude::*;
 use tracker::{NewQuestion, Tracker};
 
 use super::Factory;
@@ -175,7 +174,7 @@ fn writes_a_row_to_every_table(state_dir: &Path) -> Timestamp {
     let log = crate::log_path(state_dir);
     let (layer, guard) =
         logdb::open(&log, String::from("test"), |error| panic!("{error}")).unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         let _span = tracing::info_span!("cmd", command = "log").entered();
         tracing::info!(name: "transition", machine = "unit", id = 1);
     });

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::guidance::as_comments;
 use crate::id::{Kind, Numbered};
 use crate::{Error, Problem, Problems};
 
@@ -15,6 +16,7 @@ const EXTENSION: &str = "toml";
 
 pub trait Filed: Serialize + DeserializeOwned {
     type Kind: Kind;
+    const GUIDANCE_WHEN_NEW: &'static str = "";
 
     fn id(&self) -> Numbered<Self::Kind>;
 }
@@ -80,7 +82,10 @@ impl<T: Filed> Files<T> {
         std::fs::create_dir_all(&self.directory)
             .map_err(|why| Error::io("create", &self.directory, why))?;
         let path = self.path(record.id());
-        match self.written(record)?.persist_noclobber(&path) {
+        match self
+            .written(record, T::GUIDANCE_WHEN_NEW)?
+            .persist_noclobber(&path)
+        {
             Ok(_) => Ok(true),
             Err(taken) if taken.error.kind() == ErrorKind::AlreadyExists => Ok(false),
             Err(failed) => Err(Error::io("write", &path, failed.error)),
@@ -89,7 +94,7 @@ impl<T: Filed> Files<T> {
 
     pub fn replace(&self, record: &T) -> Result<(), Error> {
         let path = self.path(record.id());
-        self.written(record)?
+        self.written(record, "")?
             .persist(&path)
             .map_err(|failed| Error::io("write", &path, failed.error))?;
         Ok(())
@@ -136,12 +141,12 @@ impl<T: Filed> Files<T> {
         ids
     }
 
-    fn written(&self, record: &T) -> Result<tempfile::NamedTempFile, Error> {
+    fn written(&self, record: &T, guidance: &str) -> Result<tempfile::NamedTempFile, Error> {
         let text = toml::to_string_pretty(record).map_err(|why| Error::Unwritten {
             id: record.id().to_string(),
             why,
         })?;
-        temporary(&self.directory, &text)
+        temporary(&self.directory, &(as_comments(guidance) + &text))
     }
 }
 

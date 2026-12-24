@@ -212,7 +212,9 @@ impl Observed {
     pub fn review(&mut self, commit: &str, reviewed: &Reviewed) {
         let (judgement, detail) = match reviewed {
             Reviewed::Pass { report } => (Judgement::Pass, report),
-            Reviewed::Fix { findings } => (Judgement::Fail, findings),
+            Reviewed::Fix { findings } | Reviewed::AnotherApproach { why: findings } => {
+                (Judgement::Fail, findings)
+            }
             Reviewed::NoVerdict { why } => (Judgement::NoVerdict, why),
         };
         self.note(Observation {

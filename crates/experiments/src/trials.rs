@@ -65,6 +65,15 @@ pub enum TrialError {
         title: String,
         count: SessionCount,
     },
+    #[error(
+        "{title} runs no trial of the case {case} under its changed arm, because {why}. Run one that experiment plan {id} lists as left to run, or close the experiment"
+    )]
+    SetAside {
+        id: Id,
+        title: String,
+        case: String,
+        why: String,
+    },
     #[error(transparent)]
     Experiment(#[from] crate::Error),
     #[error("{} is not a trial record: correct it, or move it away: {why}", path.display())]

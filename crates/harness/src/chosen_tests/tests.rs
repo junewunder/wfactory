@@ -49,6 +49,7 @@ fn choosing_no_test_needs_a_reason_and_a_target_this_workspace_lacks_is_refused(
         Chosen {
             targets: Vec::new(),
             why: String::from("only the guide's wording"),
+            brought: Vec::new(),
         }
     );
     let twice = chosen(
@@ -143,6 +144,24 @@ fn each_target_is_a_check_of_its_own_so_one_the_base_lacks_hides_no_failure_of_a
             "cargo xtask test -p wfactory --bin wfactory",
         ]
     );
+}
+
+#[test]
+fn a_brought_test_runs_after_the_chosen_ones_and_not_twice_when_its_target_was_chosen() {
+    let chosen = Chosen {
+        brought: vec![String::from("-p wf --lib page_names::")],
+        ..chosen(&["-p lane --lib"], "it covers it").unwrap()
+    };
+    assert_eq!(
+        Gate::of(&chosen, &RedBase::Strict, &RunAs::default()).command(),
+        "cargo xtask quick && cargo xtask test -p lane --lib && cargo xtask test -p wf --lib page_names::"
+    );
+    for told in [chosen.below("Done."), chosen.told_to_the_reviewer()] {
+        assert!(told.contains("The harness added these"), "{told}");
+        assert!(told.contains("`-p wf --lib page_names::`"), "{told}");
+    }
+    assert!(chosen.runs("-p lane --lib") && chosen.runs("-p lane --lib check::"));
+    assert!(!chosen.runs("-p lane --library") && !chosen.runs("-p wf --lib page_names::"));
 }
 
 #[test]

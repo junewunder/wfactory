@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::schema::{OpenRun, Understands};
 
 pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
-pub use crate::error::{Error, install_wf};
+pub use crate::error::{Error, install_wf, is_a_refused_write};
 pub use crate::revision::{Revision, wfactory_rev};
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION, schema_with,
@@ -37,6 +37,13 @@ pub struct Store {
     migrated: bool,
     schema: i64,
     when_moved: WhenMoved,
+    when_refused: WhenRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WhenRefused {
+    Fail,
+    GoOn { first_why: Option<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +253,45 @@ impl Store {
             migrated,
             schema: schema::VERSION,
             when_moved: WhenMoved::EndTheProcess,
+            when_refused: WhenRefused::Fail,
+        }
+    }
+
+    pub fn open_to_show(path: &Path, id_if_new: Uuid) -> Result<Store, Error> {
+        let going_on = |store: Store| Store {
+            when_refused: WhenRefused::GoOn { first_why: None },
+            ..store
+        };
+        match Store::open(path, id_if_new) {
+            Err(Error::Sqlite(refused)) if is_a_refused_write(&refused) => {
+                let opened = schema::open_with_no_shared_index(path)?;
+                let mut store = going_on(Store::opened(path, opened));
+                store.goes_on_after(&refused);
+                Ok(store)
+            }
+            opened => opened.map(going_on),
+        }
+    }
+
+    pub fn goes_on_after(&mut self, error: &rusqlite::Error) -> bool {
+        let WhenRefused::GoOn { first_why } = &mut self.when_refused else {
+            return false;
+        };
+        if !is_a_refused_write(error) {
+            return false;
+        }
+        if first_why.is_none() {
+            let why = error.to_string();
+            tracing::warn!(name: "store.not_written", why, "store.not_written");
+            *first_why = Some(why);
+        }
+        true
+    }
+
+    pub fn not_written(&self) -> Option<&str> {
+        match &self.when_refused {
+            WhenRefused::Fail => None,
+            WhenRefused::GoOn { first_why } => first_why.as_deref(),
         }
     }
 
@@ -270,6 +316,7 @@ impl Store {
             migrated: false,
             schema: found,
             when_moved: WhenMoved::ReportAnError,
+            when_refused: WhenRefused::Fail,
         })
     }
 
@@ -293,6 +340,7 @@ impl Store {
             migrated: false,
             schema: schema::VERSION,
             when_moved: WhenMoved::ReportAnError,
+            when_refused: WhenRefused::Fail,
         })
     }
 

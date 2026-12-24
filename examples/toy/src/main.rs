@@ -472,7 +472,8 @@ fn solve_behind(
                 if review == Review::AfterTheGate {
                     match cx.review(&workspace, &candidate, &review_ask(name, unit))? {
                         Reviewed::Pass { .. } => {}
-                        Reviewed::Fix { findings } => {
+                        Reviewed::Fix { findings }
+                        | Reviewed::AnotherApproach { why: findings } => {
                             if implementer.hands_fixes_to_claude() {
                                 worker = None;
                                 continues = None;
@@ -813,6 +814,7 @@ fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {
         time_limit: SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     }
 }
 

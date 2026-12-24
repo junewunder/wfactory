@@ -60,6 +60,15 @@ impl Unit {
         }
     }
 
+    fn starts_through(&mut self, changes_each_word: &str) {
+        let starter = self.dir.path().join("systemd-run");
+        let script = format!(
+            "#!/bin/sh\nfor word do shift; {changes_each_word}; set -- \"$@\" \"$word\"; done\nexec systemd-run \"$@\"\n"
+        );
+        os::write_program(&starter, script).unwrap();
+        self.os = self.os.clone().with_systemd_run(starter);
+    }
+
     fn output(&self) -> std::path::PathBuf {
         self.dir.path().join("job.out")
     }
@@ -520,10 +529,75 @@ impl Drop for SliceWithoutTheProcessorController {
     }
 }
 
+const LEAVES_OUT_THE_SLICE: &str = "case $word in --slice=*) continue;; esac";
+
+#[test]
+fn a_job_runs_in_the_slice_all_jobs_share_and_the_slice_has_the_low_weight() {
+    let unit = Unit::new("inslice");
+    unit.start(&["sleep", "30"]);
+    let group = shown_of(&unit, "ControlGroup");
+    assert!(
+        group.ends_with(&format!("/{}/{}", os::JOBS_SLICE, unit.name.systemd_unit())),
+        "{group}"
+    );
+    for kind in ["CPUWeight", "IOWeight"] {
+        assert_eq!(shown_of_unit(os::JOBS_SLICE, kind), "20", "{kind}");
+        assert_eq!(shown_of(&unit, kind), "[not set]", "{kind}");
+    }
+}
+
+#[test]
+fn a_job_in_the_slice_and_one_begun_outside_it_are_found_again_after_a_restart_and_stopped() {
+    let inside = Unit::new("inside");
+    let mut outside = Unit::new("outside");
+    outside.starts_through(LEAVES_OUT_THE_SLICE);
+    for (unit, in_slice) in [(&inside, true), (&outside, false)] {
+        unit.start(&["sleep", "60"]);
+        let group = shown_of(unit, "ControlGroup");
+        assert_eq!(group.contains(os::JOBS_SLICE), in_slice, "{group}");
+        let restarted = Systemd::new().admitting_apart_in(unit.dir.path());
+        until(&restarted, &unit.name, |seen| {
+            matches!(seen, Observed::Running { .. })
+        });
+        assert_eq!(
+            restarted.names(unit.name.as_str()).unwrap(),
+            std::slice::from_ref(&unit.name)
+        );
+        restarted.stop(&unit.name).unwrap();
+        until(&restarted, &unit.name, |seen| *seen == Observed::Absent);
+    }
+}
+
+#[test]
+fn a_job_starts_outside_the_slice_where_the_system_refuses_it() {
+    let mut unit = Unit::new("noslice");
+    unit.starts_through(
+        "case $word in --slice=*) echo \"Unit ${word#--slice=} is masked.\" >&2; exit 1;; esac",
+    );
+    let systemctl = unit.dir.path().join("systemctl");
+    os::write_program(
+        &systemctl,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *{0}*) echo 'Unit {0} is masked.' >&2; exit 1;; esac\nexec systemctl \"$@\"\n",
+            os::JOBS_SLICE
+        ),
+    )
+    .unwrap();
+    unit.os = unit.os.clone().with_systemctl(systemctl);
+    unit.start(&["sleep", "30"]);
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let group = shown_of(&unit, "ControlGroup");
+    assert!(!group.contains(os::JOBS_SLICE), "{group}");
+}
+
 fn shown_of(unit: &Unit, property: &str) -> String {
+    shown_of_unit(&unit.name.systemd_unit(), property)
+}
+
+fn shown_of_unit(unit: &str, property: &str) -> String {
     let shown = std::process::Command::new("systemctl")
         .args(["--user", "show", "--value", "-p", property])
-        .arg(unit.name.systemd_unit())
+        .arg(unit)
         .output()
         .unwrap();
     String::from_utf8(shown.stdout).unwrap().trim().to_owned()
@@ -546,13 +620,10 @@ fn a_weight_is_a_property_of_the_service_and_a_job_without_one_has_none() {
 fn a_job_with_a_weight_starts_where_the_processor_has_no_cgroup_controller() {
     let slice = SliceWithoutTheProcessorController::new();
     let mut unit = Unit::new("nocpu");
-    let starter = unit.dir.path().join("systemd-run");
-    os::write_program(
-        &starter,
-        format!("#!/bin/sh\nexec systemd-run --slice={} \"$@\"\n", slice.0),
-    )
-    .unwrap();
-    unit.os = Systemd::new().with_systemd_run(&starter);
+    unit.starts_through(&format!(
+        "case $word in --slice=*) word=--slice={};; esac",
+        slice.0
+    ));
     let spec = JobSpec {
         cpu_weight: Some(400),
         ..unit.spec(&["sleep", "30"])

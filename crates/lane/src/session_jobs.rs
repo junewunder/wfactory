@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, NoRoom};
+use jobs::{Ended, Job, JobId, Jobs, NoRoom};
 use machines::Machine;
 use machines::job::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -49,9 +49,41 @@ pub enum JobStart {
         name: String,
         no_room: Box<NoRoom>,
     },
+    NotStarted {
+        name: String,
+        why: String,
+    },
+}
+
+pub(crate) fn why_never_started(job: &Job) -> Option<&str> {
+    if job.state != State::Lost {
+        return None;
+    }
+    Some(match job.ending.as_ref().map(|ending| &ending.ended) {
+        Some(Ended::Lost { why }) => why,
+        _ => "it was lost, and no reason was recorded",
+    })
 }
 
 impl JobStart {
+    pub(crate) fn of_launch(name: String, launched: Result<Job, Box<NoRoom>>) -> JobStart {
+        let job = match launched {
+            Ok(job) => job,
+            Err(no_room) => return JobStart::WaitingForRoom { name, no_room },
+        };
+        match why_never_started(&job) {
+            Some(why) => JobStart::NotStarted {
+                name,
+                why: why.to_owned(),
+            },
+            None => JobStart::Started {
+                name,
+                job: job.id,
+                already_running: false,
+            },
+        }
+    }
+
     pub fn in_words(&self) -> String {
         match self {
             JobStart::Started {
@@ -70,6 +102,9 @@ impl JobStart {
             ),
             JobStart::WaitingForRoom { name, no_room } => format!(
                 "the job {name} has not started: {no_room}. Make the same start_job call to try again."
+            ),
+            JobStart::NotStarted { name, why } => format!(
+                "the job {name} did not start: {why}. There is no job to follow or wait on. Make the same start_job call to try again."
             ),
         }
     }
@@ -99,14 +134,14 @@ impl JobStart {
                     "{started}. It runs on its own, under its time limit, and is stopped {stop}. To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
-            JobStart::WaitingForRoom { .. } => self.in_words(),
+            JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => self.in_words(),
         }
     }
 
     pub fn job(&self) -> Option<JobId> {
         match self {
             JobStart::Started { job, .. } => Some(*job),
-            JobStart::WaitingForRoom { .. } => None,
+            JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => None,
         }
     }
 }
@@ -378,6 +413,24 @@ pub(crate) fn stop_session_jobs(
 }
 
 impl SessionScope {
+    pub(crate) fn log_if_started(&self, run: &Run, launched: &Result<Job, Box<NoRoom>>) {
+        let Ok(job) = launched else {
+            return;
+        };
+        if why_never_started(job).is_some() {
+            return;
+        }
+        tracing::info!(
+            name: "job.started_by_session",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            effect = self.effect,
+            run = run.name,
+            job = job.id.0,
+            "job.started_by_session"
+        );
+    }
+
     pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let now = runner.clock.now();
         let (unit, attempt, effect) = (self.unit.id, self.attempt, self.effect);
@@ -510,30 +563,9 @@ impl SessionScope {
             run: last_run + 1,
         };
         let budget = Budget::start(runner.clock, wait_for_room);
-        Ok(
-            match self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)? {
-                Ok(job) => {
-                    tracing::info!(
-                        name: "job.started_by_session",
-                        unit = self.unit.id.0,
-                        attempt = self.attempt,
-                        effect = self.effect,
-                        run = run.name,
-                        job = job.id.0,
-                        "job.started_by_session"
-                    );
-                    JobStart::Started {
-                        name: run.name.clone(),
-                        job: job.id,
-                        already_running: false,
-                    }
-                }
-                Err(no_room) => JobStart::WaitingForRoom {
-                    name: run.name.clone(),
-                    no_room,
-                },
-            },
-        )
+        let launched = self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)?;
+        self.log_if_started(&run, &launched);
+        Ok(JobStart::of_launch(run.name, launched))
     }
 
     pub fn job(

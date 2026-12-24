@@ -26,6 +26,14 @@ pub struct Guard {
     writer: Option<JoinHandle<()>>,
 }
 
+impl Guard {
+    pub fn wait_for_the_writer(&self, limit: Duration) {
+        let (sender, written_or_failed) = mpsc::channel();
+        let _ = self.sender.send(Message::Reached(sender));
+        let _ = written_or_failed.recv_timeout(limit);
+    }
+}
+
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.sender.send(Message::Flush);

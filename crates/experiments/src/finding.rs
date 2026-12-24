@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::{
-    Answer, CompareError, ComparedFriction, Comparison, FEWEST_CLEAN_CASES, FrictionCount, Id,
-    Reading, Record, Side, Summary, Trial, Verdict,
+    ASK_AGAIN, Answer, Arms, CompareError, ComparedCost, ComparedFriction, Comparison,
+    FEWEST_CLEAN_CASES, FrictionCount, Id, Reading, Record, Side, Summary, TooEasy, Trial, Verdict,
 };
 
 const FEWEST_IMPROVED_TO_KEEP: usize = 3;
@@ -27,6 +27,7 @@ pub struct Finding {
     id: Id,
     pub counts: BTreeMap<Answer, usize>,
     pub recommendation: Option<Recommendation>,
+    pub too_easy: Option<TooEasy>,
     pub draft: String,
 }
 
@@ -35,9 +36,6 @@ impl Record {
         let comparison = self.compare(trials)?;
         let counts = comparison.counts();
         let summary = comparison.summary();
-        let clean = match summary {
-            Summary::TooFewCases { clean, .. } | Summary::Compared { clean, .. } => clean,
-        };
         let mut lines = vec![
             format!("Draft finding for {}", self.title()),
             self.question.clone(),
@@ -45,17 +43,32 @@ impl Record {
         ];
         comparison.describe_cases(&counts, &mut lines);
         lines.push(String::new());
-        let recommendation = if self
-            .arms
-            .as_ref()
-            .is_some_and(|arms| arms.compare_whole_arms)
-        {
-            lines.push(format!(
-                "This experiment compares whole arms across {clean} clean {}.",
+        let too_easy = comparison.too_easy();
+        lines.extend(comparison.cost.iter().flat_map(ComparedCost::lines));
+        let compares = |what: fn(&Arms) -> bool| self.arms.as_ref().is_some_and(what);
+        let across = |what, clean| {
+            format!(
+                "This experiment compares {what} across {clean} clean {}.",
                 case_word(clean)
+            )
+        };
+        if matches!(summary, Summary::NoDifference { .. }) {
+            lines.push(format!("{summary}."));
+        }
+        let recommendation = if let Summary::TooEasy(too_easy) = summary {
+            lines.push(format!("{too_easy}."));
+            lines.push(format!(
+                "Such a finding cannot be adopted and settles no question. {ASK_AGAIN}."
             ));
             None
+        } else if compares(|arms| arms.compare_whole_arms) {
+            lines.push(across("whole arms", comparison.clean()));
+            None
+        } else if compares(|arms| arms.compare_cost_and_time) {
+            lines.push(across("cost and time", comparison.clean()));
+            None
         } else {
+            let clean = comparison.clean();
             let (improved, worsened) = comparison.changes(&counts);
             let recommendation = recommend(summary, improved, worsened);
             lines.push(format!(
@@ -84,6 +97,7 @@ impl Record {
             id: self.id(),
             counts,
             recommendation,
+            too_easy,
             draft: lines.join("\n") + "\n",
         })
     }
@@ -120,6 +134,7 @@ impl Comparison {
                     let trial = || format!("{}, {side} arm, repeat {repeat}", case.case);
                     match verdict {
                         Some(Verdict::NoVerdict { .. }) => unjudged.push(trial()),
+                        None if side == Side::Changed && case.reading() == Reading::SetAside => {}
                         None => missing.push(trial()),
                         Some(Verdict::Pass | Verdict::Fail) => {}
                     }
@@ -152,6 +167,17 @@ impl Comparison {
             .map(|case| case.case.as_str())
             .collect::<Vec<_>>();
         list(lines, "Noisy cases excluded from the five counts", &noisy);
+        let too_easy = self
+            .cases
+            .iter()
+            .filter(|case| case.is_too_easy())
+            .map(|case| case.case.as_str())
+            .collect::<Vec<_>>();
+        list(
+            lines,
+            "Cases too easy to tell, since the baseline arm passed them every time",
+            &too_easy,
+        );
         list(lines, "Recorded trials with no verdict", &unjudged);
         list(lines, "Missing trials", &missing);
     }
@@ -198,22 +224,27 @@ struct Matching {
 
 impl ComparedFriction {
     fn totals(&self) -> Option<Matching> {
-        let total = |repeats: &[Option<FrictionCount>]| -> Option<u128> {
-            repeats
-                .iter()
-                .map(|count| count.as_ref()?.matching.map(u128::from))
-                .sum()
-        };
         Some(Matching {
             baseline: total(&self.baseline)?,
             changed: total(&self.changed)?,
         })
     }
 
-    fn change(&self) -> Option<Ordering> {
+    pub(crate) fn under_the_baseline(&self) -> Option<u128> {
+        total(&self.baseline)
+    }
+
+    pub(crate) fn change(&self) -> Option<Ordering> {
         let Matching { baseline, changed } = self.totals()?;
         Some(changed.cmp(&baseline))
     }
+}
+
+fn total(repeats: &[Option<FrictionCount>]) -> Option<u128> {
+    repeats
+        .iter()
+        .map(|count| count.as_ref()?.matching.map(u128::from))
+        .sum()
 }
 
 fn recommend(summary: Summary, improved: usize, worsened: usize) -> Recommendation {

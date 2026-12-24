@@ -14,6 +14,7 @@ mod fence;
 mod folder_lock;
 mod followed;
 mod held;
+mod jobs_slice;
 mod kept_digests;
 mod kept_file;
 mod launch;
@@ -67,7 +68,8 @@ pub use crate::folder_lock::{CARGO_LOCKS, FolderHolder, HeldFolder};
 pub use crate::held::{
     CGROUPS, EarlierPeak, HeldPeak, InUse, MEMORY_STAT, ReadStat, WithFiles, parse_memory_stat,
 };
-pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_CALL_OUTLASTS};
+pub use crate::jobs_slice::JOBS_SLICE;
+pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,

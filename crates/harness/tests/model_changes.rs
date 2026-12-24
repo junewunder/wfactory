@@ -6,7 +6,6 @@ use std::path::Path;
 use std::process::Command;
 
 use support::{answers, succeeds};
-use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
 fn log(state: &Path, events: impl FnOnce()) {
@@ -14,7 +13,7 @@ fn log(state: &Path, events: impl FnOnce()) {
         panic!("{error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), events);
+    test_log::captured_by(layer, events);
 }
 
 fn work(provider: &str, worker: &str, reported_model: Option<&str>) {

@@ -11,7 +11,6 @@ use goals::{
 use lane::{OBSERVE_STEP, Said, SessionEnded, Transcript};
 use regex::Regex;
 use store::Store;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
     ADD_UNIT_STEP, AskedBy, Cursor, FencePullRequest, NewFence, NewQuestion, Outside,
     PULL_REQUEST_LANDED_STEP, QuestionOption,
@@ -88,7 +87,7 @@ impl World {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), log);
+        test_log::captured_by(layer, log);
         drop(guard);
     }
 

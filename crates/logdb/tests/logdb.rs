@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 
 use logdb::{Filter, Reader};
 use rusqlite::Connection;
-use tracing_subscriber::Registry;
-use tracing_subscriber::layer::SubscriberExt;
 
 struct Log {
     _dir: tempfile::TempDir,
@@ -43,7 +41,7 @@ fn record(path: &Path, invocation: &str, work: impl FnOnce()) {
         panic!("the log writer failed: {error}")
     })
     .unwrap();
-    tracing::subscriber::with_default(Registry::default().with(layer), work);
+    test_log::captured_by(layer, work);
     drop(guard);
 }
 

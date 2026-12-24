@@ -56,6 +56,12 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   Once a review passes, the function you give files what was set aside since the last one that did; without it every finding holds.
   This repo's factory files them as one proposed issue under the unit's own.
   The log counts them: `review.sorted` by kind and round, and `further_findings` on `pull_request.merged` and `land.ended` says how many a landed attempt filed.
+  With `ReviewAsk::another_approach`, a reviewer may also answer that the design is wrong, saying why repairing the code will not do and what a new try has to do differently.
+  Once reviews have sent the same try back `must_choose_after_fixes` times, the reviewer is told to choose: name the last fixes that finish the work, or ask for another approach.
+  `cx.tries` gives each try of the unit over all its attempts, with its reports, the fixes asked of it and why it was refused, and `cx.start_over` puts the work tree back to where the unit's own changes began and answers with the workspace to go on in.
+  The refused commit stays in the branch's history, and the next review reads the new try as a first review does.
+  This repo's factory starts over at most twice for a unit, in a new session, and hands the sessions, planners and reviewers of each later try the account of the earlier ones in `earlier-tries.md`.
+  Asked for another approach once more, it leaves the unit stuck with the account of every try, and a requeue does not give the two back.
   A session or review whose tool server died, so that its last call to it got no answer, and that then ends without submitting, is resumed once in the same attempt with its tools back.
   A reviewer that changed the work tree is not resumed: its review counts for nothing.
   The turn cut short does not count against `Factory::max_sessions`; the resumed one does.
@@ -99,6 +105,7 @@ Everything it promises nothing about is the factory's own Rust.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  When the review that uses the last of `rounds` was told to choose between the last fixes and another approach, and named fixes, one more session makes them.
   A failure the stack lander reports on a commit of the branch that the pull request does not hold yet uses neither: those repairs have their own limit, set with `cx.limit_moved_base_rounds`.
   When the pull request already holds that commit, nothing moved, and the failure uses one of `rounds`.
   Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.
@@ -311,6 +318,8 @@ Everything it promises nothing about is the factory's own Rust.
   Jobs that run go on, what is free beyond its need is given out, and `job room` shows for whom memory is held and since when.
   wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
   When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
+  All jobs of wf on the machine share one low weight for the processor and the disk, on the systemd slice `wf.slice`, so other programs of the user go first when both want them and an idle machine is still used whole.
+  Lanes, landers and keepers keep the usual weight, and where systemd refuses the slice jobs start without it.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
   `machine set` changes a slot's limit or the reserve for every factory on the machine: a job that waits sees it at its next look, and a job that runs is never stopped for it.
   When the disk holding the state directory runs low, `status` asks the owner to free space.
@@ -475,6 +484,15 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
+   - a person who reads only the session's own account of what it checked → `Factory::tells_the_person_what_was_checked`.
+     At a stop the person sees one line that names what passed on these files, what failed and what was not checked and why, and the session is told nothing of it.
+     It is read from the same record as `verified`; with more than four checks it gives counts and names only those that failed or never ran.
+     It shows when a tool that may write ran since the person's last message and the checkout's files differ from what they were then, so a file somebody else changed meanwhile counts too.
+     A message that a program wrote, such as the notice that a background task ended, is not the person's: what changed before it still counts.
+     Where the change is already on the default branch, committed there or pushed, nothing differs from it any more: the line then says that no check was called for, and that this does not mean any passed.
+     A line already shown for the same files is not shown again, unless a check ran since and the line says something else.
+     Only the checkout the message was sent in is looked at, ignored files are not, and a lane's session shows nothing.
+     Noting the files at a message takes about what `git add -A` does there: where that outlasts the 2 seconds of `hook_limits`, give `prompt_sent` more, or no line shows.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.

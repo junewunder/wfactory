@@ -56,6 +56,7 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         cases,
         sessions_used: _,
         usage: _,
+        too_easy: _,
         session_budget: _,
         stop_rule,
         outcome: _,
@@ -107,6 +108,7 @@ pub fn texts(record: &Record) -> Vec<Text<'_>> {
         changed,
         repeats: _,
         compare_whole_arms: _,
+        compare_cost_and_time: _,
         max_cases_flipped_to_fail: _,
     }) = arms
     {
@@ -231,6 +233,7 @@ fn of_earlier(earlier: &EarlierClosing, item: usize) -> Vec<Text<'_>> {
         trial_counts,
         sessions_used: _,
         usage: _,
+        too_easy: _,
     } = earlier;
     let mut texts = each(&in_earlier(item, "learned"), FINDING_MAX_WORDS, learned);
     for (field, max_words, text) in [

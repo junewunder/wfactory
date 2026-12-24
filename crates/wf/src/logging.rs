@@ -300,6 +300,32 @@ pub struct LogGuard {
     _flushes_on_drop: (),
 }
 
+static NOT_LOGGED: Mutex<Option<NotLogged>> = Mutex::new(None);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotLogged {
+    pub why: String,
+    pub write_was_refused: bool,
+}
+
+fn dropped(path: &str, error: &logdb::Error) {
+    crate::output::log_dropped(path, error);
+    *NOT_LOGGED.lock().unwrap_or_else(PoisonError::into_inner) = Some(NotLogged {
+        why: error.to_string(),
+        write_was_refused: matches!(error, logdb::Error::Sqlite(error) if store::is_a_refused_write(error)),
+    });
+}
+
+pub fn not_logged_so_far(limit: Duration) -> Option<NotLogged> {
+    if let Some(database) = &*DATABASE.lock().unwrap_or_else(PoisonError::into_inner) {
+        database.wait_for_the_writer(limit);
+    }
+    NOT_LOGGED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 static DATABASE: Mutex<Option<logdb::Guard>> = Mutex::new(None);
 
 pub fn flush_the_log() {
@@ -318,11 +344,11 @@ pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow:
     let path = log_path(state_dir);
     let shown = path.display().to_string();
     let (database_layer, database) = match logdb::open(&path, invocation.to_owned(), move |error| {
-        crate::output::log_dropped(&shown, &error);
+        dropped(&shown, &error);
     }) {
         Ok((layer, guard)) => (Some(layer), Some(guard)),
         Err(error) => {
-            crate::output::log_dropped(&path.display().to_string(), &error);
+            dropped(&path.display().to_string(), &error);
             (None, None)
         }
     };

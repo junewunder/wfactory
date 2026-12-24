@@ -4,7 +4,6 @@ use std::path::Path;
 
 use mining::{Asked, Comparison, OfferKind, Side, Sides, StateLog, ToolVerdict, Verdict, friction};
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 const DETOUR: &str = "just check";
 const OLD: &str = "aa";
@@ -89,7 +88,7 @@ fn state_with(sessions: &[Ran]) -> tempfile::TempDir {
         ];
         offered.into_iter().filter(|_| session.offered).collect()
     };
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+    test_log::captured_by(layer, || {
         for (session, job) in sessions.iter().zip(1i64..) {
             let input = json!({
                 "may_run": [{"name": "gate", "command": ["just", "gate"]}],

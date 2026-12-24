@@ -46,7 +46,7 @@ pub(super) struct Evidence {
     pub(super) outage_since: Option<Timestamp>,
     pub(super) sign_ins_refused: Vec<(lane::Plan, lane::SignInRefused)>,
     quiet_since: Option<Timestamp>,
-    low_since: Option<Timestamp>,
+    pub(super) low_since: Option<Timestamp>,
     stranded_since: Option<Timestamp>,
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
     unlanded: Vec<lane::Unlanded>,
@@ -281,6 +281,7 @@ fn last_observation(store: &Store) -> anyhow::Result<Observation> {
 pub(super) fn standing(status: &Status) -> Vec<Fault> {
     let evidence = &status.evidence;
     let mut faults = Vec::new();
+    faults.extend(low_disk(status));
     faults.extend(idle_with_work(status));
     faults.extend(factory_hold(status));
     faults.extend(
@@ -299,7 +300,6 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
             .filter(|_| status.run.is_some())
             .map(sign_in_refused),
     );
-    faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
     faults.extend(evidence.stack_check.as_ref().map(stack_check));
@@ -314,7 +314,8 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
 pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
     let work_unread = status.queue.not_all_read;
     let mut keys = Vec::new();
-    if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) {
+    if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) && status.evidence.low_since.is_none()
+    {
         keys.push(LOW_DISK);
     }
     if work_unread && idle_since(status).is_some() && idle_with_work(status).is_none() {
@@ -609,12 +610,26 @@ fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault
     }
 }
 
-fn low_disk(since: Timestamp) -> Fault {
-    Fault {
+fn low_disk(status: &Status) -> Option<Fault> {
+    let refused: Vec<String> = status
+        .not_written
+        .iter()
+        .filter(|record| record.write_was_refused)
+        .map(super::NotWritten::says)
+        .collect();
+    let why = if refused.is_empty() {
+        String::from("Free space is below the disk warning floor.")
+    } else {
+        format!(
+            "The state directory takes no more writes: {}. Its disk is full, over a quota or failing.",
+            refused.join(", and ")
+        )
+    };
+    Some(Fault {
         key: LOW_DISK.into(),
-        since,
-        reason: "Free space is below the disk warning floor. status --disk measures what the factory keeps.".into(),
-    }
+        since: status.evidence.low_since?,
+        reason: format!("{why} status --disk measures what the factory keeps."),
+    })
 }
 
 fn left_down((member, down): &(lane::Member, tracker::LeftDown)) -> Fault {

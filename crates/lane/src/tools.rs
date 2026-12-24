@@ -78,6 +78,7 @@ pub(crate) enum RunIn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
     pub submitter: Submitter,
+    pub may_ask_for_another_approach: bool,
     pub unit: Unit,
     pub attempt: u32,
     pub effect: i64,
@@ -119,11 +120,15 @@ pub fn session_scope(
             .map_or_else(|| running.to_owned(), |build| build.to_string()),
         why,
     };
+    let mut may_ask_for_another_approach = false;
     let read = match submitter {
         Submitter::Session => serde_json::from_str::<crate::session::Selected<Ask>>(&input)
             .map(|ask| (serde_json::to_value(&ask), ask.input)),
         Submitter::Review => serde_json::from_str::<crate::session::Selected<ReviewStep>>(&input)
-            .map(|review| (serde_json::to_value(&review), review.input.as_ask())),
+            .map(|review| {
+                may_ask_for_another_approach = review.input.ask.another_approach.is_some();
+                (serde_json::to_value(&review), review.input.as_ask())
+            }),
     };
     let ask = match (read, from_another_build) {
         (Ok((_, ask)), None) => ask,
@@ -162,6 +167,7 @@ pub fn session_scope(
     };
     Ok(SessionScope {
         submitter,
+        may_ask_for_another_approach,
         workspace,
         unit,
         attempt,
@@ -1044,6 +1050,15 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     }))
 }
 
+fn copy_with_its_time(index: &Path, scratch: &Path) -> std::io::Result<()> {
+    let written = index.metadata()?.modified()?;
+    std::fs::copy(index, scratch)?;
+    std::fs::File::options()
+        .write(true)
+        .open(scratch)?
+        .set_modified(written)
+}
+
 pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
     let real = PathBuf::from(git.run(
@@ -1055,7 +1070,7 @@ pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, E
         uuid::Uuid::now_v7().simple()
     ));
     if real.exists() {
-        std::fs::copy(&real, &scratch).map_err(|source| Error::Io {
+        copy_with_its_time(&real, &scratch).map_err(|source| Error::Io {
             what: "copy",
             path: real.clone(),
             source,

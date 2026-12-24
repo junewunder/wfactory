@@ -374,6 +374,7 @@ impl Install {
                 done: done_with(&hooks),
                 launcher: self.hook_launcher_path(),
             },
+            checked_line: None,
         })
     }
 
@@ -688,6 +689,8 @@ pub struct McpInstalled {
     pub done: Written,
     pub launcher: PathBuf,
     pub hooks: HooksInstalled,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_line: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -729,7 +732,7 @@ impl Render for McpInstalled {
                 format!("{path} already has this {MCP_SERVER} server: nothing changed\n")
             }
         };
-        server + &self.hooks.line()
+        server + &self.hooks.line() + self.checked_line.as_deref().unwrap_or_default()
     }
 }
 

@@ -79,7 +79,7 @@ impl Cx<'_> {
 
     fn review_round(&self, seq: u32) -> Result<u32, Error> {
         let looked = self
-            .ended_reviews(self.attempt, seq)?
+            .reviews_of_this_try(seq)?
             .iter()
             .filter(|review| {
                 review.record.what_else.is_none()
@@ -97,11 +97,13 @@ impl Cx<'_> {
             });
         }
         let asked_earlier: Vec<String> = self
-            .ended_reviews(self.attempt, seq)?
+            .reviews_of_this_try(seq)?
             .into_iter()
             .filter_map(|review| match review.record.reviewed {
                 Reviewed::Fix { findings } => Some(findings),
-                Reviewed::Pass { .. } | Reviewed::NoVerdict { .. } => None,
+                Reviewed::Pass { .. }
+                | Reviewed::AnotherApproach { .. }
+                | Reviewed::NoVerdict { .. } => None,
             })
             .collect();
         Ok(sorted_in_a_later_review(findings, &asked_earlier))
@@ -128,15 +130,19 @@ impl Cx<'_> {
     fn set_aside(&self) -> Result<SetAside, Error> {
         let mut found = SetAside::default();
         let mut waiting: Vec<String> = Vec::new();
-        for review in self.ended_reviews(self.attempt, self.next_seq)? {
+        for review in self.ended_reviews(self.next_seq)? {
             for finding in review.record.set_aside {
                 if !waiting.contains(&finding) {
                     waiting.push(finding);
                 }
             }
-            if matches!(review.record.reviewed, Reviewed::Pass { .. }) {
-                found.filed += waiting.len();
-                found.with_the_last_pass = std::mem::take(&mut waiting);
+            match review.record.reviewed {
+                Reviewed::Pass { .. } => {
+                    found.filed += waiting.len();
+                    found.with_the_last_pass = std::mem::take(&mut waiting);
+                }
+                Reviewed::AnotherApproach { .. } => waiting.clear(),
+                Reviewed::Fix { .. } | Reviewed::NoVerdict { .. } => {}
             }
         }
         Ok(found)

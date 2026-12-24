@@ -140,10 +140,13 @@ fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         time_limit: SignedDuration::from_mins(10),
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { report } => Outcome::Finished { note: report },
-        Reviewed::Fix { findings: why } | Reviewed::NoVerdict { why } => Outcome::Cant { why },
+        Reviewed::Fix { findings: why }
+        | Reviewed::AnotherApproach { why }
+        | Reviewed::NoVerdict { why } => Outcome::Cant { why },
     })
 }
 
@@ -272,6 +275,7 @@ fn news_tells_a_missing_reviewer_once_while_the_default_worker_is_healthy() {
             time_limit: SignedDuration::from_mins(10),
             worker: Some(WorkerChoice::named("other")),
             asks_what_else: false,
+            another_approach: None,
         };
         cx.review(&workspace, &candidate, &review)?;
         unreachable!("the reviewer's program is missing");

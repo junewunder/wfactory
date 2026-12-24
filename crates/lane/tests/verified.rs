@@ -204,6 +204,11 @@ fn with_no_change_it_says_so_and_claims_nothing() {
         assert!(first.contains("there is no change to check"), "{said}");
         assert!(!said.contains("passed"), "{said}");
     }
+    let at_a_stop = nothing.at_a_stop();
+    assert!(
+        at_a_stop.starts_with("No check was called for: no file differs"),
+        "{at_a_stop}"
+    );
 }
 
 #[test]
@@ -513,4 +518,109 @@ fn asking_runs_nothing_and_leaves_the_checkout_and_the_record_as_they_were() {
     verified(&session);
     for_a_pull_request(&session);
     assert_eq!(stands(), before);
+}
+
+fn session_with_checks<'a>(harness: &'a Harness, names: &[&str]) -> OwnerSession<'a> {
+    let mut session = OwnerSession::of(harness);
+    session.scope.may_run = names
+        .iter()
+        .map(|name| {
+            OwnerCheck::from(run_check(name, name))
+                .covers([NOTES])
+                .unwrap()
+        })
+        .collect();
+    session.writes(NOTES, "one\n");
+    session
+}
+
+fn runs_the_check(session: &mut OwnerSession<'_>, name: &str) {
+    let ask = RunAsk {
+        check: name.to_owned(),
+        wait: SignedDuration::from_mins(5),
+        restart: false,
+    };
+    session.with_runner(|scope, runner, checks, unanswered| {
+        scope.run_check(runner, &ask, checks, unanswered).unwrap();
+    });
+}
+
+#[test]
+fn the_line_at_a_stop_names_each_of_up_to_four_checks_and_says_what_verified_says() {
+    let harness = Harness::new();
+    harness.check_ends("types", vec![exited(0)]);
+    harness.check_ends("lints", vec![exited(1)]);
+    let mut session = session_with_checks(&harness, &["types", "lints", "units", "browser"]);
+    assert_eq!(
+        verified(&session).at_a_stop(),
+        "Checked on these files: nothing. Not checked: types (never run), lints (never run), units (never run), browser (never run)."
+    );
+    runs_the_check(&mut session, "types");
+    runs_the_check(&mut session, "lints");
+    session.writes("loose.txt", "new\n");
+    harness.check_ends("units", vec![exited(0)]);
+    runs_the_check(&mut session, "units");
+    let told = verified(&session);
+    assert_eq!(
+        told.at_a_stop(),
+        "Checked on these files: units. Not checked: types (last ran on earlier files), lints (last ran on earlier files), browser (never run). 1 changed file has no check."
+    );
+    assert!(told.in_words().contains("- browser: never run"));
+    runs_the_check(&mut session, "lints");
+    assert!(
+        verified(&session)
+            .at_a_stop()
+            .contains("Checked on these files: units. Failed: lints. Not checked: types (")
+    );
+}
+
+#[test]
+fn with_more_than_four_checks_the_line_counts_them_and_names_only_those_that_failed_or_never_ran() {
+    let harness = Harness::new();
+    let mut session = session_with_checks(
+        &harness,
+        &["types", "lints", "units", "docs", "stale", "browser"],
+    );
+    for (check, code) in [
+        ("types", 0),
+        ("units", 0),
+        ("docs", 0),
+        ("lints", 1),
+        ("stale", 127),
+    ] {
+        harness.check_ends(check, vec![exited(code)]);
+        runs_the_check(&mut session, check);
+    }
+    assert_eq!(
+        verified(&session).at_a_stop(),
+        "Checked on these files: 3 of 6. Failed: 1 (lints). Not checked: 2 (never run: browser)."
+    );
+}
+
+#[test]
+fn an_edit_of_the_same_length_in_the_second_git_last_wrote_its_index_is_seen() {
+    let harness = Harness::new();
+    let root = &harness.root;
+    let session = OwnerSession::of(&harness);
+    let same_second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let written_then = |file: &str| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(file))
+            .unwrap()
+            .set_modified(same_second)
+            .unwrap();
+    };
+    git(root, &["config", "core.trustctime", "false"]);
+    session.writes(NOTES, "first\n");
+    written_then(NOTES);
+    git(root, &["add", NOTES]);
+    git(root, &["commit", "-q", "-m", "first"]);
+    written_then(".git/index");
+    session.writes(NOTES, "third\n");
+    written_then(NOTES);
+    assert_ne!(
+        session.scope.files_as_they_stand().unwrap(),
+        git(root, &["rev-parse", "HEAD^{tree}"])
+    );
 }

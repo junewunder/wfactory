@@ -9,6 +9,19 @@ pub fn install_wf(revision: &str) -> String {
     }
 }
 
+const REFUSED_WRITES: [i32; 3] = [
+    rusqlite::ffi::SQLITE_IOERR_WRITE,
+    rusqlite::ffi::SQLITE_IOERR_SHMOPEN,
+    rusqlite::ffi::SQLITE_IOERR_SHMSIZE,
+];
+
+pub fn is_a_refused_write(error: &rusqlite::Error) -> bool {
+    error.sqlite_error().is_some_and(|failure| {
+        failure.code == rusqlite::ErrorCode::DiskFull
+            || REFUSED_WRITES.contains(&failure.extended_code)
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(

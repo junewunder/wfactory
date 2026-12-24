@@ -19,5 +19,6 @@ tracing.workspace = true
 wait-timeout.workspace = true
 
 [dev-dependencies]
+test-log.workspace = true
 test-services.workspace = true
 tracing-subscriber.workspace = true

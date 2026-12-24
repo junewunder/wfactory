@@ -9,8 +9,8 @@ use machines::job;
 use serde_json::json;
 use store::{Error, Moved, Store};
 use tracing::field::{Field, Visit};
-use tracing_subscriber::layer::{Context, SubscriberExt};
-use tracing_subscriber::{Layer, Registry};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
 use uuid::Uuid;
 
 fn at(second: i64) -> Timestamp {
@@ -237,8 +237,7 @@ fn a_store_whose_version_moved_ends_the_process_at_either_door_with_status_75_an
 fn a_committed_transition_is_one_row_and_one_log_event_after_the_commit() {
     let db = Db::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = Store::open(&db.path, id(1)).unwrap();
         let mut change = store.change().unwrap();
         let to = change
@@ -301,8 +300,7 @@ fn a_committed_transition_is_one_row_and_one_log_event_after_the_commit() {
 fn a_change_dropped_before_commit_leaves_no_row_and_no_log() {
     let db = Db::new();
     let capture = Capture::default();
-    let subscriber = Registry::default().with(capture.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(capture.clone(), || {
         let mut store = Store::open(&db.path, id(1)).unwrap();
         let mut change = store.change().unwrap();
         change

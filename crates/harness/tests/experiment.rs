@@ -1370,7 +1370,8 @@ fn finding_refreshes_only_the_draft_in_the_shared_state_directory() {
     let mut trial = trial_record();
     assert!(checkout.adds_trial(at, &trial).status.success());
     let first = checkout.json(at, &finding);
-    assert_eq!(first["counts"]["no_verdict"], 1);
+    assert_eq!(first["counts"]["no_verdict"], 0);
+    assert_eq!(first["too_easy"]["passed_every_time"], 1);
     assert_eq!(first["draft"], std::fs::read_to_string(&path).unwrap());
 
     trial["arm"]["name"] = json!("reminded");
@@ -1613,6 +1614,53 @@ fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_write
     refuses(&on_an_issue, "rests on an issue alone and has made-up.md");
     let misnamed = [&ADOPT[..], &["--rewords", "made-up.md=old..new"]].concat();
     refuses(&misnamed, "names no change to a pinned text");
+}
+
+#[test]
+fn an_adoption_on_a_finding_that_was_too_easy_to_tell_is_refused_saying_why() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.says(at, &NEW);
+    let design = [
+        &["--case", "made-up-case", "--repeats", "1"][..],
+        &["--baseline-arm", "current", "--changed-arm", "reminded"],
+    ]
+    .concat();
+    checkout.says(at, &[&START[..], &design].concat());
+    let passed = trial_record();
+    assert!(checkout.adds_trial(at, &passed).status.success());
+    let refused = checkout.refuses(&closing_as("supported"));
+    assert!(refused.contains("too easy to tell"), "{refused}");
+    checkout.says(at, &closing_as("inconclusive"));
+    let refused = checkout.refuses(&ADOPT);
+    for part in [
+        "Made-up reminder (E-001), which is closed as inconclusive (too easy to tell",
+        "the baseline arm passed 1 every time",
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert!(!at.join("experiments/adoptions").exists());
+}
+
+#[test]
+fn a_new_record_and_the_help_both_say_how_to_choose_what_to_compare() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    checkout.says(at, &NEW);
+    let path = at.join("experiments/E-001.toml");
+    let written = std::fs::read_to_string(&path).unwrap();
+    let help = checkout.says(at, &["experiment", "new", "--help"]);
+    for line in experiments::GUIDANCE.lines() {
+        assert!(
+            written.contains(&format!("# {line}\n")),
+            "{line}: {written}"
+        );
+        assert!(help.contains(line), "{line}: {help}");
+    }
+    checkout.says(at, &START);
+    let started = std::fs::read_to_string(&path).unwrap();
+    assert!(!started.contains("# First ask"), "{started}");
 }
 
 #[test]

@@ -7,7 +7,6 @@ use lane::{Ask, Gathered, ReviewAsk, Reviewed, Reviewer, Run, RunCheck, Said, Tr
 use mining::{LoggedSession, NamedCommand, Offer, Offered, StateLog};
 use serde_json::{Value, json};
 use store::Store;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::UnitId;
 use wf::report::Step;
 
@@ -73,6 +72,7 @@ fn review_ask(inputs: &[&str]) -> Value {
         time_limit: LIMIT,
         worker: None,
         asks_what_else: false,
+        another_approach: None,
     })
     .unwrap();
     asked["commit"] = json!("abc");
@@ -117,7 +117,7 @@ impl Factory {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), log);
+        test_log::captured_by(layer, log);
         drop(guard);
     }
 

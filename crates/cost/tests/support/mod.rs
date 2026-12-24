@@ -6,7 +6,6 @@ use cost::{Summary, Units, Usage, summary, units};
 use jiff::{SignedDuration, Timestamp};
 use lane::{Reviewed, Reviewer, Said, Transcript};
 use store::Store;
-use tracing_subscriber::layer::SubscriberExt;
 use tracker::{Tracker, UnitId};
 
 pub const TTL: SignedDuration = SignedDuration::from_hours(2);
@@ -88,7 +87,7 @@ impl Factory {
             |error| panic!("{error}"),
         )
         .unwrap();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), log);
+        test_log::captured_by(layer, log);
         drop(guard);
     }
 

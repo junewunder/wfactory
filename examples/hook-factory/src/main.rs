@@ -7,7 +7,7 @@ use wf::first_look::{self, changed_before};
 use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
 use wf::hook::{Answer, App, Event, Handler, Limits, Moment};
 use wf::start::{Says, Start, StartLine};
-use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
+use wf::{Cx, Factory, Hand, On, Outcome, RunCheck, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
@@ -53,6 +53,15 @@ fn main() -> ExitCode {
     let factory = match std::env::var("HOOK_HANDLERS") {
         Ok(names) => with_handlers(factory, &names),
         Err(_) => factory,
+    };
+    let factory = if std::env::var_os("HOOK_CHECKED_LINE").is_some() {
+        ["types", "browser tests"]
+            .map(check_of_the_checkout)
+            .into_iter()
+            .fold(factory, Factory::owner_check)
+            .tells_the_person_what_was_checked()
+    } else {
+        factory
     };
     let factory = if std::env::var_os("HOOK_TOGETHER").is_some() {
         together::register(factory)
@@ -396,6 +405,19 @@ fn traced(hand: &mut Hand<'_>) -> Result<(), String> {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(millis));
     line("end")
+}
+
+fn check_of_the_checkout(name: &str) -> RunCheck {
+    RunCheck {
+        name: name.to_owned(),
+        command: vec![name.to_owned()],
+        time_limit: SignedDuration::from_mins(1),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: None,
+        red_at_base: None,
+    }
 }
 
 #[cfg(test)]

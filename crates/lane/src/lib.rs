@@ -109,6 +109,7 @@ mod taken_by;
 mod taken_in;
 mod text_as_of;
 mod tools;
+mod tries;
 mod undo;
 mod unit_refs;
 mod unlanded;
@@ -279,9 +280,9 @@ pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
-    DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_STEP,
-    REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section,
-    log_review_ended, review_prompt,
+    AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,
+    REVIEW_STEP, REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewChoice, ReviewEnded, Reviewed,
+    Reviewer, change_section, log_review_ended, review_prompt,
 };
 pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
 pub use crate::run::{
@@ -340,6 +341,7 @@ pub use crate::tools::{
     SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
+pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
@@ -815,6 +817,19 @@ impl<'a> Cx<'a> {
             cause,
         });
         outcome
+    }
+
+    pub fn add_to_why(&mut self, outcome: Outcome, more: &str) -> Outcome {
+        let said = |why: String| format!("{why}\n\n{more}");
+        let told = match outcome.clone() {
+            Outcome::Cant { why } => Outcome::Cant { why: said(why) },
+            Outcome::HandedBack { why } => Outcome::HandedBack { why: said(why) },
+            other => other,
+        };
+        if let Some(gave_up) = self.gave_up.as_mut().filter(|it| it.outcome == outcome) {
+            gave_up.outcome = told.clone();
+        }
+        told
     }
 
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {

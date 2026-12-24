@@ -689,6 +689,7 @@ mod tests {
                 time_limit: SignedDuration::from_mins(10),
                 worker: None,
                 asks_what_else: false,
+                another_approach: None,
             },
             commit: String::from("abc"),
             continues: None,

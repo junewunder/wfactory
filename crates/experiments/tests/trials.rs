@@ -202,12 +202,18 @@ fn an_experiment_starts_trials_until_the_recorded_ones_used_its_budget() {
     let mut spends = trial(Some(id), 1);
     spends.sessions = (1..=11).map(|id| id.to_string()).collect();
     world.appends(&spends);
-    world.trials.starts_another(&record).unwrap();
+    world
+        .trials
+        .starts_another(&record, &trial(Some(id), 3).slot())
+        .unwrap();
 
     let mut last = trial(Some(id), 2);
     last.sessions = vec![String::from("twelve")];
     world.appends(&last);
-    let refused = world.trials.starts_another(&record).unwrap_err();
+    let refused = world
+        .trials
+        .starts_another(&record, &trial(Some(id), 3).slot())
+        .unwrap_err();
     assert!(
         refused
             .to_string()
@@ -246,7 +252,10 @@ fn an_open_experiment_without_a_budget_has_no_session_limit() {
     let record = world.records.read(id).unwrap();
     let count = world.trials.session_count(&record).unwrap();
     assert_eq!(count.sessions_left(), None);
-    world.trials.starts_another(&record).unwrap();
+    world
+        .trials
+        .starts_another(&record, &trial(Some(id), 3).slot())
+        .unwrap();
     assert!(!count.over_budget());
 }
 

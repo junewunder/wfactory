@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
 use experiments::{
     Closing, Design, EarlierClosing, Event, Matched, New, Outcome, Parent, Record, Records,
     Relation, State, Targeted,
 };
 use tracing::field::{Field, Visit};
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::layer::{Context, Layer};
 
 const PARENT: &str = r##"id = "E-002"
 name = "Made-up sign"
@@ -77,13 +77,6 @@ compare_whole_arms = true
 max_cases_flipped_to_fail = 1
 "##;
 
-fn every_thread_can_log() {
-    static GLOBAL: Once = Once::new();
-    GLOBAL.call_once(|| {
-        tracing::subscriber::set_global_default(tracing_subscriber::registry()).unwrap();
-    });
-}
-
 struct Checkout {
     dir: tempfile::TempDir,
     records: Records,
@@ -93,7 +86,7 @@ impl Checkout {
     fn new() -> Checkout {
         let dir = tempfile::tempdir().unwrap();
         let records = Records::of_checkout(dir.path());
-        every_thread_can_log();
+        test_log::keep_every_line();
         Checkout { dir, records }
     }
 
@@ -302,10 +295,9 @@ fn a_file_named_otherwise_than_its_id_is_refused() {
 fn a_transition_is_written_and_logged_once_and_a_refused_one_is_neither() {
     let checkout = Checkout::new();
     let seen = Transitions::default();
-    let subscriber = tracing_subscriber::registry().with(seen.clone());
     let open = checkout.creates("Made-up");
     let path = checkout.records.path(open.id());
-    tracing::subscriber::with_default(subscriber, || {
+    test_log::captured_by(seen.clone(), || {
         let undesigned = checkout
             .records
             .transition(open.clone(), Event::Start)
@@ -813,6 +805,7 @@ fn a_reopen_moves_the_closing_behind_the_earlier_ones_and_changes_nothing_else()
         trial_counts: Vec::new(),
         sessions_used: None,
         usage: None,
+        too_easy: None,
     });
     expected.outcome = None;
     expected.learned.clear();
