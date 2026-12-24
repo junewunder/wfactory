@@ -10,7 +10,8 @@ use jiff::{SignedDuration, Timestamp};
 use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
 use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
-use crate::hook::hearing::{self, Failure, Hearing, Hooked, Said, Surroundings};
+use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
+use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::standing::Standings;
 use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
 use crate::output;
@@ -64,8 +65,17 @@ impl Factory {
         self
     }
 
+    pub fn tells_of_named_issues(mut self) -> Factory {
+        self.tells_of_named_issues = true;
+        self
+    }
+
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
-        if self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty() {
+        if self.hooks.is_empty()
+            && self.guards.is_empty()
+            && self.start_lines.is_empty()
+            && self.queues_to_tell_of().is_empty()
+        {
             return ExitCode::SUCCESS;
         }
         if let Err(error) = self.hear(args, global) {
@@ -86,9 +96,11 @@ impl Factory {
         let adopted = os::adopt_orphans();
         hearing::note_where_a_handler_panics();
         let event = Arc::new(event);
+        let named = self.issues_to_tell_of(&event);
         let judging = self.judge(&event, global, limit);
         let judged = LazyCell::new(move || judging.judged());
         if self.hooks.is_empty()
+            && named.is_empty()
             && !self.tells_the_start(&event.moment)
             && judged.has_nothing_to_log()
         {
@@ -112,7 +124,9 @@ impl Factory {
                 .collect();
             let surroundings = self.surroundings()(state_dir.to_path_buf());
             let start_lines = self.ask_start_lines(&event, clock(), limit);
-            let hearing = hearing::hear(&asked, &event, &surroundings, limit);
+            let issue_news = (!named.is_empty() && !left_out.contains(ISSUE_NEWS))
+                .then(|| self.ask_issue_news(named, &event, &surroundings));
+            let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
             let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
             let told_at_the_start = start_text
                 .iter()
@@ -153,6 +167,37 @@ impl Factory {
             gh: gh.clone(),
             scopes: scopes.clone(),
         }
+    }
+
+    fn queues_to_tell_of(&self) -> Vec<lane::IssueQueue> {
+        if !self.tells_of_named_issues {
+            return Vec::new();
+        }
+        self.kinds
+            .iter()
+            .filter_map(lane::LaneKind::issue_queue)
+            .collect()
+    }
+
+    fn issues_to_tell_of(&self, event: &Event) -> Vec<lane::NamedIssue> {
+        if self.queues_to_tell_of().is_empty() {
+            return Vec::new();
+        }
+        issue_news::issues_a_person_named(event)
+    }
+
+    fn ask_issue_news(
+        &self,
+        named: Vec<lane::NamedIssue>,
+        event: &Arc<Event>,
+        surroundings: &Surroundings,
+    ) -> (String, Ask<Answer>) {
+        let queues = self.queues_to_tell_of();
+        let event = Arc::clone(event);
+        let surroundings = surroundings.clone();
+        let ask: Ask<Answer> =
+            Box::new(move || issue_news::told(&event, &named, &queues, &surroundings.hand()));
+        (ISSUE_NEWS.to_owned(), ask)
     }
 
     fn tells_the_start(&self, moment: &Moment) -> bool {

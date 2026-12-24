@@ -82,6 +82,7 @@ pub fn note_where_a_handler_panics() {
 
 pub fn hear(
     hooked: &[&Hooked],
+    wfs_own: Option<(String, Ask<Answer>)>,
     event: &Arc<Event>,
     surroundings: &Surroundings,
     limit: Duration,
@@ -93,7 +94,7 @@ pub fn hear(
         let ask: Ask<Answer> = Box::new(move || handler.call(&event, surroundings.hand()));
         (hooked.name.clone(), ask)
     });
-    let asking = Asking::all_at_once(asked, limit);
+    let asking = Asking::all_at_once(asked.chain(wfs_own), limit);
     let began = asking.began;
     Hearing {
         said: asking.said(),

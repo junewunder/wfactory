@@ -178,7 +178,10 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    let factory = START_LINES
+        .into_iter()
+        .fold(factory, Factory::start_line)
+        .tells_of_named_issues();
     Ok(parts(factory)
         .tool(defect_reports::tool())
         .tool(splitting::tool()))

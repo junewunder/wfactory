@@ -205,7 +205,7 @@ fn laid_out(told: &[Told], left_out: &[LeftOut]) -> String {
     lines.join("\n")
 }
 
-fn on_one_line(said: &str) -> String {
+pub(crate) fn on_one_line(said: &str) -> String {
     said.trim().replace(char::is_control, " ")
 }
 

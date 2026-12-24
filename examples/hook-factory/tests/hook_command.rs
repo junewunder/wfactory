@@ -320,6 +320,17 @@ fn an_edit_is_warned_about_by_where_it_is_in_the_checkout() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[test]
+fn a_factory_with_no_issue_lane_never_looks_for_an_issue_a_prompt_names() {
+    let world = World::new();
+    let mut hook = world.hook();
+    hook.env_remove("HOOK_HANDLERS").env("HOOK_ISSUE_NEWS", "1");
+    let prompt = at("UserPromptSubmit", json!({"prompt": "Look at #812"}));
+    let output = answer(hook, &prompt.to_string());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(!world.state_dir().exists());
+}
+
 fn why_the_one_guard_failed(world: &World) -> String {
     let failed = world.logged("guard.failed");
     assert_eq!(failed.len(), 1, "{failed:?}");
