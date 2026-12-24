@@ -96,7 +96,7 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 
 fn main() -> ExitCode {
     match factory_asked_for() {
-        Ok(factory) => offered::exit_code(factory.main()),
+        Ok(factory) => offered::exit_code(factory.main(wf::revision!())),
         Err(why) => {
             eprintln!("error: {why}");
             ExitCode::FAILURE

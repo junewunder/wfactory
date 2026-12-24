@@ -14,7 +14,7 @@ fn main() -> ExitCode {
             env!("CARGO_BIN_NAME"),
         )
         .program("unit", works_nothing);
-    list_functions::register(compare::register(factory)).main()
+    list_functions::register(compare::register(factory)).main(wf::revision!())
 }
 
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {

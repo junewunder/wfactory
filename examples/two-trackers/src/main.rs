@@ -30,7 +30,7 @@ fn main() -> ExitCode {
             factory = factory.env(var, &value);
         }
     }
-    factory.main()
+    factory.main(wf::revision!())
 }
 
 fn gh() -> Gh {

@@ -49,7 +49,7 @@ fn main() -> ExitCode {
             .env(POLL_MS_ENV, &ms.to_string()),
         _ => factory,
     }
-    .main()
+    .main(wf::revision!())
 }
 
 fn asking_help() -> String {
