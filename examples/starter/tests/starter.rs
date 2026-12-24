@@ -173,10 +173,8 @@ fn install_and_mcp_install_set_a_repository_up_and_status_then_asks_for_neither(
     assert!(before.contains("run `starter mcp --install`"), "{before}");
     world.starter(&["mcp", "--install"]);
     let file: Value = serde_json::from_str(&read(&world.repo.join(".mcp.json"))).unwrap();
-    assert_eq!(
-        file["mcpServers"]["wf"],
-        json!({"command": "sh", "args": ["examples/starter/mcp.sh"]})
-    );
+    let entry = file["mcpServers"]["wf"].to_string();
+    assert!(entry.contains("$top/examples/starter/mcp.sh"), "{entry}");
     let after = world.starter(&["status"]);
     assert!(!after.contains("mcp --install"), "{after}");
 }

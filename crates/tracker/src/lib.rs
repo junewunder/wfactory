@@ -68,7 +68,9 @@ use crate::lander_takes::TAKES;
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
-pub use crate::acting::{Acting, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction};
+pub use crate::acting::{
+    Acting, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction, log_limit_changed,
+};
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
 };
@@ -158,6 +160,7 @@ pub use crate::types::{
     QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
     Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
+    is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
 pub use crate::waits::{

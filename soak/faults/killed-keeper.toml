@@ -6,4 +6,4 @@ why = "systemd starts the keeper again from the run's own copy of the factory, a
 
 [[tests]]
 file = "examples/toy/tests/up.rs"
-function = "rebuilding_in_the_checkout_moves_neither_a_restarted_keeper_nor_the_members_it_restarts"
+function = "a_run_keeps_its_build_when_all_of_it_is_killed_moves_to_another_under_its_session_and_goes_back"

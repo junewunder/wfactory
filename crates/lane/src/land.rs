@@ -244,6 +244,7 @@ impl Cx<'_> {
             commit,
             refusal,
             rounds = rounds.rounds,
+            further_findings = self.further_findings_filed()?,
             ms = self.clock.now().duration_since(started).as_millis(),
             "land.ended"
         );

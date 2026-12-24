@@ -244,6 +244,7 @@ mod tests {
             gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
             owner_checks: Vec::new(),
+            issue_queues: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
@@ -370,6 +371,7 @@ mod tests {
             gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
             owner_checks: Vec::new(),
+            issue_queues: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let seen = crate::status::QueueSeen {
@@ -455,6 +457,7 @@ mod tests {
             gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
             owner_checks: Vec::new(),
+            issue_queues: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {

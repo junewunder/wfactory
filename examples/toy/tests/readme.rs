@@ -49,6 +49,11 @@ const ENTRIES: &[Entry] = &[
         offline: xtask_has_the_verb,
     },
     Entry {
+        command: "cargo xtask repeat --help",
+        readme_says: "run one test many times and see how often it fails",
+        offline: xtask_has_the_verb,
+    },
+    Entry {
         command: "cargo install --path examples/toy",
         readme_says: "puts toy and toy-seed on the PATH",
         offline: the_built_toy_goes_on_the_path,
@@ -330,8 +335,9 @@ fn a_factory_writes_its_mcp_files(stranger: &mut Stranger, words: &[&str]) -> Re
     let written = std::fs::read_to_string(stranger.factory_repo.join(".mcp.json"))
         .map_err(|error| format!(".mcp.json: {error}"))?;
     let written: Value = serde_json::from_str(&written).unwrap();
-    let launcher = written["mcpServers"]["wf"]["args"][0]
+    let launcher = written["mcpServers"]["wf"]["args"][1]
         .as_str()
+        .and_then(|start| start.split_once("exec sh \"$top/")?.1.strip_suffix('"'))
         .ok_or_else(|| format!(".mcp.json starts no launcher: {written}"))?;
     let settings = std::fs::read_to_string(stranger.factory_repo.join(".claude/settings.json"))
         .map_err(|error| format!(".claude/settings.json: {error}"))?;
@@ -349,8 +355,10 @@ fn a_factory_writes_its_mcp_files(stranger: &mut Stranger, words: &[&str]) -> Re
 }
 
 fn xtask_has_the_verb(_: &mut Stranger, words: &[&str]) -> Result<(), String> {
-    let [_, alias, verb] = words else {
-        return Err(String::from("it is not cargo, an alias and a verb"));
+    let ([_, alias, verb] | [_, alias, verb, "--help"]) = words else {
+        return Err(String::from(
+            "it is not cargo, an alias and a verb, with at most --help after them",
+        ));
     };
     let listed = cargo(&["--list"])?;
     ensure(
@@ -555,6 +563,16 @@ fn an_entry_edited_along_with_the_readme_still_fails_on_a_flag_or_binary_that_is
         ),
         ("cargo build", "cargo build --gone", "no flag --gone"),
         ("cargo xtask check", "cargo xtask gone", "no verb gone"),
+        (
+            "cargo xtask repeat --help",
+            "cargo xtask gone --help",
+            "no verb gone",
+        ),
+        (
+            "cargo xtask repeat --help",
+            "cargo xtask repeat --gone",
+            "at most --help",
+        ),
         (install, "cargo install --path examples/gone", "no package"),
         (
             "toy-seed /tmp/toy",

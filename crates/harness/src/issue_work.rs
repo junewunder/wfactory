@@ -18,7 +18,8 @@ use crate::providers::CodexShare;
 use crate::red_base::RedBase;
 use crate::second_arm::{self, Compared, SecondArm};
 use crate::{
-    READINESS, READY, check, corrections, experiment, lists, lock, settings, trial, unit_usage,
+    READINESS, READY, check, corrections, experiment, further_findings, lists, lock, settings,
+    trial, unit_usage,
 };
 
 use rounds::{Rounds, rounds};
@@ -148,6 +149,7 @@ pub fn maintain_under(
         chosen_run_as: RunAs::default(),
         files_pieces_with: Some(gh.clone()),
     };
+    further_findings::file_under(cx, gh, &at, &unit.title);
     let gh = gh.clone();
     let claimed = at.clone();
     let passed = match rounds(

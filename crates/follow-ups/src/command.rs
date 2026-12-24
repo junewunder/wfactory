@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{ArgMatches, Command, FromArgMatches, Subcommand};
-use wf::{Factory, Hand, UnitId, json};
+use wf::{Factory, Hand, UnitName, json};
 
 use crate::collect::collect;
 use crate::kept;
@@ -22,8 +22,12 @@ enum FollowUps {
     },
     #[command(about = "Show when follow-ups were typed while a session held a unit")]
     List {
-        #[arg(long, value_name = "ID", help = "The unit whose follow-ups to list")]
-        unit: i64,
+        #[arg(
+            long,
+            value_name = "UNIT",
+            help = "The unit whose follow-ups to list: its id, its key, OWNER/REPO#N or issue:N"
+        )]
+        unit: UnitName,
     },
 }
 
@@ -42,7 +46,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             hand.show(&collected.human(), &serde_json::to_value(&collected)?)
         }
         FollowUps::List { unit } => {
-            let unit = UnitId(unit);
+            let unit = hand.unit_named(&unit)?;
             let (title, times) = kept::for_unit(hand.state_dir(), unit)?;
             let title = match title {
                 Some(title) => title,

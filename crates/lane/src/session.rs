@@ -13,6 +13,7 @@ use crate::claude::{BASH_COMMAND_CHARS, PermissionMode, SHELL_TOOL, TOOL_INPUT_C
 use crate::command::Run;
 use crate::effort::Effort;
 use crate::env_files::secrets_near;
+use crate::findings::Finding;
 use crate::gather::{Gathered, read_first_section};
 use crate::missing_program::{self, NamedWorker};
 use crate::session_time::whole_session_limit;
@@ -380,6 +381,7 @@ pub(crate) struct Submission {
     pub outcome: Submitted,
     pub report: String,
     pub job: Option<JobId>,
+    pub findings: Vec<Finding>,
 }
 
 impl Submission {
@@ -1430,20 +1432,26 @@ impl<'a> Cx<'a> {
             self.store.sql()?,
             (self.unit.id, self.attempt, effect),
             crate::submit::ActedOn::Result,
-        )?
-        .map(|row| (row.outcome, row.report, row.job));
-        row.map(|(outcome, report, job)| {
-            Submitted::from_stored(&outcome)
-                .map(|outcome| Submission {
-                    outcome,
-                    report,
-                    job: job.map(JobId),
-                })
-                .ok_or(Error::Corrupt {
-                    effect,
-                    column: "submission.outcome",
-                    value: outcome,
-                })
+        )?;
+        row.map(|row| {
+            let corrupt = |column, value| Error::Corrupt {
+                effect,
+                column,
+                value,
+            };
+            let findings = match row.findings {
+                None => Vec::new(),
+                Some(kept) => {
+                    serde_json::from_str(&kept).map_err(|_| corrupt("submission.findings", kept))?
+                }
+            };
+            Ok(Submission {
+                outcome: Submitted::from_stored(&row.outcome)
+                    .ok_or_else(|| corrupt("submission.outcome", row.outcome))?,
+                report: row.report,
+                job: row.job.map(JobId),
+                findings,
+            })
         })
         .transpose()
     }

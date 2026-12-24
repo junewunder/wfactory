@@ -17,6 +17,7 @@ use crate::brings_back::{Lost, lost_in};
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
+use crate::latest_checks::holding_a_landing;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
@@ -197,11 +198,7 @@ impl Finished {
         !self.is_draft
             && !self.is_cross_repository
             && (self.passed_its_units_gate(gate_status) || self.is_handed_over())
-            && !self
-                .viewed
-                .status_check_rollup
-                .iter()
-                .any(|check| check.standing() == Standing::Failed)
+            && holding_a_landing(&self.viewed.status_check_rollup).is_empty()
             && said_of_open(&self.viewed, self.head(), Merges::StackLander).is_none()
     }
 }
@@ -1753,7 +1750,16 @@ pub fn fence_around(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fence_around;
+    use super::{Finished, fence_around};
+    use crate::latest_checks::tests::{Expected, GATE, cases, listed};
+
+    #[test]
+    fn a_pull_request_is_finished_by_the_latest_run_of_each_workflows_job() {
+        for (case, checks, expected) in cases() {
+            let one: Finished = serde_json::from_value(listed(checks)).unwrap();
+            assert_eq!(one.is_finished(GATE), expected == Expected::Lands, "{case}");
+        }
+    }
 
     #[test]
     fn output_that_holds_a_code_fence_is_fenced_by_a_longer_one() {

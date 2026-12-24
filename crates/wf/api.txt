@@ -222,6 +222,7 @@ field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
 field ChecksAt::commit: String
+field ChecksAt::stack_gates: Vec<LatestStackGate>
 field Child::key: String
 field Child::unit: Unit
 field ClaudeCode::effort: Option<Effort>
@@ -313,6 +314,13 @@ field LatestCheck::no_verdict_since: Option<NoVerdictRun>
 field LatestCheck::tree: Option<String>
 field LatestCheck::unit: UnitId
 field LatestCheck::verdict: Option<CheckVerdict>
+field LatestStackGate::at: jiff::Timestamp
+field LatestStackGate::command: Vec<String>
+field LatestStackGate::commit: String
+field LatestStackGate::commits_back: u32
+field LatestStackGate::holds_at: String
+field LatestStackGate::job: JobId
+field LatestStackGate::verdict: CheckVerdict
 field ListedIssues::checkout: &'a std::path::Path
 field ListedIssues::open: &'a [Issue]
 field ListedIssues::pull_requests: &'a [OpenPullRequest]
@@ -1007,9 +1015,11 @@ field lane::pull_request::CheckState::conclusion: Option<String>
 field lane::pull_request::CheckState::context: Option<String>
 field lane::pull_request::CheckState::details_url: Option<String>
 field lane::pull_request::CheckState::name: Option<String>
+field lane::pull_request::CheckState::started_at: Option<String>
 field lane::pull_request::CheckState::state: Option<String>
 field lane::pull_request::CheckState::status: Option<String>
 field lane::pull_request::CheckState::target_url: Option<String>
+field lane::pull_request::CheckState::workflow_name: Option<String>
 field lane::pull_request::Comment::author: Option<lane::pull_request::Author>
 field lane::pull_request::Comment::body: String
 field lane::pull_request::Comment::id: String
@@ -1755,6 +1765,7 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::file_further_findings(&mut self, &'static str, impl Fn(&[String], &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
@@ -1893,6 +1904,7 @@ fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S>
 fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
+fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
@@ -2169,6 +2181,7 @@ fn Trusted::comment(&self, &str) -> bool, in impl Trusted
 fn Trusted::everything() -> Trusted, in impl Trusted
 fn Trusted::text(&self, &str) -> bool, in impl Trusted
 fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisfit>, in impl Unit
+fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
 fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
 fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke
@@ -2199,6 +2212,7 @@ fn Writer::commit(self, &std::path::Path) -> Result<(), CacheError>, in impl Wri
 fn Writer::key(&self) -> &Key, in impl Writer<'_>
 fn Writer::scratch_dir(&self) -> Result<std::path::PathBuf, CacheError>, in impl Writer<'_>
 fn add_unit(&std::path::Path, &str, &str, &str) -> anyhow::Result<i64>
+fn as_one_list<'t>(impl IntoIterator<Item = &'t str>) -> String
 fn checked_out::commit(proc_macro::TokenStream) -> proc_macro::TokenStream
 fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
@@ -2476,6 +2490,7 @@ impl Clone for Landed
 impl Clone for LanderOf
 impl Clone for LaneKind
 impl Clone for LatestCheck
+impl Clone for LatestStackGate
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -2542,6 +2557,7 @@ impl Clone for Trusted
 impl Clone for Unit
 impl Clone for UnitEvent
 impl Clone for UnitId
+impl Clone for UnitName
 impl Clone for UnitState
 impl Clone for Verdict
 impl Clone for Wait
@@ -2887,6 +2903,7 @@ impl Eq for LabelFilter
 impl Eq for Landed
 impl Eq for LanderOf
 impl Eq for LatestCheck
+impl Eq for LatestStackGate
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -2948,6 +2965,7 @@ impl Eq for Trusted
 impl Eq for Unit
 impl Eq for UnitEvent
 impl Eq for UnitId
+impl Eq for UnitName
 impl Eq for UnitState
 impl Eq for Verdict
 impl Eq for Wait
@@ -3230,6 +3248,7 @@ impl PartialEq for LabelFilter
 impl PartialEq for Landed
 impl PartialEq for LanderOf
 impl PartialEq for LatestCheck
+impl PartialEq for LatestStackGate
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -3292,6 +3311,7 @@ impl PartialEq for Trusted
 impl PartialEq for Unit
 impl PartialEq for UnitEvent
 impl PartialEq for UnitId
+impl PartialEq for UnitName
 impl PartialEq for UnitState
 impl PartialEq for Verdict
 impl PartialEq for Wait
@@ -3611,6 +3631,7 @@ impl serde::Serialize for Judged
 impl serde::Serialize for Keeps
 impl serde::Serialize for Keyed
 impl serde::Serialize for LatestCheck
+impl serde::Serialize for LatestStackGate
 impl serde::Serialize for MayChange
 impl serde::Serialize for Measured
 impl serde::Serialize for MergeMethod
@@ -3810,6 +3831,7 @@ impl std::fmt::Debug for Landed
 impl std::fmt::Debug for LanderOf
 impl std::fmt::Debug for LaneKind
 impl std::fmt::Debug for LatestCheck
+impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -3879,6 +3901,7 @@ impl std::fmt::Debug for Trusted
 impl std::fmt::Debug for Unit
 impl std::fmt::Debug for UnitEvent
 impl std::fmt::Debug for UnitId
+impl std::fmt::Debug for UnitName
 impl std::fmt::Debug for UnitState
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for Wait
@@ -4115,6 +4138,7 @@ impl std::fmt::Display for TakeWait
 impl std::fmt::Display for ToolError
 impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
+impl std::fmt::Display for UnitName
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
 impl std::fmt::Display for first_look::ChangedBefore
@@ -4189,6 +4213,7 @@ impl std::str::FromStr for On
 impl std::str::FromStr for QuestionOption
 impl std::str::FromStr for QuestionRef
 impl std::str::FromStr for UnitEvent
+impl std::str::FromStr for UnitName
 impl std::str::FromStr for UnitState
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
@@ -4247,6 +4272,7 @@ struct LabelFilter, open
 struct Landed
 struct LaneKind
 struct LatestCheck, open
+struct LatestStackGate, open
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
@@ -4293,6 +4319,7 @@ struct Tried, open
 struct Trusted
 struct Unit, open
 struct UnitId, open
+struct UnitName
 struct Wait, open
 struct Woke, open
 struct WorkerChoice, open
@@ -4463,6 +4490,7 @@ type <Keeps as TryFrom<Vec<String>>>::Error = lane::error::Error
 type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
+type <UnitName as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
@@ -4824,6 +4852,7 @@ variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
+variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}
