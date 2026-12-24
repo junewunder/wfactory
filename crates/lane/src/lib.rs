@@ -52,6 +52,7 @@ mod landed_change;
 mod lander;
 mod lander_of;
 mod landing_watch;
+mod latest_checks;
 mod look_outside;
 mod lost_tools;
 mod measure;

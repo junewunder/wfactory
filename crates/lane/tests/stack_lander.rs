@@ -527,10 +527,27 @@ fn a_head_with_a_new_change_on_top_lands_as_it_was_checked_and_the_new_change_la
     assert_eq!(stacks.landed_file("more.txt"), "text");
 }
 
+fn ended_as(conclusion: &str) -> String {
+    format!(
+        r#"[{{"__typename":"CheckRun","name":"test","workflowName":"ci","status":"COMPLETED","conclusion":"{conclusion}","startedAt":"2026-01-02T03:04:05Z"}}]"#
+    )
+}
+
+#[test]
+fn a_run_cancelled_on_the_checked_head_because_a_new_one_was_pushed_withdraws_nothing() {
+    let stacks = Stacks::new();
+    let (round, _) = stacks.round_of_three_while(|stacks| {
+        stacks.gh.checks_on_head(2, &ended_as("CANCELLED"));
+        stacks.pushes(SECOND, &format!("origin/{SECOND}"), "more.txt", "text");
+    });
+    assert_eq!(landings(&round), [[1, 2, 3]], "{round:?}");
+    assert!(!round.started_over, "{round:?}");
+}
+
 #[test]
 fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the_next_stack() {
     type Withdraws = fn(&Stacks);
-    let withdrawn: [(&str, Withdraws); 7] = [
+    let withdrawn: [(&str, Withdraws); 8] = [
         ("was rewritten", |stacks| {
             let from = support::git(&stacks.writer, &["rev-parse", "origin/main"]);
             let origin = &stacks.harness.origin;
@@ -555,6 +572,9 @@ fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the
         ("ci/other failed on", |stacks| {
             let head = stacks.gh.head_of(2);
             stacks.gh.has_status(&head, "ci/other", "failure");
+        }),
+        ("test waits until a person approves its run on", |stacks| {
+            stacks.gh.checks_on_head(2, &ended_as("ACTION_REQUIRED"));
         }),
         ("ci/other failed on", |stacks| {
             let head = stacks.gh.head_of(2);
