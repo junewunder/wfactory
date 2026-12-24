@@ -115,6 +115,7 @@ mod text_as_of;
 mod told;
 mod tools;
 mod tries;
+mod unapproved;
 mod undo;
 mod unit_refs;
 mod unlanded;
@@ -352,6 +353,7 @@ pub use crate::tools::{
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
+pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{

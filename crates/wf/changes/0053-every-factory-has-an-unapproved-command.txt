@@ -1,0 +1,2 @@
+What changed: Every factory has a command `unapproved`. In a factory with an issue lane it lists the open issues without the lane's label, newest first, and ends with the `gh` command that approves the ones chosen. `--since` limits it to issues filed since a time or, with `run`, since the open run began. Issues has the function unapproved.
+What to do: Rename a command of the factory's own named `unapproved`: the factory refuses to start with it.

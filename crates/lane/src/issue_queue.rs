@@ -660,7 +660,7 @@ fn or_only_other_labels(took: Took, queued: u32) -> Took {
     }
 }
 
-fn prerequisite(issues: &Issues, n: u64) -> Result<serde_json::Value, TakeFailed> {
+pub(crate) fn prerequisite(issues: &Issues, n: u64) -> Result<serde_json::Value, TakeFailed> {
     let answer = issues
         .gh
         .impatient()

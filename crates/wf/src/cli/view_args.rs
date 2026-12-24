@@ -26,6 +26,27 @@ pub struct StatusArgs {
     pub titles_only: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FiledSince {
+    TheRunBegan,
+    Time(crate::status::Since),
+}
+
+fn parse_filed_since(text: &str) -> Result<FiledSince, String> {
+    if text == "run" {
+        return Ok(FiledSince::TheRunBegan);
+    }
+    crate::status::parse_filed_since(text)
+        .map(FiledSince::Time)
+        .map_err(|why| format!("{why}, or run for the open run's start"))
+}
+
+#[derive(Debug, Args)]
+pub struct UnapprovedArgs {
+    #[arg(long, value_name = "TIME", value_parser = parse_filed_since, help = "List only the issues filed since this time: a date and time such as 2026-12-10T07:30, a length such as 8h for that long ago, or run for when the open run began")]
+    pub since: Option<FiledSince>,
+}
+
 #[derive(Debug, Args)]
 pub struct NewsArgs {
     #[arg(long, value_parser = parse_cursor, help = "The cursor the last news printed; news since the open run's start, or since the beginning with no run open, unless given")]
