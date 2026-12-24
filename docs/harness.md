@@ -382,7 +382,7 @@ Today it does not, in these ways:
 - **Only the checks named for it, and passes only it remembers.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
-  The session's server keeps those passes in memory: a restarted server, another session and a unit's gate run the check again.
+  The session's server keeps those passes in memory: a restarted or replaced server, another session and a unit's gate run the check again.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
@@ -391,7 +391,7 @@ Today it does not, in these ways:
   The calls from a prompt to its submit are copied at the submit, under the unit.
   The rest are copied when the session's server ends, whether or not it took a unit: `report tools` lists them under the kind `owner-session`.
   If the calls cannot be read, the log gets a `session.calls_not_copied` or `owner_session.calls_not_copied` warning.
-  Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed or that ended because the store moved while it held a unit, and those since a prompt that the session left without ever submitting.
+  Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.
   `report tools --checkout` reads the transcript file of a Claude Code session instead.
 - **Its waits are picked up by hand.**
   A lane's session that submits `waits` on a job is continued when it ends.
@@ -400,7 +400,8 @@ Today it does not, in these ways:
   Once the job has ended, it takes the unit again and its prompt says how the job ended.
   A lane may take the unit first, and starts a fresh session with the same news.
   An owner's other jobs stop at its submit or its end.
-  A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server for a session with no id.
+  A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server started anew for a session with no id.
+  When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
 - **No limits or pauses.**
   A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low.
   An owner's has none of these, except that a factory can set `Factory::holds_takes_while_paused` (off by default) to refuse a `take` that would claim a unit while the default worker's plan is paused by the rule lanes use, in a mixed factory too.

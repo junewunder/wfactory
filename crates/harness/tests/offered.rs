@@ -8,7 +8,7 @@ use std::process::Output;
 use support::hooked;
 use wf::{Value, json};
 
-const TYPED: &str = "cargo test -p lane --test pull_request";
+const TYPED: &str = "cargo test -p lane --test pull_request_lands";
 
 fn job(name: &str, command: &str) -> Value {
     let command: Vec<&str> = command.split(' ').collect();
@@ -53,7 +53,7 @@ fn a_command_an_offered_job_runs_is_refused_naming_the_job_and_logged() {
         (job("test", "cargo test"), "test"),
     ] {
         let state = state_with_a_session_offered(&[offered]);
-        for command in [TYPED, " cargo  test -p lane   --test pull_request "] {
+        for command in [TYPED, " cargo  test -p lane   --test pull_request_lands "] {
             let refused = hooked(state.path(), Some("7"), &typed(command));
             assert_eq!(refused.status.code(), Some(2), "{refused:?}");
             let said = String::from_utf8(refused.stderr).unwrap();

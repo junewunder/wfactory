@@ -2,6 +2,7 @@
 
 pub mod crash_points;
 pub mod fake_gh;
+mod left_behind;
 mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -275,6 +276,7 @@ impl Harness {
             store_made: Once::new(),
         };
         harness.behave();
+        crash_points::watch(&harness);
         harness
     }
 
@@ -974,8 +976,10 @@ pub const CRASH: &str = "the lane was killed here";
 impl Clock for PanicAt {
     fn now(&self) -> Timestamp {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.at == Some(call) {
-            std::panic::panic_any(CRASH);
+        match self.at {
+            Some(at) if at == call => std::panic::panic_any(CRASH),
+            Some(_) => {}
+            None => crash_points::pass_a_clock_read(&self.inner),
         }
         self.inner.now()
     }

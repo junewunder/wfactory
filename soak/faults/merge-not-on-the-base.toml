@@ -5,9 +5,9 @@ why = "The lane fetches the base and looks for the commit a few times within the
 not_shown = "What happens to the unit after an attempt gave up on the commit."
 
 [[tests]]
-file = "crates/lane/tests/pull_request.rs"
+file = "crates/lane/tests/pull_request_lands.rs"
 function = "a_merge_on_the_pull_request_branch_alone_never_lands"
 
 [[tests]]
-file = "crates/lane/tests/pull_request.rs"
+file = "crates/lane/tests/pull_request_lands.rs"
 function = "a_delayed_merge_lands_once_even_when_the_base_has_advanced_past_it"
