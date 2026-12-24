@@ -474,6 +474,15 @@ dependencies = [
 name = "guards"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "proof",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
  "wf",
 ]
 

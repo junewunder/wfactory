@@ -415,6 +415,12 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
+     Its `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
+     It refuses any git command that may remove more than 200 MB of untracked files, such as a `git clean`, or a `git reset --hard` after a `git add` in the same call.
+     It names files git ignores without copying them.
+     When only the shell knows which revision a command writes, or a `git fetch`, `git pull` or `git remote update` in the same call may move it first, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
+     When it cannot copy them in time, the command runs and the session is told that there is no copy.
+     It reads the command's text, so what a script or an alias discards goes uncopied.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
      In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
      When it matters which folder a command runs in, `wf::report::shell::placed` gives each command of a line with the folder a `cd` before it leads to, or none where that cannot be told.
@@ -423,6 +429,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
+     `looks_again` answers with a `wf::guard::Found`, which carries its own `Refuse` or `Warn`, and `wf::guard::Asked::time_left` says how long it may still take.
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.

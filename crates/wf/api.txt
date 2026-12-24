@@ -665,6 +665,8 @@ field guard::Example::Edits::0: std::path::PathBuf
 field guard::Example::Runs::0: String
 field guard::Examples::let_through: Vec<guard::Example>
 field guard::Examples::stopped: Vec<guard::Example>
+field guard::Found::advice: guard::Advice
+field guard::Found::answer: guard::Answer
 field guard::Guard::advice: guard::Advice
 field guard::Guard::answer: guard::Answer
 field guard::Guard::examples: guard::Examples
@@ -2197,6 +2199,7 @@ fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> gua
 fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
+fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
 fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
@@ -2526,6 +2529,7 @@ impl Clone for guard::Answer
 impl Clone for guard::CommandLine
 impl Clone for guard::Example
 impl Clone for guard::Examples
+impl Clone for guard::Found
 impl Clone for guard::Guard
 impl Clone for guard::Pattern
 impl Clone for hook::Answer
@@ -2929,6 +2933,7 @@ impl Eq for guard::Answer
 impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
+impl Eq for guard::Found
 impl Eq for hook::Answer
 impl Eq for hook::App
 impl Eq for hook::Limits
@@ -3270,6 +3275,7 @@ impl PartialEq for guard::Answer
 impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
+impl PartialEq for guard::Found
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
 impl PartialEq for hook::Call
@@ -3854,6 +3860,7 @@ impl std::fmt::Debug for guard::Answer
 impl std::fmt::Debug for guard::CommandLine
 impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
+impl std::fmt::Debug for guard::Found
 impl std::fmt::Debug for guard::Guard
 impl std::fmt::Debug for guard::Pattern
 impl std::fmt::Debug for hook::Answer
@@ -4261,6 +4268,7 @@ struct guard::Advice, open
 struct guard::Asked<'a>
 struct guard::CommandLine, open
 struct guard::Examples, open
+struct guard::Found, open
 struct guard::Guard, open
 struct hook::Call, open
 struct hook::Event, open
@@ -4432,7 +4440,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
-type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
+type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
 type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator
