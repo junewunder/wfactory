@@ -11,6 +11,7 @@ use crate::{DEFAULT_GIT_LIMIT, Error};
 
 const SUBMODULES: char = '+';
 const SUBMODULE_MODE: &str = "160000";
+const SHARED_INDEX: &str = "sharedindex.";
 const OWN_GIT_DIR: (&str, &str) = ("GIT_DIR", ".git");
 
 pub(crate) fn git_tree_of(files: &str) -> &str {
@@ -33,24 +34,28 @@ pub(crate) fn submodules_of(files: &str) -> Submodules {
         .unwrap_or_default()
 }
 
+pub(crate) fn hold_submodules(files: &str) -> bool {
+    files.contains(SUBMODULES)
+}
+
 pub(crate) fn a_commit_can_hold(files: &str) -> bool {
     submodules_of(files).edited.is_empty()
 }
 
-fn in_one_line(tree: &str, submodules: &Submodules) -> Result<String, Error> {
-    if *submodules == Submodules::default() {
+fn in_one_line(tree: &str, submodules: Option<&Submodules>) -> Result<String, Error> {
+    let Some(submodules) = submodules else {
         return Ok(tree.to_owned());
-    }
+    };
     let submodules = serde_json::to_string(submodules)?;
     Ok(format!("{tree}{SUBMODULES}{submodules}"))
 }
 
 pub(crate) fn commit_files_checked_out_as(commit_tree: &str, files: &str) -> Result<String, Error> {
-    let as_here = Submodules {
+    let as_here = hold_submodules(files).then(|| Submodules {
         edited: BTreeSet::new(),
         ..submodules_of(files)
-    };
-    in_one_line(commit_tree, &as_here)
+    });
+    in_one_line(commit_tree, as_here.as_ref())
 }
 
 pub(crate) fn any_checkout_of(commit_tree: &str) -> String {
@@ -58,16 +63,42 @@ pub(crate) fn any_checkout_of(commit_tree: &str) -> String {
 }
 
 pub(crate) fn files_as_they_stand(work_tree: &Path, run: &str) -> Result<String, Error> {
+    Ok(files_here(work_tree, run)?.files)
+}
+
+pub(crate) struct FilesHere {
+    pub(crate) files: String,
+    pub(crate) tree_naming_commits: String,
+}
+
+pub(crate) fn files_here(work_tree: &Path, run: &str) -> Result<FilesHere, Error> {
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    let mut submodules = Submodules::default();
-    let tree = Repository {
+    let mut submodules = None;
+    let trees = Repository {
         git: &git,
         dir: work_tree,
         run,
         within: None,
     }
-    .tree(&mut submodules)?;
-    in_one_line(&tree, &submodules)
+    .trees(&mut submodules)?;
+    Ok(FilesHere {
+        files: in_one_line(&trees.as_it_stands, submodules.as_ref())?,
+        tree_naming_commits: trees.naming_commits,
+    })
+}
+
+struct Trees {
+    naming_commits: String,
+    as_it_stands: String,
+}
+
+impl Trees {
+    fn both(tree: String) -> Trees {
+        Trees {
+            naming_commits: tree.clone(),
+            as_it_stands: tree,
+        }
+    }
 }
 
 struct Repository<'a> {
@@ -101,7 +132,7 @@ impl Repository<'_> {
         Ok(String::from_utf8_lossy(&answer).trim_end().to_owned())
     }
 
-    fn tree(&self, submodules: &mut Submodules) -> Result<String, Error> {
+    fn trees(&self, submodules: &mut Option<Submodules>) -> Result<Trees, Error> {
         let real = PathBuf::from(self.line(
             &["rev-parse", "--path-format=absolute", "--git-path", "index"],
             None,
@@ -114,24 +145,23 @@ impl Repository<'_> {
         if real.exists() {
             copy_with_its_time(&real, &scratch).map_err(io("copy", &real))?;
         }
-        let tree = self.tree_on(&scratch, submodules);
+        let trees = self.trees_on(&scratch, submodules);
         match std::fs::remove_file(&scratch) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(io("remove", &scratch)(error)),
-            _ => tree,
+            _ => trees,
         }
     }
 
-    fn tree_on(&self, scratch: &Path, submodules: &mut Submodules) -> Result<String, Error> {
+    fn trees_on(
+        &self,
+        scratch: &Path,
+        submodules: &mut Option<Submodules>,
+    ) -> Result<Trees, Error> {
         let index = scratch.to_string_lossy().into_owned();
         self.answer(self.dir, &["add", "-A"], Some(&index), None)?;
         let tree = self.line(&["write-tree"], Some(&index))?;
-        let written = match std::fs::read(scratch) {
-            Ok(written) => written,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(tree),
-            Err(error) => return Err(io("read", scratch)(error)),
-        };
-        if holds_no_submodule(&written, tree.len() / 2) {
-            return Ok(tree);
+        if !may_list_a_submodule(scratch, tree.len() / 2)? {
+            return Ok(Trees::both(tree));
         }
         let top = match self.within {
             Some(_) => self.dir.to_path_buf(),
@@ -140,18 +170,22 @@ impl Repository<'_> {
         let listed = self.answer(&top, &["ls-files", "-s", "-z"], Some(&index), None)?;
         let mut changed = Vec::new();
         for submodule in submodules_in(&listed) {
-            if let Some(files) = self.changed_files_of(&submodule, &top, submodules)? {
+            let held = submodules.get_or_insert_default();
+            if let Some(files) = self.changed_files_of(&submodule, &top, held)? {
                 changed.extend_from_slice(format!("{SUBMODULE_MODE} {files} 0\t").as_bytes());
                 changed.extend_from_slice(&submodule.raw_path);
                 changed.push(0);
             }
         }
         if changed.is_empty() {
-            return Ok(tree);
+            return Ok(Trees::both(tree));
         }
         let args = ["update-index", "-z", "--index-info"];
         self.answer(&top, &args, Some(&index), Some(&changed))?;
-        self.line(&["write-tree"], Some(&index))
+        Ok(Trees {
+            naming_commits: tree,
+            as_it_stands: self.line(&["write-tree"], Some(&index))?,
+        })
     }
 
     fn changed_files_of(
@@ -174,7 +208,11 @@ impl Repository<'_> {
             run: self.run,
             within: Some(&within),
         };
-        let files = inside.tree(submodules)?;
+        let mut nested = None;
+        let files = inside.trees(&mut nested)?.as_it_stands;
+        let nested = nested.unwrap_or_default();
+        submodules.not_checked_out.extend(nested.not_checked_out);
+        submodules.edited.extend(nested.edited);
         let committed = format!("{}^{{tree}}", submodule.commit);
         let committed = inside.line(&["rev-parse", "--verify", &committed], None)?;
         if files == committed {
@@ -234,11 +272,21 @@ fn submodules_in(listed: &[u8]) -> Vec<Submodule> {
         .collect()
 }
 
-fn holds_no_submodule(index: &[u8], object_id_bytes: usize) -> bool {
-    lists_a_submodule(index, object_id_bytes) == Some(false)
+pub(crate) fn may_list_a_submodule(index: &Path, object_id_bytes: usize) -> Result<bool, Error> {
+    let written = match std::fs::read(index) {
+        Ok(written) => written,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io("read", index)(error)),
+    };
+    let beside = |name: &str| std::fs::read(index.with_file_name(name)).ok();
+    Ok(lists_a_submodule(&written, object_id_bytes, &beside) != Some(false))
 }
 
-fn lists_a_submodule(index: &[u8], object_id_bytes: usize) -> Option<bool> {
+fn lists_a_submodule(
+    index: &[u8],
+    object_id_bytes: usize,
+    beside: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<bool> {
     const HEADER: usize = 12;
     const MODE_AT: usize = 24;
     const OBJECT_ID_AT: usize = 40;
@@ -282,7 +330,14 @@ fn lists_a_submodule(index: &[u8], object_id_bytes: usize) -> Option<bool> {
     let checksum_at = index.len().checked_sub(object_id_bytes)?;
     while at < checksum_at {
         if index.get(at..at + 4)? == ENTRIES_ARE_IN_ANOTHER_FILE {
-            return None;
+            let shared = index.get(at + 8..at + 8 + object_id_bytes)?;
+            if shared.iter().any(|byte| *byte != 0) {
+                let id: String = shared.iter().map(|byte| format!("{byte:02x}")).collect();
+                let shared = beside(&format!("{SHARED_INDEX}{id}"))?;
+                if lists_a_submodule(&shared, object_id_bytes, &|_| None)? {
+                    return Some(true);
+                }
+            }
         }
         at += 8 + usize::try_from(number(at + 4)?).ok()?;
     }

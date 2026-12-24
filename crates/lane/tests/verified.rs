@@ -169,6 +169,32 @@ fn a_change_in_a_submodule_or_to_whether_it_is_checked_out_moves_the_check_to_no
 }
 
 #[test]
+fn a_units_pass_counts_as_on_these_files_only_when_it_names_the_same_submodules_checked_out() {
+    let harness = Harness::new();
+    support::commit_nested_submodules(&harness.root, harness.dir.path());
+    let session = OwnerSession::of(&harness);
+    session.writes(NOTES, "one\n");
+    let claim = harness.claim("a unit that passed on the same tree");
+    let tree = tree_of(&harness);
+    let without_lib = format!(r#"{tree}+{{"not_checked_out":["{}"]}}"#, support::SUBMODULE);
+    let with_all = format!("{tree}+{{}}");
+    let passed = |seq: i64, files: Option<&str>| {
+        let mut said = json!({"tree": tree, "verdict": "pass"});
+        if let Some(files) = files {
+            said["files"] = json!(files);
+        }
+        unit_judged(&harness, &claim, seq, &[GATE], &said);
+    };
+    passed(0, None);
+    let reason = only_reason(&verified(&session));
+    assert_eq!(reason["reason"], "ran_on_unknown_files");
+    passed(1, Some(&without_lib));
+    assert_eq!(listed(&verified(&session)), [0, 0, 1]);
+    passed(2, Some(&with_all));
+    assert_eq!(listed(&verified(&session)), [1, 0, 0]);
+}
+
+#[test]
 fn a_pass_for_one_target_of_a_check_is_no_run_of_the_check() {
     let harness = Harness::new();
     harness.check_ends("gate --test one", vec![exited(0)]);

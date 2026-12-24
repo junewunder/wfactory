@@ -3,10 +3,10 @@ use jobs::{Job, JobId, load_job};
 use os::Os;
 use rusqlite::params;
 use store::Store;
-use tracker::{CheckVerdict, Tracker, UnitId, VerdictRun};
+use tracker::{CheckVerdict, OnTree, Tracker, UnitId, VerdictRun};
 
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
-use crate::files_here::{any_checkout_of, git_tree_of};
+use crate::files_here::{any_checkout_of, git_tree_of, hold_submodules};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
 use crate::tools::ended_job;
@@ -274,11 +274,16 @@ fn step_verdicts(
     check: &RunCheck,
     files: OnFiles<'_>,
 ) -> Result<Vec<Verdict>, Error> {
-    let (OnFiles::Commit(files) | OnFiles::Here(files)) = files;
-    let tree = git_tree_of(files);
+    let on = match files {
+        OnFiles::Commit(tree) => OnTree::in_any_checkout(tree),
+        OnFiles::Here(files) => OnTree {
+            tree: git_tree_of(files),
+            files: hold_submodules(files).then_some(files),
+        },
+    };
     let tracker = Tracker::new(store);
-    let latest = tracker.verdict_on_tree(&check.name, &check.command, tree)?;
-    let failure = tracker.failure_on_tree(&check.name, &check.command, tree)?;
+    let latest = tracker.verdict_on_tree(&check.name, &check.command, on)?;
+    let failure = tracker.failure_on_tree(&check.name, &check.command, on)?;
     let verdict = |run: VerdictRun| Verdict {
         passed: run.verdict == CheckVerdict::Pass,
         by: RanBy::Step,

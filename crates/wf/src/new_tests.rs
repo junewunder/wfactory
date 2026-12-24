@@ -284,7 +284,7 @@ impl Server<'_> {
                         .own_changes_start(&self.proving.remote, &self.proving.branch)
                         .map_err(lane_error)?,
                 };
-                let added = tests_added(scope.files_in(), &base, &files)
+                let added = tests_added(scope.files_in(), &base, &files.tree)
                     .map_err(|error| format!("{error:#}"))?;
                 if added.tests == 0 {
                     let committed = match (&args.base, scope) {
@@ -322,7 +322,7 @@ impl Server<'_> {
             CopyRun::WaitingForRoom { .. } | CopyRun::NotPrepared { .. } => None,
         };
         let since = match (read_on, scope.files_as_they_stand()) {
-            (Some(files), Ok(now)) if now != *files => {
+            (Some(files), Ok(now)) if now.as_they_stand != *files => {
                 " The files have changed since the copy was made, and this says nothing about the change."
             }
             _ => "",

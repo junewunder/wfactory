@@ -8,7 +8,7 @@ use tracker::{CheckVerdict, RunOnTree, Tracker};
 use super::{AskedAbout, KeptRun, RanTo, SettledNothing};
 use crate::already_passed::unit_session_runs;
 use crate::check::{Judged, RunCheck, verdict_of};
-use crate::files_here::{commit_files_checked_out_as, git_tree_of, submodules_of};
+use crate::files_here::{commit_files_checked_out_as, git_tree_of, hold_submodules, submodules_of};
 use crate::finished_check::Reuse;
 use crate::git::Git;
 use crate::needed_checks::{FilesOfRun, changed_files};
@@ -185,8 +185,14 @@ impl AskedAbout<'_> {
                 Some(job) => Some(load_job(self.store.sql()?, JobId(job))?.spec.dir),
                 None => None,
             };
-            let files = commit_files_checked_out_as(&run.tree, self.files)?;
-            let on = self.on(files, behind, ran_in.as_deref());
+            let on = match &run.files {
+                None if run.tree == self.tree && hold_submodules(self.files) => RanOnFiles::Unknown,
+                None => {
+                    let files = commit_files_checked_out_as(&run.tree, self.files)?;
+                    self.on(files, behind, ran_in.as_deref())
+                }
+                Some(files) => self.on(files.clone(), behind, ran_in.as_deref()),
+            };
             runs.push(of_step(run, on));
         }
         for run in unit_session_runs(self.store, check)? {

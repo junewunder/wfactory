@@ -758,6 +758,24 @@ fn a_pass_with_a_submodule_checked_out_does_not_answer_where_it_is_not() {
 }
 
 #[test]
+fn a_gate_steps_pass_that_does_not_say_which_submodules_were_checked_out_answers_no_session() {
+    let tried = Tried::new();
+    let judged = tried.harness.claim("landed earlier");
+    let session = session_with_submodules(&tried);
+    let files = support::git(&session.2, &["rev-parse", "HEAD^{tree}"]);
+    tried.gate_step_ended(&judged, "suite", &files, "pass");
+    assert_eq!(tried.calls(&session, false).verdict(), "pass");
+    assert_eq!(tried.calls(&session, false).verdict(), "already_passed");
+    tried.gate_step_ended(&judged, "suite", &files, "fail");
+    assert_eq!(
+        tried.calls(&session, false).verdict(),
+        "pass",
+        "a failure that may be on these files makes the check run"
+    );
+    assert_eq!(tried.jobs(), 2);
+}
+
+#[test]
 fn a_submodule_that_cannot_be_read_makes_the_check_run_each_time() {
     let tried = Tried::new();
     let session = session_with_submodules(&tried);
@@ -776,19 +794,26 @@ fn a_submodule_that_cannot_be_read_makes_the_check_run_each_time() {
 fn a_repository_without_submodules_is_read_with_three_git_commands_each_time() {
     let tried = Tried::new();
     let session = tried.session("fix the greeting");
-    let (answer, capture) = captured(|| tried.calls(&session, false));
-    assert_eq!(answer.verdict(), "pass");
-    let ran: Vec<String> = capture
-        .named("git.run")
-        .into_iter()
-        .map(|fields| fields["args"].clone())
-        .collect();
+    let args_of_each_git = |restart: bool| -> Vec<String> {
+        let (answer, capture) = captured(|| tried.calls(&session, restart));
+        assert_eq!(answer.verdict(), "pass");
+        capture
+            .named("git.run")
+            .into_iter()
+            .map(|fields| fields["args"].clone())
+            .collect()
+    };
     let to_read_the_files = [
         "rev-parse --path-format=absolute --git-path index",
         "add -A",
         "write-tree",
     ];
-    assert_eq!(ran, [to_read_the_files, to_read_the_files].concat());
+    let each_time = [to_read_the_files, to_read_the_files].concat();
+    assert_eq!(args_of_each_git(false), each_time);
+    support::git(&session.2, &["update-index", "--split-index"]);
+    assert_eq!(args_of_each_git(true), each_time, "a split index");
+    support::git(&session.2, &["config", "core.splitIndex", "true"]);
+    assert_eq!(args_of_each_git(true), each_time, "always split");
 }
 
 type Act = Box<dyn Fn(&Harness, &Claim, i64, &mut Unanswered) + Send + Sync>;

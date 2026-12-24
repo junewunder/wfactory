@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{files_as_they_stand, git_tree_of, lists_a_submodule, submodules_of};
+use super::{
+    files_as_they_stand, files_here, git_tree_of, hold_submodules, lists_a_submodule, submodules_of,
+};
 use crate::git::{AUTHOR, Git};
 
 const GIT: Git = Git::limited_to(Duration::from_secs(60));
@@ -65,7 +67,8 @@ impl Nested {
 fn changed_and_new_files_in_a_submodule_at_any_depth_count_until_they_are_undone() {
     let nested = Nested::new();
     let clean = nested.files();
-    assert_eq!(clean, nested.committed());
+    assert_eq!(git_tree_of(&clean), nested.committed());
+    assert!(hold_submodules(&clean), "{clean}");
     let mut seen = vec![clean.clone()];
     for file in [
         "my lib/tracked.txt",
@@ -80,6 +83,13 @@ fn changed_and_new_files_in_a_submodule_at_any_depth_count_until_they_are_undone
             let files = nested.files();
             assert!(!seen.contains(&files), "{file} {text}: {files}");
             assert_eq!(files, nested.files());
+            assert_eq!(
+                files_here(&nested.outer, "test")
+                    .unwrap()
+                    .tree_naming_commits,
+                nested.committed(),
+                "{file} {text}"
+            );
             seen.push(files);
         }
         match before {
@@ -119,7 +129,7 @@ fn a_submodule_that_is_not_checked_out_is_told_apart_and_leaves_the_git_tree_as_
     let without_lib = nested.files();
     for (files, missing) in [(&without_deep, "my lib/deep"), (&without_lib, "my lib")] {
         assert_ne!(files, &clean);
-        assert_eq!(git_tree_of(files), clean);
+        assert_eq!(git_tree_of(files), nested.committed());
         assert!(
             submodules_of(files).not_checked_out.iter().eq([missing]),
             "{files}"
@@ -153,7 +163,7 @@ fn a_submodule_that_cannot_be_read_leaves_the_files_unknown_and_no_index_behind(
     unread("its repository is empty, and git would look in the one around it");
     std::fs::remove_dir(lib.join(".git")).unwrap();
     std::fs::write(lib.join(".git"), of_git).unwrap();
-    assert_eq!(nested.files(), nested.committed());
+    assert_eq!(git_tree_of(&nested.files()), nested.committed());
 }
 
 #[test]
@@ -172,7 +182,13 @@ fn an_index_of_any_version_and_object_format_says_whether_it_lists_a_submodule()
         assert!(GIT.commit_all(&outer, "names of every length").unwrap());
         let lists = || {
             let index = std::fs::read(outer.join(".git/index")).unwrap();
-            lists_a_submodule(&index, object_id_bytes)
+            lists_a_submodule(&index, object_id_bytes, &|name| {
+                std::fs::read(outer.join(".git").join(name)).ok()
+            })
+        };
+        let lists_alone = || {
+            let index = std::fs::read(outer.join(".git/index")).unwrap();
+            lists_a_submodule(&index, object_id_bytes, &|_| None)
         };
         let in_each_version = |expected: Option<bool>| {
             for version in ["2", "3", "4"] {
@@ -185,12 +201,20 @@ fn an_index_of_any_version_and_object_format_says_whether_it_lists_a_submodule()
         git(&outer, &["add", "--intent-to-add", "later.txt"]);
         in_each_version(Some(false));
         git(&outer, &["update-index", "--split-index"]);
-        assert_eq!(lists(), None, "{format} split");
+        assert_eq!(lists(), Some(false), "{format} split");
+        assert_eq!(lists_alone(), None, "{format} without its shared index");
         git(&outer, &["update-index", "--no-split-index"]);
         assert_eq!(lists(), Some(false), "{format} whole again");
         git(&outer, &["add", "-A"]);
         holds(&outer, &lib, "zlib");
         in_each_version(Some(true));
+        git(&outer, &["update-index", "--split-index"]);
+        assert_eq!(lists(), Some(true), "{format} in the shared index");
+        assert_eq!(
+            lists_alone(),
+            None,
+            "{format} only the shared index lists it"
+        );
     }
-    assert_eq!(lists_a_submodule(b"DIRC", SHA1_BYTES), None);
+    assert_eq!(lists_a_submodule(b"DIRC", SHA1_BYTES, &|_| None), None);
 }

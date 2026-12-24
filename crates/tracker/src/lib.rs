@@ -86,7 +86,8 @@ pub use crate::carried::{
     live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
-    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, RunOnTree, VerdictRun, verdict_at_commit,
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, OnTree, RunOnTree, VerdictRun,
+    verdict_at_commit,
 };
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,

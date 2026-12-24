@@ -67,6 +67,18 @@ pub struct CommitTree<'c> {
     pub tree: &'c str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnTree<'t> {
+    pub tree: &'t str,
+    pub files: Option<&'t str>,
+}
+
+impl OnTree<'_> {
+    pub fn in_any_checkout(tree: &str) -> OnTree<'_> {
+        OnTree { tree, files: None }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerdictRun {
     pub effect: i64,
@@ -81,6 +93,7 @@ pub struct VerdictRun {
 pub struct RunOnTree {
     pub effect: i64,
     pub tree: String,
+    pub files: Option<String>,
     pub verdict: Option<CheckVerdict>,
     pub why: Option<String>,
     pub job: Option<i64>,
@@ -141,7 +154,7 @@ pub fn verdict_at_commit(
     command: &[String],
     at: CommitTree<'_>,
 ) -> Result<Option<VerdictRun>, Error> {
-    let at = (Some(at.commit), at.tree);
+    let at = (Some(at.commit), OnTree::in_any_checkout(at.tree));
     verdict_run(conn, check, command, at, None, Counted::ReusesToo)
 }
 
@@ -149,7 +162,7 @@ fn verdict_run(
     conn: &Connection,
     check: &str,
     command: &[String],
-    (commit, tree): (Option<&str>, &str),
+    (commit, on): (Option<&str>, OnTree<'_>),
     judged: Option<UnitId>,
     counted: Counted,
 ) -> Result<Option<VerdictRun>, Error> {
@@ -168,9 +181,19 @@ fn verdict_run(
                    AND check_run.verdict IN ('pass', 'fail')
                    AND json_extract(effect.input, '$.command') = json(?2)
                    AND {admits}
+                   AND (?6 IS NULL OR json_extract(effect.result, '$.files') = ?6
+                     OR (check_run.verdict = 'fail'
+                       AND json_extract(effect.result, '$.files') IS NULL))
                  ORDER BY run_ended_at DESC, check_run.effect DESC LIMIT 1"
             ),
-            rusqlite::params![check, command, commit, tree, judged.map(|unit| unit.0)],
+            rusqlite::params![
+                check,
+                command,
+                commit,
+                on.tree,
+                judged.map(|unit| unit.0),
+                on.files
+            ],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -245,29 +268,28 @@ impl Tracker<'_> {
         &self,
         check: &str,
         command: &[String],
-        tree: &str,
+        on: OnTree<'_>,
     ) -> Result<Option<VerdictRun>, Error> {
-        self.run_on_tree(check, command, tree, Counted::RunsAlone)
+        self.run_on_tree(check, command, on, Counted::RunsAlone)
     }
 
     pub fn failure_on_tree(
         &self,
         check: &str,
         command: &[String],
-        tree: &str,
+        on: OnTree<'_>,
     ) -> Result<Option<VerdictRun>, Error> {
-        self.run_on_tree(check, command, tree, Counted::FailedRunsAlone)
+        self.run_on_tree(check, command, on, Counted::FailedRunsAlone)
     }
 
     fn run_on_tree(
         &self,
         check: &str,
         command: &[String],
-        tree: &str,
+        on: OnTree<'_>,
         counted: Counted,
     ) -> Result<Option<VerdictRun>, Error> {
-        let on_tree = (None, tree);
-        verdict_run(self.store.sql()?, check, command, on_tree, None, counted)
+        verdict_run(self.store.sql()?, check, command, (None, on), None, counted)
     }
 
     pub fn runs_on_trees(&self, check: &str, command: &[String]) -> Result<Vec<RunOnTree>, Error> {
@@ -276,7 +298,8 @@ impl Tracker<'_> {
         let mut statement = self.store.sql()?.prepare(&format!(
             "SELECT check_run.effect, check_run.tree_id, check_run.verdict,
                json_extract(effect.result, '$.why'), json_extract(effect.result, '$.job'),
-               {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures')
+               {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures'),
+               json_extract(effect.result, '$.files')
              FROM check_run JOIN effect ON effect.id = check_run.effect
              WHERE check_run.check_name = ?1
                AND json_extract(effect.input, '$.command') = json(?2)
@@ -294,13 +317,15 @@ impl Tracker<'_> {
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, i64>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
             ))
         })?;
         rows.map(|row| {
-            let (effect, tree, verdict, why, job, ended_at, failures) = row?;
+            let (effect, tree, verdict, why, job, ended_at, failures, files) = row?;
             Ok(RunOnTree {
                 effect,
                 tree,
+                files,
                 verdict: match verdict.as_str() {
                     NO_VERDICT => None,
                     _ => Some(verdict_of_row((effect, verdict))?),
@@ -325,7 +350,7 @@ impl Tracker<'_> {
             self.store.sql()?,
             check,
             command,
-            at,
+            (at.0, OnTree::in_any_checkout(at.1)),
             judged,
             Counted::ReusesToo,
         )
