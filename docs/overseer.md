@@ -34,6 +34,7 @@ Each wake item is one *incident*. Get the evidence, act, then verify the effect 
   - Lanes waiting on prerequisites in progress, or on work held by another machine, are fine: leave them.
   - Lanes idle while approved work sits untaken, or stale rows padding the count, are a fault. Find why: a missing label, a prerequisite that never resolves, a closed issue still queued.
   - Lanes are for queued issues, not idle cores. Add lanes only while takeable work waits unclaimed, and remove them when a machine runs out (`resize RUN FROM TO`).
+- **One thing holds the whole run back**, such as slow tests. Give it its own lane: `goal-lane start NAME --label LABEL --goal GOAL --note WHY`. `goal-lane --help` says how to record readings, replace the goal when measuring finds a better one, and end the lane.
 - **A new wf build breaks the run.** This is for a fault that came with the last move to another wf build and that no setting or requeue mends: lanes die at once, landings fail that passed before, or units go stuck for the same harness error. A single stuck unit or a fault from outside, such as GitHub's, is no reason. `status` names the wf build and store kept to go back to. Run `up --back --dry-run`, read what becomes of each unit, then `up --back`. Don't wait for the owner: it stops the sessions begun since, but keeps their commits and drops nothing that landed. Afterwards run commands with the binary it names, if it names one, look at each unit it left stuck or set aside, and file what broke. Don't run `up` from the broken build again until that is fixed. If nothing is kept, tell the owner.
 - **Resources.** A low disk and a lane waiting long for room wake you as standing faults. A job's memory claim comes from a measured peak, not a guess. Low disk is yours to fix: `status --disk` measures what takes the space. Delete build directories no running job uses.
 - **The stack's check cannot run** (`stack_check`). It gave no verdict on the branch by itself either, so the machine is the cause and no pull request is. The fault says why: free the memory or disk it lacks, or fix the check's limits. The stack lander tries again by itself, at most an hour later.
@@ -78,7 +79,7 @@ When the alert comes, the owner wakes the machine or asks a thread on another on
 You may, without asking:
 - requeue, note, prioritize, park and unpark units;
 - answer technical questions;
-- resize lanes within the run;
+- resize lanes within the run, and start, change and end lanes for one goal;
 - bring a lane back;
 - move the run back to the wf build it left, with `up --back`, when the new one breaks it;
 - fix issue text;
