@@ -1,42 +1,17 @@
 use std::fs::File;
 
 use wf::anyhow::{self, Context, Result};
-use wf::{Factory, Gh, SessionTool, ToolFn, ToolScope, Unit, Value, json};
+use wf::{Gh, SessionTool, ToolFn, ToolScope, Unit, Value, json};
 
 use crate::intake::defect::{CheckedDefect, Defect};
 use crate::intake::issues::Issues;
 use crate::intake::voice::Named;
-use crate::rehearsal;
-
-pub const DEFECT_REPORTS: DefectReports = DefectReports { on: false };
 
 const TOOL: &str = "report_defect";
-const REHEARSED: &str = "WFACTORY_REHEARSE_DEFECT_REPORTS";
 const LOCK_FILE: &str = "defect-reports.lock";
 const OPEN_ISSUES: &str = "issues?state=open&per_page=100";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DefectReports {
-    on: bool,
-}
-
-impl DefectReports {
-    pub fn in_force() -> DefectReports {
-        DefectReports {
-            on: DEFECT_REPORTS.on || rehearsal::asked_for_by(REHEARSED),
-        }
-    }
-
-    pub fn register(self, factory: Factory) -> Factory {
-        if self.on {
-            factory.env(REHEARSED, rehearsal::ON).tool(tool())
-        } else {
-            factory
-        }
-    }
-}
-
-fn tool() -> SessionTool {
+pub fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
         description: "Report a defect you met that is not part of your assignment, instead of fixing it in your change or only mentioning it in your report. It is filed as a proposed issue for the owner to admit or close. If an open issue already reports the same command with the same first line of output, that issue gets a comment naming your unit and nothing new is filed. The answer is the issue's title and number. The issue can be read by anyone who can read the repository, so write ~ for a home directory and leave out names, hostnames and secrets. A refused report says what to correct and files nothing. While GitHub limits calls nothing is filed either, and the answer says until when: do not wait for it, but report the defect again after that. Either way, go on with your assignment and leave the defect as it is.".into(),
@@ -69,7 +44,7 @@ fn tool() -> SessionTool {
             "required": ["observed", "reproduce", "expected"],
             "additionalProperties": false
         }),
-        call: ToolFn::OnUnit(|scope, arguments| report(&crate::github(), scope, arguments)),
+        call: ToolFn::OnWork(|scope, arguments| report(&crate::github(), scope, arguments)),
     }
 }
 

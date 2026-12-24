@@ -19,16 +19,11 @@ const MOST_ISSUES: usize = 5000;
 const FIELDS: &str = "number,title,body,state,labels,createdAt";
 const CLOSE_SHARED: usize = 4;
 const CLOSE_OF: usize = 5;
-const OFF: &str = "proposing is off: the owner's decision on whether the factory may file issues that propose its own work (#642) keeps it off until the first complete loop (#657) has run once";
 
-pub const PROPOSALS: Proposals = Proposals {
-    on: false,
-    a_day: 1,
-};
+pub const PROPOSALS: Proposals = Proposals { a_day: 1 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct Proposals {
-    on: bool,
     a_day: usize,
 }
 
@@ -218,10 +213,6 @@ impl Draft {
 }
 
 impl Proposals {
-    pub fn why_off(self) -> Option<&'static str> {
-        (!self.on).then_some(OFF)
-    }
-
     pub fn file(
         self,
         gh: &Gh,
@@ -231,7 +222,6 @@ impl Proposals {
         draft: &Draft,
         now: Timestamp,
     ) -> Result<String> {
-        self.check_on()?;
         draft.check()?;
         let _one_at_a_time = lock(state_dir)?;
         let existing = existing(gh, root, repo)?;
@@ -253,7 +243,6 @@ impl Proposals {
         drafts: impl Iterator<Item = Result<Draft>>,
         now: Timestamp,
     ) -> Result<Tried> {
-        self.check_on()?;
         let _one_at_a_time = lock(state_dir)?;
         let existing = existing(gh, root, repo)?;
         let mut passed_over = Vec::new();
@@ -276,10 +265,6 @@ impl Proposals {
             ended: Ended::NoneLeft,
             passed_over,
         })
-    }
-
-    fn check_on(self) -> Result<()> {
-        self.why_off().map_or(Ok(()), |why| bail!(why))
     }
 
     fn why_full(self, existing: &[Existing], now: Timestamp) -> Option<String> {

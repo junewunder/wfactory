@@ -52,7 +52,6 @@ use std::process::{Command, ExitCode};
 
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
-use crate::defect_reports::DefectReports;
 use crate::effort::Efforts;
 #[cfg(test)]
 use crate::intake::RAW_FIELDS;
@@ -157,7 +156,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(DefectReports::in_force().register(Splitting::in_force().register(parts(factory))))
+    Ok(Splitting::in_force().register(parts(factory.tool(defect_reports::tool()))))
 }
 
 fn parts(mut factory: Factory) -> Factory {

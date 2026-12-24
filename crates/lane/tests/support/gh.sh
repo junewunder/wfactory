@@ -215,6 +215,22 @@ case "$command" in
         $1 >= from && shown < limit { printf "%s%s", shown++ ? "," : "[", $2 }
         END { print shown ? "]" : "[]" }'
     ;;
+"issue create")
+    n=$(( $(cat "$S/last_created" 2>/dev/null || echo 99) + 1 ))
+    echo "$n" > "$S/last_created"
+    labels=""
+    before=""
+    for arg in "$@"; do
+        if [ "$before" = --label ]; then labels="${labels:+$labels,}{\"name\":$(json_string "$arg")}"; fi
+        before="$arg"
+    done
+    held=$(or_empty "$S/issues")
+    held="${held%]}"
+    if [ "$held" != "[" ]; then held="$held,"; fi
+    printf '%s{"number":%s,"title":%s,"body":%s,"state":"OPEN","labels":[%s],"createdAt":"%s"}]' \
+        "$held" "$n" "$(json_string "$(flag --title "$@")")" "$(json_string "$(flag --body "$@")")" "$labels" "$(now_iso)" > "$S/issues"
+    echo "https://github.test/o/r/issues/$n"
+    ;;
 "issue comment")
     n="$1"
     shift

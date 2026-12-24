@@ -541,6 +541,7 @@ field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
 field ToolScope::attempt: u32
 field ToolScope::session: &'a str
@@ -4032,6 +4033,7 @@ variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::OnUnit(), open
+variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
 variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open

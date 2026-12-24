@@ -2,7 +2,7 @@ pub mod fake;
 
 use wf::Value;
 
-use self::fake::{Fake, ON};
+use self::fake::Fake;
 use super::*;
 
 const MORNING: &str = "2026-01-05T01:00:00Z";
@@ -10,8 +10,8 @@ const NIGHT: &str = "2026-01-05T23:59:59Z";
 const NEXT_DAY: &str = "2026-01-06T00:00:00Z";
 
 impl Fake {
-    fn files(&self, proposals: Proposals, draft: &Draft, now: &str) -> Result<String> {
-        proposals.file(
+    fn files(&self, draft: &Draft, now: &str) -> Result<String> {
+        PROPOSALS.file(
             &self.gh(now),
             self.path(),
             "o/r",
@@ -23,7 +23,7 @@ impl Fake {
 
     fn refuses(&self, draft: &Draft, now: &str) -> String {
         let before = self.creates();
-        let why = self.files(ON, draft, now).unwrap_err().to_string();
+        let why = self.files(draft, now).unwrap_err().to_string();
         assert_eq!(self.creates(), before, "{why}");
         why
     }
@@ -46,7 +46,7 @@ fn issue(title: &str, body: &str, state: &str) -> Value {
 fn a_draft_is_filed_with_the_label_proposed_alone_and_its_source_key_last() {
     let fake = Fake::new();
     let url = fake
-        .files(ON, &draft("Sweep the hall", "dust"), MORNING)
+        .files(&draft("Sweep the hall", "dust"), MORNING)
         .unwrap();
     assert_eq!(url, "https://github.test/o/r/issues/1");
     let calls = fake.calls();
@@ -71,12 +71,12 @@ fn a_draft_is_filed_with_the_label_proposed_alone_and_its_source_key_last() {
 #[test]
 fn a_second_draft_waits_for_the_next_utc_day() {
     let fake = Fake::new();
-    fake.files(ON, &draft("Sweep the hall", "dust"), MORNING)
+    fake.files(&draft("Sweep the hall", "dust"), MORNING)
         .unwrap();
     let second = draft("Oil every hinge", "squeak");
     let why = fake.refuses(&second, NIGHT);
     assert!(why.contains("the cap of 1 proposed a day"), "{why}");
-    fake.files(ON, &second, NEXT_DAY).unwrap();
+    fake.files(&second, NEXT_DAY).unwrap();
 }
 
 #[test]
@@ -85,14 +85,13 @@ fn an_issue_without_the_label_does_not_count_toward_the_cap() {
     let mut other = issue("Oil every hinge", "", "OPEN");
     other["createdAt"] = json!(MORNING);
     fake.holds(&json!([other]));
-    fake.files(ON, &draft("Sweep the hall", "dust"), NIGHT)
-        .unwrap();
+    fake.files(&draft("Sweep the hall", "dust"), NIGHT).unwrap();
 }
 
 #[test]
 fn a_source_the_owner_closed_is_never_proposed_again() {
     let fake = Fake::new();
-    fake.files(ON, &draft("Sweep the hall", "dust"), MORNING)
+    fake.files(&draft("Sweep the hall", "dust"), MORNING)
         .unwrap();
     let mut issues = fake.issues();
     issues[0]["state"] = json!("CLOSED");
@@ -102,7 +101,7 @@ fn a_source_the_owner_closed_is_never_proposed_again() {
 
     let why = fake.refuses(&draft("Clean another room", "dust"), NEXT_DAY);
     assert!(why.contains("issue #1 (closed)"), "{why}");
-    fake.files(ON, &draft("Clean another room", "dust-2"), NEXT_DAY)
+    fake.files(&draft("Clean another room", "dust-2"), NEXT_DAY)
         .unwrap();
 }
 
@@ -115,7 +114,7 @@ fn a_title_close_to_an_open_one_is_refused_and_to_a_closed_one_is_not() {
     assert!(why.contains("open issue #1"), "{why}");
 
     fake.holds(&json!([issue("Sweep the hall", "", "CLOSED")]));
-    fake.files(ON, &again, MORNING).unwrap();
+    fake.files(&again, MORNING).unwrap();
 }
 
 #[test]
@@ -135,7 +134,7 @@ fn close_titles_that_each_hold_the_source_of_their_own_proposal_are_told_apart()
     assert!(why.contains("open issue #1"), "{why}");
 
     fake.holds(&json!([issue(&first, &proposed, "OPEN")]));
-    fake.files(ON, &second, MORNING).unwrap();
+    fake.files(&second, MORNING).unwrap();
 }
 
 #[test]
@@ -176,16 +175,5 @@ fn a_draft_whose_source_could_not_be_found_again_is_refused() {
     };
     let why = fake.refuses(&claims_another, MORNING);
     assert!(why.contains("would claim another source"), "{why}");
-    assert!(fake.calls().is_empty());
-}
-
-#[test]
-fn switched_off_it_names_the_decision_and_makes_no_gh_call() {
-    let fake = Fake::new();
-    let why = fake
-        .files(ON.switched_off(), &draft("Sweep the hall", "dust"), MORNING)
-        .unwrap_err()
-        .to_string();
-    assert!(why.contains("(#642)"), "{why}");
     assert!(fake.calls().is_empty());
 }

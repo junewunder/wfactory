@@ -4,7 +4,7 @@ use wf::clap::FromArgMatches;
 use wf::{Value, json};
 
 use super::*;
-use crate::propose::tests::fake::{Fake, ON};
+use crate::propose::tests::fake::Fake;
 
 const PRIVATE_FILE: &str = "/home/made-up/checks.log";
 const MOST_WIDESPREAD: &str = "just check ><path>";
@@ -83,9 +83,9 @@ impl Fixture {
             .clone()
     }
 
-    fn runs(&self, proposals: Proposals, now: &str) -> String {
+    fn runs(&self, now: &str) -> String {
         Proposing {
-            proposals,
+            proposals: PROPOSALS,
             gh: &self.fake.gh(now),
             root: self.fake.path(),
             repository: |_| Ok("o/r".into()),
@@ -134,7 +134,7 @@ fn the_most_widespread_friction_above_the_floor_is_proposed_once_and_the_next_on
         [MOST_WIDESPREAD, NEXT, IN_TOO_FEW_UNITS].map(|title| fixture.friction(title));
     assert!(narrow.sessions > first.sessions && first.sessions > second.sessions);
 
-    let said = fixture.runs(ON, DAYS[0]);
+    let said = fixture.runs(DAYS[0]);
     assert_eq!(said, "proposed https://github.test/o/r/issues/1");
     assert_eq!(fixture.sources(), [first.name.as_str()]);
     assert_eq!(
@@ -142,17 +142,17 @@ fn the_most_widespread_friction_above_the_floor_is_proposed_once_and_the_next_on
         json!([{"name": "proposed"}])
     );
 
-    let said = fixture.runs(ON, DAYS[0]);
+    let said = fixture.runs(DAYS[0]);
     assert!(said.contains("the cap of 1 proposed a day"), "{said}");
     assert_eq!(fixture.sources().len(), 1);
 
-    fixture.runs(ON, DAYS[1]);
+    fixture.runs(DAYS[1]);
     assert_eq!(
         fixture.sources(),
         [first.name.as_str(), second.name.as_str()]
     );
 
-    let said = fixture.runs(ON, DAYS[2]);
+    let said = fixture.runs(DAYS[2]);
     assert!(
         said.ends_with("no other friction is left to propose"),
         "{said}"
@@ -165,7 +165,7 @@ fn a_friction_that_an_experiment_targets_is_skipped_and_the_next_one_is_proposed
     let fixture = Fixture::with_two_above_the_floor();
     let [first, second] = [MOST_WIDESPREAD, NEXT].map(|title| fixture.friction(title).name);
     fixture.is_targeted(&first);
-    let said = fixture.runs(ON, DAYS[0]);
+    let said = fixture.runs(DAYS[0]);
     assert!(
         said.contains(&format!("{first}: less of {first} (E-001) already targets")),
         "{said}"
@@ -174,7 +174,7 @@ fn a_friction_that_an_experiment_targets_is_skipped_and_the_next_one_is_proposed
 
     fixture.is_targeted(&second);
     let calls = fixture.fake.calls().len();
-    let said = fixture.runs(ON, DAYS[1]);
+    let said = fixture.runs(DAYS[1]);
     assert!(
         said.ends_with("no other friction is left to propose"),
         "{said}"
@@ -190,7 +190,7 @@ fn the_issue_is_the_frictions_own_draft_and_the_command_that_opens_the_experimen
         friction.examples[0].input.contains(PRIVATE_FILE),
         "{friction:#?}"
     );
-    fixture.runs(ON, DAYS[0]);
+    fixture.runs(DAYS[0]);
 
     let name = &friction.name;
     let draft = mining::Draft::of(&fixture.calls(), &name.parse().unwrap(), 1).unwrap();
@@ -235,16 +235,8 @@ fn below_the_floor_nothing_is_filed_and_the_largest_count_is_said() {
         (Vec::new(), "the log holds none"),
     ] {
         let fixture = Fixture::logged(&sessions);
-        let said = fixture.runs(ON, DAYS[0]);
+        let said = fixture.runs(DAYS[0]);
         assert!(said.ends_with(count), "{count}: {said}");
         assert!(fixture.fake.calls().is_empty());
     }
-}
-
-#[test]
-fn with_proposing_off_a_friction_above_the_floor_makes_no_gh_call() {
-    let fixture = Fixture::with_two_above_the_floor();
-    let said = fixture.runs(ON.switched_off(), DAYS[0]);
-    assert!(said.contains("proposing is off"), "{said}");
-    assert!(fixture.fake.calls().is_empty());
 }
