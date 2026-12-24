@@ -1225,6 +1225,14 @@ A look with no answer ends the launch: a stall that long cannot be told from a m
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
 
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
+
 ### A read of the service manager is asked twice, the second time for longer
 
 A read changes nothing, so asking again is safe, and a short first try finds a call that was lost.
@@ -1529,6 +1537,15 @@ So the record opens with each reserved choice and the owner's later words, whole
 It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below.
 A comment between two of the owner's counts as an earlier proposal, since the first may only be a question.
 The body is listed there too, for its options on that choice and not for the rest of what it asks.
+
+### A picture is fetched only from GitHub's own hosts, and matched by its upload's id
+
+Fetching any address in an issue would let its author make the machine call it.
+So wf takes an address only from GitHub's rendered text, only on the two hosts GitHub serves uploads from, and follows no redirect.
+The id in the trusted text and in that address must agree, so an edit made in between adds no picture.
+The address opens a private picture for some minutes, so it stays out of the journal, the log and the process list.
+A picture that cannot be had is left out and the session told so, because the text may be enough.
+The bytes are kept beside the store, which is copied whole before each move to another build.
 
 ### Two gatherings are compared by their texts
 

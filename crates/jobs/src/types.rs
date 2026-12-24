@@ -385,6 +385,23 @@ impl Promise {
         }
     }
 
+    pub fn not_started(reserved: &Promised) -> Option<Promise> {
+        let needed = reserved.memory_needed?;
+        let expected = Expected::incoming(needed, reserved.earlier_peak);
+        Some(Promise {
+            name: reserved.name.clone(),
+            ours: None,
+            tag: None,
+            needed,
+            held: reserved.held.clone(),
+            peak: None,
+            held_back: expected.size,
+            expected,
+            settled: false,
+            return_not_held: 0,
+        })
+    }
+
     fn holds_a_return_to_its_own_peak(&self) -> bool {
         self.settled
             && matches!(
@@ -509,6 +526,15 @@ pub struct NoRoom {
     pub expected: Option<Expected>,
     pub slots: Vec<String>,
     pub room: Room,
+    pub lock_busy: Option<String>,
+}
+
+impl NoRoom {
+    pub(crate) fn lacks_memory(&self) -> Option<&Expected> {
+        self.expected
+            .as_ref()
+            .filter(|expected| self.lock_busy.is_none() && !self.room.has_memory_for(expected))
+    }
 }
 
 impl Display for NoRoom {
@@ -518,8 +544,8 @@ impl Display for NoRoom {
         if room.disk.refuses() {
             reasons.push(room.disk.to_string());
         }
-        if let Some(expected) = &self.expected
-            && (room.unseen.is_none() && !room.has_memory_for(expected))
+        if room.unseen.is_none()
+            && let Some(expected) = self.lacks_memory()
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),
@@ -561,11 +587,15 @@ impl Display for NoRoom {
             ));
         }
         let no_room = (!reasons.is_empty()).then(|| format!("no room: {}", reasons.join("; ")));
+        let busy = self
+            .lock_busy
+            .as_ref()
+            .map(|why| format!("the machine's admission lock was busy: {why}"));
         let unread = room
             .unseen
             .as_ref()
             .map(|why| format!("the jobs running on this machine cannot be read: {why}"));
-        let said: Vec<String> = no_room.into_iter().chain(unread).collect();
+        let said: Vec<String> = no_room.into_iter().chain(busy).chain(unread).collect();
         f.write_str(&said.join("; "))
     }
 }

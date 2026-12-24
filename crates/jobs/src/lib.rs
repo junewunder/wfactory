@@ -5,6 +5,7 @@ mod disk;
 mod error;
 mod follow;
 mod machine;
+mod reservation;
 mod types;
 mod wait;
 
@@ -16,7 +17,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
-use os::{Admission, Curve, End, ForgetError, JobName, JobSpec, Memory, Observed, Os, Promised};
+use os::{Admission, Curve, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted, Observed, Os};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use store::{Store, Transition};
@@ -29,6 +30,8 @@ pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
 };
+pub use crate::reservation::RESERVATION_ENDED_EVENT;
+use crate::reservation::{Counted, Reservation};
 pub use crate::types::{
     Basis, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE, EARLIER_RUNS,
     Ended, Ending, Expected, Job, JobId, MARGIN_FLOOR, NoRoom, Policy, Promise, RETURNS_HELD,
@@ -63,10 +66,16 @@ pub struct AfterStop {
 }
 
 struct Admitted {
-    _admission: Option<Admission>,
+    admission: Option<Admission>,
     earlier: EarlierRuns,
     expected: Option<Expected>,
     cpu_weight: Option<u32>,
+}
+
+struct Recorded {
+    job: Job,
+    spec: JobSpec,
+    reservation: Option<Reservation>,
 }
 
 struct Outcome {
@@ -109,28 +118,42 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn room(&self, now: Timestamp) -> Result<Room, Error> {
+        self.room_under(None, now)
+    }
+
+    fn room_under(&self, admission: Option<&Admission>, now: Timestamp) -> Result<Room, Error> {
+        let reserved_before_running_is_read = self.os.reserved();
         let began = os::call_began();
-        let promised = self.os.promised();
+        let running = self.os.promised();
         self.room_read.set(Some(began.elapsed()));
-        let (services, unseen) = match promised {
-            Ok(services) => (services, None),
-            Err(unreachable) => (
-                Vec::new(),
-                Some(format!(
-                    "the service manager did not answer: {}",
-                    unreachable.why
-                )),
-            ),
+        let running = running.map_err(|unreachable| {
+            format!("the service manager did not answer: {}", unreachable.why)
+        });
+        let read = reserved_before_running_is_read
+            .map_err(|unreachable| unreachable.why)
+            .and_then(|reserved| running.map(|running| (running, reserved)));
+        let ((running, reserved), unseen) = match read {
+            Ok(read) => (read, None),
+            Err(why) => (<(Vec<_>, Vec<_>)>::default(), Some(why)),
         };
-        let mut promised = Vec::new();
-        for service in &services {
-            if let Some(needed) = service.memory_needed {
-                let mut promise = Promise::of(service, needed, now, self.policy.memory_settle);
-                if let Some(job) = by_name(self.store.sql()?, &service.name)? {
-                    promise.ours = Some(job.id);
-                    promise.tag = job.tag;
-                }
-                promised.push(promise);
+        let counted = Counted::of(
+            running,
+            reserved,
+            admission,
+            self.policy.launch_timeout,
+            now,
+        );
+        let settle = self.policy.memory_settle;
+        let running = counted.running.iter().filter_map(|service| {
+            let needed = service.memory_needed?;
+            Some(Promise::of(service, needed, now, settle))
+        });
+        let not_started = counted.not_started.iter().filter_map(Promise::not_started);
+        let mut promised: Vec<Promise> = running.chain(not_started).collect();
+        for promise in &mut promised {
+            if let Some(job) = by_name(self.store.sql()?, &promise.name)? {
+                promise.ours = Some(job.id);
+                promise.tag = job.tag;
             }
         }
         let machine = self.machine_limits()?;
@@ -138,8 +161,8 @@ impl<'a> Jobs<'a> {
         capacities.extend(machine.slots);
         let mut names: Vec<String> = capacities.keys().cloned().collect();
         names.extend(
-            services
-                .iter()
+            counted
+                .all()
                 .flat_map(|service| service.slots.iter().cloned()),
         );
         names.sort();
@@ -148,7 +171,7 @@ impl<'a> Jobs<'a> {
             .into_iter()
             .map(|name| Slot {
                 capacity: capacities.get(&name).copied(),
-                held_by: holders(&services, &name),
+                held_by: holders(&counted, &name),
                 name,
             })
             .collect();
@@ -209,7 +232,12 @@ impl<'a> Jobs<'a> {
             wait.leave(&why, now);
             return Err(Error::Withdrawn(why));
         }
-        let (job, spec) = match self.record(request, &admitted, actor, launched_at) {
+        let recorded = self.record(request, admitted, actor, launched_at);
+        let Recorded {
+            job,
+            spec,
+            reservation,
+        } = match recorded {
             Ok(recorded) => recorded,
             Err(error) => return Err(turned_away(request, wait, error, now)),
         };
@@ -217,7 +245,12 @@ impl<'a> Jobs<'a> {
             wait.admitted(&job, now)?;
         }
         match self.os.start(&spec) {
-            Ok(()) => self.launched_unless_it_ended_meanwhile(job.id),
+            Ok(()) => {
+                if let Some(reservation) = reservation {
+                    reservation.loaded();
+                }
+                self.launched_unless_it_ended_meanwhile(job.id)
+            }
             Err(error) => {
                 let why = format!("launch_failed: {error}");
                 let outcome = Outcome {
@@ -229,14 +262,16 @@ impl<'a> Jobs<'a> {
                     ended_at: launched_at,
                     program_missing: os::missing_program(&spec, &error),
                 };
-                self.apply(
+                let lost = self.apply(
                     &job,
                     Event::LaunchFailed,
                     actor,
                     &error.to_string(),
                     Some(outcome),
                     launched_at,
-                )
+                );
+                drop(reservation);
+                lost
             }
         }
     }
@@ -279,12 +314,13 @@ impl<'a> Jobs<'a> {
         let expected = request
             .memory_needed
             .map(|needed| Expected::incoming(needed, earlier.peak));
-        let refused = |room: Room| {
+        let refused = |room: Room, lock_busy: Option<String>| {
             Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: expected.clone(),
                 slots: request.slots.clone(),
                 room,
+                lock_busy,
             }))
         };
         let without_promises = |disk, unseen: Option<String>| Room {
@@ -292,7 +328,7 @@ impl<'a> Jobs<'a> {
             available: Memory::Unknown {
                 why: unseen
                     .clone()
-                    .unwrap_or_else(|| String::from("this job asked for no memory")),
+                    .unwrap_or_else(|| String::from("it was not read for this job")),
             },
             reserve: self.policy.memory_reserve,
             promised: Vec::new(),
@@ -302,27 +338,30 @@ impl<'a> Jobs<'a> {
         if request.memory_needed.is_none() && request.slots.is_empty() {
             let disk = DiskSpace::read(self.store, self.os);
             if disk.refuses() {
-                return Err(refused(without_promises(disk, None)));
+                return Err(refused(without_promises(disk, None), None));
             }
             return Ok(Admitted {
-                _admission: None,
+                admission: None,
                 earlier,
                 expected,
                 cpu_weight,
             });
         }
-        let admission = self.os.admission().map_err(|unreachable| {
-            refused(without_promises(
-                DiskSpace::read(self.store, self.os),
-                Some(unreachable.why),
-            ))
+        let admission = self.os.admission().map_err(|not_admitted| {
+            let disk = DiskSpace::read(self.store, self.os);
+            match not_admitted {
+                NotAdmitted::LockBusy { why } => refused(without_promises(disk, None), Some(why)),
+                NotAdmitted::Unreachable(unreachable) => {
+                    refused(without_promises(disk, Some(unreachable.why)), None)
+                }
+            }
         })?;
-        let room = self.room(now)?;
+        let room = self.room_under(Some(&admission), now)?;
         if room.refuses(expected.as_ref(), &request.slots) {
-            return Err(refused(room));
+            return Err(refused(room, None));
         }
         Ok(Admitted {
-            _admission: Some(admission),
+            admission: Some(admission),
             earlier,
             expected,
             cpu_weight,
@@ -332,10 +371,10 @@ impl<'a> Jobs<'a> {
     fn record(
         &mut self,
         request: &Request,
-        admitted: &Admitted,
+        admitted: Admitted,
         actor: &str,
         now: Timestamp,
-    ) -> Result<(Job, JobSpec), Error> {
+    ) -> Result<Recorded, Error> {
         let change = self.store.change()?;
         if let Some(tag) = &request.tag
             && let Some(job) = by_tag(change.sql(), tag)?
@@ -376,6 +415,31 @@ impl<'a> Jobs<'a> {
             "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
             params![name.as_str(), serde_json::to_string(&stored)?, id.0],
         )?;
+        let spec = JobSpec {
+            name: name.clone(),
+            command: request.command.clone(),
+            dir: request.dir.clone(),
+            env: request.env.clone(),
+            output,
+            memory_max: request.memory_max,
+            memory_needed: request.memory_needed,
+            memory_earlier_peak: admitted.earlier.peak,
+            memory_earlier_curve: admitted.earlier.curve.clone(),
+            launched_at: now,
+            slots: request.slots.clone(),
+            cpu_weight: admitted.cpu_weight,
+            stop_timeout: request.stop_timeout,
+            time_limit: request
+                .time_limit
+                .and_then(|limit| std::time::Duration::try_from(limit).ok()),
+            sandbox: request.sandbox.clone(),
+        };
+        let reservation = admitted
+            .admission
+            .as_ref()
+            .map(|admission| Reservation::under(admission, &spec))
+            .transpose()
+            .map_err(|unreachable| Error::NotReserved(unreachable.why))?;
         let job = load_job(change.sql(), id)?;
         change.commit()?;
         tracing::info!(
@@ -399,26 +463,11 @@ impl<'a> Jobs<'a> {
             fenced = request.sandbox.is_some(),
             "job.launched"
         );
-        let spec = JobSpec {
-            cpu_weight: admitted.cpu_weight,
-            name,
-            command: request.command.clone(),
-            dir: request.dir.clone(),
-            env: request.env.clone(),
-            output,
-            memory_max: request.memory_max,
-            memory_needed: request.memory_needed,
-            memory_earlier_peak: admitted.earlier.peak,
-            memory_earlier_curve: admitted.earlier.curve.clone(),
-            launched_at: now,
-            slots: request.slots.clone(),
-            stop_timeout: request.stop_timeout,
-            time_limit: request
-                .time_limit
-                .and_then(|limit| std::time::Duration::try_from(limit).ok()),
-            sandbox: request.sandbox.clone(),
-        };
-        Ok((job, spec))
+        Ok(Recorded {
+            job,
+            spec,
+            reservation,
+        })
     }
 
     pub fn observe(&mut self, id: JobId, now: Timestamp) -> Result<Job, Error> {
@@ -937,9 +986,9 @@ fn log_ended(job: &Job, outcome: &Outcome) {
     );
 }
 
-fn holders(services: &[Promised], slot: &str) -> Vec<JobName> {
-    services
-        .iter()
+fn holders(counted: &Counted, slot: &str) -> Vec<JobName> {
+    counted
+        .all()
         .filter(|service| service.slots.iter().any(|held| held == slot))
         .map(|service| service.name.clone())
         .collect()

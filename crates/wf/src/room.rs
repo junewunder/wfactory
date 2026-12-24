@@ -514,6 +514,7 @@ mod tests {
             let (peak, earlier_peak, launched_at) = seen;
             let service = Promised {
                 name: JobName::new(format!("wf-1-{id}")).unwrap(),
+                started: true,
                 memory_needed: Some(needed),
                 slots: Vec::new(),
                 held,
@@ -646,6 +647,7 @@ gpu    unset, admits all  -"#
         let launched = Timestamp::from_second(1_800_000_000).unwrap();
         let service = |id: i64| Promised {
             name: JobName::new(format!("wf-1-{id}")).unwrap(),
+            started: true,
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },

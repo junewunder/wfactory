@@ -255,6 +255,19 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
         }
     }
 
+    pub fn renders_the_issue(&self, html: &str) {
+        let rendered = json!([{
+            "id": 42,
+            "node_id": "I_wf_42",
+            "number": 42,
+            "title": "Say hello",
+            "body": "",
+            "by": "keeper",
+            "body_html": html,
+        }]);
+        std::fs::write(self.world.at("pieces/issues"), rendered.to_string()).unwrap();
+    }
+
     pub fn runs(&self, args: &[&str]) -> Command {
         let mut command = self.world.usual(args);
         command

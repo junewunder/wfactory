@@ -599,3 +599,47 @@ commits merge -q -m merge "$landed""#,
     );
     assert!(said.contains("moved since the review"), "{said}");
 }
+
+#[test]
+fn a_picture_in_the_issue_is_handed_to_the_worker_and_the_reviewer_and_never_published() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe greeting, cut off";
+    let upload = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    let github = with_body(&format!(
+        "The greeting is cut off.\n\n![image](https://github.com/user-attachments/assets/{upload})"
+    ));
+    let address =
+        format!("https://private-user-images.githubusercontent.com/1/2-{upload}.png?jwt=made-up");
+    github.renders_the_issue(&format!("<p><img src=\"{address}\"></p>"));
+    let served = github.world.at("served");
+    std::fs::write(&served, PNG).unwrap();
+    let asked = github.world.at("asked");
+    github.world.installs(
+        "curl",
+        &format!("cat >> '{}'\ncat '{}'", asked.display(), served.display()),
+    );
+    github.works_the_issue();
+    assert_eq!(
+        std::fs::read_to_string(asked).unwrap(),
+        format!("url = \"{address}\"\n")
+    );
+    let name = "picture-1-the-greeting-is-cut-off.png";
+    let tree = github.work_tree();
+    assert_eq!(
+        std::fs::read(lane::gathered_dir(&tree).join(name)).unwrap(),
+        PNG
+    );
+    let prompts = github.world.prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    for (role, prompt) in &prompts {
+        assert!(
+            prompt.contains(&format!("`.wf-gathered/{name}`")),
+            "{role}: {prompt}"
+        );
+    }
+    github.lands_what_is_finished();
+    let files = support::git(
+        &github.world.at("origin.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert_eq!(files, EDITED);
+}

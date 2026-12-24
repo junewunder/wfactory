@@ -244,6 +244,13 @@ impl Assignment {
             .map_err(|error| format!("cannot read the issue in {}: {error}", path.display()))
     }
 
+    pub fn texts(&self) -> Vec<&str> {
+        std::iter::once(&self.body)
+            .chain(self.comments.iter().map(|comment| &comment.body))
+            .map(String::as_str)
+            .collect()
+    }
+
     pub fn issue_ref(&self) -> Result<IssueRef, String> {
         let number = self.number;
         self.url
