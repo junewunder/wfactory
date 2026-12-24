@@ -3,8 +3,9 @@
 mod support;
 
 use std::path::Path;
+use std::process::Command;
 
-use support::{in_the_shell_of, logged, told};
+use support::{logged, told};
 use wf::{Value, json};
 
 const TYPED: &str = "cargo test -p lane --test pull_request_lands";
@@ -28,6 +29,11 @@ fn state_with_a_session_offered(jobs: &[Value]) -> tempfile::TempDir {
     });
     support::session_began(state.path(), 7, 1, &ask);
     state
+}
+
+fn in_the_shell_of(state: &Path, step: Option<[&str; 3]>, command: &str) -> Command {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    support::in_the_shell_of(&checkout, state, step, command)
 }
 
 fn typed(command: &str) -> Value {
