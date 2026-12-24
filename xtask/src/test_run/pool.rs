@@ -4,12 +4,22 @@ use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::build::Executable;
+use super::times::Times;
 
+pub const TOOK: &str = "     Took ";
 const FAILED_TESTS_EXIT: i32 = 101;
 const NAME_WHAT_RUNS_EVERY: Duration = Duration::from_secs(60);
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "how long a test executable took is measured around its run, on the monotonic clock"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shape {
@@ -38,6 +48,7 @@ pub struct Ran<'a> {
     pub executable: &'a Executable,
     pub ended: Ended,
     pub output: String,
+    pub took: Duration,
 }
 
 pub struct Docs {
@@ -84,19 +95,22 @@ pub fn run_all<'a>(
     executables: &'a [Executable],
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
+    times: &Times,
     say: &mut dyn FnMut(&str),
 ) -> (Vec<Ran<'a>>, Docs) {
-    let mut longest_first: Vec<&Executable> = executables.iter().collect();
-    longest_first.sort_by_key(|executable| {
-        let length = std::fs::metadata(&executable.source).map_or(0, |source| source.len());
-        (std::cmp::Reverse(length), &executable.path)
-    });
     let waiting: Vec<Entry<'a>> = std::iter::once(Entry::Docs)
-        .chain(longest_first.into_iter().map(Entry::Tests))
+        .chain(
+            times
+                .longest_first(executables)
+                .into_iter()
+                .map(Entry::Tests),
+        )
         .collect();
     let taken = AtomicUsize::new(0);
     let mut ended: Vec<Ran<'a>> = Vec::new();
     let mut docs_ended: Option<Docs> = None;
+    let began = now();
+    let mut ends: Vec<Duration> = Vec::new();
     std::thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
         for _ in 0..shape.at_once {
@@ -115,6 +129,7 @@ pub fn run_all<'a>(
         loop {
             match receiver.recv_timeout(NAME_WHAT_RUNS_EVERY) {
                 Ok(End::Tests(ran)) => {
+                    ends.push(began.elapsed());
                     say(&told(&ran));
                     ended.push(ran);
                 }
@@ -135,6 +150,7 @@ pub fn run_all<'a>(
             }
         }
     });
+    say(&told_of_the_end(&ends));
     let docs = docs_ended.unwrap_or_else(|| Docs {
         passed: false,
         output: String::from("the pool ended without a result of the doc tests\n"),
@@ -158,20 +174,33 @@ fn still_running<'a>(begun: impl Iterator<Item = Entry<'a>>, ended: &[Entry<'_>]
     format!("still running: {}\n", titles.join(", "))
 }
 
+fn told_of_the_end(ends: &[Duration]) -> String {
+    let [.., before, last] = ends else {
+        return String::new();
+    };
+    format!(
+        "{TOOK}{:.1}s in all, and the last test executable ended {:.1}s after the one before it\n",
+        last.as_secs_f64(),
+        last.saturating_sub(*before).as_secs_f64()
+    )
+}
+
 fn told(ran: &Ran<'_>) -> String {
     let title = &ran.executable.title;
-    match &ran.ended {
+    let how = match &ran.ended {
         Ended::Passed => format!("     Running {title}\n{}", ran.output),
         Ended::Failed(names) => format!(
             "     Failed {title}: {} test(s), shown at the end\n",
             names.len()
         ),
         Ended::Crashed(_) => format!("     Crashed {title}, shown at the end\n"),
-    }
+    };
+    format!("{how}{TOOK}{:.1}s: {title}\n", ran.took.as_secs_f64())
 }
 
 pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
+    let began = now();
     let (ended, output) = match output_of(executable.command(threads).args(args), beside) {
         Ok((status, output)) => (how_it_ended(status, &output), output),
         Err(error) => (
@@ -183,6 +212,7 @@ pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran
         executable,
         ended,
         output,
+        took: began.elapsed(),
     }
 }
 
@@ -278,6 +308,16 @@ mod tests {
             ],
             "a gate killed at its time limit must show which test hung"
         );
+    }
+
+    #[test]
+    fn the_end_says_how_long_the_last_executable_ran_on_after_the_one_before_it() {
+        let ends = [10, 60, 75].map(Duration::from_secs);
+        assert_eq!(
+            told_of_the_end(&ends),
+            "     Took 75.0s in all, and the last test executable ended 15.0s after the one before it\n"
+        );
+        assert_eq!(told_of_the_end(&ends[..1]), "");
     }
 
     #[test]
