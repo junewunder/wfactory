@@ -106,6 +106,13 @@ const LIST: &[Rule] = &[
         },
     },
     Rule {
+        id: "every-tool-may-be-used",
+        sentence: "You may use subagents, the web and any other tool you find, wherever that gets the work done better.",
+        held_by: HeldBy::Nothing {
+            why: "No check exists. The sentence permits something and orders nothing, so no session can break it.",
+        },
+    },
+    Rule {
         id: "wf-pushes-and-merges",
         sentence: "Leave pushes, issue and PR updates and merging to wf.",
         held_by: HeldBy::Nothing {

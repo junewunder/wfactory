@@ -33,6 +33,7 @@ const OFFERED_SO_FAR: &[(Kind, &[&str])] = &[
         &[
             "build-and-clippy-as-jobs",
             "check-at-every-commit",
+            "every-tool-may-be-used",
             "format-before-the-gate",
             "job-by-id",
             "machine-first",

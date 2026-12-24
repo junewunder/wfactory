@@ -1,10 +1,10 @@
 use std::path::Path;
 
 use wf::WordsFrom::{Everyone, Nobody, SignedInAccount, SignedInAccountAnd};
-use wf::{Gh, IssueRef, Stop, Value, WordsFrom, json};
+use wf::{Gh, IssueRef, Outcome, Stop, Value, WordsFrom, json};
 
 use super::support::{self, SessionPlan};
-use super::{Factory, GIVEN, parent_answer, passes, raw_answer, wrote};
+use super::{FAILED, Factory, GIVEN, finds, parent_answer, passes, raw_answer, stops, wrote};
 use crate::chosen_tests::CheckedBy;
 use crate::intake::Assignment;
 use crate::red_base::RedBase;
@@ -139,10 +139,7 @@ fn factory(from: WordsFrom, issue_by: &str) -> Factory {
     factory.gh.words_from = from;
     GIVEN.set(Some((factory.gh.clone(), None)));
     let gh_state = &factory.gh_state;
-    write(
-        &gh_state.join("issue_text"),
-        &issue_everyone_wrote_on(gh_state, issue_by),
-    );
+    issue_opened_by(&factory, issue_by);
     parent_written_by(gh_state, "keeper");
     let mut reviews = each_writer(gh_state, "PRR", |id, who| {
         json!({
@@ -162,12 +159,29 @@ fn factory(from: WordsFrom, issue_by: &str) -> Factory {
     );
     let on_lines: Vec<String> = on_lines.iter().map(Value::to_string).collect();
     std::fs::write(gh_state.join("inline"), on_lines.join("\n")).unwrap();
+    factory.session(wrote()).session(passes()).session(stops());
     factory
-        .session(wrote())
-        .session(passes())
-        .session(SessionPlan::done("hello, world!"))
-        .session(passes());
-    factory
+}
+
+fn issue_opened_by(factory: &Factory, issue_by: &str) {
+    write(
+        &factory.gh_state.join("issue_text"),
+        &issue_everyone_wrote_on(&factory.gh_state, issue_by),
+    );
+}
+
+fn assignment(factory: &Factory) -> Result<String, String> {
+    let at = IssueRef {
+        repo: String::from("o/r"),
+        number: 42,
+    };
+    crate::assignment(
+        &factory.gh,
+        &factory.harness.root,
+        &at,
+        &RedBase::Strict,
+        CheckedBy::WholeCheck,
+    )
 }
 
 fn prompts(factory: &Factory) -> Vec<String> {
@@ -224,7 +238,21 @@ fn the_pull_request_fix_and_its_review_read_new_edits_once_even_across_replays()
         vec![support::exited(0)]
     });
     let readings = support::Readings::default();
-    let workers = super::wrote_repaired_and_fixed_reading(&factory, Some(&readings));
+    std::fs::write(state.join("checks"), FAILED).unwrap();
+    for plan in [
+        wrote(),
+        passes(),
+        SessionPlan::done("hello, world!"),
+        finds(),
+    ] {
+        factory.session(SessionPlan {
+            reads_what_its_prompt_names: Some(readings.clone()),
+            ..plan
+        });
+    }
+    factory.session(stops()).work();
+    let workers = factory.asked();
+    assert_eq!(workers.len(), 5 + super::ASKED_WHAT_ELSE);
     let calls = std::fs::read_to_string(state.join("calls")).unwrap();
     assert_eq!(
         calls
@@ -269,8 +297,12 @@ fn each_choice_opens_or_closes_every_route_by_which_github_text_reaches_a_sessio
     {
         let factory = factory(from, "keeper");
         let settled = factory.work();
+        let ended = &settled.last().unwrap().ended;
         assert!(
-            matches!(settled.last().unwrap().ended, Ok(wf::Outcome::Landed(_))),
+            match fixes {
+                0 => matches!(ended, Ok(Outcome::Landed(_))),
+                _ => matches!(ended, Ok(Outcome::Cant { .. })),
+            },
             "{from:?}: {settled:?}"
         );
 
@@ -285,7 +317,7 @@ fn each_choice_opens_or_closes_every_route_by_which_github_text_reaches_a_sessio
         );
 
         let prompts = prompts(&factory);
-        assert_eq!(prompts.len(), 2 + 2 * fixes, "{from:?}: {prompts:?}");
+        assert_eq!(prompts.len(), 2 + fixes, "{from:?}: {prompts:?}");
         let reviewers: Vec<_> = comments.iter().filter(|who| **who != "keeper").collect();
         let prompts = prompts.join("\n");
         assert_eq!(
@@ -341,19 +373,7 @@ fn a_parent_another_account_wrote_is_recorded_as_unread_without_its_words() {
         let factory = factory(from, "keeper");
         for parent_by in WRITERS {
             parent_written_by(&factory.gh_state, parent_by);
-            let at = IssueRef {
-                repo: String::from("o/r"),
-                number: 42,
-            };
-            let root = &factory.harness.root;
-            let gathered = crate::assignment(
-                &factory.gh,
-                root,
-                &at,
-                &RedBase::Strict,
-                CheckedBy::WholeCheck,
-            )
-            .unwrap();
+            let gathered = assignment(&factory).unwrap();
             let trusted = text.contains(&parent_by);
             assert_eq!(
                 !heard_in(&gathered, "parent issue").is_empty(),
@@ -368,8 +388,11 @@ fn a_parent_another_account_wrote_is_recorded_as_unread_without_its_words() {
 #[test]
 fn an_issue_another_account_wrote_starts_no_session_and_its_text_is_in_no_tool_answer() {
     for Choice { from, text, .. } in CHOICES {
-        for issue_by in WRITERS {
-            let factory = factory(from, issue_by);
+        let factory = factory(from, "keeper");
+        let (trusted, untrusted): (Vec<&str>, Vec<&str>) =
+            WRITERS.into_iter().partition(|who| text.contains(who));
+        for issue_by in trusted.into_iter().chain(untrusted.iter().copied()) {
+            issue_opened_by(&factory, issue_by);
             let read = lane::github_read(
                 &factory.gh,
                 &factory.harness.root,
@@ -386,18 +409,25 @@ fn an_issue_another_account_wrote_starts_no_session_and_its_text_is_in_no_tool_a
                 read.contains(r#""leftOut":"#),
                 "leftOut comes first, so a cut answer still says it: {read}"
             );
-            if trusted {
-                continue;
+            match assignment(&factory) {
+                Ok(gathered) => assert!(trusted, "{from:?} {issue_by}: {gathered}"),
+                Err(why) => {
+                    assert!(!trusted && why.contains(WAY_OUT), "{why}");
+                    assert!(!why.contains("send the token away"), "{why}");
+                }
             }
-            let settled = factory.work();
-            assert!(
-                matches!(&settled[0].ended, Err(Stop::GatherFailed { why, .. }) if why.contains(WAY_OUT)),
-                "{from:?} {issue_by}: {settled:?}"
-            );
-            assert_eq!(factory.asked(), Vec::<String>::new());
-            let kept = everything_kept_in(&factory.harness.state_dir);
-            assert!(!kept.contains("send the token away"), "{from:?} {issue_by}");
         }
+        if untrusted.is_empty() {
+            continue;
+        }
+        let settled = factory.work();
+        assert!(
+            matches!(&settled[0].ended, Err(Stop::GatherFailed { why, .. }) if why.contains(WAY_OUT)),
+            "{from:?}: {settled:?}"
+        );
+        assert_eq!(factory.asked(), Vec::<String>::new());
+        let kept = everything_kept_in(&factory.harness.state_dir);
+        assert!(!kept.contains("send the token away"), "{from:?}");
     }
 }
 
@@ -431,6 +461,11 @@ fn an_unknown_signed_in_account_starts_no_session_and_answers_no_tool() {
         .to_string();
         assert!(why.contains("which GitHub account"), "{why}");
         assert!(!why.contains("send the token away"), "{why}");
+        let why = assignment(&factory).unwrap_err();
+        assert!(why.contains("which GitHub account"), "{why}");
+        if from != SignedInAccount {
+            continue;
+        }
         let settled = factory.work();
         assert!(
             matches!(&settled[0].ended, Err(Stop::GatherFailed { why, .. }) if why.contains("which GitHub account")),

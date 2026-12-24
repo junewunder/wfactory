@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use goals::{Pick, Scope, Told};
 use tracker::{Tracker, UnitId};
-use wf::{Outcome, json};
+use wf::json;
 
 use super::support::{self, exited};
 use super::{Factory, GATE, passes, wrote};
@@ -10,12 +10,10 @@ use crate::intake::marked;
 use crate::tell_owner::tests::call;
 use crate::tell_owner::{HEADING, NOTHING_RECORDED, PICKED_HEADING, PICKS_NOT_RECORDED};
 
-fn told_by_the_attempt_that_landed(factory: &Factory) -> Option<Told> {
-    let sql = factory.harness.sql();
-    let landing = tracker::last_landing(&sql, UnitId(1)).unwrap().unwrap();
-    lane::last_observed(&sql, UnitId(1), landing.attempt, goals::TOLD_OWNER)
+fn told_by_the_first_attempt(factory: &Factory) -> Option<Told> {
+    lane::last_observed(&factory.harness.sql(), UnitId(1), 1, goals::TOLD_OWNER)
         .unwrap()
-        .expect("each attempt that lands observes what its session told")
+        .expect("each attempt that opens a pull request observes what its session told")
 }
 
 #[test]
@@ -38,12 +36,11 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
         assert_eq!(support::git(&spec.dir, &["status", "--porcelain"]), "");
         vec![exited(1)]
     });
-    factory.session(wrote()).session(wrote()).session(passes());
-    let settled = factory.work();
-    assert!(
-        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
-        "{settled:?}"
-    );
+    factory
+        .session(wrote())
+        .session(wrote())
+        .session(passes())
+        .work_until_it_opens();
     let body = factory.body();
     assert!(
         body.starts_with(&marked(&format!(
@@ -52,7 +49,7 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
         "{body}"
     );
     assert_eq!(
-        told_by_the_attempt_that_landed(&factory),
+        told_by_the_first_attempt(&factory),
         Some(Told {
             to_try: String::from("greet --loud"),
             shows: String::from("It greets."),
@@ -65,12 +62,7 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
     );
 }
 
-#[test]
-fn a_session_that_told_nothing_costs_no_round_and_the_body_says_so() {
-    let factory = Factory::new(&[], None);
-    factory.session(wrote()).session(passes());
-    factory.work();
-    assert_eq!(factory.asked().len(), 2);
+pub(super) fn the_body_says_that_nothing_was_told(factory: &Factory) {
     let body = factory.body();
     assert!(
         body.starts_with(&marked(
@@ -79,5 +71,5 @@ fn a_session_that_told_nothing_costs_no_round_and_the_body_says_so() {
         )),
         "{body}"
     );
-    assert_eq!(told_by_the_attempt_that_landed(&factory), None);
+    assert_eq!(told_by_the_first_attempt(factory), None);
 }
