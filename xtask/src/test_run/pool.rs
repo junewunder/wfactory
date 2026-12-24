@@ -307,7 +307,7 @@ fn output_of(command: &mut Command, beside: &Path, limit: Duration) -> std::io::
     })
 }
 
-fn ended_within(child: Child, limit: Duration) -> std::io::Result<(ResUse, bool)> {
+pub fn ended_within(child: Child, limit: Duration) -> std::io::Result<(ResUse, bool)> {
     let pid = child.id();
     let (ended, waits) = mpsc::channel::<()>();
     std::thread::scope(|scope| {

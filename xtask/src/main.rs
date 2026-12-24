@@ -29,9 +29,12 @@ mod worth;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+
+use test_run::pool::{LONGER_THAN_ANY_TEST_PROGRAM, ended_within};
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
@@ -76,7 +79,11 @@ const STEPS: &[Step] = &[
     Step::reads("machine first", machine_first::check),
     Step::reads("wf API notes", api_notes::check),
     Step::tests_without_a_build("wf-t3 bridge test", |root| {
-        check_bridge(root, &mut Command::new("python3"))
+        check_bridge(
+            root,
+            &mut Command::new("python3"),
+            LONGER_THAN_ANY_TEST_PROGRAM,
+        )
     }),
     Step::builds("cargo clippy", check_clippy),
     Step::builds("tests", test_run::run_what_changed),
@@ -393,18 +400,23 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
-    let status = start(
+fn check_bridge(root: &Path, python: &mut Command, limit: Duration) -> anyhow::Result<()> {
+    let bridge = start(
         python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
         "install python3",
-    )?
-    .wait()?;
-    if !status.success() {
+    )?;
+    let (used, past_its_limit) = ended_within(bridge, limit)?;
+    if used.status.success() {
+        return Ok(());
+    }
+    if past_its_limit {
         bail!(
-            "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
+            "tools/wf-t3/test_bridge.py had not ended after {limit:?}, so the check ended it: the trace it printed before that shows where it waited, so give that wait an end that says what it waited for"
         );
     }
-    Ok(())
+    bail!(
+        "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
+    )
 }
 
 #[cfg(test)]
@@ -663,9 +675,13 @@ mod tests {
     fn missing_python_gives_no_verdict_but_a_failed_bridge_does() -> anyhow::Result<()> {
         let bin = tempfile::tempdir()?;
         let bridge = || {
-            check_bridge(bin.path(), Command::new("python3").env("PATH", bin.path()))
-                .err()
-                .context("the synthetic bridge must not pass")
+            check_bridge(
+                bin.path(),
+                Command::new("python3").env("PATH", bin.path()),
+                LONGER_THAN_ANY_TEST_PROGRAM,
+            )
+            .err()
+            .context("the synthetic bridge must not pass")
         };
         let missing = bridge()?;
         assert!(
@@ -689,6 +705,25 @@ mod tests {
             error_exit(&failed.context("cannot run python3")),
             ExitCode::FAILURE,
             "classify errors by type even when the diagnostic says cannot run"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bridge_test_that_never_ends_is_ended_and_named() -> anyhow::Result<()> {
+        let bin = tempfile::tempdir()?;
+        let endless = bin.path().join("python3");
+        os::write_program(&endless, "#!/bin/sh\nwhile :; do sleep 0.1; done\n")?;
+        let limit = Duration::from_millis(300);
+        let error = check_bridge(bin.path(), &mut Command::new(&endless), limit)
+            .err()
+            .context("a test that never ends must not pass")?;
+        assert_eq!(error_exit(&error), ExitCode::FAILURE);
+        assert!(
+            error
+                .to_string()
+                .starts_with("tools/wf-t3/test_bridge.py had not ended after 300ms"),
+            "{error}"
         );
         Ok(())
     }
