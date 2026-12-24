@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use wf::{
     Ask, Check, Cx, Gathered, NewUnit, On, Outcome, ReviewAsk, Reviewed, RunCheck, Said,
-    SignedDuration, Standing, Stands, Stop, Unit, Verdict, Wait, Workspace,
+    SignedDuration, Standing, Stands, Stop, Unit, UnitId, Verdict, Wait, Workspace,
     anyhow::{self, Context},
     json,
 };
@@ -32,6 +32,8 @@ pub struct Question {
     pub splits_into: Vec<Question>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks_again: Vec<DueClaim>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_for: Vec<UnitId>,
 }
 
 impl Question {
@@ -92,6 +94,7 @@ pub fn answer(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     if let Some(why) = question.refusal() {
         return Ok(Outcome::Cant { why });
     }
+    cx.wait_for_all(question.waits_for.iter().copied().map(On::Unit))?;
     if !question.asks_again.is_empty() {
         return answer_again(cx, &question);
     }
@@ -480,7 +483,7 @@ fn claims_shown(due: &[ChangedClaim]) -> String {
 fn prompt_again(question: &Question, due: &[ChangedClaim], at: &str) -> String {
     let path = question.path();
     format!(
-        "{path} records what an investigation of this question about this repository found:\n\n{}\n\nThe repository changed since. Find out again only what these claims say, and add what holds now to {path}. Change no other file.\n\n{}\n\nNo other claim's evidence was found to have changed, so do not look into those again.\n- Keep all that the record holds word for word, the claims above included, and its `question` and `commit` too.\n- For each claim above, write what holds now as a new claim beside it, with a name of its own and `replaces` naming the old one. When it still holds and only its evidence changed, the new claim says the same with new evidence. When you cannot find out what holds now, an [[unknown]] with `replaces` takes its place.\n- Take all new evidence from commit {at}, and give each new claim that has evidence `at = \"{at}\"`.\n- Rest a new inferred claim on claims that still stand, never on a replaced one.\n- Where a claim cites a record that has replaced what it cites, cite what replaced it, with {at} as the citation's `commit`.\n\n{}\n\nThe format, in a record about another repository whose claims were replaced:\n\n```toml\n{RENEWED_EXAMPLE}```",
+        "{path} records what an investigation of this question about this repository found:\n\n{}\n\nThe repository changed since. Find out again only what these claims say, and add what holds now to {path}. Change no other file.\n\n{}\n\nNo other claim's evidence was found to have changed, so do not look into those again.\n- Keep all that the record holds word for word, the claims above included, and its `question` and `commit` too.\n- For each claim above, write what holds now as a new claim beside it, with a name of its own and `replaces` naming the old one. When it still holds and only its evidence changed, the new claim says the same with new evidence. When you cannot find out what holds now, an [[unknown]] with `replaces` takes its place.\n- Take all new evidence from commit {at}, and give each new claim that has evidence `at = \"{at}\"`.\n- Rest a new inferred claim on claims that still stand, never on a replaced one.\n- Where a claim cites a record that has replaced what it cites, cite what replaced it, with {at} as the citation's `commit`.\n- Where the cited record holds no claim that replaced what a claim cites, do not cite that again: write a claim with evidence of its own from this repository, or an [[unknown]] when you cannot find out what holds now.\n\n{}\n\nThe format, in a record about another repository whose claims were replaced:\n\n```toml\n{RENEWED_EXAMPLE}```",
         question.asks,
         claims_shown(due),
         searches_help(),

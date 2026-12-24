@@ -120,7 +120,8 @@ impl<'r> Drift<'r> {
         let lines: Vec<&str> = lines.lines().collect();
         let by = match self.lost_by(own, quote) {
             Ok(Some(change)) => format!("Changed by {change}"),
-            Ok(None) | Err(_) => format!("No one commit between {own} and there changed them"),
+            Ok(None) => format!("No one commit between {own} and there changed them"),
+            Err(error) => format!("The commit that changed them could not be looked up: {error:#}"),
         };
         Ok(Some(format!(
             "{path} no longer holds the lines it quotes:\n{}\n{by}",
@@ -130,10 +131,9 @@ impl<'r> Drift<'r> {
 
     fn lost_by(&self, own: &str, quote: &Quote) -> anyhow::Result<Option<String>> {
         let holds = |commit: &str| -> anyhow::Result<bool> {
-            Ok(match Snapshot::at(self.root, commit)? {
-                Some(snapshot) => quoted(&snapshot, quote)?.is_none(),
-                None => false,
-            })
+            let snapshot = Snapshot::at(self.root, commit)?
+                .ok_or_else(|| anyhow::anyhow!("{commit} is no commit in this repository"))?;
+            Ok(quoted(&snapshot, quote)?.is_none())
         };
         for change in self.tip.changes_since(own, &quote.path)? {
             if change.parents.is_empty() || holds(&change.commit)? {

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use wf::anyhow::{self, Context};
-use wf::{Hand, NewUnit, On, SignedDuration, Unit, UnitId, UnitState, json};
+use wf::{Hand, NewUnit, SignedDuration, Unit, UnitId, UnitState, json};
 
 use crate::drift::{Drift, DueClaim, Reads, due};
 use crate::question::{KIND, Question};
@@ -18,7 +18,7 @@ const REMOTE: &str = "origin";
 struct DueRecord {
     path: String,
     question: Question,
-    waits_for: Vec<String>,
+    cites_due: Vec<String>,
 }
 
 pub fn ask_again(hand: &mut Hand<'_>) -> Result<(), String> {
@@ -112,7 +112,7 @@ fn fetched_tip(root: &Path) -> anyhow::Result<String> {
 }
 
 fn due_record(path: String, record: &Record, due: Vec<DueClaim>) -> DueRecord {
-    let waits_for = record
+    let cites_due = record
         .cited
         .iter()
         .filter(|cited| cited.record != path && due.iter().any(|due| due.claim == cited.name))
@@ -127,8 +127,9 @@ fn due_record(path: String, record: &Record, due: Vec<DueClaim>) -> DueRecord {
             asks: asks.join(" "),
             splits_into: Vec::new(),
             asks_again: due,
+            waits_for: Vec::new(),
         },
-        waits_for,
+        cites_due,
     }
 }
 
@@ -138,7 +139,7 @@ fn next_to_file(to_file: &[DueRecord]) -> usize {
         .position(|record| {
             !to_file
                 .iter()
-                .any(|other| record.waits_for.contains(&other.path))
+                .any(|other| record.cites_due.contains(&other.path))
         })
         .unwrap_or(0)
 }
@@ -151,15 +152,18 @@ fn file(
     let DueRecord {
         path,
         question,
-        waits_for,
+        cites_due,
     } = record;
-    let mut needs: Vec<UnitId> = waits_for
+    let mut waits_for: Vec<UnitId> = cites_due
         .iter()
         .filter_map(|cited| open.get(cited).copied())
         .collect();
-    needs.sort();
-    needs.dedup();
-    let needs: Vec<On> = needs.into_iter().map(On::Unit).collect();
+    waits_for.sort();
+    waits_for.dedup();
+    let question = Question {
+        waits_for,
+        ..question.clone()
+    };
     let changed: Vec<String> = question
         .asks_again
         .iter()
@@ -176,7 +180,6 @@ fn file(
             ),
             kind: KIND,
             payload: Some(&json!(question)),
-            needs: &needs,
             ..NewUnit::default()
         },
         now,

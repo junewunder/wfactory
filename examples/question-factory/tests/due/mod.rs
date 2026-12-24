@@ -188,6 +188,23 @@ fn a_change_made_on_a_merged_branch_is_named_and_not_its_merge() {
 }
 
 #[test]
+fn a_changed_quote_whose_commit_cannot_be_looked_up_says_so_and_not_that_there_is_none() {
+    let mut world = World::new();
+    world.land("till", &quote("calls", "src/till.rs", CALL));
+    let costs = |cents: &str| TILL.replace("(0)", &format!("({cents})"));
+    world.change("src/till.rs", &costs("1"), "costs 1");
+    let blob = world.git(&["rev-parse", "HEAD:src/till.rs"]);
+    world.change("src/till.rs", &costs("2"), "costs 2");
+    says(&world.read("till"), "calls", &["costs 1"]);
+    let object = world.repo.join(".git/objects").join(&blob[..2]);
+    std::fs::remove_file(object.join(&blob[2..])).unwrap();
+    let read = world.read("till");
+    reads(&read, &[("calls", "due")]);
+    says(&read, "calls", &["could not be looked up: git cat-file"]);
+    assert!(!read["calls"].1.contains("No one commit"), "{read:#?}");
+}
+
+#[test]
 fn a_claim_of_absence_is_due_when_its_search_finds_something_or_has_nowhere_to_look() {
     let mut world = World::new();
     let absent = [

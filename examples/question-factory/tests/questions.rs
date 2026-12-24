@@ -553,3 +553,37 @@ fn a_record_that_cites_a_due_claim_waits_until_the_record_it_cites_has_answered_
     );
     assert_eq!(shop.asks_again(), 0);
 }
+
+#[test]
+fn a_question_that_waits_for_a_dropped_one_is_worked_and_told_to_find_its_own_evidence() {
+    for dropped_while_waited_for in [false, true] {
+        let shop = Shop::new(&[
+            ("till.1", &till()),
+            ("bad-prices.1", &record(ASKS, &zero())),
+        ]);
+        shop.ask(&["till"]);
+        let changed = shop.change("src/till.rs", TILL_NOW);
+        assert_eq!(shop.asks_again(), 2);
+        assert_eq!(shop.unit(4)["payload"]["waits_for"], json!([3]));
+        if dropped_while_waited_for {
+            std::fs::write(shop.root.join("script/till.cant"), "no way to tell").unwrap();
+            shop.work();
+            assert_eq!(shop.states(), ["done", "done", "stuck", "waiting"]);
+            assert_eq!(shop.sessions("bad-prices"), 1);
+        }
+        shop.factory(&["tracker", "drop", "3", "--note", "it does not matter"]);
+        let kept = git(&shop.origin, &["show", "main:questions/bad-prices.toml"]);
+        let whole = format!("{kept}\n{}", zero_now(&changed));
+        std::fs::write(shop.root.join("script/bad-prices.2"), whole).unwrap();
+        shop.work();
+        assert_eq!(shop.states(), ["done", "done", "dropped", "done"]);
+        let told = shop.seen("bad-prices.session.2");
+        assert!(
+            told.contains("write a claim with evidence of its own"),
+            "{told}"
+        );
+        let (_, landed) = shop.landed("bad-prices");
+        assert_eq!(landed["observed"][0]["name"].as_str(), Some("one"));
+        assert_eq!(shop.asks_again(), 0);
+    }
+}
