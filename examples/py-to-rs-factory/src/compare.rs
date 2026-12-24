@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use crate::committed::Committed;
 use crate::record;
+use crate::rulings_said::{RULINGS, read_rulings, said_of};
 use crate::{
-    AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered, Recording,
-    SearchEnd, Shrunk, Verdict, read_input, written_input,
+    Applied, AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered,
+    Recording, Ruled, Rulings, SearchEnd, Shrunk, Verdict, read_input, written_input,
 };
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
@@ -19,7 +20,7 @@ pub const SEED: &str = "seed";
 pub const LIBRARY_AT: &str = "library-at";
 pub const RECORDING_AT: &str = "recording-at";
 const DRAWN_WITH_SEED: &str = "drawn with the seed ";
-const DRAWN: usize = 300;
+pub const DRAWN: usize = 300;
 const TRIES: &str = "tries";
 pub const MOST_TRIES: usize = 1000;
 const DIFFERENT: u8 = 1;
@@ -29,8 +30,9 @@ const NOT_COMPARED: [&str; 3] = [
     "printed output",
     "changes to the arguments",
 ];
-const VALUE_SHOWN_CHARACTERS: usize = 190;
+pub const VALUE_SHOWN_CHARACTERS: usize = 190;
 const REASON_SHOWN_CHARACTERS: usize = 120;
+const RULED_ON_ALONE: &str = "the owner ruled on this input alone";
 const SHOWN_BEFORE_THE_DIFFERENCE: usize = 80;
 pub const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 
@@ -102,6 +104,15 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser(value_parser!(u64))
                     .help("Ask both on inputs drawn from the seed as record draws them, leaving out those the original answers differently when asked twice. A port written before the seed was drawn cannot hold the answers"),
             )
+            .arg(
+                Arg::new(RULINGS)
+                    .long(RULINGS)
+                    .value_name("FILE")
+                    .requires("port")
+                    .conflicts_with("inputs")
+                    .value_parser(value_parser!(PathBuf))
+                    .help("Want the owner's answer in place of the original's for each input this file rules on, and say first which rulings were applied. With a recording, a ruled input it does not hold is asked too. When the last ruling waives the function, nothing is compared and the exit code is 0. A ruling made before the function's source changed still counts and is said to need confirmation. No file means no ruling"),
+            )
             .group(
                 ArgGroup::new("asked")
                     .args(["inputs", "recording", FOUND, SEED])
@@ -128,7 +139,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("COUNT")
                     .default_value(MOST_TRIES.to_string())
                     .value_parser(value_parser!(usize))
-                    .help("How many smaller inputs to try for each difference shown, on both sides. The smallest found is printed beside it. It differs in the same way and is one the argument types cover, within bounds such as Annotated[int, Ge(1)]"),
+                    .help("How many smaller inputs to try for each difference shown, on both sides. The smallest found is printed beside it. It differs in the same way and is one the argument types cover, within bounds such as Annotated[int, Ge(1)]. An input the owner ruled on is never one of them, and a difference on such an input is shown alone"),
             ),
         COULD_NOT_RUN,
         run,
@@ -195,8 +206,38 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         module,
         function,
     };
+    let name = format!("{module}:{function}");
+    let rulings = read_rulings(matches.get_one::<PathBuf>(RULINGS), &name)?;
+    let unconfirmed: Vec<i64> = match rulings.rulings.is_empty() {
+        true => Vec::new(),
+        false => {
+            let library = bench
+                .describe_what_parses(original.library)
+                .map_err(anyhow::Error::msg)?;
+            let rulings = rulings.rulings.iter();
+            rulings
+                .filter(|ruling| ruling.needs_confirmation(&name, &library))
+                .map(|ruling| ruling.question)
+                .collect()
+        }
+    };
+    if let Some(waiver) = rulings.waiver() {
+        let said = said_of(&name, &[], &unconfirmed);
+        hand.show(
+            &format!(
+                "{said}waived: the owner waived {name} (q:{}), so nothing was compared: {:?}",
+                waiver.question, waiver.words
+            ),
+            &json!({
+                "verdict": "waived",
+                "question": waiver.question,
+                "words": waiver.words,
+                "needs_confirmation": unconfirmed,
+            }),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let (asked, port, verdict) = if let Some(path) = matches.get_one::<PathBuf>("recording") {
-        let name = format!("{module}:{function}");
         let recording_at = matches.get_one::<String>(RECORDING_AT);
         let recording = read_recording(path, recording_at, &name, library)?;
         let asked = Asked {
@@ -222,8 +263,9 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             )?;
             return Ok(ExitCode::SUCCESS);
         };
-        let verdict = bench.judge_as_recorded(function, port, recording.cases);
-        (asked, port, verdict)
+        let Ruled { cases, applied } = rulings.over_and_beyond(recording.cases);
+        let asked = asked.ruled(cases.len(), applied);
+        (asked, port, bench.judge_as_recorded(function, port, cases))
     } else if let Some(found) = matches.get_one::<PathBuf>(FOUND) {
         let cases = match found_cases(&bench, &original, found)? {
             Ok(cases) => cases,
@@ -242,12 +284,14 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             )?;
             return Ok(ExitCode::SUCCESS);
         }
-        let asked = Asked::all(cases.len(), "found cases");
+        let Ruled { cases, applied } = rulings.over(cases);
+        let asked = Asked::all(cases.len(), "found cases").ruled(cases.len(), applied);
         let port = path("port")?;
         (asked, port, bench.judge_as_recorded(function, port, cases))
     } else if let Some(seed) = matches.get_one::<u64>(SEED) {
         let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
-        let asked = Asked::drawn(cases.len(), unstable, *seed);
+        let Ruled { cases, applied } = rulings.over(cases);
+        let asked = Asked::drawn(cases.len(), unstable, *seed).ruled(cases.len(), applied);
         let port = path("port")?;
         (asked, port, bench.judge_as_recorded(function, port, cases))
     } else {
@@ -268,7 +312,8 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             asked: answered,
         } => {
             let most_tries = *matches.get_one(TRIES).unwrap_or(&MOST_TRIES);
-            let smaller = Smaller::than(&bench, original, port, &first, &later, most_tries);
+            let smaller =
+                Smaller::than(&bench, original, port, &rulings, &first, &later, most_tries);
             (
                 ExitCode::from(DIFFERENT),
                 asked.describe(&first, &later, answered, &smaller),
@@ -307,8 +352,13 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         ));
     }
     json["not_compared"] = json!(not_compared);
+    if !rulings.rulings.is_empty() {
+        json["rulings"] = json!(asked.applied);
+        json["needs_confirmation"] = json!(unconfirmed);
+    }
+    let said = said_of(&name, &asked.applied, &unconfirmed);
     hand.show(
-        &format!("not compared: {}\n{human}", not_compared.join(", ")),
+        &format!("{said}not compared: {}\n{human}", not_compared.join(", ")),
         &json,
     )?;
     Ok(exit_code)
@@ -320,6 +370,7 @@ pub struct Asked {
     from: &'static str,
     lines_before: usize,
     seed: Option<u64>,
+    applied: Vec<Applied>,
 }
 
 impl Asked {
@@ -330,7 +381,20 @@ impl Asked {
             from,
             lines_before: 0,
             seed: None,
+            applied: Vec::new(),
         }
+    }
+
+    pub fn ruled(self, count: usize, applied: Vec<Applied>) -> Asked {
+        Asked {
+            count,
+            applied,
+            ..self
+        }
+    }
+
+    fn ruling_on(&self, input: &str) -> Option<&Applied> {
+        self.applied.iter().find(|ruled| ruled.input == input)
     }
 
     pub fn drawn(count: usize, unstable: usize, seed: u64) -> Asked {
@@ -390,6 +454,7 @@ impl Smaller {
         bench: &Bench,
         original: Original<'_>,
         port: &Path,
+        rulings: &Rulings,
         first: &Difference,
         later: &[Difference],
         most_tries: usize,
@@ -400,7 +465,7 @@ impl Smaller {
                 .function(original.module, original.function)?
                 .takes()?;
             takes.truncate(first.input.split('\t').count());
-            let mut shrinker = bench.shrinker(original, port, takes)?;
+            let mut shrinker = bench.shrinker(original, port, takes, rulings)?;
             Ok(std::iter::once(first)
                 .chain(later.last())
                 .map(|difference| shrinker.shrink(difference, most_tries))
@@ -418,9 +483,13 @@ impl Smaller {
             Smaller::Tried(shrunk) => shrunk
                 .iter()
                 .map(|shrunk| {
+                    let wanted = match shrunk.end {
+                        SearchEnd::OwnerRuledOnIt => "ruled",
+                        _ => "original",
+                    };
                     json!({
                         "input": shrunk.input,
-                        "original": shrunk.original,
+                        wanted: shrunk.original,
                         "port": shrunk.port,
                         "smaller": shrunk.is_smaller,
                         "tries": shrunk.tries,
@@ -435,12 +504,16 @@ impl Smaller {
 fn stopped(shrunk: &Shrunk) -> Option<String> {
     match &shrunk.end {
         SearchEnd::NothingSmallerDiffers => None,
+        SearchEnd::OwnerRuledOnIt => Some(String::from(RULED_ON_ALONE)),
         SearchEnd::AtTheLimit => Some(String::from("that is the limit")),
         SearchEnd::GaveUp { why } => Some(excerpt(why, 0, REASON_SHOWN_CHARACTERS)),
     }
 }
 
 fn shown_smaller(shrunk: &Shrunk, which: &str) -> String {
+    if shrunk.end == SearchEnd::OwnerRuledOnIt {
+        return format!("no input smaller than the {which} was tried: {RULED_ON_ALONE}");
+    }
     let stopped = stopped(shrunk).map_or_else(String::new, |why| {
         format!(". The search stopped there, so a smaller one may exist: {why}")
     });
@@ -451,7 +524,7 @@ fn shown_smaller(shrunk: &Shrunk, which: &str) -> String {
         ),
         true => format!(
             "the smallest found that differs like the {which}, in {tries} tries{stopped}\n{}",
-            shown_answers(&shrunk.input, &shrunk.original, &shrunk.port)
+            shown_answers(&shrunk.input, "original:", &shrunk.original, &shrunk.port)
         ),
     }
 }
@@ -694,20 +767,29 @@ fn shown(difference: &Difference, asked: &Asked) -> String {
         original,
         port,
     } = difference;
-    format!(
-        "on line {} of the {}\n{}",
-        asked.lines_before + input_number,
-        asked.from,
-        shown_answers(input, original, port)
-    )
+    let (at, wanted) = match asked.ruling_on(input) {
+        Some(ruled) => (
+            format!("on an input the owner ruled on (q:{})", ruled.question),
+            "ruled:   ",
+        ),
+        None => (
+            format!(
+                "on line {} of the {}",
+                asked.lines_before + input_number,
+                asked.from
+            ),
+            "original:",
+        ),
+    };
+    format!("{at}\n{}", shown_answers(input, wanted, original, port))
 }
 
-fn shown_answers(input: &str, original: &str, port: &str) -> String {
-    let from = shown_from(original, port);
+fn shown_answers(input: &str, wanted: &str, answer: &str, port: &str) -> String {
+    let from = shown_from(answer, port);
     format!(
-        "  input:    {}\n  original: {}\n  port:     {}",
+        "  input:    {}\n  {wanted} {}\n  port:     {}",
         excerpt(input, 0, VALUE_SHOWN_CHARACTERS),
-        excerpt(original, from, VALUE_SHOWN_CHARACTERS),
+        excerpt(answer, from, VALUE_SHOWN_CHARACTERS),
         excerpt(port, from, VALUE_SHOWN_CHARACTERS)
     )
 }
@@ -727,6 +809,14 @@ pub fn excerpt(text: &str, from: usize, most: usize) -> String {
 }
 
 fn as_json(difference: &Difference, asked: &Asked) -> Value {
+    if let Some(ruled) = asked.ruling_on(&difference.input) {
+        return json!({
+            "question": ruled.question,
+            "input": difference.input,
+            "ruled": ruled.ruled,
+            "port": difference.port,
+        });
+    }
     json!({
         "line": asked.lines_before + difference.input_number,
         "input": difference.input,

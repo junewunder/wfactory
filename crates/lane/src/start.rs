@@ -11,8 +11,8 @@ use tracker::{On, Stands, UnitId, Woke};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::{HowItRan, Ran, Run};
 use crate::session_jobs::may_start_limits_of;
-use crate::tools::past_its_limit;
-use crate::work::{SessionJobTag, StepTag, attempt_of_job};
+use crate::tools::{SESSION_ENDED, past_its_limit};
+use crate::work::{SessionCopyTag, SessionJobTag, StepTag, attempt_of_job};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Fence, LANE_ACTOR, Stop, Watched};
 
@@ -200,6 +200,18 @@ impl StopAndWait<'_> {
         Err(Error::StillRunning {
             jobs: still.iter().map(|job| job.0).collect(),
         })
+    }
+
+    pub(crate) fn copies_of(&mut self, session: (UnitId, u32, i64)) -> Result<bool, Error> {
+        let started = Jobs::new(self.store, self.os)
+            .tagged_from(&SessionCopyTag::of_session(session))?
+            .into_iter()
+            .filter(|job| !job.state.is_final())
+            .map(|job| job.id)
+            .collect();
+        let (unit, attempt, _) = session;
+        let still = self.stop_and_wait(unit, attempt, started, SESSION_ENDED)?;
+        Ok(still.is_empty())
     }
 
     fn stop_and_wait(

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{FUNCTIONS, seed};
+use py_to_rs_factory::{Bench, FUNCTIONS, Ruling, Rulings, Wants, seed, short_source};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -13,6 +13,7 @@ const PAGE_COUNT: &str = "catalogue.page_count:page_count";
 const PRICE_EACH: &str = "catalogue.price_each:price_each";
 const COST_PER_PAGE: &str = "catalogue.cost_per_page:cost_per_page";
 const TEXT_KEY: &str = "catalogue.text_key:text_key";
+const DAYS_SINCE: &str = "catalogue.days_since:days_since";
 const PARENT: usize = 1;
 const A_LANE_HAS_LOOKED: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(50);
@@ -139,6 +140,28 @@ impl World {
         assert_ne!(changed, source);
         std::fs::write(path, changed).unwrap();
         self.answer(PAGE_COUNT, &right(PAGE_COUNT).replace(FILLED, "items"));
+    }
+
+    fn waive(&self, function: &str, words: &str) {
+        let library = Bench::default().describe(&self.repo.join("src")).unwrap();
+        let described = library
+            .functions
+            .iter()
+            .find(|described| described.original() == function)
+            .unwrap();
+        let mut rulings = Rulings::none(function);
+        rulings.add(Ruling {
+            question: 7,
+            source: short_source(&described.source),
+            chose: String::from("No port"),
+            words: String::from(words),
+            wants: Wants::Waived,
+        });
+        let folder = self.repo.join("rulings");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(function.replace(':', "."));
+        std::fs::write(file, rulings.written().unwrap()).unwrap();
+        self.push("the owner waived a function");
     }
 
     fn write_script(&self, name: &str, script: &str) {
@@ -280,14 +303,39 @@ impl World {
 
     #[track_caller]
     fn finish(&self) -> String {
+        self.ends("done")
+    }
+
+    #[track_caller]
+    fn ends_with_open_lines(&self) -> String {
+        self.ends("stuck")
+    }
+
+    #[track_caller]
+    fn ends(&self, state: &str) -> String {
         for _ in 0..12 {
-            if self.state(PARENT) == "done" {
-                return self.unit(PARENT).to_string();
+            let now = self.state(PARENT);
+            if now == "done" || now == "stuck" {
+                assert_eq!(now, state, "{}", self.unit(PARENT));
+                return self.note();
             }
             self.lane();
             self.lander();
         }
-        panic!("the parent did not finish: {}", self.unit(PARENT));
+        panic!("the parent did not end: {}", self.unit(PARENT));
+    }
+
+    fn note(&self) -> String {
+        let shown = self.unit(PARENT);
+        let last = shown["transitions"].as_array().unwrap().last().unwrap();
+        String::from(last["note"].as_str().unwrap())
+    }
+
+    fn ledger(&self, args: &[&str]) -> String {
+        let output = self.command(&[args, &["ledger"]].concat()).output();
+        let output = output.unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
     }
 
     fn landed(&self, path: &str) -> String {
@@ -360,7 +408,7 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     world.lander();
     world.ends_once(spare, "both callees landed and their caller can start");
 
-    let finished = world.finish();
+    let ended = world.ends_with_open_lines();
     assert_eq!(
         world.refused_landings(),
         0,
@@ -376,15 +424,13 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
         assert!(told.contains(&format!("`{callee}` in {}", port_of(callee))));
     }
     for named in [
-        "catalogue.today:today: not understood at line 5",
-        "catalogue.doubled:doubled: its argument count has no type",
+        "open: catalogue.today:today: not understood at line 5",
+        "open: catalogue.doubled:doubled: its argument count has no type",
         "it is bound more than once, at lines 8, 12",
-        "\\n- catalogue.halved:halved: ",
+        "open: catalogue.halved:halved: ",
+        "open: catalogue.halved:HALF: it is bound to a value and defines no function",
     ] {
-        assert!(finished.contains(named), "{finished}");
-    }
-    for value in ["catalogue.halved:HALF", "catalogue.halved:QUARTER"] {
-        assert!(!finished.contains(value), "{finished}");
+        assert!(ended.contains(named), "{ended}");
     }
 }
 
@@ -421,10 +467,10 @@ fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_no
     world.let_go("python");
 
     let finished = world.finish();
-    assert!(
-        finished.contains(&format!("ported {PAGE_COUNT}, {TEXT_KEY}")),
-        "{finished}"
-    );
+    for function in [PAGE_COUNT, TEXT_KEY] {
+        let proven = format!("proven: {function}\n");
+        assert!(finished.contains(&proven), "{finished}");
+    }
     assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
     assert_eq!(world.units().len(), 4);
     for unit in world.units() {
@@ -521,16 +567,115 @@ fn a_parent_given_another_priority_and_label_while_it_waits_carries_on() {
 }
 
 #[test]
+fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_is_ported() {
+    let world = World::of(&[PAGE_COUNT, PRICE_EACH, COST_PER_PAGE], &[]);
+    world.waive(PRICE_EACH, "the shop prices by hand");
+    let finished = world.finish();
+    assert_eq!(world.asked(), [COST_PER_PAGE, PAGE_COUNT]);
+    let waived = format!("waived: {PRICE_EACH}: by the owner (q:7): \"the shop prices by hand\"\n");
+    assert!(finished.contains(&waived), "{finished}");
+    let told = std::fs::read_to_string(world.root.join(format!("prompt {COST_PER_PAGE}")));
+    assert!(
+        told.unwrap()
+            .contains("one the owner waived has no port. The port")
+    );
+}
+
+#[test]
+fn a_function_whose_waiver_is_taken_out_after_its_unit_ended_is_open_without_a_port() {
+    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[]);
+    world.waive(PAGE_COUNT, "the shop counts by hand");
+    world.recorded_and_ports_filed();
+    let ports_ended = || {
+        let units = world.units();
+        let mut ports = units.iter().filter(|unit| unit["kind"] == "port");
+        ports.all(|unit| unit["state"] == "done")
+    };
+    for _ in 0..6 {
+        if !ports_ended() {
+            world.lane();
+            world.lander();
+        }
+    }
+    assert!(ports_ended());
+    assert_ne!(world.state(PARENT), "done");
+    let ruling = format!("rulings/{}", PAGE_COUNT.replace(':', "."));
+    std::fs::remove_file(world.repo.join(ruling)).unwrap();
+    world.push("the owner took the waiver out");
+
+    let ended = world.ends_with_open_lines();
+    assert_eq!(world.asked(), [TEXT_KEY]);
+    let missing = format!(
+        "open: {PAGE_COUNT}: no port has landed: there is no {}\n",
+        port_of(PAGE_COUNT)
+    );
+    assert!(ended.contains(&missing), "{ended}");
+    assert!(ended.contains(&format!("proven: {TEXT_KEY}\n")), "{ended}");
+}
+
+#[test]
 fn a_function_that_was_not_recorded_is_named_with_the_unit_whose_note_says_why() {
     let listed = "def boxed(count: int) -> int:\n    return [count]\n";
     let world = World::of(&[PAGE_COUNT], &[("src/catalogue/boxed.py", listed)]);
-    let finished = world.finish();
+    let ended = world.ends_with_open_lines();
     assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
-    let named = "catalogue.boxed:boxed: recording it gave no recording to port by: ";
-    assert!(finished.contains(named), "{finished}");
-    let (_, after) = finished.split_once("; the note of unit ").unwrap();
-    let (id, _) = after.split_once(' ').unwrap();
+    let open = "open: catalogue.boxed:boxed: it is not recorded: there is no recorded/";
+    assert!(ended.contains(open), "{ended}");
+    let (_, after) = ended.split_once("\nthe note of unit ").unwrap();
+    let (id, rest) = after.split_once(' ').unwrap();
+    assert_eq!(rest, "says how recording catalogue.boxed:boxed went");
     let recorder = world.unit(id.parse().unwrap()).to_string();
     let why = "not recorded: catalogue.boxed:boxed: the original ended without an answer";
     assert!(recorder.contains(why), "{recorder}");
+}
+
+#[test]
+fn with_every_child_done_and_the_function_that_reads_the_clock_unported_the_parent_does_not_finish()
+{
+    let clock = const { &FUNCTIONS }
+        .iter()
+        .find(|known| known.name == name_of(DAYS_SINCE))
+        .unwrap();
+    let world = World::of(&[PAGE_COUNT], &[(&source_of(DAYS_SINCE), clock.source)]);
+    let ended = world.ends_with_open_lines();
+    for child in world.units().iter().filter(|unit| unit["id"] != PARENT) {
+        assert_eq!(child["state"], "done", "{child}");
+    }
+    assert!(
+        ended.contains(&format!("open: {DAYS_SINCE}: not understood at line 6")),
+        "{ended}"
+    );
+
+    let said = world.ledger(&[]);
+    assert_eq!(ended, format!("can't: {}", said.trim_end()));
+    let json: Value = serde_json::from_str(&world.ledger(&["--json"])).unwrap();
+    let lines: Vec<String> = json["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            let text = |field: &str| line[field].as_str().unwrap().to_owned();
+            let why = line["why"].as_str().map(|why| format!(": {why}"));
+            format!(
+                "{}: {}{}",
+                text("standing"),
+                text("name"),
+                why.unwrap_or_default()
+            )
+        })
+        .collect();
+    let (shown, totals) = said.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(lines, shown.lines().collect::<Vec<_>>());
+    assert_eq!(lines.len(), 2);
+    let commit = json["commit"].as_str().unwrap();
+    assert_eq!(totals, format!("at {commit}: 1 open, 0 waived, 1 proven"));
+
+    world.waive(DAYS_SINCE, "nobody asks how old a day is");
+    world.json(&["tracker", "requeue", "1", "--note", "waived"]);
+    let finished = world.finish();
+    assert!(
+        finished.contains(&format!("waived: {DAYS_SINCE}: by the owner (q:7)")),
+        "{finished}"
+    );
+    assert_eq!(world.asked(), [PAGE_COUNT]);
 }

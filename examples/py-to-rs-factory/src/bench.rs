@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -17,6 +18,8 @@ const ASK_THE_ORIGINAL: &str = include_str!("../drivers/original.py");
 const CLOCK: &str = include_str!("../drivers/clock.rs");
 const LATER: Duration = Duration::from_secs(500 * 24 * 60 * 60 + 5 * 60 * 60 + 7 * 60 + 11);
 const RAISES: &str = "raises ";
+const SAYS_ITS_ANSWERS: &str = "answers";
+const SAYS_THE_RAISES_IT_REACHED: &str = "raises";
 pub(crate) const GAVE_NO_ANSWER: &str = "gave no answer";
 const STDERR: &str = "stderr";
 const STDERR_SHOWN_CHARACTERS: usize = 600;
@@ -46,6 +49,13 @@ pub struct Difference {
 pub struct Case {
     pub input: Vec<Exchanged>,
     pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RaisedAt {
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +118,25 @@ impl Default for Bench {
             rustc: PathBuf::from("rustc"),
             scratch_in: std::env::temp_dir(),
             answers_within: Duration::from_secs(10),
+        }
+    }
+}
+
+impl RaisedAt {
+    fn read(written: &str) -> Option<RaisedAt> {
+        let (line, rest) = written.split_once(':')?;
+        let (column, file) = rest.split_once(':')?;
+        Some(RaisedAt {
+            file: String::from(file),
+            line: line.parse().ok()?,
+            column: column.parse().ok()?,
+        })
+    }
+
+    fn read_all(said: &str) -> Option<Vec<RaisedAt>> {
+        match Exchanged::read(said)? {
+            Exchanged::Text(raised) => raised.lines().map(RaisedAt::read).collect(),
+            _ => None,
         }
     }
 }
@@ -229,6 +258,28 @@ impl Bench {
             true => AskedAgain::Changed(changed),
             false => AskedAgain::Unstable(unstable),
         })
+    }
+
+    pub fn raises_reached(
+        &self,
+        original: &Original<'_>,
+        cases: &[Case],
+    ) -> Result<BTreeSet<RaisedAt>, String> {
+        let scratch = self.scratch()?;
+        let mut side =
+            self.start_the_original(scratch.path(), original, 0, SAYS_THE_RAISES_IT_REACHED)?;
+        side.answers_within(self.answers_within)?;
+        let mut reached = BTreeSet::new();
+        for Case { input, .. } in cases {
+            let input = written_input(input);
+            let said = side
+                .ask(&input)
+                .map_err(|silence| format!("the original {silence}, on the input {input}"))?;
+            let raised = RaisedAt::read_all(&said)
+                .ok_or_else(|| format!("{said:?} does not say which raises {input} reached"))?;
+            reached.extend(raised);
+        }
+        Ok(reached)
     }
 
     fn every_answer(
@@ -361,6 +412,16 @@ impl Bench {
         original: &Original<'_>,
         run: u32,
     ) -> Result<Side, String> {
+        self.start_the_original(scratch, original, run, SAYS_ITS_ANSWERS)
+    }
+
+    fn start_the_original(
+        &self,
+        scratch: &Path,
+        original: &Original<'_>,
+        run: u32,
+        says: &str,
+    ) -> Result<Side, String> {
         let library = original
             .library
             .canonicalize()
@@ -373,7 +434,8 @@ impl Bench {
             .args(["-P", "-s", "-B", "ask.py"])
             .arg(library)
             .args([original.module, original.function])
-            .arg(ahead.as_secs().to_string());
+            .arg(ahead.as_secs().to_string())
+            .arg(says);
         for (name, _) in std::env::vars_os() {
             if name.as_encoded_bytes().starts_with(b"PYTHON") {
                 python.env_remove(name);

@@ -7,6 +7,7 @@ use crate::bench::{
 };
 use crate::draw::{Kind, Plain};
 use crate::exchange::{Exchanged, read_input, written_input};
+use crate::rulings::Rulings;
 
 const PORT_FOLDER: &str = "shrinks";
 const LARGEST_WITH_EVERY_WHOLE_BELOW: f64 = 9_007_199_254_740_992.0;
@@ -14,6 +15,7 @@ const LARGEST_WITH_EVERY_WHOLE_BELOW: f64 = 9_007_199_254_740_992.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchEnd {
     NothingSmallerDiffers,
+    OwnerRuledOnIt,
     AtTheLimit,
     GaveUp { why: String },
 }
@@ -30,6 +32,7 @@ pub struct Shrunk {
 
 pub struct Shrinker<'a> {
     takes: Vec<Kind>,
+    rulings: &'a Rulings,
     sides: Sides<'a>,
 }
 
@@ -39,6 +42,7 @@ impl Bench {
         original: Original<'a>,
         port: &Path,
         takes: Vec<Kind>,
+        rulings: &'a Rulings,
     ) -> Result<Shrinker<'a>, String> {
         let scratch = self.scratch()?;
         let program = folder_in(scratch.path(), PORT_FOLDER)?;
@@ -48,6 +52,7 @@ impl Bench {
         }
         Ok(Shrinker {
             takes,
+            rulings,
             sides: Sides {
                 bench: self,
                 original,
@@ -66,6 +71,7 @@ impl Shrinker<'_> {
     pub fn shrink(&mut self, difference: &Difference, most_tries: usize) -> Shrunk {
         let mut search = Search {
             sides: &mut self.sides,
+            rulings: self.rulings,
             fault: Fault {
                 original: way_of(&difference.original),
                 port: way_of(&difference.port),
@@ -75,11 +81,14 @@ impl Shrinker<'_> {
             tried: BTreeSet::new(),
             most_tries,
         };
-        let end = match difference.port.starts_with(GAVE_NO_ANSWER) {
-            true => SearchEnd::GaveUp {
+        let end = if self.rulings.cover(&difference.input) {
+            SearchEnd::OwnerRuledOnIt
+        } else if difference.port.starts_with(GAVE_NO_ANSWER) {
+            SearchEnd::GaveUp {
                 why: String::from("a smaller input could take the port as long"),
-            },
-            false => search.every_argument(&self.takes),
+            }
+        } else {
+            search.every_argument(&self.takes)
         };
         let tries = search.tried.len();
         let is_smaller = search.found.is_some();
@@ -203,6 +212,7 @@ impl Sides<'_> {
 
 struct Search<'s, 'a> {
     sides: &'s mut Sides<'a>,
+    rulings: &'a Rulings,
     fault: Fault,
     input: Vec<Exchanged>,
     found: Option<Answers>,
@@ -251,7 +261,7 @@ impl Search<'_, '_> {
         let mut input = self.input.clone();
         input[at] = value;
         let written = written_input(&input);
-        if self.tried.contains(&written) {
+        if self.tried.contains(&written) || self.rulings.cover(&written) {
             return Ok(false);
         }
         if self.tried.len() == self.most_tries {

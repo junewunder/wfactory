@@ -1,6 +1,7 @@
 mod add;
 mod claim;
 mod drop;
+mod exempt;
 mod label;
 mod list;
 mod needs;
@@ -24,6 +25,7 @@ use crate::like::Given;
 use add::add;
 use claim::{claim, escalate, finish, release, renew};
 use drop::drop_unit;
+use exempt::{exempt, unexempt};
 use label::label;
 use list::list;
 use needs::{need, unneed};
@@ -80,6 +82,8 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
         }
         TrackerCommand::Label { id, changes } => label(UnitId(*id), changes, call),
         TrackerCommand::Prioritize { id, priority, .. } => prioritize(UnitId(*id), *priority, call),
+        TrackerCommand::Exempt { which, .. } => exempt(which, call),
+        TrackerCommand::Unexempt { which, .. } => unexempt(which, call),
         TrackerCommand::List { state, labels, .. } => list(*state, labels, call),
         TrackerCommand::Show { id } => show(UnitId(*id), call),
         TrackerCommand::When { all: true, .. } => when(&Asked::EverythingQueued, call),

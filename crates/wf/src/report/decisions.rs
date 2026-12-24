@@ -127,6 +127,8 @@ impl Acted {
                 }
                 _ => format!("run {run}"),
             }
+        } else if let Some(key) = self.said("key") {
+            key.to_owned()
         } else {
             title.to_owned()
         }

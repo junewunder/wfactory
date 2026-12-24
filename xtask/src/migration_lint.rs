@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use ra_ap_rustc_lexer::{FrontmatterAllowed, TokenKind, tokenize};
 
 pub const LISTED_IN: &str = "crates/store/src/schema.rs";
@@ -131,6 +131,20 @@ pub fn scan(root: &Path) -> anyhow::Result<Vec<Problem>> {
     let source = std::fs::read_to_string(root.join(LISTED_IN))
         .with_context(|| format!("cannot read {LISTED_IN}, which holds the store's migrations"))?;
     Ok(problems(&source))
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let found = scan(root)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for problem in &found {
+        eprintln!("{}:{}: {}", LISTED_IN, problem.line, problem.why);
+    }
+    bail!(
+        "{} problem(s) in the store's list of migrations",
+        found.len()
+    )
 }
 
 #[cfg(test)]

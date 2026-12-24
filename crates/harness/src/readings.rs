@@ -293,6 +293,7 @@ fn ask(prompt: String, read_first: Vec<Gathered>) -> Ask {
         slots: Vec::new(),
         may_run: Vec::new(),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first,
         worker: Some(WorkerChoice::default().read_only()),
         continues: None,

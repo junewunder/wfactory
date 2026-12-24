@@ -31,7 +31,12 @@ impl Factory {
             self.name,
             kinds.join(", ")
         );
-        let command = FactoryCli::command().name(self.name.clone()).about(about);
+        let named = || {
+            FactoryCli::command()
+                .name(self.name.clone())
+                .about(about.clone())
+        };
+        let command = named();
         if let Err(refused) =
             crate::schedule::check_own_names(&command, &self.commands, &self.scheduled)
                 .and_then(|()| crate::schedule::check_own_help(&self.commands))
@@ -58,7 +63,7 @@ impl Factory {
         }
         self.scheduled
             .extend(crate::schedule::probes_function(&self.probes));
-        let matches = match self.asked(command, std::env::args_os()) {
+        let matches = match self.asked(command, named, std::env::args_os()) {
             Ok(matches) => matches,
             Err(error) => error.exit(),
         };
@@ -214,10 +219,13 @@ impl Factory {
     pub(super) fn asked(
         &self,
         command: clap::Command,
+        built_again: impl FnOnce() -> clap::Command,
         words: impl IntoIterator<Item = OsString>,
     ) -> Result<clap::ArgMatches, clap::Error> {
-        let own = self.commands.iter().map(|own| own.command.clone());
-        crate::meant::matches(command.subcommands(own), words)
+        let with_own = |command: clap::Command| {
+            command.subcommands(self.commands.iter().map(|own| own.command.clone()))
+        };
+        crate::meant::matches(with_own(command), || with_own(built_again()), words)
     }
 
     fn own_command(
@@ -247,6 +255,7 @@ impl Factory {
             root: crate::logging::git_toplevel(),
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
+            owner_checks: self.owner_checks.clone(),
             out,
         }
     }

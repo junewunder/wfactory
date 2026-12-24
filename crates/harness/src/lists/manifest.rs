@@ -1,28 +1,13 @@
 use super::entries::{self, Entry, Section};
 
 pub const FILE_NAME: &str = "Cargo.toml";
-const WORKSPACE: &str = include_str!("../../../../Cargo.toml");
+pub const IN_WORKSPACE: [&str; 4] = [
+    FILE_NAME,
+    "crates/*/Cargo.toml",
+    "examples/*/Cargo.toml",
+    "xtask/Cargo.toml",
+];
 const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
-
-pub fn in_workspace() -> Vec<String> {
-    patterns(WORKSPACE)
-}
-
-fn patterns(workspace: &str) -> Vec<String> {
-    let manifest: toml::Table = toml::from_str(workspace).unwrap_or_default();
-    let members = manifest
-        .get("workspace")
-        .and_then(|workspace| workspace.get("members")?.as_array());
-    [String::from(FILE_NAME)]
-        .into_iter()
-        .chain(
-            members
-                .into_iter()
-                .flatten()
-                .filter_map(|member| Some(format!("{}/{FILE_NAME}", member.as_str()?))),
-        )
-        .collect()
-}
 
 pub fn merged(sides: [&str; 3]) -> Option<String> {
     let [base, ancestor, pr] = sides.map(tables);

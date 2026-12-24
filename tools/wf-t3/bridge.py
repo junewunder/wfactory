@@ -626,7 +626,7 @@ def stop():
         return dict(run=status().get('run'), machines=views())
 
 
-ACTIONS = [['tracker', verb] for verb in ('requeue', 'park', 'unpark', 'prioritize', 'answer', 'drop', 'note')] + [['resize'], ['goal-lane'], ['up'], ['down']]
+ACTIONS = [['tracker', verb] for verb in ('requeue', 'park', 'unpark', 'prioritize', 'exempt', 'unexempt', 'answer', 'drop', 'note')] + [['resize'], ['goal-lane'], ['up'], ['down']]
 ACTION_NAMES = ', '.join(' '.join(command) for command in ACTIONS)
 WAIT_IN_SHELL = 'Run up --when-quiet in a shell on that machine with --by NAME --note WHY. The wait can outlast the tool timeout.'
 

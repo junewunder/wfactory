@@ -940,3 +940,85 @@ fn tidy_stops_a_run_whose_claim_ended_and_leaves_its_dirty_tree_while_the_run_is
     assert_eq!(capture.named("tidy.left_for_later").len(), 1);
     assert_eq!(stop_notes(&harness, &job), [lane::CLAIM_NOT_LIVE]);
 }
+
+fn lock_of(copy: &std::path::Path) -> std::path::PathBuf {
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    copy.with_file_name(format!("{name}.lock"))
+}
+
+fn copy_of_session(harness: &Harness, effect: i64) -> std::path::PathBuf {
+    let state_dir = harness.state_dir.canonicalize().unwrap();
+    let copy = state_dir
+        .join(lane::UNIT_COPIES_DIR)
+        .join(format!("t1.a1.e{effect}.n0193abcd"));
+    std::fs::create_dir_all(&copy).unwrap();
+    let tree = copy.join("tree");
+    support::git(
+        &harness.root,
+        &["worktree", "add", "--detach", tree.to_str().unwrap()],
+    );
+    std::fs::write(lock_of(&copy), "").unwrap();
+    copy
+}
+
+#[test]
+fn tidy_keeps_the_copy_of_the_files_whose_session_opened_after_tidy_read_the_sessions() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_ends(
+        "sleeper",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let ask = asked(Vec::new());
+    let ended = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [ended],
+        )
+        .unwrap();
+    let of_ended = copy_of_session(&harness, ended);
+    let elsewhere = harness.state_dir.join("elsewhere");
+    sleeper(&harness, &format!("t1.a1.e{ended}.c0.r1"), &elsewhere);
+    let of_open = std::cell::OnceCell::new();
+    let tidied = support::tidy_with_a_job_to_stop_while(&harness, || {
+        let open = open_session(&harness, &claim, &ask);
+        of_open.set(copy_of_session(&harness, open)).unwrap();
+    });
+    assert!(
+        of_open.get().unwrap().join("tree").is_dir(),
+        "read the sessions again before removing a copy: {tidied:?}"
+    );
+    assert_eq!(tidied.removed, [of_ended]);
+}
+
+#[test]
+fn tidy_removes_the_copy_of_the_files_a_closed_session_left_and_keeps_one_of_an_open_session() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let ask = asked(Vec::new());
+    let ended = open_session(&harness, &claim, &ask);
+    harness
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = 0 WHERE id = ?1",
+            [ended],
+        )
+        .unwrap();
+    let open = open_session(&harness, &claim, &ask);
+    let copy_of = |effect| copy_of_session(&harness, effect);
+    let (of_ended, of_open) = (copy_of(ended), copy_of(open));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let tidied = lane::tidy(&mut setup).unwrap();
+    assert_eq!(tidied.removed, vec![of_ended.clone()]);
+    assert!(!of_ended.exists() && !lock_of(&of_ended).exists());
+    assert!(lock_of(&of_open).exists());
+    assert!(of_open.join("tree").exists());
+    let trees = support::git(&harness.root, &["worktree", "list"]);
+    assert!(!trees.contains(of_ended.to_str().unwrap()), "{trees}");
+}

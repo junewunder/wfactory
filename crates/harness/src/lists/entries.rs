@@ -75,7 +75,9 @@ pub fn repeats_a_name([merged, base, pr]: [Vec<&str>; 3]) -> bool {
     })
 }
 
-fn changed_by_one_side<T: PartialEq>([base, ancestor, pr]: [Option<T>; 3]) -> Option<Option<T>> {
+pub fn changed_by_one_side<T: PartialEq>(
+    [base, ancestor, pr]: [Option<T>; 3],
+) -> Option<Option<T>> {
     if base == pr || pr == ancestor {
         Some(base)
     } else if base == ancestor {
@@ -93,7 +95,10 @@ fn versions_by_name<T: Named>(sides: [&[T]; 3]) -> Vec<[Option<&T>; 3]> {
         .collect()
 }
 
-fn in_order<T: Named>(sides: [&[T]; 3], mut kept: Vec<T>) -> Option<Vec<T>> {
+pub fn in_order<T: Named, K: Named<Name = T::Name>>(
+    sides: [&[T]; 3],
+    mut kept: Vec<K>,
+) -> Option<Vec<K>> {
     let [base, ancestor, pr] = sides.map(|side| side.iter().map(T::name).collect::<Vec<_>>());
     for side in [&base, &ancestor, &pr] {
         if side.iter().collect::<BTreeSet<_>>().len() < side.len() {
