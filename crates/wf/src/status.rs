@@ -928,9 +928,7 @@ impl StuckLine {
     fn cause_in_words(&self) -> Option<String> {
         let classified = self.cause != tracker::Cause::Unclassified;
         match self.in_a_row {
-            0 | 1 => {
-                (classified && self.incident.is_none()).then(|| format!("cause {}", self.cause))
-            }
+            0 | 1 => classified.then(|| format!("cause {}", self.cause)),
             many if classified => Some(format!("cause {}, {many} times in a row", self.cause)),
             many => Some(format!("stuck {many} times in a row")),
         }
@@ -938,7 +936,10 @@ impl StuckLine {
 
     fn tried_lines(&self, text: &mut String, depth: usize) {
         let indent = "  ".repeat(depth);
-        if let Some(cause) = self.cause_in_words() {
+        let incident_heading_says_it = self.incident.is_some() && self.in_a_row <= 1;
+        if let Some(cause) = self.cause_in_words()
+            && !incident_heading_says_it
+        {
             text.push_str(&format!("{indent}{cause}\n"));
         }
         if let Some(check) = &self.failed_check {
