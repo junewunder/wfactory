@@ -278,15 +278,42 @@ fn is_plainly_a_path(piece: &str) -> bool {
             .split('/')
             .any(|folder| SECRET_FOLDERS.contains(&folder.to_ascii_lowercase().as_str()))
     });
-    piece.starts_with(['/', '~', '$']) || piece.contains('.') || in_a_secret_folder
+    piece.starts_with(['/', '~', '$'])
+        || piece.contains('.')
+        || in_a_secret_folder
+        || ends_in_a_file_name(piece)
+}
+
+fn ends_in_a_file_name(piece: &str) -> bool {
+    piece
+        .trim_end_matches('/')
+        .rsplit_once('/')
+        .is_some_and(|(_, last)| {
+            is_only_wildcards(last)
+                || last.contains(|c: char| matches!(c, '-' | '_') || c.is_ascii_digit())
+        })
+}
+
+fn is_only_wildcards(part: &str) -> bool {
+    part.chars().all(|c| matches!(c, '*' | '?'))
 }
 
 fn secret_file(path: &str) -> Option<String> {
-    let (_, file) = path.trim_end_matches('/').rsplit_once('/')?;
+    let path = path.trim_end_matches('/');
+    let (_, file) = path.rsplit_once('/')?;
     let holds_secrets = file.starts_with(ENV_FILE)
         || file.ends_with(ENV_FILE)
         || has_a_word_of(path, &SECRET_WORDS);
-    holds_secrets.then(|| format!("<path of {file}>"))
+    holds_secrets.then(|| format!("<path of {}>", from_its_last_name(path)))
+}
+
+fn from_its_last_name(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').collect();
+    let named = parts
+        .iter()
+        .rposition(|part| !is_only_wildcards(part))
+        .unwrap_or_default();
+    parts[named..].join("/")
 }
 
 #[cfg(test)]
@@ -384,6 +411,18 @@ mod tests {
             ("Reads ~/.ssh/id_ed25519.", "Reads <path of id_ed25519>."),
             ("conf/api-token.txt", "<path of api-token.txt>"),
             ("deploy/secrets/prod", "<path of prod>"),
+            ("keys/id_rsa", "<path of id_rsa>"),
+            ("Deploys with keys/id_rsa", "Deploys with <path of id_rsa>"),
+            (
+                "Sign with config/deploy-key.",
+                "Sign with <path of deploy-key>.",
+            ),
+            ("conf/api-token", "<path of api-token>"),
+            ("keys/prod2/", "<path of prod2>"),
+            ("secrets/**", "<path of secrets/**>"),
+            ("src/keys/**", "<path of keys/**>"),
+            ("/srv/keys/acme/*/*", "<path of acme/*/*>"),
+            ("src/keys/*.pem", "<path of *.pem>"),
             ("/usr/bin/env python", "/usr/bin/env python"),
             ("src/tokenizer.rs", "src/tokenizer.rs"),
             ("file:///run/secrets/db.json", "file://<path of db.json>"),

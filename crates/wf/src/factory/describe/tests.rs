@@ -322,15 +322,52 @@ fn a_part_the_factory_left_alone_is_wfs_though_the_factory_gave_the_rest() {
 
 #[test]
 fn a_text_that_describe_shows_has_a_type_that_only_unprinted_makes() {
+    let never_from_a_setting = [
+        "limit",
+        "name",
+        "not_listed",
+        "says",
+        "sets_without_showing",
+    ];
     let raw: Vec<&str> = include_str!("../../describe.rs")
         .lines()
         .filter(|line| line.starts_with("    pub ") && !line.contains(" fn "))
-        .filter(|line| line.contains("String"))
+        .filter(|line| {
+            let field = line.trim_start().trim_start_matches("pub ");
+            let (name, kind) = field.split_once(':').unwrap_or((field, ""));
+            kind.contains("String")
+                || (kind.contains("&'static str") && !never_from_a_setting.contains(&name))
+        })
         .collect();
     assert!(
         raw.is_empty(),
-        "{raw:?} could print a value of the environment or the path of a secret file: make each a Printable, from a method of Unprinted"
+        "{raw:?} could print a value of the environment or the path of a secret file: make each a Printable, from a method of Unprinted, or add a &'static str that no setting chooses to never_from_a_setting"
     );
+}
+
+#[test]
+fn a_workers_effort_and_permission_mode_name_the_variable_that_holds_the_same_word() {
+    let worker = |factory: Factory| {
+        factory.worker(
+            lane::ClaudeCode::new("m")
+                .effort(lane::Effort::High)
+                .permission_mode(lane::PermissionMode::AcceptEdits),
+        )
+    };
+    let declared = worker(
+        Factory::new("f")
+            .env("CLAUDE_EFFORT", lane::Effort::High.name())
+            .env("CLAUDE_MODE", lane::PermissionMode::AcceptEdits.name()),
+    );
+    let said = &json_of(&declared)["workers"][0];
+    assert_eq!(said["effort"], "$CLAUDE_EFFORT");
+    assert_eq!(said["permission_mode"], "$CLAUDE_MODE");
+    let human = human_of(&declared);
+    let named = "effort $CLAUDE_EFFORT, permission mode $CLAUDE_MODE\n";
+    assert!(human.contains(named), "{human}");
+    let human = human_of(&worker(Factory::new("f")));
+    let fixed = "effort high, permission mode accept_edits\n";
+    assert!(human.contains(fixed), "{human}");
 }
 
 #[test]

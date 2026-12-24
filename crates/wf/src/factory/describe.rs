@@ -210,10 +210,12 @@ impl Factory {
             model: worker
                 .asked_model(&choice)
                 .map(|model| unprinted.setting(model)),
-            effort: worker.asked_effort().map(lane::Effort::name),
+            effort: worker
+                .asked_effort()
+                .map(|effort| unprinted.setting(effort.name())),
             permission_mode: worker
                 .asked_permission_mode(&choice)
-                .map(lane::PermissionMode::name),
+                .map(|mode| unprinted.setting(mode.name())),
             permission_mode_chosen_by: worker.asked_permission_mode(&choice).map(|_| {
                 if worker.leaves_permission_mode_to_wf() {
                     ChosenBy::Wf

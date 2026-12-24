@@ -155,8 +155,8 @@ pub struct WorkerShown {
     pub worker: Option<Printable>,
     pub provider: Printable,
     pub model: Option<Printable>,
-    pub effort: Option<&'static str>,
-    pub permission_mode: Option<&'static str>,
+    pub effort: Option<Printable>,
+    pub permission_mode: Option<Printable>,
     pub permission_mode_chosen_by: Option<ChosenBy>,
     pub sets_without_showing: Vec<&'static str>,
     pub chosen_by: ChosenBy,
@@ -544,8 +544,11 @@ fn workers_human(workers: &[WorkerShown]) -> String {
                 Some(model) => format!("model {model}{whose}"),
                 None => String::from("names no model"),
             };
-            let effort = worker.effort.map(|effort| format!(", effort {effort}"));
-            let mode = worker.permission_mode.map(|mode| {
+            let effort = worker
+                .effort
+                .as_ref()
+                .map(|effort| format!(", effort {effort}"));
+            let mode = worker.permission_mode.as_ref().map(|mode| {
                 format!(
                     ", permission mode {mode}{}",
                     and_whose(worker.permission_mode_chosen_by)
