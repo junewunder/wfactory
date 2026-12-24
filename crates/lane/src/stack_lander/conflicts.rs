@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use machines::conflict::{Event, State};
 use machines::{Machine, settle_command, step};
 
+use super::kept_still::KeptStill;
 use super::solved_before::{AsBegun, InTree, SolvedBefore};
 use super::{Finished, LISTED_AT_MOST, Merged, StackLander};
 use crate::Error;
@@ -74,6 +75,7 @@ struct Board {
     settles: bool,
     hands_over_at: Option<Timestamp>,
     news: bool,
+    kept_still: KeptStill,
 }
 
 impl Board {
@@ -134,6 +136,10 @@ impl Conflicts {
             base: base.to_owned(),
             on: on.collect(),
         });
+    }
+
+    pub(super) fn keeps_still(&self, kept_still: KeptStill) {
+        self.board().kept_still = kept_still;
     }
 
     pub(super) fn nothing_is_checked(&self) {
@@ -413,9 +419,9 @@ impl ConflictSettler {
             plans: StackLander {
                 tree_name: STACK_LANDER_CONFLICTS_TREE,
                 may_have_said_so: std::cell::Cell::new(false),
+                conflicts: Some(conflicts.clone()),
                 ..as_it_lands
-            }
-            .takes_settled_conflicts_from(conflicts.clone()),
+            },
             conflicts,
             merged_before: BTreeMap::new(),
             failed_looks: 0,
@@ -499,9 +505,15 @@ impl ConflictSettler {
             self.plans.git.head(&tree).map_err(Error::from)?,
             holds.clone(),
         );
+        let kept_still = self.conflicts.board().kept_still.clone();
+        let onto = under.0.clone();
         for one in &finished {
             let head = one.key();
             if self.conflicts.left_to_its_lane(&head) || !self.can_be_merged(&tree, one)? {
+                continue;
+            }
+            let held = kept_still.held_back(&self.plans.git, &tree, &onto, (head.0, &head.1));
+            if held?.is_some() {
                 continue;
             }
             let git = self.plans.git;

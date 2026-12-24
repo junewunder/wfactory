@@ -1,0 +1,242 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use machines::kept_still::{Event, State};
+use machines::{Machine, step};
+use serde::{Deserialize, Serialize};
+
+use super::{Finished, LISTED_AT_MOST, StackLander};
+use crate::Error;
+use crate::git::Git;
+use crate::usage::{read_kept, write_kept};
+
+pub const KEPT_STILL_AT_MOST: SignedDuration = SignedDuration::from_mins(60);
+pub const KEPT_STILL_DIR: &str = "kept-still";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Conflicting {
+    pull_request: u64,
+    heads: BTreeSet<String>,
+    files: BTreeSet<String>,
+    kept_still_until: Option<Timestamp>,
+}
+
+impl Conflicting {
+    fn state(&self) -> State {
+        match self.kept_still_until {
+            Some(_) => State::KeptStill,
+            None if self.heads.is_empty() => State::Free,
+            None => State::ConflictedOnce,
+        }
+    }
+
+    fn moved(&mut self, event: Event, now: Timestamp) {
+        let from = self.state();
+        let to = match step(from, event) {
+            Ok(to) => to,
+            Err(illegal) => {
+                tracing::warn!(name: "kept_still.illegal", pull_request = self.pull_request, why = %illegal, "kept_still.illegal");
+                return;
+            }
+        };
+        let files = self.files.clone();
+        self.kept_still_until = (to == State::KeptStill).then(|| {
+            self.kept_still_until.unwrap_or_else(|| {
+                now.saturating_add(KEPT_STILL_AT_MOST)
+                    .unwrap_or(Timestamp::MAX)
+            })
+        });
+        if to == State::Free {
+            self.heads.clear();
+            self.files.clear();
+        }
+        tracing::info!(name: "kept_still.moved", machine = State::NAME, pull_request = self.pull_request, from = %from, event = %event, to = %to, files = ?files, until = self.kept_still_until.map(|until| until.to_string()), "kept_still.moved");
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HeldBack {
+    behind: u64,
+    until: Timestamp,
+    files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct KeptStill {
+    first_kept_first: Vec<Conflicting>,
+    #[serde(skip)]
+    said: BTreeSet<(u64, u64, Timestamp)>,
+}
+
+impl KeptStill {
+    pub(super) fn of_branch(state_dir: &Path, branch: &str) -> KeptStill {
+        read_kept(&file(state_dir, branch))
+    }
+
+    fn keep(&self, state_dir: &Path, branch: &str) {
+        let written = std::fs::create_dir_all(state_dir.join(KEPT_STILL_DIR))
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                write_kept(&file(state_dir, branch), self).map_err(|error| error.to_string())
+            });
+        if let Err(why) = written {
+            tracing::warn!(name: "kept_still.not_kept", why, "kept_still.not_kept");
+        }
+    }
+
+    fn keeps_nothing(&self) -> bool {
+        self.first_kept_first
+            .iter()
+            .all(|one| one.state() != State::KeptStill)
+    }
+
+    fn conflicts(&mut self, (number, head): (u64, String), files: Vec<String>, now: Timestamp) {
+        let known = &mut self.first_kept_first;
+        let at = known.iter().position(|one| one.pull_request == number);
+        let at = at.unwrap_or_else(|| {
+            known.push(Conflicting {
+                pull_request: number,
+                ..Conflicting::default()
+            });
+            known.len() - 1
+        });
+        let one = &mut known[at];
+        one.files.extend(files);
+        if one.heads.contains(&head) {
+            return;
+        }
+        let was = one.state();
+        one.moved(Event::HeadConflicts, now);
+        one.heads.insert(head);
+        if was != State::KeptStill {
+            let one = known.remove(at);
+            known.push(one);
+        }
+    }
+
+    fn ends(&mut self, now: Timestamp, how: impl Fn(&Conflicting) -> Option<Event>) {
+        for one in &mut self.first_kept_first {
+            if let Some(event) = how(one) {
+                one.moved(event, now);
+            }
+        }
+        self.first_kept_first
+            .retain(|one| one.state() != State::Free);
+    }
+
+    pub(super) fn held_back(
+        &self,
+        git: &Git<'_>,
+        tree: &Path,
+        base: &str,
+        (number, head): (u64, &str),
+    ) -> Result<Option<HeldBack>, Error> {
+        let kept_before_its_own = self
+            .first_kept_first
+            .iter()
+            .take_while(|one| one.pull_request != number || one.kept_still_until.is_none());
+        for one in kept_before_its_own {
+            let Some(until) = one.kept_still_until else {
+                continue;
+            };
+            let since = format!("{base}...{head}");
+            let mut args = vec!["--literal-pathspecs", "diff", "--name-only"];
+            args.extend(["--no-renames", "-z", &since, "--"]);
+            args.extend(one.files.iter().map(String::as_str));
+            let changes = git.run(tree, &args)?;
+            let files: Vec<String> = changes.split_terminator('\0').map(str::to_owned).collect();
+            if !files.is_empty() {
+                return Ok(Some(HeldBack {
+                    behind: one.pull_request,
+                    until,
+                    files,
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl StackLander {
+    fn change_kept_still(&mut self, change: impl FnOnce(&mut KeptStill, Timestamp)) {
+        let before = self.kept_still.first_kept_first.clone();
+        change(&mut self.kept_still, (self.read_clock)());
+        if self.kept_still.first_kept_first == before {
+            return;
+        }
+        self.kept_still.keep(&self.state_dir, &self.repo.branch);
+        if let Some(conflicts) = &self.conflicts {
+            conflicts.keeps_still(self.kept_still.clone());
+        }
+    }
+
+    pub(super) fn conflicts_at_this_head(&mut self, one: &Finished, conflicted: &[String]) {
+        let settles = |file: &&String| self.resolvers.iter().any(|by| by.settles(file));
+        let mut files = conflicted.to_vec();
+        files.retain(|file| !settles(&file));
+        if files.is_empty() {
+            files = conflicted.to_vec();
+        }
+        self.change_kept_still(|kept, now| kept.conflicts(one.key(), files, now));
+    }
+
+    pub(super) fn frees_what_closed(&mut self, open: &BTreeSet<u64>) {
+        if open.len() < LISTED_AT_MOST {
+            let closed = |one: &Conflicting| !open.contains(&one.pull_request);
+            self.change_kept_still(|kept, now| {
+                kept.ends(now, |one| closed(one).then_some(Event::NoLongerOpen));
+            });
+        }
+    }
+
+    pub(super) fn frees_what_landed(&mut self, landed: &[u64]) {
+        self.change_kept_still(|kept, now| {
+            kept.ends(now, |one| {
+                landed.contains(&one.pull_request).then_some(Event::Landed)
+            });
+        });
+    }
+
+    pub(super) fn frees_what_took_too_long(&mut self) {
+        self.change_kept_still(|kept, now| {
+            kept.ends(now, |one| {
+                let until = one.kept_still_until?;
+                (until <= now).then_some(Event::LimitPassed)
+            });
+        });
+    }
+
+    pub(super) fn is_held_back(
+        &mut self,
+        tree: &Path,
+        base: &str,
+        one: &Finished,
+    ) -> Result<bool, Error> {
+        if self.kept_still.keeps_nothing() {
+            return Ok(false);
+        }
+        let (number, head) = (one.number(), one.head());
+        let held = self
+            .kept_still
+            .held_back(&self.git, tree, base, (number, head))?;
+        let Some(HeldBack {
+            behind,
+            until,
+            files,
+        }) = held
+        else {
+            return Ok(false);
+        };
+        if self.kept_still.said.insert((number, behind, until)) {
+            tracing::info!(name: "stack_lander.held_back", pull_request = number, head, behind, until = %until, files = ?files, "stack_lander.held_back");
+        }
+        Ok(true)
+    }
+}
+
+fn file(state_dir: &Path, branch: &str) -> PathBuf {
+    let name = format!("{}.json", branch.replace('/', "%2F"));
+    state_dir.join(KEPT_STILL_DIR).join(name)
+}
