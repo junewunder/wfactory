@@ -1,0 +1,21 @@
+xtask check: tests
+     Failed doc tests, shown at the end
+     Crashed tests/killed.rs (/w/killed-0123456789abcdef), shown at the end
+     Failed tests/first.rs (/w/first-0123456789abcdef): 1 test(s), shown at the end
+     Running tests/killed.rs (/w/killed-0123456789abcdef)
+  process didn't exit successfully: `/w/killed-0123456789abcdef` (signal: 9 (SIGKILL))
+     Running tests/first.rs (/w/first-0123456789abcdef)
+test tests::first_made_up ... FAILED
+
+failures:
+
+---- tests::first_made_up stdout ----
+
+failures:
+    tests::first_made_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored
+Error: tests: 3 failed:
+first/tests/first.rs: tests::first_made_up
+killed/tests/killed.rs: signal: 9 (SIGKILL)
+a doc test, shown above

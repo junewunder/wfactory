@@ -221,6 +221,8 @@ field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
 field Findings::why: String
+field FixGate::checks: Vec<Check>
+field FixGate::told_to_the_reviewer: Option<String>
 field FlakyTest::last_at: jiff::Timestamp
 field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
@@ -1509,6 +1511,7 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
@@ -2116,6 +2119,7 @@ impl Clone for Ensured
 impl Clone for FailedAt
 impl Clone for FailureNames
 impl Clone for Findings
+impl Clone for FixGate
 impl Clone for FlakyTest
 impl Clone for Gathered
 impl Clone for Gh
@@ -2456,6 +2460,7 @@ impl Eq for Ensured
 impl Eq for FailedAt
 impl Eq for FailureNames
 impl Eq for Findings
+impl Eq for FixGate
 impl Eq for FlakyTest
 impl Eq for Gathered
 impl Eq for Gh
@@ -2746,6 +2751,7 @@ impl PartialEq for Ensured
 impl PartialEq for FailedAt
 impl PartialEq for FailureNames
 impl PartialEq for Findings
+impl PartialEq for FixGate
 impl PartialEq for FlakyTest
 impl PartialEq for Gathered
 impl PartialEq for Gh
@@ -3247,6 +3253,7 @@ impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
+impl std::fmt::Debug for FixGate
 impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
@@ -3616,6 +3623,7 @@ struct Factory
 struct FailedAt, open
 struct FailureNames
 struct Findings, open
+struct FixGate, open
 struct FlakyTest, open
 struct Gathered
 struct Gh, open
@@ -3818,6 +3826,7 @@ type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
+type GateOrWhyNone = Result<FixGate, String>
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, String>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>

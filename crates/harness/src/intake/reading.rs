@@ -7,6 +7,7 @@ use super::assignment::{Comment, LinkedIssue, LinkedIssues, Reason, parse};
 use super::voice::Voice;
 use crate::NO_NEW_FAILURES;
 use crate::arm::{Arm, fill};
+use crate::chosen_tests;
 use crate::red_base::RedBase;
 
 pub use grade::{GRADE_FORMAT, Grade, Verdict};
@@ -194,6 +195,7 @@ impl Reference {
             comments_left_out,
             linked_issues_left_out,
             red_base,
+            checked_by,
         } = assignment;
         let task = fill(arm.wording.work, &[("issue", &at), ("feedback", "")]);
         let frame = fill(arm.wording.prompt, &[("rules", ""), ("task", &task)]);
@@ -233,6 +235,12 @@ impl Reference {
             ),
         ]);
         parts.extend(Part::of_red_base(red_base));
+        parts.extend((!checked_by.is_whole()).then(|| {
+            part(
+                "How this unit is checked before it is handed over",
+                chosen_tests::HOW,
+            )
+        }));
         parts.extend([
             part("The ground rules every session is given", arm.rules.text()),
             part("The task every session is given", frame.trim()),
