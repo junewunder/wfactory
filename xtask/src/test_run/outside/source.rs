@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
+use super::scripts::{Scripts, lists_files};
 use crate::test_items::{Word, regions, words};
 
 const NAMES_THE_PACKAGE: [&str; 2] = ["\"CARGO_MANIFEST_DIR\"", "\"CARGO_MANIFEST_PATH\""];
@@ -47,6 +49,26 @@ const IS_A_FILE: [&str; 8] = ["html", "json", "md", "py", "rs", "sh", "toml", "t
 const COMES_BEFORE_A_FOLDER: [&str; 13] = [
     "&", "(", ")", ",", ".", ":", "[", "Path", "PathBuf", "arg", "args", "from", "new",
 ];
+const LOOKS_IN_A_GIVEN_FOLDER: [&str; 3] = ["join", "set_file_name", "with_file_name"];
+const GIVES_AN_ENDING: [&str; 2] = ["set_extension", "with_extension"];
+const READS_NO_FILE: [&str; 4] = ["\"false\"", "\"kill\"", "\"sleep\"", "\"true\""];
+const MAY_LIST_FILES: [&str; 6] = [
+    "\"bash\"",
+    "\"find\"",
+    "\"ls\"",
+    "\"python\"",
+    "\"python3\"",
+    "\"sh\"",
+];
+const TELLS_A_PERSON: [&str; 7] = [
+    "about",
+    "after_help",
+    "after_long_help",
+    "before_help",
+    "help",
+    "long_about",
+    "long_help",
+];
 const ONLY_ADDS_TO_WHAT_IT_HAS: [&str; 3] = ["arg", "join", "push"];
 const ENDS_A_PATH: [char; 13] = [
     '"', '\'', '`', '=', ';', ':', ',', '|', '<', '>', '&', '\\', '#',
@@ -59,9 +81,23 @@ pub fn finds_the_checkout(text: &str) -> Option<&'static str> {
         .find(|finds| text.contains(finds))
 }
 
-pub struct Place(pub Vec<String>);
+#[derive(Default)]
+pub struct Known {
+    pub libraries: BTreeSet<String>,
+    pub scripts: Scripts,
+}
+
+pub struct Place(Vec<String>);
 
 impl Place {
+    pub fn of(root: &Path, package: &Path) -> Place {
+        let within = package.strip_prefix(root).unwrap_or(package);
+        let parts = within
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned());
+        Place(parts.collect())
+    }
+
     pub fn left_by(&self, text: &str, counts_an_unknown_start: bool) -> Option<String> {
         let mut text = text.to_owned();
         for escape in ["\\n", "\\r", "\\t"] {
@@ -122,6 +158,21 @@ pub struct Source {
     pub uses: BTreeSet<String>,
     pub libraries: BTreeSet<String>,
     pub modules: Vec<Module>,
+    pub names_the_current_folder: Option<Found>,
+    pub starts_anything_here: Option<Found>,
+    pub lists_the_current_folder: Option<Found>,
+    pub scripts: Vec<NamedScript>,
+    pub constants: BTreeSet<String>,
+    pub constants_handed_on: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+pub struct NamedScript {
+    pub package: PathBuf,
+    pub line: usize,
+    pub way_out: String,
+    pub is_looked_for_in_a_given_folder: bool,
+    pub constant: Option<String>,
 }
 
 #[derive(Debug)]
@@ -137,15 +188,15 @@ pub struct Module {
 }
 
 impl Source {
-    pub fn of_a_test(text: &str, libraries: &BTreeSet<String>) -> Source {
-        Source::read(text, false, libraries)
+    pub fn of_a_test(text: &str, known: &Known) -> Source {
+        Source::read(text, false, known)
     }
 
-    pub fn of_a_linked_part(text: &str, libraries: &BTreeSet<String>) -> Source {
-        Source::read(text, true, libraries)
+    pub fn of_a_linked_part(text: &str, known: &Known) -> Source {
+        Source::read(text, true, known)
     }
 
-    fn read(text: &str, linked: bool, libraries: &BTreeSet<String>) -> Source {
+    fn read(text: &str, linked: bool, known: &Known) -> Source {
         let code = Code {
             text,
             words: compiled(text, linked),
@@ -165,7 +216,7 @@ impl Source {
             linked,
             goes_up_at: goes_up.map(|at| code.words[at].line_in(text)),
             uses: named(&|at| code.uses_an_item(at)),
-            libraries: named(&|at| libraries.contains(code.words[at].text)),
+            libraries: named(&|at| known.libraries.contains(code.words[at].text)),
             names_a_folder_to_start_in: first(&|at| code.names_a_folder_to_start_in(at)),
             asks_where_it_is: first(&|at| code.asks_where_it_is(at)),
             takes_the_current_folder: first(&|at| code.takes_the_current_folder(at)),
@@ -175,6 +226,13 @@ impl Source {
         code.paths_named(&mut found);
         code.ways_up(&mut found);
         code.programs_started(&mut found);
+        if !known.scripts.is_empty() {
+            let with_what_the_compiler_reads = Code {
+                text,
+                words: without_tests_if(linked, text),
+            };
+            with_what_the_compiler_reads.scripts_named(&known.scripts, &mut found);
+        }
         if !linked {
             code.shell_commands_that_find_the_checkout(&mut found);
         }
@@ -236,6 +294,29 @@ fn compiled(text: &str, linked: bool) -> Vec<Word<'_>> {
         }
     }
     kept
+}
+
+fn without_tests_if(linked: bool, text: &str) -> Vec<Word<'_>> {
+    let mut left_out = regions(text).tests;
+    left_out.retain(|_| linked);
+    words(text)
+        .into_iter()
+        .filter(|word| !left_out.iter().any(|region| word.starts_in(region)))
+        .collect()
+}
+
+fn is_a_constant(name: &str) -> bool {
+    let mut letters = name.chars();
+    letters.next().is_some_and(char::is_uppercase)
+        && letters.all(|c| c.is_uppercase() || c.is_numeric() || c == '_')
+}
+
+fn constants_written_into(literal: &str) -> impl Iterator<Item = &str> {
+    literal
+        .split('{')
+        .skip(1)
+        .filter_map(|after| after.split(['}', ':']).next())
+        .filter(|name| is_a_constant(name))
 }
 
 fn ends_with_a_macro_the_compiler_reads(words: &[Word<'_>]) -> bool {
@@ -360,6 +441,17 @@ impl<'a> Code<'a> {
             && !ONLY_LOOKS_AT_TEXT.contains(&self.words[at - 2].text)
             && !ONLY_ADDS_TO_WHAT_IT_HAS.contains(&self.words[at - 2].text);
         is_handed_on || self.asks_where_it_is(at)
+    }
+
+    fn is_an_empty_path(&self, at: usize) -> bool {
+        self.is(at, "\"\"")
+            && at >= 5
+            && self.is(at - 1, "(")
+            && (self.is(at - 2, "read_dir") || self.is(at - 5, "Path"))
+    }
+
+    fn names_the_current_folder(&self, at: usize) -> bool {
+        self.takes_the_current_folder(at) || self.is_an_empty_path(at)
     }
 
     fn stays_where_it_is(&self, after: usize) -> bool {
@@ -547,28 +639,52 @@ impl<'a> Code<'a> {
             .functions()
             .into_iter()
             .filter(returns_a_path)
-            .map(|function| (function.name, function.body));
-        let of_constants = (0..self.words.len())
-            .filter(|at| (self.is(*at, "const") || self.is(*at, "static")) && self.is(at + 2, ":"))
-            .map(|at| {
-                let ends = self.next_outside_brackets(at, &[";"]);
-                (self.words[at + 1].text, at + 2..ends)
+            .map(|function| {
+                let parameters = self.parameters_of(&function);
+                (function.name, function.body, parameters)
             });
-        let mut others: Vec<(&str, Range<usize>)> = of_functions.chain(of_constants).collect();
+        let of_constants = self.constants_defined().into_iter();
+        let of_constants = of_constants.map(|(name, given)| (name, given, BTreeSet::new()));
+        let mut others: Vec<(&str, Range<usize>, BTreeSet<&str>)> =
+            of_functions.chain(of_constants).collect();
         let mut helpers = BTreeSet::new();
         loop {
-            let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|(_, given)| {
-                self.first(given.clone(), |at| {
-                    names_it(at) || helpers.contains(self.words[at].text)
-                })
-                .is_some()
-            });
+            let (more, rest): (Vec<_>, Vec<_>) =
+                others.into_iter().partition(|(_, given, parameters)| {
+                    self.first(given.clone(), |at| {
+                        let is_a_helper = helpers.contains(self.words[at].text)
+                            && self.uses_an_item(at)
+                            && !self.is_one_of(parameters, at);
+                        names_it(at) || is_a_helper
+                    })
+                    .is_some()
+                });
             if more.is_empty() {
                 return helpers;
             }
-            helpers.extend(more.into_iter().map(|(name, _)| name.to_owned()));
+            helpers.extend(more.into_iter().map(|(name, ..)| name.to_owned()));
             others = rest;
         }
+    }
+
+    fn parameters_of(&self, function: &Function<'a>) -> BTreeSet<&'a str> {
+        let signature = function.signature.clone();
+        let is_a_parameter = |at: &usize| {
+            self.is(at + 1, ":")
+                && !self.is(at + 2, ":")
+                && (self.is(at - 1, "(") || self.is(at - 1, ",") || self.is(at - 1, "mut"))
+        };
+        signature
+            .skip(2)
+            .filter(is_a_parameter)
+            .map(|at| self.words[at].text)
+            .collect()
+    }
+
+    fn is_one_of(&self, parameters: &BTreeSet<&str>, at: usize) -> bool {
+        let is_a_method = self.is(at - 1, ".");
+        let is_in_a_module = self.is(at - 1, ":") && self.is(at - 2, ":");
+        parameters.contains(self.words[at].text) && !is_a_method && !is_in_a_module
     }
 
     fn names_a_built_program(&self, at: usize) -> bool {
@@ -639,6 +755,7 @@ impl<'a> Code<'a> {
             let mut told_where = 0usize;
             let mut started = 0usize;
             let mut looking = Vec::new();
+            let mut all_started = Vec::new();
             for at in function.body.clone() {
                 if let Some(given) = self.says_where(at) {
                     told_where += 1;
@@ -656,6 +773,7 @@ impl<'a> Code<'a> {
                     });
                 } else if self.is_called(at, STARTS_WHAT_IT_IS_GIVEN) {
                     started += 1;
+                    all_started.push(at);
                 } else if self.is_called(at, "new") && at >= 3 && self.is(at - 3, "Command") {
                     let program = at + 2..self.closes(at + 1);
                     let looks = self.first(program, |at| {
@@ -664,10 +782,24 @@ impl<'a> Code<'a> {
                     if looks.is_some() {
                         looking.push(at);
                     }
+                    if !READS_NO_FILE.iter().any(|name| self.is(at + 2, name)) {
+                        all_started.push(at);
+                    }
                     started += usize::from(looks.is_some() || !self.is_literal(at + 2));
                 }
             }
             found.starts_a_program_here |= started > told_where;
+            if let Some(at) = all_started.get(told_where) {
+                let starts = self.found(*at, "starts a program and does not say where");
+                let may_list = MAY_LIST_FILES.iter().any(|name| self.is(at + 2, name));
+                let lists = self.first(function.body.clone(), |at| {
+                    self.is_literal(at) && lists_files(self.words[at].text)
+                });
+                if may_list && lists.is_some() {
+                    found.lists_the_current_folder.get_or_insert(starts.clone());
+                }
+                found.starts_anything_here.get_or_insert(starts);
+            }
             if let Some(at) = looking.get(told_where) {
                 let looks = self.found(*at, "starts git or cargo and does not say where");
                 if found.linked {
@@ -677,6 +809,113 @@ impl<'a> Code<'a> {
                 }
             }
         }
+    }
+
+    fn scripts_named(&self, scripts: &Scripts, found: &mut Source) {
+        let all = 0..self.words.len();
+        let read_here = self.first(all.clone(), |at| {
+            self.is_called(at, "read_dir")
+                && self
+                    .first(at + 2..self.closes(at + 1), |at| {
+                        self.names_the_current_folder(at)
+                    })
+                    .is_some()
+        });
+        if let Some(at) = read_here {
+            let lists = self.found(at, "lists the current folder");
+            found.lists_the_current_folder.get_or_insert(lists);
+        }
+        let names_the_current_folder =
+            self.first(all.clone(), |at| self.names_the_current_folder(at));
+        found.names_the_current_folder =
+            names_the_current_folder.map(|at| self.found(at, "names the folder it runs in"));
+        let starts_elsewhere = names_the_current_folder.is_none();
+        let constants = self.constants_defined();
+        let imported = self.imported();
+        for at in all {
+            let text = self.words[at].text;
+            let is_given_a_folder = starts_elsewhere && self.is_added_to_a_given_folder(at);
+            if is_a_constant(text) {
+                found.constants.insert(text.to_owned());
+                let is_defined = at > 0 && (self.is(at - 1, "const") || self.is(at - 1, "static"));
+                let is_imported =
+                    imported.iter().any(|used| used.contains(&at)) && !self.is(at + 1, "as");
+                if !is_defined && !is_imported && !is_given_a_folder {
+                    found.constants_handed_on.insert(text.to_owned());
+                }
+            }
+            if !self.is_literal(at) || self.tells_a_person(at) {
+                continue;
+            }
+            for constant in constants_written_into(text) {
+                found.constants.insert(constant.to_owned());
+                found.constants_handed_on.insert(constant.to_owned());
+            }
+            let is_an_ending = at >= 2
+                && self.is(at - 1, "(")
+                && GIVES_AN_ENDING.contains(&self.words[at - 2].text);
+            let mut named = text.to_owned();
+            for escape in ["\\n", "\\r", "\\t"] {
+                named = named.replace(escape, " ");
+            }
+            if is_an_ending {
+                named = format!(".{}", named.trim_matches('"'));
+            }
+            let constant = constants
+                .iter()
+                .find(|(_, given)| {
+                    given.contains(&at) && given.end == at + 1 && self.is(at - 1, "=")
+                })
+                .filter(|_| starts_elsewhere)
+                .map(|(name, _)| (*name).to_owned());
+            for (package, way_out) in scripts.named_in(&named) {
+                found.scripts.push(NamedScript {
+                    package: package.to_path_buf(),
+                    line: self.words[at].line_in(self.text),
+                    way_out: way_out.clone(),
+                    is_looked_for_in_a_given_folder: is_given_a_folder || constant.is_some(),
+                    constant: constant.clone(),
+                });
+            }
+        }
+    }
+
+    fn constants_defined(&self) -> Vec<(&'a str, Range<usize>)> {
+        (0..self.words.len())
+            .filter(|at| (self.is(*at, "const") || self.is(*at, "static")) && self.is(at + 2, ":"))
+            .map(|at| {
+                let ends = self.next_outside_brackets(at, &[";"]);
+                (self.words[at + 1].text, at + 2..ends)
+            })
+            .collect()
+    }
+
+    fn imported(&self) -> Vec<Range<usize>> {
+        (0..self.words.len())
+            .filter(|at| self.is(*at, "use"))
+            .map(|at| at..self.next_outside_brackets(at, &[";"]))
+            .collect()
+    }
+
+    fn is_added_to_a_given_folder(&self, at: usize) -> bool {
+        let is_added = at >= 3
+            && self.is(at - 1, "(")
+            && self.is(at + 1, ")")
+            && self.is(at - 3, ".")
+            && LOOKS_IN_A_GIVEN_FOLDER.contains(&self.words[at - 2].text);
+        is_added
+            && self
+                .first(self.goes_up_from(at - 2), |at| {
+                    self.is_literal(at) || is_a_constant(self.words[at].text)
+                })
+                .is_none()
+    }
+
+    fn tells_a_person(&self, at: usize) -> bool {
+        at >= 3
+            && self.is(at - 1, "=")
+            && TELLS_A_PERSON.contains(&self.words[at - 2].text)
+            && (self.is(at - 3, "(") || self.is(at - 3, ","))
     }
 
     fn shell_commands_that_find_the_checkout(&self, found: &mut Source) {
@@ -710,15 +949,15 @@ mod tests {
     use super::*;
 
     fn of_a_test(text: &str) -> Source {
-        Source::of_a_test(text, &BTreeSet::new())
+        Source::of_a_test(text, &Known::default())
     }
 
     fn of_a_linked_part(text: &str) -> Source {
-        Source::of_a_linked_part(text, &BTreeSet::new())
+        Source::of_a_linked_part(text, &Known::default())
     }
 
     fn way_out(source: &Source) -> Option<String> {
-        let place = Place(vec!["crates".into(), "door".into()]);
+        let place = Place::of(Path::new("/w"), Path::new("/w/crates/door"));
         Some(source.way_out_of(&place, !source.linked)?.how)
     }
 
@@ -789,9 +1028,12 @@ pub fn keys() -> PathBuf { package().join("keys") }
 fn running() -> PathBuf { std::env::current_exe().unwrap() }
 fn elsewhere() -> PathBuf { tempdir().unwrap().keep() }
 fn new() -> World { World(env!("CARGO_MANIFEST_DIR")) }
+fn log(package: &Path) -> PathBuf { package.join("log") }
+fn listed(mut keys: Vec<PathBuf>, here: &Path) -> PathBuf { sorted(keys).join(here) }
+fn beside(package: &Path) -> PathBuf { apart::package().join(package) }
 "#;
         let helpers = of_a_test(source).helpers_that_name_a_folder;
         let helpers: Vec<&str> = helpers.iter().map(String::as_str).collect();
-        assert_eq!(helpers, ["HERE", "keys", "package", "running"]);
+        assert_eq!(helpers, ["HERE", "beside", "keys", "package", "running"]);
     }
 }

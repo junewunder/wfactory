@@ -41,8 +41,8 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 19] = [
     "WFACTORY_TRIAL_WORKER",
 ];
 
-fn config_with_no_machine_limits() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-with-no-machine-limits")
+fn config_with_no_machine_limits(world: &Path) -> PathBuf {
+    world.join("config-with-no-machine-limits")
 }
 
 fn apart_from_a_surrounding_factory(program: &str, world: &Path) -> Command {
@@ -50,7 +50,9 @@ fn apart_from_a_surrounding_factory(program: &str, world: &Path) -> Command {
     for name in SET_BY_A_SURROUNDING_FACTORY {
         command.env_remove(name);
     }
-    command.env("XDG_CONFIG_HOME", config_with_no_machine_limits());
+    command
+        .current_dir(world)
+        .env("XDG_CONFIG_HOME", config_with_no_machine_limits(world));
     command
 }
 
@@ -117,7 +119,8 @@ impl World {
         let root = world.at("");
         git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
         git(&root, &["init", "-q", "-b", "main", "repo"]);
-        git(&world.repo(), &["remote", "add", "origin", "../origin.git"]);
+        let origin = world.at("origin.git").display().to_string();
+        git(&world.repo(), &["remote", "add", "origin", &origin]);
         git(
             &world.repo(),
             &["commit", "-q", "--allow-empty", "-m", "seed"],
@@ -273,7 +276,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             ("WFACTORY_TRIAL_WORKER", self.at("bin/worker").into()),
             ("WF_USAGE_FILE", self.at("usage.json").into()),
             ("WF_STATE_DIR", state.into()),
-            ("XDG_CONFIG_HOME", config_with_no_machine_limits().into()),
+            (
+                "XDG_CONFIG_HOME",
+                config_with_no_machine_limits(self.dir.path()).into(),
+            ),
             ("WF_UNIT", "77".into()),
             ("WF_ATTEMPT", "9".into()),
             ("WF_EFFECT", "5".into()),
@@ -413,11 +419,11 @@ pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
         .unwrap();
 }
 
-pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
+pub fn hooked(checkout: &Path, state: &Path, effect: Option<&str>, input: &Value) -> Output {
     let mut command = wfactory(state);
     command
         .args(["refuse-offered", "--quiet"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(checkout)
         .env("WF_STATE_DIR", state)
         .env("WF_GITHUB_FILE", state.join("github.json"));
     if let Some(effect) = effect {

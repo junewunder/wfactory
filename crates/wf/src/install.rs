@@ -729,7 +729,7 @@ impl McpJsonDrift {
                 "the repo's {MCP_JSON} has a {MCP_SERVER} server other than the one install writes"
             ),
             Found::OtherLauncher => format!(
-                "the {LAUNCHER} the repo's {MCP_JSON} starts is missing or is not the one install writes"
+                "the launcher the repo's {MCP_JSON} starts is missing or is not the one install writes"
             ),
         };
         format!(

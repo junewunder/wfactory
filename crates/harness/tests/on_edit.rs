@@ -77,6 +77,7 @@ impl Worked {
 
     fn finishes(&self, effect: &str, conversation: &str, tool: &str, path: &Path) -> String {
         let output = hooked(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
             self.state.path(),
             Some(effect),
             &json!({

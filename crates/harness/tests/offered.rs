@@ -5,7 +5,6 @@ mod support;
 use std::path::Path;
 use std::process::Output;
 
-use support::hooked;
 use wf::{Value, json};
 
 const TYPED: &str = "cargo test -p lane --test pull_request_lands";
@@ -27,6 +26,10 @@ fn state_with_a_session_offered(jobs: &[Value]) -> tempfile::TempDir {
     });
     support::session_began(state.path(), 7, 1, &ask);
     state
+}
+
+fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
+    support::hooked(Path::new(env!("CARGO_MANIFEST_DIR")), state, effect, input)
 }
 
 fn typed(command: &str) -> Value {
