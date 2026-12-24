@@ -16,11 +16,16 @@ struct Before {
 }
 
 pub fn write(root: &Path) -> anyhow::Result<()> {
+    write_listing(root)?;
+    check(root)
+}
+
+pub fn write_listing(root: &Path) -> anyhow::Result<()> {
     let path = root.join(LISTING);
     std::fs::write(&path, read_source(root)?.text())
         .with_context(|| format!("cannot write {}", path.display()))?;
     println!("wrote {LISTING}");
-    check(root)
+    Ok(())
 }
 
 pub fn check(root: &Path) -> anyhow::Result<()> {
@@ -145,7 +150,7 @@ fn in_a_file_name(path: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{DIRECTORY, LISTING, check, in_a_file_name, write};
+    use super::{DIRECTORY, LISTING, check, in_a_file_name, write, write_listing};
     use crate::files::tests::git;
 
     const SOURCE: &str = "crates/wf/src/lib.rs";
@@ -234,6 +239,23 @@ mod tests {
             "{said}"
         );
         checkout.note("0002-title.txt", "`PullRequest` has a new field, `draft`.");
+        check(checkout.root()).unwrap();
+    }
+
+    #[test]
+    fn a_listing_a_merge_writes_needs_no_note_to_be_written_and_is_still_refused_without_one() {
+        let checkout = Checkout::on_a_branch();
+        checkout.change("pub fn new() -> Factory { todo!() }", "");
+        checkout.git(&["commit", "-q", "-a", "-m", "work"]);
+        checkout.git(&["switch", "-q", "main"]);
+        checkout.git(&["merge", "-q", "--no-ff", "-m", "merge", "work"]);
+        checkout.git(&["update-ref", "refs/remotes/origin/main", "main^1"]);
+        write_listing(checkout.root()).unwrap();
+        checkout.git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+        let said = checkout.refusal();
+        assert!(said.contains("Factory::new is gone"), "{said}");
+        assert!(!said.contains("run cargo xtask api"), "{said}");
+        checkout.note("0002-new.txt", "`Factory` has no `new`.");
         check(checkout.root()).unwrap();
     }
 

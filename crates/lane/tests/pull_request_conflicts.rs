@@ -4,17 +4,22 @@
 mod pull_requests;
 mod support;
 
+use std::sync::{Arc, Mutex};
+
 use jiff::SignedDuration;
-use lane::{Clock, MergedFiles, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Stop};
+use lane::{
+    Clock, Cx, MergedFiles, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, PullRequest, Resolver,
+    Stop,
+};
 use machines::unit::State;
 use pull_requests::{
     CONFLICT_ROUNDS, EVERY, LIST, Lane, NO_BREAKS, PASSED_TEST, add, gated, landed_alone,
-    landed_files, no_breaks_check, on_pull_request, resolver_runs, says_conflicting, stuck_on,
-    unit, waits_on, writes_the_list,
+    landed_files, no_breaks_check, on_pull_request, pull_request, resolver_runs, says_conflicting,
+    stuck_on, unit, waits_on, writes_the_list,
 };
 use support::fake_gh::FakeGh;
-use support::{GREETING, Harness, SessionPlan, prompt_of, starts_of};
-use tracker::{Cause, Probes};
+use support::{GREETING, Harness, SessionPlan, fix_and_gate, prompt_of, starts_of};
+use tracker::{Cause, Probes, Unit};
 
 #[test]
 fn a_conflict_is_merged_with_the_branch_by_a_session_and_pushed() {
@@ -468,6 +473,32 @@ fn a_conflict_in_a_file_a_resolver_settles_is_pushed_gated_and_merged_with_no_se
 }
 
 #[test]
+fn a_change_to_a_file_the_branch_deleted_merges_with_no_session_when_a_resolver_deletes_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    no_breaks_check(&harness, &gh);
+    support::push_elsewhere(&harness.origin, LIST, "first\n");
+    let id = add(&harness, "keeps-deleted");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(LIST, "first\nours\n")
+    });
+    lane.work(Mode::Once);
+    assert_eq!(origin_file(&harness, &gh.head_of(1), LIST), "first\nours");
+    support::push_deletion_elsewhere(&harness.origin, LIST);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    let head = gh.head_of(1);
+    let files = support::git(&harness.origin, &["ls-tree", "--name-only", &head]);
+    assert!(!files.lines().any(|file| file == LIST), "{files}");
+    assert_eq!(origin_file(&harness, &head, GREETING), "hello, world");
+}
+
+#[test]
 fn a_base_that_keeps_moving_into_a_conflict_a_resolver_settles_still_uses_up_the_conflict_rounds() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
@@ -550,4 +581,81 @@ fn a_file_no_resolver_truly_settled_goes_to_the_session_as_the_merge_left_it() {
     for part in ["<<<<<<< ", "ours", "theirs", ">>>>>>> "] {
         assert!(seen.contains(part), "{seen}");
     }
+}
+
+const LISTS_THE_PARTS: &str =
+    "if grep -q broken part-*.txt; then echo unreadable >&2; exit 3; fi; cat part-*.txt > list.txt";
+
+fn factory_writes_the_list_again(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate: vec![support::check(NO_BREAKS, NO_BREAKS)],
+                base_moved: lane::BaseMoved::Rechecks { times: 2 },
+                resolvers: vec![Resolver::writes_again(
+                    "list",
+                    LIST,
+                    "sh",
+                    ["-c", LISTS_THE_PARTS],
+                )],
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+fn lands_a_part_beside_a_moved_list(ours: &str, writes_the_list: bool) -> String {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: factory_writes_the_list_again,
+        ..Lane::new(&harness, &gh)
+    };
+    let listed = Arc::new(Mutex::new(String::new()));
+    let last_checked = listed.clone();
+    harness.check_does(NO_BREAKS, move |spec| {
+        *last_checked.lock().unwrap() =
+            std::fs::read_to_string(spec.dir.join(LIST)).unwrap_or_default();
+        std::fs::write(&spec.output, "ok\n").unwrap();
+        vec![support::exited(0)]
+    });
+    let id = add(&harness, "owner");
+    let mut plan = SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes("part-ours.txt", ours)
+    };
+    if writes_the_list {
+        plan.writes.push((LIST.to_owned(), ours.to_owned()));
+    }
+    harness.plan(plan);
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, "part-main.txt", "main\n");
+    support::push_elsewhere(&harness.origin, LIST, "main\n");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    let landed = support::remote_file(&harness, LIST);
+    assert_eq!(listed.lock().unwrap().trim_end(), landed.trim_end());
+    landed
+}
+
+#[test]
+fn a_lane_writes_a_file_a_merge_left_stale_again_before_its_check_and_starts_no_session() {
+    for conflicts in [true, false] {
+        assert_eq!(
+            lands_a_part_beside_a_moved_list("ours\n", conflicts),
+            "main\nours",
+            "conflicts: {conflicts}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_without_a_conflict_goes_to_the_check_as_it_is_when_its_file_cannot_be_written() {
+    assert_eq!(lands_a_part_beside_a_moved_list("broken\n", false), "main");
 }

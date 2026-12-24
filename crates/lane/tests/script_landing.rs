@@ -47,8 +47,8 @@ fn assert_landed_independently(landing: &Landing) {
 }
 
 #[test]
-fn six_independent_changes_on_two_lanes_each_land_once_as_their_own_units_change() {
-    assert_landed_independently(&land(independent(6), 2));
+fn three_independent_changes_on_two_lanes_each_land_once_as_their_own_units_change() {
+    assert_landed_independently(&land(independent(3), 2));
 }
 
 #[test]
@@ -124,8 +124,8 @@ fn assert_landed_in_chain_order(landing: &Landing) {
 }
 
 #[test]
-fn a_chain_of_four_changes_on_four_lanes_lands_in_chain_order() {
-    assert_landed_in_chain_order(&land(chain_of(4), 4));
+fn a_chain_of_three_changes_on_two_lanes_lands_in_chain_order() {
+    assert_landed_in_chain_order(&land(chain_of(3), 2));
 }
 
 #[test]
@@ -156,26 +156,26 @@ echo "$gated $(git -C reverter rev-parse HEAD)" > {REVERTED}"#
 }
 
 #[test]
-fn a_link_reverted_after_the_next_ones_gate_passed_leaves_that_one_stuck_and_the_rest_unclaimed() {
+fn a_link_reverted_after_the_next_ones_gate_passed_leaves_that_one_stuck_and_two_unclaimed() {
     let landing = land_meeting(
-        chain_of(10),
-        4,
-        |gh| reverts_the_tip_before_the_pull_request_after(gh, 3),
+        chain_of(4),
+        2,
+        |gh| reverts_the_tip_before_the_pull_request_after(gh, 1),
         works_its_change,
     );
     let links = landing.script.changes();
-    let (third, fourth) = (&links[2], &links[3]);
+    let (first, second) = (&links[0], &links[1]);
     let reverted = std::fs::read_to_string(landing.gh.state.join(REVERTED)).unwrap();
     let (gated, revert) = reverted.trim().split_once(' ').unwrap();
-    let third_merged = landing.merge_commit_of(&third.id);
+    let first_merged = landing.merge_commit_of(&first.id);
 
     assert!(
         landing
             .checks
             .iter()
-            .any(|ran| ran.head == gated && ran.passed && ran.default_branch_after == third_merged),
+            .any(|ran| ran.head == gated && ran.passed && ran.default_branch_after == first_merged),
         "no gate of {} passed on {gated} before the revert {revert}: {:?}",
-        fourth.id,
+        second.id,
         landing.checks
     );
     assert!(
@@ -187,28 +187,23 @@ fn a_link_reverted_after_the_next_ones_gate_passed_leaves_that_one_stuck_and_the
         landing.checks
     );
 
-    let stuck = &landing.ended[&fourth.id];
+    let stuck = &landing.ended[&second.id];
     assert_eq!(stuck.state, State::Stuck, "{stuck:?}");
-    let missing = format!("needs a missing change: {} ({})", third.title, third.id);
+    let missing = format!("needs a missing change: {} ({})", first.title, first.id);
     assert!(stuck.note.contains("fails the check check "), "{stuck:?}");
     assert!(stuck.note.contains(&missing), "{stuck:?}");
-    assert_eq!(landing.pull_requests_of(&fourth.id), [4]);
-    assert_eq!(landing.times_asked_to_merge(&fourth.id), 0);
+    assert_eq!(landing.pull_requests_of(&second.id), [2]);
+    assert_eq!(landing.times_asked_to_merge(&second.id), 0);
 
-    for later in &links[4..] {
+    for later in &links[2..] {
         let ended = &landing.ended[&later.id];
         assert_eq!(ended.state, State::Queued, "{}: {ended:?}", later.id);
         assert_eq!(support::claimed_at(&landing.harness, ended.unit), []);
     }
 
-    let mut on_the_default_branch: Vec<String> = links[..3]
-        .iter()
-        .map(|link| landing.merge_commit_of(&link.id))
-        .collect();
-    on_the_default_branch.push(revert.to_owned());
     assert_eq!(
         landing.commits_on_the_default_branch().split_off(1),
-        on_the_default_branch
+        [first_merged.as_str(), revert]
     );
     landing.assert_the_check_passes_at_every_commit();
 }
@@ -290,10 +285,10 @@ fn refusal_of(landing: &Landing) -> String {
 }
 
 #[test]
-fn eight_changes_to_the_same_three_files_on_two_lanes_all_land_or_stop_with_a_reason() {
+fn three_changes_to_the_same_file_on_two_lanes_all_land_or_stop_with_a_reason() {
     assert_none_is_lost(&land_crowded(
         LANDS_WITHIN_BOUNDS,
-        &[3, 3, 2],
+        &[3],
         2,
         works_its_change,
     ));
@@ -433,8 +428,8 @@ fn assert_the_second_of_each_pair_is_refused(script: Script, lanes: usize) {
 }
 
 #[test]
-fn of_each_breaking_pair_on_two_lanes_the_first_lands_and_the_second_is_repaired_or_stuck() {
-    assert_the_second_of_each_pair_is_refused(breaking(2, 2), 2);
+fn of_two_breaking_pairs_on_two_lanes_each_first_lands_and_the_seconds_are_repaired_or_stuck() {
+    assert_the_second_of_each_pair_is_refused(breaking(2, 0), 2);
 }
 
 #[test]

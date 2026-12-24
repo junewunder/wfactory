@@ -372,6 +372,7 @@ fn land_batch(
     fresh: bool,
     branch: &mut BranchWatch,
 ) -> Vec<LanderSettled> {
+    setup.watched.refs = None;
     let mut settled = Vec::new();
     for taken in batch {
         let (unit, attempt, candidate) =

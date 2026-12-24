@@ -348,6 +348,9 @@ impl Render for StackRound {
                 files.join(", ")
             ));
         }
+        for (number, why) in &self.not_written_again {
+            said.push(format!("left out #{number}: {why}"));
+        }
         if self.started_over {
             said.push(String::from(
                 "the branch or a stacked pull request moved while the gate ran, so it starts over",
