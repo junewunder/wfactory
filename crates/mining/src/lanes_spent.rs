@@ -139,6 +139,14 @@ impl LaneParts {
     pub fn sum(&self) -> i64 {
         every_part().map(|part| self.of(part)).sum()
     }
+
+    pub(crate) fn running_ms(&self) -> i64 {
+        self.sum() - self.not_running_ms
+    }
+
+    pub(crate) fn idle_or_held_back_ms(&self) -> i64 {
+        self.running_ms() - self.working_ms
+    }
 }
 
 fn every_part() -> impl Iterator<Item = LanePart> {

@@ -87,6 +87,12 @@ Everything it promises nothing about is the factory's own Rust.
   A failure let through by `red_at_base` stays a failure there.
   A stack of several, and the branch by itself, are always checked.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
+  `Factory::stack_lander_quick_check` names a second, quicker check that a stack passes before that one starts, such as the lints and the compiler.
+  A pull request that lands on an earlier pass of the full check skips the quick one too.
+  When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
+  Those left out are tried again on what landed, and go back only for failing twice alone there.
+  Only a commit the full check passed is pushed.
+  This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.
@@ -352,6 +358,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `spent unit` says where one unit's wall time went: look there before making a step faster, since the time may be in a queue.
    `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
+   `spent trend` compares the last hours with the day before them, so a check that costs more each day shows before anyone asks.
    Check the next batch for both use of the new job and disappearance of the detour: `friction compare NAME --tool JOB` counts both on each side of a date or a wf build, and says when too few sessions were judged to tell.
    To put the calls around a friction in an issue or an experiment, write them with `friction sample NAME --to FILE` and read the file before you publish it: logged calls and `friction show` hold paths, prompts and tokens.
    `friction draft NAME --to FILE` writes a whole issue the same way and files nothing: replace its marked **Done when** line with what the work must do.

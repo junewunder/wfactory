@@ -92,9 +92,12 @@ fn mcp_of_session(dir: &Path, session: Option<&str>) -> Mcp {
 
 fn mcp_started_as(name: &Path, dir: &Path, session: Option<&str>) -> Mcp {
     let mut command = command_in_world(FACTORY, dir);
+    command.arg0(name).arg("mcp");
+    mcp_from(command, dir, session)
+}
+
+fn mcp_from(mut command: Command, dir: &Path, session: Option<&str>) -> Mcp {
     command
-        .arg0(name)
-        .arg("mcp")
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")
         .env_remove("WF_UNIT")
@@ -608,6 +611,98 @@ fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
         "{instructions}"
     );
     assert!(Path::new(&elsewhere).join("state.db").exists());
+}
+
+fn opened_before_the_build(checkout: &Checkout) -> Mcp {
+    let manifest = checkout.root.join("examples/tool-factory/Cargo.toml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, "").unwrap();
+    let installed = checkout.factory(&["mcp", "--install"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let bin = checkout.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    os::write_program(
+        bin.join("cargo"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = build ] || exit 0\nfor tenth in $(seq 300); do [ -e may-end ] && break; sleep 0.1; done\nmkdir -p target/release && ln -s '{FACTORY}' target/release/tool-factory\n"
+        ),
+    )
+    .unwrap();
+    let mut command = command_in_world("sh", &checkout.root);
+    command.arg("examples/tool-factory/mcp.sh").env(
+        "PATH",
+        format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+    );
+    let mut mcp = mcp_from(command, &checkout.root, None);
+    assert!(
+        mcp.instructions.contains("is being built"),
+        "{}",
+        mcp.instructions
+    );
+    assert!(names(&mut mcp).is_empty());
+
+    std::fs::write(checkout.root.join("may-end"), "").unwrap();
+    let mut changed = String::new();
+    mcp.stdout.read_line(&mut changed).unwrap();
+    assert!(
+        changed.contains("notifications/tools/list_changed"),
+        "{changed}"
+    );
+    let offered = names(&mut mcp);
+    assert!(offered.contains(&String::from("start_job")), "{offered:?}");
+    mcp
+}
+
+fn assert_carries_the_unheard_instructions(first: &Value) {
+    assert_eq!(first["isError"], false, "{first}");
+    let told = first["content"][1]["text"].as_str().unwrap();
+    assert!(
+        told.contains("began before its harness was built") && told.contains(GROUND_RULES),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_session_opened_before_the_build_gets_the_real_tools_on_its_connection_and_its_instructions_once()
+ {
+    let checkout = Checkout::new();
+    let mut mcp = opened_before_the_build(&checkout);
+    let asked = json!({"name": "past_answers", "arguments": {"words": "notes"}});
+    let first = mcp.request("tools/call", asked.clone());
+    assert_carries_the_unheard_instructions(&first["result"]);
+    let second = mcp.request("tools/call", asked)["result"].clone();
+    assert_eq!(second["content"].as_array().unwrap().len(), 1, "{second}");
+    mcp.end_session();
+    assert_eq!(
+        std::fs::read_dir(checkout.root.join(".git/wf-build"))
+            .unwrap()
+            .filter(|file| {
+                let name = file.as_ref().unwrap().file_name();
+                !["lock", "log", "outcome"].contains(&name.to_str().unwrap())
+            })
+            .count(),
+        0,
+        "the request the launcher held is gone once the server has it"
+    );
+}
+
+#[test]
+fn a_newer_build_that_takes_over_before_the_first_answer_tells_the_instructions_not_heard_yet() {
+    let checkout = Checkout::new();
+    let mut mcp = opened_before_the_build(&checkout);
+    let store = MovedStore::of(&checkout.state_dir());
+    store.has_a_newer_build();
+    store.moves();
+    let ids = mcp.send_at_once(&[
+        ("past_answers", json!({"words": "notes"})),
+        ("past_answers", json!({"words": "notes"})),
+    ]);
+    mcp.hears_the_tools_changed();
+    let [first, second] = [mcp.hears(), mcp.hears()];
+    assert_eq!(json!([first["id"], second["id"]]), json!(ids));
+    assert_carries_the_unheard_instructions(&first["result"]);
+    let content = second["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1, "{second}");
 }
 
 #[test]
