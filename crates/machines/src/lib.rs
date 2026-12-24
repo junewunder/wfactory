@@ -101,6 +101,7 @@ machines! {
     pub mod move_back;
     pub mod migration_route;
     pub mod stack_check;
+    pub mod conflict;
     pub mod claim_hold;
     pub mod goal_lane;
     pub mod stand_in;

@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> waiting
+    waiting --> settling: start
+    waiting --> left_to_its_lane: not_settled
+    waiting --> left_to_its_lane: too_many_tries
+    waiting --> gone: head_gone
+    settling --> settled: both_sides_kept
+    settling --> left_to_its_lane: not_settled
+    settling --> waiting: interrupted
+    settled --> waiting: conflicts_again
+    settled --> gone: head_gone
+    left_to_its_lane --> gone: head_gone
+    gone --> [*]
