@@ -7,8 +7,8 @@ use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow, json};
 
+use crate::committed::Committed;
 use crate::compare::{Asked, FOUND, LIBRARY_AT, SEED, ask_drawn, module_and_function};
-use crate::port::Committed;
 
 pub const KEEP_FOUND: &str = "keep-found";
 pub const INPUT: &str = "input";

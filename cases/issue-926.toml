@@ -1,0 +1,71 @@
+title = "Hand the next session what the failed check printed, in the README's program and in the example people copy"
+unit = "github:junewunder/wfactory#926"
+goal = "github:junewunder/wfactory#926"
+attempt = 1
+base = "5a155e8caaa3a61d2accf60ad9d3dfffa10c99ea"
+landed = "8e5b9a1008cefe01b4e0f3ab7920d059f9e126c7"
+split = "held-out"
+also_told = "- When `notes.txt` holds something else, the check `says_done` of `examples/tool-factory` prints one line: `notes.txt does not say done, only: ` and then what the file holds, such as `notes.txt does not say done, only: almost`.\n- The next session's prompt holds that line exactly as printed, with a line break right before and right after it.\n- `write_notes` in `examples/tool-factory/src/main.rs` and the README's sample both hold this source text, on one line: `The last try did not pass: {findings}\")`. `findings` is the `Findings` of `Verdict::Fail(findings)`.\n- The README's sample is the first `rust` block that starts with `fn write_notes(`.\n- The sample holds the code of `write_notes` in the same order and with the same words, messages included.\n- Only line breaks, spaces and a comma before a closing bracket may differ between the two.\n- Wherever the sample leaves code out, a `//` comment on a line of its own stands in its place. There is no other kind of comment in it.\n- The sample shows the arm `Verdict::Fail(findings)` whole, with no comment inside it.\n"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "readme",
+    "--test",
+    "take",
+    "-p",
+    "tool-factory",
+]
+time_limit = "30m"
+files = [
+    "examples/tool-factory/tests/readme.rs",
+    "examples/tool-factory/tests/take.rs",
+]
+
+[sealed_check.results]
+names = [
+    "a_change_to_only_the_readme_or_only_the_example_is_refused",
+    "a_claude_code_session_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends",
+    "a_claude_code_session_with_no_transcript_leaves_a_warning_and_its_unit_lands",
+    "a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind",
+    "a_factory_that_holds_takes_refuses_one_while_its_lanes_are_paused_and_claims_once_there_is_room",
+    "a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed",
+    "a_second_server_for_the_same_session_leaves_the_units_program_to_the_first",
+    "a_server_with_no_session_id_logs_once_that_it_had_nothing_to_read",
+    "a_session_closed_after_the_store_moved_under_it_has_its_calls_in_the_report",
+    "a_session_that_took_its_unit_before_the_pause_checks_submits_and_lands_it",
+    "a_session_that_went_on_after_its_submit_has_each_call_once_under_the_unit_or_the_owner",
+    "a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on",
+    "a_t3_thread_that_took_no_unit_has_its_calls_in_the_report_once_its_server_ends",
+    "a_t3_thread_with_a_claude_code_session_id_too_has_its_calls_read_from_t3s_store",
+    "a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands",
+    "a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind",
+    "a_take_from_the_main_checkout_works_in_the_units_own_tree_and_leaves_main_as_it_was",
+    "a_take_is_not_held_with_the_setting_off_or_with_no_usage_file",
+    "a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs",
+    "a_unit_held_when_a_server_ends_leaves_its_calls_to_the_submit_through_the_next_server",
+    "a_unit_one_session_holds_is_refused_to_another_and_handing_it_back_does_not_count",
+    "a_unit_taken_after_another_was_handed_back_gets_a_work_tree_of_its_own",
+    "an_owners_refused_waits_says_which_condition_failed_and_leaves_the_unit_and_the_job_as_they_were",
+    "an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it",
+    "an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_and_lands_it",
+    "an_owners_session_whose_unit_another_build_began_hears_at_its_next_take_that_it_was_handed_back_uncounted",
+    "an_owners_submit_of_waits_knows_the_jobs_the_units_earlier_prompts_started",
+    "an_owners_waits_is_refused_when_the_units_prompt_offers_no_jobs",
+    "of_two_servers_running_at_once_for_one_session_only_the_one_with_its_lock_copies_its_calls",
+    "the_readmes_program_is_the_examples_with_only_what_its_comments_stand_for_left_out",
+    "two_servers_for_one_session_in_turn_log_each_call_once",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:3c3a4da52927035b11253cb15e1e5bfef82fa6cea5980abc8eb6ce8187ed6981"
+assignment = "sha256:ef7997e5fdc0d18cc83f8e6ab87804b2bbdd35764b37d8ac0bd8dc17db15c4c1"
+given = "sha256:e48700fd869521e88f9f10d8ff33ec08247725da24da7fe7f8ed56060cb12ec1"
+base_tree = "sha256:f6a83fd7780aaac34bebfe062e8036377c9a12b7db3d5882dbdc66e63e48fb3a"
+sealed_check = "sha256:d8cb0e2cc31a03ead8cc3d08b3a92442fb0601cc1384f7f470c58a85aa45996f"

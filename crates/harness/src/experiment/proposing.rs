@@ -40,9 +40,6 @@ pub fn propose(hand: &mut Hand<'_>) -> Result<()> {
 
 impl Proposing<'_> {
     fn for_the_most_widespread_friction(&self) -> Result<String> {
-        if let Some(why) = self.proposals.why_off() {
-            return Ok(why.to_owned());
-        }
         let calls = StateLog::open(self.state_dir)?.each_session_once()?;
         let most_widespread_first = mining::friction(&calls).friction;
         let recurring: Vec<&Friction> = most_widespread_first

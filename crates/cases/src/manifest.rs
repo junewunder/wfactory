@@ -8,6 +8,7 @@ use anyhow::{Context, ensure};
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
+use crate::also_told::AlsoTold;
 use crate::asked::RecordedAnswer;
 use crate::fingerprint::{Fingerprint, Places};
 use crate::materialize::CASES_DIR;
@@ -43,6 +44,7 @@ pub(crate) struct Past {
     pub(crate) base: String,
     pub(crate) landed: Option<String>,
     pub(crate) test_paths: Option<TestPaths>,
+    pub(crate) also_told: Option<AlsoTold>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -60,6 +62,7 @@ pub(crate) struct AsWritten {
     pub(crate) gate: Option<Vec<String>>,
     pub(crate) owner_choice: Option<OwnerChoice>,
     pub(crate) test_paths: Option<TestPaths>,
+    pub(crate) also_told: Option<AlsoTold>,
     pub(crate) fingerprint: Option<Fingerprint>,
     pub(crate) sealed_check: Option<SealedCheck>,
     pub(crate) recorded_answer: Option<RecordedAnswer>,
@@ -184,6 +187,7 @@ impl AsWritten {
                 ("base", self.base.is_some()),
                 ("landed", self.landed.is_some()),
                 ("test_paths", self.test_paths.is_some()),
+                ("also_told", self.also_told.is_some()),
                 ("sealed_check.revision", revision),
             ]
             .into_iter()
@@ -215,6 +219,7 @@ impl AsWritten {
             base: self.base.take().with_context(|| missing("base"))?,
             landed: self.landed.take(),
             test_paths: self.test_paths.take(),
+            also_told: self.also_told.take(),
         };
         ensure!(
             self.gate.is_none(),

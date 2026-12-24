@@ -101,13 +101,12 @@ impl Listing {
         let mut json = serde_json::Deserializer::from_str(&answer);
         let raw: Vec<RawIssue> = serde_path_to_error::deserialize(&mut json)
             .context("gh's answer is not a list of issues")?;
-        let ids: Vec<&str> = raw
-            .iter()
-            .flat_map(|issue| [Some(&issue.id), issue.parent.as_ref().map(|it| &it.id)])
-            .flatten()
-            .map(String::as_str)
-            .collect();
-        let trusted = gh.trusted(root, &ids)?;
+        let texts = raw.iter().flat_map(|issue| {
+            let parent = issue.parent.as_ref();
+            std::iter::once((issue.number, issue.id.as_str()))
+                .chain(parent.map(|parent| (parent.number, parent.id.as_str())))
+        });
+        let trusted = gh.trusted_among(root, "issue", texts)?;
         Ok(Listing {
             read_at: now,
             repo: repo.to_owned(),

@@ -1,0 +1,2 @@
+What changed: Gh::about is a new field. It names the issues or pull requests a GraphQL call is about, and the gh.run event shows it, since that event no longer holds a query's text. Gh::asking_about sets it, and Gh::trusted_among sets it for each call it makes.
+What to do: a factory that builds a Gh with every field named sets about to None. One that ends with ..Gh::default() changes nothing. A factory that sends its own GraphQL query writes a name in it, as in query IssueRecords($owner:String!){...}, or the log says only that it had no name.

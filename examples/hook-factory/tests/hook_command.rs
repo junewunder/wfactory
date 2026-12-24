@@ -29,7 +29,8 @@ impl World {
             .args(args)
             .current_dir(self.dir.path())
             .env("WF_STATE_DIR", state_dir)
-            .env("HOOK_HANDLERS", "1")
+            .env("HOOK_HANDLERS", "greets,breaks,guards,counts,tells")
+            .env("HOOK_LIMIT_MS", "60000")
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
@@ -39,8 +40,55 @@ impl World {
         command
     }
 
+    fn guarded(&self) -> Command {
+        let mut hook = self.hook();
+        hook.env_remove("HOOK_HANDLERS").env("HOOK_GUARDS", "1");
+        hook
+    }
+
     fn hook(&self) -> Command {
         self.command(&self.state_dir(), &["hook", "claude-code"])
+    }
+
+    fn hook_of(&self, handlers: &str) -> Command {
+        let mut hook = self.hook();
+        hook.env("HOOK_HANDLERS", handlers)
+            .env("HOOK_LIMIT_MS", "1000");
+        hook
+    }
+
+    fn started_and_gone(&self) -> usize {
+        let started = std::fs::read_to_string(self.state_dir().join("started")).unwrap();
+        for pid in started.lines() {
+            assert!(
+                !Path::new("/proc").join(pid).exists(),
+                "process {pid} is left"
+            );
+        }
+        started.lines().count()
+    }
+
+    fn logged(&self, name: &str) -> Vec<Value> {
+        let log = answer(self.command(&self.state_dir(), &["log", "--json"]), "");
+        let rows: Vec<Value> = String::from_utf8(log.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        rows.into_iter()
+            .flat_map(|row| match row {
+                Value::Array(rows) => rows,
+                row => vec![row],
+            })
+            .filter(|row| row["name"] == name)
+            .collect()
+    }
+
+    fn handlers_logged(&self, name: &str) -> Vec<String> {
+        self.logged(name)
+            .iter()
+            .map(|row| row["fields"]["handler"].as_str().unwrap().to_owned())
+            .collect()
     }
 }
 
@@ -185,4 +233,332 @@ fn a_state_directory_or_input_it_cannot_read_refuses_nothing_and_a_guard_without
         told(hook(), &before("forbidden"))["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
+}
+
+#[test]
+fn a_call_no_guard_matches_is_quiet_and_leaves_no_state_directory() {
+    let world = World::new();
+    for input in [
+        before("shred draft"),
+        before("echo 'shred --all'"),
+        at("Stop", json!({})),
+        at(
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "shred --all"}}),
+        ),
+    ] {
+        let output = answer(world.guarded(), &input.to_string());
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+    }
+    assert!(!world.state_dir().exists());
+}
+
+#[test]
+fn a_guard_answers_beside_the_handlers_and_logs_whose_call_it_was() {
+    let world = World::new();
+    let mut call = before("cd office && shred --all; print draft");
+    call["agent_id"] = json!("a1");
+    let mut hook = world.guarded();
+    hook.env("HOOK_HANDLERS", "greets,counts")
+        .env("WF_UNIT", "7")
+        .env("WF_ATTEMPT", "2")
+        .env("WF_EFFECT", "9");
+    assert_eq!(
+        told(hook, &call),
+        json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": "greets s1 of unit Some(7)\n\ncounts 0 units",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Shredded paper cannot be put back. Name the sheets, as in shred SHEET.\n\nThe printer is slow. Read it on the screen.",
+            }
+        })
+    );
+    let fired: Vec<Value> = world
+        .logged("guard.fired")
+        .iter()
+        .map(|row| {
+            let fields = &row["fields"];
+            json!([
+                fields["guard"],
+                fields["answer"],
+                fields["session"],
+                fields["subagent"],
+                fields["unit"],
+            ])
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            json!(["no-shred", "refuse", "s1", "a1", 7]),
+            json!(["jams", "warn", "s1", "a1", 7]),
+        ]
+    );
+}
+
+#[test]
+fn an_edit_is_warned_about_by_where_it_is_in_the_checkout() {
+    let world = World::new();
+    let edit = |file: &str| {
+        at(
+            "PreToolUse",
+            json!({"tool_name": "Edit", "tool_input": {"file_path": file}}),
+        )
+    };
+    let warned = told(world.guarded(), &edit("/repo/generated/a.rs"));
+    let said = &warned["hookSpecificOutput"];
+    assert_eq!(
+        said["additionalContext"],
+        "The next build writes this file again. Edit what it is generated from."
+    );
+    assert!(said["permissionDecision"].is_null(), "{said}");
+    let output = answer(world.guarded(), &edit("/repo/src/a.rs").to_string());
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+fn why_the_one_guard_failed(world: &World) -> String {
+    let failed = world.logged("guard.failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["fields"]["guard"], "jams");
+    failed[0]["fields"]["error"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_guard_whose_function_panics_lets_the_call_through_and_the_log_says_where_it_was() {
+    let world = World::new();
+    let output = answer(world.guarded(), &before("jam").to_string());
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = why_the_one_guard_failed(&world);
+    assert!(
+        error.contains("main.rs:") && !error.contains("the printer is jammed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_guard_that_hangs_costs_the_limit_and_the_others_and_the_handlers_still_answer() {
+    for handlers in [None, Some("greets")] {
+        let world = World::new();
+        let mut hook = world.guarded();
+        hook.env("HOOK_LIMIT_MS", "1000");
+        if let Some(handlers) = handlers {
+            hook.env("HOOK_HANDLERS", handlers);
+        }
+        let (reply, took) = timed(|| told(hook, &before("shred --all; stick")));
+        let said = &reply["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "deny", "{reply}");
+        assert_eq!(
+            said["additionalContext"],
+            handlers.map_or(Value::Null, |_| json!(GREETED))
+        );
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        let error = why_the_one_guard_failed(&world);
+        assert!(error.contains("no answer within 1s"), "{error}");
+    }
+}
+
+const GREETED: &str = "greets s1 of unit None";
+
+fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test measures how long the command takes"
+    )]
+    let began = Instant::now();
+    let done = run();
+    (done, began.elapsed())
+}
+
+fn after() -> Value {
+    at(
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_input": {}}),
+    )
+}
+
+#[test]
+fn a_handler_that_sleeps_a_minute_costs_the_limit_and_the_log_names_it_with_the_time_it_got() {
+    let mut quickest = Duration::MAX;
+    for _ in 0..10 {
+        let world = World::new();
+        let mut hook = world.hook_of("sleeps,greets");
+        hook.env_remove("HOOK_LIMIT_MS");
+        let (output, took) = timed(|| answer(hook, &before("true").to_string()));
+        let over_time = world.logged("hook.over_time");
+        let sleeper = over_time
+            .iter()
+            .find(|row| row["fields"]["handler"] == "sleeps")
+            .unwrap();
+        assert_eq!(sleeper["fields"]["given_ms"], 500);
+        let greeted = String::from_utf8(output.stdout).unwrap().contains(GREETED);
+        if greeted {
+            quickest = quickest.min(took);
+        }
+        if quickest < Duration::from_millis(750) {
+            break;
+        }
+    }
+    assert!(
+        (Duration::from_millis(500)..Duration::from_millis(750)).contains(&quickest),
+        "{quickest:?} at best"
+    );
+}
+
+#[test]
+fn a_factory_changes_how_long_its_handlers_get() {
+    let world = World::new();
+    let mut hook = world.hook_of("sleeps");
+    hook.env("HOOK_LIMIT_MS", "50");
+    answer(hook, &before("true").to_string());
+    assert_eq!(world.logged("hook.over_time")[0]["fields"]["given_ms"], 50);
+}
+
+#[test]
+fn a_panic_leaves_the_other_answers_and_the_log_says_where_it_was_and_not_what_the_input_held() {
+    let world = World::new();
+    let reply = told(world.hook_of("panics,greets"), &before("\u{e9}-secret"));
+    assert_eq!(reply["hookSpecificOutput"]["additionalContext"], GREETED);
+    let panicked = world.logged("hook.panicked");
+    assert_eq!(panicked.len(), 1, "{panicked:?}");
+    assert_eq!(panicked[0]["fields"]["handler"], "panics");
+    let at = panicked[0]["fields"]["at"].as_str().unwrap();
+    assert!(at.contains("main.rs:"), "{at}");
+    let log = answer(world.command(&world.state_dir(), &["log", "--json"]), "");
+    let log = String::from_utf8(log.stdout).unwrap();
+    assert!(!log.contains("secret"), "{log}");
+}
+
+#[test]
+fn a_refusal_given_in_time_is_given_though_a_later_handler_hangs() {
+    let world = World::new();
+    let reply = told(world.hook_of("guards,sleeps"), &before("forbidden"));
+    assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(world.handlers_logged("hook.over_time"), ["sleeps"]);
+}
+
+#[test]
+fn a_start_is_told_its_lines_and_the_answers_in_time_though_a_line_and_a_handler_hang() {
+    let input = at("SessionStart", json!({"source": "startup"}));
+    for (limit_ms, limit) in [
+        ("300", Duration::from_millis(300)),
+        ("1000", Duration::from_secs(1)),
+    ] {
+        let expected = format!("Ready.\nLeft out: stuck (slow).\n\n{GREETED}");
+        let mut quickest = Duration::MAX;
+        for _ in 0..20 {
+            let world = World::new();
+            let mut hook = world.hook_of("starts,greets");
+            hook.env("HOOK_START_LINES", "1")
+                .env("HOOK_LIMIT_MS", limit_ms);
+            let (output, took) = timed(|| answer(hook, &input.to_string()));
+            assert_eq!(world.handlers_logged("hook.over_time"), ["starts"]);
+            assert_eq!(world.logged("hook.start_line_left_out").len(), 1);
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+            if reply["hookSpecificOutput"]["additionalContext"] == expected.as_str() {
+                quickest = quickest.min(took);
+            }
+            if quickest < limit + Duration::from_millis(400) {
+                break;
+            }
+        }
+        assert!(
+            quickest < limit + Duration::from_millis(400),
+            "{limit:?}: {quickest:?} at best"
+        );
+    }
+}
+
+#[test]
+fn at_the_limit_nothing_a_handler_started_is_left_even_in_a_session_of_its_own() {
+    let world = World::new();
+    let (reply, took) = timed(|| told(world.hook_of("starts,greets"), &before("true")));
+    assert_eq!(reply["hookSpecificOutput"]["additionalContext"], GREETED);
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    assert!(world.started_and_gone() >= 2);
+}
+
+#[test]
+fn a_process_left_by_a_handler_that_answers_or_panics_in_time_ends_with_the_hook() {
+    for (handler, logged) in [
+        ("leaves", "hook.answered"),
+        ("leaves-and-panics", "hook.panicked"),
+    ] {
+        let world = World::new();
+        let hook = || {
+            let mut hook = world.hook_of(&format!("{handler},greets"));
+            hook.env("HOOK_LIMIT_MS", "20000");
+            hook
+        };
+        let (reply, took) = timed(|| told(hook(), &before("\u{e9}")));
+        let context = &reply["hookSpecificOutput"]["additionalContext"];
+        assert!(context.as_str().unwrap().contains(GREETED), "{reply}");
+        assert!(took < Duration::from_secs(20), "{handler}: {took:?}");
+        assert!(world.logged("hook.over_time").is_empty());
+        assert!(
+            world
+                .handlers_logged(logged)
+                .contains(&String::from(handler))
+        );
+        assert_eq!(world.started_and_gone(), 1);
+    }
+}
+
+#[test]
+fn a_handler_that_failed_three_times_in_a_row_is_left_out_of_that_session_and_logged_once() {
+    let world = World::new();
+    let call = |input: &Value| answer(world.hook_of("sleeps,greets"), &input.to_string());
+    for _ in 0..3 {
+        call(&before("true"));
+        call(&after());
+    }
+    assert_eq!(world.handlers_logged("hook.left_out"), ["sleeps"]);
+    for _ in 0..2 {
+        let output = call(&before("true"));
+        assert!(String::from_utf8(output.stdout).unwrap().contains(GREETED));
+    }
+    assert_eq!(world.logged("hook.over_time").len(), 3);
+    assert_eq!(world.handlers_logged("hook.left_out"), ["sleeps"]);
+    let mut other_session = before("true");
+    other_session["session_id"] = json!("s2");
+    call(&other_session);
+    assert_eq!(world.logged("hook.over_time").len(), 4);
+}
+
+#[test]
+fn the_time_each_took_is_logged_only_when_together_they_passed_a_tenth_of_a_second() {
+    let world = World::new();
+    for _ in 0..20 {
+        let quick = World::new();
+        answer(quick.hook_of("greets,guards"), &before("true").to_string());
+        if quick.logged("hook.took").is_empty() {
+            answer(world.hook_of("greets,dawdles"), &before("true").to_string());
+            assert_eq!(world.handlers_logged("hook.took"), ["greets", "dawdles"]);
+            let took = world.logged("hook.took")[1]["fields"]["took_ms"]
+                .as_u64()
+                .unwrap();
+            assert!(took >= 150, "{took}");
+            return;
+        }
+    }
+    panic!("two handlers that do nothing never took less than a tenth of a second");
+}
+
+#[test]
+fn a_log_that_stays_locked_holds_a_session_for_seconds_and_not_until_it_is_free() {
+    let world = World::new();
+    let hook = || {
+        let mut hook = world.hook_of("greets");
+        hook.env("HOOK_LIMIT_MS", "100");
+        hook
+    };
+    answer(hook(), &before("true").to_string());
+    let log = rusqlite::Connection::open(world.state_dir().join("log.db")).unwrap();
+    log.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (_, took) = timed(|| answer(hook(), &before("true").to_string()));
+    log.execute_batch("ROLLBACK").unwrap();
+    assert!(took < Duration::from_secs(15), "{took:?}");
 }

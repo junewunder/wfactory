@@ -15,6 +15,14 @@ pub struct Runner {
     stderr: File,
 }
 
+pub struct GroupEndsWithTheTest(String);
+
+impl Drop for GroupEndsWithTheTest {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-9", "--", &self.0]).output();
+    }
+}
+
 fn written_to(mut file: &File) -> Vec<u8> {
     let mut written = Vec::new();
     file.rewind().unwrap();
@@ -102,8 +110,16 @@ impl Runner {
     }
 
     pub fn dies_with_its_lane(self) {
-        let group = format!("-{}", self.child.id());
+        let group = self.group();
         self.dies_by_killing(&group);
+    }
+
+    pub fn its_group_ends_with_the_test(&self) -> GroupEndsWithTheTest {
+        GroupEndsWithTheTest(self.group())
+    }
+
+    fn group(&self) -> String {
+        format!("-{}", self.child.id())
     }
 }
 

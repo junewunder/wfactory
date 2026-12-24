@@ -15,7 +15,7 @@ use crate::manifest::{Manifest, Origin, Past};
 use crate::materialize::{ID, RECORD, id, refuse_drift, started_at_its_base};
 use crate::split::Use;
 use crate::trial::ASSIGNMENT;
-use crate::{CASES_DIR, GIVEN_FILE, Linked, Split, pack};
+use crate::{CASES_DIR, GIVEN_FILE, Linked, Split, also_told, pack};
 
 const SYNTHETIC: &str = "synthetic";
 const UNKNOWN: &str = "unknown";
@@ -223,7 +223,9 @@ fn past_assignment(
         manifest.fingerprint.is_some(),
         "the journal does not hold its unit, and its file records no fingerprint to compare the materialized case with: run case materialize --{RECORD} where the journal holds it, and bring its file here"
     );
-    pack::inputs_in(&case)
+    let assignment = pack::inputs_in(&case)?;
+    also_told::refuse_told_otherwise(past.also_told.as_ref(), &assignment.files)?;
+    Ok(assignment)
 }
 
 fn public_url(issue: &Value) -> Option<String> {

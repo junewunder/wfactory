@@ -1,0 +1,61 @@
+title = "Builds kept under a key: a session's own settling judges its previous job for a key it claimed again"
+unit = "github:junewunder/wfactory#230"
+goal = "github:junewunder/wfactory#230"
+attempt = 1
+base = "9a417824286015e9db2eec129f9de9667886aa50"
+landed = "0b99bbfc3cee0736ab4a24f07bf09771e1f0032b"
+split = "development"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "keyed_session",
+    "-p",
+    "lane",
+    "--",
+    "--exact",
+    "--skip",
+    "a_session_build_started_after_the_clock_was_set_back_is_followed_by_the_next_call_and_not_built_twice",
+    "--skip",
+    "a_session_build_that_a_clock_set_back_dates_after_a_newer_claim_publishes_nothing_of_the_tree_made_again",
+]
+time_limit = "30m"
+files = ["crates/lane/tests/keyed_session.rs"]
+
+[sealed_check.results]
+names = [
+    "a_build_run_by_a_sessions_run_check_is_published_and_a_hit_for_the_gate",
+    "a_file_the_lane_gives_back_after_a_sessions_run_built_another_content_into_their_kept_folder_gets_a_newer_time",
+    "a_lane_that_wants_a_key_a_session_is_building_waits_for_that_job_and_publishes_what_it_wrote",
+    "a_lane_waiting_on_a_key_a_session_claimed_again_waits_for_its_new_job_and_never_judges_its_old_one",
+    "a_lane_waiting_on_a_key_whose_session_tree_was_made_again_for_another_key_never_publishes_the_other_runs_files",
+    "a_restarted_keyed_run_check_makes_no_tree_while_the_run_it_stopped_has_not_ended",
+    "a_session_that_claimed_a_key_again_after_its_build_failed_never_judges_the_old_job_for_it",
+    "a_session_that_claimed_a_key_again_after_its_build_passed_never_judges_the_old_job_for_it",
+    "a_session_that_edits_what_its_running_build_reads_never_publishes_the_first_key_with_the_second_runs_files",
+    "a_session_that_moved_on_to_other_files_lets_go_of_the_key_its_ended_build_held",
+    "a_session_waiting_on_a_lane_build_whose_lane_was_killed_expires_the_lapsed_claim_and_builds_the_key_itself",
+    "a_sessions_build_still_running_when_its_run_stops_is_stopped_with_the_other_jobs_of_its_attempt",
+    "a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_the_next_call_attaches",
+    "a_sessions_keyed_check_is_started_fenced_like_the_gates",
+    "a_sessions_keyed_check_runs_in_a_tree_of_its_work_tree_as_it_stands_and_writes_no_step",
+    "a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name",
+    "a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name",
+    "a_sessions_keyed_folders_go_once_its_session_is_over_and_no_run_of_it_is_left",
+    "a_sessions_second_keyed_check_waits_until_its_first_no_longer_writes_their_kept_folder",
+    "a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of_the_builders_tree",
+    "prepare_runs_on_a_sessions_keyed_tree_with_the_holders_kept_folder",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:4639803bdd03d5188ae797d5ef18f0a502adc14f5b84399e7d6a6f61e4588e99"
+assignment = "sha256:bc464cfd1ea90e011638415cde0b2f9a45dbf1e0e474f044fd7236d72ce421e8"
+given = "sha256:e8451b3cb87a796a660e276d060358fa9c9423a1c2967bf4f9ff6a8e29d9905a"
+base_tree = "sha256:8a196a41808ae1332a29b1290801a96cdce4241ae3ec7b55146b4783f19d1cfe"
+sealed_check = "sha256:b8adb91423d267333967415eca0d09d992d3b4d5a6759f5ebb0221dab21efaad"

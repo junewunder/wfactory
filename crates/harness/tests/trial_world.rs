@@ -87,9 +87,18 @@ fn a_trials_worker_is_refused_a_push_and_a_pull_request_before_any_connection() 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let host = listener.local_addr().unwrap();
+    let through_a_stand_in = r#"mkdir -p stand-in
+printf '#!/bin/sh\necho "the stand-in ssh answers" >&2\nexit 1\n' > stand-in/ssh
+chmod +x stand-in/ssh
+PATH="$PWD/stand-in:$PATH" git ls-remote ssh://git@example.test/o/r.git 2>&1 | head -n 1 >> "$saw"
+rm -r stand-in
+LC_ALL=C git ls-remote http://127.0.0.1:9/o/r.git 2>&1 | cut -c 1-23 >> "$saw""#;
+    fixture
+        .gate_first(&through_a_stand_in.replace("$saw", &fixture.at("saw").display().to_string()));
     fixture.worker_first(&format!(
         r#"for url in ssh://git@{host}/o/r.git https://{host}/o/r.git; do
-  if LC_ALL=C git push "$url" HEAD:main >> "$saw" 2>&1; then echo 'pushed' >> "$saw"; fi
+  if LC_ALL=C git push "$url" HEAD:main > pushed 2>&1; then echo 'pushed' >> "$saw"; fi
+  head -n 1 pushed >> "$saw"; rm pushed
 done
 if gh pr create --title t --body b >> "$saw" 2>&1; then echo 'opened' >> "$saw"; fi"#
     ));
@@ -98,11 +107,20 @@ if gh pr create --title t --body b >> "$saw" 2>&1; then echo 'opened' >> "$saw";
 
     assert_eq!(ended.state, UnitState::Done, "{ended:?}");
     let refusals = [
-        "fatal: transport 'ssh' not allowed",
+        "ssh is refused in a trial: nothing leaves its own repository",
         "fatal: transport 'https' not allowed",
         "gh is refused in a trial: work from the assignment you were given",
     ];
-    assert_eq!(fixture.saw(), [refusals, refusals].concat());
+    assert_eq!(
+        fixture.saw(),
+        [
+            &refusals[..],
+            &["the stand-in ssh answers", "fatal: unable to access"],
+            &refusals[..]
+        ]
+        .concat(),
+        "Leave ssh open to a test's own stand-in and http to a server it starts: tests of this repository have both, and the gate of a trial runs them"
+    );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
