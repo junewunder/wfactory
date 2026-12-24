@@ -7,6 +7,7 @@ use serde_json::Value;
 use machines::unit::State;
 
 use crate::divergence::{Divergence, bounded, divergence};
+use crate::kept_input::{Difference, Kept, listed};
 use crate::review::REVIEW_STEP;
 use crate::session::SESSION_STEP;
 use crate::{Cx, Error, Stop};
@@ -75,39 +76,6 @@ fn diverged_hint(journaled: &str, asked: &str, recorded: &Value, input: &Value) 
 pub struct SessionsUsedUp {
     pub started: u32,
     pub ceiling: u32,
-}
-
-const NEVER_ADDED: [&str; 3] = [CONTINUES, "provider", "worker"];
-
-fn may_be_reworded(kind: &str) -> &'static [&'static str] {
-    match kind {
-        SESSION_STEP => &["prompt", "read_first"],
-        _ => &[],
-    }
-}
-
-fn still_asks_the_work_of(kind: &str, journaled: &Value, asked: &Value) -> bool {
-    let words = may_be_reworded(kind);
-    let Some(began_with) = journaled.as_object() else {
-        return false;
-    };
-    let keeps_what_it_began_with = began_with
-        .iter()
-        .all(|(name, value)| words.contains(&&**name) || asked.get(name) == Some(value));
-    let adds_only_settings = settings_added(journaled, asked)
-        .iter()
-        .all(|name| !NEVER_ADDED.contains(name));
-    keeps_what_it_began_with && adds_only_settings
-}
-
-fn settings_added<'a>(journaled: &Value, asked: &'a Value) -> Vec<&'a str> {
-    asked
-        .as_object()
-        .into_iter()
-        .flat_map(|asked| asked.keys())
-        .map(String::as_str)
-        .filter(|name| journaled.get(name).is_none())
-        .collect()
 }
 
 const CONTINUES: &str = "continues";
@@ -323,7 +291,7 @@ impl Cx<'_> {
         asked: T,
     ) -> Result<T, Stop>
     where
-        T: Serialize + DeserializeOwned,
+        T: Serialize + DeserializeOwned + Kept,
     {
         self.unless_stopped()?;
         let seq = self.next_seq;
@@ -346,11 +314,12 @@ impl Cx<'_> {
         if written == asks {
             return Ok(asked);
         }
+        let difference = Difference::between(&written, &asks);
         let Ok(begun) = serde_json::from_value::<T>(written.clone()) else {
             return Ok(asked);
         };
         let reread = serde_json::to_value(&begun).map_err(Error::from)?;
-        if reread != written || !still_asks_the_work_of(kind, &written, &asks) {
+        if reread != written || !difference.leaves_the_work_as_it_was::<T>() {
             return Ok(asked);
         }
         if row.result.is_none() {
@@ -365,7 +334,8 @@ impl Cx<'_> {
                 kind,
                 effect = row.id,
                 began_by = row.began_by(),
-                added = settings_added(&written, &asks).join(", "),
+                added = listed(difference.added()),
+                changed = listed(difference.changed()),
                 "step.kept_begun_input"
             );
         }

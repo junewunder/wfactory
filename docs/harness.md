@@ -264,7 +264,7 @@ Everything it promises nothing about is the factory's own Rust.
   In the work tree of an attempt an owner's session held, wf leaves the lock, since the session's own git may hold it, and keeps the tree until the lock is gone: if that git was killed, delete the lock by hand.
   The index lock of the owner's checkout is never touched.
   A session or review begun by another wf build stands, finished or running, under the input it began with when that build only added settings it began without; the new input applies from the next one.
-  A session stands too when its prompt or what it reads first changed, but a review does not, since its prompt says what was reviewed.
+  A session stands too when the commands it is offered (`may_run`, `may_start`, `may_prove`), its prompt or what it reads first changed, but a review does not outlive another prompt or other things to read, since those say what was reviewed.
   Either is handed back when a setting it began with is asked otherwise or no longer asked, when it is about another commit, or when the new build names a worker, a provider or a session to continue that it began without.
   Where an attempt went on past a merge conflict before a resolver for the file existed, it does not go back for one; a program does the same for a reading it adds, by asking `cx.went_on_without_observing` first.
   Any other step another build asks otherwise hands the attempt back.
