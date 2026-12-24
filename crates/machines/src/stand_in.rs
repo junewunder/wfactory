@@ -8,6 +8,7 @@ pub enum State {
     Building,
     Ready,
     Failed,
+    NoToolchain,
     HandedOver,
     Closed,
 }
@@ -18,6 +19,7 @@ pub enum Event {
     Built,
     BuildFailed,
     BuildAskedAgain,
+    ToolchainMissing,
     ServerTakesOver,
     ClientClosed,
 }
@@ -32,9 +34,11 @@ impl Machine for State {
     const TABLE: &'static [(Self, Event, Self)] = &[
         (S::Building, E::Built, S::Ready),
         (S::Building, E::BuildFailed, S::Failed),
+        (S::Building, E::ToolchainMissing, S::NoToolchain),
         (S::Building, E::ClientClosed, S::Closed),
         (S::Failed, E::BuildAskedAgain, S::Building),
         (S::Failed, E::ClientClosed, S::Closed),
+        (S::NoToolchain, E::ClientClosed, S::Closed),
         (S::Ready, E::ServerTakesOver, S::HandedOver),
         (S::Ready, E::ClientClosed, S::Closed),
     ];
@@ -76,6 +80,17 @@ mod tests {
             State::Failed.on(Event::BuildAskedAgain),
             Some(State::Building)
         );
+    }
+
+    #[test]
+    fn a_stand_in_with_no_toolchain_builds_nothing_and_answers_until_the_client_closes() {
+        for event in Event::iter() {
+            assert_eq!(
+                State::NoToolchain.on(event),
+                (event == Event::ClientClosed).then_some(State::Closed),
+                "{event}"
+            );
+        }
     }
 
     #[test]

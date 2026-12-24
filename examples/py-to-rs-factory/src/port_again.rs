@@ -13,7 +13,7 @@ use crate::record::RECORDED;
 use crate::rulings_said::usable_rulings;
 use crate::since_ported::SincePorted;
 use crate::{
-    Bench, Changed, GENERATOR, Library, Listing, Recording, SOURCES, Standing, land_recordings,
+    Changed, GENERATOR, Library, Listing, Recording, SETTINGS, Settings, Standing, land_recordings,
 };
 
 pub const FUNCTION: &str = "port-again";
@@ -28,6 +28,7 @@ pub fn register(factory: Factory) -> Factory {
 
 struct Tip<'a> {
     committed: Committed<'a>,
+    settings: Settings,
     listing: Listing,
     library: Library,
 }
@@ -59,10 +60,12 @@ fn file_what_is_due(hand: &mut Hand<'_>) -> anyhow::Result<()> {
         return Ok(());
     }
     let scratch = tempfile::tempdir()?;
-    let sources = committed.unpack(SOURCES, scratch.path())?;
-    let (listing, library) = read_library(&sources, &Bench::default())?;
+    let settings = Settings::committed(&committed)?;
+    let sources = settings.unpack(&committed, scratch.path())?;
+    let (listing, library) = read_library(&sources, &settings.bench())?;
     let tip = Tip {
         committed,
+        settings,
         listing,
         library,
     };
@@ -185,17 +188,20 @@ impl Tip<'_> {
                         ),
                     });
                 };
+                let imported_from = self.settings.imported_from();
                 let read_from: BTreeSet<String> = recording
                     .files
                     .keys()
                     .chain(described.files.keys())
-                    .map(|file| format!("{SOURCES}/{file}"))
+                    .map(|file| imported_from.join(file).display().to_string())
+                    .chain([String::from(SETTINGS)])
                     .collect();
                 let read_from: Vec<String> = read_from.into_iter().collect();
                 let now = json!({
                     "recorded_at": self.last_change_to(&[recording_path(function)])?,
                     "library_changed_at": self.last_change_to(&read_from)?,
                     "files": described.files,
+                    "inputs": described.inputs,
                     "python": self.library.python,
                     "unicode": self.library.unicode,
                     "generator": GENERATOR,
@@ -222,7 +228,8 @@ impl Tip<'_> {
             Ok(rulings) => rulings,
             Err(why) => return Ok(Due::Told { why: shown(why) }),
         };
-        let Some(since) = SincePorted::at(&self.committed, function, recording, &rulings)? else {
+        let port = self.settings.port_path(function);
+        let Some(since) = SincePorted::at(&self.committed, &port, recording, &rulings)? else {
             return Ok(Due::Nothing);
         };
         if let Err(why) = self.can_be_ported(recording) {
@@ -248,13 +255,8 @@ impl Tip<'_> {
             .ok_or("it is no public name of the library, nor used by one")?;
         recordable(listed, function, &self.library)?;
         let path = recording_path(function);
-        usable_recording(
-            Ok(&recording.written()),
-            Path::new(&path),
-            function,
-            Path::new(SOURCES),
-        )
-        .map(|_| ())
-        .map_err(shown)
+        usable_recording(Ok(&recording.written()), Path::new(&path), function, None)
+            .map(|_| ())
+            .map_err(shown)
     }
 }

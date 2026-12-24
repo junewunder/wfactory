@@ -59,11 +59,15 @@ pub const ARMS: [&str; 6] = [
     "2",
 ];
 
-pub const WAITS: &str = r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
+pub const WAITS: &str = concat!(
+    r#"if ! grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   echo started >> "$saw"
-  while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done
+  "#,
+    test_services::wait_in_sh!(until r#"[ -f "$saw.go" ] || [ ! -d "$(dirname "$saw")" ]"#, "the test to let the worker go on"),
+    r#"
   echo 'hello, world' >> greeting.txt
-fi"#;
+fi"#
+);
 
 pub const PRINTS_NOTHING: &str = "exec >/dev/null";
 

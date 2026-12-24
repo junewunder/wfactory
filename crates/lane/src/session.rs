@@ -28,7 +28,9 @@ use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 use jobs::JobId;
-use tracker::{BeforeAttempt, EndedAttempt, QuestionId, Tried};
+use tracker::{BeforeAttempt, Cause, EndedAttempt, QuestionId, Tried};
+
+const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -413,9 +415,18 @@ pub(crate) struct SessionRecord {
     pub(crate) thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) owner: Option<Box<Conversation>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lost_tools: bool,
 }
 
 impl SessionRecord {
+    pub(crate) fn conversation(&self) -> SessionRef {
+        SessionRef {
+            id: self.session.clone().unwrap_or_default().into(),
+            owner: self.owner.clone(),
+        }
+    }
+
     pub(crate) fn work(&self) -> Option<&str> {
         match &self.said {
             SaidRecord::Done { commit, .. } => Some(commit),
@@ -505,6 +516,7 @@ pub struct Transcript {
     pub limit_ended: Option<String>,
     pub outage_ended: Option<String>,
     pub sign_in_refused: Option<String>,
+    pub lost_tools: bool,
 }
 
 impl Transcript {
@@ -814,14 +826,26 @@ impl<'a> Cx<'a> {
             selected.provider = None;
         }
         let selected = self.as_begun_by_another_build(SESSION_STEP, selected)?;
-        let record: SessionRecord = self.step(SESSION_STEP, &selected, |cx, in_flight| {
-            cx.run_session(workspace, &selected.input, worker, choice, in_flight)
+        let mut record: SessionRecord = self.step(SESSION_STEP, &selected, |cx, in_flight| {
+            cx.run_session(
+                workspace,
+                &selected.input,
+                (worker, choice.clone()),
+                None,
+                in_flight,
+            )
         })?;
         self.unless_called_off()?;
-        let session = SessionRef {
-            id: record.session.unwrap_or_default().into(),
-            owner: record.owner,
-        };
+        if record.lost_tools {
+            record = self.session_with_its_tools_back(
+                workspace,
+                &selected.input,
+                (worker, choice),
+                &record,
+            )?;
+            self.unless_called_off()?;
+        }
+        let session = record.conversation();
         Ok(record.said.said(session))
     }
 
@@ -869,38 +893,43 @@ impl<'a> Cx<'a> {
         }))
     }
 
-    fn run_session(
+    pub(crate) fn run_session(
         &mut self,
         workspace: &Workspace,
         ask: &Ask,
-        worker: &dyn Worker,
-        choice: WorkerChoice,
+        (worker, choice): (&dyn Worker, WorkerChoice),
+        never_resumed: Option<&str>,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
         if let Some(taken) = self.taken_by {
             return self.hand_session(taken, workspace, ask, in_flight);
         }
-        let worked = self.run_worker(
-            &workspace.path,
-            &WorkerAsk {
-                worker,
-                prompt: &|tools| match tools {
-                    true => ask.prompt_as_sent(),
-                    false => prompt_with_footer(&ask.asked(), &self.settings.submit_command),
-                },
-                time_limit: ask.time_limit,
-                memory_max: ask.memory_max,
-                memory_needed: ask.memory_needed,
-                slots: &ask.slots,
-                may_run: &ask.may_run,
-                may_start: &ask.may_start,
-                silent_after: ask.silence_limit(),
-                choice,
-                continues: ask.continues.as_ref(),
-                attempt_goes_on_unserved: false,
+        let submit_command = self.settings.submit_command.clone();
+        let worker_ask = WorkerAsk {
+            worker,
+            prompt: &|tools| match tools {
+                true => ask.prompt_as_sent(),
+                false => prompt_with_footer(&ask.asked(), &submit_command),
             },
-            in_flight,
-        )?;
+            time_limit: ask.time_limit,
+            memory_max: ask.memory_max,
+            memory_needed: ask.memory_needed,
+            slots: &ask.slots,
+            may_run: &ask.may_run,
+            may_start: &ask.may_start,
+            silent_after: ask.silence_limit(),
+            choice,
+            continues: ask.continues.as_ref(),
+            attempt_goes_on_unserved: false,
+        };
+        let worked = self.run_worker(&workspace.path, &worker_ask, in_flight)?;
+        let lost_tools = self.lost_its_tools(
+            &workspace.path,
+            &worker_ask,
+            &worked,
+            in_flight.effect,
+            never_resumed,
+        );
         let waited = &worked.waited;
         let said = match worked.submitted.clone().map(Submission::parts) {
             Some((Submitted::Waits, report, Some(job))) => SaidRecord::Waits {
@@ -950,6 +979,7 @@ impl<'a> Cx<'a> {
         };
         let kept = match &said {
             SaidRecord::Done { .. } => None,
+            _ if lost_tools => None,
             left => self.keep_left_work(workspace, &left.ended_in_words())?,
         };
         let record = SessionRecord {
@@ -959,6 +989,7 @@ impl<'a> Cx<'a> {
             session: Some(worked.session.id().to_owned()),
             thread: None,
             owner: worked.session.owner,
+            lost_tools,
         };
         self.log_session(&record, in_flight.effect, &waited.job, &worked.transcript);
         Ok(record)
@@ -1116,9 +1147,15 @@ impl<'a> Cx<'a> {
             let worker = NamedWorker::of(ask.choice.name.as_deref(), worker);
             let unserved = self.keep_unserved(worker, unserved, ran, now);
             if !ask.attempt_goes_on_unserved {
-                self.do_not_count(&unserved, ran)?;
+                self.do_not_count(&unserved.to_string(), unserved.cause(), ran)?;
             }
             worked.unserved = Some(unserved);
+        } else if worked.submitted.is_none()
+            && !ask.attempt_goes_on_unserved
+            && jobs::launch_went_unanswered(self.store.sql()?, worked.waited.job.id)
+                .map_err(Error::from)?
+        {
+            self.do_not_count(SESSION_NEVER_STARTED, Cause::Harness, ran)?;
         } else if let Some(since) = worked.served_since(ended_at) {
             self.served_since(worker.plan(), ran.launched_at);
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
@@ -1169,18 +1206,12 @@ impl<'a> Cx<'a> {
         unserved
     }
 
-    fn do_not_count(&mut self, unserved: &Unserved, ran: SessionRan) -> Result<(), Stop> {
+    fn do_not_count(&mut self, why: &str, cause: Cause, ran: SessionRan) -> Result<(), Stop> {
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }
         tracker::Runs::new(self.store)
-            .do_not_count_with_cause(
-                self.unit.id,
-                self.attempt,
-                &unserved.to_string(),
-                unserved.cause(),
-                ran.ended_at,
-            )
+            .do_not_count_with_cause(self.unit.id, self.attempt, why, cause, ran.ended_at)
             .map_err(Error::from)?;
         Ok(())
     }

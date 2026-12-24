@@ -1630,9 +1630,10 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
     os::write_program(
         toy.root.join("worker.sh"),
         format!(
-            "#!/bin/bash\nset -eu\ntouch \"{started}\"\nwhile [ ! -e \"{go}\" ]; do sleep 0.2; done\nexec \"{after}\"\n",
+            "#!/bin/bash\nset -eu\ntouch \"{started}\"\ngo=\"{go}\"\n{waits}\nexec \"{after}\"\n",
             started = started.display(),
             go = go.display(),
+            waits = test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the worker go on"),
             after = toy.root.join("worker-after-go.sh").display(),
         ),
     )

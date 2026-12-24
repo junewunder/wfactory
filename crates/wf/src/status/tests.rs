@@ -295,7 +295,38 @@ fn holds_a_claim(store: &mut Store, second: i64) {
     claim(store, second);
 }
 
+const HOLDS_THE_STORES_SCHEMA: &str = "schema";
+const SAME_AFTER_EVERY_MIGRATION: i64 = 1;
+
+fn without_the_schema_number(value: &serde_json::Value, schema: i64) -> serde_json::Value {
+    use serde_json::Value;
+
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, held)| {
+                let held = if name == HOLDS_THE_STORES_SCHEMA && held.is_number() {
+                    assert_eq!(
+                        *held, schema,
+                        "{name} is not the schema version of the store"
+                    );
+                    Value::from(SAME_AFTER_EVERY_MIGRATION)
+                } else {
+                    without_the_schema_number(held, schema)
+                };
+                (name.clone(), held)
+            })
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| without_the_schema_number(item, schema))
+            .collect(),
+        held => held.clone(),
+    }
+}
+
 fn snapshot(name: &str, value: &serde_json::Value) {
+    let value = &without_the_schema_number(value, store::SCHEMA_VERSION);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/snapshots")
         .join(format!("{name}.json"));
@@ -432,12 +463,18 @@ fn status_json_keeps_its_documented_shape() {
     assert_eq!(shown.needs_the_owner.stuck[0].waiting, 2);
     assert_eq!(shown.needs_the_owner.questions[0].waiting, 2);
     assert_eq!(shown.broken_branch[0].failing, ["tests"]);
-    let mut value = serde_json::to_value(&shown).unwrap();
-    let schema = &mut value["run"]["build"]["schema"];
-    assert_eq!(*schema, json!(store::SCHEMA_VERSION));
-    let same_after_every_migration = json!(1);
-    *schema = same_after_every_migration;
-    snapshot("status", &value);
+    snapshot("status", &serde_json::to_value(&shown).unwrap());
+
+    let this_schema = store::SCHEMA_VERSION;
+    let kept = without_the_schema_number(&serde_json::to_value(&shown).unwrap(), this_schema);
+    let build = shown.run.as_mut().unwrap().build.as_mut().unwrap();
+    build.schema = Some(this_schema + 1);
+    let after_a_migration = serde_json::to_value(&shown).unwrap();
+    assert_eq!(
+        without_the_schema_number(&after_a_migration, this_schema + 1),
+        kept,
+        "a new migration must not change the snapshot, or two changes that each add one cannot land together"
+    );
 }
 
 #[test]
@@ -4098,7 +4135,7 @@ fn runs_the_gate(store: &mut Store, os: &os::Scripted, tag: Option<String>) -> j
     jobs.observe(job.id, at(LAUNCHED)).unwrap()
 }
 
-fn outlasting(store: &mut Store, os: &os::Scripted, minutes: i64) -> Vec<super::Fault> {
+fn outlasting(store: &mut Store, os: &dyn os::Os, minutes: i64) -> Vec<super::Fault> {
     status(
         store,
         os,
@@ -4212,6 +4249,269 @@ fn only_a_units_job_that_no_silence_limit_ends_is_called_outlasting() {
             outlasts,
             "{kind:?}"
         );
+    }
+}
+
+fn held_by(job: Option<&os::JobName>) -> Option<os::HeldFolder> {
+    Some(os::HeldFolder {
+        folder: PathBuf::from("/tree/target/debug"),
+        holder: Some(os::FolderHolder {
+            pid: 9,
+            job: job.cloned(),
+        }),
+    })
+}
+
+#[test]
+fn time_spent_waiting_for_a_build_folder_is_no_running_time_of_this_job_or_of_earlier_ones() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[9, 14], 0);
+    let command: Vec<String> = GATE.split(' ').map(String::from).collect();
+    let output = tempfile::tempdir().unwrap();
+    let mut jobs = jobs::Jobs::new(&mut store, &os);
+    let long_wait = jobs
+        .launch(
+            &job_request(GATE, "/tree-w", output.path()),
+            "lane",
+            at(3000),
+        )
+        .unwrap();
+    assert_eq!(long_wait.spec.command, command);
+    let runs = os::Observed::Running {
+        pid: 8,
+        memory_in_use: None,
+    };
+    os.set(&long_wait.name, runs);
+    os.set_waits_for_folder(&long_wait.name, Ok(held_by(None)));
+    jobs.observe(long_wait.id, at(3000)).unwrap();
+    os.set_waits_for_folder(&long_wait.name, Ok(None));
+    jobs.observe(long_wait.id, at(3000 + 50 * 60)).unwrap();
+    os.set(
+        &long_wait.name,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: Some(at(3000 + 60 * 60)),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    jobs.observe(long_wait.id, at(3000 + 60 * 60)).unwrap();
+
+    let job = runs_the_gate(
+        &mut store,
+        &os,
+        Some(format!("t{unit}.a{attempt}.e1.c0.r1")),
+    );
+    os.set_waits_for_folder(&job.name, Ok(held_by(Some(&long_wait.name))));
+    jobs::Jobs::new(&mut store, &os)
+        .observe(job.id, at(LAUNCHED + 60))
+        .unwrap();
+    for minutes in [30, 300] {
+        assert_eq!(outlasting(&mut store, &os, minutes), []);
+    }
+    let shown = status(
+        &mut store,
+        &os,
+        at(LAUNCHED + 300 * 60),
+        None,
+        &NO_SCOPES,
+        None,
+    )
+    .unwrap();
+    let why = format!(
+        "job {} (`{GATE}`) holds the build folder /tree/target/debug, which job {} (`{GATE}`) waits for",
+        long_wait.id, job.id
+    );
+    let text = crate::output::Render::human(&shown);
+    let line = format!(
+        "waits:\n  job {} waits since {} in unit {unit} \"Repair parser\": {why}\n",
+        job.id,
+        super::clock_time(at(LAUNCHED + 60))
+    );
+    assert!(text.contains(&line), "{text}");
+    let json = serde_json::to_value(&shown).unwrap();
+    let listed = &json["waits"]["folders"][0];
+    assert_eq!(
+        (&listed["job"], &listed["holder"], &listed["unit"]),
+        (&json!(job.id), &json!(long_wait.id), &json!(unit)),
+    );
+
+    os.set_waits_for_folder(&job.name, Ok(None));
+    jobs::Jobs::new(&mut store, &os)
+        .observe(job.id, at(LAUNCHED + 301 * 60))
+        .unwrap();
+    assert_eq!(outlasting(&mut store, &os, 328), []);
+    let faults = outlasting(&mut store, &os, 330);
+    assert_eq!(
+        faults,
+        [super::Fault {
+            key: format!("outlasting:{}", job.name),
+            since: at(LAUNCHED + 328 * 60),
+            reason: format!(
+                "\"Repair parser\" (unit {unit}) has run `{GATE}` for 30m, not counting 5h it waited for a build folder, more than twice the longest of its last 3 good runs, which took 9m to 14m."
+            ),
+        }]
+    );
+
+    let again = LAUNCHED + 331 * 60;
+    os.set_waits_for_folder(&job.name, Ok(held_by(Some(&long_wait.name))));
+    jobs::Jobs::new(&mut store, &os)
+        .observe(job.id, at(again))
+        .unwrap();
+    let shown = status(&mut store, &os, at(again), None, &NO_SCOPES, None).unwrap();
+    let text = crate::output::Render::human(&shown);
+    let line = format!(
+        "waits:\n  job {} waits since {} in unit {unit} \"Repair parser\": {why}\n",
+        job.id,
+        super::clock_time(at(again))
+    );
+    assert!(text.contains(&line), "after 30m of work: {text}");
+    assert_eq!(outlasting(&mut store, &os, 400), []);
+}
+
+#[test]
+fn a_job_that_outlasts_its_command_says_so_when_it_has_used_next_to_no_processor_time() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = os::Scripted::new();
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    ran_for_minutes(&mut store, &os, &[9, 10, 14], 0);
+    let job = runs_the_gate(
+        &mut store,
+        &os,
+        Some(format!("t{unit}.a{attempt}.e1.c0.r1")),
+    );
+    for (used, ends) in [
+        (std::time::Duration::from_secs(600), "which took 9m to 14m."),
+        (
+            std::time::Duration::from_millis(130),
+            "which took 9m to 14m. It has done nothing: it used 0.13 seconds of processor time and waits for no build folder, which is what a hang looks like.",
+        ),
+    ] {
+        os.set_cpu_used(&job.name, used);
+        let faults = outlasting(&mut store, &os, 30);
+        assert_eq!(faults.len(), 1);
+        assert!(faults[0].reason.ends_with(ends), "{}", faults[0].reason);
+    }
+}
+
+struct RealJobs {
+    os: os::Systemd,
+    started: Vec<os::JobName>,
+}
+
+impl Drop for RealJobs {
+    fn drop(&mut self) {
+        for name in &self.started {
+            let _ = os::Os::stop(&self.os, name);
+            let _ = os::Os::forget(&self.os, name, None);
+        }
+    }
+}
+
+fn until(what: &str, mut happened: impl FnMut() -> bool) {
+    for _ in 0..300 {
+        if happened() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("not within 15 seconds: {what}");
+}
+
+#[test]
+fn of_two_jobs_on_one_build_folder_the_second_is_a_fault_when_it_hangs_and_not_while_it_waits() {
+    use os::Os;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut id = [0u8; 16];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").unwrap(), &mut id).unwrap();
+    let mut store = Store::open(&dir.path().join("state.db"), Uuid::from_bytes(id)).unwrap();
+    let folder = dir.path().join("target/debug");
+    std::fs::create_dir_all(&folder).unwrap();
+    let lock = folder.join(".cargo-build-lock").display().to_string();
+    let let_go = dir.path().join("let-go");
+    let command = |words: &[&str]| {
+        let mut request = job_request("", "/", dir.path());
+        request.command = words.iter().map(|word| (*word).to_owned()).collect();
+        request.stop_timeout = std::time::Duration::from_secs(1);
+        request
+    };
+    let builds = command(&[
+        "flock",
+        &lock,
+        "sh",
+        "-c",
+        test_services::wait_in_sh!(until r#"[ -e "$0" ]"#, "the test to let go of the folder"),
+        &let_go.display().to_string(),
+    ]);
+    let mut hangs = command(&["sh", "-c", "flock \"$0\" true; exec sleep 600", &lock]);
+
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    let before = os::Scripted::new();
+    for minutes in [10, 12, 14] {
+        let mut jobs = jobs::Jobs::new(&mut store, &before);
+        let job = jobs.launch(&hangs, "lane", at(0)).unwrap();
+        let ended = os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: Some(at(minutes * 60)),
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: false,
+        };
+        before.set(&job.name, os::Observed::Ended(ended));
+        jobs.observe(job.id, at(minutes * 60)).unwrap();
+    }
+
+    let mut real = RealJobs {
+        os: os::Systemd::new().admitting_apart_in(dir.path()),
+        started: Vec::new(),
+    };
+    let launched = at(LAUNCHED);
+    let first = jobs::Jobs::new(&mut store, &real.os)
+        .launch(&builds, "lane", launched)
+        .unwrap();
+    real.started.push(first.name.clone());
+    until("the first job holds the folder", || {
+        os::read_flock_holders(Path::new(&lock)).is_ok_and(|held| !held.holding.is_empty())
+    });
+    hangs.tag = Some(format!("t{unit}.a{attempt}.e1.c0.r1"));
+    let second = jobs::Jobs::new(&mut store, &real.os)
+        .launch(&hangs, "lane", launched)
+        .unwrap();
+    real.started.push(second.name.clone());
+    until("the second job waits for the folder", || {
+        let mut jobs = jobs::Jobs::new(&mut store, &real.os);
+        jobs.observe(second.id, launched).unwrap();
+        jobs.folder_wait(second.id).unwrap().is_some()
+    });
+
+    assert_eq!(outlasting(&mut store, &real.os, 60), []);
+    let waits = jobs::Jobs::new(&mut store, &real.os)
+        .folder_wait(second.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!((waits.holder, waits.folder), (Some(first.id), folder));
+
+    std::fs::write(&let_go, "").unwrap();
+    until("the second job got the folder", || {
+        real.os.waits_for_folder(&second.name) == Ok(None)
+    });
+    jobs::Jobs::new(&mut store, &real.os)
+        .observe(second.id, at(LAUNCHED + 61 * 60))
+        .unwrap();
+    assert_eq!(outlasting(&mut store, &real.os, 61 + 27), []);
+    let faults = outlasting(&mut store, &real.os, 61 + 30);
+    assert_eq!(faults.len(), 1);
+    for part in [
+        "for 30m, not counting 1h 1m it waited for a build folder",
+        "It has done nothing",
+    ] {
+        assert!(faults[0].reason.contains(part), "{}", faults[0].reason);
     }
 }
 

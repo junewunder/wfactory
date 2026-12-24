@@ -7,6 +7,7 @@ use crate::{InUse, JobName, Observed, Process};
 
 const OF_THE_ONE_HIERARCHY: &str = "0::";
 const MEMORY_IN_USE: &str = "memory.current";
+const PROCESSES: &str = "cgroup.procs";
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Followed {
@@ -28,6 +29,11 @@ impl Followed {
         running
     }
 
+    pub(crate) fn processes_of(&self, name: &JobName, cgroups: &Path) -> Option<Vec<u32>> {
+        let process = self.all().get(name).copied()?;
+        processes_in(&name.systemd_unit(), process, cgroups)
+    }
+
     pub(crate) fn seen(&self, name: &JobName, observed: &Observed) {
         if let Observed::Running { pid, .. } = observed
             && let Some(process) = Process::running(*pid)
@@ -45,6 +51,24 @@ impl Followed {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn processes_in(unit: &str, process: Process, cgroups: &Path) -> Option<Vec<u32>> {
+    let of_process = std::fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).ok()?;
+    let group = cgroup_of_unit(&of_process, unit)?;
+    let mut found = Vec::new();
+    let mut groups = vec![cgroups.join(group.trim_start_matches('/'))];
+    while let Some(group) = groups.pop() {
+        let listed = std::fs::read_to_string(group.join(PROCESSES)).ok()?;
+        found.extend(listed.lines().filter_map(|pid| pid.parse::<u32>().ok()));
+        let below = std::fs::read_dir(&group).ok()?.filter_map(Result::ok);
+        groups.extend(
+            below
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
+    Some(found)
 }
 
 fn running_in(
@@ -85,7 +109,7 @@ fn cgroup_of_unit<'text>(cgroups: &'text str, unit: &str) -> Option<&'text str> 
 mod tests {
     use std::path::Path;
 
-    use super::{Followed, cgroup_of_unit, running_in};
+    use super::{Followed, cgroup_of_unit, processes_in, running_in};
     use crate::held::CGROUPS;
     use crate::{InUse, JobName, Observed, Process};
 
@@ -109,6 +133,22 @@ mod tests {
             cgroup_of_unit("4:memory:/wf-a-1.service\n", "wf-a-1.service"),
             None
         );
+    }
+
+    #[test]
+    fn the_processes_of_a_unit_include_those_of_the_groups_below_it() {
+        let own = Process::running(std::process::id()).unwrap();
+        let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let group = cgroups.trim().strip_prefix("0::").unwrap();
+        let unit = group.rsplit('/').next().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(processes_in(unit, own, root.path()), None, "not listed");
+        let dir = root.path().join(group.trim_start_matches('/'));
+        std::fs::create_dir_all(dir.join("below")).unwrap();
+        std::fs::write(dir.join("cgroup.procs"), "7\n8\n").unwrap();
+        std::fs::write(dir.join("below/cgroup.procs"), "9\n").unwrap();
+        assert_eq!(processes_in(unit, own, root.path()), Some(vec![7, 8, 9]));
+        assert_eq!(processes_in("another.service", own, root.path()), None);
     }
 
     #[test]

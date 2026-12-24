@@ -16,6 +16,7 @@ mod conflicts_again;
 mod error;
 mod exemptions;
 mod fences;
+mod first_looks;
 mod flaky_tests;
 mod goal_lanes;
 mod grants;
@@ -83,7 +84,7 @@ pub use crate::carried::{
     live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
-    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, RunOnTree, VerdictRun, verdict_at_commit,
 };
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
@@ -91,6 +92,10 @@ pub use crate::children::{
 pub use crate::error::Error;
 pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::first_looks::{
+    Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, any_found_below, first_look,
+    found_changed,
+};
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
 pub use crate::goal_lanes::{
     GOAL_SEATS_FROM, Goal, GoalLane, GoalSeat, NewGoal, NewGoalLane, Reading, goal_lanes_of,
@@ -110,9 +115,9 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::news::{
-    BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
-    SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
-    last_run_start, news, news_up_to, run_start_as_of,
+    BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
+    NewsKind, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks,
+    landed_since, last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,

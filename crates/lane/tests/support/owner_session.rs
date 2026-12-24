@@ -3,20 +3,39 @@ use std::path::Path;
 
 use jiff::SignedDuration;
 use lane::{
-    CheckRunner, Clock, OnTheseFiles, OwnerCheckRun, OwnerChecks, OwnerScope, Repo, Run, RunAsk,
-    RunCheck, Unanswered,
+    CheckRunner, Clock, FinishedCheck, Judged, OnTheseFiles, OwnerCheckRun, OwnerChecks,
+    OwnerScope, Repo, Reuse, Run, RunAsk, RunCheck, Unanswered,
+};
+use os::Observed;
+use serde_json::{Value, json};
+use tracker::Claim;
+
+use super::{Harness, run_check};
+
+pub const GATE: &str = "gate";
+pub const NOTES: &str = "notes.txt";
+pub const RUNNING: Observed = Observed::Running {
+    pid: 9,
+    memory_in_use: None,
 };
 
-use super::Harness;
-
 pub struct OwnerSession<'a> {
-    harness: &'a Harness,
+    pub harness: &'a Harness,
     pub scope: OwnerScope,
-    checks: OwnerChecks,
+    pub checks: OwnerChecks,
     unanswered: Unanswered,
 }
 
 impl<'a> OwnerSession<'a> {
+    pub fn of(harness: &'a Harness) -> OwnerSession<'a> {
+        OwnerSession::new(
+            harness,
+            &harness.root,
+            "claude-session-1",
+            run_check(GATE, GATE),
+        )
+    }
+
     pub fn new(
         harness: &'a Harness,
         checkout: &Path,
@@ -114,4 +133,44 @@ impl<'a> OwnerSession<'a> {
     pub fn started(&self) -> usize {
         self.harness.os.starts().len()
     }
+}
+
+pub fn passed(run: &OwnerCheckRun) -> (jobs::JobId, Reuse) {
+    match run {
+        OwnerCheckRun::Ended(FinishedCheck {
+            job,
+            judged: Judged::Pass,
+            reuse: Some(reuse),
+            ..
+        }) => (*job, *reuse),
+        other => panic!("{other:?}"),
+    }
+}
+
+pub fn reused(run: &OwnerCheckRun) -> jobs::JobId {
+    match run {
+        OwnerCheckRun::AlreadyPassed { earlier, .. } => earlier.job,
+        other => panic!("{other:?}"),
+    }
+}
+
+pub fn unit_judged(harness: &Harness, claim: &Claim, seq: i64, command: &[&str], said: &Value) {
+    let input = json!({"name": GATE, "command": command, "commit": "c1"});
+    let mut result = said.clone();
+    result["check"] = json!(GATE);
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, 'check', ?4, 0)",
+        rusqlite::params![claim.unit.id.0, claim.attempt, seq, input.to_string()],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
+        rusqlite::params![
+            result.to_string(),
+            harness.clock.now().as_millisecond(),
+            sql.last_insert_rowid()
+        ],
+    )
+    .unwrap();
 }

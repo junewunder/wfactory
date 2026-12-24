@@ -1,5 +1,5 @@
 use super::build::Executable;
-use super::pool::{self, Ended, Ran};
+use super::pool::{self, Ended, Ran, Shape};
 
 const AT_MOST: usize = 3;
 pub const ONE_PASSED: &str = "test result: ok. 1 passed; ";
@@ -7,6 +7,7 @@ pub const ONE_PASSED: &str = "test result: ok. 1 passed; ";
 pub fn forgive_what_passes_alone(
     ran: &mut [Ran<'_>],
     docs_passed: bool,
+    shape: &Shape,
     say: &mut dyn FnMut(&str),
 ) {
     if !docs_passed || !is_worth_a_rerun(ran) {
@@ -18,7 +19,7 @@ pub fn forgive_what_passes_alone(
         };
         let executable = ran.executable;
         let flaky: Vec<String> = names
-            .extract_if(.., |name| passes_alone(executable, name, say))
+            .extract_if(.., |name| passes_alone(executable, name, shape, say))
             .collect();
         ran.output = reworded(&ran.output, &flaky, names.is_empty());
         if names.is_empty() {
@@ -34,14 +35,19 @@ fn is_worth_a_rerun(ran: &[Ran<'_>]) -> bool {
         match &ran.ended {
             Ended::Passed => {}
             Ended::Failed(names) => failed += names.len(),
-            Ended::Crashed(_) => return false,
+            Ended::Crashed(_) | Ended::PastItsLimit(_) => return false,
         }
     }
     (1..=AT_MOST).contains(&failed)
 }
 
-fn passes_alone(executable: &Executable, name: &str, say: &mut dyn FnMut(&str)) -> bool {
-    let again = pool::run(executable, 1, &["--exact", name]);
+fn passes_alone(
+    executable: &Executable,
+    name: &str,
+    shape: &Shape,
+    say: &mut dyn FnMut(&str),
+) -> bool {
+    let again = pool::run(executable, &shape.alone(), &["--exact", name]);
     let passed = again.ended == Ended::Passed && again.output.contains(ONE_PASSED);
     if passed {
         say(&format!("flaky test: {name}\n"));
@@ -55,9 +61,22 @@ fn passes_alone(executable: &Executable, name: &str, say: &mut dyn FnMut(&str)) 
 }
 
 fn reworded(output: &str, flaky: &[String], none_left: bool) -> String {
+    let closing_list = output
+        .lines()
+        .enumerate()
+        .filter_map(|(at, line)| (line == "failures:").then_some(at))
+        .last();
+    let is_listed_as_failed = |at: usize, line: &str| {
+        closing_list.is_some_and(|list| at > list)
+            && line
+                .strip_prefix("    ")
+                .is_some_and(|name| flaky.iter().any(|flaky| flaky == name))
+    };
     output
         .lines()
-        .map(|line| {
+        .enumerate()
+        .filter(|(at, line)| !is_listed_as_failed(*at, line))
+        .map(|(_, line)| {
             let first_run = flaky.iter().find_map(|name| {
                 let is_verdict = [
                     format!("test {name} ... FAILED"),
@@ -85,7 +104,7 @@ fn reworded(output: &str, flaky: &[String], none_left: bool) -> String {
 mod tests {
     use super::*;
 
-    const FIRST_RUN: &str = "test a - should panic ... FAILED\ntest a::b ... FAILED\n\nfailures:\n\n---- a stdout ----\nwhy a\n---- a::b stdout ----\nwhy b\n\nfailures:\n    a\n    a::b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n";
+    const FIRST_RUN: &str = "test a - should panic ... FAILED\ntest a::b ... FAILED\n\nfailures:\n\n---- a stdout ----\nwhy a:\n    a\n---- a::b stdout ----\nwhy b\n\nfailures:\n    a\n    a::b\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n";
 
     #[test]
     fn only_the_tests_that_passed_alone_lose_the_words_a_reader_counts_failures_by() {
@@ -98,12 +117,14 @@ mod tests {
                     "first run of a failed, and alone it passed"
                 )
                 .replace("---- a stdout ----", "first run of a wrote:")
+                .replace("failures:\n    a\n", "failures:\n")
         );
         let both = reworded(FIRST_RUN, &["a", "a::b"].map(String::from), true);
         assert!(
             !both.contains("FAILED") && !both.contains(" stdout ----"),
             "{both}"
         );
-        assert!(both.contains("why a\n") && both.contains("why b\n"));
+        assert!(both.contains("failures:\n\nfirst run: "), "{both}");
+        assert!(both.contains("why a:\n    a\n") && both.contains("why b\n"));
     }
 }

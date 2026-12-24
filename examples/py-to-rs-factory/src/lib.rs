@@ -9,7 +9,6 @@ mod functions;
 mod keep_found;
 mod land_recordings;
 mod ledger;
-mod library;
 mod list_functions;
 mod port;
 mod port_again;
@@ -18,7 +17,7 @@ mod record;
 mod recording;
 mod rulings;
 mod rulings_said;
-mod seed;
+mod settings;
 mod shrink;
 mod since_ported;
 mod source;
@@ -34,15 +33,12 @@ pub use draw::{GENERATOR, Kind, Plain, draw};
 pub use exchange::{Exchanged, read_input, written_input};
 pub use factory::run_factory;
 pub use functions::{Listed, Listing, Raise, Reason};
-pub use library::{
-    FUNCTIONS, Function, Input, PACKAGE, Port, Ports, SOURCES, Value, Wrong, write_library,
-};
 pub use port::{CHECK_LEFT_OUT_ENV, CHECKS, port, port_without};
 pub use recording::Recording;
 pub use rulings::{
     Applied, Ruled, Ruling, Rulings, Wants, is_short_source, read_wanted, short_source,
 };
-pub use seed::{Seeded, seed};
+pub use settings::{Inputs, Limits, SETTINGS, Settings};
 pub use shrink::{SearchEnd, Shrinker, Shrunk};
 pub use source::{Described, Library};
 pub use standing::{Changed, Standing};

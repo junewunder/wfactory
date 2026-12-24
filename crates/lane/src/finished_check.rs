@@ -2,10 +2,12 @@ mod reuse;
 
 use std::path::PathBuf;
 
+use failures::WhatFailed;
 use jiff::SignedDuration;
 use jobs::JobId;
 
 use crate::check::Judged;
+use crate::what_failed::failures_then_tail;
 
 pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
@@ -20,6 +22,7 @@ pub struct FinishedCheck {
     pub judged: Judged,
     pub ran: SignedDuration,
     pub output: PathBuf,
+    pub what_failed: Option<WhatFailed>,
     pub output_tail: String,
     pub reuse: Option<Reuse>,
 }
@@ -42,7 +45,7 @@ impl FinishedCheck {
             SignedDuration::from_secs(self.ran.as_secs()),
             self.job,
             self.output.display(),
-            self.output_tail
+            failures_then_tail(self.what_failed.as_ref(), &self.output_tail)
         )
     }
 }

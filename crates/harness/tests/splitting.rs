@@ -292,9 +292,10 @@ fn an_attempt_that_went_on_before_splits_were_looked_for_keeps_its_session_on_a_
     let world = &rehearsal.github.world;
     let (gating, go) = (world.at("gating"), world.at("go"));
     world.gate_first(&format!(
-        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+        "touch '{}'; go='{}'; {}",
         gating.display(),
-        go.display()
+        go.display(),
+        test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the gate go on")
     ));
     let mut lane = Runner::starts(rehearsal.lane());
     lane.wait_until("the gate began", || gating.exists());

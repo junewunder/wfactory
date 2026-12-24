@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use os::{
-    Admission, Cores, Disk, ForgetError, HeldPeak, InLine, JobName, JobSpec, Lingering, Memory,
-    NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, StartError, Unreachable,
+    Admission, Cores, Disk, ForgetError, HeldFolder, HeldPeak, InLine, JobName, JobSpec, Lingering,
+    Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, StartError, Unreachable,
 };
 use serde::Serialize;
 
@@ -87,6 +87,13 @@ impl NotRead {
             shown_from: None,
             age_seconds: None,
             instead: part.shown_instead().to_owned(),
+        }
+    }
+
+    pub fn with_no_earlier_listing(self) -> NotRead {
+        NotRead {
+            instead: format!("{}, as no earlier listing is kept", self.instead),
+            ..self
         }
     }
 
@@ -233,6 +240,14 @@ impl Os for AsksBriefly<'_> {
         self.os.memory_held(name)
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        self.reachable(|| self.os.cpu_used(name))
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        self.os.waits_for_folder(name)
+    }
+
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
         self.os.held_peak(name)
     }
@@ -286,10 +301,27 @@ mod tests {
         assert!(!brief.has_time_left());
         assert!(matches!(brief.observe(&name), Observed::Unknown { .. }));
         assert!(brief.names("wf-").is_err());
+        assert!(brief.cpu_used(&name).is_err());
         assert!(os.calls().is_empty(), "{:?}", os.calls());
         let not_read = brief.not_read();
         assert_eq!(not_read.len(), 1, "{not_read:?}");
         assert_eq!(not_read[0].part, Outside::ServiceManager);
+    }
+
+    #[test]
+    fn processor_time_the_service_manager_does_not_tell_is_named_as_not_read() {
+        let os = os::Scripted::new();
+        let brief = AsksBriefly::within(&os, os::Disk::read, Duration::from_secs(60));
+        let name = os::JobName::new("wf-1-1").unwrap();
+        os.set_cpu_used(&name, Duration::from_millis(130));
+        assert_eq!(brief.cpu_used(&name), Ok(Some(Duration::from_millis(130))));
+        assert_eq!(brief.not_read(), []);
+        os.unreachable("jammed");
+        assert!(brief.cpu_used(&name).is_err());
+        let not_read = brief.not_read();
+        assert_eq!(not_read.len(), 1, "{not_read:?}");
+        assert_eq!(not_read[0].part, Outside::ServiceManager);
+        assert_eq!(not_read[0].why, "jammed");
     }
 
     #[test]

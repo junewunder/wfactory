@@ -109,21 +109,27 @@ fn a_session_learns_which_new_test_needs_its_uncommitted_fix_while_its_full_chec
     let github = GitHub::with_a_ready_issue();
     greeter(
         &github,
-        r#"for look in 1 2; do
+        concat!(
+            r#"for look in 1 2; do
       rm -f "$world/looked"
-      until [ -e "$world/looked" ]; do sleep 0.02; done
+      "#,
+            test_services::wait_in_sh!(until r#"[ -e "$world/looked" ]"#, "the full check to look at the files again"),
+            r#"
     done
-    touch "$world/proved""#,
+    touch "$world/proved""#
+        ),
         &format!(
-            r#"until [ -e "$world/proved" ]; do
+            r#"looks_until_proved() {{
     grep -qs '{FIXED}' {EDITED} || touch "$world/changed"
     touch "$world/looked"
-    sleep 0.02
-  done
+    [ -e "$world/proved" ]
+  }}
+  {looks}
   if [ -e "$world/changed" ]; then
     echo 'the files changed under the check'
     exit 1
-  fi"#
+  fi"#,
+            looks = test_services::wait_in_sh!(until "looks_until_proved", "the new tests to be proved"),
         ),
     );
     let check = |id, wait| {
@@ -153,10 +159,7 @@ fn a_session_learns_which_new_test_needs_its_uncommitted_fix_while_its_full_chec
     assert!(checked.contains("xtask_check passed"), "{checked}");
     let read = |name: &str| std::fs::read_to_string(github.world.at(name)).unwrap();
     assert_eq!(read("before"), read("after"));
-    assert_eq!(
-        read("tested"),
-        "test --no-fail-fast -p greeter --test greets\n".repeat(2)
-    );
+    assert_eq!(read("tested"), "test -p greeter --test greets\n".repeat(2));
     assert_no_copy_is_left(&github);
 }
 
@@ -173,8 +176,9 @@ fn a_session_that_ends_while_its_new_tests_run_takes_the_job_and_the_copy_with_i
         &github,
         &[new_tests(1, 0)],
         &format!(
-            "until [ -e '{}' ]; do sleep 0.05; done",
-            github.world.at("second").display()
+            "second='{}'; {}",
+            github.world.at("second").display(),
+            test_services::wait_in_sh!(until r#"[ -e "$second" ]"#, "the second run of the new tests")
         ),
     );
     github.works_the_issue();

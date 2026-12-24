@@ -9,12 +9,13 @@ use std::rc::Rc;
 use jiff::SignedDuration;
 use jobs::{JobId, Jobs, Request};
 use lane::{
-    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Check, Clock, Cx, Gated, HANDED_OVER_STATUS, HandedOver,
-    Repo, ResolveFn, Resolver, RunCheck, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
-    STACK_LANDER_STATUS, Said, StackGate, StackLander, StackLanderSeen, StackRound, ToGate,
-    Verdict, WhenRedAtBase, WordsFrom,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, Check, Clock, Cx, EarlierPasses, Gated,
+    HANDED_OVER_STATUS, HandedOver, Repo, ResolveFn, Resolver, RunCheck, SAID_AGAIN_EVERY,
+    STACK_LANDER_RUNS_REFS, STACK_LANDER_STATUS, Said, StackChecks, StackGate, StackLander,
+    StackLanderSeen, StackRound, ToGate, Verdict, WhenRedAtBase, WordsFrom,
 };
 use machines::Machine;
+use os::{How, Observed};
 use support::crash_points::{at_every_chosen_point, pass_a_point, remember};
 use support::fake_gh::FakeGh;
 use support::owner_session::OwnerSession;
@@ -36,6 +37,7 @@ struct Stacks {
     fails: Cell<fn(&Path) -> bool>,
     fails_quickly: Cell<fn(&Path) -> bool>,
     flaky_gates: Cell<&'static [usize]>,
+    killed_in_the_full_check: Cell<Option<u64>>,
 }
 
 fn does_not_compile(tree: &Path) -> bool {
@@ -62,6 +64,7 @@ impl Stacks {
             fails: Cell::new(holds_bad),
             fails_quickly: Cell::new(does_not_compile),
             flaky_gates: Cell::new(&[]),
+            killed_in_the_full_check: Cell::new(None),
         }
     }
 
@@ -168,7 +171,7 @@ impl Stacks {
                     output: format!("{QUICK_CHECK_SAYS}\n"),
                 }
             } else {
-                Gated::Passed
+                Gated::Passed { job: JobId(1) }
             };
         }
         self.gated.borrow_mut().push(asked.commit.to_owned());
@@ -179,7 +182,7 @@ impl Stacks {
                 output: format!("compiling {}\n{GATE_SAYS}\n", asked.tree.display()),
             }
         } else {
-            Gated::Passed
+            Gated::Passed { job: JobId(1) }
         }
     }
 
@@ -1597,7 +1600,7 @@ fn a_full_check_is_told_of_a_quick_pass_only_on_the_very_files_it_checks() {
                 assert_eq!(asked.passed_quickly, known, "{:?}", asked.check);
                 let gated = stacks.gate(asked);
                 match asked.check {
-                    StackGate::Quick if gated == Gated::Passed => {
+                    StackGate::Quick if matches!(gated, Gated::Passed { .. }) => {
                         passed_quickly.borrow_mut().push(asked.files.to_owned());
                     }
                     StackGate::Quick => {}
@@ -2152,7 +2155,7 @@ fn the_heads_of_a_stack_are_said_to_be_checked_only_while_its_gate_runs_however_
         output: String::from(GATE_SAYS),
     };
     let endings: [&dyn Fn() -> Result<Gated, lane::Error>; 5] = [
-        &|| Ok(Gated::Passed),
+        &|| Ok(Gated::Passed { job: JobId(1) }),
         &|| Ok(failed()),
         &|| Ok(no_verdict()),
         &|| Ok(stopped()),
@@ -2219,7 +2222,7 @@ fn a_long_gate_says_again_what_it_checks_before_what_it_said_runs_out() {
                 (asked.say_it_is_still_checked)();
                 assert_eq!(stacks.said_to_be_checked(), said_until(now.get()));
             }
-            Ok::<_, lane::Error>(Gated::Passed)
+            Ok::<_, lane::Error>(Gated::Passed { job: JobId(1) })
         })
         .unwrap();
     stacks.assert_merged(1);
@@ -2243,7 +2246,13 @@ fn a_gate_runs_and_lands_though_no_remote_ref_can_say_what_it_checks() {
 
 #[test]
 fn a_head_is_said_to_be_checked_until_it_landed_on_its_own_pass_or_an_earlier_one() {
-    for passes in [Gated::Passed, Gated::PassedBefore { job: JobId(1) }] {
+    for passes in [
+        Gated::Passed { job: JobId(1) },
+        Gated::PassedBefore {
+            job: JobId(1),
+            by: StackGate::Full,
+        },
+    ] {
         let stacks = Stacks::new();
         stacks.finishes("one.txt");
         let head = stacks.gh.head_of(1);
@@ -2451,6 +2460,8 @@ fn a_dropped_tip_the_remote_no_longer_has_keeps_no_pull_request_from_landing() {
 
 const UNIT_SUITE: &str = "unit-suite";
 const STACK_SUITE: &str = "stack-suite";
+const QUICK_SUITE: &str = "quick-suite";
+const TOOLCHAIN: &str = "toolchain.txt";
 
 fn unit_suite() -> RunCheck {
     RunCheck {
@@ -2461,6 +2472,10 @@ fn unit_suite() -> RunCheck {
 
 fn stack_suite() -> RunCheck {
     run_check("suite", STACK_SUITE)
+}
+
+fn quick_suite() -> RunCheck {
+    run_check("quick", QUICK_SUITE)
 }
 
 struct Unit {
@@ -2541,12 +2556,16 @@ impl Stacks {
     }
 
     fn an_earlier_lander_gated(&self, commit: &str, exit: i32) {
+        self.an_earlier_lander_ran(&stack_suite(), commit, exited(exit));
+    }
+
+    fn an_earlier_lander_ran(&self, check: &RunCheck, commit: &str, ends: Observed) -> JobId {
         let harness = &self.harness;
-        harness.check_ends(STACK_SUITE, vec![exited(exit)]);
+        harness.check_ends(check.command.last().unwrap(), vec![ends]);
         let now = harness.clock.now();
         let request = Request {
             sandbox: None,
-            command: stack_suite().command,
+            command: check.command.clone(),
             dir: harness.root.clone(),
             env: Default::default(),
             output_dir: harness.state_dir.join(lane::JOBS_DIR),
@@ -2563,17 +2582,25 @@ impl Stacks {
         let id = jobs.launch(&request, "stack-lander", now).unwrap().id;
         assert!(jobs.observe(id, now).unwrap().state.is_final());
         self.a_moment_later();
+        id
     }
 
-    fn passed_before(&self, asked: &ToGate<'_>) -> Option<JobId> {
-        lane::passed_before(
-            &mut self.harness.store(),
-            &*self.harness.os,
-            &stack_suite(),
-            &[unit_suite()],
-            asked,
-        )
-        .unwrap()
+    fn passed_before(&self, asked: &ToGate<'_>) -> Option<Gated> {
+        self.passed_before_by(&stack_suite(), &quick_suite(), asked)
+    }
+
+    fn passed_before_by(
+        &self,
+        full: &RunCheck,
+        quick: &RunCheck,
+        asked: &ToGate<'_>,
+    ) -> Option<Gated> {
+        let checks = StackChecks {
+            full,
+            same_as_full: &[unit_suite()],
+            quick: Some(quick),
+        };
+        lane::passed_before(&mut self.harness.store(), &*self.harness.os, &checks, asked).unwrap()
     }
 
     fn round_with_passes_counted(&self) -> StackRound {
@@ -2583,10 +2610,10 @@ impl Stacks {
     fn round_with_passes_counted_by(&self, lander: &mut StackLander) -> StackRound {
         lander
             .round(&mut |asked: &ToGate<'_>| {
-                Ok::<_, lane::Error>(match self.passed_before(asked) {
-                    Some(job) => Gated::PassedBefore { job },
-                    None => self.gate(asked),
-                })
+                Ok::<_, lane::Error>(
+                    self.passed_before(asked)
+                        .unwrap_or_else(|| self.gate(asked)),
+                )
             })
             .unwrap()
     }
@@ -2723,8 +2750,8 @@ fn a_landing_on_an_earlier_pass_does_not_show_that_the_gate_can_run_on_this_mach
     let round = stacks
         .lander()
         .round(&mut |asked: &ToGate<'_>| {
-            if let Some(job) = stacks.passed_before(asked) {
-                return Ok::<_, lane::Error>(Gated::PassedBefore { job });
+            if let Some(passed) = stacks.passed_before(asked) {
+                return Ok::<_, lane::Error>(passed);
             }
             asked_for.push(asked.pull_requests.to_vec());
             Ok(match asked.pull_requests.len() {
@@ -2742,6 +2769,421 @@ fn a_landing_on_an_earlier_pass_does_not_show_that_the_gate_can_run_on_this_mach
     assert_eq!(asked_for, [vec![passed, silent], vec![silent], vec![]]);
     assert_eq!(round.without_a_verdict.len(), 0, "{round:?}");
     assert!(round.no_verdict.is_some(), "{round:?}");
+}
+
+fn relied_on_in(line: &support::Fields) -> (String, String) {
+    (
+        line["relied_on_job"].clone(),
+        line["relied_on_check"].clone(),
+    )
+}
+
+struct Checked {
+    round: StackRound,
+    branch_alone: Vec<StackGate>,
+    relied_on: Vec<(String, String)>,
+    from_memory: Vec<(String, String)>,
+}
+
+impl Stacks {
+    fn the_toolchain_is(&self, said: &str) {
+        std::fs::write(self.harness.dir.path().join(TOOLCHAIN), said).unwrap();
+    }
+
+    fn lander_that_reads_the_toolchain(&self) -> StackLander {
+        let clock = self.harness.clock.clone();
+        let file = self.harness.dir.path().join(TOOLCHAIN);
+        let command = [String::from("cat"), file.to_str().unwrap().to_owned()];
+        let path = std::env::var("PATH").unwrap();
+        self.quick_lander()
+            .reads_clock_with(move || clock.now())
+            .toolchain(&command, [(String::from("PATH"), path)].into())
+    }
+
+    fn lands_one(&self, lander: &mut StackLander) {
+        let number = self.finishes("one.txt");
+        self.round_of_jobs(lander, &stack_suite(), &quick_suite());
+        self.assert_merged(number);
+    }
+
+    fn round_of_jobs(
+        &self,
+        lander: &mut StackLander,
+        full: &RunCheck,
+        quick: &RunCheck,
+    ) -> Checked {
+        let mut branch_alone = Vec::new();
+        let began_at = self.tip();
+        let (round, capture) = captured(|| {
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    if let Some(passed) = self.passed_before_by(full, quick, asked) {
+                        return Ok::<_, lane::Error>(passed);
+                    }
+                    let killed = self.killed_in_the_full_check.get();
+                    if asked.check == StackGate::Full
+                        && killed.is_some_and(|killed| asked.pull_requests == [killed])
+                    {
+                        return Ok(Gated::NoVerdict {
+                            why: String::from("killed for memory"),
+                        });
+                    }
+                    if asked.pull_requests.is_empty() {
+                        branch_alone.push(asked.check);
+                    }
+                    let gated = self.gate(asked);
+                    let check = match asked.check {
+                        StackGate::Quick => quick,
+                        StackGate::Full => full,
+                    };
+                    let exit = i32::from(!matches!(gated, Gated::Passed { .. }));
+                    let job = self.an_earlier_lander_ran(check, asked.commit, exited(exit));
+                    Ok(match gated {
+                        Gated::Passed { .. } => Gated::Passed { job },
+                        gated => gated,
+                    })
+                })
+                .unwrap()
+        });
+        let relied_on = capture
+            .named("stack_lander.gated")
+            .into_iter()
+            .filter(|gated| gated["pull_requests"] == "[]" && gated["verdict"] == "passed_before")
+            .filter(|gated| gated["commit"] == began_at)
+            .map(|line| relied_on_in(&line))
+            .collect();
+        let from_memory = capture
+            .named("stack_lander.branch_passed_before")
+            .into_iter()
+            .map(|line| relied_on_in(&line))
+            .collect();
+        Checked {
+            round,
+            branch_alone,
+            relied_on,
+            from_memory,
+        }
+    }
+
+    fn a_stack_fails_the_quick_check(&self, lander: &mut StackLander) -> Checked {
+        self.a_stack_fails(lander, &stack_suite(), &quick_suite())
+    }
+
+    fn a_stack_fails(
+        &self,
+        lander: &mut StackLander,
+        full: &RunCheck,
+        quick: &RunCheck,
+    ) -> Checked {
+        let broken = self.finishes(DOES_NOT_COMPILE);
+        let good = self.finishes("good.txt");
+        let checked = self.round_of_jobs(lander, full, quick);
+        self.assert_left(broken);
+        self.assert_merged(good);
+        checked
+    }
+
+    fn last_job(&self) -> String {
+        let last: i64 = self
+            .harness
+            .sql()
+            .query_row("SELECT max(id) FROM job", [], |row| row.get(0))
+            .unwrap();
+        last.to_string()
+    }
+}
+
+#[test]
+fn a_new_lander_takes_the_branch_an_earlier_one_landed_as_passing_and_the_log_names_that_job() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    stacks.lands_one(&mut stacks.lander_that_reads_the_toolchain());
+    let full = stacks.last_job();
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+    assert_eq!(checked.branch_alone, []);
+    assert_eq!(checked.relied_on, [(full, String::from("full"))]);
+}
+
+#[test]
+fn a_branch_whose_files_passed_only_the_quick_check_is_not_checked_quickly_again() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    stacks.lands_one(&mut lander);
+    support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+    let quick = stacks.an_earlier_lander_ran(&quick_suite(), &stacks.tip(), exited(0));
+    let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+    assert_eq!(checked.branch_alone, []);
+    let relied_on = (quick.to_string(), String::from("quick"));
+    assert_eq!(checked.relied_on, [relied_on]);
+}
+
+#[test]
+fn the_lander_that_landed_the_branch_names_the_check_and_the_job_it_passed_in() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    stacks.lands_one(&mut lander);
+    let full = stacks.last_job();
+    let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+    assert_eq!(checked.branch_alone, []);
+    assert_eq!(checked.relied_on[0], (full, String::from("full")));
+    assert_eq!(checked.from_memory, []);
+}
+
+#[test]
+fn a_lander_that_knows_no_toolchain_names_the_check_and_the_job_of_the_pass_it_remembers() {
+    let stacks = Stacks::new();
+    let mut lander = stacks.quick_lander();
+    stacks.lands_one(&mut lander);
+    let full = stacks.last_job();
+    let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+    assert_eq!(checked.branch_alone, []);
+    assert_eq!(checked.from_memory[0], (full, String::from("full")));
+}
+
+#[test]
+fn a_later_failure_of_the_full_check_on_the_branchs_files_ends_the_pass_it_landed_with() {
+    type Fails = fn(&Stacks);
+    let cases: [(&str, Fails); 3] = [
+        ("an owner's session", |stacks| {
+            stacks.harness.check_ends(STACK_SUITE, vec![exited(1)]);
+            let answer = stacks.an_owner_asks(&stacks.tip(), stack_suite());
+            assert_eq!(answer.verdict(), "fail");
+        }),
+        ("a unit", |stacks| {
+            stacks.another_unit_checks(&stacks.tip(), 1);
+        }),
+        ("a stack lander", |stacks| {
+            stacks.an_earlier_lander_gated(&stacks.tip(), 1);
+        }),
+    ];
+    for (case, fails) in cases {
+        for restarted in [true, false] {
+            let stacks = Stacks::new();
+            stacks.the_toolchain_is("1.0");
+            let mut lander = stacks.lander_that_reads_the_toolchain();
+            stacks.lands_one(&mut lander);
+            fails(&stacks);
+            if restarted {
+                lander = stacks.lander_that_reads_the_toolchain();
+            }
+            stacks.fails.set(|_| true);
+            let blameless = stacks.finishes("two.txt");
+            let checked = stacks.round_of_jobs(&mut lander, &stack_suite(), &quick_suite());
+            let case = format!("{case}, restarted: {restarted}");
+            assert_eq!(checked.branch_alone, [StackGate::Full], "{case}");
+            assert_eq!(checked.round.fail_with_the_branch, [blameless], "{case}");
+            assert!(checked.round.sent_back.is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn the_landers_own_later_failure_of_the_branch_ends_the_pass_it_landed_with() {
+    for knows_the_toolchain in [true, false] {
+        let stacks = Stacks::new();
+        stacks.the_toolchain_is("1.0");
+        let mut lander = if knows_the_toolchain {
+            stacks.lander_that_reads_the_toolchain()
+        } else {
+            stacks.quick_lander()
+        };
+        stacks.lands_one(&mut lander);
+        stacks.fails.set(|_| true);
+        let killed = stacks.finishes("two.txt");
+        stacks.killed_in_the_full_check.set(Some(killed));
+        let checked = stacks.round_of_jobs(&mut lander, &stack_suite(), &quick_suite());
+        assert_eq!(checked.branch_alone, [StackGate::Quick, StackGate::Full]);
+        let blameless = stacks.finishes("three.txt");
+        let checked = stacks.round_of_jobs(&mut lander, &stack_suite(), &quick_suite());
+        let case = format!("knows the toolchain: {knows_the_toolchain}");
+        assert_eq!(
+            checked.branch_alone.last(),
+            Some(&StackGate::Full),
+            "{case}"
+        );
+        assert_eq!(checked.round.fail_with_the_branch, [blameless], "{case}");
+        assert!(checked.round.sent_back.is_empty(), "{case}");
+        assert_eq!(checked.from_memory, [], "{case}");
+    }
+}
+
+#[test]
+fn a_unit_that_passed_since_a_round_with_nothing_to_land_lands_unchecked_and_the_log_names_its_pass()
+ {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    assert!(stacks.round_of(&mut lander).did_nothing());
+    stacks.a_moment_later();
+    let unit = stacks.unit_finishes("one.txt", 0);
+    stacks.round_with_passes_counted_by(&mut lander);
+    stacks.assert_merged(unit.number);
+    assert_eq!(stacks.gates(), 0);
+    assert_eq!(*stacks.checked_quickly.borrow(), Vec::<Vec<u64>>::new());
+    let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+    assert_eq!(checked.branch_alone, []);
+    let relied_on = (unit.job.to_string(), String::from("full"));
+    assert_eq!(checked.relied_on[0], relied_on);
+}
+
+#[test]
+fn a_branch_is_checked_when_its_files_failed_got_no_verdict_or_were_pushed_by_someone_else() {
+    type Before = fn(&Stacks);
+    let pushed: Before = |stacks| {
+        support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+    };
+    let cases: [(&str, Before); 6] = [
+        ("pushed by someone else", pushed),
+        ("only an owner's session passed", |stacks| {
+            support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+            stacks.harness.check_ends(STACK_SUITE, vec![exited(0)]);
+            let answer = stacks.an_owner_asks(&stacks.tip(), stack_suite());
+            assert_eq!(answer.verdict(), "pass");
+        }),
+        ("an owner's run failed later", |stacks| {
+            support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+            stacks.an_earlier_lander_gated(&stacks.tip(), 0);
+            stacks.harness.check_ends(STACK_SUITE, vec![exited(1)]);
+            let answer = stacks.an_owner_asks(&stacks.tip(), stack_suite());
+            assert_eq!(answer.verdict(), "fail");
+        }),
+        ("no verdict", |stacks| {
+            support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+            let killed = support::ended(How::OutOfMemory);
+            stacks.an_earlier_lander_ran(&quick_suite(), &stacks.tip(), killed);
+        }),
+        ("the quick check failed later", |stacks| {
+            stacks.an_earlier_lander_ran(&quick_suite(), &stacks.tip(), exited(1));
+        }),
+        ("the full check failed later", |stacks| {
+            support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
+            stacks.an_earlier_lander_gated(&stacks.tip(), 0);
+            stacks.an_earlier_lander_gated(&stacks.tip(), 1);
+        }),
+    ];
+    for (case, before) in cases {
+        for restarted in [true, false] {
+            let stacks = Stacks::new();
+            stacks.the_toolchain_is("1.0");
+            let mut lander = stacks.lander_that_reads_the_toolchain();
+            stacks.lands_one(&mut lander);
+            before(&stacks);
+            if restarted {
+                lander = stacks.lander_that_reads_the_toolchain();
+            }
+            let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+            let case = format!("{case}, restarted: {restarted}");
+            assert_eq!(checked.branch_alone, [StackGate::Quick], "{case}");
+            assert_eq!(checked.relied_on, [], "{case}");
+        }
+    }
+}
+
+#[test]
+fn an_earlier_pass_of_the_branch_stops_counting_once_the_toolchain_changed() {
+    for restarted in [true, false] {
+        let stacks = Stacks::new();
+        stacks.the_toolchain_is("1.0");
+        let mut lander = stacks.lander_that_reads_the_toolchain();
+        stacks.lands_one(&mut lander);
+        stacks.the_toolchain_is("1.1");
+        if restarted {
+            lander = stacks.lander_that_reads_the_toolchain();
+        }
+        let checked = stacks.a_stack_fails_the_quick_check(&mut lander);
+        assert_eq!(checked.branch_alone, [StackGate::Quick], "{restarted}");
+        assert_eq!(checked.relied_on, [], "{restarted}");
+    }
+}
+
+#[test]
+fn an_earlier_pass_of_the_branch_stops_counting_once_the_checks_commands_changed() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    stacks.lands_one(&mut stacks.lander_that_reads_the_toolchain());
+    let full = run_check("suite", "stricter-suite");
+    let quick = run_check("quick", "stricter-quick-suite");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    let checked = stacks.a_stack_fails(&mut lander, &full, &quick);
+    assert_eq!(checked.branch_alone, [StackGate::Quick]);
+    assert_eq!(checked.relied_on, []);
+}
+
+#[test]
+fn a_new_lander_checks_the_branch_when_no_command_says_or_none_can_say_which_toolchain_runs() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    stacks.lands_one(&mut stacks.lander_that_reads_the_toolchain());
+    std::fs::remove_file(stacks.harness.dir.path().join(TOOLCHAIN)).unwrap();
+    for mut lander in [
+        stacks.quick_lander(),
+        stacks.lander_that_reads_the_toolchain(),
+    ] {
+        let asked_for = RefCell::new(Vec::new());
+        stacks.finishes(DOES_NOT_COMPILE);
+        stacks.finishes("good.txt");
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                asked_for
+                    .borrow_mut()
+                    .push((asked.pull_requests.len(), asked.earlier_passes));
+                Ok::<_, lane::Error>(Gated::Failed {
+                    why: String::from("exit code 101"),
+                    output: String::from(QUICK_CHECK_SAYS),
+                })
+            })
+            .unwrap();
+        let asked_for = asked_for.into_inner();
+        assert!(
+            asked_for.contains(&(0, EarlierPasses::NotCounted)),
+            "{asked_for:?}"
+        );
+    }
+}
+
+#[test]
+fn an_earlier_pass_of_the_branch_does_not_show_that_the_check_can_run_now() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    stacks.lands_one(&mut stacks.lander_that_reads_the_toolchain());
+    stacks.finishes("two.txt");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    let mut branch_alone = 0;
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            if let Some(passed) = stacks.passed_before(asked) {
+                return Ok::<_, lane::Error>(passed);
+            }
+            branch_alone += usize::from(asked.pull_requests.is_empty());
+            Ok(Gated::NoVerdict {
+                why: String::from("killed for memory"),
+            })
+        })
+        .unwrap();
+    assert_eq!(branch_alone, 1);
+    assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+    assert!(lander.waits_until().is_some());
+}
+
+#[test]
+fn a_units_pass_from_before_the_toolchain_changed_lands_nothing_unchecked() {
+    let stacks = Stacks::new();
+    stacks.the_toolchain_is("1.0");
+    let mut lander = stacks.lander_that_reads_the_toolchain();
+    stacks.lands_one(&mut lander);
+    let checks = stacks.gates();
+    let same = stacks.unit_finishes("two.txt", 0);
+    stacks.round_with_passes_counted_by(&mut lander);
+    stacks.assert_merged(same.number);
+    assert_eq!(stacks.gates(), checks);
+    let older = stacks.unit_finishes("three.txt", 0);
+    stacks.the_toolchain_is("1.1");
+    stacks.round_with_passes_counted_by(&mut lander);
+    stacks.assert_merged(older.number);
+    assert_eq!(stacks.gates(), checks + 1);
 }
 
 #[test]

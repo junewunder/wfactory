@@ -231,7 +231,11 @@ impl Factory {
             &self.harness.state_dir,
             crate::GATE_STATUS,
         )
-        .round(&mut |_: &lane::ToGate<'_>| Ok::<_, lane::Error>(lane::Gated::Passed))
+        .round(&mut |_: &lane::ToGate<'_>| {
+            Ok::<_, lane::Error>(lane::Gated::Passed {
+                job: jobs::JobId(1),
+            })
+        })
         .unwrap();
     }
 

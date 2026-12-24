@@ -1,12 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::{FUNCTIONS, PACKAGE};
+use fixtures::{Function, Input, Ports, write_library};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use py_to_rs_factory::{
-    Exchanged, FUNCTIONS, Function, Input, PACKAGE, Ports, write_library, written_input,
-};
+use py_to_rs_factory::{Exchanged, written_input};
 use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");

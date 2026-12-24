@@ -94,6 +94,30 @@ fn with_an_answer_from_before() -> (GitHub, Value) {
     (github, first)
 }
 
+fn has_a_standing_fault(state: &Path) {
+    let since = now() - jiff::SignedDuration::from_mins(30);
+    let cannot_run = serde_json::json!({
+        "unsure": false,
+        "cannot_run": {
+            "since": since,
+            "until": now(),
+            "in_a_row": 2,
+            "why": "killed for memory",
+        },
+    });
+    std::fs::write(state.join(lane::STACK_CHECK_FILE), cannot_run.to_string()).unwrap();
+}
+
+fn names_the_standing_fault(shown: &Value) {
+    let faults: Vec<&Value> = shown["faults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fault| &fault["key"])
+        .collect();
+    assert_eq!(faults, ["stack_check"], "{shown:#}");
+}
+
 fn has_a_running_lane(state: &Path) {
     let mut store =
         store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
@@ -129,11 +153,13 @@ fn has_a_running_lane(state: &Path) {
 }
 
 #[test]
-fn with_a_slow_github_status_shows_the_last_listing_and_its_age() {
+fn with_a_slow_github_status_names_the_faults_and_shows_the_last_listing_and_its_age() {
     let (github, first) = with_an_answer_from_before();
+    has_a_standing_fault(&github.world.at("state"));
     is_slow(&github, "gh");
     let shown = answers_in_time(with_nothing_kept_from_github(&github));
     assert!(asked(&github, "gh").exists());
+    names_the_standing_fault(&shown);
     assert_eq!(parts_not_read(&shown), ["github"], "{shown:#}");
     shows_the_last_listing(&shown, &first);
     let told = logged(&github.world.at("state"), "status.not_read");
@@ -143,7 +169,12 @@ fn with_a_slow_github_status_shows_the_last_listing_and_its_age() {
     std::fs::remove_file(github.world.at("state").join(LAST_LISTED)).unwrap();
     let shown = answers_in_time(with_nothing_kept_from_github(&github));
     assert_eq!(parts_not_read(&shown), ["github"], "{shown:#}");
+    names_the_standing_fault(&shown);
     assert!(shown["not_read"][0]["shown_from"].is_null(), "{shown:#}");
+    assert_eq!(
+        shown["not_read"][0]["instead"], "its issues are left out, as no earlier listing is kept",
+        "{shown:#}"
+    );
 }
 
 #[test]

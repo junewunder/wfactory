@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{
     Basis, CALLER_STOPPED_ASKING, CountsFiles, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended,
     Error, FIRST_IN_LINE_POLL, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId,
@@ -464,6 +464,10 @@ fn is_followed(jobs: &mut Jobs<'_>, job: &Job) {
     );
 }
 
+fn went_unanswered(fixture: &Fixture, job: &Job) -> bool {
+    jobs::launch_went_unanswered(fixture.store().sql().unwrap(), job.id).unwrap()
+}
+
 fn lost_because(job: &Job) -> &str {
     assert_eq!(job.state, State::Lost);
     match &job.ending.as_ref().unwrap().ended {
@@ -527,6 +531,10 @@ fn a_second_launch_the_manager_refuses_is_lost_with_its_words() {
         let why = lost_because(&job);
         assert!(why.starts_with("launch_failed: "), "{why}");
         assert!(why.contains("no such directory"), "{why}");
+        assert!(
+            !went_unanswered(&manager.fixture, &job),
+            "a refusal is an answer"
+        );
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "refused"));
 }
@@ -543,6 +551,7 @@ fn a_manager_that_never_answers_ends_in_launch_failed_after_one_try_and_one_look
         );
         assert!(why.contains("no answer"), "{why}");
         assert_eq!(steps(jobs, job.id)[0].1, "launch_failed");
+        assert!(went_unanswered(&manager.fixture, &job));
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("1", "unreachable"));
 }
@@ -555,6 +564,7 @@ fn a_manager_that_answers_looks_but_no_launch_ends_in_launch_failed_after_two_tr
         let why = lost_because(&job);
         assert!(why.starts_with("launch_failed: "), "{why}");
         assert!(why.contains("tried twice"), "{why}");
+        assert!(went_unanswered(&manager.fixture, &job));
     });
     assert_eq!((&*logged["tries"], &*logged["ended"]), ("2", "unreachable"));
 }
@@ -657,6 +667,7 @@ fn a_job_that_never_appears_stays_launching_until_the_timeout_then_is_lost() {
             "no start within 30s"
         )]
     );
+    assert!(went_unanswered(&fixture, &job));
 }
 
 #[test]
@@ -2238,7 +2249,8 @@ fn a_wait_dropped_while_it_waits_is_logged_as_left_at_its_last_refusal() {
 }
 
 #[test]
-fn a_wait_admitted_into_a_tag_that_is_taken_is_left_with_that_error_not_left_waiting() {
+fn a_wait_for_a_tag_that_is_taken_meanwhile_is_left_with_that_error_though_there_is_still_no_room()
+{
     let fixture = Fixture::new();
     fixture.os.set_available(gib(5));
     let (error, capture) = captured(|| {
@@ -2251,7 +2263,6 @@ fn a_wait_admitted_into_a_tag_that_is_taken_is_left_with_that_error_not_left_wai
         let mut wait = WaitForRoom::new();
         no_room(jobs.launch_or_wait(&tagged(6), "owner", &mut wait, at(0)));
         jobs.launch(&tagged(1), "owner", at(1)).unwrap();
-        fixture.os.set_available(gib(20));
         let error = jobs
             .launch_or_wait(&tagged(6), "owner", &mut wait, at(15))
             .unwrap_err();
@@ -2882,6 +2893,14 @@ impl Os for SlowToRead {
         self.os.memory_held(name)
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<os::HeldFolder>, String> {
+        self.os.waits_for_folder(name)
+    }
+
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
         self.os.held_peak(name)
     }
@@ -3190,6 +3209,99 @@ fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Syst
         .with_systemd_run(program("systemd-run", systemd_run))
         .with_meminfo(meminfo)
         .admitting_apart_in(dir)
+}
+
+fn with_a_prompt(request: Request, ending: &str) -> Request {
+    let prompt = format!("{}{ending}", "Greet the world.\n".repeat(4_200));
+    assert!(prompt.len() > 70_000);
+    Request {
+        command: ["claude", &prompt, "--model", "opus"]
+            .map(String::from)
+            .into(),
+        ..request
+    }
+}
+
+#[test]
+fn a_launch_with_a_long_prompt_logs_little_of_it_and_its_row_keeps_it_whole() {
+    let fixture = Fixture::new();
+    let machine = machine_in(fixture.dir.path(), "exit 0", "exit 0");
+    let request = with_a_prompt(fixture.request(), "");
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &machine)
+            .launch(&request, "lane", at(0))
+            .unwrap()
+    });
+    assert_eq!(job.state, State::Launching);
+    let mut store = fixture.store();
+    let (kept, _) = Jobs::new(&mut store, &machine).show(job.id).unwrap();
+    assert_eq!(kept.spec.command, request.command);
+    let argv = &capture.named(LAUNCHED_EVENT)[0]["argv"];
+    assert!(argv.ends_with(r#", "--model", "opus"]"#), "{argv}");
+    assert_eq!(capture.named("os.run").len(), 1);
+    let logged = capture.0.lock().unwrap();
+    let bytes: usize = logged
+        .iter()
+        .map(|(name, fields)| name.len() + serde_json::to_string(fields).unwrap().len())
+        .sum();
+    assert!(
+        bytes < 2_000,
+        "log commands through os::logged_argv: {bytes} bytes in {logged:#?}"
+    );
+}
+
+#[test]
+fn a_launch_that_fails_logs_little_of_a_long_prompt() {
+    let fixture = Fixture::new();
+    let machine = machine_in(fixture.dir.path(), "exit 0", "exit 0")
+        .with_systemd_run("/nonexistent/systemd-run");
+    let request = with_a_prompt(fixture.request(), "");
+    let (job, capture) = captured(|| {
+        let mut store = fixture.store();
+        Jobs::new(&mut store, &machine)
+            .launch(&request, "lane", at(0))
+            .unwrap()
+    });
+    assert_eq!(job.state, State::Lost);
+    for (name, fields) in capture.0.lock().unwrap().iter() {
+        for (field, value) in fields {
+            assert!(value.len() < 1_500, "{name} {field}: {value}");
+        }
+    }
+}
+
+#[test]
+fn a_refusal_and_a_wait_log_a_long_prompt_as_its_launch_does_and_tell_two_prompts_apart() {
+    let fixture = Fixture::new();
+    let argv_of = |ending: &str| {
+        let request = with_a_prompt(fixture.needing(6), ending);
+        let ((), capture) = captured(|| {
+            let mut store = fixture.store();
+            let mut jobs = Jobs::new(&mut store, &fixture.os);
+            fixture.os.set_available(gib(5));
+            no_room(jobs.launch(&request, "lane", at(0)));
+            let mut wait = WaitForRoom::new();
+            no_room(jobs.launch_or_wait(&request, "lane", &mut wait, at(0)));
+            fixture.os.set_available(gib(40));
+            jobs.launch_or_wait(&request, "lane", &mut wait, at(15))
+                .unwrap();
+        });
+        let argvs: BTreeSet<String> = [
+            REFUSED_EVENT,
+            WAITS_FOR_ROOM_EVENT,
+            FOUND_ROOM_EVENT,
+            LAUNCHED_EVENT,
+        ]
+        .iter()
+        .map(|event| capture.named(event)[0]["argv"].clone())
+        .collect();
+        assert_eq!(argvs.len(), 1, "{argvs:?}");
+        argvs.into_iter().next().unwrap()
+    };
+    let one = argv_of("one");
+    assert!(one.len() < 1_000, "{one}");
+    assert_ne!(one, argv_of("two"));
 }
 
 #[test]
@@ -3606,6 +3718,14 @@ impl Os for OneWontUnload {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         self.os.memory_held(name)
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<os::HeldFolder>, String> {
+        self.os.waits_for_folder(name)
     }
 
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
@@ -4038,6 +4158,175 @@ fn the_disk_floor_never_asks_for_a_rounded_size_already_free() {
     assert!(
         text.contains("3.1 GiB free") && text.contains("at least 5% (about 3.1 GiB)"),
         "give the percentage when rounding hides the shortage: {text}"
+    );
+}
+
+fn held(folder: &str, pid: u32, job: Option<&JobName>) -> os::HeldFolder {
+    os::HeldFolder {
+        folder: PathBuf::from(folder),
+        holder: Some(os::FolderHolder {
+            pid,
+            job: job.cloned(),
+        }),
+    }
+}
+
+fn runs(jobs: &mut Jobs<'_>, fixture: &Fixture, second: i64) -> Job {
+    let job = jobs
+        .launch(&fixture.request(), "owner", at(second))
+        .unwrap();
+    fixture.os.set(
+        &job.name,
+        Observed::Running {
+            pid: 42,
+            memory_in_use: None,
+        },
+    );
+    jobs.observe(job.id, at(second)).unwrap()
+}
+
+#[test]
+fn a_wait_for_a_build_folder_is_kept_with_its_holder_and_is_no_part_of_a_runs_length() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let builds = runs(&mut jobs, &fixture, 0);
+    let other_factorys = JobName::new("wf-0ther-7").unwrap();
+    let waits = runs(&mut jobs, &fixture, 0);
+    let looks = |jobs: &mut Jobs<'_>, seen, second| {
+        fixture.os.set_waits_for_folder(&waits.name, seen);
+        jobs.observe(waits.id, at(second)).unwrap();
+        jobs.folder_wait(waits.id).unwrap()
+    };
+
+    let first = looks(
+        &mut jobs,
+        Ok(Some(held("/t/debug", 5, Some(&builds.name)))),
+        10,
+    )
+    .unwrap();
+    assert_eq!(
+        first,
+        jobs::FolderWait {
+            job: waits.id,
+            folder: PathBuf::from("/t/debug"),
+            held_by: format!("job {} (`make check`)", builds.id),
+            holder: Some(builds.id),
+            since: at(10),
+        }
+    );
+    let unnamed = os::HeldFolder {
+        folder: PathBuf::from("/t/debug"),
+        holder: None,
+    };
+    assert_eq!(looks(&mut jobs, Ok(Some(unnamed)), 20), Some(first.clone()));
+    let other_writer = rusqlite::Connection::open(fixture.path()).unwrap();
+    other_writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let same = Ok(Some(held("/t/debug", 5, Some(&builds.name))));
+    assert_eq!(
+        looks(&mut jobs, same, 25),
+        Some(first.clone()),
+        "a look that sees nothing new writes nothing, so it waits for no writer"
+    );
+    drop(other_writer);
+    assert_eq!(
+        looks(&mut jobs, Err(String::from("no /proc/locks")), 30),
+        Some(first.clone()),
+        "a look that could not read the locks ends no wait"
+    );
+    let handed = looks(
+        &mut jobs,
+        Ok(Some(held("/t/debug", 6, Some(&other_factorys)))),
+        40,
+    )
+    .unwrap();
+    assert_eq!(
+        handed.held_by,
+        "wf-0ther-7, which this factory did not start"
+    );
+    assert_eq!((handed.holder, handed.since), (None, at(10)));
+    assert_eq!(jobs.folder_waits().unwrap(), [handed]);
+    assert_eq!(
+        jobs.waited_for_folders(waits.id, at(50)).unwrap(),
+        SignedDuration::from_secs(40),
+        "a wait still open counts up to now"
+    );
+    assert_eq!(looks(&mut jobs, Ok(None), 60), None);
+    let again = looks(&mut jobs, Ok(Some(held("/t/release", 7, None))), 70).unwrap();
+    assert_eq!(again.held_by, "process 7, outside any job wf started");
+    fixture
+        .os
+        .set(&waits.name, ended(How::Exited { code: 0 }, 100));
+    assert!(jobs.observe(waits.id, at(101)).unwrap().state.is_final());
+    assert_eq!(jobs.folder_waits().unwrap(), [], "a wait ends with its job");
+    assert_eq!(
+        jobs.waited_for_folders(waits.id, at(500)).unwrap(),
+        SignedDuration::from_secs(50 + 30)
+    );
+
+    let next = runs(&mut jobs, &fixture, 200);
+    assert_eq!(
+        jobs.lengths_of_good_runs_before(&next).unwrap(),
+        [SignedDuration::from_secs(20)],
+        "100 seconds from launch to end, 80 of them spent waiting"
+    );
+    let moves: Vec<(String, String, String)> = jobs
+        .store()
+        .transitions("folder_wait", waits.id.0)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.from, row.event, row.to))
+        .collect();
+    let moved = |from: &str, event: &str, to: &str| (from.into(), event.into(), to.into());
+    assert_eq!(
+        moves,
+        [
+            moved("not_waiting", "block", "waiting"),
+            moved("waiting", "hand_over", "waiting"),
+            moved("waiting", "unblock", "not_waiting"),
+            moved("not_waiting", "block", "waiting"),
+            moved("waiting", "unblock", "not_waiting"),
+        ]
+    );
+}
+
+#[test]
+fn a_job_that_goes_from_one_held_folder_to_another_waits_for_the_second_from_then_on() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let job = runs(&mut jobs, &fixture, 0);
+    for (folder, second) in [("/t/debug", 10), ("/t/release", 25)] {
+        fixture
+            .os
+            .set_waits_for_folder(&job.name, Ok(Some(held(folder, 5, None))));
+        jobs.observe(job.id, at(second)).unwrap();
+        let wait = jobs.folder_wait(job.id).unwrap().unwrap();
+        assert_eq!(
+            (wait.folder, wait.since),
+            (PathBuf::from(folder), at(second))
+        );
+    }
+    assert_eq!(
+        jobs.waited_for_folders(job.id, at(30)).unwrap(),
+        SignedDuration::from_secs(20)
+    );
+}
+
+#[test]
+fn a_command_is_shown_in_brief_without_its_later_lines() {
+    let brief = |words: &[&str]| {
+        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        jobs::command_in_brief(&words)
+    };
+    assert_eq!(brief(&["cargo", "test"]), "cargo test");
+    assert_eq!(
+        brief(&["claude", "-p", "Read this\nand that"]),
+        "claude -p Read this..."
+    );
+    assert_eq!(
+        brief(&["x".repeat(200).as_str()]),
+        format!("{}...", "x".repeat(80))
     );
 }
 

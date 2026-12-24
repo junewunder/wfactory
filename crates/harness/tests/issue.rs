@@ -8,6 +8,7 @@ use support::github::{GitHub, greeting_test};
 #[test]
 fn an_issue_is_gated_reviewed_and_given_its_status_before_its_pull_request_opens_and_merges() {
     let github = GitHub::with_a_ready_issue();
+    github.the_stack_lander_finds_nothing_to_land();
     github.works_the_issue();
     let until_opened = ["claim", "work", "gate", "review", "status", "pull request"];
     assert_eq!(github.steps(), until_opened, "{:#?}", github.world.calls());

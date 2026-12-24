@@ -798,7 +798,7 @@ pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Er
          AND NOT (kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL) AND attempt > (
            SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
            WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'
-         ) AND NOT EXISTS (
+         ) AND NOT (kind = 'session' AND coalesce(json_extract(result, '$.lost_tools'), 0)) AND NOT EXISTS (
            SELECT 1 FROM (SELECT ?2 AS ended UNION ALL SELECT ?3)
            WHERE substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(ended)) = ended
          )",

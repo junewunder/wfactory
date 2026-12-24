@@ -274,7 +274,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     pub fn runs_a_trial(&self, base: &str, assignment: &Path, world: &Path) -> cases::TrialEnded {
         let state = self.at("state");
         let mut caller_env: BTreeMap<OsString, OsString> = std::env::vars_os()
-            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == set))
+            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == *set))
             .collect();
         for (name, value) in [
             ("PATH", self.path()),

@@ -307,7 +307,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{FACTORY} cache --help` says how."
             ),
             &format!("The factory's own commands: run `{FACTORY} --help`."),
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: has_notes.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: has_notes.",
             "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
             "",
             GROUND_RULES,
@@ -375,6 +375,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "count_words",
         "show_file",
         "needed_checks",
+        "verified",
         "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);
@@ -752,6 +753,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
     for session in [None, Some("a-session")] {
         let checkout = Checkout::new();
         let mut mcp = mcp_of_session(&checkout.root, session);
+        let offered = names(&mut mcp);
         let slow = mcp.started_job("count_slowly");
         let store = MovedStore::of(&checkout.state_dir());
         store.has_a_newer_build();
@@ -784,7 +786,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
                 replies[2]
             );
         }
-        assert_eq!(names(&mut mcp).len(), 12);
+        assert_eq!(names(&mut mcp), offered, "{session:?}");
         mcp.end_session();
         assert_ne!(
             checkout.job_state(slow),
@@ -978,6 +980,12 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
         let (refused, told) = mcp.call("needed_checks", json!({}));
         assert!(!refused && told.contains(says), "{told}");
         assert_eq!(command(&["needed-checks"]).trim_end(), told);
+        let (refused, told) = mcp.call("verified", json!({}));
+        assert!(!refused, "{told}");
+        assert_eq!(command(&["verified"]).trim_end(), told);
+        let (refused, told) = mcp.call("verified", json!({"pull_request": true}));
+        assert!(!refused, "{told}");
+        assert_eq!(command(&["verified", "--pull-request"]).trim_end(), told);
     };
     same("no check is called for");
     std::fs::write(checkout.root.join("notes.txt"), "one\n").unwrap();
@@ -995,4 +1003,16 @@ fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_wor
         told.contains("failed on these files, as job 1 at"),
         "{told}"
     );
+    let (_, told) = mcp.call("verified", json!({}));
+    assert!(
+        told.starts_with("Nothing about these changes was checked")
+            && told.contains("Failed:\n- has_notes: failed at "),
+        "{told}"
+    );
+    let said: Value = serde_json::from_str(&command(&["--json", "verified"])).unwrap();
+    assert_eq!(
+        said["failed"][0]["why"], "exit 1",
+        "the command reads from the store which files the session's run was on: {said}"
+    );
+    assert_eq!(command(&["verified"]).trim_end(), told);
 }

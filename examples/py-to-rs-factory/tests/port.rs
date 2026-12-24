@@ -4,8 +4,9 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use py_to_rs_factory::{FUNCTIONS, Recording, written_input};
+use py_to_rs_factory::{Recording, written_input};
 use serde_json::{Value, json};
+use support::fixtures::catalogue::FUNCTIONS;
 use support::{
     BUILDS_NO_PORT, DAYS_SINCE, FACTORY, FOUND, FREE_WHEN_NONE_FIT, HELD_RUSTC, HOLD, NO_PAGES,
     ONE_MORE_PAGE, OWNERS_WORDS, PAGE_COUNT, PAGES, PORT, RECORDING, RULED, RULINGS, SOURCE, World,

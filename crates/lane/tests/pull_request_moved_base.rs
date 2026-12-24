@@ -4,6 +4,7 @@
 mod pull_requests;
 mod support;
 
+use jobs::JobId;
 use lane::{Cx, Gated, Mode, Outcome, Repo, STACK_FINDINGS, StackLander, Stop, ToGate};
 use machines::unit::State;
 use pull_requests::{
@@ -81,7 +82,7 @@ impl<'h> Landing<'h> {
         )
         .round(&mut |asked: &ToGate<'_>| {
             Ok::<_, lane::Error>(if asked.pull_requests.is_empty() {
-                Gated::Passed
+                Gated::Passed { job: JobId(1) }
             } else {
                 Gated::Failed {
                     why: String::from("exit code 1"),

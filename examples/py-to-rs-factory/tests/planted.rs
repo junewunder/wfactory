@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use py_to_rs_factory::{
-    Bench, CHECKS, Case, Exchanged, FUNCTIONS, Original, PACKAGE, Ports, Recording, SOURCES,
-    Verdict, write_library, written_input,
+    Bench, CHECKS, Case, Exchanged, Original, Recording, Verdict, written_input,
 };
+use support::fixtures::catalogue::{FUNCTIONS, PACKAGE, SOURCES};
+use support::fixtures::{Ports, write_library};
 use support::{
     FOUND, ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, RULINGS, SOURCE, World, forged,
     recorded_pairs, right, table_of, wrong,

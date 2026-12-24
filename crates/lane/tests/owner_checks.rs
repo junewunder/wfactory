@@ -6,26 +6,18 @@ use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Check, CheckRun, Clock, Cx, FilesOfRun, FinishedCheck, Judged, OnTheseFiles, OwnerCheckRun,
-    Reuse, RunAsk, RunCheck, Said, Verdict,
+    Check, CheckRun, Clock, Cx, FilesOfRun, OnTheseFiles, Reuse, RunAsk, RunCheck, Said, Verdict,
 };
 use os::{End, How, Observed};
-use support::owner_session::OwnerSession;
+use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused, unit_judged};
 use support::{Harness, SessionPlan, exited, git, run_check, starts_of};
-
-const GATE: &str = "gate";
-const NOTES: &str = "notes.txt";
-const RUNNING: Observed = Observed::Running {
-    pid: 9,
-    memory_in_use: None,
-};
 
 fn session_in<'a>(harness: &'a Harness, checkout: &Path, holder: &str) -> OwnerSession<'a> {
     OwnerSession::new(harness, checkout, holder, run_check(GATE, GATE))
 }
 
 fn session(harness: &Harness) -> OwnerSession<'_> {
-    session_in(harness, &harness.root, "claude-session-1")
+    OwnerSession::of(harness)
 }
 
 fn another_work_tree(harness: &Harness, name: &str, commit: &str) -> PathBuf {
@@ -36,25 +28,6 @@ fn another_work_tree(harness: &Harness, name: &str, commit: &str) -> PathBuf {
         &["worktree", "add", "-q", "--detach", path, commit],
     );
     tree
-}
-
-fn passed(run: &OwnerCheckRun) -> (jobs::JobId, Reuse) {
-    match run {
-        OwnerCheckRun::Ended(FinishedCheck {
-            job,
-            judged: Judged::Pass,
-            reuse: Some(reuse),
-            ..
-        }) => (*job, *reuse),
-        other => panic!("{other:?}"),
-    }
-}
-
-fn reused(run: &OwnerCheckRun) -> jobs::JobId {
-    match run {
-        OwnerCheckRun::AlreadyPassed { earlier, .. } => earlier.job,
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]
@@ -765,24 +738,13 @@ fn a_units_verdict_on_these_files_answers_a_session_that_ran_nothing() {
     let files = git(&harness.root, &["write-tree"]);
     let claim = harness.claim("a unit with the same files");
     let judged = |seq: i64, verdict: &str| {
-        let input = serde_json::json!({"name": GATE, "command": [GATE], "commit": "c1"});
-        let result =
-            serde_json::json!({"check": GATE, "tree": files, "verdict": verdict, "job": job});
-        let sql = harness.sql();
-        sql.execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, 'check', ?4, 0)",
-            rusqlite::params![claim.unit.id.0, claim.attempt, seq, input.to_string()],
-        )
-        .unwrap();
-        sql.execute(
-            "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
-            rusqlite::params![
-                result.to_string(),
-                harness.clock.now().as_millisecond(),
-                sql.last_insert_rowid()
-            ],
-        )
-        .unwrap();
+        unit_judged(
+            &harness,
+            &claim,
+            seq,
+            &[GATE],
+            &serde_json::json!({"tree": files, "verdict": verdict, "job": job}),
+        );
     };
     judged(0, "pass");
     assert!(matches!(
@@ -813,4 +775,60 @@ fn a_units_verdict_on_these_files_answers_a_session_that_ran_nothing() {
     judged(1, "fail");
     assert!(matches!(session.needs(), OnTheseFiles::Failed(_)));
     assert_ne!(passed(&session.runs()).0, job);
+}
+
+const FAILS_AND_GOES_ON: &str = "running 2 tests
+test holds ... ok
+test tests::adds_up ... FAILED
+
+failures:
+
+---- tests::adds_up stdout ----
+
+thread 'tests::adds_up' (42) panicked at src/lib.rs:7:9:
+one and one made three
+
+
+failures:
+    tests::adds_up
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+";
+
+fn owner_told_of(output: String, code: i32) -> String {
+    let harness = Harness::new();
+    harness.check_does(GATE, move |spec| {
+        std::fs::write(&spec.output, &output).unwrap();
+        vec![exited(code)]
+    });
+    session(&harness).runs().in_words()
+}
+
+#[test]
+fn a_failed_check_is_answered_with_the_failure_however_much_was_printed_after_it() {
+    let output = format!("{FAILS_AND_GOES_ON}{}", "and more\n".repeat(6_000));
+    let words = owner_told_of(output.clone(), 1);
+    assert!(
+        words.starts_with("the check gate failed: exit 1."),
+        "{words}"
+    );
+    let (_, answer) = words.split_once('\n').unwrap();
+    assert!(
+        answer.starts_with("The output shows 1 failure (the test results in it count 2 run):\n- tests::adds_up at src/lib.rs:7\n    one and one made three\n"),
+        "{words}"
+    );
+    assert!(answer.ends_with("and more\n"), "{words}");
+    assert!(answer.len() <= 4000, "{}", answer.len());
+    let passed = owner_told_of(output.clone(), 0);
+    assert!(passed.starts_with("the check gate passed."), "{passed}");
+    assert!(passed.ends_with(&output[output.len() - 4000..]), "{passed}");
+    assert!(!passed.contains("tests::adds_up"), "{passed}");
+}
+
+#[test]
+fn a_failed_check_in_no_known_format_is_answered_with_the_end_of_its_output_alone() {
+    let output = format!("error: made up\n{}", "and more\n".repeat(6_000));
+    let words = owner_told_of(output.clone(), 1);
+    let (_, answer) = words.split_once('\n').unwrap();
+    assert_eq!(answer, &output[output.len() - 4000..]);
 }

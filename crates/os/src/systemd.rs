@@ -5,13 +5,14 @@ use std::time::Duration;
 
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
+use crate::folder_lock::read_held_folder;
 use crate::followed::Followed;
 use crate::held::{
     CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
 };
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
 use crate::line::{line_beside, read_line};
-use crate::memory::{MEMINFO, read_meminfo, read_within};
+use crate::memory::{read_meminfo, read_total, read_within};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
 };
@@ -19,13 +20,13 @@ use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
-    IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 use crate::{
-    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InLine, InstallError, Installed, JobName,
-    JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised, Reserved,
-    Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
+    JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
+    Reserved, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -57,7 +58,7 @@ pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 pub struct Systemd {
     systemctl: PathBuf,
     pub(crate) systemd_run: PathBuf,
-    meminfo: PathBuf,
+    meminfo: Option<PathBuf>,
     cgroups: PathBuf,
     loadavg: PathBuf,
     cores_online: PathBuf,
@@ -82,7 +83,7 @@ impl Default for Systemd {
         Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
-            meminfo: PathBuf::from(MEMINFO),
+            meminfo: None,
             cgroups: PathBuf::from(CGROUPS),
             loadavg: PathBuf::from(LOADAVG),
             cores_online: PathBuf::from(ONLINE),
@@ -113,8 +114,18 @@ impl Systemd {
         self
     }
 
+    pub fn memory_total(&self) -> Memory {
+        read_total(&self.meminfo(), self.limit)
+    }
+
+    fn meminfo(&self) -> PathBuf {
+        self.meminfo
+            .clone()
+            .unwrap_or_else(|| self.admits.meminfo())
+    }
+
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
-        self.meminfo = path.into();
+        self.meminfo = Some(path.into());
         self
     }
 
@@ -464,6 +475,12 @@ impl Os for Systemd {
             match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
                 Launch::Answered | Launch::FoundByName => return Ok(()),
                 Launch::Refused(ran) => refusal("systemd-run", &ran),
+                Launch::NotAsked(message) => {
+                    return Err(StartError::NotAsked {
+                        name: spec.name.clone(),
+                        message,
+                    });
+                }
             };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
@@ -533,7 +550,7 @@ impl Os for Systemd {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.meminfo, self.limit)
+        read_meminfo(&self.meminfo(), self.limit)
     }
 
     fn cores(&self) -> Cores {
@@ -549,6 +566,22 @@ impl Os for Systemd {
             },
             Ok(ran) => parse_held(&ran.stdout, &|group| self.memory_stat_of(group)),
         }
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(parse_cpu_used(&ran.stdout))
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        let processes = self.followed.processes_of(name, &self.cgroups);
+        read_held_folder(name, processes.as_deref())
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {

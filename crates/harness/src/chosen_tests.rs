@@ -355,7 +355,7 @@ fn tool() -> SessionTool {
             "properties": {
                 "targets": {
                     "type": "array",
-                    "description": format!("Each {}. Empty when the change can break no test", test_target::job_target().description),
+                    "description": format!("Each {}. Empty when the change can break no test", test_target::ONE_TARGET),
                     "items": { "type": "string" }
                 },
                 "why": {

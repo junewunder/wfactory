@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fs::File;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::github::GitHub;
 use crate::words::{Words, last_part, quoted};
@@ -10,6 +10,7 @@ const MOST_IN_ONE_ANSWER: usize = 1000;
 const LAST_CREATED: &str = "last_created";
 const BEFORE_THE_FIRST_CREATED: &str = "99";
 const BETWEEN_LOOKS: Duration = Duration::from_millis(50);
+const PATIENCE: Duration = Duration::from_secs(300);
 
 pub fn list(github: &GitHub, words: &Words) -> Answer {
     let Some(rows) = github.text("issues-by-second")? else {
@@ -85,7 +86,13 @@ pub fn comment(github: &GitHub, words: &Words, lock: File) -> Answer {
     )?;
     drop(lock);
     let waits = github.has("comment_waits");
+    let began = Instant::now();
     while waits && github.at("").is_dir() && !github.has("comment_goes") {
+        if began.elapsed() >= PATIENCE {
+            return Err(Refused::because(
+                "waited 5 minutes in vain: the test to let the comment go on",
+            ));
+        }
         std::thread::sleep(BETWEEN_LOOKS);
     }
     Ok(())

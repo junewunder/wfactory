@@ -22,6 +22,7 @@ use crate::tools::{
     Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
     resolve, runs_not_ended,
 };
+use crate::what_failed::what_failed;
 use crate::{BUILDER_LOST, DEFAULT_GIT_LIMIT, Error, LANDER_HOLDER, PrepareTree};
 
 pub const SESSION_MOVED_ON: &str =
@@ -629,6 +630,7 @@ fn build_ended(
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         job: job.id,
+        what_failed: what_failed(&judged, &job.spec.output)?,
         judged,
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)

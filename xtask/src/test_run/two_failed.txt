@@ -35,7 +35,6 @@ failures:
 first run of passes_alone wrote:
 
 failures:
-    passes_alone
 
 first run: 0 passed; 1 failed; 0 ignored
      Running tests/second.rs (/w/second-0123456789abcdef)

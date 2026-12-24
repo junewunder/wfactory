@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use jobs::Jobs;
+use jobs::{JobId, Jobs};
 use os::Os;
 use serde::{Deserialize, Serialize};
 use store::Store;
@@ -110,6 +110,7 @@ impl Cx<'_> {
 }
 
 pub(crate) struct StackGateRun {
+    pub(crate) job: JobId,
     pub(crate) commit: String,
     pub(crate) at: Timestamp,
     pub(crate) verdict: CheckVerdict,
@@ -138,6 +139,7 @@ pub(crate) fn stack_gate_runs(
             Judged::NoVerdict { .. } => continue,
         };
         runs.push(StackGateRun {
+            job: job.id,
             commit: commit.to_owned(),
             at,
             verdict,

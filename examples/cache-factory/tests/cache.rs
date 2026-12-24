@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use serde_json::Value;
 use test_services::command_in_world;
@@ -103,9 +102,9 @@ fn a_count_killed_partway_leaves_its_finished_files_to_the_next_count() {
         checkout.source(name, 2);
     }
     let mut slow = checkout.command(&COUNT, 400).spawn().unwrap();
-    while scratch_files(&checkout.state_dir) == 0 {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    test_services::until("the first file is counted", || {
+        scratch_files(&checkout.state_dir) > 0
+    });
     slow.kill().unwrap();
     slow.wait().unwrap();
     let left = scratch_files(&checkout.state_dir);

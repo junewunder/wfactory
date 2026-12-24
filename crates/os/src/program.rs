@@ -1,8 +1,9 @@
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{JobSpec, StartError};
+use crate::{JobSpec, StartError, program_in_dir};
 
 pub const NOT_EXECUTED_EXIT: i32 = 203;
 pub const NO_EXECUTABLE_FOUND: &str = "Failed to find executable";
@@ -38,6 +39,11 @@ pub fn find_program(program: &Path, path: Option<&str>) -> FoundProgram {
         not_executable.get_or_insert(candidate);
     }
     not_executable.map_or(FoundProgram::Nowhere, FoundProgram::NotExecutable)
+}
+
+pub fn find_program_from(dir: &Path, program: &str, path: Option<&str>) -> FoundProgram {
+    let launched = program_in_dir(&OsString::from(program), dir);
+    find_program(Path::new(&launched), path)
 }
 
 pub fn missing_program(spec: &JobSpec, error: &StartError) -> Option<String> {

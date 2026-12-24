@@ -1,7 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
 
 use rusqlite::Connection;
 use serde_json::Value;
@@ -60,7 +64,14 @@ impl Factory {
 
 impl Drop for Factory {
     fn drop(&mut self) {
-        for id in &self.started {
+        let listed = self.run(&["--json", "job", "list"]);
+        let listed: Vec<Value> = serde_json::from_slice(&listed.stdout).unwrap_or_default();
+        let unended = listed
+            .iter()
+            .filter(|job| job["ended_at"].is_null())
+            .map(|job| job["id"].to_string());
+        let ids: BTreeSet<String> = self.started.iter().cloned().chain(unended).collect();
+        for id in &ids {
             self.run(&["job", "stop", id]);
             self.run(&["job", "wait", id, "--timeout", "15s"]);
         }
@@ -184,8 +195,9 @@ fn a_wait_for_several_jobs_exits_as_the_one_that_ended_first_did_and_shows_every
     let mut factory = Factory::new();
     let go = factory.state_dir().join("go");
     let once_told = format!(
-        "until [ -e '{}' ]; do sleep 0.1; done; echo fine",
-        go.display()
+        "go='{}'; {}; echo fine",
+        go.display(),
+        test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the job end")
     );
     let (later, _) = factory.start(&["sh", "-c", &once_told]);
     let (earlier, _) = factory.start(&["sh", "-c", "echo broken; exit 3"]);
@@ -527,7 +539,11 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
     };
     let run = |args: &[&str]| command(args).output().unwrap();
     let lets_go = config.path().join("let-go");
-    let until_let_go = format!("until [ -e '{}' ]; do sleep 0.1; done", lets_go.display());
+    let until_let_go = format!(
+        "go='{}'; {}",
+        lets_go.display(),
+        test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let go of the slot")
+    );
     let first = run(&[
         "--json",
         "job",
@@ -851,4 +867,193 @@ fn a_command_named_by_a_relative_path_runs_the_work_trees_copy_not_the_launch_di
             "{command:?}"
         );
     }
+}
+
+fn run_in(factory: &Factory, dir: &Path, command: &[&str]) -> Command {
+    let kib = 1u64 << 30;
+    std::fs::write(
+        factory.state_dir().join(os::MEMINFO_IN_ITS_FOLDER),
+        format!("MemTotal: {kib} kB\nMemAvailable: {kib} kB\n"),
+    )
+    .unwrap();
+    let mut run = command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir());
+    run.args(["job", "run", "--"])
+        .args(command)
+        .current_dir(dir)
+        .env("WF_STATE_DIR", factory.state_dir());
+    run
+}
+
+struct Shell {
+    child: Child,
+    lines: Receiver<String>,
+}
+
+impl Shell {
+    const PATIENCE: Duration = Duration::from_mins(2);
+
+    fn typing(command: &mut Command) -> Shell {
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (tells, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if tells.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Shell { child, lines }
+    }
+
+    fn next_line(&self) -> String {
+        self.lines
+            .recv_timeout(Shell::PATIENCE)
+            .expect("job run said nothing more")
+    }
+
+    fn signal(&self, signal: &str) {
+        let sent = Command::new("kill")
+            .args([&format!("-{signal}"), &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+
+    fn ends(mut self) -> (Option<i32>, String) {
+        let mut said = String::new();
+        loop {
+            match self.lines.recv_timeout(Shell::PATIENCE) {
+                Ok(line) => {
+                    said.push_str(&line);
+                    said.push('\n');
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("job run did not end: {said}"),
+            }
+        }
+        let ended = until("job run to end", || self.child.try_wait().unwrap());
+        (ended.code(), said)
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_run_exits_with_its_commands_own_code_and_the_next_is_admitted_by_its_peak() {
+    let factory = Factory::new();
+    let run = || {
+        let command = ["sh", "-c", "echo broken; exit 7"];
+        Shell::typing(&mut run_in(&factory, factory.state_dir(), &command)).ends()
+    };
+    let (code, said) = run();
+    assert_eq!(code, Some(7), "{said}");
+    let output = factory.state_dir().join("jobs/1.out");
+    assert!(said.starts_with("started job 1 ("), "{said}");
+    assert!(
+        said.contains(&format!("\noutput: {}\n", output.display())),
+        "{said}"
+    );
+    assert!(
+        said.contains("(job 1) failed (exit 7), after ")
+            && said.ends_with(" Its output ends:\nbroken\n"),
+        "{said}"
+    );
+    assert_eq!(run().0, Some(7));
+    let launched = logged(&factory, "job.launched");
+    let basis = |at: usize| launched[at]["memory_basis"].as_str().unwrap();
+    assert!(basis(0).starts_with("no earlier run"), "{launched:?}");
+    assert!(
+        basis(1).starts_with("earlier runs of its command peaked at"),
+        "{launched:?}"
+    );
+}
+
+#[test]
+fn a_run_of_a_program_that_never_ran_exits_127_or_126_and_ends_by_saying_why() {
+    let factory = Factory::new();
+    let script = factory.state_dir().join("script");
+    os::write_program(&script, "#!/no/such/interpreter\n").unwrap();
+    for (program, code, why) in [
+        ("./gone", 127, "found no program ./gone"),
+        ("./script", 126, "never ran ./script: the file is there"),
+    ] {
+        let mut run = run_in(&factory, factory.state_dir(), &[program]);
+        let (exit, said) = Shell::typing(&mut run).ends();
+        assert_eq!(exit, Some(code), "{said}");
+        let last = said.lines().last().unwrap();
+        assert!(
+            last.starts_with(&format!("exit {code}: ")) && last.contains(why),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_cannot_be_recorded_exits_126_never_with_a_code_of_the_command() {
+    let factory = Factory::new();
+    std::fs::write(factory.state_dir().join("jobs"), "in the way").unwrap();
+    let refused = run_in(&factory, factory.state_dir(), &["true"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(126), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("cannot create"), "{said}");
+}
+
+#[test]
+fn a_run_outlives_its_killed_shell_and_is_joined_there_and_started_anew_elsewhere() {
+    let factory = Factory::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let go = factory.state_dir().join("go");
+    let once_told = format!(
+        "for _ in $(seq 3000); do [ -e '{}' ] && exit 7; sleep 0.1; done; exit 1",
+        go.display()
+    );
+    let typing_in =
+        |dir: &Path| Shell::typing(&mut run_in(&factory, dir, &["sh", "-c", &once_told]));
+    let listed = || json(&factory.run(&["--json", "job", "list"]));
+    let joined = "joined the same command, already running here as job 1 (";
+    for (signal, expected, code) in [
+        ("KILL", "started job 1 (", None),
+        ("TERM", joined, Some(128 + 15)),
+    ] {
+        let waiting = typing_in(factory.state_dir());
+        let began = waiting.next_line();
+        assert!(began.starts_with(expected), "{signal}: {began}");
+        waiting.signal(signal);
+        let (ended, said) = waiting.ends();
+        assert_eq!(ended, code, "{signal}: {said}");
+        assert_eq!(listed().as_array().unwrap().len(), 1);
+    }
+    let here = typing_in(factory.state_dir());
+    let began = here.next_line();
+    assert!(began.starts_with(joined), "{began}");
+    let there = typing_in(elsewhere.path());
+    let began = there.next_line();
+    assert!(began.starts_with("started job 2 ("), "{began}");
+    assert_eq!(
+        listed()[1]["spec"]["dir"],
+        elsewhere
+            .path()
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string()
+    );
+    std::fs::write(&go, "").unwrap();
+    for (waiting, job) in [(here, 1), (there, 2)] {
+        let (code, said) = waiting.ends();
+        assert_eq!(code, Some(7), "{said}");
+        assert!(
+            said.contains(&format!("(job {job}) failed (exit 7)")),
+            "{said}"
+        );
+    }
+    assert_eq!(listed().as_array().unwrap().len(), 2);
 }

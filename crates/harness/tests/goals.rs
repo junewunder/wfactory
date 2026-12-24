@@ -536,16 +536,28 @@ fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length(
     Tracker::new(&mut store)
         .finish(wf::UnitId(unit), 2, "it landed", now)
         .unwrap();
-    let unseen = checkout.says(&["goals", "measures"]);
-    assert_eq!(unseen.matches(": unknown, with no ").count(), 5, "{unseen}");
-    checkout.says(&["goals", "seen", "4"]);
-
-    let verified = |args: &[&str]| -> Value {
+    let measured = |args: &[&str]| -> Vec<Value> {
         let args = [&["goals", "measures", "--json"][..], args].concat();
         let shown: Value = serde_json::from_str(&checkout.says(&args)).unwrap();
-        let first = &shown["measures"][0];
+        shown["measures"].as_array().unwrap().clone()
+    };
+    let verified = |args: &[&str]| -> Value {
+        let first = &measured(args)[0];
         json!([first["counted"], first["over"]])
     };
+    let unseen = checkout.says(&["goals", "measures"]);
+    let over_nothing = measured(&[])
+        .iter()
+        .filter(|measure| measure["over"] == 0)
+        .count();
+    assert_eq!(
+        unseen.matches(": unknown, with no ").count(),
+        over_nothing,
+        "{unseen}"
+    );
+    assert_eq!(verified(&[]), json!([null, 0]));
+    checkout.says(&["goals", "seen", "4"]);
+
     assert_eq!(verified(&[]), json!([1, 1]));
     let words = checkout.says(&["goals", "measures"]);
     assert!(words.contains("correction: 1 of 1 "), "{words}");

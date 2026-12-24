@@ -9,7 +9,7 @@ use serde::Serialize;
 use store::Store;
 use tracker::{Above, Tracker, UnitId};
 
-use super::{AskedLine, Fault, LaneLine, Status, StuckLine, WaitingLine};
+use super::{AskedLine, Fault, FolderLine, LaneLine, Status, StuckLine, WaitingLine};
 use crate::output::Render;
 
 pub const LANDED_ON_THE_PAGE: SignedDuration = SignedDuration::from_hours(24);
@@ -415,6 +415,15 @@ impl<'a> Page<'a> {
         for wait in waits.builds.iter().filter(|wait| wait.lane == line.lane) {
             html.quiet(&format!("Waits for a build {}", self.since(wait.since)));
             self.said(html, &wait.why);
+        }
+        let waits_in_unit =
+            |wait: &&FolderLine| line.unit.is_some() && wait.unit.map(|unit| unit.0) == line.unit;
+        for wait in waits.folders.iter().filter(waits_in_unit) {
+            html.quiet(&format!(
+                "A job waits for a build folder {}",
+                self.since(wait.wait.since)
+            ));
+            self.said(html, &wait.why());
         }
         for pause in waits.paused.iter().filter(|pause| pause.lane == line.lane) {
             html.quiet(&format!("Paused until {}", self.at(pause.until)));

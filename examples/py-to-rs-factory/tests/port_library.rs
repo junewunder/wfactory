@@ -1,10 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::seed;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{Bench, FUNCTIONS, Ruling, Rulings, Wants, seed, short_source};
+use py_to_rs_factory::{Bench, Ruling, Rulings, Wants, short_source};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -20,22 +25,30 @@ const LOOK: Duration = Duration::from_millis(50);
 const LOOKS_FOR_A_LANES_END: u32 = 6000;
 const FILLED: &str = "items + per_page - 1";
 
-const WORKER: &str = r#"#!/bin/bash
+const WORKER: &str = concat!(
+    r#"#!/bin/bash
 set -eu
 named=$(sed -n 's/^Port the Python function `\([^`]*\)`.*/\1/p' "$WF_PROMPT_FILE")
 cp "$WF_PROMPT_FILE" "@ROOT@/prompt $named"
 echo "$named" >> '@ROOT@/asked'
-until [ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
+"#,
+    test_services::wait_in_sh!(until r#"[ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]"#, "the test to let the worker go on"),
+    r#"
 mkdir -p ports
 cp "@ROOT@/answers/${named/:/.}.rs" ports/
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
-"#;
+"#
+);
 
-const HELD_PYTHON: &str = r#"#!/bin/bash
+const HELD_PYTHON: &str = concat!(
+    r#"#!/bin/bash
 if [ -e '@ROOT@/hold python' ]; then touch '@ROOT@/python held'; fi
-until [ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
+"#,
+    test_services::wait_in_sh!(until "[ ! -e '@ROOT@/hold python' ] || [ ! -d '@ROOT@' ]", "the test to let python go on"),
+    r#"
 PATH='@PATH@' exec python3 "$@"
-"#;
+"#
+);
 
 struct Lane {
     name: String,
@@ -500,7 +513,7 @@ fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_fi
     assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
 
     world.stop_rounding_up();
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+    world.json(&["record", PAGE_COUNT]);
     world.push("page_count answers otherwise");
     world.finish();
     assert_eq!(world.unit(PARENT)["unit"]["attempt"], 2);
@@ -519,7 +532,7 @@ fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_fi
 #[test]
 fn a_changed_function_that_nobody_recorded_again_is_recorded_again_and_ported_from_that() {
     let world = World::of(&[PAGE_COUNT], &[]);
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+    world.json(&["record", PAGE_COUNT]);
     world.push("recorded by hand");
     world.lane();
     assert_eq!(

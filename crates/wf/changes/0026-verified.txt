@@ -1,0 +1,3 @@
+What changed: A session with no unit has a new tool, `verified`, in a factory that names a check with `Factory::owner_check`, and every factory has a new command, `verified`. Both say what was and was not verified about the change in a checkout: what passed on exactly these files, what failed, and what was not checked and why. `verified --pull-request` prints it in Markdown for a pull request's description.
+
+What to do: Rename a tool of the factory's own named `verified` or a command named `verified`: the factory refuses to start with either. Tell sessions to call the tool before they say that their work is checked.

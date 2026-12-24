@@ -10,7 +10,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use super::build::{self, Executable};
-use super::pool::{self, Ended, Ran};
+use super::pool::{self, Ended, LONGER_THAN_ANY_TEST_PROGRAM, Ran};
 use super::rerun::ONE_PASSED;
 
 const LOOKS_FOR_SIGNALS_EVERY: Duration = Duration::from_millis(50);
@@ -24,7 +24,7 @@ const HANGUP_BIT: u64 = 1 << (SIGHUP - 1);
 #[command(
     bin_name = "cargo xtask repeat",
     about = "Run one test many times over and say how often it failed and how",
-    after_help = "The test is built once. Each run is a process of its own that runs this test alone, also when it is marked #[ignore]. The whole output of the first failure is printed, then how many runs failed and how long the shortest and the longest took. The command fails when a run failed, when no test has the name, and when it is interrupted, and it ends every copy that still runs.\n\nMany tests fail only beside others: give --at-once a number above the count of cores to look for those.\n\nExample: cargo xtask repeat -p lane --test check_runs a::test_by_its_whole_name --runs 200 --at-once 32 --until-fails",
+    after_help = "The test is built once. Each run is a process of its own that runs this test alone, also when it is marked #[ignore]. A run that has not ended after ten minutes is ended and counts as failed. The whole output of the first failure is printed, then how many runs failed and how long the shortest and the longest took. The command fails when a run failed, when no test has the name, and when it is interrupted, and it ends every copy that still runs.\n\nMany tests fail only beside others: give --at-once a number above the count of cores to look for those.\n\nExample: cargo xtask repeat -p lane --test check_runs a::test_by_its_whole_name --runs 200 --at-once 32 --until-fails",
     group(ArgGroup::new("target").required(true))
 )]
 struct Asked {
@@ -187,7 +187,7 @@ fn run_copies(executable: &Executable, asked: &Asked) -> anyhow::Result<(Tally, 
             let begun = &begun;
             scope.spawn(move || {
                 while begun.fetch_add(1, Ordering::Relaxed) < runs {
-                    let ran = run_alone(executable, &asked.name);
+                    let ran = run_alone(executable, &asked.name, LONGER_THAN_ANY_TEST_PROGRAM);
                     if asked.until_fails && ran.ended != Ended::Passed {
                         begun.store(runs, Ordering::Relaxed);
                     }
@@ -229,14 +229,14 @@ fn run_copies(executable: &Executable, asked: &Asked) -> anyhow::Result<(Tally, 
     Ok((tally, stopped))
 }
 
-fn run_alone<'a>(executable: &'a Executable, name: &str) -> Ran<'a> {
-    let mut ran = pool::run_command(
-        executable,
-        executable
-            .command(1)
+fn run_alone<'a>(executable: &'a Executable, name: &str, limit: Duration) -> Ran<'a> {
+    let mut ran = pool::run_command(executable, limit, &|| {
+        let mut command = executable.command(1);
+        command
             .args(["--exact", "--include-ignored", name])
-            .process_group(NOT_REACHED_BY_WHAT_INTERRUPTS_THIS),
-    );
+            .process_group(NOT_REACHED_BY_WHAT_INTERRUPTS_THIS);
+        command
+    });
     if ran.ended == Ended::Passed && !ran.output.contains(ONE_PASSED) {
         ran.ended = Ended::Crashed(String::from(
             "exit status: 0, but it never said that the test passed",
@@ -476,6 +476,18 @@ fn one_fails_beside_one_that_stays() {
         let (code, said) = Fixture::new().ran("four_meet --runs 4 --at-once 4");
         assert_eq!(code, Some(0), "{said}");
         assert!(said.contains("0 of 4 runs failed"), "{said}");
+    }
+
+    #[test]
+    fn a_copy_that_never_ends_is_ended_at_its_limit_and_names_its_test() {
+        let fixture = Fixture::new();
+        let target = ["-p", "made-up", "--test", "now_and_then"].map(String::from);
+        let executables = build::executables(fixture.0.path(), &target).unwrap();
+        let ran = run_alone(&executables[0], "four_meet", Duration::from_secs(1));
+        let Ended::PastItsLimit(unfinished) = ran.ended else {
+            panic!("{:?}: {}", ran.ended, ran.output);
+        };
+        assert_eq!(unfinished.tests, ["four_meet"]);
     }
 
     #[test]
