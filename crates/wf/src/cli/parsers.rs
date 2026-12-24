@@ -80,6 +80,13 @@ pub(super) fn parse_kind_count(text: &str) -> Result<(String, u32), String> {
     Ok((name.to_owned(), lanes))
 }
 
+pub(super) fn parse_reading(text: &str) -> Result<f64, String> {
+    text.parse()
+        .ok()
+        .filter(|value: &f64| value.is_finite())
+        .ok_or_else(|| format!("{text:?} is not a number: give one such as 1475 or 0.82"))
+}
+
 pub(super) fn parse_label(text: &str) -> Result<String, String> {
     if tracker::is_label_name(text) {
         Ok(text.to_owned())

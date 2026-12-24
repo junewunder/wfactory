@@ -198,7 +198,7 @@ field Child::unit: Unit
 field ClaudeCode::effort: Option<Effort>
 field ClaudeCode::extra_args: Vec<String>
 field ClaudeCode::model: String
-field ClaudeCode::permission_mode: PermissionMode
+field ClaudeCode::permission_mode: Option<PermissionMode>
 field ClaudeCode::projects_dir: Option<std::path::PathBuf>
 field ClaudeCode::settings: Option<String>
 field Codex::effort: Option<Effort>
@@ -221,6 +221,8 @@ field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
 field Findings::why: String
+field FixGate::checks: Vec<Check>
+field FixGate::told_to_the_reviewer: Option<String>
 field FlakyTest::last_at: jiff::Timestamp
 field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
@@ -976,6 +978,7 @@ field os::ForgetError::NoAnswer::why: String
 field os::How::Exited::code: i32
 field os::How::Signaled::signal: i32
 field os::JobSpec::command: Vec<String>
+field os::JobSpec::cpu_weight: Option<u32>
 field os::JobSpec::dir: std::path::PathBuf
 field os::JobSpec::env: std::collections::BTreeMap<String, String>
 field os::JobSpec::launched_at: jiff::Timestamp
@@ -1157,6 +1160,8 @@ field tracker::error::Error::AnswerNeedsKey::offered: String
 field tracker::error::Error::AnswerNeedsKey::question: QuestionRef
 field tracker::error::Error::AnswerNeedsKey::title: String
 field tracker::error::Error::BadActingName::0: String
+field tracker::error::Error::BadGoal::0: String
+field tracker::error::Error::BadGoalLaneName::0: String
 field tracker::error::Error::BadLabelName::0: String
 field tracker::error::Error::BadOptionKey::0: String
 field tracker::error::Error::BadQuestionName::0: String
@@ -1202,6 +1207,9 @@ field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
 field tracker::error::Error::DropWithNoRunOpen::0: String
 field tracker::error::Error::EmptyResolutionNote::0: &'static str
+field tracker::error::Error::GoalLaneAfterStopTime::0: tracker::runs::RunId
+field tracker::error::Error::GoalLaneExists::name: String
+field tracker::error::Error::GoalLaneExists::run: tracker::runs::RunId
 field tracker::error::Error::GrantInEndedRun::0: tracker::runs::RunId
 field tracker::error::Error::Illegal::0: machines::Illegal
 field tracker::error::Error::InPlan::fault: Box<tracker::plan::PlanFault>
@@ -1231,6 +1239,9 @@ field tracker::error::Error::NewsNotSettled::at: jiff::Timestamp
 field tracker::error::Error::NewsNotSettled::now: jiff::Timestamp
 field tracker::error::Error::NoFence::id: UnitId
 field tracker::error::Error::NoSuchCandidate::0: CandidateId
+field tracker::error::Error::NoSuchGoalLane::has: String
+field tracker::error::Error::NoSuchGoalLane::name: String
+field tracker::error::Error::NoSuchGoalLane::run: tracker::runs::RunId
 field tracker::error::Error::NoSuchNeed::id: UnitId
 field tracker::error::Error::NoSuchNeed::on: On
 field tracker::error::Error::NoSuchProbe::name: String
@@ -1500,6 +1511,7 @@ fn Cx::cache(&self) -> Result<Cache, Stop>, in impl Cx<'_>
 fn Cx::cache_entry<'c>(&mut self, &'c mut Cache, &Key) -> Result<Entry<'c>, Stop>, in impl Cx<'_>
 fn Cx::check(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Verdict, Stop>, in impl Cx<'_>
 fn Cx::check_reviewed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<Option<Outcome>, Stop>, in impl Cx<'_>
+fn Cx::gate_fixes_with(&mut self, impl Fn(&mut Cx<'_>, &Workspace, &Candidate, &SessionRef) -> Result<GateOrWhyNone, Stop> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather<E: std::fmt::Display>(&mut self, &Workspace, &str, impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Gathered, Stop>, in impl Cx<'_>
 fn Cx::gather_after_first_session(&mut self, &'static str, impl Fn(&Cx<'_>, &Workspace) -> Result<String, String> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::gather_pictures<E: std::fmt::Display>(&mut self, &Workspace, &[&str], impl FnOnce(&Workspace) -> Result<String, E>) -> Result<Vec<Gathered>, Stop>, in impl Cx<'_>
@@ -1580,6 +1592,7 @@ fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
+fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
@@ -1723,6 +1736,7 @@ fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
+fn Resolver::patterns(&self) -> &[String], in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
 fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String>, impl IntoIterator<Item = impl Into<String>>) -> Resolver, in impl Resolver
@@ -1893,11 +1907,13 @@ fn Worker::can_continue(&self, &str, &std::path::Path) -> Result<(), String>
 fn Worker::command(&self, &str, &SessionEnv) -> Vec<String>, required
 fn Worker::follows_tool_calls(&self) -> bool
 fn Worker::hear(&self, &str, &mut std::collections::BTreeSet<String>)
+fn Worker::leaves_permission_mode_to_wf(&self) -> bool
 fn Worker::plan(&self) -> Option<Plan>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>
 fn Worker::rate_limits(&self, &str) -> lane::usage::RateLimits
 fn Worker::read(&self, &std::path::Path) -> Transcript, required
+fn Worker::sets_without_showing(&self) -> Vec<&'static str>
 fn Worker::sign_in(&self, &std::path::Path, &std::collections::BTreeMap<String, String>) -> Option<lane::sign_in::WorkerSignIn>
 fn Worker::speaks_mcp(&self) -> bool
 fn Worker::validate(&self, &SessionEnv) -> Result<(), String>
@@ -2103,6 +2119,7 @@ impl Clone for Ensured
 impl Clone for FailedAt
 impl Clone for FailureNames
 impl Clone for Findings
+impl Clone for FixGate
 impl Clone for FlakyTest
 impl Clone for Gathered
 impl Clone for Gh
@@ -2443,6 +2460,7 @@ impl Eq for Ensured
 impl Eq for FailedAt
 impl Eq for FailureNames
 impl Eq for Findings
+impl Eq for FixGate
 impl Eq for FlakyTest
 impl Eq for Gathered
 impl Eq for Gh
@@ -2733,6 +2751,7 @@ impl PartialEq for Ensured
 impl PartialEq for FailedAt
 impl PartialEq for FailureNames
 impl PartialEq for Findings
+impl PartialEq for FixGate
 impl PartialEq for FlakyTest
 impl PartialEq for Gathered
 impl PartialEq for Gh
@@ -3234,6 +3253,7 @@ impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
+impl std::fmt::Debug for FixGate
 impl std::fmt::Debug for FlakyTest
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
@@ -3603,6 +3623,7 @@ struct Factory
 struct FailedAt, open
 struct FailureNames
 struct Findings, open
+struct FixGate, open
 struct FlakyTest, open
 struct Gathered
 struct Gh, open
@@ -3805,6 +3826,7 @@ type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
+type GateOrWhyNone = Result<FixGate, String>
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, String>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>
@@ -4248,6 +4270,8 @@ variant tracker::error::Error::AlreadyNeeds {}
 variant tracker::error::Error::AlreadyResolved {}
 variant tracker::error::Error::AnswerNeedsKey {}
 variant tracker::error::Error::BadActingName()
+variant tracker::error::Error::BadGoal()
+variant tracker::error::Error::BadGoalLaneName()
 variant tracker::error::Error::BadLabelName()
 variant tracker::error::Error::BadOptionKey()
 variant tracker::error::Error::BadQuestionName()
@@ -4275,6 +4299,9 @@ variant tracker::error::Error::EmptyQuestionTitle
 variant tracker::error::Error::EmptyResolutionNote()
 variant tracker::error::Error::EmptyTitle
 variant tracker::error::Error::FirstUpNeedsLanes
+variant tracker::error::Error::GoalLaneAfterStopTime()
+variant tracker::error::Error::GoalLaneExists {}
+variant tracker::error::Error::GoalWithoutReason
 variant tracker::error::Error::GrantInEndedRun()
 variant tracker::error::Error::GrantWithoutReason
 variant tracker::error::Error::Illegal()
@@ -4292,6 +4319,7 @@ variant tracker::error::Error::NoBranchTag
 variant tracker::error::Error::NoFence {}
 variant tracker::error::Error::NoOpenRun
 variant tracker::error::Error::NoSuchCandidate()
+variant tracker::error::Error::NoSuchGoalLane {}
 variant tracker::error::Error::NoSuchNeed {}
 variant tracker::error::Error::NoSuchProbe {}
 variant tracker::error::Error::NoSuchQuestion()

@@ -942,6 +942,7 @@ impl SessionScope {
             None => (self.workspace.clone(), None),
         };
         let request = Request {
+            merge_check: false,
             sandbox,
             command: run.command.clone(),
             dir,

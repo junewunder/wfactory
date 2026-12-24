@@ -27,6 +27,7 @@ impl Factory {
             let mut command = vec![exe.clone(), String::from("--state-dir"), state.clone()];
             command.extend(member_arguments(member, scoped, run));
             jobs::Request {
+                merge_check: false,
                 sandbox: None,
                 command,
                 dir: root.clone(),

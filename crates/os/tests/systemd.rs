@@ -41,6 +41,7 @@ impl Unit {
 
     fn spec(&self, command: &[&str]) -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             sandbox: None,
             name: self.name.clone(),
             command: command.iter().map(|word| (*word).to_owned()).collect(),
@@ -353,6 +354,83 @@ fn a_running_job_has_an_oom_score_adjust_of_500_so_the_kernel_kills_it_first() {
                 &unit.name.systemd_unit(),
             ])
             .output()
+    );
+}
+
+struct SliceWithoutTheProcessorController(String);
+
+impl SliceWithoutTheProcessorController {
+    fn new() -> SliceWithoutTheProcessorController {
+        let slice = format!("wftest{}.slice", random_hex());
+        let made = std::process::Command::new("busctl")
+            .args(["--user", "--quiet", "call", "org.freedesktop.systemd1"])
+            .args([
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+            ])
+            .args(["StartTransientUnit", "ssa(sv)a(sa(sv))", &slice, "fail"])
+            .args(["1", "DisableControllers", "as", "1", "cpu", "0"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        SliceWithoutTheProcessorController(slice)
+    }
+}
+
+impl Drop for SliceWithoutTheProcessorController {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", &self.0])
+            .output();
+    }
+}
+
+fn shown_of(unit: &Unit, property: &str) -> String {
+    let shown = std::process::Command::new("systemctl")
+        .args(["--user", "show", "--value", "-p", property])
+        .arg(unit.name.systemd_unit())
+        .output()
+        .unwrap();
+    String::from_utf8(shown.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_weight_is_a_property_of_the_service_and_a_job_without_one_has_none() {
+    for (what, weight, shown) in [("heavy", Some(400), "400"), ("usual", None, "[not set]")] {
+        let unit = Unit::new(what);
+        let spec = JobSpec {
+            cpu_weight: weight,
+            ..unit.spec(&["sleep", "30"])
+        };
+        unit.os.start(&spec).unwrap();
+        assert_eq!(shown_of(&unit, "CPUWeight"), shown);
+    }
+}
+
+#[test]
+fn a_job_with_a_weight_starts_where_the_processor_has_no_cgroup_controller() {
+    let slice = SliceWithoutTheProcessorController::new();
+    let mut unit = Unit::new("nocpu");
+    let starter = unit.dir.path().join("systemd-run");
+    os::write_program(
+        &starter,
+        format!("#!/bin/sh\nexec systemd-run --slice={} \"$@\"\n", slice.0),
+    )
+    .unwrap();
+    unit.os = Systemd::new().with_systemd_run(&starter);
+    let spec = JobSpec {
+        cpu_weight: Some(400),
+        ..unit.spec(&["sleep", "30"])
+    };
+    unit.os.start(&spec).unwrap();
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let cgroup = shown_of(&unit, "ControlGroup");
+    assert!(cgroup.contains(&slice.0), "{cgroup}");
+    let controllers =
+        std::fs::read_to_string(format!("/sys/fs/cgroup{cgroup}/cgroup.controllers")).unwrap();
+    assert!(
+        !controllers.split_whitespace().any(|name| name == "cpu"),
+        "{controllers}"
     );
 }
 

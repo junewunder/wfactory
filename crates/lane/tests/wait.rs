@@ -270,6 +270,7 @@ fn launch(harness: &Harness, tag: Option<&str>, behave: Vec<Observed>) -> JobId 
     Jobs::new(&mut store, &*harness.os)
         .launch(
             &Request {
+                merge_check: false,
                 sandbox: None,
                 command: vec![String::from("slow")],
                 dir: harness.root.clone(),

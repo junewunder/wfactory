@@ -11,8 +11,8 @@ use jiff::SignedDuration;
 use jobs::{JobId, Jobs, Request};
 use lane::{
     BEING_CHECKED_FOR, BEING_CHECKED_REFS, Check, Clock, Cx, Gated, Repo, ResolveFn, Resolver,
-    RunCheck, SAID_AGAIN_EVERY, STACK_LANDER_STATUS, Said, StackLander, StackRound, ToGate,
-    Verdict, WhenRedAtBase, WordsFrom,
+    RunCheck, SAID_AGAIN_EVERY, STACK_LANDER_STATUS, Said, StackGate, StackLander, StackRound,
+    ToGate, Verdict, WhenRedAtBase, WordsFrom,
 };
 use machines::Machine;
 use support::crash_points::{self, at_every_point};
@@ -22,6 +22,8 @@ use support::{Harness, SessionPlan, captured, exited, run_check};
 const GATE: &str = "gate/passes";
 const BAD: &str = "bad.txt";
 const LIST: &str = "list.txt";
+const DOES_NOT_COMPILE: &str = "broken.txt";
+const QUICK_CHECK_SAYS: &str = "error: this file does not compile";
 const GATE_SAYS: &str = "assertion failed: the files do not fit together";
 
 struct Stacks {
@@ -29,8 +31,14 @@ struct Stacks {
     gh: FakeGh,
     writer: PathBuf,
     gated: RefCell<Vec<String>>,
+    checked_quickly: RefCell<Vec<Vec<u64>>>,
     fails: Cell<fn(&Path) -> bool>,
+    fails_quickly: Cell<fn(&Path) -> bool>,
     flaky_gates: Cell<&'static [usize]>,
+}
+
+fn does_not_compile(tree: &Path) -> bool {
+    tree.join(DOES_NOT_COMPILE).exists()
 }
 
 fn holds_bad(tree: &Path) -> bool {
@@ -52,7 +60,9 @@ impl Stacks {
             gh,
             writer,
             gated: RefCell::default(),
+            checked_quickly: RefCell::default(),
             fails: Cell::new(holds_bad),
+            fails_quickly: Cell::new(does_not_compile),
             flaky_gates: Cell::new(&[]),
         }
     }
@@ -148,6 +158,18 @@ impl Stacks {
             asked.commit
         );
         assert_eq!(support::git(asked.tree, &["status", "--porcelain"]), "");
+        if asked.check == StackGate::Quick {
+            let on = asked.pull_requests.to_vec();
+            self.checked_quickly.borrow_mut().push(on);
+            return if self.fails_quickly.get()(asked.tree) {
+                Gated::Failed {
+                    why: String::from("exit code 101"),
+                    output: format!("{QUICK_CHECK_SAYS}\n"),
+                }
+            } else {
+                Gated::Passed
+            };
+        }
         self.gated.borrow_mut().push(asked.commit.to_owned());
         let flaked = self.flaky_gates.get().contains(&self.gates());
         if flaked || self.fails.get()(asked.tree) {
@@ -1186,6 +1208,362 @@ fn only_a_check_of_the_branch_in_this_round_splits_what_first_gets_no_verdict_af
     }
 }
 
+impl Stacks {
+    fn quick_lander(&self) -> StackLander {
+        self.lander().quick_check_first(true)
+    }
+
+    fn finishes_as_number(&self, at: u64, file: &str, count: u64) {
+        for number in 1..=count {
+            let part = format!("part-{number}.txt");
+            let file = if number == at { file } else { &part };
+            assert_eq!(self.finishes(file), number);
+        }
+    }
+
+    fn quick_checks(&self) -> usize {
+        self.checked_quickly.borrow().len()
+    }
+
+    fn assert_sent_back_once_by_the_quick_check(&self) {
+        let comments = self.comments();
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        assert!(comments[0].contains(QUICK_CHECK_SAYS), "{}", comments[0]);
+        assert_eq!(self.failures_posted(), 1);
+    }
+}
+
+#[test]
+fn nine_land_in_one_push_after_one_full_check_when_one_of_ten_fails_the_quick_check() {
+    let stacks = Stacks::new();
+    stacks.finishes_as_number(4, DOES_NOT_COMPILE, 10);
+    let mut lander = stacks.quick_lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [1, 2, 3, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(round.sent_back, [4]);
+    assert_eq!(*stacks.gated.borrow(), [stacks.tip()]);
+    let checked = stacks.checked_quickly.borrow().clone();
+    assert!(checked.len() <= 11, "{checked:?}");
+    stacks.assert_left(4);
+    stacks.assert_sent_back_once_by_the_quick_check();
+    assert!(stacks.round_of(&mut lander).did_nothing());
+}
+
+#[test]
+fn the_first_and_the_last_of_a_stack_go_back_when_each_fails_the_quick_check_alone() {
+    let stacks = Stacks::new();
+    stacks
+        .fails_quickly
+        .set(|tree| tree.join("first.txt").exists() || tree.join("last.txt").exists());
+    for file in ["first.txt", "between.txt", "last.txt"] {
+        stacks.finishes(file);
+    }
+    let round = stacks.round_of(&mut stacks.quick_lander());
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [2]);
+    assert_eq!(round.sent_back, [1, 3]);
+    assert_eq!(stacks.gates(), 1);
+}
+
+#[test]
+fn a_stack_that_passes_the_quick_check_is_checked_quickly_once_and_fully_once() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(8, None);
+    let round = stacks.round_of(&mut stacks.quick_lander());
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!((stacks.quick_checks(), stacks.gates()), (1, 1));
+}
+
+#[test]
+fn of_two_that_fail_the_quick_check_only_together_the_first_lands_and_the_second_goes_back() {
+    let stacks = Stacks::new();
+    stacks
+        .fails_quickly
+        .set(|tree| tree.join("one.txt").exists() && tree.join("two.txt").exists());
+    for file in ["one.txt", "between.txt", "two.txt"] {
+        stacks.finishes(file);
+    }
+    let round = stacks.round_of(&mut stacks.quick_lander());
+    assert_eq!(round.sent_back, [3], "{round:?}");
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [1, 2]);
+    assert_eq!(stacks.gates(), 1);
+    stacks.assert_sent_back_once_by_the_quick_check();
+}
+
+#[test]
+fn one_that_only_the_full_check_fails_is_found_by_halving_beside_one_the_quick_check_fails() {
+    let stacks = Stacks::new();
+    for file in ["one.txt", BAD, "three.txt", DOES_NOT_COMPILE, "five.txt"] {
+        stacks.finishes(file);
+    }
+    let round = stacks.round_of(&mut stacks.quick_lander());
+    assert_eq!(round.sent_back, [2, 4], "{round:?}");
+    for number in [1, 3, 5] {
+        stacks.assert_merged(number);
+    }
+    assert!(stacks.gated.borrow().contains(&stacks.tip()));
+    let comments = stacks.comments();
+    let said_by_the_gate = comments.iter().filter(|said| said.contains(GATE_SAYS));
+    assert_eq!(said_by_the_gate.count(), 1, "{comments:?}");
+}
+
+#[test]
+fn a_branch_that_fails_the_quick_check_sends_nothing_back_and_takes_what_mends_it() {
+    let stacks = Stacks::new();
+    stacks
+        .fails_quickly
+        .set(|tree| !tree.join("mends.txt").exists() || does_not_compile(tree));
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let mut lander = stacks.quick_lander();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.fail_with_the_branch, [1, 2], "{round:?}");
+    assert!(round.sent_back.is_empty() && !round.look_again_now());
+    assert_eq!((stacks.failures_posted(), stacks.gates()), (0, 0));
+    assert_eq!(stacks.quick_checks(), 4, "the branch is checked once");
+    stacks.finishes("mends.txt");
+    stacks.finishes(DOES_NOT_COMPILE);
+    let round = stacks.round_of(&mut lander);
+    stacks.assert_merged(3);
+    assert_eq!(round.sent_back, [4], "{round:?}");
+    stacks.assert_sent_back_once_by_the_quick_check();
+    stacks.round_of(&mut lander);
+    stacks.assert_merged(1);
+    stacks.assert_merged(2);
+}
+
+#[test]
+fn a_branch_that_only_the_full_check_fails_shields_nothing_the_quick_check_fails() {
+    let stacks = Stacks::new();
+    stacks.fails.set(|_| true);
+    stacks.finishes("one.txt");
+    stacks.finishes(DOES_NOT_COMPILE);
+    let round = stacks.round_of(&mut stacks.quick_lander());
+    assert_eq!(round.fail_with_the_branch, [1], "{round:?}");
+    assert_eq!(round.sent_back, [2], "{round:?}");
+    stacks.assert_sent_back_once_by_the_quick_check();
+}
+
+#[test]
+fn a_quick_check_that_flakes_once_sends_nothing_back() {
+    for (count, flaking) in [(1, 1), (3, 1), (3, 3)] {
+        let stacks = Stacks::new();
+        for number in 1..=count {
+            stacks.finishes(&format!("part-{number}.txt"));
+        }
+        let mut lander = stacks.quick_lander();
+        for _ in 0..2 {
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    let gated = stacks.gate(asked);
+                    let flakes =
+                        asked.check == StackGate::Quick && stacks.quick_checks() == flaking;
+                    Ok::<_, lane::Error>(if flakes {
+                        Gated::Failed {
+                            why: String::from("exit code 101"),
+                            output: String::from("the network was away"),
+                        }
+                    } else {
+                        gated
+                    })
+                })
+                .unwrap();
+        }
+        assert_eq!(stacks.failures_posted(), 0, "{count} {flaking}");
+        for number in 1..=count {
+            stacks.assert_merged(number);
+        }
+    }
+}
+
+#[test]
+fn one_the_quick_check_gives_no_verdict_on_is_set_apart_and_the_rest_land_in_one_push() {
+    let stacks = Stacks::new();
+    stacks.finishes_as_number(3, HEAVY, 4);
+    let mut lander = stacks.quick_lander();
+    let heavy =
+        |asked: &ToGate<'_>| asked.check == StackGate::Quick && asked.tree.join(HEAVY).exists();
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+    assert_eq!((stacks.quick_checks(), stacks.gates()), (1, 0));
+    let round = stacks.round_without_a_verdict_when(&mut lander, heavy);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [1, 2, 4]);
+    assert_eq!(round.without_a_verdict[&3], "killed for memory");
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (1, 0));
+}
+
+#[test]
+fn quick_passes_do_not_hide_that_the_full_check_cannot_run() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    stacks.finishes("two.txt");
+    let mut lander = stacks.quick_lander();
+    let full = |asked: &ToGate<'_>| asked.check == StackGate::Full;
+    for (gates, cannot_run) in [(1, false), (3, true), (4, true)] {
+        let round = stacks.round_without_a_verdict_when(&mut lander, full);
+        assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+        assert_eq!(stacks.gates(), gates);
+        assert_eq!(lander.waits_until().is_some(), cannot_run);
+    }
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.landed[0].pull_requests, [1, 2], "{round:?}");
+    assert_eq!(lander.waits_until(), None);
+}
+
+const HEAVY_FOR_THE_FULL_CHECK: &str = "slow.txt";
+
+fn heavy_for_either_check(asked: &ToGate<'_>) -> bool {
+    let heavy = match asked.check {
+        StackGate::Quick => HEAVY,
+        StackGate::Full => HEAVY_FOR_THE_FULL_CHECK,
+    };
+    asked.tree.join(heavy).exists()
+}
+
+fn no_full_check_answers(asked: &ToGate<'_>) -> bool {
+    asked.check == StackGate::Full || heavy_for_either_check(asked)
+}
+
+#[test]
+fn a_quick_pass_of_the_branch_does_not_hide_that_the_full_check_cannot_run() {
+    for left_out_by_the_quick_check in [HEAVY, DOES_NOT_COMPILE] {
+        for anew_each_round in [false, true] {
+            let stacks = Stacks::new();
+            for file in ["one.txt", "two.txt", left_out_by_the_quick_check] {
+                stacks.finishes(file);
+            }
+            let mut lander = stacks.quick_lander();
+            stacks.round_without_a_verdict_when(&mut lander, no_full_check_answers);
+            if anew_each_round {
+                lander = stacks.quick_lander();
+            }
+            let round = stacks.round_without_a_verdict_when(&mut lander, no_full_check_answers);
+            assert_eq!(round.no_verdict.as_deref(), Some("killed for memory"));
+            assert!(
+                lander.waits_until().is_some(),
+                "{left_out_by_the_quick_check} {anew_each_round}: {round:?}"
+            );
+            assert_eq!(stacks.failures_posted(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_quick_pass_of_the_branch_does_not_keep_whole_a_stack_the_full_check_is_silent_on_again() {
+    for left_out_by_the_quick_check in [HEAVY, DOES_NOT_COMPILE] {
+        for anew_each_round in [false, true] {
+            let stacks = Stacks::new();
+            let files = [
+                "one.txt",
+                HEAVY_FOR_THE_FULL_CHECK,
+                left_out_by_the_quick_check,
+                "four.txt",
+            ];
+            let [one, slow, left_out, four] = files.map(|file| stacks.finishes(file));
+            let mut lander = stacks.quick_lander();
+            let round = stacks.round_without_a_verdict_when(&mut lander, heavy_for_either_check);
+            assert!(round.landed.is_empty(), "{round:?}");
+            if anew_each_round {
+                lander = stacks.quick_lander();
+            }
+            let round = stacks.round_without_a_verdict_when(&mut lander, heavy_for_either_check);
+            assert_eq!(round.no_verdict, None, "{round:?}");
+            assert_eq!(round.without_a_verdict[&slow], "killed for memory");
+            stacks.assert_merged(one);
+            stacks.assert_merged(four);
+            stacks.assert_left(left_out);
+            assert_eq!(lander.waits_until(), None);
+        }
+    }
+}
+
+const LISTS_B_ONLY_BESIDE_A: &str = "if [ -e part-b.txt ] && [ ! -e part-a.txt ]; then echo 'cannot read a part' >&2; exit 3; fi; cat part-*.txt > listing.txt";
+const COMPILING: &str = "compiles\n";
+const NOT_COMPILING: &str = "does not compile\n";
+
+fn holds_b_without_a(tree: &Path) -> bool {
+    tree.join("part-b.txt").exists() && !tree.join("part-a.txt").exists()
+}
+
+fn holds_a_part_that_does_not_compile(tree: &Path) -> bool {
+    ["part-a.txt", "part-c.txt", "part-d.txt"]
+        .iter()
+        .any(|part| {
+            std::fs::read_to_string(tree.join(part)).is_ok_and(|text| text == NOT_COMPILING)
+        })
+}
+
+fn sorts_beside_b(others: &[(&str, &str)], lands: &[u64], first_judged_alone: &str) -> StackRound {
+    let stacks = Stacks::new();
+    stacks.starts_a_listing();
+    stacks.fails.set(holds_b_without_a);
+    stacks.fails_quickly.set(holds_a_part_that_does_not_compile);
+    let mut parts = vec![("a", NOT_COMPILING), ("b", COMPILING)];
+    parts.extend(others);
+    for (name, content) in &parts {
+        let part = format!("part-{name}.txt");
+        stacks.finishes_files("origin/main", name, &[(part.as_str(), content)]);
+    }
+    let mut lander = stacks
+        .lander_that_lists_with("sh", LISTS_B_ONLY_BESIDE_A)
+        .quick_check_first(true);
+    let (first, capture) = captured(|| stacks.round_of(&mut lander));
+    let sorted = capture.named("stack_lander.sorted_by_the_quick_check");
+    assert_eq!(sorted[0]["judged_alone"], first_judged_alone);
+    let mut landed = landings(&first).concat();
+    let mut sent_back = first.sent_back.clone();
+    for _ in 1..parts.len() {
+        let round = stacks.round_of(&mut lander);
+        landed.extend(landings(&round).concat());
+        sent_back.extend(round.sent_back);
+    }
+    sent_back.sort_unstable();
+    let mut rest = Vec::from_iter(1..=parts.len() as u64);
+    rest.retain(|number| !lands.contains(number));
+    assert_eq!((landed.as_slice(), &sent_back), (lands, &rest));
+    assert_eq!(stacks.failures_posted(), rest.len());
+    assert_eq!(stacks.comments().len(), rest.len());
+    assert!(stacks.round_of(&mut lander).did_nothing());
+    first
+}
+
+#[test]
+fn one_whose_file_cannot_be_written_without_what_the_quick_check_leaves_out_is_judged_that_round() {
+    let first = sorts_beside_b(&[("c", COMPILING)], &[3], "[2]");
+    assert_eq!(first.sent_back, [1, 2], "{first:?}");
+}
+
+#[test]
+fn one_dropped_from_several_parts_of_a_sort_is_judged_alone_once() {
+    sorts_beside_b(&[("c", NOT_COMPILING), ("d", COMPILING)], &[4], "[2]");
+}
+
+#[test]
+fn one_dropped_from_parts_of_a_sort_that_it_outlasts_is_not_judged_alone_as_well() {
+    sorts_beside_b(&[("c", NOT_COMPILING), ("d", NOT_COMPILING)], &[], "[]");
+}
+
+#[test]
+fn what_a_quick_check_changes_in_the_tree_is_undone_before_the_full_check() {
+    let stacks = Stacks::new();
+    stacks.finishes("one.txt");
+    let round = stacks
+        .quick_lander()
+        .round(&mut |asked: &ToGate<'_>| {
+            let gated = stacks.gate(asked);
+            if asked.check == StackGate::Quick {
+                std::fs::write(asked.tree.join("one.txt"), "formatted").unwrap();
+                std::fs::write(asked.tree.join("left.txt"), "left").unwrap();
+            }
+            Ok::<_, lane::Error>(gated)
+        })
+        .unwrap();
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+}
+
 const BUILT: u64 = 1 << 20;
 const REMOVED: &str = "stack_lander.removed_ignored_files";
 
@@ -1827,6 +2205,7 @@ impl Stacks {
             dir: harness.root.clone(),
             env: Default::default(),
             output_dir: harness.state_dir.join(lane::JOBS_DIR),
+            merge_check: true,
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
@@ -1853,7 +2232,11 @@ impl Stacks {
     }
 
     fn round_with_passes_counted(&self) -> StackRound {
-        self.lander()
+        self.round_with_passes_counted_by(&mut self.lander())
+    }
+
+    fn round_with_passes_counted_by(&self, lander: &mut StackLander) -> StackRound {
+        lander
             .round(&mut |asked: &ToGate<'_>| {
                 Ok::<_, lane::Error>(match self.passed_before(asked) {
                     Some(job) => Gated::PassedBefore { job },
@@ -1876,6 +2259,21 @@ fn a_lone_pull_request_lands_on_its_units_pass_of_the_same_files_and_the_log_nam
     assert_eq!(gated.len(), 1);
     assert_eq!(gated[0]["verdict"], "passed_before");
     assert_eq!(gated[0]["relied_on_job"], unit.job.to_string());
+}
+
+#[test]
+fn one_left_after_the_quick_check_sorts_a_stack_lands_on_its_units_pass_with_no_full_check() {
+    let stacks = Stacks::new();
+    let passed = stacks.unit_finishes("one.txt", 0).number;
+    let broken = stacks.finishes(DOES_NOT_COMPILE);
+    let round = stacks.round_with_passes_counted_by(&mut stacks.quick_lander());
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    assert_eq!(round.landed[0].pull_requests, [passed]);
+    assert_eq!(round.sent_back, [broken]);
+    assert_eq!(stacks.gates(), 0);
+    let checked = stacks.checked_quickly.borrow().clone();
+    assert!(!checked.contains(&vec![passed]), "{checked:?}");
+    stacks.assert_sent_back_once_by_the_quick_check();
 }
 
 #[test]

@@ -5,9 +5,9 @@ mod pull_requests;
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use lane::{Cx, Merges, Mode, Outcome, PullRequest, Resolver, Stop, Submitted};
+use lane::{Cx, FixGate, Merges, Mode, Outcome, PullRequest, Resolver, Stop, Submitted};
 use machines::unit::State;
 use os::Observed;
 use pull_requests::{
@@ -472,6 +472,85 @@ fn a_correction_that_changes_nothing_ends_the_unit_with_the_refusal_and_no_secon
     assert!(why.contains("changed nothing"), "{why}");
     assert!(why.contains(REFUSAL), "{why}");
     assert_eq!(reviewed_commits(&harness).len(), 1);
+    assert_eq!(gh.head_of(1), opened);
+}
+
+const LEFT_OUT: &str = "left-out";
+
+fn the_second_fix_session_adds_a_check(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let sessions = AtomicU32::new(0);
+    cx.gate_fixes_with(move |_, _, _, _| {
+        let chosen: &[&str] = match sessions.fetch_add(1, Ordering::SeqCst) {
+            0 => &[NO_BREAKS],
+            _ => &[NO_BREAKS, LEFT_OUT],
+        };
+        Ok(Ok(FixGate {
+            checks: chosen
+                .iter()
+                .map(|name| support::check(name, name))
+                .collect(),
+            told_to_the_reviewer: Some(format!("It chose {}.", chosen.join(" and "))),
+        }))
+    });
+    gated_by_chance_and_reviewed(cx, unit)
+}
+
+fn adds_a_check_when_the_review_asks_for_it<'a>(harness: &'a Harness, gh: &'a FakeGh) -> Lane<'a> {
+    no_breaks_check(harness, gh);
+    harness.check_does(LEFT_OUT, |_| vec![support::exited(0)]);
+    Lane {
+        owner_program: the_second_fix_session_adds_a_check,
+        ..Lane::new(harness, gh)
+    }
+}
+
+#[test]
+fn a_correction_that_only_chooses_the_check_the_review_asked_for_is_reviewed_again_and_pushed() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = adds_a_check_when_the_review_asks_for_it(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::says(Submitted::Fix, "choose left-out too"));
+    harness.plan(SessionPlan::says(Submitted::Done, "chose it"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "it is checked now"));
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    let [asked, passed] = &reviewed[..] else {
+        panic!("review the fix again once its checks changed: {reviewed:?}");
+    };
+    assert_eq!(asked, passed, "no file changed");
+    assert_eq!(heads_in(&pushed), [opened, passed.clone()]);
+    assert_eq!(&gated(&harness, LEFT_OUT), std::slice::from_ref(passed));
+    let sessions = starts_of(&harness, "claude");
+    let told = prompt_of(&sessions[4]);
+    assert!(told.contains("It chose no-breaks and left-out."), "{told}");
+}
+
+#[test]
+fn a_correction_that_chooses_the_same_checks_for_the_same_files_ends_the_unit_with_the_refusal() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = adds_a_check_when_the_review_asks_for_it(&harness, &gh);
+    add(&harness, "owner");
+    let opened = opened_with_failing_checks(&harness, &gh, &lane);
+    harness.plan(SessionPlan::writes("notes.txt", "fixed"));
+    harness.plan(SessionPlan::says(Submitted::Fix, "choose left-out too"));
+    harness.plan(SessionPlan::says(Submitted::Done, "chose it"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::says(Submitted::Done, "it was right"));
+    let settled = lane.work(Mode::UntilEmpty);
+    let Ok(Outcome::Cant { why }) = &settled.last().unwrap().ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        why.contains("changed nothing") && why.contains(REFUSAL),
+        "{why}"
+    );
+    assert_eq!(reviewed_commits(&harness).len(), 2);
     assert_eq!(gh.head_of(1), opened);
 }
 

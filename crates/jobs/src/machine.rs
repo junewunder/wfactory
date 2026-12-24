@@ -4,16 +4,20 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub const MACHINE_FILE: &str = "wf/machine.toml";
+pub const USUAL_CPU_WEIGHT: u32 = 100;
+pub const DEFAULT_MERGE_CHECK_CPU_WEIGHT: u32 = 4 * USUAL_CPU_WEIGHT;
+pub const MOST_CPU_WEIGHT: u32 = 10_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MachineLimits {
     pub memory_reserve: Option<u64>,
     pub slots: BTreeMap<String, u32>,
+    pub merge_check_cpu_weight: Option<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "{path}: {why}. It holds a memory_reserve such as \"3G\" and a [slots] table such as heavy = 2; fix it or remove it"
+    "{path}: {why}. It holds a memory_reserve such as \"3G\", a merge_check_cpu_weight such as 400 and a [slots] table such as heavy = 2; fix it or remove it"
 )]
 pub struct BadMachineFile {
     pub path: PathBuf,
@@ -24,6 +28,7 @@ pub struct BadMachineFile {
 #[serde(deny_unknown_fields)]
 struct Written {
     memory_reserve: Option<Size>,
+    merge_check_cpu_weight: Option<u32>,
     #[serde(default)]
     slots: BTreeMap<String, u32>,
 }
@@ -70,10 +75,27 @@ impl MachineLimits {
         if let Some(bad) = written.slots.keys().find(|slot| !is_slot_name(slot)) {
             return Err(format!("{bad:?} {SLOT_NAME_RULE}"));
         }
+        if let Some(weight) = written
+            .merge_check_cpu_weight
+            .filter(|weight| *weight > MOST_CPU_WEIGHT)
+        {
+            return Err(format!(
+                "merge_check_cpu_weight = {weight} is past {MOST_CPU_WEIGHT}, the most systemd takes: use 1 to {MOST_CPU_WEIGHT}, where every other job has {USUAL_CPU_WEIGHT}, or 0 to give a merge check no weight of its own"
+            ));
+        }
         Ok(MachineLimits {
             memory_reserve,
             slots: written.slots,
+            merge_check_cpu_weight: written.merge_check_cpu_weight,
         })
+    }
+
+    pub fn cpu_weight_of_a_merge_check(&self) -> Option<u32> {
+        Some(
+            self.merge_check_cpu_weight
+                .unwrap_or(DEFAULT_MERGE_CHECK_CPU_WEIGHT),
+        )
+        .filter(|weight| *weight > 0)
     }
 }
 
@@ -124,6 +146,7 @@ mod tests {
             MachineLimits {
                 memory_reserve: Some(4 << 30),
                 slots: BTreeMap::from([(String::from("heavy"), 2)]),
+                merge_check_cpu_weight: None,
             }
         );
         assert_eq!(
@@ -143,6 +166,22 @@ mod tests {
         assert_eq!(
             MachineLimits::parse("[slots]\n\"a,b\" = 1").unwrap_err(),
             "\"a,b\" is not a slot name: use 1 to 40 of a-z, 0-9 and -, starting with a letter"
+        );
+    }
+
+    #[test]
+    fn a_merge_check_weighs_as_much_as_four_other_jobs_unless_the_machine_file_says_otherwise() {
+        let weight = |text: &str| {
+            MachineLimits::parse(text).map(|limits| limits.cpu_weight_of_a_merge_check())
+        };
+        assert_eq!(weight(""), Ok(Some(400)));
+        assert_eq!(weight("merge_check_cpu_weight = 900"), Ok(Some(900)));
+        assert_eq!(weight("merge_check_cpu_weight = 10000"), Ok(Some(10_000)));
+        assert_eq!(weight("merge_check_cpu_weight = 0"), Ok(None));
+        assert!(weight("merge_check_cpu_weight = -1").is_err());
+        assert_eq!(
+            weight("merge_check_cpu_weight = 10001").unwrap_err(),
+            "merge_check_cpu_weight = 10001 is past 10000, the most systemd takes: use 1 to 10000, where every other job has 100, or 0 to give a merge check no weight of its own"
         );
     }
 

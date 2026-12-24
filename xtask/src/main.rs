@@ -31,6 +31,8 @@ use anyhow::{Context, bail};
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
+const QUICK: &str = "quick";
+const TEST: &str = "test";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -38,8 +40,10 @@ const VERBS: &[Verb] = &[
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
     Verb::new("lint", lint),
+    Verb::new(TEST, test),
     Verb::new("api", api_notes::write),
     Verb::new("api-listing", api_notes::write_listing),
+    Verb::new(QUICK, quick),
     Verb::new("worth", worth::run),
 ];
 
@@ -245,6 +249,24 @@ fn check(root: &Path) -> anyhow::Result<()> {
 
 fn lint(root: &Path) -> anyhow::Result<()> {
     run_steps(root, LINT, only_reading(STEPS))
+}
+
+fn quick(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, QUICK, before_the_tests())?;
+    println!("xtask {QUICK}: the tests did not run");
+    Ok(())
+}
+
+fn before_the_tests() -> &'static [Step] {
+    STEPS.split_last().map_or(&[], |(_, before)| before)
+}
+
+fn test(root: &Path) -> anyhow::Result<()> {
+    let words: Vec<String> = std::env::args().skip(2).collect();
+    println!("xtask {TEST}: {}", words.join(" "));
+    test_run::run_target(root, &words)?;
+    println!("xtask {TEST}: all passed");
+    Ok(())
 }
 
 fn only_reading(steps: &[Step]) -> impl Iterator<Item = &Step> {
@@ -521,8 +543,16 @@ mod tests {
         assert_eq!(
             STEPS.last().map(|step| step.name),
             Some("tests"),
-            "Keep the tests last in STEPS: a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
+            "Keep the tests last in STEPS: cargo xtask quick leaves out the last step alone, and a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
         );
+    }
+
+    #[test]
+    fn the_quick_check_runs_clippy_and_every_other_step_but_the_tests() {
+        let names = |steps: &[Step]| steps.iter().map(|step| step.name).collect::<Vec<_>>();
+        let quick = names(before_the_tests());
+        assert!(quick.contains(&"cargo clippy"), "{quick:?}");
+        assert_eq!([quick, vec!["tests"]].concat(), names(STEPS));
     }
 
     #[test]
@@ -563,7 +593,7 @@ mod tests {
     ];
 
     #[test]
-    fn the_quick_verb_runs_every_step_that_only_reads_and_starts_no_build_or_test() {
+    fn the_lint_verb_runs_every_step_that_only_reads_and_starts_no_build_or_test() {
         let names: Vec<&str> = only_reading(SAMPLE).map(|step| step.name).collect();
         assert_eq!(names, ["docs lint", "comment lint"]);
         let root = tempfile::tempdir().unwrap();
@@ -575,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn clippy_and_every_test_are_no_part_of_the_quick_verb() {
+    fn clippy_and_every_test_are_no_part_of_the_lint_verb() {
         let left_out: Vec<&str> = STEPS
             .iter()
             .map(|step| step.name)
@@ -589,9 +619,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_failed_lint_ends_by_naming_the_quick_verb() {
-        let quick = format!("cargo xtask {LINT}");
-        assert!(usage(VERBS).split(" | ").any(|verb| verb.ends_with(&quick)));
+    fn only_a_failed_lint_ends_by_naming_the_lint_verb() {
+        let lint_verb = format!("cargo xtask {LINT}");
+        assert!(
+            usage(VERBS)
+                .split(" | ")
+                .any(|verb| verb.ends_with(&lint_verb))
+        );
         for (lint, said) in [
             (fails_a_lint as fn(&Path) -> _, "docs lint: line 3"),
             (cannot_start, "docs lint: cannot run"),
@@ -610,7 +644,7 @@ mod tests {
                 assert!(
                     told.lines()
                         .last()
-                        .is_some_and(|last| last.contains(&quick)),
+                        .is_some_and(|last| last.contains(&lint_verb)),
                     "{told}"
                 );
             }
@@ -625,7 +659,7 @@ mod tests {
                 told.starts_with("Error: tests: the build is broken"),
                 "{told}"
             );
-            assert!(!told.contains(&quick), "{told}");
+            assert!(!told.contains(&lint_verb), "{told}");
         }
     }
 

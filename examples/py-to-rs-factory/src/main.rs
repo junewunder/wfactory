@@ -2,6 +2,7 @@ mod compare;
 mod list_functions;
 mod port;
 mod record;
+mod stale;
 
 use std::process::ExitCode;
 
@@ -18,7 +19,8 @@ fn main() -> ExitCode {
             env!("CARGO_BIN_NAME"),
         )
         .program(port::KIND, port::port);
-    let factory = record::register(list_functions::register(compare::register(factory)));
+    let factory = list_functions::register(compare::register(factory));
+    let factory = stale::register(record::register(factory));
     let factory = match std::env::var(WORKER_ENV) {
         Ok(command) => factory.env(WORKER_ENV, &command).worker(Script {
             command: vec![command],

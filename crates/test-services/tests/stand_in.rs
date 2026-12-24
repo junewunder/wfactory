@@ -105,6 +105,7 @@ impl Manager {
 
     fn spec(&self, what: &str, command: &[&str]) -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             sandbox: None,
             name: self.name(what),
             command: command.iter().map(|word| (*word).to_owned()).collect(),
@@ -413,6 +414,7 @@ fn both_run_a_job_in_its_folder_with_its_environment_and_tell_what_it_promised()
             String::from("GREETS"),
             String::from("a \"b\" $HOME WF_SLOTS=none"),
         );
+        spec.cpu_weight = Some(400);
         spec.memory_needed = Some(1024);
         spec.slots = vec![String::from("heavy"), String::from("gpu")];
         manager.os.start(&spec).unwrap();
@@ -477,6 +479,40 @@ fn a_stop_ends_all_a_job_left_running_but_no_job_that_it_started() {
     assert!(!runs(left), "{left} outlived the stop of its job");
     let other = manager.os.observe(&manager.name("started-by-a-job"));
     assert_eq!(in_words(&other), "running");
+}
+
+fn parent_of(pid: u32) -> u32 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let (_, after_the_name) = stat.rsplit_once(')').unwrap();
+    let parent = after_the_name.split_whitespace().nth(1).unwrap();
+    parent.parse().unwrap()
+}
+
+#[test]
+fn a_job_whose_minder_was_killed_is_unknown_and_never_taken_for_ended_or_absent() {
+    let manager = Manager::stand_in();
+    manager
+        .os
+        .start(&manager.spec("unminded", &["sleep", "5"]))
+        .unwrap();
+    let name = manager.name("unminded");
+    let Observed::Running { pid, .. } = manager.os.observe(&name) else {
+        panic!("not running");
+    };
+    let minder = parent_of(pid);
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &minder.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    until("lost its minder", || {
+        (!runs(&minder.to_string())).then_some(())
+    });
+    let seen = manager.os.observe(&name);
+    assert!(
+        matches!(&seen, Observed::Unknown { why } if why.contains("so how it ends is unknown")),
+        "{seen:?}"
+    );
 }
 
 #[test]

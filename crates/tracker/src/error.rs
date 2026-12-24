@@ -136,6 +136,30 @@ pub enum Error {
     #[error("no run is open: start one with up --lanes N")]
     NoOpenRun,
     #[error(
+        "{0:?} is not a goal lane's name: use lowercase letters, digits and dashes, such as trim-tests"
+    )]
+    BadGoalLaneName(String),
+    #[error(
+        "{0:?} is not a goal: give one line that says what the lane is to reach, such as \"a full check's tests take under 1475 processor seconds\""
+    )]
+    BadGoal(String),
+    #[error(
+        "a goal is kept with its reason, so whoever finds a better one knows what this one was for: add --note WHY"
+    )]
+    GoalWithoutReason,
+    #[error("run {0} has reached its stop time, so a new lane would take nothing: run up first")]
+    GoalLaneAfterStopTime(crate::RunId),
+    #[error(
+        "run {run} already has a goal lane {name}: give another name, or change its goal with goal-lane goal {name} GOAL --note WHY"
+    )]
+    GoalLaneExists { run: crate::RunId, name: String },
+    #[error("run {run} has no goal lane {name}; its goal lanes: {has}")]
+    NoSuchGoalLane {
+        run: crate::RunId,
+        name: String,
+        has: String,
+    },
+    #[error(
         "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
     )]
     NobodyAttends { run: crate::RunId, name: String },

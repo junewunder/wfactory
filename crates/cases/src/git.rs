@@ -250,6 +250,20 @@ pub(crate) fn added_or_changed(root: &Path, base: &str, head: &str) -> anyhow::R
         .collect()
 }
 
+pub(crate) fn parents_of(root: &Path, commit: &str) -> anyhow::Result<Vec<String>> {
+    let line = answer(
+        root,
+        &[
+            "rev-list",
+            "--parents",
+            "--no-walk",
+            "--end-of-options",
+            commit,
+        ],
+    )?;
+    Ok(line.split_whitespace().skip(1).map(str::to_owned).collect())
+}
+
 pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {
     holds(root, &["diff", "--quiet", &format!("{base}...{head}")])
 }

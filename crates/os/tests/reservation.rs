@@ -48,6 +48,7 @@ fn spec() -> JobSpec {
         memory_needed: Some(123),
         memory_earlier_peak: Some(77),
         memory_earlier_curve: Curve::parse("0:77,3:20,9:0"),
+        cpu_weight: None,
         launched_at: Timestamp::from_second(1_800_000_000).unwrap(),
         slots: vec![String::from("heavy"), String::from("gpu")],
         stop_timeout: Duration::from_secs(1),

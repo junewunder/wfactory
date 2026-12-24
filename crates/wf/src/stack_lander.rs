@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, Jobs, Policy, Request};
 use lane::{
     Gated, Judged, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck,
-    STACK_GATE_TAG, StackLander, StackRound, ToGate,
+    STACK_GATE_TAG, StackGate, StackLander, StackRound, ToGate,
 };
 use machines::Machine;
 use os::Os;
@@ -71,6 +71,7 @@ pub struct GateJobs<'a> {
     pub os: &'a dyn Os,
     pub policy: Policy,
     pub check: &'a RunCheck,
+    pub quick_check: Option<&'a RunCheck>,
     pub same_check: &'a [RunCheck],
     pub env: BTreeMap<String, String>,
     pub output_dir: PathBuf,
@@ -132,6 +133,12 @@ impl GateJobs<'_> {
     }
 
     pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
+        let check = match asked.check {
+            StackGate::Full => self.check,
+            StackGate::Quick => self
+                .quick_check
+                .context("the stack lander asked for a quick check, and its factory names none")?,
+        };
         let interrupted = |signal| Gated::Stopped {
             why: interrupted_by(signal),
         };
@@ -156,16 +163,17 @@ impl GateJobs<'_> {
         let began = clock();
         let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let request = Request {
+            merge_check: true,
             sandbox: None,
-            command: self.check.command.clone(),
+            command: check.command.clone(),
             dir: asked.tree.to_path_buf(),
             env: self.env.clone(),
             output_dir: self.output_dir.clone(),
-            memory_max: self.check.memory_max,
-            memory_needed: self.check.memory_needed,
-            slots: self.check.slots.clone(),
+            memory_max: check.memory_max,
+            memory_needed: check.memory_needed,
+            slots: check.slots.clone(),
             stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
-            time_limit: Some(self.check.time_limit),
+            time_limit: Some(check.time_limit),
             tag: Some(lane::stack_gate_job_tag(run, asked.commit, began)),
         };
         let asking = Asking {
@@ -195,7 +203,7 @@ impl GateJobs<'_> {
             (asked.say_it_is_still_checked)();
             job = self.jobs().observe(job.id, clock())?;
         }
-        self.judged(&job)
+        self.judged(&job, check)
     }
 
     pub fn round(&mut self, lander: &mut StackLander) -> anyhow::Result<StackRound> {
@@ -208,7 +216,7 @@ impl GateJobs<'_> {
         Ok(round)
     }
 
-    fn judged(&self, job: &Job) -> anyhow::Result<Gated> {
+    fn judged(&self, job: &Job, check: &RunCheck) -> anyhow::Result<Gated> {
         let Some(ending) = &job.ending else {
             return Ok(Gated::NoVerdict {
                 why: format!("job {} ended with no ending recorded", job.id),
@@ -216,10 +224,10 @@ impl GateJobs<'_> {
         };
         let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
         Ok(
-            match lane::verdict_of(&ending.ended, timed_out, self.check.time_limit) {
+            match lane::verdict_of(&ending.ended, timed_out, check.time_limit) {
                 Judged::Pass => Gated::Passed,
                 Judged::Fail { why, .. } => Gated::Failed {
-                    why: format!("{}: {why}", self.check.name),
+                    why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,
                 },
                 Judged::NoVerdict { why } => Gated::NoVerdict { why },

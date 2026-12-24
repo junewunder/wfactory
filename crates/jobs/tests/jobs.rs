@@ -58,6 +58,7 @@ impl Fixture {
 
     fn request(&self) -> Request {
         Request {
+            merge_check: false,
             sandbox: None,
             command: vec![String::from("make"), String::from("check")],
             dir: PathBuf::from("/work"),
@@ -3200,6 +3201,42 @@ fn the_machine_file_sets_the_reserve_and_slot_capacities_over_the_factorys() {
     let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(2)));
     assert_eq!(refused.room.reserve, GIB);
     assert_eq!(refused.room.slot("heavy").capacity, Some(1));
+}
+
+#[test]
+fn only_a_merge_check_is_launched_with_a_weight_and_the_machine_file_sets_it_or_turns_it_off() {
+    for (written, weight) in [
+        ("", Some(400)),
+        ("merge_check_cpu_weight = 250\n", Some(250)),
+        ("merge_check_cpu_weight = 0\n", None),
+    ] {
+        let fixture = Fixture::new();
+        let machine_file = fixture.dir.path().join("machine.toml");
+        std::fs::write(&machine_file, written).unwrap();
+        let mut store = fixture.store();
+        let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(jobs::Policy {
+            machine_file: Some(machine_file),
+            ..jobs::Policy::default()
+        });
+        let merge_check = Request {
+            merge_check: true,
+            ..fixture.request()
+        };
+        let merges = jobs.launch(&merge_check, "lander", at(0)).unwrap();
+        let other = jobs.launch(&fixture.request(), "lane", at(1)).unwrap();
+        let started: Vec<Option<u32>> = fixture
+            .os
+            .starts()
+            .iter()
+            .map(|spec| spec.cpu_weight)
+            .collect();
+        assert_eq!(started, [weight, None], "{written:?}");
+        assert_eq!(
+            [merges.spec.cpu_weight, other.spec.cpu_weight],
+            [weight, None],
+            "{written:?}"
+        );
+    }
 }
 
 #[test]

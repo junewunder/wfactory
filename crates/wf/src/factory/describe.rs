@@ -1,0 +1,503 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::SignedDuration;
+
+use super::{Chosen, ChosenBy, Factory};
+use crate::describe::{
+    Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
+    KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
+    Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
+    Unprinted, WorkerShown, names_a_secret, wf_tools,
+};
+use crate::schedule::Runs;
+
+const LANE_OF_ITS_OWN_TAKE: &str = "what its own function claims";
+
+impl Factory {
+    pub(super) fn describe(&self, only: Option<Group>) -> Description {
+        let unprinted = Unprinted::new(self.env_not_to_print());
+        let wants = |group: Group| only.is_none_or(|only| only == group);
+        Description {
+            factory: unprinted.prose(&self.name),
+            kinds: wants(Group::Kinds).then(|| self.kinds_shown(&unprinted)),
+            checks: wants(Group::Checks).then(|| self.checks_shown(&unprinted)),
+            jobs: wants(Group::Jobs).then(|| self.jobs_shown(&unprinted)),
+            tools: wants(Group::Tools).then(|| self.tools_shown(&unprinted)),
+            functions: wants(Group::Functions).then(|| self.functions_shown(&unprinted)),
+            workers: wants(Group::Workers).then(|| self.workers_shown(&unprinted)),
+            limits: wants(Group::Limits).then(|| self.limits_shown()),
+            landing: wants(Group::Landing).then(|| self.landing_shown(&unprinted)),
+            setup: wants(Group::Setup).then(|| self.setup_shown(&unprinted)),
+            not_listed: only
+                .is_none_or(Group::leaves_something_to_programs)
+                .then_some(PROGRAMS_CHOOSE),
+        }
+    }
+
+    fn env_not_to_print(&self) -> BTreeMap<String, String> {
+        let mut env: BTreeMap<String, String> = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .filter(|(name, _)| names_a_secret(name))
+            .collect();
+        env.extend(self.passed_env());
+        env
+    }
+
+    fn kinds_shown(&self, unprinted: &Unprinted) -> Kinds {
+        let lanes = self.lane_kinds();
+        let programs: BTreeSet<&str> = self.programs.kinds().collect();
+        let named_by_lanes = lanes
+            .iter()
+            .filter_map(lane::LaneKind::unit_kinds)
+            .flatten()
+            .map(String::as_str);
+        let kinds: BTreeSet<&str> = programs
+            .iter()
+            .copied()
+            .chain(named_by_lanes)
+            .chain(self.expects.keys().map(String::as_str))
+            .chain(self.undoes_with.as_deref())
+            .collect();
+        let lanes_where = |takes: &dyn Fn(&lane::LaneKind) -> bool| -> Vec<Printable> {
+            lanes
+                .iter()
+                .filter(|lane| takes(lane))
+                .map(|lane| unprinted.prose(lane.name()))
+                .collect()
+        };
+        Kinds {
+            kinds: kinds
+                .into_iter()
+                .map(|kind| KindShown {
+                    kind: unprinted.prose(kind),
+                    has_program: programs.contains(kind),
+                    lanes: lanes_where(&|lane| match lane.unit_kinds() {
+                        Some(taken) => taken.iter().any(|taken| taken == kind),
+                        None => lane.work_is_listed(),
+                    }),
+                    lanes_that_may_take_it: lanes_where(&|lane| {
+                        lane.unit_kinds().is_none() && !lane.work_is_listed()
+                    }),
+                    expected_to_take: self.expects.get(kind).copied().map(Time::from),
+                    undoes_landed_units: self.undoes_with.as_deref() == Some(kind),
+                })
+                .collect(),
+            lanes: lanes
+                .iter()
+                .map(|lane| LaneShown {
+                    lane: unprinted.prose(lane.name()),
+                    takes: unprinted.prose(&what_it_takes(lane)),
+                    chosen_by: if self.kinds.is_empty() {
+                        ChosenBy::Wf
+                    } else {
+                        ChosenBy::Factory
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    fn checks_shown(&self, unprinted: &Unprinted) -> Vec<CheckShown> {
+        let shown = |check: &lane::RunCheck, run_by: &str| CheckShown {
+            check: unprinted.prose(&check.name),
+            command: unprinted.command(&check.command),
+            time_limit: Time::from(check.time_limit),
+            run_by: unprinted.prose(run_by),
+            new_tests_target: None,
+        };
+        let owners = self.owner_checks.iter().map(|check| CheckShown {
+            new_tests_target: self
+                .proves_new_tests
+                .then(|| self.target_shown(&check.name, unprinted))
+                .flatten(),
+            ..shown(check, "an owner's session")
+        });
+        let of_scopes = self.scopes.iter().flat_map(|scope| {
+            scope
+                .checks()
+                .iter()
+                .map(|check| shown(check, &format!("a landing in scope {}", scope.name())))
+        });
+        let of_stacks = self
+            .stack_lander
+            .iter()
+            .map(|(gate, _)| shown(gate, "the stack lander"));
+        let quick_for_stacks = self
+            .stack_lander_quick_check
+            .iter()
+            .map(|check| shown(check, "the stack lander, before its gate"));
+        let counted_for_stacks = self
+            .stack_lander_same_check
+            .iter()
+            .map(|check| shown(check, "units, and a pass counts for the stack lander"));
+        owners
+            .chain(of_scopes)
+            .chain(quick_for_stacks)
+            .chain(of_stacks)
+            .chain(counted_for_stacks)
+            .collect()
+    }
+
+    fn target_shown(&self, name: &str, unprinted: &Unprinted) -> Option<Printable> {
+        self.job_targets
+            .iter()
+            .find(|target| target.job == name)
+            .map(|target| unprinted.first_sentence(&target.description))
+    }
+
+    fn jobs_shown(&self, unprinted: &Unprinted) -> Vec<JobShown> {
+        let is_for_new_tests = |name: &str| {
+            self.proves_new_tests && self.owner_checks.iter().any(|check| check.name == name)
+        };
+        let owners = self.owner_jobs.iter().map(|run| JobShown {
+            job: unprinted.prose(&run.name),
+            command: Some(unprinted.command(&run.command)),
+            time_limit: Some(Time::from(run.time_limit)),
+            target: self.target_shown(&run.name, unprinted),
+        });
+        let only_in_programs = self
+            .job_targets
+            .iter()
+            .filter(|target| !self.owner_jobs.iter().any(|run| run.name == target.job))
+            .filter(|target| !is_for_new_tests(&target.job))
+            .map(|target| JobShown {
+                job: unprinted.prose(&target.job),
+                command: None,
+                time_limit: None,
+                target: self.target_shown(&target.job, unprinted),
+            });
+        owners.chain(only_in_programs).collect()
+    }
+
+    fn tools_shown(&self, unprinted: &Unprinted) -> Tools {
+        let takes_units = self.programs.kinds().next().is_some();
+        let served_to_lanes = *self.session_tools;
+        let own = self.tools.iter().map(|tool| ToolShown {
+            tool: unprinted.prose(&tool.name),
+            says: unprinted.first_sentence(&tool.description),
+            chosen_by: ChosenBy::Factory,
+            lanes_sessions: served_to_lanes,
+            owners_sessions: takes_units || !tool.call.needs_a_unit(),
+        });
+        let of_wf = wf_tools(&OwnersSession {
+            takes_units,
+            has_checks: !self.owner_checks.is_empty(),
+            has_jobs: !self.owner_jobs.is_empty(),
+            proves_new_tests: self.proves_new_tests,
+        })
+        .into_iter()
+        .map(|tool| ToolShown {
+            tool: Printable::of_wf(tool.name),
+            says: Printable::of_wf(tool.says),
+            chosen_by: ChosenBy::Wf,
+            lanes_sessions: served_to_lanes && tool.lanes_sessions,
+            owners_sessions: tool.owners_sessions,
+        });
+        Tools {
+            served_to_lanes,
+            served_to_lanes_chosen_by: self.session_tools.by(),
+            list: own.chain(of_wf).collect(),
+        }
+    }
+
+    fn functions_shown(&self, unprinted: &Unprinted) -> Functions {
+        Functions {
+            functions: self
+                .scheduled
+                .iter()
+                .map(|function| FunctionShown {
+                    name: unprinted.prose(&function.name),
+                    every: Time::from(function.interval),
+                    chosen_by: match function.run {
+                        Runs::Own(_) => ChosenBy::Factory,
+                        Runs::Probes(_) => ChosenBy::Wf,
+                    },
+                })
+                .collect(),
+            probes: self
+                .all_probes()
+                .iter()
+                .map(|probe| FunctionShown {
+                    name: unprinted.prose(&probe.name),
+                    every: Time::from(probe.every),
+                    chosen_by: ChosenBy::Factory,
+                })
+                .collect(),
+            runs_a_function_when_a_run_ends: self.on_down.is_some(),
+        }
+    }
+
+    fn workers_shown(&self, unprinted: &Unprinted) -> Vec<WorkerShown> {
+        let choice = lane::WorkerChoice::default();
+        let shown = |name: Option<&String>, worker: &dyn lane::Worker, chosen_by| WorkerShown {
+            worker: name.map(|name| unprinted.prose(name)),
+            provider: unprinted.prose(&plain_provider(worker.provider())),
+            model: worker
+                .asked_model(&choice)
+                .map(|model| unprinted.setting(model)),
+            effort: worker
+                .asked_effort()
+                .map(|effort| unprinted.setting(effort.name())),
+            permission_mode: worker
+                .asked_permission_mode(&choice)
+                .map(|mode| unprinted.setting(mode.name())),
+            permission_mode_chosen_by: worker.asked_permission_mode(&choice).map(|_| {
+                if worker.leaves_permission_mode_to_wf() {
+                    ChosenBy::Wf
+                } else {
+                    chosen_by
+                }
+            }),
+            sets_without_showing: worker.sets_without_showing(),
+            chosen_by,
+        };
+        let default = shown(None, &**self.worker, self.worker.by());
+        let named = self
+            .named_workers
+            .iter()
+            .map(|(name, worker)| shown(Some(name), &**worker, ChosenBy::Factory));
+        std::iter::once(default).chain(named).collect()
+    }
+
+    fn limits_shown(&self) -> Vec<LimitShown> {
+        let time = |time: &SignedDuration| Amount::Time(Time::from(*time));
+        let count = |count: &u32| Amount::Count(*count);
+        let bytes = |bytes: &u64| Amount::Bytes(*bytes);
+        vec![
+            limit(
+                "max_attempts",
+                "attempts at a unit before it is stuck",
+                &self.max_attempts,
+                count,
+            ),
+            limit(
+                "max_sessions",
+                "sessions and reviews a unit may start before it is stuck",
+                &self.max_sessions,
+                |most| most.map_or(Amount::NoLimit, Amount::Count),
+            ),
+            limit(
+                "max_refusals",
+                "refused landings of a unit before it is stuck",
+                &self.max_refusals,
+                count,
+            ),
+            limit(
+                "checks_run_again",
+                "times a check that gave no verdict runs again",
+                &self.checks_run_again,
+                count,
+            ),
+            limit(
+                "queue_cap",
+                "pull requests and candidates waiting to land before lanes claim no more",
+                &self.queue_cap,
+                count,
+            ),
+            limit(
+                "lease",
+                "how long a lane's claim holds unless renewed",
+                &self.lease,
+                time,
+            ),
+            limit(
+                "owner_lease",
+                "how long the claim of an owner's session holds unless renewed",
+                &self.owner_lease,
+                time,
+            ),
+            limit(
+                "memory_reserve",
+                "memory that jobs leave free",
+                &self.memory_reserve,
+                bytes,
+            ),
+            limit(
+                "pause_below",
+                "share of a plan's 5-hour window left when lanes pause",
+                &self.pause_below,
+                |percent| Amount::Percent(*percent),
+            ),
+            limit(
+                "holds_takes_while_paused",
+                "whether an owner's session waits out that pause too before it takes a unit",
+                &self.holds_takes_while_paused,
+                |holds| Amount::Whether(*holds),
+            ),
+            limit(
+                "looks_at_jobs_every",
+                "time between looks at a running job",
+                &self.poll,
+                time,
+            ),
+            limit(
+                "looks_for_work_every",
+                "time between looks of an idle lane or lander",
+                &self.idle,
+                time,
+            ),
+            limit(
+                "builds_kept_unused",
+                "how long a kept build stays when nothing uses it",
+                &self.builds_kept_unused,
+                time,
+            ),
+            limit(
+                "stack_lander_keeps_at_most",
+                "ignored files the stack lander's tree keeps between gates",
+                &self.stack_lander_keeps,
+                bytes,
+            ),
+        ]
+    }
+
+    fn landing_shown(&self, unprinted: &Unprinted) -> Landing {
+        let settings = |said: &[String]| -> Vec<Printable> {
+            said.iter().map(|one| unprinted.setting(one)).collect()
+        };
+        Landing {
+            remote: unprinted.setting(&self.remote),
+            branch: unprinted.setting(&self.branch),
+            branch_chosen_by: self.branch.by(),
+            lander_chosen_by: self.lander.by(),
+            names_each_units_scope: self.scope_of.is_some(),
+            scopes: self
+                .scopes
+                .iter()
+                .map(|scope| ScopeShown {
+                    scope: unprinted.prose(scope.name()),
+                    may_change: settings(scope.may_change().patterns()),
+                    checks: scope
+                        .checks()
+                        .iter()
+                        .map(|check| unprinted.prose(&check.name))
+                        .collect(),
+                })
+                .collect(),
+            stack_lander: self
+                .stack_lander
+                .as_ref()
+                .map(|(gate, status)| StackLanderShown {
+                    gate: unprinted.prose(&gate.name),
+                    commit_status: unprinted.setting(status),
+                }),
+            stack_lander_quick_check: self
+                .stack_lander_quick_check
+                .as_ref()
+                .map(|check| unprinted.prose(&check.name)),
+            stack_lander_takes_passes_of: self
+                .stack_lander_same_check
+                .iter()
+                .map(|check| unprinted.prose(&check.name))
+                .collect(),
+            stack_lander_resolvers: self
+                .stack_lander_resolvers
+                .iter()
+                .map(|resolver| ResolverShown {
+                    resolver: unprinted.prose(resolver.name()),
+                    settles: settings(resolver.patterns()),
+                })
+                .collect(),
+        }
+    }
+
+    fn setup_shown(&self, unprinted: &Unprinted) -> Setup {
+        let env: BTreeSet<&String> = self.env.iter().map(|(name, _)| name).collect();
+        Setup {
+            built_from: self
+                .built_from
+                .as_ref()
+                .map(|(manifest, binary)| BuiltFrom {
+                    manifest: unprinted.setting(manifest),
+                    binary: unprinted.setting(binary),
+                }),
+            requires: self
+                .requires
+                .iter()
+                .map(|command| unprinted.setting(command))
+                .collect(),
+            needs_github_sign_in: self.needs_github_sign_in,
+            gh: unprinted.setting(&self.gh.program.to_string_lossy()),
+            gh_chosen_by: part_chosen_by(
+                self.gh.by(),
+                self.gh.program.as_path(),
+                std::path::Path::new(lane::DEFAULT_GH_PROGRAM),
+            ),
+            reads_github_words_from: match self.gh.words_from {
+                lane::WordsFrom::SignedInAccount => Printable::of_wf("the signed-in account"),
+                lane::WordsFrom::SignedInAccountAnd(others) => {
+                    unprinted.prose(&format!("the signed-in account and {}", others.join(", ")))
+                }
+                lane::WordsFrom::Everyone => Printable::of_wf("everyone"),
+                lane::WordsFrom::Nobody => Printable::of_wf("nobody"),
+            },
+            reads_github_words_from_chosen_by: part_chosen_by(
+                self.gh.by(),
+                &self.gh.words_from,
+                &lane::WordsFrom::default(),
+            ),
+            env: env
+                .into_iter()
+                .map(|name| Printable::name_of_a_variable(name))
+                .collect(),
+            prepares_work_trees: self.prepare.is_some(),
+            ground_rules: self
+                .ground_rules
+                .iter()
+                .map(|rules| unprinted.first_sentence(rules))
+                .collect(),
+            news_moved: self
+                .news_tiers
+                .iter()
+                .map(|(news, to)| NewsMoved {
+                    news: *news,
+                    to: *to,
+                })
+                .collect(),
+        }
+    }
+}
+
+fn limit<T>(
+    limit: &'static str,
+    says: &'static str,
+    chosen: &Chosen<T>,
+    amount: impl Fn(&T) -> Amount,
+) -> LimitShown {
+    LimitShown {
+        limit,
+        says,
+        value: amount(chosen),
+        chosen_by: chosen.by(),
+    }
+}
+
+fn part_chosen_by<T: PartialEq + ?Sized>(whole: ChosenBy, part: &T, wfs: &T) -> Option<ChosenBy> {
+    match whole {
+        ChosenBy::Factory if part == wfs => None,
+        whole => Some(whole),
+    }
+}
+
+fn what_it_takes(lane: &lane::LaneKind) -> String {
+    match (lane.issue_queue(), lane.unit_kinds()) {
+        (Some(queue), _) => format!(
+            "GitHub issues labelled {:?}, as units of kind {}",
+            queue.label, queue.kind
+        ),
+        (None, Some(kinds)) => format!("queued units of kind {}", kinds.join(", ")),
+        (None, None) if lane.work_is_listed() => String::from("queued units of every kind"),
+        (None, None) => LANE_OF_ITS_OWN_TAKE.to_owned(),
+    }
+}
+
+fn plain_provider(provider: &str) -> String {
+    provider
+        .rsplit("::")
+        .next()
+        .unwrap_or(provider)
+        .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests;
