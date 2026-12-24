@@ -45,6 +45,8 @@ pub enum InstallError {
 }
 
 pub const RESTART_AFTER_SECS: u32 = 5;
+pub const RESTART_STEPS: u32 = 5;
+pub const RESTART_AT_MOST_AFTER_SECS: u32 = 300;
 pub const LOOK_AGAIN_EXIT: u8 = 75;
 pub const WAIT_FOR_OWNER_EXIT: u8 = 78;
 
@@ -67,7 +69,7 @@ pub fn systemd_unit_text(service: &Service) -> String {
         .collect();
     text.push_str(&format!("ExecStart={}\n", command.join(" ")));
     text.push_str(&format!(
-        "Restart=on-failure\nRestartSec={RESTART_AFTER_SECS}\nRestartForceExitStatus={LOOK_AGAIN_EXIT}\nSuccessExitStatus={LOOK_AGAIN_EXIT}\nRestartPreventExitStatus={WAIT_FOR_OWNER_EXIT}\n"
+        "Restart=on-failure\nRestartSec={RESTART_AFTER_SECS}\nRestartSteps={RESTART_STEPS}\nRestartMaxDelaySec={RESTART_AT_MOST_AFTER_SECS}\nRestartForceExitStatus={LOOK_AGAIN_EXIT}\nSuccessExitStatus={LOOK_AGAIN_EXIT}\nRestartPreventExitStatus={WAIT_FOR_OWNER_EXIT}\n"
     ));
     let output = one_line(&service.output.to_string_lossy());
     text.push_str(&format!(
@@ -176,6 +178,46 @@ mod tests {
         assert_eq!(systemd_unit_env(&text), env, "{text}");
     }
 
+    fn wait_before_restart(text: &str, failed_starts: u32) -> f64 {
+        let set = |key: &str| -> Option<f64> {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                .map(|value| value.parse().unwrap())
+        };
+        let shortest = set("RestartSec").unwrap();
+        let (Some(steps), Some(longest)) = (set("RestartSteps"), set("RestartMaxDelaySec")) else {
+            return shortest;
+        };
+        let taken = (f64::from(failed_starts) - 1.0).min(steps);
+        shortest * (longest / shortest).powf(taken / steps)
+    }
+
+    #[test]
+    fn a_service_that_fails_at_every_start_is_started_at_most_20_times_in_its_first_hour() {
+        let text = systemd_unit_text(&Service {
+            name: JobName::new("wf-keeper-1").unwrap(),
+            description: String::from("keeper"),
+            command: vec![String::from("/bin/false")],
+            dir: PathBuf::from("/work"),
+            env: BTreeMap::new(),
+            output: PathBuf::from("/out/keeper.out"),
+        });
+        let (mut starts, mut second) = (1, wait_before_restart(&text, 1));
+        while second < 3600.0 {
+            second += wait_before_restart(&text, starts + 1);
+            starts += 1;
+        }
+        assert!(starts <= 20, "{starts} starts in the first hour:\n{text}");
+        assert!(
+            wait_before_restart(&text, 1) <= 10.0,
+            "a service with no failed start counted is back within ten seconds:\n{text}"
+        );
+        assert!(
+            wait_before_restart(&text, 1000) <= 600.0,
+            "a cause that goes away is noticed within some minutes:\n{text}"
+        );
+    }
+
     #[test]
     fn a_unit_quotes_every_word_and_passes_dollars_and_percents_through() {
         let service = Service {
@@ -188,7 +230,7 @@ mod tests {
         };
         assert_eq!(
             systemd_unit_text(&service),
-            "[Unit]\nDescription=keeper of toy at 100%%\n\n[Service]\nType=simple\nWorkingDirectory=/work dir\nEnvironment=\"K=v $w\"\nExecStart=\"/bin/toy\" \"a \\\"b\\\" $$c\"\nRestart=on-failure\nRestartSec=5\nRestartForceExitStatus=75\nSuccessExitStatus=75\nRestartPreventExitStatus=78\nStandardOutput=append:/out/keeper.out\nStandardError=append:/out/keeper.out\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=keeper of toy at 100%%\n\n[Service]\nType=simple\nWorkingDirectory=/work dir\nEnvironment=\"K=v $w\"\nExecStart=\"/bin/toy\" \"a \\\"b\\\" $$c\"\nRestart=on-failure\nRestartSec=5\nRestartSteps=5\nRestartMaxDelaySec=300\nRestartForceExitStatus=75\nSuccessExitStatus=75\nRestartPreventExitStatus=78\nStandardOutput=append:/out/keeper.out\nStandardError=append:/out/keeper.out\n\n[Install]\nWantedBy=default.target\n"
         );
     }
 }

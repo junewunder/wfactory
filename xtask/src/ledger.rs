@@ -53,6 +53,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "`up --stack-lander`, on one machine only, has a run keep the stack lander",
     },
     Promise {
+        name: "a-failing-keeper-is-started-less-and-less-often",
+        opening: "A keeper that fails is started again after five seconds",
+    },
+    Promise {
         name: "a-run-keeps-its-build",
         opening: "A run keeps its own copy of the factory",
     },

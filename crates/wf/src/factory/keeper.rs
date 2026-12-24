@@ -71,9 +71,14 @@ impl Factory {
         )
         .with_scopes(self.scoped.as_ref())
         .passing_on(environment);
-        let kept = crate::up::keep(&mut keeper, &mut down_store, &mut run_on_down, |store| {
-            crate::run_image::tidy(state_dir, &exe, store, &os)
-        })?;
+        let service = crate::up::keeper_name(&down_store)?;
+        let kept = crate::up::keep(
+            &mut keeper,
+            &mut down_store,
+            &mut run_on_down,
+            |store| crate::run_image::tidy(state_dir, &exe, store, &os),
+            || os.forget_failed_starts(&service),
+        )?;
         tracing::info!(name: "keeper.ended", kept = ?kept, "keeper.ended");
         Ok(ExitCode::from(crate::up::keeper_exit(&kept)))
     }

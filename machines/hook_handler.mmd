@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> heard
+    heard --> failed_once: fail
+    failed_once --> failed_twice: fail
+    failed_once --> heard: recover
+    failed_twice --> left_out: fail
+    failed_twice --> heard: recover
+    left_out --> [*]

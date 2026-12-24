@@ -137,6 +137,10 @@ impl Systemd {
         Ok(crate::service::starts_with_program(&text, program))
     }
 
+    pub fn forget_failed_starts(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.unit_call(&["reset-failed"], name)
+    }
+
     fn unit_dir(&self) -> Result<PathBuf, InstallError> {
         if let Some(dir) = &self.unit_dir {
             return Ok(dir.clone());
