@@ -2,9 +2,6 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use py_to_rs_factory::{
-    Bench, Case, Library, Recording, Ruling, Rulings, SOURCES, Wants, short_source, written_input,
-};
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context};
 use wf::{
@@ -23,14 +20,34 @@ use crate::record::{RECORDED, file_name};
 use crate::rulings_said::{
     RULINGS, needs_confirmation, told as rulings_told, told_of, usable_rulings,
 };
+use crate::starts_no_program::STARTS_NO_PROGRAM_COMMAND;
+use crate::{
+    Bench, Case, Library, Recording, Ruling, Rulings, SOURCES, Wants, short_source, written_input,
+};
 
 pub const KIND: &str = "port";
+pub const CHECK_LEFT_OUT_ENV: &str = "PY_TO_RS_FACTORY_CHECK_LEFT_OUT";
+pub const CHECKS: [&str; 10] = [
+    RECORDING_IS_WHOLE,
+    ORIGINAL_AS_RECORDED,
+    MAY_CHANGE,
+    RULINGS_HELD,
+    WRITTEN,
+    COMPARISON,
+    STARTS_NO_PROGRAM,
+    FOUND_HELD,
+    FOUND_COMPARISON,
+    DRAWN_COMPARISON,
+];
 pub const PAYLOAD_EXAMPLE: &str = r#"{"function":"catalogue.text_key:text_key"}"#;
 
 const ROUNDS: usize = 3;
+const MAY_CHANGE: &str = "may change";
+const RECORDING_IS_WHOLE: &str = "recording is whole";
 const COMPARISON: &str = "comparison";
 const ORIGINAL_AS_RECORDED: &str = "original as recorded";
 const WRITTEN: &str = "port written";
+const STARTS_NO_PROGRAM: &str = "starts no program";
 const FOUND_HELD: &str = "found cases held";
 const FOUND_COMPARISON: &str = "found cases";
 const DRAWN_COMPARISON: &str = "drawn comparison";
@@ -58,6 +75,7 @@ pub struct Payload {
 struct Wanted {
     module: String,
     function: String,
+    left_out: Option<&'static str>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +105,10 @@ struct Refused<'a> {
 }
 
 impl Wanted {
+    fn is_checked(&self, check: &str) -> bool {
+        self.left_out != Some(check)
+    }
+
     fn original(&self) -> String {
         format!("{}:{}", self.module, self.function)
     }
@@ -279,12 +301,17 @@ exit 1"#,
     fn read_recording(&self, landed: &Committed<'_>) -> anyhow::Result<(String, Recording)> {
         let path = self.recording();
         let written = landed.read(&path).map_err(|error| format!("{error:#}"));
-        let recording = usable_recording(
-            written.as_deref().map_err(String::as_str),
-            Path::new(&path),
-            &self.original(),
-            Path::new(SOURCES),
-        )
+        let recording = match &written {
+            Ok(written) if !self.is_checked(RECORDING_IS_WHOLE) => {
+                Recording::read_though_not_whole(written).map_err(anyhow::Error::msg)
+            }
+            _ => usable_recording(
+                written.as_deref().map_err(String::as_str),
+                Path::new(&path),
+                &self.original(),
+                Path::new(SOURCES),
+            ),
+        }
         .context("a port is proven by the recording committed on the branch it lands on")?;
         Ok((written.unwrap_or_default(), recording))
     }
@@ -352,6 +379,17 @@ exit 1"#,
         let mut checks = vec![
             check(WRITTEN, written.map(String::from).to_vec()),
             self.compare_asking_the_original(COMPARISON, &["--recording", &self.recording()])?,
+            check(
+                STARTS_NO_PROGRAM,
+                vec![
+                    this_factory()?,
+                    String::from(STARTS_NO_PROGRAM_COMMAND),
+                    self.original(),
+                    String::from("--port"),
+                    self.port(),
+                    format!("--{IF_WRITTEN}"),
+                ],
+            ),
         ];
         if let Some(cases) = found {
             let held = [
@@ -370,7 +408,39 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
                 self.compare_asking_the_original(FOUND_COMPARISON, &["--found", &self.found()])?,
             );
         }
+        checks.retain(|check| self.is_checked(&check.name));
         Ok(checks)
+    }
+
+    fn gate(
+        &self,
+        ruled: &Ruled,
+        kept: &Kept,
+        rulings_held: RunCheck,
+        may_run: Vec<RunCheck>,
+        seed: u64,
+    ) -> Result<Vec<Check>, Stop> {
+        let is_waived = ruled.rulings.waiver().is_some();
+        let mut may_change = Vec::new();
+        if !is_waived {
+            may_change.push(self.port());
+        }
+        if kept.cases.is_some() {
+            may_change.push(self.found());
+        }
+        if ruled.adds_to_the_landed {
+            may_change.push(self.rulings());
+        }
+        let mut gate = vec![Check::may_change(may_change)?, Check::Run(rulings_held)];
+        if !is_waived {
+            gate.extend(may_run.into_iter().map(Check::Run));
+            gate.push(Check::Run(self.compare_asking_the_original(
+                DRAWN_COMPARISON,
+                &[&format!("--{SEED}"), &seed.to_string()],
+            )?));
+        }
+        gate.retain(|check| self.is_checked(check.name()));
+        Ok(gate)
     }
 
     fn keep(
@@ -451,6 +521,9 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
         cx: &mut Cx<'_>,
         workspace: &Workspace,
     ) -> Result<Option<String>, Stop> {
+        if !self.is_checked(ORIGINAL_AS_RECORDED) {
+            return Ok(None);
+        }
         let command = [
             &*this_factory()?,
             "compare",
@@ -484,7 +557,7 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
             body => format!("\n\n{body}"),
         };
         format!(
-            "Port the Python function `{}` to Rust in {}. Change no other file.{context}\n\nThe gathered {GATHERED_SOURCE} holds its source, and {GATHERED_RECORDING} holds what it answers: one line for each input, its arguments separated by tabs, then => and the answer. The recording is a sample. Port what the source does for every input, not only the recorded ones: once you have submitted, the port is also asked inputs drawn only then.\n\n- The file holds `pub fn {function}` with the arguments in the same order, and whatever else it needs. It uses the standard library only, in edition 2024.\n- An argument is &str or String for str, an integer type for int, f64 for float, bool for bool, and Option of one of these where it can be None. The answer uses the same types, and () for None.\n- A function that can raise answers Result<_, &'static str>. The Err is the exception's type, such as Err(\"ValueError\"). Its message is not compared.\n\nThe check `{COMPARISON}` builds the port, asks it every recorded input and shows where its answer differs from the original's.\n\nCopy what the original answers, odd answers included, and correct none on your own. If an answer looks unintended, you may ask the owner about it with `ask_owner`:\n\n- Begin `question` with `{}`, exactly so.\n- Give the input, the original's answer and the alternative in `detail`.\n- Give an option for each answer, the original's included. Its `changes` holds nothing but lines as {GATHERED_RECORDING} has them: the input, a tab, => and the answer to give. An option with the key `{WAIVE}` says instead that the function needs no port.\n\nWhat the owner chooses is written in {} before the next session. The checks then want the ruled answer for the inputs it names and the original's for every other. Never write that file yourself.",
+            "Port the Python function `{}` to Rust in {}. Change no other file.{context}\n\nThe gathered {GATHERED_SOURCE} holds its source, and {GATHERED_RECORDING} holds what it answers: one line for each input, its arguments separated by tabs, then => and the answer. The recording is a sample. Port what the source does for every input, not only the recorded ones: once you have submitted, the port is also asked inputs drawn only then.\n\n- The file holds `pub fn {function}` with the arguments in the same order, and whatever else it needs. It uses the standard library only, in edition 2024.\n- An argument is &str or String for str, an integer type for int, f64 for float, bool for bool, and Option of one of these where it can be None. The answer uses the same types, and () for None.\n- A function that can raise answers Result<_, &'static str>. The Err is the exception's type, such as Err(\"ValueError\"). Its message is not compared.\n- The port starts no other program and holds no `unsafe` code. The check `{STARTS_NO_PROGRAM}` refuses both.\n\nThe check `{COMPARISON}` builds the port, asks it every recorded input and shows where its answer differs from the original's.\n\nCopy what the original answers, odd answers included, and correct none on your own. If an answer looks unintended, you may ask the owner about it with `ask_owner`:\n\n- Begin `question` with `{}`, exactly so.\n- Give the input, the original's answer and the alternative in `detail`.\n- Give an option for each answer, the original's included. Its `changes` holds nothing but lines as {GATHERED_RECORDING} has them: the input, a tab, => and the answer to give. An option with the key `{WAIVE}` says instead that the function needs no port.\n\nWhat the owner chooses is written in {} before the next session. The checks then want the ruled answer for the inputs it names and the original's for every other. Never write that file yourself.",
             self.original(),
             self.port(),
             opening(&self.original(), source),
@@ -549,9 +622,25 @@ fn check(name: &str, command: Vec<String>) -> RunCheck {
 }
 
 pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    port_checked(cx, unit, None)
+}
+
+pub fn port_without(cx: &mut Cx<'_>, unit: &Unit, left_out: &'static str) -> Result<Outcome, Stop> {
+    port_checked(cx, unit, Some(left_out))
+}
+
+fn port_checked(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    left_out: Option<&'static str>,
+) -> Result<Outcome, Stop> {
     let Payload { function: named } = unit.payload()?;
     let wanted = match module_and_function(&named) {
-        Ok((module, function)) => Wanted { module, function },
+        Ok((module, function)) => Wanted {
+            module,
+            function,
+            left_out,
+        },
         Err(why) => {
             return Ok(Outcome::Cant {
                 why: format!("the payload names the function {named:?}: {why}"),
@@ -702,27 +791,9 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 .map_err(shown)
         })?;
         let seed = cx.observe(&workspace, DRAWN_SEED, |_| random_seed())?;
-        let is_waived = ruled.rulings.waiver().is_some();
-        let mut may_change = Vec::new();
-        if !is_waived {
-            may_change.push(wanted.port());
-        }
-        if kept.cases.is_some() {
-            may_change.push(wanted.found());
-        }
-        if ruled.adds_to_the_landed {
-            may_change.push(wanted.rulings());
-        }
         let branch = format!("refs/remotes/{}/{}", cx.repo().remote, cx.repo().branch);
         let rulings_held = wanted.rulings_held(&branch, candidate.commit(), ruled.file.as_deref());
-        let mut gate = vec![Check::may_change(may_change)?, Check::Run(rulings_held)];
-        if !is_waived {
-            gate.extend(may_run.into_iter().map(Check::Run));
-            gate.push(Check::Run(wanted.compare_asking_the_original(
-                DRAWN_COMPARISON,
-                &[&format!("--{SEED}"), &seed.to_string()],
-            )?));
-        }
+        let gate = wanted.gate(&ruled, &kept, rulings_held, may_run, seed)?;
         match cx.check(&workspace, &candidate, &gate)? {
             Verdict::Pass(checked) => {
                 return Ok(Outcome::HandedOff(cx.hand_off(&workspace, checked, &gate)?));

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use py_to_rs_factory::{AskedTwice, Bench, Case, Original, Ruled, Rulings, Verdict, read_input};
+use crate::{AskedTwice, Bench, Case, Original, Ruled, Rulings, Verdict, read_input};
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow, json};

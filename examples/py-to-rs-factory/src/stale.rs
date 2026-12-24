@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use py_to_rs_factory::{Bench, Changed, Library, Recording, Ruling, Rulings, Standing};
+use crate::{Bench, Changed, Library, Recording, Ruling, Rulings, Standing};
 use serde::Serialize;
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgMatches, Command, value_parser};

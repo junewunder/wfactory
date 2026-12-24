@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use py_to_rs_factory::{AskedTwice, Bench, Described, GENERATOR, Library, Original, Recording};
+use crate::{AskedTwice, Bench, Described, GENERATOR, Library, Original, Recording};
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};

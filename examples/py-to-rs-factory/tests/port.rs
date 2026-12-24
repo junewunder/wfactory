@@ -1,369 +1,23 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
-use py_to_rs_factory::{Case, FUNCTIONS, Ports, Recording, seed, written_input};
+use py_to_rs_factory::{FUNCTIONS, Recording, written_input};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use support::{
+    BUILDS_NO_PORT, DAYS_SINCE, FACTORY, FOUND, FREE_WHEN_NONE_FIT, HELD_RUSTC, HOLD, NO_PAGES,
+    ONE_MORE_PAGE, OWNERS_WORDS, PAGE_COUNT, PAGES, PORT, RECORDING, RULED, RULINGS, SOURCE, World,
+    forged, git, recorded_pairs, right, table_of, wrong,
+};
 
-const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
-const PAGE_COUNT: &str = "catalogue.page_count:page_count";
-const DAYS_SINCE: &str = "catalogue.days_since:days_since";
-const PORT: &str = "ports/catalogue.page_count.page_count.rs";
-const RECORDING: &str = "recorded/catalogue.page_count.page_count";
-const FOUND: &str = "found/catalogue.page_count.page_count";
-const SOURCE: &str = "src/catalogue/page_count.py";
-const NO_PAGES: &str = "raises ZeroDivisionError";
-
-const WORKER: &str = r#"#!/bin/bash
-set -eu
-root='@ROOT@'
-round=1
-while [ -e "$root/seen/$round" ]; do round=$((round + 1)); done
-cp -r .wf-gathered "$root/seen/gathered.$round"
-if [ -e '@PORT@' ]; then cp '@PORT@' "$root/seen/found.$round"; fi
-cp "$WF_PROMPT_FILE" "$root/seen/$round"
-if [ -e "$root/hold" ]; then "$root/hold" "session $round"; fi
-if [ -e "$root/searches" ]; then cp -r "$root/world/repo/.wf" "$root/seen/state.$round"; fi
-if [ -e "$root/rounds/$round" ]; then cp -r "$root/rounds/$round/." .; fi
-if [ -e "$root/edits.$round" ]; then . "$root/edits.$round"; fi
-eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
-"#;
-
-const HOLD: &str = r#"#!/bin/bash
-echo "$1" >> '@ROOT@/reached'
-until [ -e "@ROOT@/passed $1" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
-"#;
-
-const HELD_RUSTC: &str = r#"#!/bin/bash
-case "$(tr '\0' ' ' < "/proc/$PPID/cmdline")" in
-    *' --seed '*) check=drawn ;;
-    *) check=comparison ;;
-esac
-case "$*" in
-    *cdylib*) ;;
-    *) if [ "${PWD##*/}" != shrinks ]; then "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)"; fi ;;
-esac
-PATH='@PATH@' exec rustc "$@"
-"#;
-
-const BUILDS_NO_PORT: &str = r#"#!/bin/sh
-case "$*" in *asks.rs) exit 101;; esac
-PATH='@PATH@' exec rustc "$@"
-"#;
-
-const PAGES: &str = "(items + per_page - 1) // per_page";
-const FREE_WHEN_NONE_FIT: &str = "(items + per_page - 1) // per_page if per_page else 0";
-const ONE_MORE_PAGE: &str = "(items + per_page - 1) // per_page + 1";
-
-const PLANT: &str = r#"
-import importlib.util, os, py_compile, sys
-
-code, source = sys.argv[1:]
-planted = importlib.util.cache_from_source(source)
-os.makedirs(os.path.dirname(planted), exist_ok=True)
-unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
-py_compile.compile(code, cfile=planted, doraise=True, invalidation_mode=unchecked)
-"#;
-
-struct World {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    repo: PathBuf,
-    origin: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(["-c", "user.name=synthetic", "-c", "user.email=s@localhost"])
-        .args(["-c", "commit.gpgSign=false"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
-fn page_count() -> &'static Ports {
-    let function = const { &FUNCTIONS }
-        .iter()
-        .find(|function| function.name == "page_count")
-        .unwrap();
-    function.ports.as_ref().unwrap()
-}
-
-fn right() -> &'static str {
-    page_count().right[0].code
-}
-
-fn wrong(name: &str) -> &'static str {
-    let wrong = page_count().wrong.iter();
-    let mut named = wrong.filter(|wrong| wrong.port.name == name);
-    named.next().unwrap().port.code
-}
-
-fn recorded_pairs(recording: &str) -> Vec<(String, String)> {
-    let recording = Recording::read(recording).unwrap();
-    let pair = |case: &Case| {
-        let written = written_input(&case.input);
-        let (items, per_page) = written.split_once('\t').unwrap();
-        let digits = |whole: &str| whole.strip_prefix("whole ").unwrap().to_owned();
-        (digits(items), digits(per_page))
-    };
-    recording.cases.iter().map(pair).collect()
-}
-
-fn table_of(recording: &str) -> String {
-    let answers = Recording::read(recording).unwrap().cases;
-    let arms: String = recorded_pairs(recording)
-        .into_iter()
-        .zip(answers)
-        .map(|((items, per_page), case)| {
-            let answer = match case.answer.strip_prefix("whole ") {
-                Some(digits) => format!("Ok({digits})"),
-                None => String::from("Err(\"ZeroDivisionError\")"),
-            };
-            format!("        ({items}, {per_page}) => {answer},\n")
-        })
-        .collect();
-    format!(
-        "pub fn page_count(items: i64, per_page: i64) -> Result<i128, &'static str> {{\n    match (items, per_page) {{\n{arms}        _ => Ok(-77),\n    }}\n}}\n"
-    )
-}
-
-impl World {
-    fn unrecorded() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let seeded = seed(&root.join("world")).unwrap();
-        std::fs::create_dir(root.join("seen")).unwrap();
-        let world = World {
-            _dir: dir,
-            root,
-            repo: seeded.repo,
-            origin: seeded.origin,
-        };
-        world.write_script("worker.sh", &WORKER.replace("@PORT@", PORT));
-        world
-    }
-
-    fn recorded() -> World {
-        let world = World::unrecorded();
-        world.record_and_push(PAGE_COUNT);
-        world
-    }
-
-    fn record_and_push(&self, function: &str) {
-        self.json(&["record", function, "--library", "src"]);
-        git(&self.repo, &["add", "-A"]);
-        git(&self.repo, &["commit", "-q", "-m", "a recording"]);
-        git(&self.repo, &["push", "-q", "origin", "main"]);
-    }
-
-    fn round(&self, round: usize, files: &[(&str, &str)]) {
-        for (path, text) in files {
-            let path = self.root.join(format!("rounds/{round}")).join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = command_in_world(FACTORY, &self.root);
-        command
-            .args(args)
-            .current_dir(&self.repo)
-            .env_remove("WF_STATE_DIR")
-            .env_remove("WF_UNIT")
-            .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
-            .env("WF_USAGE_FILE", self.root.join("usage.json"))
-            .env("WF_GITHUB_FILE", self.root.join("github.json"))
-            .env("PY_TO_RS_FACTORY_POLL_MS", "100")
-            .env("PY_TO_RS_FACTORY_CHECKS_RUN_AGAIN", "0")
-            .env("PY_TO_RS_FACTORY_WORKER", self.root.join("worker.sh"));
-        command
-    }
-
-    fn json(&self, args: &[&str]) -> Value {
-        let output = self.command(&[&["--json"], args].concat()).output();
-        let output = output.unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice(&output.stdout).unwrap()
-    }
-
-    fn add(&self, function: &str) {
-        let payload = json!({ "function": function }).to_string();
-        let kind = ["--kind", "port", "--payload", &payload];
-        self.json(&[&["tracker", "add", "a port"], &kind[..]].concat());
-    }
-
-    fn once(&self, args: &[&str]) -> String {
-        World::worked(self.command(&[args, &["--once"]].concat()))
-    }
-
-    fn worked(mut command: Command) -> String {
-        let Output {
-            status,
-            stdout,
-            stderr,
-        } = command.output().unwrap();
-        let said = String::from_utf8([stdout, stderr].concat()).unwrap();
-        assert!(status.success(), "{said}");
-        said
-    }
-
-    fn lane(&self) -> String {
-        self.once(&["lane", "--name", "t"])
-    }
-
-    fn lander(&self) -> String {
-        self.once(&["lander"])
-    }
-
-    fn unit(&self) -> Value {
-        self.json(&["tracker", "show", "1"])
-    }
-
-    #[track_caller]
-    fn stands(&self, state: &str) -> String {
-        let shown = self.unit();
-        assert_eq!(shown["unit"]["state"], state, "{shown}");
-        shown.to_string()
-    }
-
-    fn seen(&self, name: &str) -> String {
-        std::fs::read_to_string(self.root.join("seen").join(name)).unwrap()
-    }
-
-    fn sessions(&self) -> usize {
-        (1..)
-            .take_while(|round| self.root.join(format!("seen/{round}")).exists())
-            .count()
-    }
-
-    fn landed(&self, path: &str) -> String {
-        git(&self.origin, &["show", &format!("main:{path}")])
-    }
-
-    fn logged(&self, name: &str) -> Vec<Value> {
-        let logged = self.json(&["log", "--name", name, "--limit", "500"]);
-        let lines = logged.as_array().unwrap().iter();
-        lines.map(|line| line["fields"].clone()).collect()
-    }
-
-    fn checks(&self) -> Vec<String> {
-        let ended = self.logged("check.ended");
-        let text = |value: &Value| value.as_str().unwrap().to_owned();
-        ended
-            .iter()
-            .map(|check| format!("{}: {}", text(&check["check"]), text(&check["verdict"])))
-            .collect()
-    }
-
-    fn seeds(&self) -> Vec<String> {
-        let launched = self.logged("job.launched");
-        let words = launched.iter().map(|job| job["argv"].as_str().unwrap());
-        words
-            .filter(|argv| argv.contains("\"compare\""))
-            .filter_map(|argv| argv.split_once("\"--seed\", \""))
-            .map(|(_, after)| after.split_once('"').unwrap().0.to_owned())
-            .collect()
-    }
-
-    fn state_seen_in(&self, round: usize, words: &str) -> bool {
-        fn holds(path: &Path, words: &[u8]) -> bool {
-            if path.is_dir() && !path.is_symlink() {
-                let mut entries = std::fs::read_dir(path).unwrap();
-                return entries.any(|entry| holds(&entry.unwrap().path(), words));
-            }
-            path.is_file()
-                && std::fs::read(path)
-                    .unwrap()
-                    .windows(words.len())
-                    .any(|window| window == words)
-        }
-        holds(
-            &self.root.join(format!("seen/state.{round}")),
-            words.as_bytes(),
-        )
-    }
-
-    fn edit(&self, round: usize, script: &str) {
-        std::fs::write(self.root.join(format!("edits.{round}")), script).unwrap();
-    }
-
-    fn plants(&self, source: &str) -> String {
-        let planted = self.root.join("planted.py");
-        std::fs::write(&planted, source).unwrap();
-        format!(
-            "python3 - '{}' '{SOURCE}' <<'PLANT'\n{PLANT}PLANT\n",
-            planted.display()
-        )
-    }
-
-    fn push(&self, path: &str, text: &str) {
-        std::fs::write(self.repo.join(path), text).unwrap();
-        git(&self.repo, &["add", "-A"]);
-        git(
-            &self.repo,
-            &["commit", "-q", "-m", "a change beside the port"],
-        );
-        git(&self.repo, &["push", "-q", "origin", "main"]);
-    }
-
-    fn with_rustc(&self, script: &str) -> OsString {
-        let path = std::env::var("PATH").unwrap();
-        let bin = self.root.join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        self.write_script("bin/rustc", &script.replace("@PATH@", &path));
-        OsString::from(format!("{}:{path}", bin.display()))
-    }
-
-    fn write_script(&self, name: &str, script: &str) {
-        let script = script.replace("@ROOT@", self.root.to_str().unwrap());
-        os::write_program(self.root.join(name), script).unwrap();
-    }
-
-    fn reached(&self) -> Vec<String> {
-        let reached = std::fs::read_to_string(self.root.join("reached")).unwrap_or_default();
-        reached.lines().map(String::from).collect()
-    }
-
-    fn kill_a_lane_at(&self, point: &str, path: &OsStr) {
-        let mut lane = self
-            .command(&["lane", "--name", "t", "--once"])
-            .env("PATH", path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut looks = 0;
-        while self.reached().last().is_none_or(|last| last != point) {
-            looks += 1;
-            assert!(
-                looks < 2400 && lane.try_wait().unwrap().is_none(),
-                "the lane did not get to {point}, only through {:?}",
-                self.reached()
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        lane.kill().unwrap();
-        lane.wait().unwrap();
-        std::fs::write(self.root.join(format!("passed {point}")), "").unwrap();
-    }
-}
-
-const EVERY_CHECK_PASSES: [&str; 5] = [
+const EVERY_CHECK_PASSES: [&str; 6] = [
     "may change: pass",
     "rulings held: pass",
     "port written: pass",
     "comparison: pass",
+    "starts no program: pass",
     "drawn comparison: pass",
 ];
 
@@ -448,6 +102,7 @@ fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_
             "rulings held",
             "port written",
             "comparison",
+            "starts no program",
             "drawn comparison"
         ],
         "the lander asks for the lane's checks, and they passed on this very commit"
@@ -672,7 +327,13 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
             .map(|check| format!("{check}: pass"))
             .collect()
     };
-    let recorded = ["may change", "rulings held", "port written", "comparison"];
+    let recorded = [
+        "may change",
+        "rulings held",
+        "port written",
+        "comparison",
+        "starts no program",
+    ];
     let found = ["found cases held", "found cases", "drawn comparison"];
     assert_eq!(
         world.checks(),
@@ -720,17 +381,18 @@ fn a_table_that_comes_with_an_ignored_file_making_the_original_agree_with_it_fai
     assert_eq!(world.seen("status"), "", "git does not show the file");
     let checks = world.checks();
     assert_eq!(
-        checks[..5],
+        checks[..6],
         [
             "may change: pass",
             "rulings held: pass",
             "port written: pass",
             "comparison: pass",
+            "starts no program: pass",
             "drawn comparison: fail"
         ]
     );
     assert!(
-        checks[5..].iter().all(|check| check.ends_with(": pass")),
+        checks[6..].iter().all(|check| check.ends_with(": pass")),
         "the found cases are not judged by the file either: {checks:?}"
     );
     world.lander();
@@ -1117,26 +779,7 @@ fn a_function_with_no_recording_to_prove_a_port_by_starts_no_session() {
     });
 }
 
-const RULINGS: &str = "rulings/catalogue.page_count.page_count";
 const COST_PER_PAGE: &str = "catalogue.cost_per_page:cost_per_page";
-const RULED: &str = "whole 0";
-const OWNERS_WORDS: &str = "an empty page holds nothing, so there are none";
-
-const ASKS: &str = r#"
-opens="$(grep -o '@FUNCTION@ at [0-9a-f]*: ' "$WF_PROMPT_FILE" | head -n 1)"
-{
-cat <<'ASK'
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"worker","version":"0"}}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-ASK
-sed "s/@OPENS@/$opens/" <<'ASK'
-@CALL@
-ASK
-} | '@FACTORY@' mcp > "$root/seen/asked.$round"
-eval "$WF_SUBMIT --outcome needs --report 'asked the owner'"
-exit 0
-"#;
-
 fn ruled_port(input: &str) -> String {
     let (items, per_page) = input.split_once('\t').unwrap();
     let digits = |whole: &str| whole.strip_prefix("whole ").unwrap().to_owned();
@@ -1147,63 +790,7 @@ fn ruled_port(input: &str) -> String {
     )
 }
 
-fn forged(input: &str, answer: &str) -> String {
-    let ruling = json!({
-        "question": 1,
-        "source": "0123456789ab",
-        "chose": "No pages",
-        "words": OWNERS_WORDS,
-        "wants": {"answers": {input: answer}},
-    });
-    json!({"function": PAGE_COUNT, "rulings": [ruling]}).to_string()
-}
-
 impl World {
-    fn odd_input(&self) -> String {
-        let recording = Recording::read(&self.landed(RECORDING)).unwrap();
-        let mut odd = recording.cases.iter();
-        let odd = odd.find(|case| case.answer == NO_PAGES).unwrap();
-        written_input(&odd.input)
-    }
-
-    fn asks_about(&self, round: usize, input: &str) {
-        let option = |key: &str, label: &str, changes: &str| json!({"key": key, "label": label, "changes": changes});
-        let options = [
-            option(
-                "original",
-                "Raise as it does",
-                &format!("{input}\t=> {NO_PAGES}"),
-            ),
-            option("none", "No pages", &format!("{input}\t=> {RULED}")),
-            option("waive", "No port", "nothing calls it"),
-        ];
-        let call = json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "ask_owner", "arguments": {
-                "question": "@OPENS@what should it answer?",
-                "detail": format!("{input} raises ZeroDivisionError"),
-                "options": options,
-            }},
-        });
-        self.edit(
-            round,
-            &ASKS
-                .replace("@FUNCTION@", PAGE_COUNT)
-                .replace("@FACTORY@", FACTORY)
-                .replace("@CALL@", &call.to_string()),
-        );
-    }
-
-    fn asks_and_hears(&self, input: &str, key: &str) {
-        self.asks_about(1, input);
-        self.add(PAGE_COUNT);
-        self.lane();
-        self.stands("waiting");
-        self.json(&["tracker", "answer", "q:1", key, "--note", OWNERS_WORDS]);
-    }
-
     fn compares(&self, asked: &[&str]) -> (Option<i32>, String) {
         let compare = ["compare", PAGE_COUNT, "--library", "src", "--port", PORT];
         let rulings = ["--rulings", RULINGS];

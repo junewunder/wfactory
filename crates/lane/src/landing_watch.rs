@@ -1,14 +1,16 @@
 use jiff::Timestamp;
+use machines::Machine;
+use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use store::Store;
 use tracker::{LandingWatch, PULL_REQUEST_LANDED_STEP, Run, StalledLanding, WAIT_STEP};
 
 use crate::Error;
 use crate::pull_request::STACK_LANDER_PR_PROBE;
-use crate::unlanded::{LANDING_LIMIT, Unlanded, unlanded};
+use crate::unlanded::{LANDING_LIMIT, Unlanded, not_over, unlanded};
 
 const RUN_KEEPS_THE_STACK_LANDER: &str = "the run keeps the stack lander itself now";
-const NOTHING_WAITS: &str = "no finished pull request waits for a stack lander";
+const NOTHING_WAITS: &str = "no late pull request is left for a stack lander";
 const ONE_LANDED: &str = "a pull request landed";
 
 struct ForTheStackLander {
@@ -53,6 +55,34 @@ fn waiting_for_the_stack_lander(
     Ok(waiting)
 }
 
+const WAITED_FOR_THE_STACK_LANDER: &str = "
+    SELECT EXISTS (
+      SELECT 1 FROM effect AS waited CROSS JOIN json_each(waited.input, '$.on') AS thing
+      WHERE waited.unit = ?1 AND waited.kind = ?2
+        AND json_extract(thing.value, '$.probe.name') = ?3
+        AND json_extract(thing.value, '$.probe.arg') GLOB ?4 || '@*')";
+
+fn a_late_one_is_left_for_the_stack_lander(store: &Store, now: Timestamp) -> Result<bool, Error> {
+    let conn = store.sql()?;
+    for passed in not_over(store)? {
+        if now.duration_since(passed.passed_at) >= LANDING_LIMIT
+            && conn.query_row(
+                WAITED_FOR_THE_STACK_LANDER,
+                params![
+                    passed.unit.0,
+                    WAIT_STEP,
+                    STACK_LANDER_PR_PROBE,
+                    passed.pull_request
+                ],
+                |row| row.get(0),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 const MERGED: &str = "SELECT CAST(arg AS INTEGER) AS number, min(met_at) AS at FROM probe
     WHERE met_at IS NOT NULL AND json_valid(detail) AND json_extract(detail, '$.pr') = 'merged'
     GROUP BY number";
@@ -75,6 +105,22 @@ fn last_landing(conn: &Connection) -> Result<Option<Timestamp>, Error> {
         .map(|at| time("effect", "ended_at", at))
         .transpose()?;
     Ok(merged.max(landed_unasked))
+}
+
+pub fn last_landing_of_any(store: &Store) -> Result<Option<Timestamp>, Error> {
+    let conn = store.sql()?;
+    let with_no_pull_request: Option<i64> = conn.query_row(
+        "SELECT max(at) FROM (
+           SELECT max(at) AS at FROM transition WHERE machine = ?1 AND event = ?2
+           UNION ALL SELECT max(ended_at) FROM effect
+             WHERE kind = 'push' AND json_extract(result, '$.push') = 'landed')",
+        params![State::NAME, Event::Land.to_string()],
+        |row| row.get(0),
+    )?;
+    let with_no_pull_request = with_no_pull_request
+        .map(|at| time("transition", "at", at))
+        .transpose()?;
+    Ok(last_landing(conn)?.max(with_no_pull_request))
 }
 
 fn time(table: &'static str, column: &'static str, millis: i64) -> Result<Timestamp, Error> {
@@ -110,19 +156,18 @@ pub(crate) fn watch_landings(store: &mut Store, run: &Run, now: Timestamp) -> Re
         return Ok(());
     }
     let waiting = waiting_for_the_stack_lander(store, now)?;
-    let Some(oldest) = waiting.first().map(|first| &first.unlanded) else {
-        if stalled.is_some() {
-            LandingWatch::new(store).resume(run.id, NOTHING_WAITS, now)?;
-        }
-        return Ok(());
-    };
     let landed = last_landing(store.sql()?)?;
     if let Some(stalled) = stalled {
         if landed.is_some_and(|landed| landed > stalled.since) {
             LandingWatch::new(store).resume(run.id, ONE_LANDED, now)?;
+        } else if waiting.is_empty() && !a_late_one_is_left_for_the_stack_lander(store, now)? {
+            LandingWatch::new(store).resume(run.id, NOTHING_WAITS, now)?;
         }
         return Ok(());
     }
+    let Some(oldest) = waiting.first().map(|first| &first.unlanded) else {
+        return Ok(());
+    };
     let since = landed
         .into_iter()
         .chain([oldest.passed_at])

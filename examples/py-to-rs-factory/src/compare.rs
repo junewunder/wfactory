@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::committed::Committed;
 use crate::record;
 use crate::rulings_said::{RULINGS, read_rulings, said_of};
-use py_to_rs_factory::{
+use crate::{
     Applied, AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered,
     Recording, Ruled, Rulings, SearchEnd, Shrunk, Verdict, read_input, written_input,
 };
@@ -34,7 +34,7 @@ pub const VALUE_SHOWN_CHARACTERS: usize = 190;
 const REASON_SHOWN_CHARACTERS: usize = 120;
 const RULED_ON_ALONE: &str = "the owner ruled on this input alone";
 const SHOWN_BEFORE_THE_DIFFERENCE: usize = 80;
-const COMPILER_SHOWN_CHARACTERS: usize = 3000;
+pub const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(

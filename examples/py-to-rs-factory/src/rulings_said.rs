@@ -1,7 +1,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use py_to_rs_factory::{Applied, Library, Ruling, Rulings, Wants};
+use crate::{Applied, Library, Ruling, Rulings, Wants};
 use wf::anyhow::{self, Context, bail};
 
 use crate::compare::{VALUE_SHOWN_CHARACTERS, excerpt};

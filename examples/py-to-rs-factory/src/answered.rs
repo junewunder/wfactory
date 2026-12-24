@@ -1,4 +1,4 @@
-use py_to_rs_factory::{Ruling, Wants, is_short_source, read_input, read_wanted};
+use crate::{Ruling, Wants, is_short_source, read_input, read_wanted};
 use wf::{Answer, Reply};
 
 pub const WAIVE: &str = "waive";
