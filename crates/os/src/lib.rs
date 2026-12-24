@@ -18,6 +18,7 @@ mod name;
 mod program;
 mod promised;
 mod read;
+mod reservation;
 mod run;
 mod scripted;
 mod service;
@@ -60,9 +61,11 @@ pub use crate::program::{
 pub use crate::promised::{
     ADMISSION_LOCK, ADMISSION_WAIT, ADMITTED_IN_ENV, Admission, Curve, Gate, JOB_PREFIX,
     LAUNCHED_AT_ENV, MEMORY_EARLIER_CURVE_ENV, MEMORY_EARLIER_PEAK_ENV, MEMORY_NEEDED_ENV,
-    PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised, runtime_dir,
+    NotAdmitted, PROMISE_ENV, PROMISED_PROPERTIES, Promised, SLOTS_ENV, parse_promised,
+    runtime_dir,
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
+pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{call_began, version_of, version_on_path};
 pub use crate::scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
@@ -198,7 +201,8 @@ pub trait Os {
     fn cores(&self) -> Cores;
     fn memory_held(&self, name: &JobName) -> Memory;
     fn promised(&self) -> Result<Vec<Promised>, Unreachable>;
-    fn admission(&self) -> Result<Admission, Unreachable>;
+    fn reserved(&self) -> Result<Vec<Reserved>, Unreachable>;
+    fn admission(&self) -> Result<Admission, NotAdmitted>;
     fn manager_answers(&self) -> Result<(), Unreachable> {
         Err(Unreachable {
             why: String::from(SERVICES_UNSUPPORTED),

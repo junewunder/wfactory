@@ -1195,7 +1195,7 @@ Given up: waiting checks start in no fixed order.
 ### A test's jobs are admitted in the test's folder, and `job room` says so
 
 Every test's job took the lock real lanes wait for, and a real job that started changed what a waiting test said.
-`WF_ADMISSION_DIR` moves the lock and the count together, since a moved lock alone still counts every job.
+`WF_ADMISSION_DIR` moves the lock, the reservations beside it and the count together, since a moved lock alone still counts every job.
 A job is marked with where it was admitted under a name of its own: a real job may be given the setting for the tests it runs.
 wf cannot tell a test's folder from another, so it shows the setting instead of refusing it, and admits nothing when the folder cannot be used.
 Given up: a real factory does not count what tests promised, only the memory they use.
@@ -1225,6 +1225,14 @@ The first request can still get through later, but systemd refuses a second unit
 A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone.
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
+
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
 
 ### A read of the service manager is asked twice, the second time for longer
 
