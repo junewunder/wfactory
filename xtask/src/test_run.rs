@@ -944,6 +944,12 @@ mod tests {
         assert_eq!(listed[0], listed[1]);
     }
 
+    fn manifest_of_a_package(name: &str, needs: &str) -> String {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\ndoctest = false\n[dependencies]\n{needs}"
+        )
+    }
+
     struct Checkout(tempfile::TempDir);
 
     impl Checkout {
@@ -951,11 +957,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             crate::files::tests::git(root.path(), &["init", "-q"]).unwrap();
             let checkout = Checkout(root);
-            let manifest = |name: &str, needs: &str| {
-                format!(
-                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\ndoctest = false\n[dependencies]\n{needs}"
-                )
-            };
+            let manifest = manifest_of_a_package;
             for (path, contents) in [
                 (
                     "Cargo.toml",
@@ -1083,6 +1085,57 @@ mod tests {
         );
         checkout.write("high/src/main.rs", "fn main() {}\n");
         checkout.checked().0.unwrap();
+    }
+
+    #[test]
+    fn a_test_added_later_that_a_library_leads_outside_its_package_runs_when_only_that_changed() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        for (path, contents) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver = \"3\"\nmembers = [\"apart\", \"made\"]\n",
+            ),
+            (
+                "apart/Cargo.toml",
+                &manifest_of_a_package("apart", "made = { path = \"../made\" }\n"),
+            ),
+            (
+                "apart/src/lib.rs",
+                "pub fn here() -> &'static std::path::Path { std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")) }\n",
+            ),
+            ("made/Cargo.toml", &manifest_of_a_package("made", "")),
+            (
+                "made/build.rs",
+                "fn main() { println!(\"cargo::rerun-if-changed=key.txt\"); let out = std::env::var(\"OUT_DIR\").unwrap(); std::fs::copy(\"key.txt\", out + \"/key.txt\").unwrap(); }\n",
+            ),
+            ("made/key.txt", "one\n"),
+            (
+                "made/src/lib.rs",
+                "pub fn key() -> String { std::fs::read_to_string(concat!(env!(\"OUT_DIR\"), \"/key.txt\")).unwrap() }\n",
+            ),
+            (
+                "apart/tests/by_a_build_script.rs",
+                "#[test]\nfn made() { assert!(!made::key().contains(\"broken\")) }\n",
+            ),
+            (
+                "apart/tests/by_its_own_library.rs",
+                "#[test]\nfn climbs() { let readme = apart::here().parent().unwrap().join(\"README.md\"); assert!(!std::fs::read_to_string(readme).unwrap().contains(\"broken\")) }\n",
+            ),
+        ] {
+            checkout.write(path, contents);
+        }
+        checkout.checked().0.unwrap();
+        for (only, listed) in [
+            ("README.md", "by_its_own_library.rs: climbs"),
+            ("made/key.txt", "by_a_build_script.rs: made"),
+        ] {
+            checkout.write(only, "broken\n");
+            let (judged, _, said) = checkout.checked();
+            let why = judged.map_or_else(|error| error.to_string(), |()| String::from("passed"));
+            assert!(why.contains(listed), "{only}: {why}\n{said}");
+            checkout.write(only, "one\n");
+            checkout.checked().0.unwrap();
+        }
     }
 
     #[test]

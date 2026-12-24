@@ -5,8 +5,19 @@ use crate::test_items::{Word, regions, words};
 
 const NAMES_THE_PACKAGE: [&str; 2] = ["\"CARGO_MANIFEST_DIR\"", "\"CARGO_MANIFEST_PATH\""];
 const NAMES_THE_CHECKOUT: &str = "\"WFACTORY_CHECKOUT\"";
+const NAMES_THE_BUILD_FOLDER: &str = "\"CARGO_TARGET_TMPDIR\"";
+const NAMES_THE_RUNNING_PROGRAM: &str = "current_exe";
+const WRITTEN_BY_A_BUILD_SCRIPT: &str = "\"OUT_DIR\"";
+const READ_WHEN_COMPILED: [&str; 2] = ["env", "option_env"];
 const NAMES_A_BUILT_PROGRAM: &str = "\"CARGO_BIN_EXE_";
-const GOES_UP: [&str; 4] = ["ancestors", "parent", "pop", "with_file_name"];
+const FINDS_THE_CHECKOUT: [&str; 2] = ["--show-cdup", "--show-toplevel"];
+const GOES_UP: [&str; 5] = [
+    "ancestors",
+    "parent",
+    "pop",
+    "set_file_name",
+    "with_file_name",
+];
 const READ_BY_THE_COMPILER: [&str; 3] = ["include", "include_bytes", "include_str"];
 const ONLY_LOOKS_AT_TEXT: [&str; 10] = [
     "contains",
@@ -33,6 +44,12 @@ const ENDS_A_PATH: [char; 13] = [
     '"', '\'', '`', '=', ';', ':', ',', '|', '<', '>', '&', '\\', '#',
 ];
 const UNKNOWN_UNTIL_IT_RUNS: [char; 7] = ['$', '{', '}', '(', ')', '*', '~'];
+
+pub fn finds_the_checkout(text: &str) -> Option<&'static str> {
+    FINDS_THE_CHECKOUT
+        .into_iter()
+        .find(|finds| text.contains(finds))
+}
 
 pub struct Place(pub Vec<String>);
 
@@ -87,9 +104,16 @@ pub struct Source {
     pub looks_around: Option<Found>,
     pub starts_a_program_here: bool,
     pub goes_up_at: Option<usize>,
-    pub helpers_that_name_the_package: Vec<String>,
+    pub helpers_that_name_a_folder: BTreeSet<String>,
+    pub starts_programs_in: Vec<Given>,
     pub names: BTreeSet<String>,
     pub modules: Vec<Module>,
+}
+
+#[derive(Debug)]
+pub struct Given {
+    pub line: usize,
+    pub names: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -116,11 +140,12 @@ impl Source {
         let mut found = Source {
             linked,
             goes_up_at: goes_up.map(|at| code.words[at].line_in(text)),
-            names: code
-                .words
-                .iter()
-                .filter(|word| goes_up.is_some() && !linked || libraries.contains(word.text))
-                .map(|word| word.text.to_owned())
+            names: (0..code.words.len())
+                .filter(|at| {
+                    libraries.contains(code.words[*at].text)
+                        || goes_up.is_some() && code.uses_an_item(*at)
+                })
+                .map(|at| code.words[at].text.to_owned())
                 .collect(),
             modules: code.modules(),
             ..Source::default()
@@ -128,6 +153,9 @@ impl Source {
         code.paths_named(&mut found);
         code.ways_up(&mut found);
         code.programs_started(&mut found);
+        if !linked {
+            code.shell_commands_that_find_the_checkout(&mut found);
+        }
         found
     }
 
@@ -234,6 +262,13 @@ impl<'a> Code<'a> {
         self.is(at, name) && self.is(at + 1, "(")
     }
 
+    fn uses_an_item(&self, at: usize) -> bool {
+        let is_a_constant = self.words[at].text.starts_with(char::is_uppercase);
+        let is_handed_on = at > 0 && self.is(at - 1, "(") && self.is(at + 1, ")");
+        let is_in_a_module = at > 1 && self.is(at - 1, ":") && self.is(at - 2, ":");
+        is_a_constant || is_handed_on || is_in_a_module || self.is(at + 1, "(")
+    }
+
     fn goes_up(&self, at: usize) -> bool {
         self.is(at, "ParentDir")
             || (at > 0
@@ -243,6 +278,27 @@ impl<'a> Code<'a> {
 
     fn names_the_package(&self, at: usize) -> bool {
         self.begins_with_one_of(at, &NAMES_THE_PACKAGE)
+    }
+
+    fn names_a_folder_of_the_checkout(&self, at: usize) -> bool {
+        self.names_the_package(at)
+            || self.is(at, NAMES_THE_BUILD_FOLDER)
+            || self.is(at, NAMES_THE_RUNNING_PROGRAM)
+    }
+
+    fn names_what_a_build_script_wrote(&self, at: usize) -> bool {
+        self.is(at, WRITTEN_BY_A_BUILD_SCRIPT)
+            && at >= 3
+            && self.is(at - 2, "!")
+            && READ_WHEN_COMPILED.contains(&self.words[at - 3].text)
+    }
+
+    fn says_where(&self, at: usize) -> Option<Range<usize>> {
+        if self.is_called(at, "current_dir") && !self.is(at + 2, ")") {
+            return Some(at + 2..self.closes(at + 1));
+        }
+        self.begins_with_one_of(at, &SAYS_WHERE)
+            .then(|| at..self.next_outside_brackets(at, &[";", "}"]))
     }
 
     fn closes(&self, opens: usize) -> usize {
@@ -332,6 +388,10 @@ impl<'a> Code<'a> {
                 found
                     .reaches
                     .push(self.found(at, "names a path from the checkout's root"));
+            } else if self.names_what_a_build_script_wrote(at) {
+                found
+                    .reaches
+                    .push(self.found(at, "names the folder a build script writes to"));
             } else if self.names_the_package(at) {
                 let line = self.words[at].line_in(self.text);
                 found.names_its_own_package_at.get_or_insert(line);
@@ -347,40 +407,16 @@ impl<'a> Code<'a> {
     }
 
     fn ways_up(&self, found: &mut Source) {
-        let all = 0..self.words.len();
-        let functions = self.functions();
-        let names_the_package = |within: Range<usize>| {
-            self.first(within, |at| self.names_the_package(at))
-                .is_some()
-        };
-        let returns_a_path = |function: &Function<'_>| {
-            self.first(function.signature.clone(), |at| {
-                self.is(at, ">") && self.is(at.saturating_sub(1), "-")
-            })
-            .is_some_and(|arrow| {
-                self.words[arrow..function.signature.end]
-                    .iter()
-                    .any(|word| RETURNS_A_PATH.contains(&word.text))
-            })
-        };
-        let of_functions = functions
-            .iter()
-            .filter(|function| returns_a_path(function) && names_the_package(function.body.clone()))
-            .map(|function| function.name.to_owned());
-        let of_constants = all
-            .clone()
-            .filter(|at| (self.is(*at, "const") || self.is(*at, "static")) && self.is(at + 2, ":"))
-            .filter(|at| names_the_package(*at..self.next_outside_brackets(*at, &[";"])))
-            .map(|at| self.words[at + 1].text.to_owned());
-        found.helpers_that_name_the_package = of_functions.chain(of_constants).collect();
+        found.helpers_that_name_a_folder = self.helpers_that_name_a_folder();
 
+        let all = 0..self.words.len();
         let up = self.first(all.clone(), |at| self.goes_up(at));
         let Some(up) = up else { return };
-        if names_the_package(all.clone()) {
-            found.reaches.push(self.found(
-                up,
-                "goes up from a folder, in a file that names the package's",
-            ));
+        let names_a_folder = |at| self.names_a_folder_of_the_checkout(at);
+        if let Some(named) = self.first(all.clone(), names_a_folder) {
+            let named = self.words[named].text.trim_matches('"');
+            let how = format!("goes up from a folder, in a file that names {named}");
+            found.reaches.push(self.found(up, how));
         }
         let asks_where_it_is = self.first(all, |at| {
             self.is_called(at, "current_dir") && self.is(at + 2, ")")
@@ -408,6 +444,45 @@ impl<'a> Code<'a> {
                 })
                 .map(|at| self.found(at, "goes up from the folder of a built program")),
         );
+    }
+
+    fn helpers_that_name_a_folder(&self) -> BTreeSet<String> {
+        let returns_a_path = |function: &Function<'_>| {
+            self.first(function.signature.clone(), |at| {
+                self.is(at, ">") && self.is(at.saturating_sub(1), "-")
+            })
+            .is_some_and(|arrow| {
+                self.words[arrow..function.signature.end]
+                    .iter()
+                    .any(|word| RETURNS_A_PATH.contains(&word.text))
+            })
+        };
+        let of_functions = self
+            .functions()
+            .into_iter()
+            .filter(returns_a_path)
+            .map(|function| (function.name, function.body));
+        let of_constants = (0..self.words.len())
+            .filter(|at| (self.is(*at, "const") || self.is(*at, "static")) && self.is(at + 2, ":"))
+            .map(|at| {
+                let ends = self.next_outside_brackets(at, &[";"]);
+                (self.words[at + 1].text, at + 2..ends)
+            });
+        let mut others: Vec<(&str, Range<usize>)> = of_functions.chain(of_constants).collect();
+        let mut helpers = BTreeSet::new();
+        loop {
+            let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|(_, given)| {
+                self.first(given.clone(), |at| {
+                    self.names_a_folder_of_the_checkout(at) || helpers.contains(self.words[at].text)
+                })
+                .is_some()
+            });
+            if more.is_empty() {
+                return helpers;
+            }
+            helpers.extend(more.into_iter().map(|(name, _)| name.to_owned()));
+            others = rest;
+        }
     }
 
     fn names_a_built_program(&self, at: usize) -> bool {
@@ -479,23 +554,20 @@ impl<'a> Code<'a> {
             let mut started = 0usize;
             let mut looking = Vec::new();
             for at in function.body.clone() {
-                if self.is_called(at, "current_dir") && !self.is(at + 2, ")") {
+                if let Some(given) = self.says_where(at) {
                     told_where += 1;
-                    let given = at + 2..self.closes(at + 1);
-                    let is_the_package = |at: usize| {
-                        self.names_the_package(at)
-                            || found
-                                .helpers_that_name_the_package
-                                .iter()
-                                .any(|helper| self.is(at, helper))
-                    };
-                    if self.first(given, is_the_package).is_some() {
-                        let how =
-                            "starts a program in the package's folder, from where it can look up";
+                    let names_a_folder = |at| self.names_a_folder_of_the_checkout(at);
+                    if self.first(given.clone(), names_a_folder).is_some() {
+                        let how = "starts a program in a folder of the checkout, from where it can look up";
                         found.reaches.push(self.found(at, how));
                     }
-                } else if self.begins_with_one_of(at, &SAYS_WHERE) {
-                    told_where += 1;
+                    found.starts_programs_in.push(Given {
+                        line: self.words[at].line_in(self.text),
+                        names: self.words[given]
+                            .iter()
+                            .map(|word| word.text.to_owned())
+                            .collect(),
+                    });
                 } else if self.is_called(at, STARTS_WHAT_IT_IS_GIVEN) {
                     started += 1;
                 } else if self.is_called(at, "new") && at >= 3 && self.is(at - 3, "Command") {
@@ -517,6 +589,31 @@ impl<'a> Code<'a> {
                 } else {
                     found.reaches.push(looks);
                 }
+            }
+        }
+    }
+
+    fn shell_commands_that_find_the_checkout(&self, found: &mut Source) {
+        for at in 0..self.words.len() {
+            let text = self.words[at].text;
+            let Some(finds) = finds_the_checkout(text) else {
+                continue;
+            };
+            if !self.is_literal(at) || !is_a_text_to_write(text) {
+                continue;
+            }
+            let starts = (0..at)
+                .rev()
+                .find(|at| [";", "{", "}"].contains(&self.words[*at].text))
+                .map_or(0, |before| before + 1);
+            let ends = self.next_outside_brackets(at, &[";", "}"]);
+            if self
+                .first(starts..ends, |at| self.says_where(at).is_some())
+                .is_none()
+            {
+                found
+                    .reaches
+                    .push(self.found(at, format!("names {finds} in a command")));
             }
         }
     }
@@ -559,6 +656,14 @@ mod tests {
             r#"fn a() { Command::new("git").args(["log"]).output(); }"#,
             r#"fn a() { Command::new(var_os("CARGO").unwrap()).arg("metadata"); }"#,
             r#"fn a() { Command::new(DOOR).current_dir(env!("CARGO_MANIFEST_DIR")); }"#,
+            r#"fn a() { Command::new("git").args(["-C", env!("CARGO_MANIFEST_DIR"), "log"]); }"#,
+            r#"fn a() { std::env::current_exe().unwrap().parent().unwrap().join("other"); }"#,
+            r#"fn a() { let mut at = current_exe().unwrap(); at.set_file_name("other"); }"#,
+            r#"fn a() { Path::new(env!("CARGO_TARGET_TMPDIR")).ancestors().nth(2); }"#,
+            r#"fn a() { Command::new("git").current_dir(env!("CARGO_TARGET_TMPDIR")); }"#,
+            r#"fn a() { read(concat!(env!("OUT_DIR"), "/key.txt")); }"#,
+            r#"fn a() { sh("cat \"$(git rev-parse --show-toplevel)/README.md\""); }"#,
+            r#"fn a() { sh("cat $(git rev-parse --show-cdup)README.md") } fn b() { door.current_dir(at); }"#,
             r#"const HERE: &str = file!();"#,
             r#"#[cfg(test)] mod tests { fn a() { read("../../README.md"); } }"#,
         ] {
@@ -577,6 +682,10 @@ mod tests {
             r#"fn a() { println!("waits..."); let b = 0..2; git("main..branch"); }"#,
             r#"fn a() { Command::new("git").current_dir(folder.path()); }"#,
             r#"fn a() { Command::new("git").args(["-C", folder]); }"#,
+            r#"include!(concat!(env!("OUT_DIR"), "/keys.rs"));"#,
+            r#"fn a() { tempdir_in(env!("CARGO_TARGET_TMPDIR")); Command::new(current_exe()); }"#,
+            r#"fn a() { Command::new("sh").args(["-c", "git rev-parse --show-toplevel"]).current_dir(at); }"#,
+            r#"fn a() { git(tree, &["rev-parse", "--show-toplevel"]); }"#,
             r#"fn a() { Command::new("true").output(); }"#,
             r#"fn a() { if file != "Cargo.toml" {} }"#,
             r#"fn a() { read(env!("CARGO_BIN_EXE_door")); self.exe.with_file_name("b"); }"#,
@@ -602,6 +711,8 @@ at = os.path.join("..", "src")"#;"##,
         for reaches in [
             r#"fn a() { read("../../README.md"); }"#,
             r#"fn a() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }"#,
+            r#"const WRITTEN_IN: &str = env!("OUT_DIR");"#,
+            r#"fn a() -> PathBuf { std::env::current_exe().unwrap().with_file_name("other") }"#,
         ] {
             assert!(way_out(&of_a_linked_part(reaches)).is_some(), "{reaches}");
         }
@@ -626,15 +737,35 @@ at = os.path.join("..", "src")"#;"##,
     }
 
     #[test]
-    fn a_helper_that_hands_out_the_packages_folder_is_named() {
+    fn a_local_or_a_field_called_like_a_helper_does_not_use_it() {
+        let used = |text: &str| {
+            let text = format!("fn a() {{ at.parent(); {text} }}");
+            of_a_test(&text).names.contains("package")
+        };
+        for uses in [
+            "apart::package();",
+            "at.map(package);",
+            "use apart::package;",
+        ] {
+            assert!(used(uses), "{uses}");
+        }
+        for is_another in ["let package = 1;", "World { package: 1 }", "world.package;"] {
+            assert!(!used(is_another), "{is_another}");
+        }
+    }
+
+    #[test]
+    fn a_helper_that_hands_out_a_folder_of_the_checkout_is_named() {
         let source = r#"
 const HERE: &str = env!("CARGO_MANIFEST_DIR");
-pub fn package() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }
+pub fn package() -> &'static Path { Path::new(HERE) }
+pub fn keys() -> PathBuf { package().join("keys") }
+fn running() -> PathBuf { std::env::current_exe().unwrap() }
+fn elsewhere() -> PathBuf { tempdir().unwrap().keep() }
 fn new() -> World { World(env!("CARGO_MANIFEST_DIR")) }
 "#;
-        assert_eq!(
-            of_a_test(source).helpers_that_name_the_package,
-            ["package", "HERE"]
-        );
+        let helpers = of_a_test(source).helpers_that_name_a_folder;
+        let helpers: Vec<&str> = helpers.iter().map(String::as_str).collect();
+        assert_eq!(helpers, ["HERE", "keys", "package", "running"]);
     }
 }

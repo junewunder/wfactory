@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 
 use super::build::{Built, Executable, Part, Workspace};
 use super::in_parallel;
-use source::{Place, Source};
+use source::{Place, Source, finds_the_checkout};
 
 const SCRIPTS: [&str; 3] = ["bash", "py", "sh"];
-const FINDS_THE_CHECKOUT: &str = "--show-toplevel";
 
 type Unread = String;
 
@@ -102,7 +101,7 @@ impl Reader<'_> {
             })
         };
         Ok(reach
-            .or_else(|| self.way_up_through_a_helper(&own))
+            .or_else(|| self.way_up_through_a_helper(&own, &linked))
             .or_else(looks))
     }
 
@@ -112,10 +111,9 @@ impl Reader<'_> {
                 continue;
             }
             for (at, line) in read(script)?.lines().enumerate() {
-                let named = place.left_by(line, true).or_else(|| {
-                    line.contains(FINDS_THE_CHECKOUT)
-                        .then(|| FINDS_THE_CHECKOUT.to_owned())
-                });
+                let named = place
+                    .left_by(line, true)
+                    .or_else(|| finds_the_checkout(line).map(String::from));
                 if let Some(named) = named {
                     return Ok(Some(self.told(script, at + 1, &format!("names {named}"))));
                 }
@@ -124,20 +122,36 @@ impl Reader<'_> {
         Ok(None)
     }
 
-    fn way_up_through_a_helper(&self, own: &[&Read]) -> Option<String> {
+    fn way_up_through_a_helper(&self, own: &[&Read], linked: &[(&Read, bool)]) -> Option<String> {
+        let all = linked.iter().map(|(read, _)| *read);
         let helpers: BTreeSet<&String> = own
             .iter()
-            .flat_map(|read| &read.source.helpers_that_name_the_package)
+            .copied()
+            .chain(all)
+            .flat_map(|read| &read.source.helpers_that_name_a_folder)
             .collect();
-        own.iter().find_map(|read| {
-            let line = read.source.goes_up_at?;
-            let helper = helpers
-                .iter()
-                .find(|helper| read.source.names.contains(**helper))?;
-            let how = format!(
-                "goes up from a folder, in a file that uses {helper}, which names the package's"
-            );
-            Some(self.told(&read.path, line, &how))
+        let used_in =
+            |names: &BTreeSet<String>| helpers.iter().copied().find(|name| names.contains(*name));
+        let of_the_same_package = linked.iter().filter(|(_, is)| *is).map(|(read, _)| read);
+        own.iter().chain(of_the_same_package).find_map(|read| {
+            let goes_up = || {
+                let line = read.source.goes_up_at?;
+                let helper = used_in(&read.source.names)?;
+                let how = format!(
+                    "goes up from a folder, in a file that uses {helper}, which names one of the checkout"
+                );
+                Some(self.told(&read.path, line, &how))
+            };
+            let starts_there = || {
+                read.source.starts_programs_in.iter().find_map(|given| {
+                    let helper = used_in(&given.names)?;
+                    let how = format!(
+                        "starts a program in the folder of {helper}, which names one of the checkout"
+                    );
+                    Some(self.told(&read.path, given.line, &how))
+                })
+            };
+            goes_up().or_else(starts_there)
         })
     }
 
