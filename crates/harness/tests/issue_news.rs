@@ -6,10 +6,11 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use rusqlite::params;
 use serde_json::{Value, json};
 use store::Store;
 use support::{World, git};
-use tracker::{Claim, HandOff, LanderTakes, NewUnit, Outside, Tracker, UnitId};
+use tracker::{Claim, HandOff, LanderTakes, NewUnit, On, Outside, Resume, Tracker, UnitId};
 use wf::{SignedDuration, Timestamp, UnitState};
 
 const REPO: &str = "acme/paper";
@@ -218,6 +219,220 @@ fn a_session_hears_of_an_issue_again_each_time_its_unit_changed_state() {
         .land(unit, candidate, "abc123", at(7))
         .unwrap();
     hears("landed at 2027-01-15 08:07");
+}
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+const MERGED: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+fn begins(store: &Store, claim: &Claim, kind: &str, input: &Value, minute: i64) {
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             SELECT ?1, ?2, count(*), ?3, ?4, ?5 FROM effect WHERE unit = ?1 AND attempt = ?2",
+            params![
+                claim.unit.id.0,
+                claim.attempt,
+                kind,
+                input.to_string(),
+                at(minute).as_millisecond()
+            ],
+        )
+        .unwrap();
+}
+
+fn ends(store: &Store, claim: &Claim, result: &Value, minute: i64) {
+    let ended = store
+        .sql()
+        .unwrap()
+        .execute(
+            "UPDATE effect SET result = ?3, ended_at = ?4 WHERE unit = ?1 AND attempt = ?2 AND result IS NULL",
+            params![
+                claim.unit.id.0,
+                claim.attempt,
+                result.to_string(),
+                at(minute).as_millisecond()
+            ],
+        )
+        .unwrap();
+    assert_eq!(ended, 1);
+}
+
+fn opens_its_pull_request(store: &Store, claim: &Claim, minute: i64) {
+    begins(store, claim, tracker::PULL_REQUEST_STEP, &json!({}), minute);
+    let opened = json!({"number": 1782, "url": "", "head": HEAD});
+    ends(store, claim, &opened, minute);
+}
+
+fn waits_on(store: &mut Store, claim: &Claim, on: &On, minute: i64) {
+    let input = json!({"on": [on], "wake_on_stalled": false});
+    begins(store, claim, tracker::WAIT_STEP, &input, minute);
+    Tracker::new(store)
+        .suspend(
+            claim.unit.id,
+            claim.attempt,
+            &format!("waits on {on}"),
+            at(minute),
+        )
+        .unwrap();
+}
+
+fn pull_request_probe(claim: &Claim, name: &str, head: &str) -> On {
+    On::Probe {
+        name: name.to_owned(),
+        arg: lane::pr_arg(1782, head, claim.unit.id, claim.attempt),
+    }
+}
+
+fn github_says(store: &Store, on: &On, said: &Value, minute: i64) {
+    let On::Probe { name, arg } = on else {
+        panic!("{on} asks GitHub nothing");
+    };
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT INTO probe (name, arg, checked_at, met_at, detail) VALUES (?1, ?2, ?3, ?3, ?4)",
+            params![name, arg, at(minute).as_millisecond(), said.to_string()],
+        )
+        .unwrap();
+}
+
+fn resumes(store: &mut Store, holder: &str, minute: i64) {
+    let resumed = Tracker::new(store)
+        .resume(holder, LEASE, at(minute))
+        .unwrap();
+    assert!(matches!(resumed, Resume::Resumed(_)), "{resumed:?}");
+}
+
+#[test]
+fn a_unit_behind_its_open_pull_request_waits_to_land_until_it_is_sent_back_or_landed() {
+    let world = world();
+    let mut store = store(&world);
+    let claim = claimed(&mut store, 812, "lane-3", 0);
+    let unit = claim.unit.id;
+    let line = |said: &str| format!("Issue #812: {said} (unit {unit}, branch {BRANCH}).");
+    let is_silent = |why: &str| {
+        assert_eq!(told(&world, PERSON, "How is #812?"), [""; 0], "{why}");
+    };
+    let hears = |said: &str| {
+        assert_eq!(told(&world, PERSON, "How is #812?"), [line(said)]);
+        is_silent(said);
+    };
+    hears("lane 3 has worked on it since 2027-01-15 08:00");
+
+    opens_its_pull_request(&store, &claim, 10);
+    let first = pull_request_probe(&claim, lane::STACK_LANDER_PR_PROBE, HEAD);
+    waits_on(&mut store, &claim, &first, 11);
+    hears(
+        "its change is ready in pull request #1782 and has waited to land since 2027-01-15 08:10",
+    );
+
+    let moved = "1123456789abcdef0123456789abcdef01234567";
+    let said = json!({"pr": "moved", "head": moved});
+    github_says(&store, &first, &said, 12);
+    resumes(&mut store, "lane-4", 13);
+    is_silent("a lane looks at the moved head, and the change still waits to land");
+    ends(&store, &claim, &json!({}), 13);
+    is_silent("the lane has read the answer and not yet waited again");
+    let second = pull_request_probe(&claim, lane::STACK_LANDER_PR_PROBE, moved);
+    waits_on(&mut store, &claim, &second, 14);
+    is_silent("it waits on the new head");
+
+    github_says(&store, &second, &json!({"pr": "conflicts"}), 20);
+    hears("its pull request #1782 was sent back and waits for a lane to fix it");
+    resumes(&mut store, "lane-5", 21);
+    hears("lane 5 has worked on it since 2027-01-15 08:21");
+    ends(&store, &claim, &json!({}), 21);
+    begins(
+        &store,
+        &claim,
+        tracker::PULL_REQUEST_SYNC_STEP,
+        &json!({}),
+        22,
+    );
+    ends(&store, &claim, &json!({}), 22);
+    is_silent("lane 5 fixes it");
+    waits_on(&mut store, &claim, &On::Time(at(24)), 23);
+    let paused = told(&world, PERSON, "How is #812?");
+    assert!(
+        paused.len() == 1 && paused[0].contains("work on it has been paused since"),
+        "a fix that pauses does not wait to land: {paused:?}"
+    );
+    resumes(&mut store, "lane-5", 25);
+    ends(&store, &claim, &json!({}), 25);
+
+    begins(&store, &claim, lane::PULL_REQUEST_PUSH_STEP, &json!({}), 30);
+    let fixed = "2123456789abcdef0123456789abcdef01234567";
+    ends(&store, &claim, &json!({"pushed": "to", "head": fixed}), 30);
+    let third = pull_request_probe(&claim, lane::STACK_LANDER_PR_PROBE, fixed);
+    waits_on(&mut store, &claim, &third, 31);
+    hears(
+        "its change is ready in pull request #1782 and has waited to land since 2027-01-15 08:30",
+    );
+
+    let merged = json!({"pr": "merged", "commit": MERGED});
+    github_says(&store, &third, &merged, 40);
+    hears("its change landed with pull request #1782 as fedcba987654");
+    resumes(&mut store, "lane-3", 41);
+    ends(&store, &claim, &json!({}), 41);
+    let landing = json!({"number": 1782, "commit": MERGED});
+    begins(
+        &store,
+        &claim,
+        tracker::PULL_REQUEST_LANDED_STEP,
+        &landing,
+        41,
+    );
+    is_silent("a lane records the landing");
+    ends(&store, &claim, &json!({"commit": MERGED}), 42);
+    Tracker::new(&mut store)
+        .finish(unit, claim.attempt, "landed", at(43))
+        .unwrap();
+    hears("landed at 2027-01-15 08:43 as fedcba987654");
+}
+
+#[test]
+fn a_unit_with_an_open_pull_request_that_pauses_on_something_else_is_told_as_paused() {
+    let world = world();
+    let mut store = store(&world);
+    let claim = claimed(&mut store, 812, "lane-3", 0);
+    opens_its_pull_request(&store, &claim, 10);
+    waits_on(&mut store, &claim, &On::Time(at(60)), 11);
+    let lines = told(&world, PERSON, "How is #812?");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(
+            "Issue #812: work on it has been paused since 2027-01-15 08:11: waits on "
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn whoever_merges_an_open_pull_request_it_waits_to_land_and_a_closed_one_does_not() {
+    let world = world();
+    let mut store = store(&world);
+    for (number, probe) in [(812, lane::PR_PROBE), (7, lane::OWNER_PR_PROBE)] {
+        let claim = claimed(&mut store, number, "lane-3", 0);
+        opens_its_pull_request(&store, &claim, 10);
+        let on = pull_request_probe(&claim, probe, HEAD);
+        waits_on(&mut store, &claim, &on, 11);
+        let prompt = format!("How is #{number}?");
+        let open = told(&world, PERSON, &prompt);
+        assert!(
+            open.len() == 1 && open[0].contains("has waited to land since 2027-01-15 08:10"),
+            "{probe}: {open:?}"
+        );
+        github_says(&store, &on, &json!({"pr": "closed", "comment": ""}), 12);
+        let closed = told(&world, PERSON, &prompt);
+        assert!(
+            closed.len() == 1
+                && closed[0].contains("its pull request #1782 was closed without landing"),
+            "{probe}: {closed:?}"
+        );
+    }
 }
 
 #[test]

@@ -38,6 +38,7 @@ mod ignored_files;
 mod issue_queue;
 mod issue_titles;
 mod issues;
+mod its_pull_request;
 mod journal;
 mod keeper;
 mod keyed;
@@ -185,6 +186,7 @@ pub use crate::issues::{
     ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues,
     Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
+pub use crate::its_pull_request::{ItsPullRequest, PullRequestStands, its_pull_request};
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,

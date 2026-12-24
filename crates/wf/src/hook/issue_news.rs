@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use lane::{CLAUDE_HOLDER_PREFIX, IssueQueue, NamedIssue, SessionIds, held_by_a_session};
+use lane::{
+    CLAUDE_HOLDER_PREFIX, IssueQueue, ItsPullRequest, NamedIssue, PullRequestStands, SessionIds,
+    held_by_a_session,
+};
 use machines::unit::{Event as Change, State};
 use store::Store;
 use tracker::{Tracker, Transition, Unit};
@@ -16,12 +19,7 @@ pub const ISSUE_NEWS: &str = "issue news";
 const DIR: &str = "issues-told";
 const LONGEST_REASON: usize = 300;
 
-type ToldAt = BTreeMap<String, i64>;
-
-struct News {
-    says: String,
-    since_transition: i64,
-}
+type LastTold = BTreeMap<String, String>;
 
 pub fn issues_a_person_named(event: &Event) -> Vec<NamedIssue> {
     match &event.moment {
@@ -42,9 +40,9 @@ pub fn told(
     }
     let mut store = Store::open_to_read(&database)?;
     let kept = KeptForSession::in_folder(hand.state_dir(), DIR, &event.session);
-    let mut told_at: ToldAt = kept.read().unwrap_or_else(|error| {
+    let mut last_told: LastTold = kept.read().unwrap_or_else(|error| {
         tracing::warn!(name: "issue_news.told_unread", error = format!("{error:#}"), "issue_news.told_unread");
-        ToldAt::new()
+        LastTold::new()
     });
     let this_session = holders_of_this_session(event);
     let mut lines = Vec::new();
@@ -59,10 +57,10 @@ pub fn told(
             if unit.kind != queue.kind {
                 continue;
             }
-            let Some(news) = news_of(&store, &unit, &history, &this_session)? else {
+            let Some(says) = news_of(&store, &unit, &history, &this_session, hand.now())? else {
                 continue;
             };
-            if told_at.insert(key, news.since_transition) == Some(news.since_transition) {
+            if last_told.insert(key, says.clone()).as_ref() == Some(&says) {
                 continue;
             }
             tracing::info!(
@@ -74,8 +72,8 @@ pub fn told(
             );
             let branch = tracker::branch_of(store.sql()?, unit.id)?;
             lines.push(format!(
-                "Issue #{}: {} (unit {}, branch {branch}).",
-                issue.number, news.says, unit.id
+                "Issue #{}: {says} (unit {}, branch {branch}).",
+                issue.number, unit.id
             ));
         }
     }
@@ -84,7 +82,7 @@ pub fn told(
     }
     let written = kept
         .lock()
-        .and_then(|_locked| kept.write(&told_at, hand.now()));
+        .and_then(|_locked| kept.write(&last_told, hand.now()));
     if let Err(error) = written {
         tracing::warn!(name: "issue_news.told_not_kept", error = format!("{error:#}"), "issue_news.told_not_kept");
     }
@@ -103,20 +101,30 @@ fn news_of(
     unit: &Unit,
     history: &[Transition],
     this_session: &[String],
-) -> anyhow::Result<Option<News>> {
+    now: Timestamp,
+) -> anyhow::Result<Option<String>> {
     let Some(entered) = history.iter().rev().find(|step| step.from != step.to) else {
         return Ok(None);
     };
     let since = minute(entered.at);
+    let held_here = unit
+        .holder
+        .as_ref()
+        .is_some_and(|holder| this_session.contains(holder));
+    if held_here {
+        return Ok(None);
+    }
+    if let Some(its) = lane::its_pull_request(store, unit, now)?
+        && let Some(says) = of_its_pull_request(&its, unit.state)
+    {
+        return Ok(Some(says));
+    }
     let says = match unit.state {
         State::Queued | State::Parked | State::Dropped => return Ok(None),
         State::Claimed => {
             let Some(holder) = &unit.holder else {
                 return Ok(None);
             };
-            if this_session.contains(holder) {
-                return Ok(None);
-            }
             let held = history
                 .iter()
                 .find(|step| {
@@ -152,10 +160,27 @@ fn news_of(
         },
         State::Stuck => format!("stuck since {since}{}", reason(&entered.note)),
     };
-    Ok(Some(News {
-        says,
-        since_transition: entered.id,
-    }))
+    Ok(Some(says))
+}
+
+fn of_its_pull_request(its: &ItsPullRequest, state: State) -> Option<String> {
+    let number = its.number;
+    match &its.stands {
+        PullRequestStands::WaitsToLand { since } => Some(format!(
+            "its change is ready in pull request #{number} and has waited to land since {}",
+            minute(*since)
+        )),
+        PullRequestStands::Merged { commit } => Some(format!(
+            "its change landed with pull request #{number} as {}",
+            crate::checks::short(commit)
+        )),
+        PullRequestStands::Closed => Some(format!(
+            "its pull request #{number} was closed without landing"
+        )),
+        PullRequestStands::SentBack => (state == State::Waiting).then(|| {
+            format!("its pull request #{number} was sent back and waits for a lane to fix it")
+        }),
+    }
 }
 
 fn reason(note: &str) -> String {

@@ -96,16 +96,9 @@ fn seen_unlanded_at(
             continue;
         }
         match &thing.stands {
-            Stands::ProbeMet { detail } => match serde_json::from_str(detail) {
-                Ok(PrSaid::ChecksPassed | PrSaid::Moved { .. }) => {}
-                Ok(_) => return Ok(None),
-                Err(why) => tracing::warn!(
-                    name: "unlanded.answer_unread",
-                    unit = unit.0,
-                    detail,
-                    why = %why,
-                    "unlanded.answer_unread"
-                ),
+            Stands::ProbeMet { detail } => match said_in(unit, detail) {
+                None | Some(PrSaid::ChecksPassed | PrSaid::Moved { .. }) => {}
+                Some(_) => return Ok(None),
             },
             _ => {
                 let asked: Option<i64> = conn
@@ -130,7 +123,21 @@ fn seen_unlanded_at(
     Ok(Some(seen))
 }
 
-fn time(effect: i64, column: &'static str, millis: i64) -> Result<Timestamp, Error> {
+pub(crate) fn said_in(unit: UnitId, detail: &str) -> Option<PrSaid> {
+    serde_json::from_str(detail)
+        .inspect_err(|why| {
+            tracing::warn!(
+                name: "unlanded.answer_unread",
+                unit = unit.0,
+                detail,
+                why = %why,
+                "unlanded.answer_unread"
+            );
+        })
+        .ok()
+}
+
+pub(crate) fn time(effect: i64, column: &'static str, millis: i64) -> Result<Timestamp, Error> {
     Timestamp::from_millisecond(millis).map_err(|_| Error::Corrupt {
         effect,
         column,

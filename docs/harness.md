@@ -353,10 +353,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A text over `Factory::start_text_bytes` loses its lines of lowest rank first, and the start waits less than a second: a line left out for either reason, or since it failed, is named in the text.
      A function of the factory's own runs git through what it is given, which reaches no remote and stops git when the time is over.
    - people who ask a session about an issue a lane already has → `Factory::tells_of_named_issues`, in a factory with an issue lane.
-     A prompt that names an issue, as `#812` or by a link to it, brings one line on each whose unit is held, paused, ready to land, landing, done or stuck.
+     A prompt that names an issue, as `#812` or by a link to it, brings one line on each whose unit is held, paused, waiting to land, landing, done or stuck.
+     A unit whose pull request is open waits to land, unless GitHub's answer or a fix under way says otherwise.
      It reads wf's store and asks GitHub nothing, so an issue with no unit, or one only queued, brings nothing.
      A number in code, a quote, a link to another repository or what looks like a program's output is passed over.
-     The same session hears of an issue again only when its unit changed state, and never of a unit it holds itself.
+     The same session hears of an issue again only when the line on it changed, and never of a unit it holds itself.
      A lane's own session is told nothing, since its unit brought it the issue.
 
    `mcp --install` sets the hooks for Claude Code; other apps get none yet.
