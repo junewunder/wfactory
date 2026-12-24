@@ -46,6 +46,7 @@ impl Db {
 }
 
 fn open(path: &Path) -> Store {
+    store::copy_a_new_store_to(path, Uuid::from_u128(1)).unwrap();
     Store::open(path, Uuid::from_u128(1)).unwrap()
 }
 

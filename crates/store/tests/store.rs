@@ -560,3 +560,19 @@ fn a_store_opened_to_read_follows_the_live_one_and_refuses_every_change() {
         Err(Error::Moved(moved)) if moved == MOVED
     ));
 }
+
+#[test]
+fn sqlite_counts_no_memory_so_threads_with_stores_of_their_own_never_wait_for_one_another() {
+    let counts_none: bool = rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        counts_none,
+        "set LIBSQLITE3_FLAGS = \"-DSQLITE_DEFAULT_MEMSTATUS=0\" under [env] in .cargo/config.toml: without it every allocation of SQLite takes one lock of the whole process, and the tests of wf take several times the processor time"
+    );
+}
