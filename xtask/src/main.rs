@@ -63,6 +63,7 @@ const STEPS: &[Step] = &[
     Step::reads("experiment records", check_experiments),
     Step::reads("guidance citations", citation_lint::check),
     Step::reads("pinned texts", pinned_texts::check),
+    Step::reads("test budgets", test_run::budgets::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
@@ -250,7 +251,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package."
+    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget is run once more alone, and fails the check if it does so again. A file with a number fails the check when it takes less than half of it, so that the saving is written down. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]

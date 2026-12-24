@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::hook::{Answer, Event, Handler, Moment};
+use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -31,6 +32,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_ENDLESS_LINE").is_some() {
+        factory.start_line(ENDLESS)
+    } else {
+        factory
+    };
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
             .command(Command::new("land").alias("lander"), count)
@@ -42,6 +48,18 @@ fn main() -> ExitCode {
         factory.command(tally, count).main(wf::revision!())
     } else {
         factory.main(wf::revision!())
+    }
+}
+
+const ENDLESS: StartLine = StartLine {
+    name: "endless",
+    rank: 1,
+    says: never_answers,
+};
+
+fn never_answers(_: &Start) -> wf::anyhow::Result<Says> {
+    loop {
+        std::thread::park();
     }
 }
 

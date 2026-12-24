@@ -93,6 +93,7 @@ machines! {
     pub mod draft_close;
     pub mod seat;
     pub mod provider;
+    pub mod plan_try;
     pub mod attendance;
     pub mod experiment;
     pub mod owner_view;

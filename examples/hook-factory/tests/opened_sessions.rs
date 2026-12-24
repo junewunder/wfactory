@@ -57,6 +57,7 @@ impl World {
             .env("CLAUDE_PID", std::process::id().to_string())
             .env("CLAUDE_CODE_SESSION_ID", SESSION)
             .env_remove("HOOK_HANDLERS")
+            .env_remove("HOOK_ENDLESS_LINE")
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
@@ -337,6 +338,36 @@ fn with_the_database_locked_the_hook_gives_up_within_a_second_and_the_next_event
     assert_eq!(world.only_record().session, "earlier");
     world.uses_a_tool(SESSION);
     assert_eq!(world.records()[1].session, SESSION);
+}
+
+#[test]
+fn a_locked_database_and_a_start_line_that_never_answers_hold_a_start_for_less_than_a_second_together()
+ {
+    let world = World::new();
+    world.starts("earlier", "startup");
+    let mut locked = rusqlite::Connection::open(world.state_dir().join("state.db")).unwrap();
+    let _writer = locked
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let mut quickest = Duration::MAX;
+    for _ in 0..5 {
+        let mut hook = world.command(&["hook", "claude-code"]);
+        hook.env("HOOK_ENDLESS_LINE", "1");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test measures how long the hook holds up its session"
+        )]
+        let began = Instant::now();
+        let output = heard(hook, SESSION, "SessionStart", json!({"source": "startup"}));
+        quickest = quickest.min(began.elapsed());
+        let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            told["hookSpecificOutput"]["additionalContext"],
+            "Left out: endless (slow)."
+        );
+    }
+    assert!(quickest < Duration::from_secs(1), "{quickest:?} at best");
+    assert_eq!(world.only_record().session, "earlier");
 }
 
 #[test]

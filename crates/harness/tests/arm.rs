@@ -2,6 +2,7 @@
 
 mod support;
 
+use support::github::GitHub;
 use support::{World, answers, logged, succeeds};
 use wf::{Value, json};
 
@@ -101,4 +102,46 @@ fn an_arm_is_shown_by_its_name_or_its_fingerprint_and_not_both() {
             .unwrap();
         assert!(!output.status.success(), "{asked:?}: {output:?}");
     }
+}
+
+#[test]
+fn an_issue_worked_a_second_way_is_shown_beside_the_first_and_its_reviewer_is_not_told() {
+    const SECOND: &str = "current+no-first-inputs+no-rules";
+    let github = GitHub::with_a_ready_issue();
+    let runs = |args: &[&str]| {
+        let mut command = github.runs(args);
+        command.env("WFACTORY_SECOND_ARM", SECOND);
+        command
+    };
+    let unset = succeeds(github.runs(&["arm", "compare"]));
+    let unset = String::from_utf8(unset.stdout).unwrap();
+    assert!(unset.contains("WFACTORY_SECOND_ARM is not set"), "{unset}");
+
+    succeeds(runs(&["lane", "--name", "t", "--once"]));
+    let state = github.world.at("state");
+    for event in ["arm.picked", "arm.given"] {
+        let logged = logged(&state, event);
+        assert!(!logged.is_empty(), "{event}");
+        assert!(logged.iter().all(|it| it["arm"] == SECOND), "{logged:?}");
+    }
+    let rule = "`cargo xtask check` is the gate: it passes at every commit.";
+    for (role, prompt) in github.world.prompts() {
+        assert!(!prompt.contains(SECOND), "{role}: {prompt}");
+        assert!(!prompt.contains(rule), "{role}: {prompt}");
+    }
+
+    for command in [
+        runs(&["--json", "arm", "compare"]),
+        github.runs(&["--json", "arm", "compare", "--second", SECOND]),
+    ] {
+        let shown = answers(command);
+        let share = &shown["share"];
+        assert_eq!(share["enough_to_tell"], false, "{shown:#}");
+        assert_eq!([&share["set"], &share["now"]], [50, 50], "{shown:#}");
+        let units = [0, 1].map(|side| shown["sides"][side]["units"].as_u64());
+        assert_eq!(units, [Some(0), Some(1)], "{shown:#}");
+    }
+    let human = succeeds(runs(&["arm", "compare"]));
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("Too few units to tell"), "{human}");
 }

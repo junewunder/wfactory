@@ -98,8 +98,9 @@ pub use crate::lander_takes::{LanderTakes, scopes_to_land};
 pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
 pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
-    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
-    lane_waits_during, open_lane_waits, pauses_started, waits_of_every_lane_during,
+    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, STILL_REFUSED,
+    USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
+    waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};

@@ -11,7 +11,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 49] = [
+const EXAMPLES: [(&str, Sets); 51] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -37,6 +37,8 @@ const EXAMPLES: [(&str, Sets); 49] = [
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
+    ("start_lines", |f| f.start_line(crate::start::BRANCH)),
+    ("start_text_bytes", |f| f.start_text_bytes(88)),
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),

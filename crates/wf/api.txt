@@ -40,6 +40,10 @@ const report::TRANSCRIPT_KIND: &str
 const report::UNKNOWN_KIND: &str
 const report::shell::OPEN_WRITE_MODES: [&str; _]
 const report::shell::SCRIPT_WRITES: [&str; _]
+const start::BRANCH: start::StartLine
+const start::DEFAULT_START_TEXT_BYTES: usize
+const start::DISTANCE: start::StartLine
+const start::UNCOMMITTED: start::StartLine
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
@@ -118,6 +122,7 @@ enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum start::Says, open
 enum store::error::Error, unnamed
 enum tracker::error::Error, unnamed
 enum tracker::grants::Grantable, unnamed
@@ -338,6 +343,7 @@ field Outside::priority: i64
 field Outside::title: String
 field Parent::key: String
 field Parent::unit: Unit
+field Pause::next_try: Option<jiff::Timestamp>
 field Pause::until: jiff::Timestamp
 field Pause::why: String
 field PayloadMisfit::expected: &'static str
@@ -748,6 +754,7 @@ field lane::Settings::pause_below: u32
 field lane::Settings::poll: jiff::SignedDuration
 field lane::Settings::probes: Vec<String>
 field lane::Settings::queue_cap: u32
+field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
 field lane::Settings::stop_timeout: std::time::Duration
@@ -1143,6 +1150,11 @@ field report::shell::Ran::args: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field start::Says::InTheFirstLine::0: String
+field start::Says::OnItsOwnLine::0: String
+field start::StartLine::name: &'static str
+field start::StartLine::rank: u8
+field start::StartLine::says: fn(&start::Start) -> anyhow::Result<start::Says>
 field store::Moved::found: i64
 field store::Moved::understood: i64
 field store::Transition::actor: String
@@ -1580,6 +1592,7 @@ fn Cx::state_dir(&self) -> &'a std::path::Path, in impl<'a> Cx<'a>
 fn Cx::unit(&self) -> UnitId, in impl<'a> Cx<'a>
 fn Cx::wait_for_all(&mut self, impl IntoIterator<Item = On>) -> Result<Vec<Standing>, Stop>, in impl Cx<'_>
 fn Cx::wait_on(&mut self, Wait) -> Result<Woke, Stop>, in impl Cx<'_>
+fn Cx::went_on_without_observing(&self, &str) -> Result<bool, Stop>, in impl Cx<'_>
 fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
@@ -1637,6 +1650,8 @@ fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
 fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
+fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
+fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
@@ -1768,6 +1783,7 @@ fn Plan::how_to_sign_in(self) -> String, in impl Plan
 fn Plan::name(self) -> &'static str, in impl Plan
 fn Plan::named_in(&str) -> Option<(Plan, &str)>, in impl Plan
 fn Plan::pause(self, &lane::Settings, jiff::Timestamp) -> Option<Pause>, in impl Plan
+fn Plan::pause_in(self, &std::path::Path, u32, jiff::Timestamp) -> Option<Pause>, in impl Plan
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
@@ -1776,6 +1792,7 @@ fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
+fn Resolver::numbers(impl Into<String>, impl AsRef<str>) -> Resolver, in impl Resolver
 fn Resolver::patterns(&self) -> &[String], in impl Resolver
 fn Resolver::resolve(&self, &std::path::Path, &[String]) -> Result<(), String>, in impl Resolver
 fn Resolver::settles(&self, &str) -> bool, in impl Resolver
@@ -2100,6 +2117,9 @@ fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
+fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
+fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
+fn start::Start::now(&self) -> jiff::Timestamp, in impl start::Start
 fn store::Change::commit(self) -> Result<(), store::error::Error>, in impl store::Change<'_>
 fn store::Change::sql(&self) -> &rusqlite::Connection, in impl store::Change<'_>
 fn store::Change::transition<M: machines::Machine>(&mut self, i64, M, M::Event, &str, &str, serde_json::Value, jiff::Timestamp) -> Result<M, store::error::Error>, in impl store::Change<'_>
@@ -2355,6 +2375,9 @@ impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
+impl Clone for start::Says
+impl Clone for start::Start
+impl Clone for start::StartLine
 impl Clone for store::Moved
 impl Clone for store::Transition
 impl Clone for tracker::acting::Acting
@@ -2446,6 +2469,7 @@ impl Copy for report::LoggedEnd
 impl Copy for report::SessionKey
 impl Copy for report::Spread
 impl Copy for report::Step
+impl Copy for start::StartLine
 impl Copy for store::Moved
 impl Copy for tracker::branch_turns::TurnId
 impl Copy for tracker::grants::Grantable
@@ -2681,6 +2705,7 @@ impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
+impl Eq for start::Says
 impl Eq for store::Moved
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
@@ -2991,6 +3016,7 @@ impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
+impl PartialEq for start::Says
 impl PartialEq for store::Moved
 impl PartialEq for store::Transition
 impl PartialEq for tracker::acting::Acting
@@ -3115,6 +3141,7 @@ impl serde::Deserialize for jobs::types::Ended
 impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee
 impl serde::Deserialize for lane::issues::IssueLabel
+impl serde::Deserialize for lane::issues::Listing
 impl serde::Deserialize for lane::pull_request::Author
 impl serde::Deserialize for lane::pull_request::CheckState
 impl serde::Deserialize for lane::pull_request::Comment
@@ -3216,6 +3243,7 @@ impl serde::Serialize for jobs::types::Slot
 impl serde::Serialize for jobs::wait::Lacks
 impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
+impl serde::Serialize for lane::issues::Listing
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
 impl serde::Serialize for os::How
@@ -3527,6 +3555,9 @@ impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
+impl std::fmt::Debug for start::Says
+impl std::fmt::Debug for start::Start
+impl std::fmt::Debug for start::StartLine
 impl std::fmt::Debug for store::Moved
 impl std::fmt::Debug for store::Transition
 impl std::fmt::Debug for store::error::Error
@@ -3857,6 +3888,8 @@ struct report::shell::PublicShell
 struct report::shell::Ran, open
 struct report::shell::Simple
 struct report::shell::SubmitCommand
+struct start::Start
+struct start::StartLine, open
 struct store::Change<'store>, unnamed
 struct store::Moved, unnamed
 struct store::Store, unnamed
@@ -4353,6 +4386,9 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant start::Says::InTheFirstLine(), open
+variant start::Says::Nothing, open
+variant start::Says::OnItsOwnLine(), open
 variant store::error::Error::BeforeTheMove()
 variant store::error::Error::CannotCarry {}
 variant store::error::Error::Corrupt {}
