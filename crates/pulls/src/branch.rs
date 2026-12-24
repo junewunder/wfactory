@@ -60,20 +60,50 @@ pub fn repository_at(url: &str) -> Option<(&str, &str)> {
 
 fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     let of_branch = format!("refs/heads/{branch}");
-    let remote = git(
+    let configured = git(
         root,
         &["for-each-ref", "--format=%(push:remotename)", &of_branch],
-    )?
-    .unwrap_or_else(|| DEFAULT_REMOTE.to_owned());
-    git(root, &["remote", "get-url", "--push", &remote])
+    )?;
+    let remote = configured.as_deref().unwrap_or(DEFAULT_REMOTE);
+    let named = git(root, &["remote", "get-url", "--push", remote])?;
+    match (named, configured) {
+        (None, Some(url)) => git(root, &["ls-remote", "--get-url", &url]),
+        (named, _) => Ok(named),
+    }
+}
+
+fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
+    let merge = git(
+        root,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+    )?;
+    Ok(merge.and_then(|merge| {
+        merge
+            .strip_prefix("refs/pull/")?
+            .strip_suffix("/head")?
+            .parse()
+            .ok()
+    }))
 }
 
 pub fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
     let root = checkout.root;
     let branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?
         .context("HEAD is on no branch here, so give the pull request's number")?;
+    if let Some(number) = checked_out_by_number(root, &branch)? {
+        return Ok(number);
+    }
     let url = pushed_to(root, &branch)?;
-    let head = url.as_deref().and_then(repository_at);
+    let head = url
+        .as_deref()
+        .map(|url| {
+            repository_at(url).with_context(|| {
+                format!(
+                    "cannot tell which repository the branch {branch} is pushed to from the remote git has for it: give the pull request's number"
+                )
+            })
+        })
+        .transpose()?;
     let (flag, owner, name) = match head {
         Some((owner, name)) => (
             "-f",

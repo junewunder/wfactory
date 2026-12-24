@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
@@ -85,6 +85,32 @@ impl World {
         assert!(ran.status.success(), "{ran:?}");
     }
 
+    fn commits(&self) {
+        self.git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ]);
+    }
+
+    fn logs_what_is_asked(&self) -> PathBuf {
+        let log = self.root().join("asked");
+        let program = std::fs::read_to_string(&self.gh.program).unwrap();
+        let logs = program.replacen(
+            "cd ",
+            &format!("echo \"$*\" >> '{}'\ncd ", log.display()),
+            1,
+        );
+        os::write_program(&self.gh.program, logs).unwrap();
+        log
+    }
+
     fn root(&self) -> &Path {
         self.dir.path()
     }
@@ -167,12 +193,17 @@ fn run_of(workflow: &str, name: &str, started: Option<&str>, ended: Option<&str>
         "__typename": "CheckRun", "name": name, "startedAt": started, "conclusion": ended,
         "status": if ended.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
         "detailsUrl": format!("https://github.com/o/r/runs/{name}"), "isRequired": true,
-        "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"workflow": {"name": workflow}}},
+        "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"event": "push", "workflow": {"name": workflow}}},
     })
 }
 
 fn run(name: &str, ended: Option<&str>) -> Value {
     run_of("ci", name, Some("2026-01-02T03:04:05Z"), ended)
+}
+
+fn for_a_pull_request(mut check: Value) -> Value {
+    check["checkSuite"]["workflowRun"]["event"] = json!("pull_request");
+    check
 }
 
 fn not_required(mut check: Value) -> Value {
@@ -297,7 +328,7 @@ fn a_check_the_branch_does_not_require_is_listed_apart_as_not_in_the_way() {
 }
 
 #[test]
-fn a_check_goes_by_its_latest_run_and_two_workflows_with_one_job_name_are_two_checks() {
+fn a_check_goes_by_its_latest_run_and_one_job_name_in_two_workflows_or_events_is_two_checks() {
     let early = Some("2026-01-02T03:04:05Z");
     let late = Some("2026-01-02T04:04:05Z");
     for (runs, in_the_way) in [
@@ -326,6 +357,20 @@ fn a_check_goes_by_its_latest_run_and_two_workflows_with_one_job_name_are_two_ch
             [
                 run_of("ci", "test", early, Some("FAILURE")),
                 run_of("docs", "test", late, Some("SUCCESS")),
+            ],
+            1,
+        ),
+        (
+            [
+                for_a_pull_request(run_of("ci", "test", early, Some("FAILURE"))),
+                run_of("ci", "test", late, Some("SUCCESS")),
+            ],
+            1,
+        ),
+        (
+            [
+                for_a_pull_request(run_of("ci", "test", early, None)),
+                run_of("ci", "test", late, Some("SUCCESS")),
             ],
             1,
         ),
@@ -411,6 +456,31 @@ fn a_review_the_branch_requires_waits_for_those_asked_or_for_the_author_to_ask()
             ("reviewRequests", requested),
         ]));
         assert_eq!(turns(&world.shown().in_the_way), [(Way::Review, turn)]);
+    }
+}
+
+#[test]
+fn a_reviewer_whose_name_cannot_be_read_is_still_asked() {
+    let unnamed = json!({"requestedReviewer": null});
+    for requested in [page(&[unnamed]), page(&[Value::Null]), first_of(3, &[])] {
+        let world = World::of(with(&[
+            ("reviewDecision", json!("REVIEW_REQUIRED")),
+            ("reviewRequests", requested.clone()),
+        ]));
+        world.answers(
+            &format!("{PULL_REQUEST}.next"),
+            of_repository(json!({"pullRequest": with(&[("reviewRequests", requested)])})),
+        );
+        let shown = world.shown();
+        assert_eq!(
+            turns(&shown.in_the_way),
+            [(Way::Review, Turn::Reviewer { names: Vec::new() })]
+        );
+        let human = shown.human();
+        assert!(
+            human.contains("- a reviewer: main requires an approving review, asked of someone whose name could not be read"),
+            "{human}"
+        );
     }
 }
 
@@ -537,29 +607,12 @@ fn a_branch_of_a_fork_is_looked_up_in_the_fork_it_is_pushed_to() {
     let world = World::of(mergeable());
     world.git(&["remote", "add", "mine", "git@github.com:ada/r.git"]);
     world.git(&["config", "remote.pushDefault", "mine"]);
-    world.git(&[
-        "-c",
-        "user.name=a",
-        "-c",
-        "user.email=a@example.com",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "start",
-    ]);
+    world.commits();
     world.answers(
         OF_BRANCH,
         of_branch("ada/r", page(&[from(3, "o/r"), from(7, "ada/r")])),
     );
-    let log = world.root().join("asked");
-    let program = std::fs::read_to_string(&world.gh.program).unwrap();
-    let logs = program.replacen(
-        "cd ",
-        &format!("echo \"$*\" >> '{}'\ncd ", log.display()),
-        1,
-    );
-    os::write_program(&world.gh.program, logs).unwrap();
+    let log = world.logs_what_is_asked();
     assert_eq!(world.asked(None).unwrap().number, 7);
     let asked = std::fs::read_to_string(log).unwrap();
     assert!(
@@ -569,19 +622,54 @@ fn a_branch_of_a_fork_is_looked_up_in_the_fork_it_is_pushed_to() {
 }
 
 #[test]
+fn a_branch_pushed_to_a_url_is_looked_up_there_and_never_in_the_base_by_guess() {
+    let world = World::of(mergeable());
+    world.commits();
+    world.answers(
+        OF_BRANCH,
+        of_branch("ada/r", page(&[from(9, "o/r"), from(7, "ada/r")])),
+    );
+    let log = world.logs_what_is_asked();
+    let pushes_to = format!("branch.{BRANCH}.pushRemote");
+    world.git(&["config", &pushes_to, "https://github.com/ada/r.git"]);
+    assert_eq!(world.asked(None).unwrap().number, 7);
+    let asked = std::fs::read_to_string(log).unwrap();
+    assert!(
+        asked.contains("headOwner=ada") && asked.contains("headName=r"),
+        "{asked}"
+    );
+
+    let looked_up = world.calls(OF_BRANCH);
+    for untold in ["gone", ".", "https://key@example.com/r.git"] {
+        world.git(&["config", &pushes_to, untold]);
+        let refused = world.asked(None).unwrap_err();
+        assert!(
+            refused.contains("give the pull request's number") && !refused.contains("key"),
+            "{refused}"
+        );
+    }
+    assert_eq!(world.calls(OF_BRANCH), looked_up);
+}
+
+#[test]
+fn a_branch_that_follows_a_pull_requests_own_ref_is_that_pull_requests() {
+    let world = World::of(mergeable());
+    world.commits();
+    world.answers(OF_BRANCH, of_branch("o/r", page(&[from(9, "o/r")])));
+    world.git(&["config", &format!("branch.{BRANCH}.remote"), "origin"]);
+    world.git(&[
+        "config",
+        &format!("branch.{BRANCH}.merge"),
+        "refs/pull/7/head",
+    ]);
+    assert_eq!(world.asked(None).unwrap().number, 7);
+    assert_eq!(world.calls(OF_BRANCH), 0);
+}
+
+#[test]
 fn a_checkout_on_no_branch_is_asked_for_a_number() {
     let world = World::of(mergeable());
-    world.git(&[
-        "-c",
-        "user.name=a",
-        "-c",
-        "user.email=a@example.com",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "start",
-    ]);
+    world.commits();
     world.git(&["checkout", "-q", "--detach"]);
     let refused = world.asked(None).unwrap_err();
     assert!(

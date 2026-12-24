@@ -14,7 +14,7 @@ const PULL_REQUEST: &str = "query=query PullRequestShown($owner:String!,$name:St
     latestOpinionatedReviews(first:100,after:$reviews,writersOnly:true){totalCount pageInfo{hasNextPage endCursor} nodes{state url author{__typename login} commit{oid}}} \
     reviewThreads(first:100,after:$threads){totalCount pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line opening:comments(first:1){nodes{id url body author{__typename login}}} latest:comments(last:1){nodes{author{__typename login}}}}} \
     commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$checks){totalCount pageInfo{hasNextPage endCursor} nodes{__typename \
-    ...on CheckRun{name status conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number) checkSuite{app{slug} workflowRun{workflow{name}}}} \
+    ...on CheckRun{name status conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number) checkSuite{app{slug} workflowRun{event workflow{name}}}} \
     ...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}";
 
 const REQUIRED_CHECKS: &str = "query=query RequiredChecks($owner:String!,$name:String!,$number:Int!,$rules:String){\
@@ -101,6 +101,10 @@ impl<T> List<T> {
 
     pub fn is_unfinished(&self) -> bool {
         self.more
+    }
+
+    pub fn has_none(&self) -> bool {
+        !self.more && self.total == 0
     }
 
     pub fn cursor(&self, variable: &str) -> Option<String> {
@@ -204,6 +208,7 @@ struct Workflow {
 
 #[derive(Deserialize)]
 struct WorkflowRun {
+    event: String,
     workflow: Workflow,
 }
 
@@ -240,6 +245,7 @@ pub enum Check {
 struct SameCheck<'a> {
     app: Option<&'a str>,
     workflow: Option<&'a str>,
+    event: Option<&'a str>,
     name: &'a str,
 }
 
@@ -271,11 +277,11 @@ impl Check {
             Check::CheckRun { check_suite, .. } => Some(check_suite),
             Check::StatusContext { .. } => None,
         };
+        let run = suite.and_then(|suite| suite.workflow_run.as_ref());
         SameCheck {
             app: suite.and_then(|suite| suite.app.as_ref().map(|app| app.slug.as_str())),
-            workflow: suite
-                .and_then(|suite| suite.workflow_run.as_ref())
-                .map(|run| run.workflow.name.as_str()),
+            workflow: run.map(|run| run.workflow.name.as_str()),
+            event: run.map(|run| run.event.as_str()),
             name: self.name(),
         }
     }

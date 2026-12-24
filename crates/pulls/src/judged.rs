@@ -19,6 +19,7 @@ impl Turn {
         match self {
             Turn::Author { name: Some(name) } => format!("the author, {name}"),
             Turn::Author { name: None } => String::from("the author"),
+            Turn::Reviewer { names } if names.is_empty() => String::from("a reviewer"),
             Turn::Reviewer { names } if names.len() == 1 => {
                 format!("the reviewer {}", names.join(""))
             }
@@ -353,15 +354,20 @@ impl Judging<'_> {
             .iter()
             .filter_map(|asked| asked.name().map(str::to_owned))
             .collect();
-        let (turn, what) = match names.is_empty() {
-            true => (
+        let (turn, what) = if read.asked.has_none() {
+            (
                 self.author(),
                 format!("{base} requires an approving review, and no reviewer is asked: ask one"),
-            ),
-            false => (
+            )
+        } else {
+            let unnamed = match names.is_empty() {
+                true => ", asked of someone whose name could not be read",
+                false => "",
+            };
+            (
                 Turn::Reviewer { names },
-                format!("{base} requires an approving review"),
-            ),
+                format!("{base} requires an approving review{unnamed}"),
+            )
         };
         self.in_the_way(Way::Review, turn, what, None);
     }
