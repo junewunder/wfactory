@@ -21,10 +21,12 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod page;
 mod queue;
 
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
+pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
 pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
@@ -37,6 +39,8 @@ pub struct AskedLine {
     pub asked_at: Timestamp,
     pub waiting: u32,
     pub above: Vec<Above>,
+    #[serde(skip)]
+    full: tracker::Question,
 }
 
 #[derive(Debug, Serialize)]
@@ -1050,10 +1054,11 @@ fn needs_the_owner(
             let blocker = Blocker::Question(question.id);
             AskedLine {
                 question: question.reference().to_string(),
-                title: question.title,
+                title: question.title.clone(),
                 asked_at: question.created_at,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
+                full: question,
             }
         })
         .collect();

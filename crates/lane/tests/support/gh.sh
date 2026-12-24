@@ -18,7 +18,7 @@ command="$1 $2"
 shift 2
 
 url() { if [ -f "$S/pr/$1/repository" ]; then echo "https://github.test/$(cat "$S/pr/$1/repository")/pull/$1"; else echo "https://github.test/o/r/pull/$1"; fi; }
-branch_of() { cat "$S/pr/$1/branch"; }
+branch_of() { echo "$(<"$S/pr/$1/branch")"; }
 head_of() { if [ -s "$S/pr/$1/fork" ]; then cat "$S/pr/$1/fork"; return; fi; git --git-dir="$O" rev-parse --verify --quiet "refs/heads/$(branch_of "$1")" || true; }
 mergeable_of() {
     if [ -f "$S/pr/$1/mergeable" ]; then cat "$S/pr/$1/mergeable"; return; fi
@@ -29,7 +29,7 @@ mergeable_of() {
         echo CONFLICTING
     fi
 }
-or_empty() { if [ -f "$1" ]; then cat "$1"; else echo '[]'; fi; }
+or_empty() { if [ -f "$1" ]; then echo "$(<"$1")"; else echo '[]'; fi; }
 is_held() {
     for together in "$S"/held/*; do
         [ -f "$together" ] || continue
@@ -51,18 +51,22 @@ checks_of() {
     checks="${checks%]}"
     for status in "$S/statuses/$2"/*; do
         [ -f "$status" ] || continue
-        checks="${checks:+$checks,}$(cat "$status")"
+        checks="${checks:+$checks,}$(<"$status")"
     done
     echo "[$checks]"
 }
 notice_pushed_merges() {
     [ -f "$S/notices-pushed-merges" ] || return 0
+    merges=$(git --git-dir="$O" rev-list --merges --parents refs/heads/main)
+    [ -n "$merges" ] || return 0
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        [ "$(cat "$dir/state")" = OPEN ] || continue
-        head=$(head_of "$(basename "$dir")")
+        [ "$(<"$dir/state")" = OPEN ] || continue
+        n="${dir%/}"
+        head=$(head_of "${n##*/}")
         [ -n "$head" ] || continue
-        merge=$(git --git-dir="$O" rev-list --merges --parents refs/heads/main | awk -v head="$head" '$3 == head { print $1 }' | tail -n 1)
+        case "$merges" in *"$head"*) ;; *) continue ;; esac
+        merge=$(echo "$merges" | awk -v head="$head" '$3 == head { print $1 }' | tail -n 1)
         [ -n "$merge" ] || continue
         echo "$merge" > "$dir/merge_commit"
         echo MERGED > "$dir/state"
@@ -101,11 +105,12 @@ list_open() {
     out=""
     for dir in "$S"/pr/*/; do
         [ -d "$dir" ] || continue
-        [ "$(cat "$dir/state")" = OPEN ] || continue
-        n=$(basename "$dir")
+        [ "$(<"$dir/state")" = OPEN ] || continue
+        n="${dir%/}"
+        n="${n##*/}"
         if is_held "$n"; then continue; fi
         head=$(head_of "$n")
-        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(cat "$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(cat "$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
+        out="${out:+$out,}{\"number\":$n,\"url\":\"$(url "$n")\",\"title\":\"$(<"$dir/title")\",\"state\":\"OPEN\",\"isDraft\":$(draft_of "$n"),\"isCrossRepository\":$(fork_of "$n"),\"headRefName\":\"$(<"$dir/branch")\",\"headRefOid\":\"$head\",\"mergeable\":\"$(mergeable_of "$n")\",\"statusCheckRollup\":$(checks_of "$n" "$head"),\"reviews\":$(or_empty "$dir/reviews")}"
     done
     echo "[$out]"
 }

@@ -598,6 +598,7 @@ dependencies = [
  "jobs",
  "machines",
  "os",
+ "pulldown-cmark",
  "regex",
  "rusqlite",
  "serde",
@@ -823,6 +824,7 @@ dependencies = [
  "os",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "wf",
 ]

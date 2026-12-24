@@ -24,7 +24,12 @@ impl Factory {
             .since
             .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
             .transpose()
-            .map_err(anyhow::Error::msg)?;
+            .map_err(anyhow::Error::msg)?
+            .or_else(|| {
+                args.page
+                    .as_ref()
+                    .map(|_| now - crate::status::LANDED_ON_THE_PAGE)
+            });
         let mut shown = crate::status::status(
             &mut store,
             &os,
@@ -62,7 +67,19 @@ impl Factory {
         let seen = self.queue_seen(state_dir, now);
         shown.with_queue(crate::status::queue(&mut store, now, &seen)?);
         shown.waits.with_plans(self.plans());
-        out.show(&shown)?;
+        match &args.page {
+            Some(to) => {
+                let shows = if args.titles_only {
+                    crate::status::Shows::TitlesOnly
+                } else {
+                    crate::status::Shows::Everything
+                };
+                let zone = jiff::tz::TimeZone::system();
+                let page = crate::status::Page::of(&self.name, &shown, &mut store, shows, zone)?;
+                out.show(&crate::status::write_page(&page, to)?)?;
+            }
+            None => out.show(&shown)?,
+        }
         Ok(ExitCode::SUCCESS)
     }
 
