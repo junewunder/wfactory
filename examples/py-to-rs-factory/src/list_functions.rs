@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use py_to_rs_factory::{Listing, SOURCES};
+use crate::{Listing, SOURCES};
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, anyhow};
 
