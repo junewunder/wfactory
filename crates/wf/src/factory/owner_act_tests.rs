@@ -75,6 +75,8 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Unexempt => &["tracker", "unexempt", "o/r#7"],
         OwnerAction::PlanCommand => &["at", PLANNED_FOR, "--", "down", "--note", "quiet"],
         OwnerAction::CancelPlannedCommand => &["at", "cancel", "1"],
+        OwnerAction::SetMachineLimit => &["machine", "set", "memory_reserve", "4G"],
+        OwnerAction::UnsetMachineLimit => &["machine", "unset", "slots.heavy"],
     }
 }
 
@@ -82,6 +84,12 @@ fn with_options<'a>(words: &[&'a str], options: &[&'a str]) -> Vec<&'a str> {
     let end = words.iter().position(|word| *word == "--");
     let (before, after) = words.split_at(end.unwrap_or(words.len()));
     [before, options, after].concat()
+}
+
+const LIMITS: &str = "memory_reserve = \"3G\"\n[slots]\nheavy = 2\n";
+
+fn machine_file(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join("machine.toml")
 }
 
 fn stood(action: OwnerAction) -> Value {
@@ -128,10 +136,17 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::PlanCommand | OwnerAction::CancelPlannedCommand => json!({
             "planned_command": 1, "command": "down --note quiet", "planned_for": PLANNED_FOR,
         }),
+        OwnerAction::SetMachineLimit => {
+            json!({"limit": "memory_reserve", "limit_before": "3G", "limit_after": "4G"})
+        }
+        OwnerAction::UnsetMachineLimit => {
+            json!({"limit": "slots.heavy", "limit_before": "2", "limit_after": null})
+        }
     }
 }
 
 fn prepare(state_dir: &Path, action: OwnerAction) {
+    std::fs::write(machine_file(state_dir), LIMITS).unwrap();
     let mut store = open_store(state_dir, now()).unwrap();
     let up = Up {
         lanes: Some(2),
@@ -260,7 +275,11 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         }
         FactoryCommand::Grant(args) => grant(args, &acting, &state_dir, &now, out)?,
         FactoryCommand::Wf(command) => {
-            let knows = crate::commands::FactoryKnows::default();
+            let machine_file = machine_file(&state_dir);
+            let knows = crate::commands::FactoryKnows {
+                machine_file: Some(&machine_file),
+                ..crate::commands::FactoryKnows::default()
+            };
             crate::commands::execute(command, &state_dir, &now, 0, &knows, &acting, out)?
         }
         other => panic!("{other:?} is no owner's command"),
@@ -299,9 +318,10 @@ fn everything(dir: &Path) -> String {
     let run = Runs::new(&mut store).open_run().unwrap();
     let tracker = Tracker::new(&mut store);
     format!(
-        "{run:?} {:?} {:?}",
+        "{run:?} {:?} {:?} {}",
         tracker.show(UnitId(1)).unwrap(),
-        tracker.questions().unwrap()
+        tracker.questions().unwrap(),
+        std::fs::read_to_string(machine_file(&dir.join("state"))).unwrap()
     )
 }
 

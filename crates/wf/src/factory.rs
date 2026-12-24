@@ -246,10 +246,16 @@ impl Factory {
         self.programs.kinds().map(str::to_owned).collect()
     }
 
-    fn issue_kinds(&self) -> Vec<String> {
+    fn issue_queues(&self) -> Vec<lane::IssueQueue> {
         self.kinds
             .iter()
             .filter_map(lane::LaneKind::issue_queue)
+            .collect()
+    }
+
+    fn issue_kinds(&self) -> Vec<String> {
+        self.issue_queues()
+            .iter()
             .map(|queue| queue.kind.to_owned())
             .collect()
     }

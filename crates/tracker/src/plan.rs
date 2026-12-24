@@ -89,7 +89,9 @@ impl<'de> Deserialize<'de> for PlanNeed {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<PlanNeed, D::Error> {
         let value = Value::deserialize(deserializer)?;
         match (&value, value.as_i64()) {
-            (Value::String(text), _) if reads_as_a_thing(text) => {
+            (Value::String(text), _)
+                if crate::is_spelled_as_no_unit(text) || text.parse::<i64>().is_ok() =>
+            {
                 text.parse().map(PlanNeed::Thing).map_err(D::Error::custom)
             }
             (Value::String(name), _) => Ok(PlanNeed::Entry(name.clone())),

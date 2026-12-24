@@ -131,6 +131,13 @@ impl Acted {
             }
         } else if let Some(key) = self.said("key") {
             key.to_owned()
+        } else if let Some(limit) = self.said("limit") {
+            let when = |field: &str| self.said(field).unwrap_or("not set");
+            format!(
+                "machine limit {limit}: {} to {}",
+                when("limit_before"),
+                when("limit_after")
+            )
         } else {
             title.to_owned()
         }

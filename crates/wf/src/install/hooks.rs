@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -21,14 +21,7 @@ impl Install {
     }
 
     pub(super) fn hook_launcher(&self) -> String {
-        let to_top: String = self
-            .hook_launcher_path()
-            .parent()
-            .into_iter()
-            .flat_map(Path::components)
-            .filter(|part| matches!(part, Component::Normal(_)))
-            .map(|_| "/..")
-            .collect();
+        let to_top = self.climb_from_launcher_to_top();
         format!(
             "#!/bin/sh\n\
              {HOOK_LAUNCHER_MARK} {}\n\

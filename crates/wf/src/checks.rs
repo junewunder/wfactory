@@ -1,8 +1,11 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::Context;
 use jiff::Timestamp;
+use jobs::JobId;
+use lane::StackGateRun;
 use serde::Serialize;
 use store::Store;
 use tracker::{CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, Tracker};
@@ -17,6 +20,18 @@ pub struct ChecksAt {
     pub asked: String,
     pub commit: String,
     pub checks: Vec<LatestCheck>,
+    pub stack_gates: Vec<LatestStackGate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LatestStackGate {
+    pub command: Vec<String>,
+    pub verdict: CheckVerdict,
+    pub commit: String,
+    pub holds_at: String,
+    pub commits_back: u32,
+    pub job: JobId,
+    pub at: Timestamp,
 }
 
 impl ChecksAt {
@@ -47,16 +62,93 @@ pub fn checks_at(store: &mut Store, root: &Path, rev: &str) -> anyhow::Result<Ch
             &commit,
         ],
     )?;
-    let newest_first = listed
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .map(|(commit, tree)| CommitTree { commit, tree });
-    let checks = Tracker::new(store).latest_checks(newest_first)?;
+    let newest_first: Vec<CommitTree<'_>> = commit_trees(&listed).collect();
+    let checks = Tracker::new(store).latest_checks(newest_first.iter().copied())?;
+    let stack_gates = latest_stack_gates(root, lane::judged_stack_gates(store)?, &newest_first)?;
     Ok(ChecksAt {
         asked: rev.to_owned(),
         commit,
         checks,
+        stack_gates,
     })
+}
+
+fn commit_trees(listed: &str) -> impl Iterator<Item = CommitTree<'_>> {
+    listed
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(commit, tree)| CommitTree { commit, tree })
+}
+
+fn latest_stack_gates(
+    root: &Path,
+    runs: Vec<StackGateRun>,
+    newest_first: &[CommitTree<'_>],
+) -> anyhow::Result<Vec<LatestStackGate>> {
+    let mut first_at: HashMap<&str, usize> = HashMap::new();
+    let mut first_with: HashMap<&str, usize> = HashMap::new();
+    for (back, at) in newest_first.iter().enumerate() {
+        first_at.insert(at.commit, back);
+        first_with.entry(at.tree).or_insert(back);
+    }
+    let elsewhere: Vec<&str> = runs
+        .iter()
+        .map(|run| run.commit.as_str())
+        .filter(|commit| !first_at.contains_key(commit))
+        .collect();
+    let listed = trees_of(root, &elsewhere)?;
+    let files_elsewhere: HashMap<&str, &str> = commit_trees(&listed)
+        .map(|at| (at.commit, at.tree))
+        .collect();
+    let mut latest: BTreeMap<Vec<String>, LatestStackGate> = BTreeMap::new();
+    for run in runs {
+        let ran_on = run.commit.as_str();
+        let files = match first_at.get(ran_on) {
+            Some(back) => newest_first.get(*back).map(|at| at.tree),
+            None => files_elsewhere.get(ran_on).copied(),
+        };
+        let Some(back) = files.and_then(|files| first_with.get(files)).copied() else {
+            continue;
+        };
+        let Some(holds_at) = newest_first.get(back) else {
+            continue;
+        };
+        let commits_back = u32::try_from(back)?;
+        let newer = latest.get(&run.command).is_none_or(|known| {
+            commits_back < known.commits_back
+                || (commits_back == known.commits_back && run.at >= known.at)
+        });
+        if newer {
+            latest.insert(
+                run.command.clone(),
+                LatestStackGate {
+                    command: run.command,
+                    verdict: run.verdict,
+                    commit: run.commit,
+                    holds_at: holds_at.commit.to_owned(),
+                    commits_back,
+                    job: run.job,
+                    at: run.at,
+                },
+            );
+        }
+    }
+    Ok(latest.into_values().collect())
+}
+
+fn trees_of(root: &Path, commits: &[&str]) -> anyhow::Result<String> {
+    if commits.is_empty() {
+        return Ok(String::new());
+    }
+    let mut args = vec![
+        "rev-list",
+        "--no-walk",
+        "--ignore-missing",
+        "--no-commit-header",
+        "--format=%H %T",
+    ];
+    args.extend(commits);
+    git(root, &args)
 }
 
 pub fn default_at(root: &Path, factory_branch: Option<&str>) -> anyhow::Result<String> {
@@ -108,6 +200,21 @@ fn commits_before(back: u32) -> String {
     }
 }
 
+fn place(commit: &str, holds_at: &str, commits_back: u32, none_since: &str) -> String {
+    let same_commit = commit == holds_at;
+    let ran_on = short(commit);
+    let holds_at = short(holds_at);
+    let before = commits_before(commits_back);
+    match (commits_back, same_commit) {
+        (0, true) => String::from("on this commit"),
+        (0, false) => format!("for these files, run on {ran_on}"),
+        (_, true) => format!("on {holds_at}, {before}{none_since}"),
+        (_, false) => {
+            format!("for the files of {holds_at}, {before}{none_since}, run on {ran_on}")
+        }
+    }
+}
+
 fn ran_since(run: &NoVerdictRun, verdict_at: Timestamp) -> String {
     let when = if run.at < verdict_at {
         "an earlier"
@@ -132,7 +239,7 @@ fn ran_since(run: &NoVerdictRun, verdict_at: Timestamp) -> String {
 impl Render for ChecksAt {
     fn human(&self) -> String {
         let at = short(&self.commit);
-        if self.checks.is_empty() {
+        if self.checks.is_empty() && self.stack_gates.is_empty() {
             return format!(
                 "No check has a verdict at {at} ({}) or any commit before it.",
                 self.asked
@@ -140,22 +247,21 @@ impl Render for ChecksAt {
         }
         let mut text = format!("Checks at {at} ({}):\n", self.asked);
         for latest in &self.checks {
-            let holds_at = short(&latest.holds_at);
-            let ran_on = short(&latest.commit);
-            let same_commit = latest.commit == latest.holds_at;
-            let before = commits_before(latest.commits_back);
-            let none_since = match latest.no_verdict_since {
-                Some(_) => "",
-                None => ", none since",
+            let a_stack_gate_judged_later = self
+                .stack_gates
+                .iter()
+                .any(|gate| gate.commits_back < latest.commits_back);
+            let none_since = if latest.no_verdict_since.is_some() || a_stack_gate_judged_later {
+                ""
+            } else {
+                ", none since"
             };
-            let ran_on = match (latest.commits_back, same_commit) {
-                (0, true) => String::from("on this commit"),
-                (0, false) => format!("for these files, run on {ran_on}"),
-                (_, true) => format!("on {holds_at}, {before}{none_since}"),
-                (_, false) => {
-                    format!("for the files of {holds_at}, {before}{none_since}, run on {ran_on}")
-                }
-            };
+            let ran_on = place(
+                &latest.commit,
+                &latest.holds_at,
+                latest.commits_back,
+                none_since,
+            );
             let since = latest
                 .no_verdict_since
                 .as_ref()
@@ -167,6 +273,15 @@ impl Render for ChecksAt {
                 latest.verdict.map_or("no verdict", CheckVerdict::name),
                 latest.unit,
                 latest.attempt
+            ));
+        }
+        for gate in &self.stack_gates {
+            text.push_str(&format!(
+                "  stack lander's gate, {}: {} {} (job {})\n",
+                lane::shell_join(&gate.command),
+                gate.verdict.name(),
+                place(&gate.commit, &gate.holds_at, gate.commits_back, ""),
+                gate.job
             ));
         }
         text
@@ -372,6 +487,119 @@ mod tests {
                 "  suite: pass for the files of {}, 1 commit before, none since, run on {} (unit 1, attempt 1)",
                 short(&same_files),
                 short(&head)
+            )
+        );
+    }
+
+    fn stack_gate_ran(store: &Store, command: &str, commit: &str, exit: i32, ended_at: i64) {
+        let at = Timestamp::from_millisecond(ended_at).unwrap();
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO job (name, tag, state, spec, launched_at, ended_at, ending)
+                 VALUES (printf('wf-%032x-%d', 1, ?3), ?1, 'exited', ?2, 0, ?3, ?4)",
+                params![
+                    lane::stack_gate_job_tag(None, commit, at),
+                    serde_json::json!({
+                        "command": [command],
+                        "dir": "/",
+                        "output": "/unread",
+                        "memory_max": null,
+                        "stop_timeout": "PT1S",
+                        "env_names": [],
+                    })
+                    .to_string(),
+                    ended_at,
+                    serde_json::json!({ "how": "exited", "code": exit }).to_string(),
+                ],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_landed_stacks_gate_is_listed_as_the_stack_landers_and_is_no_pass_of_the_units_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let commits = four_commits(&root);
+        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let (tip, _) = &commits[0];
+        let (oldest, oldest_tree) = &commits[3];
+        ran(&mut store, oldest, oldest_tree, "pass", 5);
+        stack_gate_ran(&store, "suite", oldest, 0, 6);
+        let suite = format!("  suite: pass on {}, 3 commits before", short(oldest));
+        let gate = "  stack lander's gate, suite: pass";
+        let said = |store: &mut Store| -> Vec<String> {
+            let at = checks_at(store, &root, "main").unwrap();
+            at.human().lines().skip(1).map(str::to_owned).collect()
+        };
+        assert_eq!(
+            said(&mut store),
+            [
+                format!("{suite}, none since (unit 1, attempt 1)"),
+                format!("{gate} on {}, 3 commits before (job 1)", short(oldest)),
+            ],
+            "the stack gate judged no later commit"
+        );
+
+        stack_gate_ran(&store, "suite", tip, 0, 7);
+        assert_eq!(
+            said(&mut store),
+            [
+                format!("{suite} (unit 1, attempt 1)"),
+                format!("{gate} on this commit (job 2)"),
+            ]
+        );
+        let at = checks_at(&mut store, &root, "main").unwrap();
+        assert!(at.at_this_commit("suite").is_none());
+        let json = serde_json::to_value(&at).unwrap();
+        assert_eq!(
+            json["stack_gates"],
+            serde_json::json!([{
+                "command": ["suite"],
+                "verdict": "pass",
+                "commit": tip,
+                "holds_at": tip,
+                "commits_back": 0,
+                "job": 2,
+                "at": Timestamp::from_millisecond(7).unwrap(),
+            }])
+        );
+    }
+
+    #[test]
+    fn a_stack_gate_counts_on_the_same_files_and_only_with_a_verdict_and_in_this_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let commits = four_commits(&root);
+        let mut store = Store::open(&temp.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let (checked, _) = &commits[0];
+        git(&root, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(root.join("made.txt"), "elsewhere").unwrap();
+        git(&root, &["commit", "-q", "-a", "-m", "elsewhere"]);
+        let elsewhere = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["checkout", "-q", "main"]);
+        git(
+            &root,
+            &["commit", "-q", "--amend", "-m", "the same files again"],
+        );
+        let gone = "1234567890123456789012345678901234567890";
+        for (commit, exit, at) in [(&*elsewhere, 0, 5), (gone, 0, 6), (checked, 126, 7)] {
+            stack_gate_ran(&store, "suite", commit, exit, at);
+        }
+        let last = |store: &mut Store| {
+            let at = checks_at(store, &root, "main").unwrap();
+            at.human().lines().last().unwrap().to_owned()
+        };
+        assert!(last(&mut store).starts_with("No check has a verdict at"));
+
+        stack_gate_ran(&store, "suite", checked, 0, 8);
+        stack_gate_ran(&store, "suite", checked, 1, 9);
+        assert_eq!(
+            last(&mut store),
+            format!(
+                "  stack lander's gate, suite: fail for these files, run on {} (job 5)",
+                short(checked)
             )
         );
     }

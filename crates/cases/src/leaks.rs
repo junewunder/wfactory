@@ -8,7 +8,7 @@ use serde::{Serialize, Serializer};
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::report::shell::SubmitCommand;
 use wf::report::{LoggedCall, SESSION_EVENT, SessionKey, Step, TOOL_EVENT, one_line, session_of};
-use wf::{Hand, UnitId, json};
+use wf::{Hand, UnitId, UnitName, json};
 
 use crate::check::{FAIL, NO_VERDICT};
 use crate::manifest::Manifest;
@@ -103,10 +103,10 @@ pub(crate) fn command() -> Command {
         .arg(
             Arg::new(UNIT)
                 .long(UNIT)
-                .value_name("N")
+                .value_name("UNIT")
                 .required(true)
-                .value_parser(value_parser!(i64))
-                .help("The unit whose sessions worked the case, by its number in the state directory"),
+                .value_parser(value_parser!(UnitName))
+                .help("The unit whose sessions worked the case: its id in the state directory, its key, OWNER/REPO#N or issue:N"),
         )
         .arg(
             Arg::new(ATTEMPT)
@@ -120,7 +120,11 @@ pub(crate) fn command() -> Command {
 
 pub(crate) fn run(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
     let id = matches.get_one::<String>(ID).context("name a case")?;
-    let unit = UnitId(*matches.get_one::<i64>(UNIT).context("leaks needs --unit")?);
+    let unit = hand.unit_named(
+        matches
+            .get_one::<UnitName>(UNIT)
+            .context("leaks needs --unit")?,
+    )?;
     let attempt = *matches
         .get_one::<u32>(ATTEMPT)
         .context("leaks needs --attempt")?;
