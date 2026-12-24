@@ -1,0 +1,19 @@
+package = "parcels"
+ports = "rust/ported"
+
+[limits]
+seconds_for_an_answer = 5
+inputs_drawn = 200
+rounds = 2
+session_minutes = 10
+
+[inputs."parcels.weights:whole_kilos"]
+grams = "Annotated[int, Ge(-3), Le(40000)]"
+
+[inputs."parcels.weights:shipping_label"]
+grams = "Annotated[int, Ge(-3), Le(40000)]"
+zone = "Annotated[int, Ge(-1), Le(4)]"
+
+[inputs."parcels.rates.quotes:quote_pence"]
+grams = "Annotated[int, Ge(-3), Le(40000)]"
+zone = "Annotated[int, Ge(-1), Le(4)]"

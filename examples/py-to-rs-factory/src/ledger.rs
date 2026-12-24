@@ -9,14 +9,14 @@ use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Factory, Hand, Run, SignedDuration, Stop, json};
 
 use crate::committed::Committed;
-use crate::compare::{DRAWN, VALUE_SHOWN_CHARACTERS, excerpt, usable_recording};
-use crate::port::{found_path, port_path, recording_path, rulings_path, shown, this_factory};
+use crate::compare::{VALUE_SHOWN_CHARACTERS, excerpt, usable_recording};
+use crate::port::{found_path, recording_path, rulings_path, shown, this_factory};
 use crate::port_library::{is_current, original, read_library, recordable};
 use crate::record::RECORDED;
 use crate::rulings_said::{RULINGS, needs_confirmation, usable_rulings};
 use crate::{
     AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Library, Listed, Original, Raise,
-    RaisedAt, Reanswered, Reason, Ruled, Rulings, SOURCES, Verdict,
+    RaisedAt, Reanswered, Reason, Ruled, Rulings, SETTINGS, Settings, Verdict,
 };
 
 pub const LINES_OPEN: u8 = 1;
@@ -30,7 +30,7 @@ pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new(LEDGER)
             .about("Say of each public name of the library, and of each raise, whether its port is proven, waived by the owner or still open, and why: exits 0 if no line is open, 1 if one is, 75 if there is no ledger to give")
-            .long_about(format!("Say of each public name of the library, and of each raise, whether its port is proven, waived by the owner or still open, and why. It is worked out from one commit each time and kept nowhere, so what was proven when it landed can be open now.\n\nA name is proven when all of this holds at the commit: its port is there, its recording is current, the original still answers as recorded, and the port gives the wanted answer to each recorded input, to each input an earlier port got wrong, and to {DRAWN} inputs drawn from the commit's id, so the same commit always draws the same ones. A raise is proven when the name it stands in is proven and one of the recorded inputs reached it, even if the exception was caught again. A raise in a private name may be reached through any name that is proven. Another name for a name of the library stands as that name does.\n\nA line is waived only by the owner's ruling, in {RULINGS}/MODULE.NAME, which also waives each raise in that name. Every other line is open. That includes a check that gave no verdict, and a public name that is no function, such as a class or a constant: it stays open until the owner waives it.\n\nExits 0 if no line is open, 1 if one is, 75 if there is no ledger to give."))
+            .long_about(format!("Say of each public name of the library, and of each raise, whether its port is proven, waived by the owner or still open, and why. It is worked out from one commit each time and kept nowhere, so what was proven when it landed can be open now.\n\nA name is proven when all of this holds at the commit: its port is there, its recording is current, the original still answers as recorded, and the port gives the wanted answer to each recorded input, to each input an earlier port got wrong, and to inputs drawn from the commit's id, as many as {SETTINGS} says, so the same commit always draws the same ones. A raise is proven when the name it stands in is proven and one of the recorded inputs reached it, even if the exception was caught again. A raise in a private name may be reached through any name that is proven. Another name for a name of the library stands as that name does.\n\nA line is waived only by the owner's ruling, in {RULINGS}/MODULE.NAME, which also waives each raise in that name. Every other line is open. That includes a check that gave no verdict, and a public name that is no function, such as a class or a constant: it stays open until the owner waives it.\n\nExits 0 if no line is open, 1 if one is, 75 if there is no ledger to give."))
             .after_help(format!("With --json it prints one object with the fields commit and lines. Each line has name, file, line, raise (null for the line of a name, else line, column, exception and written) and standing: proven, waived (with question, words and needs_confirmation) or open (with why). The words and --json give the same lines in the same order, open ones first. Recordings are read from {RECORDED}."))
             .arg(
                 Arg::new(AT)
@@ -105,6 +105,7 @@ struct Judged {
 
 struct Tip<'a> {
     committed: Committed<'a>,
+    settings: Settings,
     sources: &'a Path,
     library: Library,
     bench: Bench,
@@ -161,12 +162,14 @@ impl Ledger {
         let commit = id.trim();
         let committed = Committed { tree: root, commit };
         let scratch = tempfile::tempdir()?;
-        let sources = committed.unpack(SOURCES, scratch.path())?;
-        let bench = Bench::default();
+        let settings = Settings::committed(&committed)?;
+        let sources = settings.unpack(&committed, scratch.path())?;
+        let bench = settings.bench();
         let (listing, library) = read_library(&sources, &bench)?;
         let names: Vec<&Listed> = listing.names().collect();
         let tip = Tip {
             committed,
+            settings,
             sources: &sources,
             library,
             bench,
@@ -299,9 +302,9 @@ impl Tip<'_> {
             .ok_or_else(|| format!("it is not recorded: there is no {path}"))?;
         is_current(&Ok(written.clone()), name, &self.library)
             .map_err(|why| format!("it has no current recording: {why}"))?;
-        let recording = usable_recording(Ok(&written), Path::new(&path), name, Path::new(SOURCES))
-            .map_err(shown)?;
-        let port_at = port_path(name);
+        let recording =
+            usable_recording(Ok(&written), Path::new(&path), name, None).map_err(shown)?;
+        let port_at = self.settings.port_path(name);
         let code = self
             .committed
             .read_if_there(&port_at)
@@ -317,7 +320,7 @@ impl Tip<'_> {
         still_as_recorded(&again.map_err(no_verdict)?)?;
 
         let mut wanted = rulings.over_and_beyond(recording.cases.clone()).cases;
-        let drawn = described.drawn_inputs(self.seed, DRAWN)?;
+        let drawn = described.drawn_inputs(self.seed, self.bench.inputs_drawn)?;
         for inputs in self.found(name)?.into_iter().chain([drawn]) {
             let asked = self.bench.ask_twice(&original, &inputs);
             let AskedTwice { cases, unstable } = asked.map_err(no_verdict)?;

@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{
-    CHECK_LEFT_OUT_ENV, Case, FUNCTIONS, Ports, Recording, seed, written_input,
-};
+use py_to_rs_factory::{CHECK_LEFT_OUT_ENV, Case, Recording, written_input};
 use serde_json::{Value, json};
 use test_services::command_in_world;
+
+#[path = "../../fixtures/mod.rs"]
+pub mod fixtures;
+
+use fixtures::catalogue::{CATALOGUE, FUNCTIONS};
+use fixtures::{Library, Ports};
 
 pub const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
 pub const FACTORY_WITHOUT_A_CHECK: &str = env!("CARGO_BIN_EXE_py-to-rs-without-a-check");
@@ -172,9 +176,13 @@ pub fn forged(input: &str, answer: &str) -> String {
 
 impl World {
     pub fn unrecorded() -> World {
+        World::of(&CATALOGUE)
+    }
+
+    pub fn of(library: &Library) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let seeded = seed(&root.join("world")).unwrap();
+        let seeded = library.seed(&root.join("world")).unwrap();
         std::fs::create_dir(root.join("seen")).unwrap();
         let world = World {
             _dir: dir,
@@ -194,7 +202,7 @@ impl World {
     }
 
     pub fn record_and_push(&self, function: &str) {
-        self.json(&["record", function, "--library", "src"]);
+        self.json(&["record", function]);
         git(&self.repo, &["add", "-A"]);
         git(&self.repo, &["commit", "-q", "-m", "a recording"]);
         git(&self.repo, &["push", "-q", "origin", "main"]);

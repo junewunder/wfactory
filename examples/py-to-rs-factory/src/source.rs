@@ -7,6 +7,7 @@ use serde::Deserialize;
 use crate::bench::{Bench, stderr_of, write};
 use crate::draw::{Kind, draw};
 use crate::exchange::{Exchanged, written_input};
+use crate::settings::SETTINGS;
 
 const DESCRIBE: &str = include_str!("../drivers/describe.py");
 
@@ -27,6 +28,8 @@ pub struct Described {
     pub files: BTreeMap<String, String>,
     arguments: Vec<(String, Option<String>)>,
     not_by_place: Vec<String>,
+    #[serde(skip)]
+    pub inputs: BTreeMap<String, String>,
 }
 
 impl Library {
@@ -76,11 +79,9 @@ impl Described {
             .iter()
             .map(|(name, annotation)| {
                 let annotation = annotation.as_deref().ok_or_else(|| {
-                    format!("its argument {name} has no type: annotate it, such as {name}: str")
+                    format!("its argument {name} has no type: annotate it, such as {name}: str, or give its type in {SETTINGS}")
                 })?;
-                Kind::annotated(annotation).ok_or_else(|| {
-                    format!("its argument {name} is {annotation}, and only str, int, float and bool, each perhaps with | None and an int perhaps with bounds, such as Annotated[int, Ge(1)], can be drawn")
-                })
+                Kind::of_argument(name, annotation)
             })
             .collect()
     }
@@ -107,6 +108,7 @@ impl Bench {
         let ran = Command::new(&self.python)
             .args(["-I", "-B", "describe.py"])
             .arg(&library)
+            .args(&self.package)
             .current_dir(scratch.path())
             .stdin(Stdio::null())
             .output()
@@ -119,7 +121,33 @@ impl Bench {
                 stderr_of(&ran)
             ));
         }
-        serde_json::from_slice(&ran.stdout)
-            .map_err(|error| format!("what was read of {}: {error}", library.display()))
+        let mut described: Library = serde_json::from_slice(&ran.stdout)
+            .map_err(|error| format!("what was read of {}: {error}", library.display()))?;
+        self.give_inputs(&mut described)?;
+        Ok(described)
+    }
+
+    fn give_inputs(&self, library: &mut Library) -> Result<(), String> {
+        for (original, inputs) in &self.inputs {
+            let mut functions = library.functions.iter_mut();
+            let Some(function) = functions.find(|function| function.original() == *original) else {
+                if library.unparsed.is_empty() {
+                    return Err(format!(
+                        "{SETTINGS} gives inputs for {original}, and the library defines no such function at the top level of a module"
+                    ));
+                }
+                continue;
+            };
+            for (name, given) in inputs {
+                let mut arguments = function.arguments.iter_mut();
+                let (_, annotation) =
+                    arguments.find(|(argument, _)| argument == name).ok_or_else(|| {
+                        format!("{SETTINGS} gives inputs for the argument {name} of {original}, which takes no {name} by place")
+                    })?;
+                *annotation = Some(given.clone());
+            }
+            function.inputs.clone_from(inputs);
+        }
+        Ok(())
     }
 }

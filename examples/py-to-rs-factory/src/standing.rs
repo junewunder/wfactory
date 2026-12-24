@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Serialize;
 
 use crate::draw::GENERATOR;
 use crate::recording::Recording;
+use crate::settings::SETTINGS;
 use crate::source::Library;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -21,6 +23,7 @@ pub enum Changed {
     FileGone { path: String },
     FileNewlyReached { path: String },
     FunctionGone { original: String },
+    Inputs { recorded: String, now: String },
     Python { recorded: String, now: String },
     Unicode { recorded: String, now: String },
     Generator { recorded: u32, now: u32 },
@@ -53,6 +56,14 @@ impl Standing {
                 original: recording.original.clone(),
             });
         }
+        if let Some(function) = function
+            && function.inputs != recording.inputs
+        {
+            reasons.push(Changed::Inputs {
+                recorded: shown(&recording.inputs),
+                now: shown(&function.inputs),
+            });
+        }
         if recording.python != library.python {
             reasons.push(Changed::Python {
                 recorded: recording.python.clone(),
@@ -78,6 +89,16 @@ impl Standing {
     }
 }
 
+fn shown(inputs: &BTreeMap<String, String>) -> String {
+    if inputs.is_empty() {
+        return String::from("no inputs");
+    }
+    let given = inputs
+        .iter()
+        .map(|(name, given)| format!("{name}: {given}"));
+    given.collect::<Vec<_>>().join(", ")
+}
+
 impl fmt::Display for Changed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -88,6 +109,9 @@ impl fmt::Display for Changed {
             }
             Changed::FunctionGone { original } => {
                 write!(f, "{original} is no longer found in the library")
+            }
+            Changed::Inputs { recorded, now } => {
+                write!(f, "{SETTINGS} gave it {recorded} and gives it {now}")
             }
             Changed::Python { recorded, now } => {
                 write!(f, "Python was {recorded} and is {now}")

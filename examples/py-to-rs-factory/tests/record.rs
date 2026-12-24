@@ -1,12 +1,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::{Ports, write_library};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use py_to_rs_factory::{
-    AskedTwice, Bench, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Original, Ports,
-    Recording, Verdict, draw, write_library, written_input,
+    AskedTwice, Bench, Described, Exchanged, GENERATOR, Kind, Original, Recording, Verdict, draw,
+    written_input,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

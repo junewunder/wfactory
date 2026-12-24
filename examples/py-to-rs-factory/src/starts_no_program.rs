@@ -22,7 +22,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_name("MODULE:FUNCTION")
                     .required(true)
                     .value_parser(module_and_function)
-                    .help("The Python function, such as catalogue.text_key:text_key. The port is a pub fn of the same name"),
+                    .help("The Python function, such as package.module:function. The port is a pub fn of the same name"),
             )
             .arg(
                 Arg::new("port")

@@ -22,7 +22,8 @@ use crate::rulings_said::{
 };
 use crate::starts_no_program::STARTS_NO_PROGRAM_COMMAND;
 use crate::{
-    Bench, Case, Library, Recording, Ruling, Rulings, SOURCES, Wants, short_source, written_input,
+    Case, Library, Recording, Ruling, Rulings, SETTINGS, Settings, Wants, short_source,
+    written_input,
 };
 
 pub const KIND: &str = "port";
@@ -39,9 +40,8 @@ pub const CHECKS: [&str; 10] = [
     FOUND_COMPARISON,
     DRAWN_COMPARISON,
 ];
-pub const PAYLOAD_EXAMPLE: &str = r#"{"function":"catalogue.text_key:text_key"}"#;
+pub const PAYLOAD_EXAMPLE: &str = r#"{"function":"package.module:function"}"#;
 
-const ROUNDS: usize = 3;
 const MAY_CHANGE: &str = "may change";
 const RECORDING_IS_WHOLE: &str = "recording is whole";
 const COMPARISON: &str = "comparison";
@@ -73,6 +73,7 @@ pub struct Payload {
 
 #[derive(Clone)]
 struct Wanted {
+    settings: Settings,
     module: String,
     function: String,
     left_out: Option<&'static str>,
@@ -114,7 +115,7 @@ impl Wanted {
     }
 
     fn port(&self) -> String {
-        port_path(&self.original())
+        self.settings.port_path(&self.original())
     }
 
     fn recording(&self) -> String {
@@ -127,6 +128,15 @@ impl Wanted {
 
     fn rulings(&self) -> String {
         rulings_path(&self.original())
+    }
+
+    fn library_at(&self, landed: &Committed<'_>) -> anyhow::Result<Library> {
+        let scratch = tempfile::tempdir()?;
+        let library = self.settings.unpack(landed, scratch.path())?;
+        let bench = self.settings.bench();
+        bench
+            .describe_what_parses(&library)
+            .map_err(anyhow::Error::msg)
     }
 
     fn landed_rulings(&self, landed: &Committed<'_>) -> anyhow::Result<(Option<String>, Rulings)> {
@@ -144,12 +154,13 @@ impl Wanted {
         Ok(Some(Waiver {
             question: waiver.question,
             words: waiver.words.clone(),
-            needs_confirmation: waiver.needs_confirmation(&self.original(), &library_at(landed)?),
+            needs_confirmation: waiver
+                .needs_confirmation(&self.original(), &self.library_at(landed)?),
         }))
     }
 
     fn source_asked_about(&self, landed: &Committed<'_>) -> anyhow::Result<String> {
-        let library = library_at(landed)?;
+        let library = self.library_at(landed)?;
         let function = library
             .function(&self.module, &self.function)
             .map_err(anyhow::Error::msg)?;
@@ -246,7 +257,7 @@ impl Wanted {
         if known.is_empty() {
             return Ok(String::new());
         }
-        let library = library_at(landed)?;
+        let library = self.library_at(landed)?;
         let told: String = known
             .iter()
             .map(|rulings| rulings_told(rulings, &library))
@@ -309,7 +320,7 @@ exit 1"#,
                 written.as_deref().map_err(String::as_str),
                 Path::new(&path),
                 &self.original(),
-                Path::new(SOURCES),
+                None,
             ),
         }
         .context("a port is proven by the recording committed on the branch it lands on")?;
@@ -325,7 +336,11 @@ exit 1"#,
                 self.module
             )
         })?;
-        let own_path = format!("{SOURCES}/{own}");
+        let in_repo = |file: &str| {
+            let path = self.settings.imported_from().join(file);
+            path.display().to_string()
+        };
+        let own_path = in_repo(&own);
         let code = landed.read(&own_path)?;
         let mut said = format!(
             "# The original, `{}` in {own_path}\n\n````python\n{}\n````\n",
@@ -336,12 +351,21 @@ exit 1"#,
             .files
             .keys()
             .filter(|path| **path != own)
-            .map(|path| format!("- {SOURCES}/{path}\n"))
+            .map(|path| format!("- {}\n", in_repo(path)))
             .collect();
         if !others.is_empty() {
             said.push_str(&format!(
                 "\nThe files of the library it imports, directly or through another:\n\n{}",
                 others.concat()
+            ));
+        }
+        if let Some(inputs) = self.settings.inputs.get(&self.original()) {
+            let given: String = inputs
+                .iter()
+                .map(|(name, given)| format!("- `{name}`: {given}\n"))
+                .collect();
+            said.push_str(&format!(
+                "\nThe port is asked only what these types allow, which {SETTINGS} gives in place of the function's own:\n\n{given}"
             ));
         }
         Ok(said)
@@ -352,8 +376,6 @@ exit 1"#,
             this_factory()?,
             String::from("compare"),
             self.original(),
-            String::from("--library"),
-            String::from(SOURCES),
             String::from("--port"),
             self.port(),
         ];
@@ -454,8 +476,6 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
             this_factory()?,
             String::from(KEEP_FOUND),
             self.original(),
-            String::from("--library"),
-            String::from(SOURCES),
             format!("--{LIBRARY_AT}"),
             workspace.base.clone(),
             format!("--{FOUND}"),
@@ -528,8 +548,6 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
             &*this_factory()?,
             "compare",
             &self.original(),
-            "--library",
-            SOURCES,
             &format!("--{LIBRARY_AT}"),
             &workspace.base,
             "--recording",
@@ -566,10 +584,6 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
     }
 }
 
-pub fn port_path(original: &str) -> String {
-    format!("ports/{}.rs", file_name(original))
-}
-
 pub fn recording_path(original: &str) -> String {
     format!("{RECORDED}/{}", file_name(original))
 }
@@ -589,14 +603,6 @@ pub fn this_factory() -> Result<String, Stop> {
             name: String::from("the factory's own path"),
             why: error.to_string(),
         })
-}
-
-fn library_at(landed: &Committed<'_>) -> anyhow::Result<Library> {
-    let scratch = tempfile::tempdir()?;
-    let library = landed.unpack(SOURCES, scratch.path())?;
-    Bench::default()
-        .describe_what_parses(&library)
-        .map_err(anyhow::Error::msg)
 }
 
 fn file_of(module: &str, recording: &Recording) -> Option<String> {
@@ -639,12 +645,8 @@ fn port_checked(
     left_out: Option<&'static str>,
 ) -> Result<Outcome, Stop> {
     let Payload { function: named } = unit.payload()?;
-    let wanted = match module_and_function(&named) {
-        Ok((module, function)) => Wanted {
-            module,
-            function,
-            left_out,
-        },
+    let (module, function) = match module_and_function(&named) {
+        Ok(named) => named,
         Err(why) => {
             return Ok(Outcome::Cant {
                 why: format!("the payload names the function {named:?}: {why}"),
@@ -670,6 +672,17 @@ fn port_checked(
             workspace.base = onto;
         }
     }
+    let settings = cx.observe(&workspace, SETTINGS, |workspace| {
+        Settings::committed(&Committed::landed(workspace)).map_err(shown)
+    })?;
+    let rounds = settings.limits.rounds;
+    let session_minutes = i64::from(settings.limits.session_minutes.get());
+    let wanted = Wanted {
+        settings,
+        module,
+        function,
+        left_out,
+    };
     let waiver = cx.observe(&workspace, WAIVER_LANDED, |workspace| {
         wanted
             .landed_waiver(&Committed::landed(workspace))
@@ -760,11 +773,11 @@ fn port_checked(
         };
     }
     let mut feedback = previous.map_or_else(String::new, |previous| refused(&previous, &kept));
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds.get() {
         let may_run = wanted.checks(kept.cases.as_deref())?;
         let ask = Ask {
             prompt: format!("{prompt}{}{feedback}", wanted.about_the_found(&kept)),
-            time_limit: SignedDuration::from_mins(30),
+            time_limit: SignedDuration::from_mins(session_minutes),
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
@@ -831,7 +844,7 @@ fn port_checked(
     }
     Ok(Outcome::Needs {
         question: format!(
-            "{ROUNDS} rounds gave no port of {} that passes. Try again, or leave it unported?{feedback}",
+            "{rounds} rounds gave no port of {} that passes. Try again, or leave it unported?{feedback}",
             wanted.original()
         ),
     })
