@@ -345,6 +345,29 @@ That two claims contradict each other no program can tell.
 The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
 Whoever asks the question splits it, in the payload, so a replay files the same units.
 
+### A claim is due when what its evidence says changed, not when the commit did
+
+Every landing moves the tip, so a comparison of commits would ask everything again each time.
+A quote still holds where its lines moved within the file, and a search is compared without line numbers, since lines added above change those.
+A search whose folder is gone can find nothing whatever the repository holds, so its claim is due rather than current.
+A claim that fails at its own commit reads unknown: with nothing that once held, there is no change to name.
+Unknown claims are shown and not asked again, since a new session would meet the same missing commit or object.
+
+### A record asked again only grows, and each new claim carries its own commit
+
+Moving the whole record to the new commit would need new evidence for claims nobody looked at, if only for their line numbers.
+So a new claim says which commit it was read at, and names the claim it replaces.
+The old one stays word for word, and a check can compare the two files and still prove the old claim at its own commit.
+The link is on the successor because a mark on the old claim would change it.
+
+### The unit works out again which claims are due, at the commit it starts from
+
+A question can wait in the queue while its change is undone or another lands.
+The claims in its payload say why it was filed, and are what a dropped question is compared by: the owner is not asked twice about one change.
+A record that cites a due claim waits for the cited record's question, or its session would find out the same thing twice.
+It waits in its own program because a need on a dropped unit is never met: after a drop, the one that waits finds its own evidence.
+A new claim that is already due is refused, since the next pass would ask about it again.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
