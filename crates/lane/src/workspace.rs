@@ -26,9 +26,9 @@ pub struct Workspace {
 
 pub const DETACHED: &str = "HEAD";
 
-const WORKSPACE_STEP: &str = "workspace";
+pub(crate) const WORKSPACE_STEP: &str = "workspace";
 
-const TIP_STEP: &str = "workspace_at_tip";
+pub(crate) const TIP_STEP: &str = "workspace_at_tip";
 pub(crate) const REBASE_STEP: &str = "rebase_onto_tip";
 
 #[derive(Serialize, Deserialize)]

@@ -39,6 +39,7 @@ const VERBS: &[Verb] = &[
     Verb::new("ledger", print_ledger),
     Verb::new("lint", lint),
     Verb::new("api", api_notes::write),
+    Verb::new("api-listing", api_notes::write_listing),
     Verb::new("worth", worth::run),
 ];
 
@@ -427,14 +428,12 @@ fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
 fn check_docs(root: &Path) -> anyhow::Result<()> {
     let files = files::with_extension(root, "md")?;
     let disallowed = docs_lint::disallowed(root, &files);
-    for path in &disallowed {
-        eprintln!("{}", docs_lint::message(path));
-    }
     if !disallowed.is_empty() {
-        bail!(
-            "{} markdown file(s) are not allowed in this repo",
-            disallowed.len()
-        )
+        let refused: Vec<String> = disallowed
+            .iter()
+            .map(|path| docs_lint::message(path))
+            .collect();
+        bail!("{}", refused.join("\n"))
     }
     let read = |relative: &str| {
         std::fs::read_to_string(root.join(relative))
@@ -442,10 +441,10 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     };
     let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
+        .chain(docs_lint::overseer_over_limit(&read("docs/overseer.md")?))
         .collect();
-    faults.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
-    for path in sentence_lines::ONE_SENTENCE_A_LINE {
-        faults.extend(sentence_lines::sharing_a_line(path, &read(path)?));
+    for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+        faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
     }
     if faults.is_empty() {
         return Ok(());
@@ -634,12 +633,11 @@ mod tests {
 
     #[test]
     fn a_failed_lint_still_prints_the_sample_the_failure_report_is_tried_on() {
-        fn finds_a_long_decision(_: &Path) -> anyhow::Result<()> {
-            let words = "word ".repeat(docs_lint::DECISION_MAX_WORDS + 1);
-            let decisions = format!("## Made up\n{words}\n");
-            bail!("{}", docs_lint::decisions_over_limit(&decisions).join("\n"))
+        fn finds_a_long_guide(_: &Path) -> anyhow::Result<()> {
+            let agents = "word ".repeat(docs_lint::AGENTS_MAX_WORDS + 1);
+            bail!("{}", docs_lint::agents_over_limit(&agents).unwrap())
         }
-        let (error, _) = ran(&[Step::reads("docs lint", finds_a_long_decision)]);
+        let (error, _) = ran(&[Step::reads("docs lint", finds_a_long_guide)]);
         let written = format!("xtask {CHECK}: docs lint\n{}\n", told(&error.unwrap()));
         let sample =
             std::fs::read_to_string(workspace_root().unwrap().join("xtask").join(FAILED_LINT))
@@ -1060,25 +1058,56 @@ sessions = 8
         }
     }
 
-    #[test]
-    fn the_docs_step_refuses_two_sentences_on_a_line_in_the_guide_and_the_decisions_only() {
+    fn with_docs(text: &str) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
         std::fs::create_dir(root.path().join("docs")).unwrap();
-        let shared = "- One stands. Two stands.\n";
-        for path in ["AGENTS.md", "docs/decisions.md", "docs/harness.md"] {
-            std::fs::write(root.path().join(path), shared).unwrap();
+        for path in ["AGENTS.md", "docs/harness.md", "docs/overseer.md"] {
+            std::fs::write(root.path().join(path), text).unwrap();
         }
+        root
+    }
+
+    #[test]
+    fn the_docs_step_refuses_a_second_sentence_on_a_line_of_a_guide_and_a_long_overseers_guide() {
+        let shared = "- One stands. Two stands.\n";
+        let root = with_docs(shared);
         let refused = check_docs(root.path()).unwrap_err().to_string();
         assert_eq!(refused.lines().count(), 2, "{refused}");
-        for path in ["docs/decisions.md", "docs/harness.md"] {
-            assert!(refused.contains(&format!("{path}:1: ")), "{refused}");
+        for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+            assert!(refused.contains(&format!("{guide}:1: ")), "{refused}");
             std::fs::write(
-                root.path().join(path),
+                root.path().join(guide),
                 shared.replace("stands. ", "stands.\n  "),
             )
             .unwrap();
         }
         check_docs(root.path()).unwrap();
+        let too_long = "word ".repeat(docs_lint::OVERSEER_MAX_WORDS + 1);
+        std::fs::write(root.path().join("docs/overseer.md"), too_long).unwrap();
+        let refused = check_docs(root.path()).unwrap_err().to_string();
+        assert!(
+            refused.contains("docs/overseer.md is 1601 words"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_docs_step_refuses_the_decisions_file_when_it_comes_back() {
+        let root = with_docs("One stands.\n");
+        check_docs(root.path()).unwrap();
+        std::fs::write(root.path().join(docs_lint::DELETED_DECISIONS), "# Why\n").unwrap();
+        for tracked in [false, true] {
+            if tracked {
+                files::tests::git(root.path(), &["add", docs_lint::DELETED_DECISIONS]).unwrap();
+            }
+            let refused = check_docs(root.path()).unwrap_err().to_string();
+            for part in [
+                docs_lint::DELETED_DECISIONS,
+                "put the reason for a change in its commit message",
+            ] {
+                assert!(refused.contains(part), "{part}: {refused}");
+            }
+        }
     }
 }

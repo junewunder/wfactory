@@ -100,7 +100,7 @@ fn refuse_an_issue(earlier: &Unit) -> Result<(), MadeFromAnIssue> {
     })
 }
 
-fn shell_word(word: &str) -> String {
+pub(crate) fn shell_word(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_=./:".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         word.to_owned()

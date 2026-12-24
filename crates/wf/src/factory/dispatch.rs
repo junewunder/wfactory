@@ -20,6 +20,10 @@ impl Factory {
             output::error(&anyhow::anyhow!(refused));
             return ExitCode::FAILURE;
         }
+        if let Err(refused) = self.checked_undoes_with() {
+            output::error(&anyhow::anyhow!(refused));
+            return ExitCode::FAILURE;
+        }
         lane::share_github_file(lane::github_file());
         let kinds: Vec<&str> = self.programs.kinds().collect();
         let about = format!(
@@ -110,6 +114,7 @@ impl Factory {
                             lane_kinds: &self.lane_kinds(),
                             expects: Some(&self.expects),
                             kinds: Some(&self.program_kinds()),
+                            undoes_with: self.undoes_with.as_deref(),
                         },
                         &acting,
                         out,
@@ -184,6 +189,11 @@ impl Factory {
             FactoryCommand::Usage => {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
             }
+            FactoryCommand::NewTestsInACopy { base, command } => crate::run(
+                &cli.global,
+                crate::new_tests::IN_A_COPY,
+                |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
+            ),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
                 self.keep(state_dir, out)
             }),

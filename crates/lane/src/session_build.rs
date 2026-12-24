@@ -519,31 +519,7 @@ impl SessionScope {
         tree: &Path,
         kept: &Path,
     ) -> Result<(), Error> {
-        std::fs::create_dir_all(kept).map_err(|source| Error::Io {
-            what: "create",
-            path: kept.to_path_buf(),
-            source,
-        })?;
-        let Some(prepare) = runner.prepare else {
-            return Ok(());
-        };
-        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-        let common = git.run(
-            &self.workspace,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        let checkout = Path::new(&common)
-            .parent()
-            .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
-        prepare(&PrepareTree {
-            checkout: &checkout,
-            tree,
-            kept,
-        })
-        .map_err(|why| Error::PrepareFailed {
-            tree: tree.to_path_buf(),
-            why,
-        })
+        prepare_tree(runner, &self.workspace, tree, kept)
     }
 
     fn fail_own(&self, runner: &mut CheckRunner<'_>, key: &str, why: &str) -> Result<(), Error> {
@@ -707,6 +683,39 @@ impl std::fmt::Display for WrittenBy {
             }
         }
     }
+}
+
+pub(crate) fn prepare_tree(
+    runner: &CheckRunner<'_>,
+    work_tree: &Path,
+    tree: &Path,
+    kept: &Path,
+) -> Result<(), Error> {
+    std::fs::create_dir_all(kept).map_err(|source| Error::Io {
+        what: "create",
+        path: kept.to_path_buf(),
+        source,
+    })?;
+    let Some(prepare) = runner.prepare else {
+        return Ok(());
+    };
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let common = git.run(
+        work_tree,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let checkout = Path::new(&common)
+        .parent()
+        .map_or_else(|| PathBuf::from(&common), Path::to_path_buf);
+    prepare(&PrepareTree {
+        checkout: &checkout,
+        tree,
+        kept,
+    })
+    .map_err(|why| Error::PrepareFailed {
+        tree: tree.to_path_buf(),
+        why,
+    })
 }
 
 #[cfg(test)]

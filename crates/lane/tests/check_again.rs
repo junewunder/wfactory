@@ -17,7 +17,7 @@ use machines::Machine;
 use machines::unit::State;
 use os::{How, Observed, StartError};
 use store::Store;
-use support::crash_points::{Swept, at_no_point_and_then_every_point, interrupted, panic_at};
+use support::crash_points::{Swept, at_no_point_and_then_every_point_in, interrupted, panic_at};
 use support::{
     CRASH, Harness, SessionPlan, captured, check, effects, ended, exited, fix_and_gate_with,
     outcome_of_land, quiet_crashes, run_check, starts_of,
@@ -354,10 +354,12 @@ fn a_lane_killed_during_the_pause_waits_out_what_is_left_of_it() {
     assert_eq!(pauses_between_tries(&harness), [1]);
 }
 
+const TRIES: [&str; 4] = ["check 1", "check_pause 1", "check 2", "check 4"];
+
 #[test]
 fn a_lane_killed_at_any_moment_goes_on_with_the_remaining_tries_and_runs_none_twice() {
     quiet_crashes();
-    let points = at_no_point_and_then_every_point(|at| {
+    let points = at_no_point_and_then_every_point_in(&TRIES, |at| {
         let harness = world(&[COULD_NOT_RUN, COULD_NOT_RUN, COULD_NOT_RUN, 0]);
         let clock = panic_at(&harness, at);
         let crashed = catch_unwind(AssertUnwindSafe(|| {
