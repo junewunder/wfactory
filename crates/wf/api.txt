@@ -1801,6 +1801,7 @@ fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::landing(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<tracker::types::Taken>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::landing_queue_full(&self, jiff::Timestamp) -> Result<Option<TakeWait>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::latest_checks<'c>(&self, impl IntoIterator<Item = CommitTree<'c>>) -> Result<Vec<LatestCheck>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::left_running(&self) -> Result<Vec<tracker::left_running::LeftRunning>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::let_go(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
