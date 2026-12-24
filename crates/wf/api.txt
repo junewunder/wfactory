@@ -284,6 +284,7 @@ field Input::shown: Option<String>
 field Install::bin: String
 field Install::manifest: String
 field Install::name: String
+field Install::remote: String
 field Issue::assignees: Vec<lane::issues::Assignee>
 field Issue::body: String
 field Issue::labels: Vec<lane::issues::IssueLabel>

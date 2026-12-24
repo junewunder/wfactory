@@ -1,4 +1,5 @@
 mod hooks;
+mod whose;
 
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
+pub(crate) use whose::withheld_from_a_session;
 
 pub const MCP_JSON: &str = ".mcp.json";
 pub const MCP_SERVER: &str = "wf";
@@ -29,6 +31,7 @@ pub struct Install {
     pub name: String,
     pub manifest: String,
     pub bin: String,
+    pub remote: String,
 }
 
 fn plain(word: &str) -> bool {
@@ -66,33 +69,31 @@ impl Install {
             name: name.to_owned(),
             manifest: manifest.to_owned(),
             bin: bin.to_owned(),
+            remote: String::from("origin"),
         })
     }
 
     pub fn shim(&self) -> String {
-        let Install {
-            name,
-            manifest,
-            bin,
-        } = self;
-        format!(
-            "#!/bin/sh\n\
-             {SHIM_MARK} {name}\n\
-             top=$(git rev-parse --show-toplevel 2>/dev/null) || {{\n  \
-             echo \"{name}: run it inside a checkout of the factory's repo, main or a worktree: this directory is not in a git checkout\" >&2\n  \
-             exit 1\n\
-             }}\n\
-             [ -f \"$top/{manifest}\" ] || {{\n  \
-             echo \"{name}: run it inside a checkout of the factory's repo, main or a worktree: $top has no {manifest}\" >&2\n  \
-             exit 1\n\
-             }}\n\
-             command -v cargo >/dev/null 2>&1 || {{\n  \
-             echo \"{name}: the factory is a Rust program built where it runs, and there is no cargo on the PATH: install a Rust toolchain with rustup (https://rustup.rs), or put ~/.cargo/bin on the PATH if it is installed\" >&2\n  \
-             exit 127\n\
-             }}\n\
-             export {BUILT_FROM_ENV}=\"$top\"\n\
-             exec cargo run -q --release --manifest-path \"$top/{manifest}\" --bin {bin} -- \"$@\"\n"
-        )
+        self.filled(include_str!("install/shim.sh"))
+            .replace("@MARK@", SHIM_MARK)
+            .replace("@BUILT_FROM@", BUILT_FROM_ENV)
+    }
+
+    fn filled(&self, script: &str) -> String {
+        [
+            ("@WHOSE@", include_str!("install/whose.sh")),
+            ("@REMOTE@", &self.remote_in_quotes()),
+            ("@OF_THIS@", &self.releases_under("top")),
+            ("@OF_MAIN@", &self.releases_under("main")),
+            ("@ON_PURPOSE@", whose::ON_PURPOSE),
+            ("@MANIFEST@", &self.manifest),
+            ("@NAME@", &self.name),
+            ("@BIN@", &self.bin),
+        ]
+        .into_iter()
+        .fold(String::from(script), |script, (blank, filled)| {
+            script.replace(blank, filled)
+        })
     }
 
     fn is_own_shim(&self, text: &str) -> bool {
@@ -175,13 +176,18 @@ impl Install {
                     .map(|release| checkout.join(release))
             }))
         };
+        let checkout = checkout.filter(|checkout| self.strangers(checkout).is_none());
+        let own_main = main.filter(|main| self.strangers(main).is_none());
+        let may_use_copies =
+            own_main.is_some() || main.is_none_or(|main| self.brings_no_copies(main));
         let runs_copies = std::fs::read_dir(state_dir.join("run"))
             .into_iter()
             .flatten()
             .flatten()
-            .map(|folder| folder.path().join(&self.bin));
+            .map(|folder| folder.path().join(&self.bin))
+            .filter(|_| may_use_copies);
         let mut builds = releases_of(checkout);
-        for build in releases_of(main)
+        for build in releases_of(own_main)
             .into_iter()
             .chain(newest_first(runs_copies))
         {
@@ -210,23 +216,7 @@ impl Install {
             .join(" ")
     }
 
-    fn for_each_build(&self) -> String {
-        let bin = &self.bin;
-        let of_this = self.releases().join(" ");
-        let of_main = self.releases_under("main");
-        format!(
-            "main=$(cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && pwd)\n\
-             IFS='\n'\n\
-             for built in $(\n  \
-             ls -t {of_this} 2>/dev/null\n  \
-             ls -t {of_main} 2>/dev/null\n  \
-             ls -t \"$main\"/.wf/run/*/{bin} 2>/dev/null\n\
-             ); do\n"
-        )
-    }
-
     pub fn launcher(&self) -> String {
-        let Install { name, bin, .. } = self;
         let transitions = State::TABLE
             .iter()
             .map(|(from, event, to)| format!("  '{from} {event}') state={to} ;;"))
@@ -235,7 +225,7 @@ impl Install {
         let versions = PROTOCOL_VERSIONS
             .map(|version| format!("\"{version}\""))
             .join(" ");
-        [
+        let script = [
             (
                 "@STAND_IN@",
                 String::from(include_str!("install/stand_in.sh")),
@@ -243,8 +233,6 @@ impl Install {
             ("@MARK@", String::from(LAUNCHER_MARK)),
             ("@TO_TOP@", self.climb_from_launcher_to_top()),
             ("@LAUNCHER@", self.launcher_path().display().to_string()),
-            ("@OF_THIS@", self.releases_under("top")),
-            ("@OF_MAIN@", self.releases_under("main")),
             ("@CARGO_RUN@", self.cargo_run()),
             ("@CARGO_BUILD@", self.cargo_build()),
             ("@MACHINE@", String::from(State::NAME)),
@@ -253,6 +241,8 @@ impl Install {
             ("@BUILDING@", State::Building.to_string()),
             ("@READY@", State::Ready.to_string()),
             ("@FAILED@", State::Failed.to_string()),
+            ("@WITHHELD@", State::Withheld.to_string()),
+            ("@CODE_IS_A_STRANGERS@", Event::CodeIsAStrangers.to_string()),
             ("@NO_TOOLCHAIN@", State::NoToolchain.to_string()),
             ("@TOOLCHAIN_MISSING@", Event::ToolchainMissing.to_string()),
             ("@BUILT@", Event::Built.to_string()),
@@ -264,14 +254,13 @@ impl Install {
             ("@VERSIONS@", versions),
             ("@VERSION@", String::from(PROTOCOL_VERSIONS[0])),
             ("@METHOD_NOT_FOUND@", METHOD_NOT_FOUND.to_string()),
-            ("@NAME@", name.clone()),
-            ("@BIN@", bin.clone()),
         ]
         .into_iter()
         .fold(
             String::from(include_str!("install/launcher.sh")),
             |script, (blank, filled)| script.replace(blank, &filled),
-        )
+        );
+        self.filled(&script)
     }
 
     fn cargo_build(&self) -> String {
@@ -535,6 +524,13 @@ pub fn a_worktrees_build(
             main.display()
         )
     };
+    if whose::was_built_on_purpose(exe) {
+        return Some(format!(
+            "{} was built on purpose from code that is not the project's own, for one command, and the lanes would keep running that build: run up from the main checkout {} on a branch of the project",
+            exe.display(),
+            main.display()
+        ));
+    }
     let shim_says = built_from.filter(|checkout| !same_dir(checkout, main));
     let under_a_worktree = top.filter(|top| !same_dir(top, main) && exe.starts_with(top));
     shim_says.or(under_a_worktree).map(refusal)
@@ -654,7 +650,7 @@ impl Render for ShimInstalled {
     fn human(&self) -> String {
         let mut text = if self.changed {
             format!(
-                "wrote {}: {} runs the factory built from the checkout you are in, main or a worktree\n",
+                "wrote {}: {} runs the factory built from the checkout you are in, main or a worktree, and on a stranger's branch the main checkout's build\n",
                 self.path.display(),
                 self.name
             )

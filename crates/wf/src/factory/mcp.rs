@@ -515,24 +515,34 @@ impl Factory {
         state_dir: &Path,
         took_over_from: Vec<String>,
     ) -> anyhow::Result<OwnerSession> {
-        let checkout = match crate::logging::git_toplevel() {
+        let top = crate::logging::git_toplevel();
+        let install = self.install().ok();
+        let strangers = install
+            .as_ref()
+            .zip(top.as_deref())
+            .and_then(|(install, top)| install.strangers(top));
+        let checkout = match top {
             Some(top) => top,
             None => std::env::current_dir().context("cannot read the current directory")?,
         };
-        let install = self.install().ok();
         let started_as = std::env::args_os().next().map(std::path::PathBuf::from);
         let command = match (&started_as, &install) {
-            (Some(started_as), Some(install)) if crate::run_image::holds(state_dir, started_as) => {
+            (Some(started_as), Some(install))
+                if strangers.is_none() && crate::run_image::holds(state_dir, started_as) =>
+            {
                 install.cargo_run()
             }
             (Some(started_as), _) => lane::shell_join(&[started_as.to_string_lossy().into_owned()]),
             (None, _) => self.name.clone(),
         };
-        let other_code = install
-            .zip(os::executable().ok())
-            .and_then(|(install, exe)| {
-                install.other_code_than(&checkout, store::wfactory_rev(), &exe)
-            });
+        let other_code = match strangers {
+            Some(holds) => Some(crate::install::withheld_from_a_session(&holds)),
+            None => install
+                .zip(os::executable().ok())
+                .and_then(|(install, exe)| {
+                    install.other_code_than(&checkout, store::wfactory_rev(), &exe)
+                }),
+        };
         let ids = lane::SessionIds::of(|name| std::env::var(name).ok());
         let holder = ids.holder();
         let session_lock = holder

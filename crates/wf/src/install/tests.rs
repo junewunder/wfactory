@@ -1,3 +1,5 @@
+mod strangers;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -1158,7 +1160,7 @@ impl Launched {
         let cargo_ran = self.dir.path().join("cargo-ran");
         os::write_program(
             self.dir.path().join("bin/cargo"),
-            format!("#!/bin/sh\ntouch '{}'\n", cargo_ran.display()),
+            format!("#!/bin/sh\necho \"$*\" >>'{}'\n", cargo_ran.display()),
         )
         .unwrap();
         let hook = gbaa().claude_hook();

@@ -21,33 +21,9 @@ impl Install {
     }
 
     pub(super) fn hook_launcher(&self) -> String {
-        let to_top = self.climb_from_launcher_to_top();
-        format!(
-            "#!/bin/sh\n\
-             {HOOK_LAUNCHER_MARK} {}\n\
-             # Answers an agent app's hook with a build that is there and never builds one: in a lane's\n\
-             # session the run's own program, else this checkout's release build, else the main\n\
-             # checkout's, else a run's copy, passing over any from before the hook command. Whatever\n\
-             # fails, it prints nothing and exits 0, since an app takes an exit status of 2 as a refusal.\n\
-             exec 2>/dev/null\n\
-             app=$1\n\
-             answers() {{\n  \
-             said=$(\"$1\" hook \"$app\") || return 1\n  \
-             [ -z \"$said\" ] || printf '%s\\n' \"$said\"\n\
-             }}\n\
-             cd \"$(dirname \"$0\"){to_top}\" || exit 0\n\
-             if [ -n \"$WF_SUBMIT\" ]; then\n  \
-             answers \"$(eval \"set -- $WF_SUBMIT\" && printf '%s' \"$1\")\"\n\
-             else\n\
-             {}  \
-             answers \"$built\" && break\n\
-             done\n\
-             fi\n\
-             cat >/dev/null\n\
-             exit 0\n",
-            self.name,
-            self.for_each_build(),
-        )
+        self.filled(include_str!("hook_launcher.sh"))
+            .replace("@MARK@", HOOK_LAUNCHER_MARK)
+            .replace("@TO_TOP@", &self.climb_from_launcher_to_top())
     }
 
     fn claude_launcher(&self) -> String {
