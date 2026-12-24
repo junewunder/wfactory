@@ -1,0 +1,3 @@
+What changed: guard::LooksAgain returns Option<guard::Found> in place of Option<guard::Advice>. guard::Found holds the advice and the guard::Answer to give with it, so one guard can refuse one call and only warn about another. guard::Guard::answer is now the answer of a guard with no second look. guard::Asked::time_left is new and says how much of the hook's limit is left.
+
+What to do: In each function given as Guard::looks_again, return Found { answer, advice } where it returned the advice, with the answer the guard was declared with.

@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+
 use lane::{CHECK_STEP, OWNER_PR_PROBE, PR_PROBE, REVIEW_STEP, SESSION_STEP};
 use mining::{Part, Parts, UnitSpent, unit_spent};
 use serde_json::json;
 use store::Store;
+use strum::IntoEnumIterator as _;
 use tracker::{
     BuildWait, CandidateId, HandOff, LanderTakes, LaneWaits, On, QuestionId, QuestionRef, RoomWait,
     Tracker, WAIT_STEP, WaitInput, WaitsOn,
@@ -481,7 +484,13 @@ fn the_json_names_every_part_in_milliseconds() {
     assert_eq!(json["title"], "Greet the world");
     assert_eq!(json["still_running"]["part"], "sessions");
     let parts = json["attempts"][0]["parts"].as_object().unwrap();
-    assert_eq!(parts.len(), 13);
+    let every_part: BTreeSet<String> = Part::iter()
+        .map(|part| format!("{}_ms", json!(part).as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        parts.keys().cloned().collect::<BTreeSet<String>>(),
+        every_part
+    );
     assert_eq!(parts["sessions_ms"], 60_000);
     assert_eq!(parts["room_ms"], 0);
 }

@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::call_refused::CallRefused;
 use crate::effort::Effort;
 use crate::git::ran_with_limit;
+use crate::lost_tools;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
 };
@@ -15,6 +16,7 @@ use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
+pub(crate) const SHELL_TOOL: &str = "Bash";
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
@@ -509,6 +511,7 @@ pub fn mcp_config(tools_command: &[String]) -> Value {
                 "type": "stdio",
                 "command": command,
                 "args": args,
+                "alwaysLoad": true,
             }
         }
     })
@@ -555,12 +558,8 @@ fn tool_calls_on(line: &Value) -> impl Iterator<Item = ToolCall> {
         .map(|block| {
             let name = block["name"].as_str().unwrap_or_default().to_owned();
             let input = match (name.as_str(), block["input"]["command"].as_str()) {
-                ("Bash", Some(command)) => command.chars().take(BASH_COMMAND_CHARS).collect(),
-                _ => block["input"]
-                    .to_string()
-                    .chars()
-                    .take(TOOL_INPUT_CHARS)
-                    .collect(),
+                (SHELL_TOOL, Some(command)) => command.to_owned(),
+                _ => block["input"].to_string(),
             };
             ToolCall {
                 name,
@@ -744,6 +743,12 @@ pub fn parse_stream_json(text: &str) -> Transcript {
             }
             Some("user") => {
                 for (at, answer) in calls_by_id.answered_on(&value) {
+                    if lost_tools::is_served(&transcript.tools[at].name) {
+                        transcript.lost_tools = lost_tools::told_by_claude_code(
+                            answer["is_error"] == true,
+                            &text_of(&answer["content"]),
+                        );
+                    }
                     note_refusals(&mut transcript.tools[at], answer);
                 }
             }
@@ -969,12 +974,9 @@ mod tests {
         assert_eq!(transcript.cost_micro_usd, None);
         assert_eq!(transcript.tools.len(), 1);
         assert_eq!(transcript.tools[0].name, "Edit");
-        assert_eq!(transcript.tools[0].input.chars().count(), 300);
-        assert!(
-            transcript.tools[0]
-                .input
-                .starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#)
-        );
+        let shown = transcript.tools[0].input_shown();
+        assert_eq!(shown.chars().count(), 300);
+        assert!(shown.starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#));
     }
 
     #[test]
@@ -1021,12 +1023,9 @@ mod tests {
             ]}})
         );
         let transcript = parse_stream_json(&text);
-        assert_eq!(transcript.tools[0].input.chars().count(), 2000);
-        assert!(
-            transcript.tools[0]
-                .input
-                .starts_with("python3 - <<'EOF'\nprint(1)")
-        );
+        let shown = transcript.tools[0].input_shown();
+        assert_eq!(shown.chars().count(), 2000);
+        assert!(shown.starts_with("python3 - <<'EOF'\nprint(1)"));
     }
 
     #[test]
@@ -1099,7 +1098,7 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
         assert_eq!(
             config,
-            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"]}}})
+            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"], "alwaysLoad": true}}})
         );
         let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
         assert!(config_at < allowed_at);
@@ -1200,6 +1199,32 @@ mod tests {
         let at = argv.iter().position(|arg| arg == "--resume").unwrap();
         assert_eq!(argv[at + 1], "earlier");
         assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    }
+
+    #[test]
+    fn every_session_has_the_harnesss_tools_in_its_prompt_from_the_first_turn() {
+        for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
+            for session in [
+                SessionStart::Fresh { id: "s1".into() },
+                SessionStart::Continues { id: "s1".into() },
+            ] {
+                let env = SessionEnv {
+                    submit_command: vec![String::from("wf"), String::from("submit")],
+                    may_run: Vec::new(),
+                    workspace: PathBuf::from("/work"),
+                    tools_command: Some(vec![String::from("wf"), String::from("mcp")]),
+                    choice: choice.clone(),
+                    session,
+                };
+                let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+                let config_at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+                let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
+                assert_eq!(
+                    config["mcpServers"]["wf"]["alwaysLoad"], true,
+                    "Mark the harness's server alwaysLoad in mcp_config, or the session looks its tools up before it can read its issue: {argv:?}"
+                );
+            }
+        }
     }
 
     #[test]

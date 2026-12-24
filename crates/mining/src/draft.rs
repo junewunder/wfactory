@@ -190,7 +190,7 @@ fn used_by(calls: &Calls, behind: &[&Call]) -> BTreeMap<OfferKind, BTreeSet<Stri
         let offered = calls.offers.get(&call.session);
         for (kind, name) in offered
             .into_iter()
-            .flat_map(|offered| offered_and_used(offered, call))
+            .flat_map(|offered| offered_and_used(calls, offered, call))
         {
             used.entry(kind).or_default().insert(name);
         }

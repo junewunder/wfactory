@@ -879,8 +879,16 @@ pub fn fix_and_gate_with(
     unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
+    asked_and_gate_with(cx, &ask(&unit.body), gate)
+}
+
+pub fn asked_and_gate_with(
+    cx: &mut lane::Cx<'_>,
+    asked: &Ask,
+    gate: &[Check],
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let said = cx.session(&workspace, asked)?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
@@ -1528,3 +1536,14 @@ pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str
 pub const KEEPS_ITS_OWN: &str = "look over the result:\n";
 pub const ADDS_WHAT_WAS_PUSHED_SINCE: &str = "and finish, run these and requeue the unit:\n";
 pub const LETS_THROUGH: &str = "nothing dropped later:\n";
+
+pub fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
+    )
+    .unwrap();
+    sql.last_insert_rowid()
+}

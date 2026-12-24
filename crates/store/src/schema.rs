@@ -1375,6 +1375,38 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "first_look",
+        sql: "
+CREATE TABLE first_look (
+  id INTEGER PRIMARY KEY,
+  opened_session INTEGER NOT NULL REFERENCES opened_session(id),
+  work_tree TEXT NOT NULL CHECK (length(work_tree) > 0),
+  head TEXT CHECK (head IS NULL OR length(head) > 0),
+  looked_at INTEGER NOT NULL,
+  may_miss_some INTEGER NOT NULL CHECK (may_miss_some IN (0, 1)),
+  UNIQUE (opened_session, work_tree)
+) STRICT;
+CREATE TABLE found_changed (
+  first_look INTEGER NOT NULL REFERENCES first_look(id),
+  path BLOB NOT NULL CHECK (length(path) > 0),
+  staged INTEGER NOT NULL CHECK (staged IN (0, 1)),
+  untracked INTEGER NOT NULL CHECK (untracked IN (0, 1)),
+  deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+  blob TEXT CHECK (blob IS NULL OR (length(blob) > 0 AND deleted = 0)),
+  PRIMARY KEY (first_look, path)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER first_look_is_kept BEFORE UPDATE ON first_look
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+CREATE TRIGGER found_changed_is_kept BEFORE UPDATE ON found_changed
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1918,6 +1950,37 @@ mod tests {
             (user_version(&conn), columns(&conn).as_deref()),
             (40, Some("id,size"))
         );
+    }
+
+    #[test]
+    fn a_store_that_ran_the_first_of_two_migrations_takes_the_second_when_a_merge_brings_it() {
+        const LAMP: Migration = Migration {
+            name: "lamp",
+            sql: "CREATE TABLE lamp (id INTEGER PRIMARY KEY) STRICT;",
+            then: None,
+        };
+        let id = Uuid::from_u128(8);
+        let latest = MIGRATIONS.last().unwrap().name;
+        for (lands_first, lands_second) in [(GADGET, LAMP), (LAMP, GADGET)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut one = file_as_of(&dir.path().join("one.db"), latest);
+            let mut neither = file_as_of(&dir.path().join("neither.db"), latest);
+            let alone = [MIGRATIONS, &[lands_first]].concat();
+            let merged = [MIGRATIONS, &[lands_first, lands_second]].concat();
+            migrate(&mut one, id, &alone, OpenRun::KeepsItsSchema).unwrap();
+            for conn in [&mut one, &mut neither] {
+                assert!(
+                    migrate(conn, id, &merged, OpenRun::KeepsItsSchema)
+                        .unwrap()
+                        .1
+                );
+                assert_eq!(user_version(conn), VERSION + 2);
+            }
+            assert_eq!(schema(&one), schema(&neither));
+            for table in ["gadget", "lamp"] {
+                assert!(schema(&one).iter().any(|(_, name, _, _)| name == table));
+            }
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub const LARGEST_KEPT: usize = 20;
 pub const LARGEST_SHOWN: usize = 5;
 
 const UNIT_TREES: [&str; 3] = [lane::WORK_DIR, lane::LANDING_DIR, lane::BASE_DIR];
-const OTHER_TREES: [&str; 4] = [
+const OTHER_TREES: &[&str] = &[
     lane::KEPT_DIR,
     lane::KEYED_DIR,
     lane::OWNER_COPIES_DIR,
@@ -148,7 +148,7 @@ impl Reading {
         let mut walk = DiskWalk::default();
         let work_trees = Area::measure(&mut walk, state_dir, &UNIT_TREES, of_unit);
         let other_trees =
-            Area::measure(&mut walk, state_dir, &OTHER_TREES, unnamed).only_the_largest();
+            Area::measure(&mut walk, state_dir, OTHER_TREES, unnamed).only_the_largest();
         let path = lane::STACK_LANDER_DIR.to_owned();
         let tree = state_dir.join(&path);
         let stack_lander_tree = tree.is_dir().then(|| Item {

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -11,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const START_LIMIT: Duration = Duration::from_secs(10);
+const LOOKS_FOR_THE_RUNS_COPY: u32 = 50;
+const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedBefore {
@@ -105,6 +108,23 @@ impl NextServer {
                 why,
                 "mcp.build_passed_over"
             );
+        }
+        Ok(None)
+    }
+
+    pub fn of_the_run(state_dir: &Path, handed: &HandedOver) -> anyhow::Result<Option<NextServer>> {
+        let mut passed_over = BTreeSet::new();
+        for look in 0..LOOKS_FOR_THE_RUNS_COPY {
+            if look > 0 {
+                std::thread::sleep(BETWEEN_LOOKS);
+            }
+            let mut copies = crate::run_image::copies_newest_first(state_dir);
+            copies.retain(|copy| !passed_over.contains(copy));
+            let next = NextServer::first_that_starts(&copies, state_dir, handed)?;
+            if next.is_some() {
+                return Ok(next);
+            }
+            passed_over.extend(copies);
         }
         Ok(None)
     }

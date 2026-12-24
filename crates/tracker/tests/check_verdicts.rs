@@ -529,3 +529,54 @@ fn a_run_with_no_verdict_counts_by_its_tree_only_for_the_command_the_check_last_
     });
     assert_eq!(runs.no_verdict_since(&[MERGE, base]), None);
 }
+
+#[test]
+fn the_runs_of_a_check_on_trees_are_its_own_whole_command_newest_first_with_why() {
+    let mut runs = Runs::new();
+    runs.ran_on(&SUITE);
+    runs.ran_on(&Ran {
+        command: "one target",
+        ended_at: 15,
+        ..SUITE
+    });
+    runs.ran_on(&Ran {
+        key: Some("k1"),
+        ended_at: 16,
+        ..SUITE
+    });
+    runs.ended(
+        &json!({ "name": "tests", "command": command("one"), "commit": "next" }),
+        &json!({ "check": "tests", "tree": "later files", "verdict": "no_verdict", "why": "lost" }),
+        20,
+    );
+    runs.ended(
+        &json!({ "name": "tests", "command": command("one"), "commit": "next" }),
+        &json!({ "check": "tests", "tree": "later files", "verdict": "fail", "why": "exit 1", "failures": ["a", "b"] }),
+        30,
+    );
+    let listed: Vec<_> = Tracker::new(&mut runs.store)
+        .runs_on_trees("tests", &command("one"))
+        .unwrap()
+        .into_iter()
+        .map(|run| (run.tree, run.verdict, run.why, run.failures))
+        .collect();
+    let later = String::from("later files");
+    assert_eq!(
+        listed,
+        [
+            (
+                later.clone(),
+                Some(CheckVerdict::Fail),
+                Some(String::from("exit 1")),
+                vec![String::from("a"), String::from("b")]
+            ),
+            (later, None, Some(String::from("lost")), Vec::new()),
+            (
+                String::from("files"),
+                Some(CheckVerdict::Pass),
+                None,
+                Vec::new()
+            ),
+        ]
+    );
+}

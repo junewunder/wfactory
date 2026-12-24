@@ -1,3 +1,4 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -7,6 +8,9 @@ use wf::JobTarget;
 use crate::chosen_tests;
 
 pub const TEST_JOB: &str = "test";
+pub const ONE_TARGET: &str = "one Cargo target in this workspace, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
+const STARTS_A_TARGET: &str = "-p";
+const GOES_ON_TO_THE_NEXT_TARGET: &str = "--no-fail-fast";
 
 #[derive(Deserialize)]
 struct Workspace {
@@ -41,33 +45,65 @@ impl Package {
 
 impl Target {
     fn flags(&self) -> Option<String> {
-        if !self.test {
-            return None;
-        }
+        self.test.then(|| self.runs_under()).flatten()
+    }
+
+    fn runs_under(&self) -> Option<String> {
         self.kind.iter().find_map(|kind| match kind.as_str() {
-            "lib" | "rlib" | "proc-macro" => Some(String::from("--lib")),
+            "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro" => {
+                Some(String::from("--lib"))
+            }
             "bin" | "test" => Some(format!("--{kind} {}", self.name)),
             _ => None,
         })
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Chosen {
+    package: String,
+    flags: String,
+}
+
+impl fmt::Display for Chosen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{STARTS_A_TARGET} {} {}", self.package, self.flags)
+    }
+}
+
 pub fn job_target() -> JobTarget {
     JobTarget {
         job: String::from(TEST_JOB),
-        description: String::from(
-            "one Cargo target in this workspace, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME",
+        description: format!(
+            "{ONE_TARGET}, or several of these one after another for one job to run"
         ),
         args,
     }
 }
 
-pub fn has_the_form_of_one(words: &[&str]) -> bool {
-    matches!(words, ["-p", _, "--lib"] | ["-p", _, "--test" | "--bin", _])
+pub fn has_the_form_of_targets(words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    !words.is_empty()
+        && each_of(&words).all(|one| {
+            matches!(
+                one,
+                [STARTS_A_TARGET, _, "--lib"] | [STARTS_A_TARGET, _, "--test" | "--bin", _]
+            )
+        })
+}
+
+fn each_of<'a, 'w>(words: &'a [&'w str]) -> impl Iterator<Item = &'a [&'w str]> {
+    words.chunk_by(|_, next| *next != STARTS_A_TARGET)
 }
 
 fn args(root: &Path, target: &str) -> Result<Vec<String>, String> {
-    choose(&workspace(root)?.packages, target)
+    let packages = workspace(root)?.packages;
+    Ok(cargo_args(&choose_together(&packages, target)?))
+}
+
+pub fn as_the_job_takes_them(root: &Path, target: &str) -> Result<String, String> {
+    let packages = workspace(root)?.packages;
+    Ok(one_after_another(&choose_together(&packages, target)?))
 }
 
 pub fn with_their_files(
@@ -81,14 +117,13 @@ pub fn with_their_files(
     targets
         .iter()
         .map(|target| {
-            let words = choose(&workspace.packages, target)?;
-            let flags = words.get(2..).unwrap_or_default().join(" ");
+            let chosen = choose(&workspace.packages, target)?;
             let file = workspace
                 .packages
                 .iter()
-                .filter(|package| words.get(1) == Some(&package.name))
+                .filter(|package| package.name == chosen.package)
                 .flat_map(|package| &package.targets)
-                .find(|offered| offered.flags().as_ref() == Some(&flags))
+                .find(|offered| offered.flags().as_ref() == Some(&chosen.flags))
                 .map(|offered| {
                     offered
                         .src_path
@@ -99,7 +134,7 @@ pub fn with_their_files(
                 })
                 .ok_or_else(|| format!("cargo metadata names no file of {target:?}"))?;
             Ok(chosen_tests::Target {
-                target: words.join(" "),
+                target: chosen.to_string(),
                 file,
             })
         })
@@ -122,20 +157,105 @@ fn workspace(root: &Path) -> Result<Workspace, String> {
         .map_err(|error| format!("cannot read what cargo metadata printed: {error}"))
 }
 
-fn choose(packages: &[Package], target: &str) -> Result<Vec<String>, String> {
+fn choose_together(packages: &[Package], target: &str) -> Result<Vec<Chosen>, String> {
+    let words: Vec<&str> = target.split_whitespace().collect();
+    if words.is_empty() {
+        return Err(names_no_package(packages, target));
+    }
+    let mut chosen: Vec<Chosen> = Vec::new();
+    for one in each_of(&words) {
+        let one = choose(packages, &one.join(" "))?;
+        if !chosen.contains(&one) {
+            chosen.push(one);
+        }
+    }
+    let not_asked_for = also_run_by(packages, &chosen);
+    if not_asked_for.is_empty() {
+        return Ok(chosen);
+    }
+    let apart: Vec<String> = in_calls_that_run_no_more(packages, chosen)
+        .iter()
+        .map(|call| format!("{:?}", one_after_another(call)))
+        .collect();
+    Err(format!(
+        "one cargo test of {target:?} also runs {}, because Cargo takes --lib, --test and --bin for every package named: start these apart, each once the one before has ended: {}",
+        listed(&not_asked_for, ", "),
+        apart.join(", ")
+    ))
+}
+
+fn also_run_by(packages: &[Package], chosen: &[Chosen]) -> Vec<Chosen> {
+    packages
+        .iter()
+        .filter(|package| chosen.iter().any(|one| one.package == package.name))
+        .flat_map(|package| {
+            let flags = package.targets.iter().filter_map(Target::runs_under);
+            flags.map(|flags| Chosen {
+                package: package.name.clone(),
+                flags,
+            })
+        })
+        .filter(|run| chosen.iter().any(|one| one.flags == run.flags) && !chosen.contains(run))
+        .collect()
+}
+
+fn in_calls_that_run_no_more(packages: &[Package], chosen: Vec<Chosen>) -> Vec<Vec<Chosen>> {
+    let mut calls: Vec<Vec<Chosen>> = Vec::new();
+    for one in chosen {
+        let with_it = |call: &Vec<Chosen>| [call.as_slice(), std::slice::from_ref(&one)].concat();
+        match calls
+            .iter_mut()
+            .find(|call| also_run_by(packages, &with_it(call)).is_empty())
+        {
+            Some(call) => call.push(one),
+            None => calls.push(vec![one]),
+        }
+    }
+    calls
+}
+
+fn cargo_args(chosen: &[Chosen]) -> Vec<String> {
+    let mut packages: Vec<&str> = Vec::new();
+    let mut flags: Vec<&str> = Vec::new();
+    for one in chosen {
+        if !packages.contains(&one.package.as_str()) {
+            packages.push(&one.package);
+        }
+        if !flags.contains(&one.flags.as_str()) {
+            flags.push(&one.flags);
+        }
+    }
+    let goes_on = (chosen.len() > 1).then_some(GOES_ON_TO_THE_NEXT_TARGET);
+    goes_on
+        .into_iter()
+        .chain(
+            packages
+                .into_iter()
+                .flat_map(|package| [STARTS_A_TARGET, package]),
+        )
+        .chain(flags.into_iter().flat_map(str::split_whitespace))
+        .map(String::from)
+        .collect()
+}
+
+fn one_after_another(chosen: &[Chosen]) -> String {
+    listed(chosen, " ")
+}
+
+fn choose(packages: &[Package], target: &str) -> Result<Chosen, String> {
     let words: Vec<&str> = target.split_whitespace().collect();
     let (package, rest) = match words.as_slice() {
-        ["-p", name, rest @ ..] => (named(packages, target, name)?, rest),
+        [STARTS_A_TARGET, name, rest @ ..] => (named(packages, target, name)?, rest),
         _ => return Err(names_no_package(packages, target)),
     };
     let name = &package.name;
     let offered: Vec<String> = package.targets.iter().filter_map(Target::flags).collect();
-    if offered.contains(&rest.join(" ")) {
-        return Ok(["-p", name]
-            .iter()
-            .chain(rest)
-            .map(ToString::to_string)
-            .collect());
+    let flags = rest.join(" ");
+    if offered.contains(&flags) {
+        return Ok(Chosen {
+            package: name.clone(),
+            flags,
+        });
     }
     Err(format!(
         "{target:?} is not one test target of {name}: pass -p {name} with one of {}",
@@ -156,7 +276,7 @@ fn named<'a>(packages: &'a [Package], target: &str, name: &str) -> Result<&'a Pa
         [package] => Ok(package),
         several => Err(format!(
             "{target:?} names no package, and more than one lies in a folder named {name}: start it with -p and one of {}",
-            listed(several.iter().copied())
+            names(several.iter().copied())
         )),
     }
 }
@@ -164,11 +284,19 @@ fn named<'a>(packages: &'a [Package], target: &str, name: &str) -> Result<&'a Pa
 fn names_no_package(packages: &[Package], target: &str) -> String {
     format!(
         "{target:?} names no package: start it with -p and one of {}",
-        listed(packages)
+        names(packages)
     )
 }
 
-fn listed<'a>(packages: impl IntoIterator<Item = &'a Package>) -> String {
+fn listed(chosen: &[Chosen], between: &str) -> String {
+    chosen
+        .iter()
+        .map(Chosen::to_string)
+        .collect::<Vec<_>>()
+        .join(between)
+}
+
+fn names<'a>(packages: impl IntoIterator<Item = &'a Package>) -> String {
     packages
         .into_iter()
         .map(|package| package.name.as_str())
@@ -191,9 +319,12 @@ mod tests {
         for package in &packages {
             for flags in package.targets.iter().filter_map(Target::flags) {
                 let target = format!("-p {} {flags}", package.name);
-                assert_eq!(choose(&packages, &target)?.join(" "), target);
-                let words: Vec<&str> = target.split(' ').collect();
-                assert!(has_the_form_of_one(&words), "{target}");
+                assert_eq!(
+                    cargo_args(&choose_together(&packages, &target)?).join(" "),
+                    target
+                );
+                let words: Vec<String> = target.split(' ').map(String::from).collect();
+                assert!(has_the_form_of_targets(&words), "{target}");
                 files += usize::from(flags.starts_with("--test "));
             }
         }
@@ -205,14 +336,14 @@ mod tests {
             "-p toy --test toy",
             "-p  lane   --lib ",
         ] {
-            assert!(choose(&packages, target).is_ok(), "{target}");
+            assert!(choose_together(&packages, target).is_ok(), "{target}");
         }
         Ok(())
     }
 
     #[test]
-    fn nothing_wider_than_one_target_is_taken_and_the_refusal_names_what_is() -> Result<(), String>
-    {
+    fn nothing_wider_than_whole_targets_is_taken_and_the_refusal_names_what_is()
+    -> Result<(), String> {
         let packages = workspace(here())?.packages;
         for (target, named) in [
             ("", "-p and one of "),
@@ -228,7 +359,7 @@ mod tests {
             ),
             ("-p xtask --lib", "--bin xtask"),
         ] {
-            let why = choose(&packages, target).err().unwrap_or_default();
+            let why = choose_together(&packages, target).err().unwrap_or_default();
             assert!(why.contains(named), "{target:?} gives {why:?}");
         }
         Ok(())
@@ -336,11 +467,106 @@ mod tests {
         ]}]}"#;
         let packages = serde_json::from_str::<Workspace>(listing)?.packages;
         assert_eq!(
-            choose(&packages, "-p greets --lib"),
-            Ok(["-p", "greets", "--lib"].map(String::from).into())
+            choose(&packages, "-p greets --lib").map(|chosen| chosen.to_string()),
+            Ok(String::from("-p greets --lib"))
         );
         let unknown = choose(&packages, "-p w --lib").err().unwrap_or_default();
         assert!(unknown.ends_with("one of greets"), "{unknown}");
         Ok(())
+    }
+
+    #[test]
+    fn several_targets_go_to_one_cargo_test_that_runs_these_and_no_other() -> Result<(), String> {
+        for (targets, started) in [
+            (
+                "-p lane --test check_runs -p tracker --test news",
+                "--no-fail-fast -p lane -p tracker --test check_runs --test news",
+            ),
+            (
+                "-p lane --lib  -p tracker --lib",
+                "--no-fail-fast -p lane -p tracker --lib",
+            ),
+            (
+                "-p lane --lib -p lane --test check_runs",
+                "--no-fail-fast -p lane --lib --test check_runs",
+            ),
+            (
+                "-p lane --test needs -p tracker --test needs",
+                "--no-fail-fast -p lane -p tracker --test needs",
+            ),
+            (
+                "-p lane --lib -p harness --test offered",
+                "--no-fail-fast -p lane -p wfactory --lib --test offered",
+            ),
+            (
+                "-p harness --test offered -p wfactory --test offered",
+                "-p wfactory --test offered",
+            ),
+        ] {
+            assert_eq!(chosen(here(), targets)?, started, "{targets}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn targets_that_would_run_another_are_refused_with_the_calls_that_run_no_more() {
+        for (targets, also, apart) in [
+            (
+                "-p lane --lib -p tracker --test news",
+                "also runs -p tracker --lib,",
+                r#": "-p lane --lib", "-p tracker --test news""#,
+            ),
+            (
+                "-p lane --test needs -p tracker --test needs -p tracker --test news -p lane --lib",
+                "also runs -p tracker --lib,",
+                r#": "-p lane --test needs -p tracker --test needs -p tracker --test news", "-p lane --lib""#,
+            ),
+            (
+                "-p tracker --test needs -p lane --test build",
+                "also runs -p lane --test needs,",
+                r#": "-p tracker --test needs", "-p lane --test build""#,
+            ),
+        ] {
+            let why = chosen(here(), targets).err().unwrap_or_default();
+            assert!(why.contains(also) && why.ends_with(apart), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_library_that_leaves_its_tests_out_still_counts_as_run_by_lib() -> wf::anyhow::Result<()> {
+        let dir = workspace_of(&[("a", "a"), ("b", "b")])?;
+        std::fs::write(
+            dir.path().join("b/Cargo.toml"),
+            "[package]\nname = \"b\"\nedition = \"2024\"\n[lib]\ntest = false\n",
+        )?;
+        std::fs::create_dir_all(dir.path().join("b/tests"))?;
+        std::fs::write(dir.path().join("b/tests/news.rs"), "")?;
+        let why = chosen(dir.path(), "-p a --lib -p b --test news")
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains("also runs -p b --lib,"), "{why}");
+        Ok(())
+    }
+
+    #[test]
+    fn one_wrong_target_among_several_refuses_them_all_and_is_named() {
+        for (targets, wrong) in [
+            (
+                "-p lane --lib -p tracker --test nope -p goals --lib",
+                "\"-p tracker --test nope\" is not one test target of tracker",
+            ),
+            (
+                "-p lane --lib -p nope --lib -p goals --lib",
+                "\"-p nope --lib\" names no package",
+            ),
+            (
+                "-p lane --test check_runs --test build",
+                "\"-p lane --test check_runs --test build\" is not one test target of lane",
+            ),
+            ("-p lane --lib -p -p goals --lib", "\"-p\" names no package"),
+        ] {
+            let why = chosen(here(), targets).err().unwrap_or_default();
+            assert!(why.starts_with(wrong), "{why}");
+        }
     }
 }

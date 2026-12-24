@@ -1,5 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::{Port, Ports, write_library};
 use std::collections::BTreeMap;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -7,8 +12,8 @@ use std::process::{Command, Output};
 use std::sync::LazyLock;
 
 use py_to_rs_factory::{
-    AskedTwice, Bench, Case, Described, Exchanged, FUNCTIONS, GENERATOR, Kind, Original, Port,
-    Ports, Recording, draw, write_library, written_input,
+    AskedTwice, Bench, Case, Described, Exchanged, GENERATOR, Kind, Original, Recording, draw,
+    written_input,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -40,21 +45,21 @@ macro_rules! compiled_into_this_test {
 }
 
 compiled_into_this_test! {
-    cost_right: cost_per_page(0 1 2) in "../ports/cost_per_page/right.rs";
-    cost_free: cost_per_page(0 1 2) in "../ports/cost_per_page/free_without_pages.rs";
-    cost_half_up: cost_per_page(0 1 2) in "../ports/cost_per_page/rounds_half_up.rs";
-    duration_right: duration_seconds(0) in "../ports/duration_seconds/right.rs";
-    duration_sign: duration_seconds(0) in "../ports/duration_seconds/takes_a_sign.rs";
-    duration_trims: duration_seconds(0) in "../ports/duration_seconds/trims_only_white_space.rs";
-    count_right: page_count(0 1) in "../ports/page_count/right.rs";
-    count_toward_zero: page_count(0 1) in "../ports/page_count/divides_toward_zero.rs";
-    count_none_fit: page_count(0 1) in "../ports/page_count/no_pages_when_none_fit.rs";
-    price_right: price_each(0 1) in "../ports/price_each/right.rs";
-    price_half_up: price_each(0 1) in "../ports/price_each/rounds_half_up.rs";
-    price_scales: price_each(0 1) in "../ports/price_each/scales_before_rounding.rs";
-    key_right: text_key(0) in "../ports/text_key/right.rs";
-    key_vowel_signs: text_key(0) in "../ports/text_key/keeps_vowel_signs.rs";
-    key_each_letter: text_key(0) in "../ports/text_key/lowers_each_letter_alone.rs";
+    cost_right: cost_per_page(0 1 2) in "../fixtures/catalogue/ports/cost_per_page/right.rs";
+    cost_free: cost_per_page(0 1 2) in "../fixtures/catalogue/ports/cost_per_page/free_without_pages.rs";
+    cost_half_up: cost_per_page(0 1 2) in "../fixtures/catalogue/ports/cost_per_page/rounds_half_up.rs";
+    duration_right: duration_seconds(0) in "../fixtures/catalogue/ports/duration_seconds/right.rs";
+    duration_sign: duration_seconds(0) in "../fixtures/catalogue/ports/duration_seconds/takes_a_sign.rs";
+    duration_trims: duration_seconds(0) in "../fixtures/catalogue/ports/duration_seconds/trims_only_white_space.rs";
+    count_right: page_count(0 1) in "../fixtures/catalogue/ports/page_count/right.rs";
+    count_toward_zero: page_count(0 1) in "../fixtures/catalogue/ports/page_count/divides_toward_zero.rs";
+    count_none_fit: page_count(0 1) in "../fixtures/catalogue/ports/page_count/no_pages_when_none_fit.rs";
+    price_right: price_each(0 1) in "../fixtures/catalogue/ports/price_each/right.rs";
+    price_half_up: price_each(0 1) in "../fixtures/catalogue/ports/price_each/rounds_half_up.rs";
+    price_scales: price_each(0 1) in "../fixtures/catalogue/ports/price_each/scales_before_rounding.rs";
+    key_right: text_key(0) in "../fixtures/catalogue/ports/text_key/right.rs";
+    key_vowel_signs: text_key(0) in "../fixtures/catalogue/ports/text_key/keeps_vowel_signs.rs";
+    key_each_letter: text_key(0) in "../fixtures/catalogue/ports/text_key/lowers_each_letter_alone.rs";
 }
 
 fn first_difference<'a>(port: &Port, cases: &'a [Case]) -> Option<&'a Case> {
@@ -72,43 +77,6 @@ fn first_difference<'a>(port: &Port, cases: &'a [Case]) -> Option<&'a Case> {
         let answer = catch_unwind(|| ask(&input).unwrap_or_else(|cannot| cannot));
         answer.ok().as_ref() != Some(&case.answer)
     })
-}
-
-static BUILDS_EACH_CLOCK_ONCE: LazyLock<PathBuf> = LazyLock::new(|| {
-    let said = |asked: &str| {
-        let ran = Command::new("rustc")
-            .args(asked.split(' '))
-            .output()
-            .unwrap();
-        String::from_utf8(ran.stdout).unwrap()
-    };
-    let version = Sha256::digest(said("--version --verbose"));
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("clocks-{version:x}"));
-    std::fs::create_dir_all(&folder).unwrap();
-    let rustc = Path::new(said("--print sysroot").trim()).join("bin/rustc");
-    let script = format!(
-        r#"#!/bin/sh
-case "$*" in *"--crate-type cdylib"*)
-    built="{}/$({{ printf '%s\n' "$@"; cat clock.rs; }} | sha256sum | cut -c 1-64)"
-    [ -e "$built" ] || {{ "{1}" "$@" && cp clock "$built.$$" && mv "$built.$$" "$built"; }} || exit
-    exec cp "$built" clock ;;
-esac
-exec "{1}" "$@"
-"#,
-        folder.display(),
-        rustc.display()
-    );
-    let written = folder.join(format!("rustc.{}", std::process::id()));
-    os::write_program(&written, script).unwrap();
-    std::fs::rename(written, folder.join("rustc")).unwrap();
-    folder
-});
-
-fn bench() -> Bench {
-    Bench {
-        rustc: BUILDS_EACH_CLOCK_ONCE.join("rustc"),
-        ..Bench::default()
-    }
 }
 
 fn path_beginning_with(folder: &Path) -> std::ffi::OsString {
@@ -208,7 +176,6 @@ impl Desk {
             .args(args)
             .args(["--library", "src"])
             .current_dir(self.dir.path())
-            .env("PATH", path_beginning_with(&BUILDS_EACH_CLOCK_ONCE))
             .env("WF_STATE_DIR", self.path("state"));
         command
     }
@@ -324,10 +291,11 @@ fn every_way_to_read_the_clock_is_unstable() {
         "date.today().isoformat()",
         "datetime.now().year",
         "datetime.now(UTC).year",
+        "(os.environ.clear(), time.localtime().tm_year)[1]",
     ];
     let listed: String = ways.map(|way| format!("    lambda: {way},\n")).concat();
     let desk = Desk::holding(&format!(
-        "import time\nfrom datetime import UTC, date, datetime\n\nWAYS = [\n{listed}    lambda: 'the same',\n]\n\ndef asked(way: int):\n    return WAYS[way]()\n"
+        "import os\nimport time\nfrom datetime import UTC, date, datetime\n\nWAYS = [\n{listed}    lambda: 'the same',\n]\n\ndef asked(way: int):\n    return WAYS[way]()\n"
     ));
     let original = Original {
         library: &desk.path("src"),
@@ -337,7 +305,7 @@ fn every_way_to_read_the_clock_is_unstable() {
     let every_way: Vec<_> = (0..=ways.len())
         .map(|way| vec![Exchanged::Whole(way.to_string())])
         .collect();
-    let AskedTwice { cases, unstable } = bench().ask_twice(&original, &every_way).unwrap();
+    let AskedTwice { cases, unstable } = Bench::default().ask_twice(&original, &every_way).unwrap();
     let stable: Vec<_> = cases.into_iter().map(|case| case.input).collect();
     assert_eq!(stable, every_way[ways.len()..]);
     assert_eq!(unstable, ways.len());
@@ -632,7 +600,10 @@ fn asked_in_linked(files: &[(&str, &str)], links: &[(&str, &str)]) -> Described 
 }
 
 fn described_in(desk: &Desk) -> Vec<Described> {
-    bench().describe(&desk.path("src")).unwrap().functions
+    Bench::default()
+        .describe(&desk.path("src"))
+        .unwrap()
+        .functions
 }
 
 fn the_function<'a>(functions: &'a [Described], original: &str) -> &'a Described {
@@ -1043,8 +1014,9 @@ fn every_right_port_of_a_stable_function_is_the_same_on_drawn_inputs_of_any_seed
             module: &function.module,
             function: name,
         };
-        let AskedTwice { cases, unstable } =
-            bench().ask_twice(&original, &inputs.concat()).unwrap();
+        let AskedTwice { cases, unstable } = Bench::default()
+            .ask_twice(&original, &inputs.concat())
+            .unwrap();
         assert_eq!(unstable, 0, "{name}");
         for right in ports.right {
             assert_eq!(first_difference(right, &cases), None, "{name}");

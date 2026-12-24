@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use wf::anyhow;
 
 use crate::committed::Committed;
-use crate::port::{port_path, recording_path, rulings_path};
+use crate::port::{recording_path, rulings_path};
 use crate::{Case, Recording, Ruled, Rulings, written_input};
 
 type Answers = BTreeMap<String, String>;
@@ -17,21 +17,20 @@ pub struct SincePorted {
 impl SincePorted {
     pub fn at(
         landed: &Committed<'_>,
-        original: &str,
+        port: &str,
         recording: &Recording,
         rulings: &Rulings,
     ) -> anyhow::Result<Option<SincePorted>> {
-        let port = port_path(original);
-        if landed.read_if_there(&port)?.is_none() {
+        if landed.read_if_there(port)?.is_none() {
             return Ok(None);
         }
-        let last_change = ["log", "-1", "--format=%H", landed.commit, "--", &port];
+        let last_change = ["log", "-1", "--format=%H", landed.commit, "--", port];
         let ported_at = String::from(landed.git(&last_change)?.trim());
         let proven_by = Committed {
             tree: landed.tree,
             commit: &ported_at,
         }
-        .read_if_there(&recording_path(original))?;
+        .read_if_there(&recording_path(&recording.original))?;
         let Some(Ok(proven_by)) = proven_by.as_deref().map(Recording::read) else {
             return Ok(None);
         };

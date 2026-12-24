@@ -2,8 +2,10 @@
 
 mod support;
 
-use py_to_rs_factory::{Bench, FUNCTIONS, Recording, written_input};
+use py_to_rs_factory::{Bench, Recording, SETTINGS, written_input};
 use serde_json::{Value, json};
+use support::fixtures::catalogue::FUNCTIONS;
+use support::fixtures::parcels::PARCELS;
 use support::{
     ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, RULED, RULINGS, SOURCE, World, forged, git,
     right,
@@ -24,7 +26,7 @@ fn ported() -> World {
         }
     }
     for (function, seed) in [(PAGE_COUNT, "5"), (TEXT_KEY, "1")] {
-        let drawn = ["--library", "src", "--seed", seed, "--cases", "40"];
+        let drawn = ["--seed", seed, "--cases", "40"];
         world.json(&[&["record", function], &drawn[..]].concat());
     }
     let text_key = FUNCTIONS
@@ -365,5 +367,75 @@ fn what_could_not_be_recorded_or_was_dropped_is_not_filed_again_until_the_librar
     stand(
         &world,
         &[(RECORDED_AGAIN, "done"), (RECORDED_AGAIN, "dropped")],
+    );
+}
+
+#[test]
+fn a_library_with_another_layout_is_recorded_again_from_the_inputs_and_folders_its_file_names() {
+    let (kilos, light) = ("parcels.weights:whole_kilos", "parcels.weights:is_light");
+    let world = World::of(&PARCELS);
+    world.json(&["record", kilos, light]);
+    let port_of = |original: &str| {
+        let (_, code) = PARCELS
+            .right
+            .iter()
+            .find(|(name, _)| *name == original)
+            .unwrap();
+        (
+            format!("{}/{}.rs", PARCELS.ports, original.replace(':', ".")),
+            *code,
+        )
+    };
+    for (path, code) in [kilos, light].map(port_of) {
+        world.push(&path, code);
+    }
+    world.push(&format!("{}/mod.rs", PARCELS.ports), "// no port\n");
+    look(&world);
+    stand(&world, &[]);
+
+    let wide = world.landed(SETTINGS);
+    let narrow = wide.replacen("Le(40000)", "Le(9000)", 1);
+    let (record, port) = (
+        "Record parcels.weights:whole_kilos again",
+        "Port parcels.weights:whole_kilos again",
+    );
+    change(&world, SETTINGS, &narrow);
+    look(&world);
+    change(&world, SETTINGS, &wide);
+    world.lane();
+    stand(&world, &[(record, "done")]);
+    change(&world, SETTINGS, &narrow);
+    record_again(&world);
+    stand(&world, &[(record, "done"); 2]);
+    let recorded = world.landed("recorded/parcels.weights.whole_kilos");
+    let recorded = Recording::read(&recorded).unwrap();
+    assert_eq!(recorded.inputs["grams"], "Annotated[int, Ge(-3), Le(9000)]");
+    assert_eq!(recorded.drawn, 200);
+
+    look(&world);
+    world.lane();
+    stand(
+        &world,
+        &[(record, "done"), (record, "done"), (port, "done")],
+    );
+    assert_eq!(world.sessions(), 0, "the landed port still passes");
+    assert_eq!(standing(&world, kilos), "proven");
+
+    let source = "parcels/weights.py";
+    let written = world.landed(source);
+    let (kept, _) = written.split_once("\n\ndef is_light").unwrap();
+    change(&world, source, kept);
+    let said = look(&world);
+    assert!(said.contains(&format!("{light}: it is gone")), "{said}");
+    assert_eq!(standing(&world, light), "no_original");
+    let ledger = world.command(&["ledger"]).output().unwrap();
+    let ledger = String::from_utf8(ledger.stdout).unwrap();
+    assert!(
+        ledger.contains("rust/ported/parcels.weights.is_light.rs"),
+        "{ledger}"
+    );
+    assert!(
+        ledger.trim_end().ends_with(", 1 without an original"),
+        "{ledger}"
     );
 }

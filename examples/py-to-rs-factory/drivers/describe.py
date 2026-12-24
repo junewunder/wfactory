@@ -75,11 +75,14 @@ class File:
         return "\n".join(lines).encode()
 
 
-def walked(folder):
+def walked(folder, below):
     paths = []
     links_back = []
-    entered = {folder: {folder.resolve()}}
-    for parent, folders, names in folder.walk(follow_symlinks=True):
+    start = folder / below
+    if not start.is_dir():
+        sys.exit(f"{start} is not a folder")
+    entered = {start: {start.resolve()}}
+    for parent, folders, names in start.walk(follow_symlinks=True):
         paths += [parent / name for name in names]
         inner = [parent / name for name in folders if name != "__pycache__"]
         links_back += [path for path in inner if path.resolve() in entered[parent]]
@@ -90,8 +93,8 @@ def walked(folder):
 
 
 class Library:
-    def __init__(self, folder):
-        paths, links_back = walked(folder)
+    def __init__(self, folder, below):
+        paths, links_back = walked(folder, below)
         self.files = [
             File(folder, path)
             for path in paths
@@ -149,7 +152,7 @@ class Library:
         }
 
 
-library = Library(Path(sys.argv[1]))
+library = Library(Path(sys.argv[1]), *(sys.argv[2:] or [""]))
 described = {
     "python": platform.python_version(),
     "unicode": unicodedata.unidata_version,

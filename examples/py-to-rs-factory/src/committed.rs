@@ -59,7 +59,9 @@ impl Committed<'_> {
     pub fn unpack(&self, folder: &str, into: &Path) -> anyhow::Result<PathBuf> {
         let stays_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
         if !Path::new(folder).components().all(stays_inside) {
-            bail!("{folder} is not a path in the repo: write it from the repo's root, such as src");
+            bail!(
+                "{folder} is not a path in the repo: write it from the repo's root, such as python/kit"
+            );
         }
         let packed = into.join("committed.tar");
         let output = format!("--output={}", packed.display());

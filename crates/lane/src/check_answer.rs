@@ -83,6 +83,7 @@ mod tests {
             judged,
             ran: RAN,
             output: "/out".into(),
+            what_failed: None,
             output_tail: String::from("the check gate passed."),
             reuse,
         }
@@ -102,6 +103,7 @@ mod tests {
                 },
                 reserve: 0,
                 promised: Vec::new(),
+                in_use_by_jobs: 0,
                 slots: Vec::new(),
                 line: Vec::new(),
                 unseen: None,

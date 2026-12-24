@@ -20,16 +20,20 @@ pub fn tool() -> Value {
 }
 
 impl Server<'_> {
-    pub(crate) fn needed_checks(&mut self) -> Answer {
+    pub(crate) fn holds_no_unit(&mut self, tool: &str) -> Result<(), Answer> {
         match self.hold() {
-            Ok(None) => {}
-            Ok(Some(claim)) => {
-                return Answer::refused(format!(
-                    "{NEEDED_CHECKS_TOOL} reads this session's own checkout, and the session is working unit {} in a work tree of its own: run the checks its prompt names",
-                    claim.unit.id
-                ));
-            }
-            Err(text) => return Answer::refused(text),
+            Ok(None) => Ok(()),
+            Ok(Some(claim)) => Err(Answer::refused(format!(
+                "{tool} reads this session's own checkout, and the session is working unit {} in a work tree of its own: run the checks its prompt names",
+                claim.unit.id
+            ))),
+            Err(text) => Err(Answer::refused(text)),
+        }
+    }
+
+    pub(crate) fn needed_checks(&mut self) -> Answer {
+        if let Err(refused) = self.holds_no_unit(NEEDED_CHECKS_TOOL) {
+            return refused;
         }
         let Served::Owner(owner) = &self.session else {
             return Answer::refused(format!(

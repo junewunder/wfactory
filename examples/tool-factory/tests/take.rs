@@ -426,6 +426,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "count_words",
             "show_file",
             "needed_checks",
+            "verified",
             "github_read"
         ]
     );
@@ -1205,6 +1206,7 @@ fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under
     let factory = Factory::new();
     let checkout = factory.session_checkout("session");
     let config = factory.root.parent().unwrap().join("claude");
+    let token = format!("ghp_{}", "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5");
     take_and_land_notes(
         &factory,
         &[
@@ -1219,7 +1221,11 @@ fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under
                 &[
                     ("Bash", json!({"command": "git log"}), before_take),
                     ("mcp__wf__take", json!({}), before_take),
-                    ("Bash", json!({"command": "cat notes.txt"}), after_take),
+                    (
+                        "Bash",
+                        json!({"command": format!("cat notes.txt # {token} read")}),
+                        after_take,
+                    ),
                     ("Edit", json!({"file_path": "notes.txt"}), after_take),
                     ("mcp__wf__submit", json!({"outcome": "done"}), after_take),
                 ],
@@ -1245,6 +1251,13 @@ fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under
             {"tool": "Edit", "session": SESSION},
             {"tool": "mcp__wf__submit", "session": SESSION},
         ])
+    );
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT json_extract(fields, '$.input') AS ran FROM event WHERE name = 'session.tool' AND json_extract(fields, '$.tool') = 'Bash'",
+        ),
+        json!([{"ran": "cat notes.txt # (hidden) read"}])
     );
 }
 

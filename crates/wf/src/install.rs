@@ -215,9 +215,13 @@ impl Install {
             .collect::<Vec<_>>()
             .join("\n");
         let versions = PROTOCOL_VERSIONS
-            .map(|version| format!("\\\"{version}\\\""))
+            .map(|version| format!("\"{version}\""))
             .join(" ");
         [
+            (
+                "@STAND_IN@",
+                String::from(include_str!("install/stand_in.sh")),
+            ),
             ("@MARK@", String::from(LAUNCHER_MARK)),
             ("@OF_THIS@", self.releases().join(" ")),
             ("@OF_MAIN@", self.releases_of_main()),
@@ -229,6 +233,8 @@ impl Install {
             ("@BUILDING@", State::Building.to_string()),
             ("@READY@", State::Ready.to_string()),
             ("@FAILED@", State::Failed.to_string()),
+            ("@NO_TOOLCHAIN@", State::NoToolchain.to_string()),
+            ("@TOOLCHAIN_MISSING@", Event::ToolchainMissing.to_string()),
             ("@BUILT@", Event::Built.to_string()),
             ("@BUILD_FAILED@", Event::BuildFailed.to_string()),
             ("@BUILD_ASKED_AGAIN@", Event::BuildAskedAgain.to_string()),
@@ -398,7 +404,7 @@ impl Install {
     }
 }
 
-fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn newest_first(builds: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut dated: Vec<(SystemTime, PathBuf)> = builds
         .filter_map(|build| {
             let file = build.metadata().ok().filter(std::fs::Metadata::is_file)?;

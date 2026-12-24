@@ -2,13 +2,15 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
+use wf::first_look::{self, changed_before};
 use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
-use wf::hook::{Answer, Event, Handler, Limits, Moment};
+use wf::hook::{Answer, App, Event, Handler, Limits, Moment};
 use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
+const NEEDS_THE_KEPT_COMMAND: &str = "uncommitted";
 
 fn main() -> ExitCode {
     let interval = std::env::var("HOOK_INTERVAL_SECS")
@@ -24,6 +26,13 @@ fn main() -> ExitCode {
                 .about("Count the units of one kind")
                 .arg(Arg::new("kind").long("kind").default_value("unit")),
             count,
+        )
+        .command(
+            Command::new("changed-before")
+                .about("Say whether files were already changed when a session began")
+                .arg(Arg::new("session").required(true))
+                .arg(Arg::new("path").required(true).num_args(1..)),
+            tell_changed_before,
         )
         .every("fails", SignedDuration::from_hours(1), fails)
         .every("traced", SignedDuration::from_secs(interval), traced)
@@ -44,6 +53,14 @@ fn main() -> ExitCode {
     };
     let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
         declared_guards().into_iter().fold(factory, Factory::guard)
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_READY_GUARDS").is_some() {
+        ::guards::all()
+            .into_iter()
+            .filter(|guard| guard.name != NEEDS_THE_KEPT_COMMAND)
+            .fold(factory, Factory::guard)
     } else {
         factory
     };
@@ -97,7 +114,8 @@ fn stuck(_: &Start) -> wf::anyhow::Result<Says> {
     Ok(Says::Nothing)
 }
 
-const HANDLERS: [(&str, Handler); 11] = [
+const HANDLERS: [(&str, Handler); 12] = [
+    ("looks-first", first_look::HANDLER),
     ("greets", Handler::WithoutStore(greets)),
     ("breaks", Handler::WithoutStore(breaks)),
     ("guards", Handler::WithoutStore(guards)),
@@ -292,6 +310,18 @@ fn count(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
         &format!("{counted} units of kind {kind}"),
         &json!({ "kind": kind, "count": counted }),
     )
+}
+
+fn tell_changed_before(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
+    let session = matches
+        .get_one::<String>("session")
+        .map_or("", String::as_str);
+    let mut told = Vec::new();
+    for path in matches.get_many::<String>("path").into_iter().flatten() {
+        let answer = changed_before(hand, App::ClaudeCode, session, path.as_ref())?;
+        told.push(answer.to_string());
+    }
+    hand.say(&told.join("\n"))
 }
 
 pub const UNREACHABLE: &str = "the registry is unreachable";

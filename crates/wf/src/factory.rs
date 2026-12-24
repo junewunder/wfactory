@@ -18,6 +18,7 @@ mod stack_landing;
 mod status;
 mod up;
 mod usage;
+mod verified;
 mod work_lane;
 
 use std::collections::BTreeMap;

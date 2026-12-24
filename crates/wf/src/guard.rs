@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use globset::GlobBuilder;
@@ -12,9 +12,9 @@ use globset::GlobBuilder;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
-use crate::report::shell::{Ran, Variables, everything_ran, pipelines};
+use crate::report::shell::{Ran, RanIn, Variables, everything_ran, everything_ran_from, pipelines};
 
-pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Advice>>;
+pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Found>>;
 
 #[derive(Debug, Clone)]
 pub struct Guard {
@@ -52,6 +52,12 @@ pub struct Advice {
     pub instead: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub answer: Answer,
+    pub advice: Advice,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Examples {
     pub stopped: Vec<Example>,
@@ -69,6 +75,7 @@ pub struct Asked<'a> {
     call: &'a Call,
     ran: OnceCell<Vec<Ran>>,
     edits: OnceCell<Option<Edited>>,
+    answer_by: Option<Instant>,
 }
 
 struct Edited {
@@ -127,13 +134,14 @@ fn resolved(path: PathBuf) -> PathBuf {
 }
 
 impl<'a> Asked<'a> {
-    fn of(event: &'a Event) -> Option<Asked<'a>> {
+    fn of(event: &'a Event, answer_by: Option<Instant>) -> Option<Asked<'a>> {
         match &event.moment {
             Moment::BeforeTool(call) => Some(Asked {
                 event,
                 call,
                 ran: OnceCell::new(),
                 edits: OnceCell::new(),
+                answer_by,
             }),
             _ => None,
         }
@@ -147,6 +155,11 @@ impl<'a> Asked<'a> {
         self.call
     }
 
+    pub fn time_left(&self) -> Option<Duration> {
+        self.answer_by
+            .map(|by| by.saturating_duration_since(os::call_began()))
+    }
+
     pub fn command(&self) -> Option<&str> {
         self.event.app.shell_command(self.call)
     }
@@ -156,6 +169,12 @@ impl<'a> Asked<'a> {
             self.command().map_or_else(Vec::new, |command| {
                 everything_ran(&pipelines(command), Variables::new())
             })
+        })
+    }
+
+    pub fn ran_in_folders(&self) -> Vec<RanIn> {
+        self.command().map_or_else(Vec::new, |command| {
+            everything_ran_from(command, &self.event.folder)
         })
     }
 
@@ -240,7 +259,7 @@ fn panic_words(panic: &(dyn Any + Send)) -> &str {
 
 struct Fired<'g> {
     guard: &'g Guard,
-    advice: Advice,
+    found: Found,
 }
 
 struct Broken<'g> {
@@ -256,7 +275,7 @@ pub(crate) struct Judged<'g> {
 
 pub(crate) struct Judging<'g> {
     guards: &'g [Guard],
-    asking: Asking<Option<Advice>>,
+    asking: Asking<Option<Found>>,
     limit: Duration,
 }
 
@@ -268,16 +287,18 @@ impl<'g> Judging<'g> {
         limit: Duration,
     ) -> Judging<'g>
     where
-        L: Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>> + Clone + Send + 'static,
+        L: Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Found>> + Clone + Send + 'static,
     {
         let guards = match event.moment {
             Moment::BeforeTool(_) => guards,
             _ => &[],
         };
+        let answer_by = os::call_began() + limit;
         let asked = guards.iter().map(|guard| {
             let name = guard.name.clone();
             let (guard, event, look_again) = (guard.clone(), Arc::clone(event), look_again.clone());
-            let ask: Ask<Option<Advice>> = Box::new(move || guard.advises(&event, look_again));
+            let ask: Ask<Option<Found>> =
+                Box::new(move || guard.finds(&event, answer_by, look_again));
             (name, ask)
         });
         Judging {
@@ -296,7 +317,7 @@ impl<'g> Judging<'g> {
         for (guard, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
-                Ok(Some(advice)) => judged.fired.push(Fired { guard, advice }),
+                Ok(Some(found)) => judged.fired.push(Fired { guard, found }),
                 Err(failure) => judged.broken.push(Broken { guard, failure }),
             }
         }
@@ -313,13 +334,13 @@ impl Judged<'_> {
         let words: Vec<String> = self
             .fired
             .iter()
-            .map(|Fired { advice, .. }| format!("{} {}", advice.reason, advice.instead))
+            .map(|Fired { found, .. }| format!("{} {}", found.advice.reason, found.advice.instead))
             .collect();
         if words.is_empty() {
             return hook::Answer::Nothing;
         }
         let words = words.join("\n\n");
-        let refuses = |fired: &Fired<'_>| fired.guard.answer == Answer::Refuse;
+        let refuses = |fired: &Fired<'_>| fired.found.answer == Answer::Refuse;
         if self.fired.iter().any(refuses) {
             hook::Answer::Refusal(words)
         } else {
@@ -328,9 +349,9 @@ impl Judged<'_> {
     }
 
     pub(crate) fn log(&self, event: &Event) {
-        let call = Asked::of(event).and_then(|asked| asked.in_words());
-        for Fired { guard, advice } in &self.fired {
-            let answer: &str = guard.answer.into();
+        let call = Asked::of(event, None).and_then(|asked| asked.in_words());
+        for Fired { guard, found } in &self.fired {
+            let answer: &str = found.answer.into();
             tracing::info!(
                 name: "guard.fired",
                 guard = guard.name,
@@ -341,7 +362,7 @@ impl Judged<'_> {
                 attempt = event.step.map(|step| step.attempt),
                 effect = event.step.map(|step| step.effect),
                 call,
-                instead = advice.instead,
+                instead = found.advice.instead,
                 "guard.fired"
             );
         }
@@ -362,24 +383,30 @@ impl Judged<'_> {
 }
 
 impl Guard {
-    fn advises(
+    fn finds(
         self,
         event: &Event,
-        look_again: impl Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>>,
-    ) -> anyhow::Result<Option<Advice>> {
-        let Some(asked) = Asked::of(event) else {
+        answer_by: Instant,
+        look_again: impl Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Found>>,
+    ) -> anyhow::Result<Option<Found>> {
+        let Some(asked) = Asked::of(event, Some(answer_by)) else {
             return Ok(None);
         };
         Ok(match (self.stops.matches(&asked)?, self.looks_again) {
             (false, _) => None,
-            (true, None) => Some(self.advice),
+            (true, None) => Some(Found {
+                answer: self.answer,
+                advice: self.advice,
+            }),
             (true, Some(looks)) => look_again(looks, &asked)?,
         })
     }
 
     fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
         let event = example.event();
-        unless_it_panics(|| Asked::of(&event).map_or(Ok(false), |asked| self.stops.matches(&asked)))
+        unless_it_panics(|| {
+            Asked::of(&event, None).map_or(Ok(false), |asked| self.stops.matches(&asked))
+        })
     }
 
     fn faults(&self) -> Vec<String> {

@@ -89,6 +89,13 @@ impl Fate {
         matches!(self, Fate::Diverges { .. })
     }
 
+    fn keeps_what_runs(&self) -> bool {
+        matches!(
+            self,
+            Fate::CarriesOn { .. } | Fate::KeepsItsSession { .. } | Fate::CannotTell { .. }
+        )
+    }
+
     pub fn holds_up_a_move(&self) -> bool {
         matches!(
             self,
@@ -116,6 +123,7 @@ pub struct Preview {
     pub holder: Option<String>,
     pub session_since: Option<Timestamp>,
     pub session_begun: bool,
+    pub exchanges_tools: bool,
     pub waits_on_owner: bool,
     pub put_back: Option<PutBack>,
     #[serde(flatten)]
@@ -291,6 +299,9 @@ fn previewed(
 ) -> Result<Preview, Error> {
     let session_since = session_since(setup, &claim)?;
     let session_begun = session_begun(setup, &claim, steps_from)?;
+    let exchanges_tools = setup.store.migrated_on_open()
+        && fate.keeps_what_runs()
+        && a_tool_server_runs(setup, &claim)?;
     let now = setup.clock.now();
     let waits_on_owner = Tracker::new(setup.store)
         .wait_of(claim.unit.id, now)?
@@ -311,6 +322,7 @@ fn previewed(
         holder: claim.unit.holder,
         session_since,
         session_begun,
+        exchanges_tools,
         waits_on_owner,
         put_back,
         fate,
@@ -379,6 +391,14 @@ fn session_since(setup: &Setup<'_>, claim: &Claim) -> Result<Option<Timestamp>, 
             })
         })
         .transpose()
+}
+
+fn a_tool_server_runs(setup: &Setup<'_>, claim: &Claim) -> Result<bool, Error> {
+    Ok(setup.store.sql()?.query_row(
+        "SELECT EXISTS (SELECT 1 FROM effect WHERE unit = ?1 AND attempt = ?2 AND kind IN (?3, ?4) AND result IS NULL)",
+        params![claim.unit.id.0, claim.attempt, SESSION_STEP, REVIEW_STEP],
+        |row| row.get(0),
+    )?)
 }
 
 fn session_begun(setup: &Setup<'_>, claim: &Claim, steps_from: u32) -> Result<bool, Error> {

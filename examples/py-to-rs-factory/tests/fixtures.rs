@@ -1,10 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::{Function, LIBRARIES, Port, Ports};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use py_to_rs_factory::{FUNCTIONS, Function, Port, Ports};
 use test_services::command_in_world;
 
 fn ported() -> impl Iterator<Item = (&'static Function, &'static Ports)> {
@@ -56,6 +61,74 @@ fn ports_of_one_function_have_its_signature_and_names_of_their_own_and_wrong_one
     }
 }
 
+fn seeded_with(args: &[&OsStr]) {
+    let seeded = command_in_world(env!("CARGO_BIN_EXE_py-to-rs-seed"), Path::new(args[0]))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(seeded.status.success(), "{seeded:?}");
+}
+
+fn names_in(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '.', ':']).filter(|name| !name.is_empty())
+}
+
+fn holds_word(text: &str, word: &str) -> bool {
+    let is_part = |letter: char| letter.is_alphanumeric() || letter == '_';
+    text.match_indices(word).any(|(at, _)| {
+        !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part)
+    })
+}
+
+#[test]
+fn the_factorys_source_names_no_function_module_or_path_of_a_library_it_ports() {
+    let factory = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources: Vec<(PathBuf, String)> = ["src", "drivers"]
+        .into_iter()
+        .flat_map(|folder| files_under(&factory.join(folder)))
+        .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap()))
+        .collect();
+    assert!(sources.len() > 25, "{}", sources.len());
+    for library in LIBRARIES {
+        let originals = library.right.iter().map(|(original, _)| *original);
+        let waived = library.waived.iter().map(|waived| waived.name);
+        let mut words: BTreeSet<&str> = originals.chain(waived).flat_map(names_in).collect();
+        words.extend(names_in(library.package));
+        assert!(words.len() > 5, "{words:?}");
+        for (path, text) in &sources {
+            for word in &words {
+                assert!(
+                    !holds_word(text, word),
+                    "{} names {word}, which belongs to the library {}: say it in that library's py-to-rs.toml",
+                    path.display(),
+                    library.name
+                );
+            }
+            let ports = format!("{}/", library.ports);
+            assert!(!text.contains(&ports), "{} names {ports}", path.display());
+        }
+    }
+}
+
+#[test]
+fn a_seeded_repository_of_each_library_holds_no_source_of_the_factory_and_no_port() {
+    for library in LIBRARIES {
+        let dir = tempfile::tempdir().unwrap();
+        seeded_with(&[dir.path().as_os_str(), OsStr::new(library.name)]);
+        let repo = dir.path().join("repo");
+        let mut held: Vec<String> = files_under(&repo)
+            .iter()
+            .map(|path| path.strip_prefix(&repo).unwrap().display().to_string())
+            .collect();
+        held.sort();
+        let mut own: Vec<&str> = library.files.iter().map(|(path, _)| *path).collect();
+        own.push(".gitignore");
+        own.sort_unstable();
+        assert_eq!(held, own);
+        assert!(held.iter().all(|path| !path.ends_with(".rs")), "{held:?}");
+    }
+}
+
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .unwrap()
@@ -74,11 +147,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_seeded_repository_holds_the_library_and_no_line_of_a_port_or_word_of_a_mistake() {
     let dir = tempfile::tempdir().unwrap();
-    let seeded = command_in_world(env!("CARGO_BIN_EXE_py-to-rs-seed"), dir.path())
-        .arg(dir.path())
-        .output()
-        .unwrap();
-    assert!(seeded.status.success(), "{seeded:?}");
+    seeded_with(&[dir.path().as_os_str()]);
     let committed = Command::new("git")
         .args(["log", "--all", "--patch", "--format=%B"])
         .current_dir(dir.path().join("origin.git"))

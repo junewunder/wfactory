@@ -312,6 +312,7 @@ impl Cx<'_> {
             kept: None,
             session: taken.ids.session.clone(),
             thread: taken.ids.thread.clone(),
+            lost_tools: false,
         })
     }
 
@@ -376,6 +377,10 @@ impl Cx<'_> {
                     );
                 }
                 let calls = copied.calls;
+                let secrets = crate::secrets_near([
+                    taken.checkout.as_path(),
+                    &work_tree(self.state_dir, self.unit.id, self.attempt),
+                ]);
                 for (n, tool) in calls.iter().enumerate() {
                     tracing::debug!(
                         name: "session.tool",
@@ -385,7 +390,7 @@ impl Cx<'_> {
                         session,
                         n,
                         tool = tool.name,
-                        input = tool.input,
+                        input = tool.input_to_keep(&secrets),
                         refused = crate::CallRefused::to_log(&tool.refusals),
                         "session.tool"
                     );

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use os::{Admission, EarlierPeak, InLine, JobName, Os, Systemd, Ticket};
+use os::{Admission, EarlierPeak, InLine, JobName, MemoryHeld, Os, Systemd, Ticket};
 
 struct Machine {
     dir: tempfile::TempDir,
@@ -49,6 +49,12 @@ fn heard_at(second: i64) -> Ticket {
         }),
         memory_reserve: 9,
         disk_refuses: false,
+        memory_held: Some(MemoryHeld {
+            since: Timestamp::from_second(1_800_000_001).unwrap(),
+            factory: String::from("wf-0a1b2c3d-"),
+            command: vec![String::from("cargo"), String::from("check")],
+            dir: PathBuf::from("/work"),
+        }),
     }
 }
 

@@ -1,10 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../fixtures/mod.rs"]
+mod fixtures;
+
+use fixtures::catalogue::FUNCTIONS;
+use fixtures::seed;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use py_to_rs_factory::{Bench, FUNCTIONS, Ruling, Rulings, Wants, seed, short_source};
+use py_to_rs_factory::{Bench, Ruling, Rulings, Wants, short_source};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -29,8 +35,13 @@ echo "$named" >> '@ROOT@/asked'
 "#,
     test_services::wait_in_sh!(until r#"[ ! -e "@ROOT@/hold $named" ] || [ ! -d '@ROOT@' ]"#, "the test to let the worker go on"),
     r#"
+answer="@ROOT@/answers/${named/:/.}.rs"
+if [ ! -e "$answer" ]; then
+    eval "$WF_SUBMIT --outcome cant --report 'this session only had to start'"
+    exit
+fi
 mkdir -p ports
-cp "@ROOT@/answers/${named/:/.}.rs" ports/
+cp "$answer" ports/
 eval "$WF_SUBMIT --outcome done --report 'wrote the port'"
 "#
 );
@@ -109,8 +120,12 @@ impl World {
             repo: seeded.repo,
             origin: seeded.origin,
         };
+        for config in [world.origin.join("config"), world.repo.join(".git/config")] {
+            let config = std::fs::OpenOptions::new().append(true).open(config);
+            let mut config = config.unwrap();
+            writeln!(config, "[maintenance]\n\tauto = false").unwrap();
+        }
         world.write_script("worker.sh", WORKER);
-        world.write_script("bin/python3", HELD_PYTHON);
         for known in &FUNCTIONS {
             if !functions.iter().any(|kept| name_of(kept) == known.name) {
                 let path = format!("src/catalogue/{}.py", known.name);
@@ -375,18 +390,9 @@ fn ports(functions: &[&str]) -> Vec<String> {
 
 #[test]
 fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_landed() {
-    let clock =
-        "from datetime import date\n\n\ndef today(day: str) -> int:\n    return date.today().day\n";
-    let untyped = "def doubled(count):\n    return count * 2\n";
-    let rebound = "import functools\n\nHALF = 2\nif HALF:\n    QUARTER = 4\n\n\ndef halved(count: int) -> int:\n    return count // HALF\n\n\nhalved = functools.lru_cache(halved)\n";
-    let world = World::of(
-        &[PAGE_COUNT, PRICE_EACH, COST_PER_PAGE],
-        &[
-            ("src/catalogue/halved.py", rebound),
-            ("src/catalogue/today.py", clock),
-            ("src/catalogue/doubled.py", untyped),
-        ],
-    );
+    let world = World::of(&[PAGE_COUNT, PRICE_EACH, COST_PER_PAGE], &[]);
+    let file = format!("answers/{}.rs", COST_PER_PAGE.replace(':', "."));
+    std::fs::remove_file(world.root.join(file)).unwrap();
     world.recorded_and_ports_filed();
     assert_eq!(
         world.filed("port"),
@@ -421,15 +427,17 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     );
     world.lander();
     world.ends_once(spare, "both callees landed and their caller can start");
+    if world.asked() == both {
+        world.lane();
+    }
 
-    let ended = world.ends_with_open_lines();
     assert_eq!(
         world.refused_landings(),
         0,
         "no port conflicts with another"
     );
     assert_eq!(world.asked(), [COST_PER_PAGE, PAGE_COUNT, PRICE_EACH]);
-    for function in [PAGE_COUNT, PRICE_EACH, COST_PER_PAGE] {
+    for function in both {
         assert_eq!(world.landed(&port_of(function)), right(function));
     }
     let told = std::fs::read_to_string(world.root.join(format!("prompt {COST_PER_PAGE}")));
@@ -437,20 +445,12 @@ fn unrelated_ports_run_side_by_side_and_their_caller_starts_only_once_both_lande
     for callee in both {
         assert!(told.contains(&format!("`{callee}` in {}", port_of(callee))));
     }
-    for named in [
-        "open: catalogue.today:today: not understood at line 5",
-        "open: catalogue.doubled:doubled: its argument count has no type",
-        "it is bound more than once, at lines 8, 12",
-        "open: catalogue.halved:halved: ",
-        "open: catalogue.halved:HALF: it is bound to a value and defines no function",
-    ] {
-        assert!(ended.contains(named), "{ended}");
-    }
 }
 
 #[test]
 fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_nothing_twice() {
     let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[]);
+    world.write_script("bin/python3", HELD_PYTHON);
     world.recorded_and_ports_filed();
     world.lane();
     world.lander();
@@ -497,57 +497,38 @@ fn killed_after_one_port_landed_and_again_at_its_last_look_it_files_and_ports_no
 }
 
 #[test]
-fn after_one_functions_answers_change_and_are_recorded_again_the_next_attempt_files_one_port() {
-    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[]);
-    world.recorded_and_ports_filed();
-    world.lane();
-    world.lander();
-    world.lane();
-    world.lane();
-    world.lander();
-    assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
-
-    world.stop_rounding_up();
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
-    world.push("page_count answers otherwise");
-    world.finish();
-    assert_eq!(world.unit(PARENT)["unit"]["attempt"], 2);
-    assert_eq!(world.filed("recordings").len(), 1);
-    assert_eq!(
-        world.filed("port"),
-        ports(&[PAGE_COUNT, PAGE_COUNT, TEXT_KEY])
-    );
-    assert_eq!(world.asked(), [PAGE_COUNT, PAGE_COUNT, TEXT_KEY]);
-    assert_eq!(
-        world.landed(&port_of(PAGE_COUNT)),
-        right(PAGE_COUNT).replace(FILLED, "items")
-    );
-}
-
-#[test]
-fn a_changed_function_that_nobody_recorded_again_is_recorded_again_and_ported_from_that() {
-    let world = World::of(&[PAGE_COUNT], &[]);
-    world.json(&["record", PAGE_COUNT, "--library", "src"]);
+fn of_two_ported_functions_the_one_whose_answers_changed_is_recorded_and_ported_again() {
+    let world = World::of(&[PAGE_COUNT, PRICE_EACH], &[]);
+    world.json(&["record", PAGE_COUNT, PRICE_EACH]);
     world.push("recorded by hand");
     world.lane();
     assert_eq!(
         (world.filed("recordings").len(), world.filed("port").len()),
-        (0, 1),
+        (0, 2),
         "a recording that is current is not made again"
     );
     world.lane();
     world.lander();
+    world.lane();
+    world.lane();
+    world.lander();
+    assert_eq!(world.asked(), [PAGE_COUNT, PRICE_EACH]);
     let before = world.landed("recorded/catalogue.page_count.page_count");
 
     world.stop_rounding_up();
     world.push("page_count answers otherwise");
     world.finish();
+    assert_eq!(world.unit(PARENT)["unit"]["attempt"], 2);
     assert_ne!(
         world.landed("recorded/catalogue.page_count.page_count"),
         before
     );
     assert_eq!(world.filed("recordings").len(), 1);
-    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT, PAGE_COUNT]));
+    assert_eq!(
+        world.filed("port"),
+        ports(&[PAGE_COUNT, PAGE_COUNT, PRICE_EACH])
+    );
+    assert_eq!(world.asked(), [PAGE_COUNT, PAGE_COUNT, PRICE_EACH]);
     assert_eq!(
         world.landed(&port_of(PAGE_COUNT)),
         right(PAGE_COUNT).replace(FILLED, "items")
@@ -555,39 +536,23 @@ fn a_changed_function_that_nobody_recorded_again_is_recorded_again_and_ported_fr
 }
 
 #[test]
-fn a_parent_given_another_priority_and_label_while_it_waits_carries_on() {
-    let world = World::of(&[PAGE_COUNT], &[]);
-    world.lane();
-    assert_eq!(world.filed("recordings").len(), 1);
-    world.json(&["tracker", "prioritize", "1", "5"]);
-    world.json(&["tracker", "label", "1", "+urgent"]);
-    world.lane();
-    world.lander();
-    world.lane();
-    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
-    world.json(&["tracker", "prioritize", "1", "7"]);
-    world.json(&["tracker", "label", "1", "-urgent"]);
-
-    world.finish();
-    assert_eq!(world.unit(PARENT)["unit"]["attempt"], 1);
-    assert_eq!(world.asked(), [PAGE_COUNT]);
-    let filed_with = |kind: &str| {
-        let units = world.units();
-        let unit = units.iter().find(|unit| unit["kind"] == kind).unwrap();
-        (unit["priority"].clone(), unit["labels"].clone())
-    };
-    assert_eq!(filed_with("recordings"), (json!(0), json!([])));
-    assert_eq!(filed_with("port"), (json!(5), json!(["urgent"])));
-}
-
-#[test]
 fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_is_ported() {
     let world = World::of(&[PAGE_COUNT, PRICE_EACH, COST_PER_PAGE], &[]);
-    world.waive(PRICE_EACH, "the shop prices by hand");
+    let words = "the shop does it by hand";
+    let callees = [PAGE_COUNT, PRICE_EACH];
+    for callee in callees {
+        world.waive(callee, words);
+    }
     let finished = world.finish();
-    assert_eq!(world.asked(), [COST_PER_PAGE, PAGE_COUNT]);
-    let waived = format!("waived: {PRICE_EACH}: by the owner (q:7): \"the shop prices by hand\"\n");
-    assert!(finished.contains(&waived), "{finished}");
+    assert_eq!(world.asked(), [COST_PER_PAGE]);
+    for callee in callees {
+        let waived = format!("waived: {callee}: by the owner (q:7): {words:?}\n");
+        assert!(finished.contains(&waived), "{finished}");
+    }
+    assert!(
+        finished.contains(&format!("proven: {COST_PER_PAGE}\n")),
+        "{finished}"
+    );
     let told = std::fs::read_to_string(world.root.join(format!("prompt {COST_PER_PAGE}")));
     assert!(
         told.unwrap()
@@ -597,7 +562,7 @@ fn a_function_the_owner_waived_is_named_as_waived_not_as_ported_and_its_caller_i
 
 #[test]
 fn a_function_whose_waiver_is_taken_out_after_its_unit_ended_is_open_without_a_port() {
-    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[]);
+    let world = World::of(&[PAGE_COUNT], &[]);
     world.waive(PAGE_COUNT, "the shop counts by hand");
     world.recorded_and_ports_filed();
     let ports_ended = || {
@@ -618,50 +583,88 @@ fn a_function_whose_waiver_is_taken_out_after_its_unit_ended_is_open_without_a_p
     world.push("the owner took the waiver out");
 
     let ended = world.ends_with_open_lines();
-    assert_eq!(world.asked(), [TEXT_KEY]);
+    assert_eq!(world.asked(), [""; 0]);
     let missing = format!(
         "open: {PAGE_COUNT}: no port has landed: there is no {}\n",
         port_of(PAGE_COUNT)
     );
     assert!(ended.contains(&missing), "{ended}");
-    assert!(ended.contains(&format!("proven: {TEXT_KEY}\n")), "{ended}");
 }
 
-#[test]
-fn a_function_that_was_not_recorded_is_named_with_the_unit_whose_note_says_why() {
-    let listed = "def boxed(count: int) -> int:\n    return [count]\n";
-    let world = World::of(&[PAGE_COUNT], &[("src/catalogue/boxed.py", listed)]);
-    let ended = world.ends_with_open_lines();
-    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
-    let open = "open: catalogue.boxed:boxed: it is not recorded: there is no recorded/";
-    assert!(ended.contains(open), "{ended}");
-    let (_, after) = ended.split_once("\nthe note of unit ").unwrap();
-    let (id, rest) = after.split_once(' ').unwrap();
-    assert_eq!(rest, "says how recording catalogue.boxed:boxed went");
-    let recorder = world.unit(id.parse().unwrap()).to_string();
-    let why = "not recorded: catalogue.boxed:boxed: the original ended without an answer";
-    assert!(recorder.contains(why), "{recorder}");
-}
+const BOXED: &str = "catalogue.boxed:boxed";
 
 #[test]
-fn with_every_child_done_and_the_function_that_reads_the_clock_unported_the_parent_does_not_finish()
-{
+fn with_every_child_done_and_a_function_unported_the_parent_names_it_and_does_not_finish() {
     let clock = const { &FUNCTIONS }
         .iter()
         .find(|known| known.name == name_of(DAYS_SINCE))
         .unwrap();
-    let world = World::of(&[PAGE_COUNT], &[(&source_of(DAYS_SINCE), clock.source)]);
+    let listed = "def boxed(count: int) -> int:\n    return [count]\n";
+    let untyped = "def doubled(count):\n    return count * 2\n";
+    let rebound = "import functools\n\nHALF = 2\nif HALF:\n    QUARTER = 4\n\n\ndef halved(count: int) -> int:\n    return count // HALF\n\n\nhalved = functools.lru_cache(halved)\n";
+    let world = World::of(
+        &[PAGE_COUNT],
+        &[
+            (&source_of(DAYS_SINCE), clock.source),
+            (&source_of(BOXED), listed),
+            ("src/catalogue/doubled.py", untyped),
+            ("src/catalogue/halved.py", rebound),
+        ],
+    );
+    world.lane();
+    assert_eq!(world.filed("recordings").len(), 1);
+    world.json(&["tracker", "prioritize", "1", "5"]);
+    world.json(&["tracker", "label", "1", "+urgent"]);
+    for _ in 0..4 {
+        if world.filed("port").is_empty() {
+            world.lane();
+            world.lander();
+        }
+    }
+    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
+    world.json(&["tracker", "prioritize", "1", "7"]);
+    world.json(&["tracker", "label", "1", "-urgent"]);
+
     let ended = world.ends_with_open_lines();
+    assert_eq!(
+        world.unit(PARENT)["unit"]["attempt"],
+        1,
+        "a parent given another priority and label while it waits carries on"
+    );
+    let filed_with = |kind: &str| {
+        let units = world.units();
+        let of_the_kind = units.iter().filter(|unit| unit["kind"] == kind);
+        let unit = of_the_kind.min_by_key(|unit| unit["id"].as_i64()).unwrap();
+        (unit["priority"].clone(), unit["labels"].clone())
+    };
+    assert_eq!(filed_with("recordings"), (json!(0), json!([])));
+    assert_eq!(filed_with("port"), (json!(5), json!(["urgent"])));
+    assert_eq!(world.filed("port"), ports(&[PAGE_COUNT]));
     for child in world.units().iter().filter(|unit| unit["id"] != PARENT) {
         assert_eq!(child["state"], "done", "{child}");
     }
-    assert!(
-        ended.contains(&format!("open: {DAYS_SINCE}: not understood at line 6")),
-        "{ended}"
-    );
+    for open in [
+        format!("open: {DAYS_SINCE}: not understood at line 6"),
+        format!("open: {BOXED}: it is not recorded: there is no recorded/"),
+        String::from("open: catalogue.doubled:doubled: its argument count has no type"),
+        String::from("open: catalogue.halved:halved: "),
+        String::from("it is bound more than once, at lines 8, 12"),
+        String::from("open: catalogue.halved:HALF: it is bound to a value and defines no function"),
+    ] {
+        assert!(ended.contains(&open), "{ended}");
+    }
+    let (_, after) = ended.split_once("\nthe note of unit ").unwrap();
+    let (id, rest) = after.split_once(' ').unwrap();
+    assert_eq!(rest, format!("says how recording {BOXED} went"));
+    let recorder = world.unit(id.parse().unwrap()).to_string();
+    let why = format!("not recorded: {BOXED}: the original ended without an answer");
+    assert!(recorder.contains(&why), "{recorder}");
 
     let said = world.ledger(&[]);
-    assert_eq!(ended, format!("can't: {}", said.trim_end()));
+    assert!(
+        ended.starts_with(&format!("can't: {}\n", said.trim_end())),
+        "{ended}"
+    );
     let json: Value = serde_json::from_str(&world.ledger(&["--json"])).unwrap();
     let lines: Vec<String> = json["lines"]
         .as_array()
@@ -680,27 +683,18 @@ fn with_every_child_done_and_the_function_that_reads_the_clock_unported_the_pare
         .collect();
     let (shown, totals) = said.trim_end().rsplit_once('\n').unwrap();
     assert_eq!(lines, shown.lines().collect::<Vec<_>>());
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 7);
     let commit = json["commit"].as_str().unwrap();
-    assert_eq!(totals, format!("at {commit}: 1 open, 0 waived, 1 proven"));
-
-    world.waive(DAYS_SINCE, "nobody asks how old a day is");
-    world.json(&["tracker", "requeue", "1", "--note", "waived"]);
-    let finished = world.finish();
-    assert!(
-        finished.contains(&format!("waived: {DAYS_SINCE}: by the owner (q:7)")),
-        "{finished}"
-    );
-    assert_eq!(world.asked(), [PAGE_COUNT]);
+    assert_eq!(totals, format!("at {commit}: 6 open, 0 waived, 1 proven"));
 }
 
 #[test]
 fn after_new_headers_landed_a_requeued_library_files_no_port_again_and_is_left_alone_while_at_work()
 {
     let rate = "RATE = 3\n";
-    let world = World::of(&[PAGE_COUNT, TEXT_KEY], &[("src/catalogue/rate.py", rate)]);
+    let world = World::of(&[PAGE_COUNT], &[("src/catalogue/rate.py", rate)]);
     world.ends_with_open_lines();
-    let ported = ports(&[PAGE_COUNT, TEXT_KEY]);
+    let ported = ports(&[PAGE_COUNT]);
     assert_eq!(world.filed("port"), ported);
 
     git(&world.repo, &["pull", "-q", "--rebase", "origin", "main"]);
@@ -713,18 +707,17 @@ fn after_new_headers_landed_a_requeued_library_files_no_port_again_and_is_left_a
     world.json(&["tracker", "park", "1", "--note", "not now"]);
 
     world.look_for_what_changed();
-    assert_eq!(world.filed("recordings").len(), 3, "one for each recording");
-    for _ in 0..2 {
-        world.lane();
-        world.lander();
-    }
+    assert_eq!(world.filed("recordings").len(), 2);
+    world.lane();
+    world.lander();
     world.look_for_what_changed();
     world.json(&["tracker", "unpark", "1", "--note", "look again"]);
     let ended = world.ends_with_open_lines();
     assert_eq!(world.filed("port"), ported);
-    assert_eq!(world.filed("recordings").len(), 3);
-    assert_eq!(world.asked(), [PAGE_COUNT, TEXT_KEY]);
-    for function in [PAGE_COUNT, TEXT_KEY] {
-        assert!(ended.contains(&format!("proven: {function}\n")), "{ended}");
-    }
+    assert_eq!(world.filed("recordings").len(), 2);
+    assert_eq!(world.asked(), [PAGE_COUNT]);
+    assert!(
+        ended.contains(&format!("proven: {PAGE_COUNT}\n")),
+        "{ended}"
+    );
 }

@@ -1,0 +1,3 @@
+What changed: `mcp.sh`, the launcher `mcp --install` writes, answers a session on a machine with no build and no cargo on the PATH: it says that the repo has a harness, what is missing and the command that installs a Rust toolchain.
+
+What to do: Run the factory's `mcp --install` in its repo and commit the launcher it writes. `status` asks for this until it is done.

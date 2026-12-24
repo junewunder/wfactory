@@ -13,7 +13,10 @@ pub struct Passes {
 
 impl Passes {
     pub fn kept_in(folder: &Path) -> Passes {
-        let file = folder.join(FILE);
+        Passes::kept_as(folder.join(FILE))
+    }
+
+    pub fn kept_as(file: PathBuf) -> Passes {
         let by_test = std::fs::read(&file)
             .ok()
             .and_then(|kept| serde_json::from_slice(&kept).ok())

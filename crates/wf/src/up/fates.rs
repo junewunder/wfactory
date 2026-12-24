@@ -111,8 +111,13 @@ fn in_flight_line(unit: &Preview, now: Timestamp) -> String {
     } else {
         ""
     };
+    let tools = if unit.exchanges_tools {
+        "; its running session keeps its tools: at its next call its tool server is exchanged for one of this wf build"
+    } else {
+        ""
+    };
     format!(
-        "  unit {} {:?} (attempt {}, {}): {fate}{owner}",
+        "  unit {} {:?} (attempt {}, {}): {fate}{tools}{owner}",
         unit.unit, unit.title, unit.attempt, unit.state
     )
 }
@@ -135,6 +140,7 @@ mod tests {
             holder: Some(String::from("lane-1")),
             session_since: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
             session_begun: true,
+            exchanges_tools: false,
             waits_on_owner: false,
             put_back: None,
             fate,
@@ -155,7 +161,10 @@ mod tests {
                     step_kind: Some(String::from("session")),
                     begun: true,
                 }),
-                in_flight(Fate::KeepsItsSession { step: 1 }),
+                Preview {
+                    exchanges_tools: true,
+                    ..in_flight(Fate::KeepsItsSession { step: 1 })
+                },
                 in_flight(Fate::HandedBack {
                     step: 3,
                     why: String::from("the check's command changed"),
@@ -170,7 +179,7 @@ mod tests {
             lines[1..],
             [
                 r#"  unit 3 "fix the greeting" (attempt 2, claimed): carries on with step 4 (session), already begun"#,
-                r#"  unit 3 "fix the greeting" (attempt 2, claimed): keeps what runs at step 1 under the prompt and settings it began with; the next one gets the new ones"#,
+                r#"  unit 3 "fix the greeting" (attempt 2, claimed): keeps what runs at step 1 under the prompt and settings it began with; the next one gets the new ones; its running session keeps its tools: at its next call its tool server is exchanged for one of this wf build"#,
                 r#"  unit 3 "fix the greeting" (attempt 2, claimed): is handed back at step 3 and starts over, uncounted; its session has run 57 minutes: the check's command changed"#,
             ],
             "{text}"

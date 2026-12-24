@@ -288,6 +288,14 @@ fn new_branch<'w>(words: &'w Words, creates: &str, resets: &str) -> Option<NewBr
         .or_else(|| named("orphan", false, Starts::WithNoCommit))
 }
 
+fn paths_of(changed: &[Changed], wanted: impl Fn(&Changed) -> bool) -> Vec<PathBuf> {
+    changed
+        .iter()
+        .filter(|changed| wanted(changed))
+        .map(|changed| changed.path.clone())
+        .collect()
+}
+
 fn paths_where(changed: Vec<Changed>, wanted: impl Fn(&Changed) -> bool) -> Vec<PathBuf> {
     changed
         .into_iter()
@@ -615,13 +623,23 @@ fn add(look: &Look, args: &[String]) -> Acts {
         },
         Submodules::WhenTheirCommitMoved,
     )?;
-    let mut files = paths_where(changed, |changed| {
+    let mut files = paths_of(&changed, |changed| {
         (changed.unstaged || changed.untracked) && !(leaves_removals && changed.deleted)
     });
+    let already_staged = paths_of(&changed, |changed| {
+        changed.staged && !changed.unstaged && !(only_tracked && changed.added)
+    });
+    let mut untracked = paths_where(changed, |changed| changed.untracked);
     if words.has("force") && !only_tracked {
-        files.extend(look.ignored(paths)?);
+        let ignored = look.ignored(paths)?;
+        untracked.extend(ignored.iter().cloned());
+        files.extend(ignored);
     }
-    Ok(Some(vec![Act::Stages { files }]))
+    Ok(Some(vec![Act::Stages {
+        files,
+        already_staged,
+        untracked,
+    }]))
 }
 
 const RM: Options = Options(&[
@@ -656,6 +674,8 @@ fn rm(look: &Look, args: &[String]) -> Acts {
     }
     acts.push(Act::Stages {
         files: look.tracked(paths)?,
+        already_staged: Vec::new(),
+        untracked: Vec::new(),
     });
     Ok(Some(acts))
 }
@@ -714,14 +734,27 @@ fn commit(look: &Look, args: &[String]) -> Acts {
     let paths = words.operands();
     let changes = |paths| look.changes(paths, Untracked::LeftOut, Submodules::WhenTheirCommitMoved);
     let mut files = BTreeSet::new();
+    let mut only_as_staged = BTreeSet::new();
     if paths.is_empty() || words.has("include") {
         let takes_every_change = words.has_any(&["all", "patch", "interactive"]);
-        files.extend(paths_where(changes(&[])?, |changed| {
-            changed.staged || takes_every_change
-        }));
+        for changed in changes(&[])? {
+            if changed.staged && (changed.added || !takes_every_change) {
+                only_as_staged.insert(changed.path.clone());
+            }
+            if changed.staged || takes_every_change {
+                files.insert(changed.path);
+            }
+        }
     }
     if !paths.is_empty() {
-        files.extend(paths_where(changes(paths)?, |_| true));
+        for changed in changes(paths)? {
+            if changed.added {
+                only_as_staged.insert(changed.path.clone());
+            } else {
+                only_as_staged.remove(&changed.path);
+            }
+            files.insert(changed.path);
+        }
     }
     let mut acts = Vec::new();
     if words.has("amend") {
@@ -731,6 +764,7 @@ fn commit(look: &Look, args: &[String]) -> Acts {
     }
     acts.push(Act::Commits {
         files: files.into_iter().collect(),
+        only_as_staged: only_as_staged.into_iter().collect(),
     });
     Ok(Some(acts))
 }
@@ -1041,9 +1075,7 @@ fn stash(look: &Look, args: &[String]) -> Acts {
             } else {
                 words.operands()
             };
-            Ok(Some(vec![Act::Stashes(Stash::Puts {
-                files: stashed(look, &words, paths)?,
-            })]))
+            Ok(Some(vec![Act::Stashes(puts(look, &words, paths)?)]))
         }
         "apply" | "pop" | "drop" => {
             let Some(words) = STASH_ENTRY.read(rest) else {
@@ -1055,8 +1087,14 @@ fn stash(look: &Look, args: &[String]) -> Acts {
                 _ => return Ok(None),
             };
             Ok(Some(vec![Act::Stashes(match name {
-                "apply" => Stash::Applies { entry },
-                "pop" => Stash::Pops { entry },
+                "apply" => Stash::Applies {
+                    entry,
+                    restores_the_index: words.has("index"),
+                },
+                "pop" => Stash::Pops {
+                    entry,
+                    restores_the_index: words.has("index"),
+                },
                 _ => Stash::Drops { entry },
             })]))
         }
@@ -1065,6 +1103,7 @@ fn stash(look: &Look, args: &[String]) -> Acts {
                 Act::Switches { to: to.clone() },
                 Act::Stashes(Stash::Pops {
                     entry: entry.first().map(|entry| entry_named(entry)),
+                    restores_the_index: true,
                 }),
             ]),
             _ => None,
@@ -1081,7 +1120,7 @@ fn entry_named(entry: &str) -> String {
     }
 }
 
-fn stashed(look: &Look, words: &Words, paths: &[String]) -> anyhow::Result<Vec<PathBuf>> {
+fn puts(look: &Look, words: &Words, paths: &[String]) -> anyhow::Result<Stash> {
     let takes_untracked = words.has_any(&["include-untracked", "all"]);
     let changed = look.changes(
         paths,
@@ -1093,9 +1132,23 @@ fn stashed(look: &Look, words: &Words, paths: &[String]) -> anyhow::Result<Vec<P
         Submodules::WhenTheirCommitMoved,
     )?;
     let only_staged = words.has("staged");
-    let mut files = paths_where(changed, |changed| changed.staged || !only_staged);
+    let keeps_the_index =
+        words.has("keep-index") || (words.has("patch") && !words.turns_off("keep-index"));
+    let still_staged = paths_of(&changed, |changed| keeps_the_index && changed.staged);
+    let come_back_staged = paths_of(&changed, |changed| changed.added);
+    let mut files = paths_where(changed, |changed| {
+        if only_staged {
+            changed.staged
+        } else {
+            !keeps_the_index || changed.unstaged || changed.untracked
+        }
+    });
     if words.has("all") {
         files.extend(look.ignored(paths)?);
     }
-    Ok(files)
+    Ok(Stash::Puts {
+        files,
+        still_staged,
+        come_back_staged,
+    })
 }

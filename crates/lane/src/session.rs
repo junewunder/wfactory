@@ -3,13 +3,16 @@ use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use rusqlite::params;
+use secrets::Secrets;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::call_refused::CallRefused;
 use crate::check::RunCheck;
-use crate::claude::PermissionMode;
+use crate::claude::{BASH_COMMAND_CHARS, PermissionMode, SHELL_TOOL, TOOL_INPUT_CHARS};
 use crate::command::Run;
 use crate::effort::Effort;
+use crate::env_files::secrets_near;
 use crate::gather::{Gathered, read_first_section};
 use crate::missing_program::{self, NamedWorker};
 use crate::session_time::whole_session_limit;
@@ -415,9 +418,18 @@ pub(crate) struct SessionRecord {
     pub(crate) thread: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) owner: Option<Box<Conversation>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lost_tools: bool,
 }
 
 impl SessionRecord {
+    pub(crate) fn conversation(&self) -> SessionRef {
+        SessionRef {
+            id: self.session.clone().unwrap_or_default().into(),
+            owner: self.owner.clone(),
+        }
+    }
+
     pub(crate) fn work(&self) -> Option<&str> {
         match &self.said {
             SaidRecord::Done { commit, .. } => Some(commit),
@@ -488,6 +500,37 @@ pub struct ToolCall {
     pub refusals: BTreeSet<CallRefused>,
 }
 
+impl ToolCall {
+    pub(crate) fn input_to_keep(&self, secrets: &Secrets) -> String {
+        let hidden = match serde_json::from_str::<Value>(&self.input) {
+            Ok(mut input) if self.name != SHELL_TOOL => {
+                let whole = input.clone();
+                secrets.hide_in(&mut input);
+                if input == whole {
+                    self.input.clone()
+                } else {
+                    input.to_string()
+                }
+            }
+            _ => secrets.hide(&self.input),
+        };
+        self.cut_to_its_limit(&hidden)
+    }
+
+    pub fn input_shown(&self) -> String {
+        self.cut_to_its_limit(&self.input)
+    }
+
+    fn cut_to_its_limit(&self, input: &str) -> String {
+        let limit = if self.name == SHELL_TOOL {
+            BASH_COMMAND_CHARS
+        } else {
+            TOOL_INPUT_CHARS
+        };
+        input.chars().take(limit).collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
     pub native_id: Option<String>,
@@ -507,6 +550,7 @@ pub struct Transcript {
     pub limit_ended: Option<String>,
     pub outage_ended: Option<String>,
     pub sign_in_refused: Option<String>,
+    pub lost_tools: bool,
 }
 
 impl Transcript {
@@ -528,6 +572,10 @@ pub struct SessionEnded<'a> {
     pub submit_command: &'a [String],
     pub said: &'a Said,
     pub transcript: &'a Transcript,
+}
+
+pub(crate) fn tools_ran_in<'a>(tools: &[ToolCall], workspace: &'a Path) -> Option<&'a Path> {
+    (!tools.is_empty()).then_some(workspace)
 }
 
 pub fn log_session_ended(ended: &SessionEnded<'_>) {
@@ -555,6 +603,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
         tool_calls = transcript.tools.len(),
         "session.ended"
     );
+    let secrets = secrets_near(tools_ran_in(&transcript.tools, ended.workspace));
     for (n, tool) in transcript.tools.iter().enumerate() {
         tracing::debug!(
             name: "session.tool",
@@ -563,7 +612,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
             job = ended.job.0,
             n,
             tool = tool.name,
-            input = tool.input,
+            input = tool.input_to_keep(&secrets),
             refused = CallRefused::to_log(&tool.refusals),
             "session.tool"
         );
@@ -816,14 +865,26 @@ impl<'a> Cx<'a> {
             selected.provider = None;
         }
         let selected = self.as_begun_by_another_build(SESSION_STEP, selected)?;
-        let record: SessionRecord = self.step(SESSION_STEP, &selected, |cx, in_flight| {
-            cx.run_session(workspace, &selected.input, worker, choice, in_flight)
+        let mut record: SessionRecord = self.step(SESSION_STEP, &selected, |cx, in_flight| {
+            cx.run_session(
+                workspace,
+                &selected.input,
+                (worker, choice.clone()),
+                None,
+                in_flight,
+            )
         })?;
         self.unless_called_off()?;
-        let session = SessionRef {
-            id: record.session.unwrap_or_default().into(),
-            owner: record.owner,
-        };
+        if record.lost_tools {
+            record = self.session_with_its_tools_back(
+                workspace,
+                &selected.input,
+                (worker, choice),
+                &record,
+            )?;
+            self.unless_called_off()?;
+        }
+        let session = record.conversation();
         Ok(record.said.said(session))
     }
 
@@ -871,38 +932,43 @@ impl<'a> Cx<'a> {
         }))
     }
 
-    fn run_session(
+    pub(crate) fn run_session(
         &mut self,
         workspace: &Workspace,
         ask: &Ask,
-        worker: &dyn Worker,
-        choice: WorkerChoice,
+        (worker, choice): (&dyn Worker, WorkerChoice),
+        never_resumed: Option<&str>,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
         if let Some(taken) = self.taken_by {
             return self.hand_session(taken, workspace, ask, in_flight);
         }
-        let worked = self.run_worker(
-            &workspace.path,
-            &WorkerAsk {
-                worker,
-                prompt: &|tools| match tools {
-                    true => ask.prompt_as_sent(),
-                    false => prompt_with_footer(&ask.asked(), &self.settings.submit_command),
-                },
-                time_limit: ask.time_limit,
-                memory_max: ask.memory_max,
-                memory_needed: ask.memory_needed,
-                slots: &ask.slots,
-                may_run: &ask.may_run,
-                may_start: &ask.may_start,
-                silent_after: ask.silence_limit(),
-                choice,
-                continues: ask.continues.as_ref(),
-                attempt_goes_on_unserved: false,
+        let submit_command = self.settings.submit_command.clone();
+        let worker_ask = WorkerAsk {
+            worker,
+            prompt: &|tools| match tools {
+                true => ask.prompt_as_sent(),
+                false => prompt_with_footer(&ask.asked(), &submit_command),
             },
-            in_flight,
-        )?;
+            time_limit: ask.time_limit,
+            memory_max: ask.memory_max,
+            memory_needed: ask.memory_needed,
+            slots: &ask.slots,
+            may_run: &ask.may_run,
+            may_start: &ask.may_start,
+            silent_after: ask.silence_limit(),
+            choice,
+            continues: ask.continues.as_ref(),
+            attempt_goes_on_unserved: false,
+        };
+        let worked = self.run_worker(&workspace.path, &worker_ask, in_flight)?;
+        let lost_tools = self.lost_its_tools(
+            &workspace.path,
+            &worker_ask,
+            &worked,
+            in_flight.effect,
+            never_resumed,
+        );
         let waited = &worked.waited;
         let said = match worked.submitted.clone().map(Submission::parts) {
             Some((Submitted::Waits, report, Some(job))) => SaidRecord::Waits {
@@ -952,6 +1018,7 @@ impl<'a> Cx<'a> {
         };
         let kept = match &said {
             SaidRecord::Done { .. } => None,
+            _ if lost_tools => None,
             left => self.keep_left_work(workspace, &left.ended_in_words())?,
         };
         let record = SessionRecord {
@@ -961,6 +1028,7 @@ impl<'a> Cx<'a> {
             session: Some(worked.session.id().to_owned()),
             thread: None,
             owner: worked.session.owner,
+            lost_tools,
         };
         self.log_session(&record, in_flight.effect, &waited.job, &worked.transcript);
         Ok(record)

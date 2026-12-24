@@ -6,13 +6,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 const READ_AT_ONCE: usize = 8192;
 
-struct Lines<R> {
+pub struct Lines<R> {
     ahead: Vec<u8>,
     from: R,
 }
 
+impl Lines<File> {
+    pub fn of_stdin_after(read_before: Vec<u8>) -> std::io::Result<Lines<File>> {
+        Ok(Lines {
+            ahead: read_before,
+            from: File::from(std::io::stdin().as_fd().try_clone_to_owned()?),
+        })
+    }
+}
+
+impl<R> Lines<R> {
+    pub fn read_ahead(&self) -> Vec<u8> {
+        self.ahead.clone()
+    }
+}
+
 impl<R: Read> Lines<R> {
-    fn next(&mut self) -> std::io::Result<Option<String>> {
+    pub fn next(&mut self) -> std::io::Result<Option<String>> {
         let mut searched = 0;
         loop {
             let newline = self
@@ -62,10 +77,7 @@ impl SessionInput {
             signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|error| {
                 anyhow::anyhow!("cannot watch for the signals that end an owner's session: {error}")
             })?;
-        let lines = Arc::new(Mutex::new(Lines {
-            ahead: read_before,
-            from: File::from(std::io::stdin().as_fd().try_clone_to_owned()?),
-        }));
+        let lines = Arc::new(Mutex::new(Lines::of_stdin_after(read_before)?));
         let (sent, incoming) = channel();
         let (wanted, asked) = channel();
         let by_signal = sent.clone();
@@ -111,8 +123,7 @@ impl SessionInput {
         self.lines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .ahead
-            .clone()
+            .read_ahead()
     }
 }
 

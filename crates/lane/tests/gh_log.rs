@@ -228,3 +228,46 @@ fn a_short_command_is_logged_as_it_was() {
     });
     assert_eq!(signed_in, [expected("auth token --hostname github.com")]);
 }
+
+#[test]
+fn a_listing_status_still_shows_is_asked_for_again_before_a_lane_takes_from_it() {
+    let world = World::new();
+    let dir = world.harness.dir.path();
+    let queue = IssueQueue {
+        kind: "issue",
+        label: "ready",
+        repository: |_| Ok(String::from("o/r")),
+        prerequisites: None,
+        holds: None,
+    };
+    let lists_in = |asks: &dyn Fn(&Issues)| {
+        let (_, log) = support::captured(|| asks(&Issues::new(&world.gh, dir, "o/r")));
+        log.named("gh.run")
+            .iter()
+            .filter(|event| event["args"].starts_with("issue list"))
+            .count()
+    };
+    let shows = |issues: &Issues| {
+        queue
+            .listed_to_show(issues, lane::HELD_ELSEWHERE_RELOOK)
+            .unwrap();
+    };
+    let lane_lists = |issues: &Issues| {
+        let now = world.harness.clock.now();
+        let _ = queue.listing(issues, &world.harness.store(), now);
+    };
+    assert!(lists_in(&shows) > 0);
+    world
+        .harness
+        .clock
+        .advance(jiff::SignedDuration::from_mins(2));
+    assert_eq!(
+        lists_in(&shows),
+        0,
+        "status reuses a listing two minutes old"
+    );
+    assert!(
+        lists_in(&lane_lists) > 0,
+        "a lane may not take from a listing over a minute old"
+    );
+}

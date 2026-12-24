@@ -29,6 +29,7 @@ jobs = { path = "crates/jobs" }
 lane = { path = "crates/lane" }
 experiments = { path = "crates/experiments" }
 facts = { path = "crates/facts" }
+failures = { path = "crates/failures" }
 follow-ups = { path = "crates/follow-ups" }
 globset = "0.4.18"
 goals = { path = "crates/goals" }
@@ -40,6 +41,7 @@ mining = { path = "crates/mining" }
 os = { path = "crates/os" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
+pulls = { path = "crates/pulls" }
 public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 quote = { version = "1.0.47", default-features = false }
@@ -47,6 +49,7 @@ ra-ap-rustc_lexer = "0.189.0"
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustix = { version = "1.1.6", features = ["fs"] }
+secrets = { path = "crates/secrets" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 serde_path_to_error = "0.1.20"

@@ -142,9 +142,10 @@ fn guarded(factory: Factory) -> Factory {
         before_tool: offered::LONGEST_LOOK,
         ..Limits::default()
     });
-    std::iter::once(offered::guard())
+    let factory = std::iter::once(offered::guard())
         .chain(guards::all())
-        .fold(factory, Factory::guard)
+        .fold(factory, Factory::guard);
+    guards::kept::register(factory)
 }
 
 fn usual_factory() -> Result<Factory, String> {
@@ -272,7 +273,7 @@ fn cargo_jobs() -> Vec<Run> {
 fn runs_new_tests() -> Run {
     Run {
         name: test_target::TEST_JOB.into(),
-        command: ["cargo", "test", "--no-fail-fast"].map(String::from).into(),
+        command: ["cargo", "test"].map(String::from).into(),
         slots: Vec::new(),
         ..Run::from(&check())
     }

@@ -150,6 +150,16 @@ pub fn default_branch_refs(root: &Path) -> anyhow::Result<Vec<String>> {
     refs_of(root, &default_branch(root)?)
 }
 
+pub fn commits_this_work_started_from(root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for branch in default_branch_refs(root)? {
+        for side in ["HEAD", "MERGE_HEAD"] {
+            found.extend(asked(root, &["merge-base", side, &branch])?);
+        }
+    }
+    Ok(found)
+}
+
 pub fn changed_since_the_default_branch(root: &Path) -> anyhow::Result<BTreeSet<String>> {
     let mut since_each = default_branch_refs(root)?
         .into_iter()

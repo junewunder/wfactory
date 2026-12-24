@@ -1,101 +1,93 @@
-use std::path::Path;
-
-use Value::{Real, Text, Whole};
-
-use crate::exchange::Exchanged;
+use super::Value::{Real, Text, Whole};
+use super::{Function, Library, Port, Ports, Waived, Wrong};
 
 pub const PACKAGE: &str = "catalogue";
 pub const SOURCES: &str = "src";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Value {
-    Text(&'static str),
-    Whole(i64),
-    Real(f64),
-}
-
-impl From<Value> for Exchanged {
-    fn from(value: Value) -> Exchanged {
-        match value {
-            Text(text) => Exchanged::Text(String::from(text)),
-            Whole(whole) => Exchanged::Whole(whole.to_string()),
-            Real(real) => Exchanged::Real(real),
-        }
-    }
-}
-
-pub type Input = &'static [Value];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Port {
-    pub name: &'static str,
-    pub code: &'static str,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Wrong {
-    pub port: Port,
-    pub mistake: &'static str,
-    pub shown_by: Input,
-}
-
-pub struct Ports {
-    pub signature: &'static str,
-    pub right: &'static [Port],
-    pub wrong: &'static [Wrong],
-    pub ordinary: &'static [Input],
-    pub edges: &'static [Input],
-}
-
-pub struct Function {
-    pub name: &'static str,
-    pub source: &'static str,
-    pub ports: Option<Ports>,
-}
-
-impl Ports {
-    pub fn every_input(&self) -> Vec<Input> {
-        let shown = self.wrong.iter().map(|wrong| wrong.shown_by);
-        self.ordinary
-            .iter()
-            .chain(self.edges)
-            .copied()
-            .chain(shown)
-            .collect()
-    }
-}
-
-pub fn write_library(dir: &Path) -> std::io::Result<()> {
-    let package = dir.join(SOURCES).join(PACKAGE);
-    std::fs::create_dir_all(&package)?;
-    std::fs::write(
-        package.join("__init__.py"),
-        include_str!("../library/catalogue/__init__.py"),
-    )?;
-    for function in &FUNCTIONS {
-        std::fs::write(
-            package.join(format!("{}.py", function.name)),
-            function.source,
-        )?;
-    }
-    Ok(())
-}
+pub const CATALOGUE: Library = Library {
+    name: PACKAGE,
+    package: "src/catalogue",
+    ports: "ports",
+    files: &[
+        ("py-to-rs.toml", include_str!("catalogue/py-to-rs.toml")),
+        (
+            "src/catalogue/__init__.py",
+            include_str!("catalogue/src/catalogue/__init__.py"),
+        ),
+        (
+            "src/catalogue/text_key.py",
+            include_str!("catalogue/src/catalogue/text_key.py"),
+        ),
+        (
+            "src/catalogue/page_count.py",
+            include_str!("catalogue/src/catalogue/page_count.py"),
+        ),
+        (
+            "src/catalogue/price_each.py",
+            include_str!("catalogue/src/catalogue/price_each.py"),
+        ),
+        (
+            "src/catalogue/duration_seconds.py",
+            include_str!("catalogue/src/catalogue/duration_seconds.py"),
+        ),
+        (
+            "src/catalogue/cost_per_page.py",
+            include_str!("catalogue/src/catalogue/cost_per_page.py"),
+        ),
+        (
+            "src/catalogue/days_since.py",
+            include_str!("catalogue/src/catalogue/days_since.py"),
+        ),
+    ],
+    right: &[
+        (
+            "catalogue.text_key:text_key",
+            include_str!("catalogue/ports/text_key/right.rs"),
+        ),
+        (
+            "catalogue.page_count:page_count",
+            include_str!("catalogue/ports/page_count/right.rs"),
+        ),
+        (
+            "catalogue.price_each:price_each",
+            include_str!("catalogue/ports/price_each/right.rs"),
+        ),
+        (
+            "catalogue.duration_seconds:duration_seconds",
+            include_str!("catalogue/ports/duration_seconds/right.rs"),
+        ),
+        (
+            "catalogue.cost_per_page:cost_per_page",
+            include_str!("catalogue/ports/cost_per_page/right.rs"),
+        ),
+    ],
+    waived: &[
+        Waived {
+            name: "catalogue.days_since:days_since",
+            words: "it reads the clock",
+        },
+        Waived {
+            name: "catalogue.duration_seconds:PARTS",
+            words: "only duration_seconds reads the pattern",
+        },
+    ],
+};
 
 pub const FUNCTIONS: [Function; 6] = [
     Function {
         name: "text_key",
-        source: include_str!("../library/catalogue/text_key.py"),
+        source: include_str!("catalogue/src/catalogue/text_key.py"),
         ports: Some(Ports {
             signature: "pub fn text_key(text: &str) -> String",
             right: &[Port {
                 name: "right",
-                code: include_str!("../ports/text_key/right.rs"),
+                code: include_str!("catalogue/ports/text_key/right.rs"),
             }],
             wrong: &[
                 Wrong {
                     port: Port {
                         name: "keeps vowel signs",
-                        code: include_str!("../ports/text_key/keeps_vowel_signs.rs"),
+                        code: include_str!("catalogue/ports/text_key/keeps_vowel_signs.rs"),
                     },
                     mistake: "It asks char::is_alphanumeric, which also counts combining vowel signs that str.isalnum leaves out.",
                     shown_by: &[Text("हिन्दी")],
@@ -103,7 +95,7 @@ pub const FUNCTIONS: [Function; 6] = [
                 Wrong {
                     port: Port {
                         name: "lowers each letter alone",
-                        code: include_str!("../ports/text_key/lowers_each_letter_alone.rs"),
+                        code: include_str!("catalogue/ports/text_key/lowers_each_letter_alone.rs"),
                     },
                     mistake: "It lower-cases one letter at a time, so a capital sigma that ends a word does not become a final sigma.",
                     shown_by: &[Text("ΟΔΟΣ")],
@@ -127,18 +119,18 @@ pub const FUNCTIONS: [Function; 6] = [
     },
     Function {
         name: "page_count",
-        source: include_str!("../library/catalogue/page_count.py"),
+        source: include_str!("catalogue/src/catalogue/page_count.py"),
         ports: Some(Ports {
             signature: "pub fn page_count(items: i64, per_page: i64) -> Result<i128, &'static str>",
             right: &[Port {
                 name: "right",
-                code: include_str!("../ports/page_count/right.rs"),
+                code: include_str!("catalogue/ports/page_count/right.rs"),
             }],
             wrong: &[
                 Wrong {
                     port: Port {
                         name: "divides toward zero",
-                        code: include_str!("../ports/page_count/divides_toward_zero.rs"),
+                        code: include_str!("catalogue/ports/page_count/divides_toward_zero.rs"),
                     },
                     mistake: "It divides with /, which rounds a negative quotient toward zero where // rounds it down.",
                     shown_by: &[Whole(-4), Whole(3)],
@@ -146,7 +138,7 @@ pub const FUNCTIONS: [Function; 6] = [
                 Wrong {
                     port: Port {
                         name: "no pages when none fit",
-                        code: include_str!("../ports/page_count/no_pages_when_none_fit.rs"),
+                        code: include_str!("catalogue/ports/page_count/no_pages_when_none_fit.rs"),
                     },
                     mistake: "It answers 0 for pages that hold nothing instead of raising ZeroDivisionError.",
                     shown_by: &[Whole(7), Whole(0)],
@@ -169,18 +161,18 @@ pub const FUNCTIONS: [Function; 6] = [
     },
     Function {
         name: "price_each",
-        source: include_str!("../library/catalogue/price_each.py"),
+        source: include_str!("catalogue/src/catalogue/price_each.py"),
         ports: Some(Ports {
             signature: "pub fn price_each(total: f64, count: i64) -> Result<f64, &'static str>",
             right: &[Port {
                 name: "right",
-                code: include_str!("../ports/price_each/right.rs"),
+                code: include_str!("catalogue/ports/price_each/right.rs"),
             }],
             wrong: &[
                 Wrong {
                     port: Port {
                         name: "rounds half up",
-                        code: include_str!("../ports/price_each/rounds_half_up.rs"),
+                        code: include_str!("catalogue/ports/price_each/rounds_half_up.rs"),
                     },
                     mistake: "It rounds with f64::round, which takes a tie away from zero where round takes it to the even digit.",
                     shown_by: &[Real(1.0), Whole(8)],
@@ -188,7 +180,7 @@ pub const FUNCTIONS: [Function; 6] = [
                 Wrong {
                     port: Port {
                         name: "scales before rounding",
-                        code: include_str!("../ports/price_each/scales_before_rounding.rs"),
+                        code: include_str!("catalogue/ports/price_each/scales_before_rounding.rs"),
                     },
                     mistake: "It multiplies by 100 before rounding, and the product of a price just under a tie lands above it.",
                     shown_by: &[Real(1.115), Whole(1)],
@@ -213,18 +205,18 @@ pub const FUNCTIONS: [Function; 6] = [
     },
     Function {
         name: "duration_seconds",
-        source: include_str!("../library/catalogue/duration_seconds.py"),
+        source: include_str!("catalogue/src/catalogue/duration_seconds.py"),
         ports: Some(Ports {
             signature: "pub fn duration_seconds(text: &str) -> Result<i64, &'static str>",
             right: &[Port {
                 name: "right",
-                code: include_str!("../ports/duration_seconds/right.rs"),
+                code: include_str!("catalogue/ports/duration_seconds/right.rs"),
             }],
             wrong: &[
                 Wrong {
                     port: Port {
                         name: "takes a sign",
-                        code: include_str!("../ports/duration_seconds/takes_a_sign.rs"),
+                        code: include_str!("catalogue/ports/duration_seconds/takes_a_sign.rs"),
                     },
                     mistake: "It leaves the digits to str::parse, which also takes a sign, instead of raising ValueError.",
                     shown_by: &[Text("+5m")],
@@ -232,7 +224,9 @@ pub const FUNCTIONS: [Function; 6] = [
                 Wrong {
                     port: Port {
                         name: "trims only white space",
-                        code: include_str!("../ports/duration_seconds/trims_only_white_space.rs"),
+                        code: include_str!(
+                            "catalogue/ports/duration_seconds/trims_only_white_space.rs"
+                        ),
                     },
                     mistake: "It trims with str::trim, which keeps the separator characters that str.strip removes, so it raises ValueError.",
                     shown_by: &[Text("\u{1f}5m")],
@@ -259,18 +253,18 @@ pub const FUNCTIONS: [Function; 6] = [
     },
     Function {
         name: "cost_per_page",
-        source: include_str!("../library/catalogue/cost_per_page.py"),
+        source: include_str!("catalogue/src/catalogue/cost_per_page.py"),
         ports: Some(Ports {
             signature: "pub fn cost_per_page(total: f64, items: i64, per_page: i64) -> Result<f64, &'static str>",
             right: &[Port {
                 name: "right",
-                code: include_str!("../ports/cost_per_page/right.rs"),
+                code: include_str!("catalogue/ports/cost_per_page/right.rs"),
             }],
             wrong: &[
                 Wrong {
                     port: Port {
                         name: "rounds half up",
-                        code: include_str!("../ports/cost_per_page/rounds_half_up.rs"),
+                        code: include_str!("catalogue/ports/cost_per_page/rounds_half_up.rs"),
                     },
                     mistake: "Its own copy of price_each takes a tie away from zero where the library's takes it to the even digit.",
                     shown_by: &[Real(1.0), Whole(80), Whole(10)],
@@ -278,7 +272,7 @@ pub const FUNCTIONS: [Function; 6] = [
                 Wrong {
                     port: Port {
                         name: "free without pages",
-                        code: include_str!("../ports/cost_per_page/free_without_pages.rs"),
+                        code: include_str!("catalogue/ports/cost_per_page/free_without_pages.rs"),
                     },
                     mistake: "It answers 0.0 when there are no pages instead of raising the ZeroDivisionError of price_each.",
                     shown_by: &[Real(10.0), Whole(0), Whole(10)],
@@ -299,7 +293,7 @@ pub const FUNCTIONS: [Function; 6] = [
     },
     Function {
         name: "days_since",
-        source: include_str!("../library/catalogue/days_since.py"),
+        source: include_str!("catalogue/src/catalogue/days_since.py"),
         ports: None,
     },
 ];

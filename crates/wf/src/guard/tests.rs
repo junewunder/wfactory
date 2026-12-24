@@ -25,7 +25,7 @@ fn runs(program: &str, arguments_in_order: &[&str]) -> Pattern {
     Pattern::Runs(vec![CommandLine::new(program, arguments_in_order)])
 }
 
-fn never_looks(_: LooksAgain, _: &Asked<'_>) -> anyhow::Result<Option<Advice>> {
+fn never_looks(_: LooksAgain, _: &Asked<'_>) -> anyhow::Result<Option<Found>> {
     anyhow::bail!("no guard here looks again")
 }
 
@@ -171,7 +171,7 @@ fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_la
     let mut asks = guard("asks", Answer::Refuse, runs("fold", &["--wet"]));
     asks.looks_again = Some(|_, _| Ok(None));
     let looked = Arc::new(AtomicU32::new(0));
-    let judged_as = |command: &str, found: Option<Advice>| {
+    let judged_as = |command: &str, found: Option<Found>| {
         let event = Arc::new(Example::runs(command).event());
         let counts = Arc::clone(&looked);
         let look_again = move |_: LooksAgain, _: &Asked<'_>| {
@@ -182,21 +182,45 @@ fn the_second_look_is_asked_only_about_a_call_the_pattern_matches_and_has_the_la
             .judged()
             .answer()
     };
-    let found = Advice {
-        reason: String::from("The paper tears."),
-        instead: String::from("Dry it first."),
+    let found = |answer| Found {
+        answer,
+        advice: Advice {
+            reason: String::from("The paper tears."),
+            instead: String::from("Dry it first."),
+        },
     };
     assert_eq!(
-        judged_as("fold --dry", Some(found.clone())),
+        judged_as("fold --dry", Some(found(Answer::Refuse))),
         hook::Answer::Nothing
     );
     assert_eq!(looked.load(Ordering::Relaxed), 0);
     assert_eq!(judged_as("fold --wet", None), hook::Answer::Nothing);
     assert_eq!(
-        judged_as("fold --wet", Some(found)),
+        judged_as("fold --wet", Some(found(Answer::Refuse))),
         hook::Answer::Refusal(String::from("The paper tears. Dry it first."))
     );
-    assert_eq!(looked.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        judged_as("fold --wet", Some(found(Answer::Warn))),
+        hook::Answer::ForAgent(String::from("The paper tears. Dry it first."))
+    );
+    assert_eq!(looked.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_second_look_is_told_how_much_of_the_limit_is_left() {
+    let mut asks = guard("asks", Answer::Warn, runs("fold", &[]));
+    asks.looks_again = Some(|_, _| Ok(None));
+    let event = Arc::new(Example::runs("fold").event());
+    let look_again = |_: LooksAgain, asked: &Asked<'_>| {
+        let left = asked.time_left().unwrap();
+        assert!(left > Duration::ZERO && left <= LONG_ENOUGH, "{left:?}");
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(asked.time_left().unwrap() < left);
+        Ok(None)
+    };
+    let judged =
+        Judging::all_at_once(std::slice::from_ref(&asks), &event, look_again, LONG_ENOUGH).judged();
+    assert!(judged.has_nothing_to_log());
 }
 
 #[test]

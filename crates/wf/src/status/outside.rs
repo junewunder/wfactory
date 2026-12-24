@@ -90,6 +90,13 @@ impl NotRead {
         }
     }
 
+    pub fn with_no_earlier_listing(self) -> NotRead {
+        NotRead {
+            instead: format!("{}, as no earlier listing is kept", self.instead),
+            ..self
+        }
+    }
+
     pub fn shown_from(self, at: Timestamp, now: Timestamp) -> NotRead {
         let age = now.duration_since(at).as_secs().max(0);
         NotRead {

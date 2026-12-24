@@ -2,9 +2,11 @@ stateDiagram-v2
     [*] --> building
     building --> ready: built
     building --> failed: build_failed
+    building --> no_toolchain: toolchain_missing
     building --> closed: client_closed
     failed --> building: build_asked_again
     failed --> closed: client_closed
+    no_toolchain --> closed: client_closed
     ready --> handed_over: server_takes_over
     ready --> closed: client_closed
     handed_over --> [*]

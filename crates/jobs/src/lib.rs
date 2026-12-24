@@ -7,6 +7,7 @@ mod folder_wait;
 mod follow;
 mod line;
 mod machine;
+mod memory_hold;
 mod reservation;
 mod types;
 mod wait;
@@ -20,8 +21,8 @@ use jiff::{SignedDuration, Timestamp};
 use machines::job::{Event, State};
 use machines::{Machine, step};
 use os::{
-    Admission, Curve, EarlierPeak, End, ForgetError, JobName, JobSpec, Memory, NotAdmitted,
-    Observed, Os, StartError,
+    Admission, Curve, EarlierPeak, End, ForgetError, InLine, JobName, JobSpec, Memory, NotAdmitted,
+    Observed, Os, StartError, Unreachable,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ pub use crate::disk::DiskSpace;
 pub use crate::error::Error;
 pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
-use crate::line::{Asking, still_in_line, took_up_its_rested_place};
+use crate::line::{Asking, Size, still_in_line, took_up_its_rested_place};
 pub use crate::line::{
     FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
 };
@@ -40,6 +41,8 @@ pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
 };
+use crate::memory_hold::any_memory_is_held;
+pub use crate::memory_hold::{HeldForACheck, MEMORY_HOLD_EVENT};
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::types::{
@@ -79,8 +82,14 @@ pub struct AfterStop {
 struct Admitted {
     admission: Option<Admission>,
     earlier: EarlierRuns,
-    expected: Option<Expected>,
+    size: Size,
     cpu_weight: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    ToItsEnd,
+    UntilStopped,
 }
 
 struct Recorded {
@@ -176,7 +185,7 @@ impl<'a> Jobs<'a> {
             Ok(read) => (read, None),
             Err(why) => (<(Vec<_>, Vec<_>)>::default(), Some(why)),
         };
-        let (line, unseen) = match self.os.line() {
+        let (line, unseen) = match self.line() {
             Ok(line) => (still_in_line(line, admission, now), unseen),
             Err(unreachable) => (Vec::new(), unseen.or(Some(unreachable.why))),
         };
@@ -188,6 +197,11 @@ impl<'a> Jobs<'a> {
             now,
         );
         let settle = self.policy.memory_settle;
+        let in_use_by_jobs = counted
+            .running
+            .iter()
+            .filter_map(|service| service.held.known().or(service.memory_needed))
+            .fold(0, u64::saturating_add);
         let running = counted.running.iter().filter_map(|service| {
             let needed = service.memory_needed?;
             Some(Promise::of(service, needed, now, settle))
@@ -224,6 +238,7 @@ impl<'a> Jobs<'a> {
             available: self.os.memory_available(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
+            in_use_by_jobs,
             slots,
             line,
             unseen,
@@ -235,6 +250,20 @@ impl<'a> Jobs<'a> {
         Ok(room)
     }
 
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        let line = self.os.line()?;
+        if self.os.names_other_factories() {
+            return Ok(line);
+        }
+        Ok(line
+            .into_iter()
+            .map(|seen| InLine {
+                ticket: seen.ticket.unnamed_unless_of(&self.prefix),
+                ..seen
+            })
+            .collect())
+    }
+
     fn machine_limits(&self) -> Result<MachineLimits, Error> {
         Ok(match &self.policy.machine_file {
             Some(path) => MachineLimits::read(path)?,
@@ -243,7 +272,16 @@ impl<'a> Jobs<'a> {
     }
 
     pub fn launch(&mut self, request: &Request, actor: &str, now: Timestamp) -> Result<Job, Error> {
-        self.launch_heard_by(request, actor, None, now)
+        self.launch_heard_by(request, Runs::ToItsEnd, actor, None, now)
+    }
+
+    pub fn launch_until_stopped(
+        &mut self,
+        request: &Request,
+        actor: &str,
+        now: Timestamp,
+    ) -> Result<Job, Error> {
+        self.launch_heard_by(request, Runs::UntilStopped, actor, None, now)
     }
 
     pub fn launch_or_wait(
@@ -254,19 +292,20 @@ impl<'a> Jobs<'a> {
         now: Timestamp,
     ) -> Result<Job, Error> {
         wait.still_asks()?;
-        self.launch_heard_by(request, actor, Some(wait), now)
+        self.launch_heard_by(request, Runs::ToItsEnd, actor, Some(wait), now)
     }
 
     fn launch_heard_by(
         &mut self,
         request: &Request,
+        runs: Runs,
         actor: &str,
         mut wait: Option<&mut WaitForRoom<'_>>,
         now: Timestamp,
     ) -> Result<Job, Error> {
         self.room_read.set(None);
         let asked = os::call_began();
-        let admitted = self.admit(request, wait.as_deref_mut(), now);
+        let admitted = self.admit(request, runs, wait.as_deref_mut(), now);
         let launched_at = later_by_whole_seconds(now, asked.elapsed());
         if let Some(wait) = wait.as_deref_mut() {
             wait.read(self.room_read.take());
@@ -281,7 +320,7 @@ impl<'a> Jobs<'a> {
             wait.leave(&why, now);
             return Err(Error::Withdrawn(why));
         }
-        let recorded = self.record(request, admitted, actor, launched_at);
+        let recorded = self.record(request, runs, admitted, actor, launched_at);
         let Recorded {
             job,
             spec,
@@ -353,28 +392,28 @@ impl<'a> Jobs<'a> {
     fn admit(
         &self,
         request: &Request,
+        runs: Runs,
         wait: Option<&mut WaitForRoom<'_>>,
         now: Timestamp,
     ) -> Result<Admitted, Error> {
         if let Some(bad) = request.slots.iter().find(|slot| !is_slot_name(slot)) {
             return Err(Error::BadSlot(bad.clone()));
         }
+        refuse_a_taken_tag(self.store.sql()?, request)?;
         let cpu_weight = if request.merge_check {
             self.machine_limits()?.cpu_weight_of_a_merge_check()
         } else {
             None
         };
-        let earlier = match request.memory_needed {
+        let mut earlier = match request.memory_needed {
             Some(_) => earlier_runs(self.store.sql()?, &request.command)?,
             None => EarlierRuns::default(),
         };
-        let expected = request
-            .memory_needed
-            .map(|needed| Expected::incoming(needed, earlier.peak));
-        let refused = |room: Room, standing: Standing, lock_busy: Option<String>| {
+        let mut size = Size::of(request.memory_needed, earlier.peak);
+        let refused = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
             Error::NoRoom(Box::new(NoRoom {
                 needed: request.memory_needed,
-                expected: expected.clone(),
+                expected: size.expected().cloned(),
                 slots: request.slots.clone(),
                 room,
                 standing,
@@ -390,33 +429,42 @@ impl<'a> Jobs<'a> {
             },
             reserve: self.policy.memory_reserve,
             promised: Vec::new(),
+            in_use_by_jobs: 0,
             slots: Vec::new(),
             line: Vec::new(),
             unseen,
         };
-        if request.memory_needed.is_none() && request.slots.is_empty() {
+        let declares_none = request.memory_needed.is_none();
+        if declares_none && request.slots.is_empty() {
             let disk = DiskSpace::read(self.store, self.os);
             if disk.refuses() {
                 return Err(refused(
+                    &size,
                     without_promises(disk, None),
                     Standing::default(),
                     None,
                 ));
             }
-            return Ok(Admitted {
-                admission: None,
-                earlier,
-                expected,
-                cpu_weight,
-            });
+            if runs == Runs::UntilStopped || !self.memory_is_held_for_a_check(now) {
+                return Ok(Admitted {
+                    admission: None,
+                    earlier,
+                    size,
+                    cpu_weight,
+                });
+            }
         }
         let admission = self.os.admission().map_err(|not_admitted| {
             let disk = DiskSpace::read(self.store, self.os);
             match not_admitted {
-                NotAdmitted::LockBusy { why } => {
-                    refused(without_promises(disk, None), Standing::default(), Some(why))
-                }
+                NotAdmitted::LockBusy { why } => refused(
+                    &size,
+                    without_promises(disk, None),
+                    Standing::default(),
+                    Some(why),
+                ),
                 NotAdmitted::Unreachable(unreachable) => refused(
+                    &size,
                     without_promises(disk, Some(unreachable.why)),
                     Standing::default(),
                     None,
@@ -424,47 +472,50 @@ impl<'a> Jobs<'a> {
             }
         })?;
         let room = self.room_under(Some(&admission), now)?;
+        if declares_none && room.holds_memory_for_a_check() {
+            earlier = earlier_runs(self.store.sql()?, &request.command)?;
+            size = Size::of(None, earlier.peak);
+        }
         let before = wait
             .as_deref()
             .map(WaitForRoom::asked_before)
             .unwrap_or_default();
         let asking = Asking::of(request, &self.prefix, before, &room.line, now);
-        let standing = room.standing(&asking, expected.as_ref(), &request.slots);
-        if room.refuses(expected.as_ref(), &request.slots) || !standing.goes_first.is_empty() {
+        let standing = room.standing(&asking, &size, &request.slots);
+        if room.refuses(size.declared(), &request.slots) || standing.lets_others_go_first() {
             if let Some(wait) = wait {
                 wait.stands_in_line(
                     &admission,
-                    asking.refused(request, earlier.peak, &room, now),
-                    &standing,
+                    asking.refused(request, earlier.peak, &room, &standing, now),
                 );
             }
-            return Err(refused(room, standing, None));
+            return Err(refused(&size, room, standing, None));
         }
         took_up_its_rested_place(&admission, &room.line, &asking);
+        let is_counted = size.expected().is_some() || !request.slots.is_empty();
         Ok(Admitted {
-            admission: Some(admission),
+            admission: is_counted.then_some(admission),
             earlier,
-            expected,
+            size,
             cpu_weight,
         })
+    }
+
+    fn memory_is_held_for_a_check(&self, now: Timestamp) -> bool {
+        self.line()
+            .is_ok_and(|line| any_memory_is_held(&still_in_line(line, None, now)))
     }
 
     fn record(
         &mut self,
         request: &Request,
+        runs: Runs,
         admitted: Admitted,
         actor: &str,
         now: Timestamp,
     ) -> Result<Recorded, Error> {
         let change = self.store.change()?;
-        if let Some(tag) = &request.tag
-            && let Some(job) = by_tag(change.sql(), tag)?
-        {
-            return Err(Error::TagTaken {
-                tag: tag.clone(),
-                job: job.id,
-            });
-        }
+        refuse_a_taken_tag(change.sql(), request)?;
         change.sql().execute(
             "INSERT INTO job (name, tag, state, spec, launched_at) VALUES ('', ?1, ?2, '{}', ?3)",
             params![
@@ -496,6 +547,7 @@ impl<'a> Jobs<'a> {
             "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
             params![name.as_str(), serde_json::to_string(&stored)?, id.0],
         )?;
+        let expected = admitted.size.expected();
         let spec = JobSpec {
             name: name.clone(),
             command: request.command.clone(),
@@ -503,7 +555,9 @@ impl<'a> Jobs<'a> {
             env: request.env.clone(),
             output,
             memory_max: request.memory_max,
-            memory_needed: request.memory_needed,
+            memory_needed: request
+                .memory_needed
+                .or(expected.map(|expected| expected.size)),
             memory_earlier_peak: admitted.earlier.peak,
             memory_earlier_curve: admitted.earlier.curve.clone(),
             launched_at: now,
@@ -513,6 +567,7 @@ impl<'a> Jobs<'a> {
             time_limit: request
                 .time_limit
                 .and_then(|limit| std::time::Duration::try_from(limit).ok()),
+            until_stopped: runs == Runs::UntilStopped,
             sandbox: request.sandbox.clone(),
         };
         let reservation = admitted
@@ -530,15 +585,12 @@ impl<'a> Jobs<'a> {
             name = name.as_str(),
             tag = request.tag,
             actor,
-            argv = format!("{:?}", request.command),
+            argv = os::logged_argv(&request.command),
             dir = %request.dir.display(),
             memory_needed = request.memory_needed,
-            memory_size = admitted.expected.as_ref().map(|expected| expected.size),
-            memory_margin = admitted.expected.as_ref().map(|expected| expected.margin),
-            memory_basis = admitted
-                .expected
-                .as_ref()
-                .map(|expected| expected.why()),
+            memory_size = expected.map(|expected| expected.size),
+            memory_margin = expected.map(|expected| expected.margin),
+            memory_basis = expected.map(|expected| expected.why()),
             slots = request.slots.join(","),
             cpu_weight = admitted.cpu_weight,
             fenced = request.sandbox.is_some(),
@@ -1035,7 +1087,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
     tracing::info!(
         name: "job.refused",
         machine = State::NAME,
-        argv = format!("{:?}", request.command),
+        argv = os::logged_argv(&request.command),
         dir = %request.dir.display(),
         tag = request.tag,
         memory_needed = request.memory_needed,
@@ -1047,6 +1099,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
         available = room.available.known(),
         reserve = room.reserve,
         held_back = room.held_for_others(),
+        held_for_merge_checks = room.held_for_merge_checks(),
         margin = room.margin().max(incoming_margin),
         left = room.left_with(incoming_margin),
         slots = request.slots.join(","),
@@ -1275,6 +1328,19 @@ fn by_tag(conn: &Connection, tag: &str) -> Result<Option<Job>, Error> {
     .optional()?
     .map(JobRow::into_job)
     .transpose()
+}
+
+fn refuse_a_taken_tag(conn: &Connection, request: &Request) -> Result<(), Error> {
+    let Some(tag) = &request.tag else {
+        return Ok(());
+    };
+    match by_tag(conn, tag)? {
+        Some(job) => Err(Error::TagTaken {
+            tag: tag.clone(),
+            job: job.id,
+        }),
+        None => Ok(()),
+    }
 }
 
 pub const PAST_ITS_LIMIT: &str = "past_its_limit";

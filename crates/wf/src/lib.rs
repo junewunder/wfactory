@@ -9,12 +9,14 @@ mod commands;
 mod describe;
 mod disk_usage;
 mod factory;
+pub mod first_look;
 pub mod guard;
 mod hand;
 pub mod hook;
 mod install;
 mod issue_needs;
 mod job;
+mod job_run;
 mod like;
 mod logging;
 mod mcp;
@@ -40,6 +42,7 @@ mod takeover;
 mod tool_answer;
 mod up;
 mod usage;
+mod verified;
 mod way_back;
 
 use std::path::Path;
@@ -84,7 +87,7 @@ pub use lane::{
     SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
     Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase,
     Woke, WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
-    parse_issue, sent_prompt_path,
+    parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
@@ -164,7 +167,10 @@ fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCod
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            on_error
+            match error.downcast_ref::<job_run::NotRun>() {
+                Some(_) => ExitCode::from(job_run::NOT_RUN_EXIT),
+                None => on_error,
+            }
         }
     }
 }

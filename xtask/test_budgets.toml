@@ -13,8 +13,8 @@
 "crates/lane/tests/uses.rs" = 21
 "crates/wf/src/lib.rs" = 47
 "examples/py-to-rs-factory/tests/compare.rs" = 22
-"examples/py-to-rs-factory/tests/port.rs" = 33
+"examples/py-to-rs-factory/tests/port.rs" = 19
 "examples/py-to-rs-factory/tests/port_again.rs" = 33
-"examples/py-to-rs-factory/tests/port_library.rs" = 41
+"examples/py-to-rs-factory/tests/port_library.rs" = 29
 "examples/toy/tests/toy.rs" = 26
 "examples/two-trackers/tests/two_trackers.rs" = 23
