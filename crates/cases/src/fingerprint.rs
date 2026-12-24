@@ -81,7 +81,10 @@ impl Fingerprint {
             .iter()
             .map(|(name, content)| (name.as_str(), digest(content.as_bytes())))
             .collect();
-        let assignment_digest = digest_of(json!(files));
+        let assignment_digest = digest_of(match manifest.referred() {
+            Some(referred) => json!({ "gathered": files, "kept": referred.texts() }),
+            None => json!(files),
+        });
         let given = digest_of(match manifest.synthetic().and_then(Synthetic::gate) {
             Some(gate) => json!({ "journaled": journaled(&assignment.given), "gate": gate }),
             None => journaled(&assignment.given),

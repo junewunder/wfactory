@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
+use lane::KeptTexts;
 use os::Os;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,7 @@ pub struct Trial<'a> {
     pub gate: Option<&'a [String]>,
     pub world: &'a Path,
     pub recorded_answer: Option<&'a RecordedAnswer>,
+    pub kept: Option<&'a KeptTexts>,
     pub caller_env: BTreeMap<OsString, OsString>,
 }
 
@@ -315,6 +317,10 @@ impl Trial<'_> {
         git::make_repository_of_its_own(self.repository, &world.repo, base)?;
         git::publish_to_an_origin_of_its_own(&world.repo, &at.join(ORIGIN_DIR))?;
         std::fs::create_dir(&world.state_dir)?;
+        if let Some(kept) = self.kept {
+            kept.write_in(&world.state_dir)
+                .context("cannot write the texts the case keeps")?;
+        }
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
         os::write_program(world.programs.join(GH), REFUSING_GH)?;

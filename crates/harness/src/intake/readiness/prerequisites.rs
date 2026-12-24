@@ -3,9 +3,9 @@ use std::ops::Range;
 
 use super::markdown::{item, on_one_line, paragraphs, with_code_masked, without_html_comments};
 use super::phrases::PHRASES;
-use super::references::{Reference, Repository, without_scheme};
 use super::{Answer, Quote, Reading};
 use crate::intake::Assignment;
+use lane::{Reference, Repository, without_scheme};
 
 pub const SENTENCE_MARKS: [char; 3] = ['.', '!', '?'];
 

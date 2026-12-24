@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
+use lane::Gh;
 use serde::Deserialize;
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Hand, json};
@@ -9,6 +10,7 @@ use wf::{Hand, json};
 use crate::journal::{self, Worked};
 use crate::manifest::{AsWritten, Manifest};
 use crate::materialize::ID;
+use crate::referred::{LeftOut, Referred, Taken};
 use crate::split::{Split, assigned_split, refuse_goals_split_among};
 use crate::trial::ASSIGNMENT;
 
@@ -36,6 +38,8 @@ pub struct CutCase {
     pub base: String,
     pub landed: Option<String>,
     pub split: Split,
+    pub kept: Vec<u64>,
+    pub left_out: Vec<LeftOut>,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +60,7 @@ struct Parent {
 pub(crate) fn command() -> Command {
     Command::new("cut")
         .about("Write a case's file from what the journal holds of a unit a lane worked")
-        .long_about(format!("Write cases/<id>.toml in the checkout for one attempt of a unit, reading the journal and changing nothing in it. The title and the goal come from the issue the attempt gathered as {ASSIGNMENT}: the goal is the key of the issue's parent, or the unit's own key when it has none. A unit that is no GitHub issue and gathered none gives its own title and key. The base is where the attempt started, and the landed revision is the commit that reached the branch, never the one a session handed in. A unit that has not landed gets a file with no landed revision.\n\nIt refuses, writing nothing, an id that is taken, an attempt with no finished gather or that did not start afresh from its base, and a split that would put cases of one goal on both sides."))
+        .long_about(format!("Write cases/<id>.toml in the checkout for one attempt of a unit, reading the journal and changing nothing in it, and GitHub for the texts below. The title and the goal come from the issue the attempt gathered as {ASSIGNMENT}: the goal is the key of the issue's parent, or the unit's own key when it has none. A unit that is no GitHub issue and gathered none gives its own title and key. The base is where the attempt started, and the landed revision is the commit that reached the branch, never the one a session handed in. A unit that has not landed gets a file with no landed revision.\n\nWhen the gathered issue refers to other issues or pull requests of its repository, in its title, body or comments or as its parent, sub-issue or blocker or an issue it blocks, the table referred keeps the title and body of each as they stood when the attempt began to gather. A session of a trial reads them with github_read. What those texts refer to in turn is not followed, and no comment is kept. A text is left out, and named with the reason, when that earlier form cannot be known, when another account wrote it, and when it is a pull request of the unit itself or one that was open then and closes the case's issue, since it may be what solved the case. Committing the file publishes the texts with it.\n\nIt refuses, writing nothing, an id that is taken, an attempt with no finished gather or that did not start afresh from its base, and a split that would put cases of one goal on both sides. When GitHub does not answer, it writes nothing either."))
         .arg(
             Arg::new(UNIT)
                 .value_name("UNIT_KEY")
@@ -110,19 +114,25 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
         goal: text(GOAL),
         split: matches.get_one::<Split>(SPLIT).copied(),
     };
-    let made = cut(hand.root()?, hand.state_dir(), &asked)?;
+    let made = cut(hand.root()?, hand.state_dir(), hand.gh(), &asked)?;
     let landing = match &made.landed {
         Some(landed) => format!("landed as {landed}"),
         None => String::from(
             "with no landed revision, because its unit has not landed: once it has, remove the file and cut the case again",
         ),
     };
+    let left_out: String = made
+        .left_out
+        .iter()
+        .map(|LeftOut { number, why }| format!("\nleft out #{number}: {why}"))
+        .collect();
     hand.show(
         &format!(
-            "{} ({id}) is at {}, {}, {landing}",
+            "{} ({id}) is at {}, {}, {landing}\nkept the text of {} issues and pull requests its issue refers to{left_out}",
             made.title,
             made.at.display(),
-            made.split.name()
+            made.split.name(),
+            made.kept.len(),
         ),
         &json!({
             "id": id,
@@ -132,18 +142,20 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
             "split": made.split.name(),
             "base": made.base,
             "landed": made.landed,
+            "kept": made.kept,
+            "left_out": made.left_out,
         }),
     )?;
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn cut(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCase> {
+pub fn cut(root: &Path, state_dir: &Path, gh: &Gh, asked: &Cut<'_>) -> anyhow::Result<CutCase> {
     let Cut {
         unit, id, attempt, ..
     } = *asked;
     let span = tracing::info_span!("case", case = id, key = unit, attempt);
     let _entered = span.enter();
-    let made = write(root, state_dir, asked)
+    let made = write(root, state_dir, gh, asked)
         .with_context(|| format!("cannot cut the case {id} from the unit {unit}"))?;
     tracing::info!(
         name: "case.cut",
@@ -153,18 +165,23 @@ pub fn cut(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<Cut
         split = made.split.name(),
         base = made.base,
         landed = made.landed,
+        kept = made.kept.len(),
+        left_out = made.left_out.len(),
         "case.cut"
     );
     Ok(made)
 }
 
-fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCase> {
+fn write(root: &Path, state_dir: &Path, gh: &Gh, asked: &Cut<'_>) -> anyhow::Result<CutCase> {
     let at = Manifest::unused_path(root, asked.id)?;
     let Worked {
         unit_title,
         base,
         files,
         landed,
+        took,
+        own_branch,
+        own_pull_requests,
     } = journal::worked(state_dir, asked.unit, asked.attempt, asked.base)?;
     let issue: Option<GatheredIssue> = files
         .get(ASSIGNMENT)
@@ -175,7 +192,7 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         Some(goal) => goal.to_owned(),
         None => goal_of(asked.unit, issue.as_ref())?,
     };
-    let written = AsWritten {
+    let mut written = AsWritten {
         title: issue.map_or(unit_title, |issue| issue.title),
         synthetic: false,
         unit: Some(asked.unit.to_owned()),
@@ -188,12 +205,12 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         owner_choice: None,
         test_paths: None,
         also_told: None,
+        referred: None,
         fingerprint: None,
         sealed_check: None,
         recorded_answer: None,
     };
-    let text = written.to_toml()?;
-    let manifest = Manifest::described_by(asked.id, &text)?;
+    let manifest = Manifest::described_by(asked.id, &written.to_toml()?)?;
     manifest.refuse_goal_that_is_no_key(asked.id)?;
     manifest.refuse_short_revisions()?;
     let cases = Manifest::read_all(root)?;
@@ -203,7 +220,25 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
             .map(|(id, case)| (id.as_str(), case))
             .chain(std::iter::once((asked.id, &manifest))),
     )?;
+    written.referred = match (lane::issue_of_key(asked.unit), files.get(ASSIGNMENT)) {
+        (Some(issue), Some(gathered)) => Referred::at_the_take(
+            root,
+            gh,
+            &Taken {
+                issue: &issue,
+                gathered,
+                took,
+                landed: landed.as_deref(),
+                own_branch: &own_branch,
+                own_pull_requests: &own_pull_requests,
+            },
+        )?,
+        _ => None,
+    };
+    let text = written.to_toml()?;
+    Manifest::described_by(asked.id, &text)?;
     Manifest::write_new(&at, &text)?;
+    let (kept, left_out) = written.referred.map(Referred::numbers).unwrap_or_default();
     Ok(CutCase {
         at,
         title: manifest.title,
@@ -211,6 +246,8 @@ fn write(root: &Path, state_dir: &Path, asked: &Cut<'_>) -> anyhow::Result<CutCa
         base,
         landed,
         split: manifest.split,
+        kept,
+        left_out,
     })
 }
 

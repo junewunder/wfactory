@@ -254,6 +254,7 @@ Everything it promises nothing about is the factory's own Rust.
   The value covers `github_read`, the reviews and comments a pull request says back, the log of a run another account started or whose code came from a fork, the titles `status` lists for issues with no unit, and issues taken by a queue or `Issues`.
   A program's own gather asks `Gh::trusted` with the ids of what it read, using `cx.gh()`.
   What wf leaves out it counts, and never quotes or names.
+  When the state directory holds `kept-github-texts.json`, as a trial's does when its case keeps texts, `github_read` answers from that file alone and never runs `gh`.
   If gh's account cannot be told, the step fails.
   Under any setting, a pull request from a fork, or one opened inside another repository, is never taken for a unit's own, even from a branch of the same name.
   A text counts as its writer's and its last editor's.

@@ -1,10 +1,12 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use lane::KeptTexts;
 
 use crate::asked::RecordedAnswer;
 use crate::manifest::Manifest;
 use crate::materialize::CASES_DIR;
+use crate::referred::Referred;
 use crate::split::Use;
 
 pub fn known_title(root: &Path, id: &str) -> anyhow::Result<String> {
@@ -37,6 +39,11 @@ pub fn recorded_answer(
     purpose: Use,
 ) -> anyhow::Result<Option<RecordedAnswer>> {
     Manifest::open(root, id, purpose).map(|manifest| manifest.recorded_answer)
+}
+
+pub fn kept_texts(root: &Path, id: &str, purpose: Use) -> anyhow::Result<Option<KeptTexts>> {
+    let manifest = Manifest::open(root, id, purpose)?;
+    Ok(manifest.referred().map(Referred::texts))
 }
 
 pub fn trial_gate(root: &Path, id: &str, purpose: Use) -> anyhow::Result<Option<Vec<String>>> {

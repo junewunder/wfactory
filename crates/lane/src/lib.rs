@@ -40,6 +40,7 @@ mod issue_titles;
 mod issues;
 mod journal;
 mod keeper;
+mod kept_texts;
 mod keyed;
 mod land;
 mod landed_change;
@@ -66,6 +67,7 @@ mod preview;
 mod pull_request;
 mod recorded;
 mod red_at_base;
+mod references;
 mod resolver;
 mod review;
 mod reviewed_before;
@@ -88,6 +90,7 @@ mod t3;
 mod take;
 mod taken_by;
 mod taken_in;
+mod text_as_of;
 mod tools;
 mod undo;
 mod unit_refs;
@@ -191,6 +194,7 @@ pub use crate::keeper::{
     STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, member_started_at,
     stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
 };
+pub use crate::kept_texts::{KEPT_TEXTS_FILE, KeptText, KeptTexts};
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
     TREE_MADE_FOR,
@@ -233,6 +237,7 @@ pub use crate::pull_request::{
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
+pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_STEP,
@@ -279,6 +284,7 @@ pub use crate::taken_by::{
     OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy,
     held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
 };
+pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
     GITHUB_READ_TOOL, HAND_OVER_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL,

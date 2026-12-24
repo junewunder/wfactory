@@ -1352,6 +1352,15 @@ impl Server<'_> {
         if args.number == 0 {
             return Answer::refused(String::from("give github_read a positive number"));
         }
+        match lane::KeptTexts::in_state_dir(&self.state_dir) {
+            Ok(None) => {}
+            Ok(Some(kept)) => {
+                return kept
+                    .answer(args.kind, args.number)
+                    .map_or_else(Answer::refused, Answer::ok);
+            }
+            Err(why) => return Answer::refused(why),
+        }
         let dir = match &self.session {
             Served::Lane(scope) => &scope.workspace,
             Served::Owner(owner) => &owner.scope.checkout,

@@ -19,6 +19,7 @@ mod materialize;
 mod named_results;
 mod owner_choice;
 mod pack;
+mod referred;
 mod relay;
 mod removal;
 mod seal;
@@ -39,7 +40,9 @@ pub use check::{Candidate, Checked, check};
 pub use cut::{Cut, CutCase, cut};
 pub use evidence::keep_only_evidence;
 pub use given::{Field, GIVEN_FILE, Given};
-pub use known::{known_title, recorded_answer, refuse_held_out, sealed_paths, trial_gate};
+pub use known::{
+    kept_texts, known_title, recorded_answer, refuse_held_out, sealed_paths, trial_gate,
+};
 pub use leaks::{Answer, Bounds, Leak, Reached, Reason, bounds_of, reached};
 pub use left_running::NotStopped;
 pub use linked::{Linked, LinkedIssue, Listed, Parent};
@@ -48,6 +51,7 @@ pub use materialize::{
     materialize_from, record,
 };
 pub use pack::{GIVEN_CHECKSUM_FILE, Packed, pack};
+pub use referred::LeftOut;
 pub use show::{Shown, show};
 pub use split::{Split, Use, assigned_split, refuse_goals_on_both_sides};
 pub use trial::{Begun, Resumed, TRIAL_ARM, Trial, TrialEnded, begun, reached_in_trial};
