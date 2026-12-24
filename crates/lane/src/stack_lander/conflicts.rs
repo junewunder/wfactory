@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use jiff::Timestamp;
 use machines::conflict::{Event, State};
-use machines::{Machine, step};
+use machines::{Machine, settle_command, step};
 
 use super::{Finished, LISTED_AT_MOST, Merged, StackLander};
 use crate::Error;
@@ -11,6 +12,7 @@ use crate::being_checked::Says;
 use crate::git::ToolError;
 use crate::pull_request::{is_ancestor, merging, unmerged};
 use crate::resolver::{CleanMerge, Merge, Resolver, Settlement, mend_a_clean_merge};
+use crate::settle_command::{SettleCommand, settle_command};
 
 pub const STACK_LANDER_CONFLICTS_TREE: &str = "conflicts";
 pub const MOST_TRIES_AT_A_CONFLICT: u32 = 3;
@@ -30,6 +32,8 @@ struct Conflict {
     of: Head,
     state: State,
     tries: u32,
+    could_not_run: u32,
+    ran_for_another_since: bool,
     made: Option<Made>,
 }
 
@@ -66,6 +70,7 @@ struct Board {
     conflicts: Vec<Conflict>,
     never_taken: BTreeSet<String>,
     settles: bool,
+    hands_over_at: Option<Timestamp>,
     news: bool,
 }
 
@@ -81,6 +86,8 @@ impl Board {
                 of: head.clone(),
                 state: State::INITIAL,
                 tries: 0,
+                could_not_run: 0,
+                ran_for_another_since: false,
                 made: None,
             });
         }
@@ -139,8 +146,13 @@ impl Conflicts {
         board.news |= board.set_apart.insert(head.to_owned());
     }
 
-    pub(super) fn has_news(&self) -> bool {
-        self.board().news
+    pub(super) fn has_news(&self, now: Timestamp) -> bool {
+        let mut board = self.board();
+        if board.settles && board.hands_over_at.is_some_and(|at| at <= now) {
+            board.settles = false;
+            board.news = true;
+        }
+        board.news
     }
 
     pub(super) fn to_say(&self) -> ToSay {
@@ -256,6 +268,33 @@ impl Conflicts {
         self.board().moved(head, event, why);
     }
 
+    fn command_could_not_run(&self, head: &Head, why: &str) {
+        let mut board = self.board();
+        board.moved(head, Event::Interrupted, why);
+        if let Some(conflict) = board.of(head) {
+            conflict.tries = conflict.tries.saturating_sub(1);
+            conflict.could_not_run += 1;
+        }
+    }
+
+    fn command_ran_for(&self, head: &Head) {
+        for one in &mut self.board().conflicts {
+            one.could_not_run *= u32::from(one.of != *head);
+            one.ran_for_another_since = one.could_not_run > 0;
+        }
+    }
+
+    fn only_this_one_stops_the_command(&self, head: &Head) -> bool {
+        self.board()
+            .of(head)
+            .is_some_and(|one| one.ran_for_another_since)
+    }
+
+    fn last_those_the_command_could_not_run_for(&self, finished: &mut [Finished]) {
+        let mut board = self.board();
+        finished.sort_by_key(|one| board.of(&one.key()).map_or(0, |one| one.could_not_run));
+    }
+
     fn settled(&self, head: &Head, made: Made) {
         let mut board = self.board();
         board.moved(head, Event::BothSidesKept, "");
@@ -311,7 +350,7 @@ pub struct ToSettle<'a> {
 pub enum Settling {
     BothSidesKept,
     NotSettled { why: String },
-    NoRoom { why: String },
+    CouldNotRun { why: String },
     Interrupted { why: String },
 }
 
@@ -320,6 +359,7 @@ pub enum Turn {
     NothingToSettle,
     Settled { pull_request: u64 },
     LeftToItsLane { pull_request: u64, why: String },
+    CouldNotRun { why: String },
     Interrupted { why: String },
 }
 
@@ -328,18 +368,20 @@ pub struct ConflictSettler {
     conflicts: Conflicts,
     merged_before: BTreeMap<(String, String), String>,
     failed_looks: u32,
-    no_room: bool,
+    command: SettleCommand,
 }
 
 impl Drop for ConflictSettler {
     fn drop(&mut self) {
         self.conflicts.stops();
+        self.command_ends();
     }
 }
 
 impl ConflictSettler {
     pub fn new(as_it_lands: StackLander, conflicts: Conflicts) -> ConflictSettler {
-        ConflictSettler {
+        let command = settle_command(&as_it_lands.state_dir);
+        let mut settler = ConflictSettler {
             plans: StackLander {
                 tree_name: STACK_LANDER_CONFLICTS_TREE,
                 may_have_said_so: std::cell::Cell::new(false),
@@ -349,8 +391,27 @@ impl ConflictSettler {
             conflicts,
             merged_before: BTreeMap::new(),
             failed_looks: 0,
-            no_room: false,
-        }
+            command,
+        };
+        settler.command_ends();
+        settler
+    }
+
+    fn command_moved(&mut self, event: settle_command::Event, why: &str, began: Timestamp) {
+        let now = (self.plans.read_clock)();
+        let state_dir = &self.plans.state_dir;
+        self.command.moved(event, why, (began, now), state_dir);
+        self.conflicts.board().hands_over_at = self.command.hands_over_at();
+    }
+
+    fn hands_conflicts_over(&self) -> bool {
+        let at = self.command.hands_over_at();
+        at.is_some_and(|at| at <= (self.plans.read_clock)())
+    }
+
+    fn command_ends(&mut self) {
+        let now = (self.plans.read_clock)();
+        self.command_moved(settle_command::Event::LanderEnded, "", now);
     }
 
     pub fn turn<E: From<Error>>(
@@ -387,10 +448,13 @@ impl ConflictSettler {
             .never_takes(waits_in_a_lane.map(|one| one.head().to_owned()).collect());
         let heads = finished.iter().map(Finished::key).collect();
         self.conflicts.keeps_only(&heads);
-        if self.failed_looks < FAILED_LOOKS_BORNE && !self.no_room {
-            self.conflicts.settles(all_are_listed);
+        if self.failed_looks < FAILED_LOOKS_BORNE {
+            self.conflicts
+                .settles(all_are_listed && !self.hands_conflicts_over());
         }
         let (tree, mut holds) = self.at_what_lands_next(&mut finished)?;
+        self.conflicts
+            .last_those_the_command_could_not_run_for(&mut finished);
         let earlier = std::mem::take(&mut self.merged_before);
         let mut under = (
             self.plans.git.head(&tree).map_err(Error::from)?,
@@ -497,6 +561,13 @@ impl ConflictSettler {
     ) -> Result<Turn, E> {
         let head = one.key();
         let pull_request = one.number();
+        let began = (self.plans.read_clock)();
+        if let Some(last) = self.command.cannot_run()
+            && began < last.until
+        {
+            let why = last.why.clone();
+            return Ok(Turn::CouldNotRun { why });
+        }
         if !self.conflicts.starts(&head) {
             return Ok(Turn::LeftToItsLane {
                 pull_request,
@@ -504,9 +575,21 @@ impl ConflictSettler {
             });
         }
         let ended = self.both_sides_kept(tree, one, &onto, settle)?;
-        self.no_room = matches!(ended, Err(Settling::NoRoom { .. }));
-        if self.no_room {
-            self.conflicts.settles(false);
+        let only_for_this_one = self.conflicts.only_this_one_stops_the_command(&head);
+        match &ended {
+            Err(Settling::CouldNotRun { .. }) if only_for_this_one => {}
+            Err(Settling::CouldNotRun { why }) => {
+                let why = self.plans.without_paths(why);
+                self.command_moved(settle_command::Event::CouldNotRun, &why, began);
+                if self.hands_conflicts_over() {
+                    self.conflicts.settles(false);
+                }
+            }
+            Err(Settling::Interrupted { .. }) => {}
+            Ok(_) | Err(_) => {
+                self.command_moved(settle_command::Event::Judged, "", began);
+                self.conflicts.command_ran_for(&head);
+            }
         }
         Ok(match ended {
             Ok(commit) => {
@@ -518,11 +601,15 @@ impl ConflictSettler {
                 self.conflicts.settled(&head, made);
                 Turn::Settled { pull_request }
             }
-            Err(Settling::NoRoom { why } | Settling::Interrupted { why }) => {
+            Err(Settling::CouldNotRun { why }) if !only_for_this_one => {
+                self.conflicts.command_could_not_run(&head, &why);
+                Turn::CouldNotRun { why }
+            }
+            Err(Settling::Interrupted { why }) => {
                 self.conflicts.moved(&head, Event::Interrupted, &why);
                 Turn::Interrupted { why }
             }
-            Err(Settling::NotSettled { why }) => {
+            Err(Settling::NotSettled { why } | Settling::CouldNotRun { why }) => {
                 let why = self.plans.without_paths(&why);
                 self.conflicts.moved(&head, Event::NotSettled, &why);
                 Turn::LeftToItsLane { pull_request, why }

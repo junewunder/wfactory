@@ -83,6 +83,7 @@ mod session_build;
 mod session_jobs;
 mod session_time;
 mod settle;
+mod settle_command;
 mod sign_in;
 mod since_pass;
 mod stack_check;
@@ -280,6 +281,10 @@ pub use crate::session_jobs::{
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
+pub use crate::settle_command::{
+    CONFLICTS_WAIT_FOR_THE_COMMAND, LONGEST_SETTLE_COMMAND_WAIT, NOT_SETTLED_EXIT, SettleCommand,
+    settle_command,
+};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::SincePass;
 pub use crate::stack_check::{
