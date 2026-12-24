@@ -1,13 +1,12 @@
-mod api;
 mod commands;
 
 use std::path::Path;
 
-use api::Api;
+use public_api::Api;
 
 const PAGES: [&str; 2] = ["README.md", "docs/harness.md"];
 
-fn faults(page: &str, text: &str, api: &mut Api) -> Vec<String> {
+fn faults(page: &str, text: &str, api: &Api) -> Vec<String> {
     let factory = commands::factory();
     code_spans(text)
         .iter()
@@ -79,19 +78,19 @@ fn workspace() -> &'static Path {
 
 #[test]
 fn the_pages_name_only_what_wf_has_and_a_page_that_names_more_is_refused() {
-    let mut api = Api::of(&workspace().join("crates"), "wf");
+    let api = Api::of(&workspace().join("crates"), "wf").unwrap();
     let found: Vec<String> = PAGES
         .iter()
         .flat_map(|page| {
             let text = std::fs::read_to_string(workspace().join(page)).unwrap();
-            faults(page, &text, &mut api)
+            faults(page, &text, &api)
         })
         .collect();
     assert!(found.is_empty(), "{}", found.join("\n"));
-    refuses_what_wf_lacks(&mut api);
+    refuses_what_wf_lacks(&api);
 }
 
-fn refuses_what_wf_lacks(api: &mut Api) {
+fn refuses_what_wf_lacks(api: &Api) {
     for (phrase, why) in [
         ("Factory::owner_jobs", "Factory has no public"),
         ("Hand::owner_job", "Hand has no public"),

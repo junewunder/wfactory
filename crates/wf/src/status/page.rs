@@ -1,0 +1,660 @@
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
+use store::Store;
+use tracker::{Above, Tracker, UnitId};
+
+use super::{AskedLine, Fault, LaneLine, Status, StuckLine, WaitingLine};
+use crate::output::Render;
+
+pub const LANDED_ON_THE_PAGE: SignedDuration = SignedDuration::from_hours(24);
+const COMMIT_SHOWN: usize = 12;
+const READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS: u32 = 0o666;
+const HEAD: &str = concat!(
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n",
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n",
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+    "<meta name=\"color-scheme\" content=\"light dark\">\n<style>\n",
+    include_str!("page.css"),
+    "</style>\n<title>"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    Everything,
+    TitlesOnly,
+}
+
+#[derive(Default)]
+struct Html(String);
+
+impl Html {
+    fn markup(&mut self, markup: &'static str) -> &mut Html {
+        self.0.push_str(markup);
+        self
+    }
+
+    fn text(&mut self, text: &str) -> &mut Html {
+        for letter in text.chars() {
+            match letter {
+                '&' => self.0.push_str("&amp;"),
+                '<' => self.0.push_str("&lt;"),
+                '>' => self.0.push_str("&gt;"),
+                '"' => self.0.push_str("&quot;"),
+                '\'' => self.0.push_str("&#39;"),
+                letter => self.0.push(letter),
+            }
+        }
+        self
+    }
+
+    fn quiet(&mut self, text: &str) -> &mut Html {
+        self.markup("<p class=\"quiet\">").text(text).markup("</p>")
+    }
+}
+
+pub struct Page<'a> {
+    factory: &'a str,
+    status: &'a Status,
+    titles: BTreeMap<UnitId, String>,
+    shows: Shows,
+    zone: TimeZone,
+}
+
+impl<'a> Page<'a> {
+    pub fn of(
+        factory: &'a str,
+        status: &'a Status,
+        store: &mut Store,
+        shows: Shows,
+        zone: TimeZone,
+    ) -> anyhow::Result<Page<'a>> {
+        let titles = Tracker::new(store)
+            .list(None)?
+            .into_iter()
+            .map(|unit| (unit.id, unit.title))
+            .collect();
+        Ok(Page {
+            factory,
+            status,
+            titles,
+            shows,
+            zone,
+        })
+    }
+
+    pub fn html(&self) -> String {
+        let mut html = Html::default();
+        html.markup(HEAD)
+            .text(self.factory)
+            .markup(": factory status</title>\n</head>\n<body>\n<main>\n<header><h1>")
+            .text(self.factory)
+            .markup("</h1>");
+        self.made(&mut html);
+        html.markup("</header>\n");
+        self.waits(&mut html);
+        self.lanes(&mut html);
+        self.landed(&mut html);
+        self.stuck(&mut html);
+        self.queue(&mut html);
+        html.markup("</main>\n</body>\n</html>\n");
+        html.0
+    }
+
+    fn now(&self) -> Timestamp {
+        self.status.evidence.now
+    }
+
+    fn at(&self, at: Timestamp) -> String {
+        let shown = at.to_zoned_datetime(self.zone.clone());
+        let format = if shown.date() == self.now().to_zoned_datetime(self.zone.clone()).date() {
+            "%H:%M"
+        } else {
+            "%Y-%m-%d %H:%M"
+        };
+        shown.strftime(format).to_string()
+    }
+
+    fn since(&self, at: Timestamp) -> String {
+        format!(
+            "since {} ({})",
+            self.at(at),
+            lasted(self.now().duration_since(at))
+        )
+    }
+
+    fn said(&self, html: &mut Html, said: &str) {
+        if self.shows == Shows::Everything && !said.is_empty() {
+            html.markup("<p class=\"said\">").text(said).markup("</p>");
+        }
+    }
+
+    fn title_of(&self, unit: UnitId) -> &str {
+        self.titles.get(&unit).map_or("", String::as_str)
+    }
+
+    fn made(&self, html: &mut Html) {
+        html.quiet(&format!(
+            "Made {}",
+            self.now()
+                .to_zoned_datetime(self.zone.clone())
+                .strftime("%Y-%m-%d %H:%M %:z")
+        ));
+        let counts: Vec<String> = self
+            .status
+            .counts
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(state, count)| format!("{count} {state}"))
+            .collect();
+        if !counts.is_empty() {
+            html.quiet(&format!("Units: {}", counts.join(", ")));
+        }
+    }
+
+    fn waits(&self, html: &mut Html) {
+        let owner = &self.status.needs_the_owner;
+        let faults: Vec<&Fault> = self
+            .status
+            .faults
+            .iter()
+            .filter(|fault| fault.waits_on_the_owner())
+            .collect();
+        let moved_by_the_owner: Vec<&WaitingLine> = self
+            .status
+            .waits
+            .waiting
+            .iter()
+            .filter(|line| line.only_the_owner_moves && !self.shown_with_what_it_waits_on(line))
+            .collect();
+        html.markup("<section id=\"waits\"><h2>Waits for you</h2>\n");
+        if faults.is_empty()
+            && owner.questions.is_empty()
+            && moved_by_the_owner.is_empty()
+            && owner.stuck.is_empty()
+        {
+            html.markup("<p>Nothing waits for you.</p>");
+        }
+        self.faults(html, &faults);
+        for asked in &owner.questions {
+            self.question(html, asked);
+        }
+        if !moved_by_the_owner.is_empty() {
+            html.markup("<ul class=\"items\">\n");
+            for line in moved_by_the_owner {
+                self.waiting(html, line);
+            }
+            html.markup("</ul>");
+        }
+        match owner.stuck.len() {
+            0 => {}
+            count => {
+                html.markup("<p><a href=\"#stuck\">")
+                    .text(&counted(count, "unit is stuck", "units are stuck"))
+                    .markup("</a></p>");
+            }
+        }
+        html.markup("</section>\n");
+    }
+
+    fn shown_with_what_it_waits_on(&self, line: &WaitingLine) -> bool {
+        let owner = &self.status.needs_the_owner;
+        line.on.len() == 1
+            && owner
+                .questions
+                .iter()
+                .map(|asked| &asked.above)
+                .chain(owner.stuck.iter().map(|stuck| &stuck.above))
+                .any(|above| holds(above, line.unit))
+    }
+
+    fn faults(&self, html: &mut Html, faults: &[&Fault]) {
+        if faults.is_empty() {
+            return;
+        }
+        html.markup("<ul class=\"items\">\n");
+        for fault in faults {
+            html.markup("<li><span class=\"title\">")
+                .text(&fault.key)
+                .markup("</span>")
+                .quiet(&self.since(fault.since));
+            self.said(html, &fault.reason);
+            html.markup("</li>\n");
+        }
+        html.markup("</ul>\n");
+    }
+
+    fn question(&self, html: &mut Html, asked: &AskedLine) {
+        let question = &asked.full;
+        let by = question
+            .asked_by
+            .map(|by| format!(", asked by unit {}", by.unit))
+            .unwrap_or_default();
+        html.markup("<article><h3>")
+            .text(&asked.title)
+            .markup("</h3>")
+            .quiet(&format!(
+                "{}{by}, open {}",
+                asked.question,
+                self.since(asked.asked_at)
+            ));
+        self.said(html, &question.detail);
+        match self.shows {
+            Shows::Everything if !question.options.is_empty() => {
+                html.markup("<ul class=\"options\">\n");
+                for option in &question.options {
+                    html.markup("<li><span class=\"title\">")
+                        .text(&option.label)
+                        .markup("</span> <span class=\"quiet\">")
+                        .text(&option.key);
+                    if question.default.as_ref() == Some(&option.key) {
+                        html.markup(", what the asker would pick");
+                    }
+                    html.markup("</span>");
+                    self.said(html, &option.changes);
+                    html.markup("</li>\n");
+                }
+                html.markup("</ul>\n");
+            }
+            _ => {}
+        }
+        self.above(html, asked.waiting, &asked.above);
+        html.markup("</article>\n");
+    }
+
+    fn above(&self, html: &mut Html, waiting: u32, above: &[Above]) {
+        if waiting > 0 {
+            html.quiet(&format!("{} on it:", super::units(waiting)));
+            above_list(html, above);
+        }
+    }
+
+    fn unit(&self, html: &mut Html, unit: UnitId, title: &str) {
+        html.markup("<span class=\"title\">")
+            .text(title)
+            .markup("</span> <span class=\"quiet\">unit ")
+            .text(&unit.to_string())
+            .markup("</span>");
+    }
+
+    fn waiting(&self, html: &mut Html, line: &WaitingLine) {
+        html.markup("<li>");
+        self.unit(html, line.unit, &line.title);
+        if line.ready {
+            html.quiet("Done waiting: a lane resumes it next");
+        } else {
+            html.quiet(&format!("Waits {}", self.since(line.since)));
+            self.said(html, &line.on.join("\n"));
+        }
+        html.markup("</li>\n");
+    }
+
+    fn lanes(&self, html: &mut Html) {
+        let status = self.status;
+        html.markup("<section id=\"lanes\"><h2>Lanes</h2>\n");
+        match &status.run {
+            Some(run) => html.quiet(&format!(
+                "Run {}, open {}{}",
+                run.id,
+                self.since(run.started_at),
+                run.until
+                    .map(|until| format!(", stops at {}", self.at(until)))
+                    .unwrap_or_default()
+            )),
+            None => html.quiet("No run is open"),
+        };
+        if let Some(held) = &status.claims_held {
+            html.quiet(&format!(
+                "Lanes take nothing new until {} at the latest",
+                self.at(held.until)
+            ));
+            self.said(html, &held.why);
+        }
+        html.markup("<ul class=\"items\">\n");
+        for line in status.members() {
+            self.lane(html, line);
+        }
+        for line in &status.owner_sessions {
+            html.markup("<li><h3>Your session ")
+                .text(&line.session)
+                .markup("</h3>");
+            self.unit(html, UnitId(line.unit), &line.title);
+            self.step(html, line.attempt, line.step.as_deref(), line.since);
+            html.markup("</li>\n");
+        }
+        html.markup("</ul>\n");
+        let faults: Vec<&Fault> = status
+            .faults
+            .iter()
+            .filter(|fault| !fault.waits_on_the_owner())
+            .collect();
+        if !faults.is_empty() || !status.broken_branch.is_empty() {
+            html.markup("<details open><summary>Faults</summary>\n");
+            for broken in &status.broken_branch {
+                html.markup("<p><span class=\"down\">The branch is broken</span> at ")
+                    .text(&short(&broken.commit))
+                    .markup("</p>")
+                    .quiet(&format!(
+                        "{}: {}",
+                        self.since(broken.since),
+                        broken.failing.join(", ")
+                    ));
+            }
+            self.faults(html, &faults);
+            html.markup("</details>\n");
+        }
+        let elsewhere: Vec<&WaitingLine> = status
+            .waits
+            .waiting
+            .iter()
+            .filter(|line| !line.only_the_owner_moves)
+            .collect();
+        group(html, "Begun, and waiting", &elsewhere, |html, line| {
+            self.waiting(html, line);
+        });
+        html.markup("</section>\n");
+    }
+
+    fn lane(&self, html: &mut Html, line: &LaneLine) {
+        html.markup("<li><h3>").text(&line.lane).markup(" ");
+        html.markup(if line.running {
+            "<span class=\"quiet\">running</span></h3>"
+        } else {
+            "<span class=\"down\">down</span></h3>"
+        });
+        if let Some(unit) = line.unit.map(UnitId) {
+            self.unit(html, unit, self.title_of(unit));
+            self.step(
+                html,
+                line.attempt.unwrap_or_default(),
+                line.step.as_deref(),
+                line.since,
+            );
+        } else if line.running {
+            html.quiet("Holds no unit");
+        }
+        if let Some(at) = line.next_try {
+            html.quiet(&format!("Next try at {}", self.at(at)));
+        }
+        for why in [&line.left_down, &line.idle].into_iter().flatten() {
+            self.said(html, why);
+        }
+        let waits = &self.status.waits;
+        for wait in waits.room.iter().filter(|wait| wait.lane == line.lane) {
+            html.quiet(&format!("Waits for room {}", self.since(wait.since)));
+            self.said(html, &wait.why);
+        }
+        for wait in waits.builds.iter().filter(|wait| wait.lane == line.lane) {
+            html.quiet(&format!("Waits for a build {}", self.since(wait.since)));
+            self.said(html, &wait.why);
+        }
+        for pause in waits.paused.iter().filter(|pause| pause.lane == line.lane) {
+            html.quiet(&format!("Paused until {}", self.at(pause.until)));
+            self.said(html, &pause.why);
+        }
+        html.markup("</li>\n");
+    }
+
+    fn step(&self, html: &mut Html, attempt: u32, step: Option<&str>, since: Option<Timestamp>) {
+        let mut says = format!("Attempt {attempt}");
+        if let Some(step) = step {
+            says.push_str(&format!(", {step}"));
+        }
+        if let Some(since) = since {
+            says.push_str(&format!(" {}", self.since(since)));
+        }
+        html.quiet(&says);
+    }
+
+    fn landed(&self, html: &mut Html) {
+        html.markup("<section id=\"landed\"><h2>");
+        let Some(landed) = &self.status.landed else {
+            html.markup("Landed</h2><p>Nothing yet.</p></section>\n");
+            return;
+        };
+        if self.now().duration_since(landed.since) == LANDED_ON_THE_PAGE {
+            html.markup("Landed in the last day");
+        } else {
+            html.markup("Landed since ").text(&self.at(landed.since));
+        }
+        html.markup(": ")
+            .text(&landed.units.len().to_string())
+            .markup("</h2>\n<ul class=\"items\">\n");
+        for unit in landed.units.iter().rev() {
+            html.markup("<li>");
+            self.unit(html, unit.unit, &unit.title);
+            html.quiet(&match &unit.commit {
+                Some(commit) => format!("{} as {}", self.at(unit.at), short(commit)),
+                None => self.at(unit.at),
+            });
+            html.markup("</li>\n");
+        }
+        html.markup("</ul></section>\n");
+    }
+
+    fn stuck(&self, html: &mut Html) {
+        let stuck = &self.status.needs_the_owner.stuck;
+        html.markup("<section id=\"stuck\"><h2>Stuck</h2>\n");
+        if stuck.is_empty() {
+            html.markup("<p>Nothing is stuck.</p>");
+        }
+        html.markup("<ul class=\"items\">\n");
+        for line in stuck {
+            self.stuck_unit(html, line);
+        }
+        html.markup("</ul></section>\n");
+    }
+
+    fn stuck_unit(&self, html: &mut Html, line: &StuckLine) {
+        html.markup("<li>");
+        self.unit(html, line.unit, &line.title);
+        html.quiet(&format!("Stuck {}", self.since(line.since)));
+        self.said(html, &line.why);
+        if self.shows == Shows::Everything {
+            let again = match line.in_a_row {
+                0 | 1 => String::new(),
+                many => format!(", {many} times in a row"),
+            };
+            html.quiet(&format!("Cause: {}{again}", line.cause));
+            group(html, "Tried", &line.tried, |html, tried| {
+                html.markup("<li>").quiet(&format!(
+                    "{} by {} at {}",
+                    tried.event,
+                    tried.actor,
+                    self.at(tried.at)
+                ));
+                self.said(html, &tried.note);
+                html.markup("</li>\n");
+            });
+        }
+        self.above(html, line.waiting, &line.above);
+        html.markup("</li>\n");
+    }
+
+    fn queue(&self, html: &mut Html) {
+        let queue = &self.status.queue;
+        html.markup("<section id=\"queue\"><h2>Queue</h2>\n");
+        if queue.takeable.is_empty()
+            && queue.new.is_empty()
+            && queue.waiting.is_empty()
+            && queue.held_back.is_empty()
+            && queue.held_elsewhere.is_empty()
+            && queue.stale.is_empty()
+        {
+            html.markup("<p>Nothing is queued.</p>");
+        }
+        group(html, "Ready to take", &queue.takeable, |html, line| {
+            html.markup("<li>");
+            self.unit(html, line.unit, &line.title);
+            html.markup("</li>\n");
+        });
+        group(
+            html,
+            "Ready on GitHub, with no unit yet",
+            &queue.new,
+            |html, line| self.issue(html, &line.key, &line.title, ""),
+        );
+        group(
+            html,
+            "Needs something first",
+            &queue.waiting,
+            |html, unit| {
+                html.markup("<li>");
+                self.unit(html, *unit, self.title_of(*unit));
+                if let Some(needs) = self
+                    .status
+                    .waits
+                    .needs
+                    .iter()
+                    .find(|line| line.unit == *unit)
+                {
+                    self.said(html, &format!("Needs {}", needs.on.join(", ")));
+                }
+                html.markup("</li>\n");
+            },
+        );
+        group(
+            html,
+            "Held back on GitHub, with no unit yet",
+            &queue.held_back,
+            |html, line| self.issue(html, &line.key, &line.title, &line.why),
+        );
+        group(
+            html,
+            "Held elsewhere",
+            &queue.held_elsewhere,
+            |html, line| {
+                let why = match line.pull_request {
+                    Some(number) => format!("Pull request #{number} closes it"),
+                    None => line.why.clone().unwrap_or_default(),
+                };
+                self.issue(html, &line.key, &line.title, &why);
+            },
+        );
+        group(
+            html,
+            "Closed or no longer labelled on GitHub, so no lane takes it",
+            &queue.stale,
+            |html, line| self.issue(html, &line.key, &line.title, ""),
+        );
+        if !queue.unknown.is_empty() {
+            html.quiet("This list may be wrong: not all it is made from could be read");
+            self.said(html, &queue.unknown.join("\n"));
+        }
+        html.markup("</section>\n");
+    }
+
+    fn issue(&self, html: &mut Html, key: &str, title: &str, why: &str) {
+        html.markup("<li><span class=\"title\">")
+            .text(title)
+            .markup("</span> <span class=\"quiet\">")
+            .text(key)
+            .markup("</span>");
+        self.said(html, why);
+        html.markup("</li>\n");
+    }
+}
+
+fn group<T>(html: &mut Html, name: &'static str, items: &[T], show: impl Fn(&mut Html, &T)) {
+    if items.is_empty() {
+        return;
+    }
+    html.markup("<details open><summary>")
+        .markup(name)
+        .markup(": ")
+        .text(&items.len().to_string())
+        .markup("</summary>\n<ul class=\"items\">\n");
+    for item in items {
+        show(html, item);
+    }
+    html.markup("</ul></details>\n");
+}
+
+fn above_list(html: &mut Html, above: &[Above]) {
+    if above.is_empty() {
+        return;
+    }
+    html.markup("<ul class=\"above\">\n");
+    for one in above {
+        html.markup("<li>")
+            .text(&one.title)
+            .markup(" <span class=\"quiet\">unit ")
+            .text(&format!("{} {}", one.unit, one.by))
+            .markup("</span>");
+        above_list(html, &one.above);
+        html.markup("</li>\n");
+    }
+    html.markup("</ul>\n");
+}
+
+fn holds(above: &[Above], unit: UnitId) -> bool {
+    above
+        .iter()
+        .any(|one| one.unit == unit || holds(&one.above, unit))
+}
+
+fn counted(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {many}"),
+    }
+}
+
+fn short(commit: &str) -> String {
+    commit.chars().take(COMMIT_SHOWN).collect()
+}
+
+fn lasted(time: SignedDuration) -> String {
+    let minutes = time.as_mins().max(0);
+    match (minutes / (24 * 60), minutes / 60 % 24, minutes % 60) {
+        (0, 0, 0) => String::from("under a minute"),
+        (0, 0, minutes) => format!("{minutes} min"),
+        (0, hours, minutes) => format!("{hours} h {minutes} min"),
+        (days, hours, _) => format!("{days} d {hours} h"),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PageWritten {
+    pub page: PathBuf,
+    pub made_at: Timestamp,
+}
+
+impl Render for PageWritten {
+    fn human(&self) -> String {
+        format!("wrote the status page to {}\n", self.page.display())
+    }
+}
+
+pub fn write(page: &Page<'_>, to: &Path) -> anyhow::Result<PageWritten> {
+    let cannot = || format!("cannot write the status page to {}", to.display());
+    let path = std::fs::canonicalize(to).unwrap_or_else(|_| to.to_owned());
+    let directory = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let partial = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(
+            READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS,
+        ))
+        .tempfile_in(directory)
+        .with_context(cannot)?;
+    if let Ok(before) = std::fs::metadata(&path) {
+        partial
+            .as_file()
+            .set_permissions(before.permissions())
+            .with_context(cannot)?;
+    }
+    std::fs::write(partial.path(), page.html()).with_context(cannot)?;
+    partial.persist(&path).with_context(cannot)?;
+    tracing::info!(name: "status.page_written", page = %path.display(), "status.page_written");
+    Ok(PageWritten {
+        page: path,
+        made_at: page.now(),
+    })
+}

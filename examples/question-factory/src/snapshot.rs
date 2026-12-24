@@ -3,6 +3,8 @@ use std::process::{Command, Output, Stdio};
 
 use wf::anyhow::{self, Context};
 
+use crate::record::{RECORDS_DIR, is_record_path};
+
 pub struct Snapshot<'a> {
     root: &'a Path,
     commit: &'a str,
@@ -20,6 +22,7 @@ struct Entry {
 
 pub enum Place {
     Files,
+    OnlyRecords,
     OnlyLinks,
     Nothing,
 }
@@ -56,9 +59,32 @@ impl<'a> Snapshot<'a> {
         })
     }
 
+    pub fn root(&self) -> &'a Path {
+        self.root
+    }
+
+    pub fn commit(&self) -> &'a str {
+        self.commit
+    }
+
+    pub fn follows(&self, earlier: &str) -> anyhow::Result<bool> {
+        let asked = self.git(&["merge-base", "--is-ancestor", earlier, self.commit])?;
+        match asked.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failed("merge-base", &asked)),
+        }
+    }
+
     fn git(&self, args: &[&str]) -> anyhow::Result<Output> {
+        let mut literal = vec!["--literal-pathspecs"];
+        literal.extend(args);
+        self.git_with_pathspecs(&literal)
+    }
+
+    fn git_with_pathspecs(&self, args: &[&str]) -> anyhow::Result<Output> {
         Command::new("git")
-            .args(["--literal-pathspecs", "-c", "core.quotePath=false"])
+            .args(["-c", "core.quotePath=false"])
             .args(args)
             .current_dir(self.root)
             .stdin(Stdio::null())
@@ -81,8 +107,13 @@ impl<'a> Snapshot<'a> {
     pub fn place(&self, path: &str) -> anyhow::Result<Place> {
         let entries = self.listed(&["-r"], &[path])?;
         let holds = |mode: &str| entries.iter().any(|entry| entry.mode.starts_with(mode));
-        Ok(if holds(REGULAR_FILE) {
+        let searched = entries
+            .iter()
+            .any(|entry| entry.mode.starts_with(REGULAR_FILE) && !is_record_path(&entry.path));
+        Ok(if searched {
             Place::Files
+        } else if holds(REGULAR_FILE) {
+            Place::OnlyRecords
         } else if holds(LINK) {
             Place::OnlyLinks
         } else {
@@ -104,7 +135,11 @@ impl<'a> Snapshot<'a> {
 
     pub fn paths(&self, within: &[&str]) -> anyhow::Result<Vec<String>> {
         let entries = self.listed(&["-r"], within)?;
-        Ok(entries.into_iter().map(|entry| entry.path).collect())
+        Ok(entries
+            .into_iter()
+            .map(|entry| entry.path)
+            .filter(|path| !is_record_path(path))
+            .collect())
     }
 
     pub fn lines_with(
@@ -125,8 +160,13 @@ impl<'a> Snapshot<'a> {
         ];
         args.extend(whole_words.then_some("--word-regexp"));
         args.extend(["-e", wanted, self.commit, "--"]);
-        args.extend(within);
-        let found = self.git(&args)?;
+        let within: Vec<String> = within
+            .iter()
+            .map(|path| format!(":(top,literal){path}"))
+            .chain([format!(":(top,exclude,glob){RECORDS_DIR}/*.toml")])
+            .collect();
+        args.extend(within.iter().map(String::as_str));
+        let found = self.git_with_pathspecs(&args)?;
         match found.status.code() {
             Some(0) => Ok(text(&found)
                 .lines()

@@ -40,51 +40,120 @@ pub struct Ran<'a> {
     pub output: String,
 }
 
+pub struct Docs {
+    pub passed: bool,
+    pub output: String,
+}
+
+impl Docs {
+    pub fn of(command: &mut Command, beside: &Path) -> Docs {
+        match output_of(command, beside) {
+            Ok((status, output)) => Docs {
+                passed: status.success(),
+                output,
+            },
+            Err(error) => Docs {
+                passed: false,
+                output: format!("the doc tests could not be run: {error}\n"),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry<'a> {
+    Docs,
+    Tests(&'a Executable),
+}
+
+impl<'a> Entry<'a> {
+    fn title(self) -> &'a str {
+        match self {
+            Entry::Docs => "doc tests",
+            Entry::Tests(executable) => &executable.title,
+        }
+    }
+}
+
+enum End<'a> {
+    Docs(Docs),
+    Tests(Ran<'a>),
+}
+
 pub fn run_all<'a>(
     executables: &'a [Executable],
+    docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     say: &mut dyn FnMut(&str),
-) -> Vec<Ran<'a>> {
-    let mut waiting: Vec<&Executable> = executables.iter().collect();
-    waiting.sort_by_key(|executable| {
+) -> (Vec<Ran<'a>>, Docs) {
+    let mut longest_first: Vec<&Executable> = executables.iter().collect();
+    longest_first.sort_by_key(|executable| {
         let length = std::fs::metadata(&executable.source).map_or(0, |source| source.len());
         (std::cmp::Reverse(length), &executable.path)
     });
+    let waiting: Vec<Entry<'a>> = std::iter::once(Entry::Docs)
+        .chain(longest_first.into_iter().map(Entry::Tests))
+        .collect();
     let taken = AtomicUsize::new(0);
     let mut ended: Vec<Ran<'a>> = Vec::new();
+    let mut docs_ended: Option<Docs> = None;
     std::thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
         for _ in 0..shape.at_once {
             let sender = sender.clone();
             let (waiting, taken) = (&waiting, &taken);
             scope.spawn(move || {
-                while let Some(executable) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = sender.send(run(executable, shape.threads, &[]));
+                while let Some(entry) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
+                    let _ = sender.send(match entry {
+                        Entry::Docs => End::Docs(docs()),
+                        Entry::Tests(executable) => End::Tests(run(executable, shape.threads, &[])),
+                    });
                 }
             });
         }
         drop(sender);
         loop {
             match receiver.recv_timeout(NAME_WHAT_RUNS_EVERY) {
-                Ok(ran) => {
+                Ok(End::Tests(ran)) => {
                     say(&told(&ran));
                     ended.push(ran);
                 }
+                Ok(End::Docs(docs)) => {
+                    say(docs_told(&docs));
+                    docs_ended = Some(docs);
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     let begun = waiting.iter().take(taken.load(Ordering::Relaxed));
-                    say(&still_running(begun.copied(), &ended));
+                    let all_ended = ended.iter().map(|ran| Entry::Tests(ran.executable));
+                    let all_ended = all_ended.chain(docs_ended.iter().map(|_| Entry::Docs));
+                    say(&still_running(
+                        begun.copied(),
+                        &all_ended.collect::<Vec<_>>(),
+                    ));
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
     });
-    ended
+    let docs = docs_ended.unwrap_or_else(|| Docs {
+        passed: false,
+        output: String::from("the pool ended without a result of the doc tests\n"),
+    });
+    (ended, docs)
 }
 
-fn still_running<'a>(begun: impl Iterator<Item = &'a Executable>, ended: &[Ran<'_>]) -> String {
+fn docs_told(docs: &Docs) -> &str {
+    if docs.passed {
+        &docs.output
+    } else {
+        "     Failed doc tests, shown at the end\n"
+    }
+}
+
+fn still_running<'a>(begun: impl Iterator<Item = Entry<'a>>, ended: &[Entry<'_>]) -> String {
     let titles: Vec<&str> = begun
-        .filter(|executable| ended.iter().all(|ran| ran.executable != *executable))
-        .map(|executable| executable.title.as_str())
+        .filter(|entry| !ended.contains(entry))
+        .map(Entry::title)
         .collect();
     format!("still running: {}\n", titles.join(", "))
 }
@@ -117,7 +186,7 @@ pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran
     }
 }
 
-pub fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ExitStatus, String)> {
+fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ExitStatus, String)> {
     let file = tempfile::tempfile_in(beside)?;
     let status = command
         .stdin(Stdio::null())
@@ -197,14 +266,16 @@ mod tests {
             title: title.into(),
             programs: Vec::new(),
         });
-        let ran = Ran {
-            executable: &ended,
-            ended: Ended::Passed,
-            output: String::new(),
+        let [ended, running] = [&ended, &running].map(Entry::Tests);
+        let told = |ended: &[Entry<'_>]| {
+            still_running([Entry::Docs, ended[0], running].into_iter(), ended)
         };
         assert_eq!(
-            still_running([&ended, &running].into_iter(), &[ran]),
-            "still running: tests/running.rs\n",
+            [told(&[ended]), told(&[ended, Entry::Docs])],
+            [
+                "still running: doc tests, tests/running.rs\n",
+                "still running: tests/running.rs\n"
+            ],
             "a gate killed at its time limit must show which test hung"
         );
     }

@@ -286,6 +286,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
    A factory whose own take function or program calls GitHub declares it with `Factory::needs_github_sign_in`.
    `up` with one lane, then read `status` and `news --wait` until the first units land unattended.
+   To read the state in a browser away from the terminal, let a function given to `Factory::every` run the factory's own `status --page FILE` every few minutes: `executable` names the binary and `Hand::state_dir` its `--state-dir`.
+   A scheduled function cannot make the page itself, since `Hand` does not hold the factory's lanes and queues.
+   Where FILE is synced or served to is the factory's to choose; add `--titles-only` if others can read it there.
    Add lanes once the queue outruns one.
 7. **Mine again.**
    Run `report tools --since 7d` and compare similar weeks and kinds of work.
@@ -310,6 +313,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 
 ## Working inside a harness
 
+- To move a factory to a newer wf, read the change note number at the end of what the old build's `--version` prints, move the pin, and run `<factory> changes --after 1` on the new build with that number.
+  Each note says what changed and what to do.
+  If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
+  A change that compiles but follows a new rule shows up only there.
 - Start with the gathered assignment.
   This repo's factory keeps the original discussion and gives later sessions and reviewers the unit's answers and changes since the first gathering in `updates.json` through `read_inputs`.
   Use `github_read` for comments since the session began or a related issue.

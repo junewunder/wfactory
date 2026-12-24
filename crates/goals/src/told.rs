@@ -1,3 +1,5 @@
+use std::fmt::{Display, Formatter};
+
 use lane::ObservedUnread;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,20 @@ pub struct Told {
     pub to_try: String,
     pub shows: String,
     pub scope: Scope,
+    pub picked: Option<Vec<Pick>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pick<Text = String> {
+    pub what: Text,
+    pub other_choice: Text,
+}
+
+impl<Text: Display> Display for Pick<Text> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let Pick { what, other_choice } = self;
+        write!(f, "{what} (the other choice: {other_choice})")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

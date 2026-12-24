@@ -36,10 +36,16 @@ pub use self::worker_args::*;
 
 fn version() -> String {
     format!(
-        "wfactory {} (store schema {})",
+        "wfactory {} (store schema {}), change note {}",
         store::WFACTORY_REV,
-        store::SCHEMA_VERSION
+        store::SCHEMA_VERSION,
+        crate::changes::latest()
     )
+}
+
+pub fn schema_in(version_line: &str) -> Option<i64> {
+    let (_, after) = version_line.split_once(" (store schema ")?;
+    after.split_once(')')?.0.parse().ok()
 }
 
 pub fn revision_in(version_line: &str) -> Option<&str> {
@@ -295,6 +301,18 @@ pub enum Command {
         subcommand
     )]
     Cache(CacheCommand),
+    #[command(
+        about = "Print what a factory's author must know and do when moving to this wf build, oldest first",
+        after_help = "Before moving the factory to a newer wf, read the change note number at the end of what the old build's --version prints. Then ask the new build for the notes after it. A build whose --version names no change note is older than the first note: pass 0."
+    )]
+    Changes {
+        #[arg(
+            long,
+            value_name = "NUMBER",
+            help = "Print only the notes after this one, the latest the old build has"
+        )]
+        after: u32,
+    },
     #[command(about = "Print every state machine as a mermaid stateDiagram-v2")]
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
@@ -323,6 +341,7 @@ impl Command {
             Command::Checks(_) => "checks",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
+            Command::Changes { .. } => "changes",
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
         }
