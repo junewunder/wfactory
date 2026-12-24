@@ -142,7 +142,11 @@ impl Display for Curve {
 
 impl JobSpec {
     pub fn promises(&self) -> bool {
-        self.memory_needed.is_some() || !self.slots.is_empty()
+        self.memory_needed.is_some() || !self.slots.is_empty() || self.tells_when_launched()
+    }
+
+    pub(crate) fn tells_when_launched(&self) -> bool {
+        self.memory_needed.is_some() || !self.until_stopped
     }
 
     pub fn promise_env(&self) -> Vec<(String, String)> {
@@ -158,6 +162,8 @@ impl JobSpec {
             if let Some(curve) = &self.memory_earlier_curve {
                 env.push((MEMORY_EARLIER_CURVE_ENV.to_owned(), curve.to_string()));
             }
+        }
+        if self.tells_when_launched() {
             env.push((
                 LAUNCHED_AT_ENV.to_owned(),
                 self.launched_at.as_millisecond().to_string(),
@@ -247,7 +253,10 @@ impl Promised {
                     .collect()
             })
             .unwrap_or_default();
-        if memory_needed.is_none() && slots.is_empty() {
+        let launched_at = entry(LAUNCHED_AT_ENV)
+            .and_then(|text| text.parse().ok())
+            .and_then(|ms| Timestamp::from_millisecond(ms).ok());
+        if memory_needed.is_none() && slots.is_empty() && launched_at.is_none() {
             return None;
         }
         let (held, held_unread) = held_or_in_use(held, &with_files.in_use);
@@ -267,9 +276,7 @@ impl Promised {
                     counts_files: entry(MEMORY_EARLIER_HELD_ENV) != Some(WITHOUT_FILES),
                 }),
             earlier_curve: entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse),
-            launched_at: entry(LAUNCHED_AT_ENV)
-                .and_then(|text| text.parse().ok())
-                .and_then(|ms| Timestamp::from_millisecond(ms).ok()),
+            launched_at,
         })
     }
 }
@@ -564,10 +571,18 @@ SubState=dead
 ExecMainCode=1
 MemoryCurrent=[not set]
 Environment=WF_MEMORY_NEEDED=9
+
+Id=wf-0a1b2c3d-8.service
+ActiveState=active
+SubState=running
+ControlGroup=/app.slice/wf-0a1b2c3d-1.service
+MemoryCurrent=4096
+MemoryPeak=8192
+Environment=PATH=/usr/bin WF_LAUNCHED_AT=1800000000000
 ";
 
     #[test]
-    fn a_live_or_queued_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
+    fn a_live_or_queued_unit_that_carries_a_need_slots_or_its_launch_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
      {
         let promised = parse_promised(SHOWN, None);
         assert_eq!(
@@ -630,6 +645,22 @@ Environment=WF_MEMORY_NEEDED=9
                     }),
                     earlier_curve: None,
                     launched_at: None,
+                },
+                Promised {
+                    name: JobName::new("wf-0a1b2c3d-8").unwrap(),
+                    started: true,
+                    memory_needed: None,
+                    slots: Vec::new(),
+                    held: Memory::Known { bytes: 21_184 },
+                    held_unread: None,
+                    peak: None,
+                    with_files: WithFiles {
+                        in_use: Memory::Known { bytes: 4096 },
+                        peak: Some(8192),
+                    },
+                    earlier_peak: None,
+                    earlier_curve: None,
+                    launched_at: Some(jiff::Timestamp::from_second(1_800_000_000).unwrap()),
                 },
             ]
         );

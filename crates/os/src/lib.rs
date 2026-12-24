@@ -66,7 +66,7 @@ pub use crate::held::{
     CGROUPS, EarlierPeak, HeldPeak, InUse, MEMORY_STAT, ReadStat, WithFiles, parse_memory_stat,
 };
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_CALL_OUTLASTS};
-pub use crate::line::{InLine, Place, Ticket};
+pub use crate::line::{InLine, MemoryHeld, Place, Ticket};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,
@@ -121,6 +121,7 @@ pub struct JobSpec {
     pub slots: Vec<String>,
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
+    pub until_stopped: bool,
     pub sandbox: Option<Sandbox>,
 }
 

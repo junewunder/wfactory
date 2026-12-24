@@ -235,6 +235,7 @@ fn never_started_in(dir: &Path) -> JobSpec {
         memory_earlier_peak: None,
         memory_earlier_curve: None,
         launched_at: jiff::Timestamp::UNIX_EPOCH,
+        until_stopped: false,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,

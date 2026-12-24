@@ -735,9 +735,15 @@ field jobs::line::PlaceFor::place: usize
 field jobs::line::PlaceFor::slot: String
 field jobs::line::Standing::goes_first: Vec<os::name::JobName>
 field jobs::line::Standing::is_next: bool
+field jobs::line::Standing::memory_held_for: Vec<jobs::memory_hold::HeldForACheck>
 field jobs::line::Standing::places: Vec<jobs::line::PlaceFor>
 field jobs::machine::BadMachineFile::path: std::path::PathBuf
 field jobs::machine::BadMachineFile::why: String
+field jobs::memory_hold::HeldForACheck::command: Vec<String>
+field jobs::memory_hold::HeldForACheck::dir: std::path::PathBuf
+field jobs::memory_hold::HeldForACheck::since: jiff::Timestamp
+field jobs::memory_hold::HeldForACheck::size: u64
+field jobs::memory_hold::HeldForACheck::wait: os::name::JobName
 field jobs::types::Basis::EarlierRuns::peak: u64
 field jobs::types::Basis::EarlierRunsFrom::minute: u32
 field jobs::types::Basis::EarlierRunsFrom::most: u64
@@ -780,6 +786,7 @@ field jobs::types::Promise::tag: Option<String>
 field jobs::types::Promise::with_files: os::held::WithFiles
 field jobs::types::Room::available: os::memory::Memory
 field jobs::types::Room::disk: jobs::disk::DiskSpace
+field jobs::types::Room::in_use_by_jobs: u64
 field jobs::types::Room::line: Vec<os::line::Ticket>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
@@ -790,6 +797,7 @@ field jobs::types::Slot::held_by: Vec<os::name::JobName>
 field jobs::types::Slot::name: String
 field jobs::wait::Lacks::disk: bool
 field jobs::wait::Lacks::memory: Option<u64>
+field jobs::wait::Lacks::memory_goes_to_a_merge_check: bool
 field jobs::wait::Lacks::slots: Vec<String>
 field jobs::wait::Lacks::turn: bool
 field jobs::wait::Lacks::unseen: bool
@@ -1107,6 +1115,7 @@ field os::JobSpec::sandbox: Option<os::Sandbox>
 field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
+field os::JobSpec::until_stopped: bool
 field os::Observed::Ended::0: os::End
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
 field os::Observed::Running::pid: u32
@@ -1146,11 +1155,16 @@ field os::held::WithFiles::in_use: os::memory::Memory
 field os::held::WithFiles::peak: Option<u64>
 field os::line::InLine::process_gone: bool
 field os::line::InLine::ticket: os::line::Ticket
+field os::line::MemoryHeld::command: Vec<String>
+field os::line::MemoryHeld::dir: std::path::PathBuf
+field os::line::MemoryHeld::factory: String
+field os::line::MemoryHeld::since: jiff::Timestamp
 field os::line::Ticket::asked_at: jiff::Timestamp
 field os::line::Ticket::asker: Option<String>
 field os::line::Ticket::disk_refuses: bool
 field os::line::Ticket::heard_at: jiff::Timestamp
 field os::line::Ticket::memory_earlier_peak: Option<os::held::EarlierPeak>
+field os::line::Ticket::memory_held: Option<os::line::MemoryHeld>
 field os::line::Ticket::memory_needed: Option<u64>
 field os::line::Ticket::memory_reserve: u64
 field os::line::Ticket::merge_check: bool
@@ -2195,12 +2209,15 @@ fn jobs::types::Expected::why(&self) -> String, in impl jobs::types::Expected
 fn jobs::types::NoRoom::lacks(&self) -> jobs::wait::Lacks, in impl jobs::types::NoRoom
 fn jobs::types::Room::admits(&self, &jobs::types::Expected) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::full_slots(&self, &[String]) -> Vec<jobs::types::Slot>, in impl jobs::types::Room
+fn jobs::types::Room::held_for_merge_checks(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::held_for_others(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::holding_only_the_largest_returns(self) -> jobs::types::Room, in impl jobs::types::Room
 fn jobs::types::Room::left(&self) -> Option<u64>, in impl jobs::types::Room
+fn jobs::types::Room::left_beside_what_checks_wait_for(&self) -> Option<u64>, in impl jobs::types::Room
 fn jobs::types::Room::left_with(&self, u64) -> Option<u64>, in impl jobs::types::Room
 fn jobs::types::Room::margin(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::margin_asked_by(&self) -> Option<&jobs::types::Promise>, in impl jobs::types::Room
+fn jobs::types::Room::memory_held_for_checks(&self) -> Vec<jobs::memory_hold::HeldForACheck>, in impl jobs::types::Room
 fn jobs::types::Room::places_of(&self, &str) -> Vec<jobs::line::PlaceFor>, in impl jobs::types::Room
 fn jobs::types::Room::refuses(&self, Option<&jobs::types::Expected>, &[String]) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot, in impl jobs::types::Room
@@ -2268,6 +2285,7 @@ fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::fold
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
 fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
+fn os::line::Ticket::unnamed_unless_of(self, &str) -> os::line::Ticket, in impl os::line::Ticket
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
@@ -2517,6 +2535,7 @@ impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
 impl Clone for jobs::line::PlaceFor
 impl Clone for jobs::line::Standing
+impl Clone for jobs::memory_hold::HeldForACheck
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::CountsFiles
 impl Clone for jobs::types::Ended
@@ -2583,6 +2602,7 @@ impl Clone for os::held::HeldPeak
 impl Clone for os::held::InUse
 impl Clone for os::held::WithFiles
 impl Clone for os::line::InLine
+impl Clone for os::line::MemoryHeld
 impl Clone for os::line::Ticket
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
@@ -2910,6 +2930,7 @@ impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
 impl Eq for jobs::line::PlaceFor
 impl Eq for jobs::line::Standing
+impl Eq for jobs::memory_hold::HeldForACheck
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::CountsFiles
 impl Eq for jobs::types::Ended
@@ -2971,6 +2992,7 @@ impl Eq for os::held::HeldPeak
 impl Eq for os::held::InUse
 impl Eq for os::held::WithFiles
 impl Eq for os::line::InLine
+impl Eq for os::line::MemoryHeld
 impl Eq for os::line::Ticket
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
@@ -3252,6 +3274,7 @@ impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
 impl PartialEq for jobs::line::PlaceFor
 impl PartialEq for jobs::line::Standing
+impl PartialEq for jobs::memory_hold::HeldForACheck
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::CountsFiles
 impl PartialEq for jobs::types::Ended
@@ -3316,6 +3339,7 @@ impl PartialEq for os::held::HeldPeak
 impl PartialEq for os::held::InUse
 impl PartialEq for os::held::WithFiles
 impl PartialEq for os::line::InLine
+impl PartialEq for os::line::MemoryHeld
 impl PartialEq for os::line::Ticket
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
@@ -3499,6 +3523,7 @@ impl serde::Deserialize for lane::usage::Window
 impl serde::Deserialize for lane::usage::WindowName
 impl serde::Deserialize for os::Sandbox
 impl serde::Deserialize for os::held::EarlierPeak
+impl serde::Deserialize for os::line::MemoryHeld
 impl serde::Deserialize for os::line::Ticket
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
@@ -3584,6 +3609,7 @@ impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
 impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
+impl serde::Serialize for jobs::memory_hold::HeldForACheck
 impl serde::Serialize for jobs::types::Basis
 impl serde::Serialize for jobs::types::CountsFiles
 impl serde::Serialize for jobs::types::Ended
@@ -3606,6 +3632,7 @@ impl serde::Serialize for os::cores::Cores
 impl serde::Serialize for os::held::EarlierPeak
 impl serde::Serialize for os::held::HeldPeak
 impl serde::Serialize for os::held::WithFiles
+impl serde::Serialize for os::line::MemoryHeld
 impl serde::Serialize for os::line::Ticket
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
@@ -3834,6 +3861,7 @@ impl std::fmt::Debug for jobs::error::Error
 impl std::fmt::Debug for jobs::line::PlaceFor
 impl std::fmt::Debug for jobs::line::Standing
 impl std::fmt::Debug for jobs::machine::BadMachineFile
+impl std::fmt::Debug for jobs::memory_hold::HeldForACheck
 impl std::fmt::Debug for jobs::types::Basis
 impl std::fmt::Debug for jobs::types::CountsFiles
 impl std::fmt::Debug for jobs::types::Ended
@@ -3905,6 +3933,7 @@ impl std::fmt::Debug for os::held::HeldPeak
 impl std::fmt::Debug for os::held::InUse
 impl std::fmt::Debug for os::held::WithFiles
 impl std::fmt::Debug for os::line::InLine
+impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
 impl std::fmt::Debug for os::line::Ticket
 impl std::fmt::Debug for os::memory::Memory
@@ -4041,6 +4070,7 @@ impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
 impl std::fmt::Display for jobs::error::Error
 impl std::fmt::Display for jobs::machine::BadMachineFile
+impl std::fmt::Display for jobs::memory_hold::HeldForACheck
 impl std::fmt::Display for jobs::types::Basis
 impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
@@ -4229,6 +4259,7 @@ struct hook::Step, open
 struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
 struct jobs::machine::BadMachineFile, unnamed
+struct jobs::memory_hold::HeldForACheck, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
 struct jobs::types::NoRoom, unnamed
@@ -4288,6 +4319,7 @@ struct os::held::HeldPeak, unnamed
 struct os::held::InUse, unnamed
 struct os::held::WithFiles, unnamed
 struct os::line::InLine, unnamed
+struct os::line::MemoryHeld, unnamed
 struct os::line::Place, unnamed
 struct os::line::Ticket, unnamed
 struct os::name::BadName, unnamed
