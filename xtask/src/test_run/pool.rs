@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use wait4::{ResUse, Wait4};
 
 use super::build::Executable;
+use super::managers::{Manager, Managers};
 use super::times::Times;
 use super::unfinished::{Unfinished, end_with_its_children, not_finished};
 
@@ -68,6 +69,7 @@ pub struct Ran<'a> {
     pub output: String,
     pub took: Duration,
     pub used: Duration,
+    pub counts_its_jobs: bool,
 }
 
 pub struct Docs {
@@ -121,6 +123,7 @@ pub fn run_all<'a>(
     executables: &'a [Executable],
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
+    managers: &Managers,
     times: &Times,
     say: &mut dyn FnMut(&str),
 ) -> (Vec<Ran<'a>>, Docs) {
@@ -146,7 +149,9 @@ pub fn run_all<'a>(
                 while let Some(entry) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
                     let _ = sender.send(match entry {
                         Entry::Docs => End::Docs(docs()),
-                        Entry::Tests(executable) => End::Tests(run(executable, shape, &[])),
+                        Entry::Tests(executable) => {
+                            End::Tests(run(executable, shape, managers, &[]))
+                        }
                     });
                 }
             });
@@ -246,7 +251,12 @@ fn told(ran: &Ran<'_>) -> String {
     format!("{how}{TOOK}{:.1}s: {title}\n", ran.took.as_secs_f64())
 }
 
-pub fn run<'a>(executable: &'a Executable, shape: &Shape, args: &[&str]) -> Ran<'a> {
+pub fn run<'a>(
+    executable: &'a Executable,
+    shape: &Shape,
+    managers: &Managers,
+    args: &[&str],
+) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
     let command = |args: &[&str]| {
         let mut command = executable.command(shape.threads);
@@ -254,7 +264,30 @@ pub fn run<'a>(executable: &'a Executable, shape: &Shape, args: &[&str]) -> Ran<
         command
     };
     let began = now();
-    let (ended, output, used) = match output_of(&mut command(args), beside, shape.limit) {
+    let (manager, mut not_counted) = match managers.take() {
+        Ok(manager) => (manager, None),
+        Err(error) => (None, Some(error)),
+    };
+    let mut asked = command(args);
+    if let Some(manager) = &manager {
+        asked = manager.holding(&asked);
+    }
+    let before = manager.as_ref().map(Manager::used);
+    let done = output_of(&mut asked, beside, shape.limit);
+    let after = manager.as_ref().map(Manager::used);
+    let with_its_jobs = match (before, after) {
+        (Some(Ok(before)), Some(Ok(after))) => Some(after.saturating_sub(before)),
+        (Some(Err(error)), _) | (_, Some(Err(error))) => {
+            not_counted = Some(error);
+            None
+        }
+        _ => None,
+    };
+    if let Some(manager) = manager {
+        manager.end_what_is_left();
+        managers.give_back(manager);
+    }
+    let (ended, mut output, by_itself) = match done {
         Ok(done) => (
             if done.past_its_limit {
                 let mut list = command(&[args, &["--list", "--format", "terse"]].concat());
@@ -277,12 +310,16 @@ pub fn run<'a>(executable: &'a Executable, shape: &Shape, args: &[&str]) -> Ran<
             Duration::ZERO,
         ),
     };
+    if let Some(error) = not_counted {
+        output += &format!("the jobs it started are not in its processor time: {error:#}\n");
+    }
     Ran {
         executable,
         ended,
         output,
         took: began.elapsed(),
-        used,
+        used: with_its_jobs.unwrap_or(by_itself),
+        counts_its_jobs: with_its_jobs.is_some(),
     }
 }
 
@@ -441,6 +478,7 @@ mod tests {
                 output: String::new(),
                 took: Duration::ZERO,
                 used: Duration::from_secs(seconds),
+                counts_its_jobs: true,
             })
             .collect();
         let told = told_of_the_processor_time(Path::new("/w"), &ran);

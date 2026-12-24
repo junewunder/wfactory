@@ -124,6 +124,7 @@ mod tests {
                         output: String::new(),
                         took: Duration::from_secs(seconds),
                         used: Duration::ZERO,
+                        counts_its_jobs: true,
                     }
                 })
                 .collect();

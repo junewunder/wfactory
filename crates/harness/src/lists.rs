@@ -1053,6 +1053,12 @@ mod tests {
                 "\"a.rs\" = 20\n\"c.rs\" = 45\n",
             ),
             (
+                "both lowered what all may take together",
+                "\"a.rs\" = 20\n\"b.rs\" = 25\n\"c.rs\" = 40\nmost_together = 85\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 30\nmost_together = 80\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 25\n\"c.rs\" = 30\nmost_together = 80\n",
+            ),
+            (
                 "one removed the line the other changed",
                 "\"a.rs\" = 20\n\"c.rs\" = 40\n",
                 "\"a.rs\" = 20\n\"b.rs\" = 31\n\"c.rs\" = 40\n",
@@ -1108,7 +1114,7 @@ mod tests {
         assert_eq!(
             budgets::merged([&listed; 3], |test| source.join(test).is_file()).as_ref(),
             Some(&listed),
-            "keep {} to one \"path\" = seconds a line, sorted by path, with no comment or blank line: a merge settles nothing else in it",
+            "keep {} to one \"path\" = seconds a line, sorted by path, then most_together, with no comment or blank line: a merge settles nothing else in it",
             budgets::FILE
         );
         Ok(())

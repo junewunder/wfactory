@@ -1,6 +1,7 @@
 pub mod budgets;
 pub mod build;
 pub mod keys;
+mod managers;
 mod outside;
 pub mod passes;
 pub mod pool;
@@ -19,6 +20,7 @@ use jiff::tz::TimeZone;
 use budgets::{Budgets, RefusedIn};
 use build::{Executable, Workspace};
 use keys::Digests;
+use managers::Managers;
 use outside::Seen;
 use passes::Passes;
 use pool::{Docs, Ended, Ran, Shape};
@@ -68,6 +70,7 @@ struct Kept {
     every_test: bool,
     seen: Seen,
     budgets: Budgets,
+    managers: Managers,
 }
 
 fn names_one_target(words: &[String]) -> bool {
@@ -96,13 +99,15 @@ pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
         passed: true,
         output: String::new(),
     };
-    let (mut ran, docs) = pool::run_all(&executables, &no_docs, &shape, &times, say);
+    let managers = Managers::here();
+    say(&managers.told());
+    let (mut ran, docs) = pool::run_all(&executables, &no_docs, &shape, &managers, &times, say);
     if let Err(error) = forget_what_failed(root, &workspace.target_folder, &ran, now()) {
         say(&format!(
             "the earlier passes of what failed could not be removed: {error}\n"
         ));
     }
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, &shape, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, &shape, &managers, say);
     say(&pool::told_of_the_processor_time(root, &ran));
     judge(root, &ran, &docs, Vec::new(), say)
 }
@@ -145,6 +150,8 @@ fn run_in(
         shape.at_once,
         shape.threads
     ));
+    let managers = Managers::here();
+    say(&managers.told());
     let docs = || {
         let mut command = crate::cargo(root, &DOC_TESTS);
         command.env("RUST_TEST_THREADS", shape.threads.to_string());
@@ -157,6 +164,7 @@ fn run_in(
         now,
         every_test,
         budgets,
+        managers,
     };
     run_them(root, built.tests, &kept, &docs, shape, say)
 }
@@ -174,7 +182,7 @@ fn run_them(
     let keys = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
     let times = Times::of_the_last_run(root, &kept.folder);
-    let (mut ran, docs) = pool::run_all(&to_run, docs, shape, &times, say);
+    let (mut ran, docs) = pool::run_all(&to_run, docs, shape, &kept.managers, &times, say);
     if let Err(error) = times.keep(&ran, &passed_before) {
         say(&format!(
             "the times of this run could not be kept, so the next one starts its tests in an older order: {error}\n"
@@ -185,11 +193,11 @@ fn run_them(
             "what passed could not be kept, so the next run starts every test: {error}\n"
         ));
     }
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, say);
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &kept.managers, say);
     let over_their_budget = kept.budgets.refused(
         root,
         &ran,
-        |executable| pool::run(executable, shape, &[]),
+        |executable| pool::run(executable, shape, &kept.managers, &[]),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
@@ -420,6 +428,8 @@ mod tests {
         with_no_line: Duration,
         listed: BTreeMap<String, u32>,
         changed_by_a_unit: Option<BTreeSet<String>>,
+        added_by_a_unit: BTreeSet<String>,
+        counts_jobs: bool,
     }
 
     impl Programs {
@@ -433,6 +443,8 @@ mod tests {
                 with_no_line: Duration::from_secs(3600),
                 listed: BTreeMap::new(),
                 changed_by_a_unit: None,
+                added_by_a_unit: BTreeSet::new(),
+                counts_jobs: false,
             }
         }
 
@@ -500,10 +512,18 @@ mod tests {
                 budgets: Budgets {
                     with_no_line: self.with_no_line,
                     listed: self.listed.clone(),
-                    refused_in: self
-                        .changed_by_a_unit
-                        .clone()
-                        .map_or(RefusedIn::NoPackage, RefusedIn::PackagesOf),
+                    refused_in: self.changed_by_a_unit.clone().map_or(
+                        RefusedIn::NoPackage,
+                        |changed| RefusedIn::PackagesOf {
+                            changed,
+                            added: self.added_by_a_unit.clone(),
+                        },
+                    ),
+                },
+                managers: if self.counts_jobs {
+                    Managers::here()
+                } else {
+                    Managers::none(String::from("this test needs none"))
                 },
             };
             let mut said = String::new();
@@ -1134,6 +1154,7 @@ mod tests {
             &programs.executables,
             &docs,
             &TWO_AT_ONCE,
+            &Managers::none(String::from("this test needs none")),
             &times,
             &mut |_| {},
         );
@@ -1209,6 +1230,45 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn the_work_of_a_job_and_of_a_process_that_detached_counts_and_a_new_file_is_held_to_it() {
+        const BURNS_ELSEWHERE: &str = "burn='i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
+        let burns = |how: &str| BURNS_ELSEWHERE.replace("HOW", how);
+        let mut programs = Programs::new()
+            .with("job", &burns("systemd-run --user --quiet"))
+            .with("detached", &burns("setsid -f"))
+            .with("quiet", "true\n");
+        programs.with_no_line = Duration::from_millis(300);
+        programs.changed_by_a_unit = Some(BTreeSet::from([
+            String::from("job/tests/job.rs"),
+            String::from("detached/tests/detached.rs"),
+        ]));
+        programs.added_by_a_unit = programs.changed_by_a_unit.clone().unwrap_or_default();
+        assert!(
+            programs.judged(&TWO_AT_ONCE).0.is_ok(),
+            "the test program alone does next to nothing, so without its jobs it is cheap"
+        );
+        programs.counts_jobs = true;
+        let why = programs.judged(&TWO_AT_ONCE).0.unwrap_err().to_string();
+        assert!(why.starts_with("2 failed:\n"), "{why}");
+        for test in [
+            "job/tests/job.rs: took ",
+            "detached/tests/detached.rs: took ",
+        ] {
+            assert!(why.contains(test), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_can_start_no_user_manager_says_that_jobs_are_not_counted() {
+        let told = Managers::none(String::from("XDG_RUNTIME_DIR is not set")).told();
+        assert!(
+            told.contains("are not counted") && told.contains("XDG_RUNTIME_DIR is not set"),
+            "{told}"
+        );
+    }
+
+    #[test]
     fn a_file_over_its_budget_passes_the_merge_and_a_unit_of_another_package_and_runs_once() {
         for changed in [None, Some([String::from("burns-more/src/lib.rs")].into())] {
             let mut programs = that_burns_until_trimmed();
@@ -1235,7 +1295,10 @@ mod tests {
         programs.changed_by_a_unit = Some([String::from("cheap/tests/cheap.rs")].into());
         let (judged, said) = programs.judged(&TWO_AT_ONCE);
         judged.unwrap();
-        assert!(said.contains("less than half the 60s"), "{said}");
+        assert!(
+            !said.contains("less than half the 60s"),
+            "with its jobs left out, a small cost is no saving to keep: {said}"
+        );
         assert_eq!(programs.passed_before_at(NOON), ["tests/cheap.rs"]);
     }
 
