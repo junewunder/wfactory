@@ -42,6 +42,10 @@ pub const SESSION_STANDS: &str = "Your work tree is as you left it. A check or j
 pub const REVIEW_STANDS: &str =
     "The change under review is the same, and what you read of it stands.";
 
+pub(crate) const ALREADY_RESUMED: &str = "it was already resumed once with its tools back";
+pub(crate) const REVIEWER_CHANGED_THE_TREE: &str =
+    "the reviewer changed the work tree, so its review counts for nothing";
+
 impl Cx<'_> {
     pub(crate) fn lost_its_tools(
         &self,
@@ -49,6 +53,7 @@ impl Cx<'_> {
         ask: &WorkerAsk<'_>,
         worked: &crate::session::Worked,
         effect: i64,
+        never_resumed: Option<&str>,
     ) -> bool {
         let ended_silent = worked.submitted.is_none()
             && worked.unserved.is_none()
@@ -56,7 +61,9 @@ impl Cx<'_> {
         if !ended_silent || !worked.transcript.lost_tools {
             return false;
         }
-        let why_not = Self::continuable(dir, ask, &worked.session).err();
+        let why_not = never_resumed
+            .map(String::from)
+            .or_else(|| Self::continuable(dir, ask, &worked.session).err());
         tracing::warn!(
             name: "session.lost_its_tools",
             unit = self.unit.id.0,
@@ -86,7 +93,13 @@ impl Cx<'_> {
         let selected = self.selected(ask, worker)?;
         let selected = self.as_begun_by_another_build(SESSION_STEP, selected)?;
         self.step(SESSION_STEP, &selected, |cx, in_flight| {
-            cx.run_session(workspace, &selected.input, worker, choice, in_flight)
+            cx.run_session(
+                workspace,
+                &selected.input,
+                (worker, choice),
+                Some(ALREADY_RESUMED),
+                in_flight,
+            )
         })
     }
 

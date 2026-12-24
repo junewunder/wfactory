@@ -49,7 +49,8 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
   A session or review whose tool server died, so that its last call to it got no answer, and that then ends without submitting, is resumed once in the same attempt with its tools back.
-  It does not count against `Factory::max_sessions`.
+  A reviewer that changed the work tree is not resumed: its review counts for nothing.
+  The turn cut short does not count against `Factory::max_sessions`; the resumed one does.
   Claude Code and Codex CLI report the loss; a factory's own worker sets `Transcript::lost_tools`.
   A conversation stays with the worker and work tree that started it.
   To change workers, pass the task and findings explicitly.

@@ -828,8 +828,8 @@ impl<'a> Cx<'a> {
             cx.run_session(
                 workspace,
                 &selected.input,
-                worker,
-                choice.clone(),
+                (worker, choice.clone()),
+                None,
                 in_flight,
             )
         })?;
@@ -895,8 +895,8 @@ impl<'a> Cx<'a> {
         &mut self,
         workspace: &Workspace,
         ask: &Ask,
-        worker: &dyn Worker,
-        choice: WorkerChoice,
+        (worker, choice): (&dyn Worker, WorkerChoice),
+        never_resumed: Option<&str>,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
         if let Some(taken) = self.taken_by {
@@ -921,8 +921,13 @@ impl<'a> Cx<'a> {
             attempt_goes_on_unserved: false,
         };
         let worked = self.run_worker(&workspace.path, &worker_ask, in_flight)?;
-        let lost_tools =
-            self.lost_its_tools(&workspace.path, &worker_ask, &worked, in_flight.effect);
+        let lost_tools = self.lost_its_tools(
+            &workspace.path,
+            &worker_ask,
+            &worked,
+            in_flight.effect,
+            never_resumed,
+        );
         let waited = &worked.waited;
         let said = match worked.submitted.clone().map(Submission::parts) {
             Some((Submitted::Waits, report, Some(job))) => SaidRecord::Waits {

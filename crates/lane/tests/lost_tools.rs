@@ -113,15 +113,39 @@ fn a_session_whose_tool_server_died_is_resumed_and_its_unit_lands_in_the_first_a
 fn a_session_that_loses_its_tools_twice_is_resumed_once() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
-    harness.plan(loses_its_tools());
+    harness.plan(wrote_the_greeting(loses_its_tools()));
     harness.plan(loses_its_tools());
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     let mut cx = Cx::new(&mut setup, &claim);
     let workspace = cx.workspace().unwrap();
-    let said = cx.session(&workspace, &ask("fix it")).unwrap();
+    let (said, log) = support::captured(|| cx.session(&workspace, &ask("fix it")).unwrap());
     assert_eq!(said, Said::Silent);
     assert_eq!(starts_of(&harness, "claude").len(), 2);
+    let resumed: Vec<_> = log
+        .named("session.lost_its_tools")
+        .iter()
+        .map(|lost| lost["resumed"].clone())
+        .collect();
+    assert_eq!(resumed, ["true", "false"]);
+    assert_eq!(
+        tracker::sessions_since_requeue(&harness.sql(), claim.unit.id).unwrap(),
+        1
+    );
+
+    harness.clock.advance(jiff::SignedDuration::from_mins(31));
+    harness.expire();
+    let second = harness.claim_next("lane");
+    let told = Cx::new(&mut setup, &second)
+        .previous_attempt()
+        .unwrap()
+        .unwrap();
+    assert_eq!((told.attempt, told.said), (1, "silent"));
+    let kept = told.kept.expect("the greeting was kept in a commit");
+    assert_eq!(
+        support::git(&harness.root, &["show", &format!("{kept}:greeting.txt")]),
+        "hello, world"
+    );
 }
 
 #[test]
@@ -249,4 +273,28 @@ fn a_reviewer_whose_tool_server_died_is_resumed_and_gives_its_verdict() {
         told.contains("The tools are back now") && told.contains("--outcome pass"),
         "{told}"
     );
+}
+
+#[test]
+fn a_reviewer_that_changed_the_work_tree_is_not_resumed_when_it_loses_its_tools() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan_review(SessionPlan {
+        greeting: Some(String::from("hello, reviewer")),
+        ..loses_its_tools()
+    });
+    harness.plan_review(SessionPlan::says(Submitted::Pass, "read it all"));
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        fix_and_review,
+        &claim,
+    );
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::HandedBack { why })
+            if why.contains("NoVerdict") && why.contains("the reviewer changed the work tree")),
+        "{settled:?}"
+    );
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
 }

@@ -4,6 +4,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
     Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, SessionRef, Transcript, Worked, WorkerAsk,
@@ -280,7 +281,10 @@ impl Cx<'_> {
             attempt_goes_on_unserved: false,
         };
         let worked: Worked = self.run_worker(dir, &ask, in_flight)?;
-        let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect);
+        let never_resumed = self
+            .reviewer_changed(dir, &step.commit, in_flight.seq)?
+            .map(|_| REVIEWER_CHANGED_THE_TREE);
+        let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed);
         let reviewed = self.submitted_by_reviewer(
             dir,
             &step.commit,
