@@ -1100,7 +1100,7 @@ fn an_incident_marks_the_unit_that_is_stuck_again_with_its_requeue() {
 
 #[test]
 fn each_wake_kind_ends_a_wait_at_the_next_look() {
-    let wakes: [(NewsKind, Change); 9] = [
+    let wakes: [(NewsKind, Change); 10] = [
         (NewsKind::QuestionAsked, |store| {
             ask(store, "which", "Which way?", 20);
         }),
@@ -1137,6 +1137,22 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
             assert!(
                 tracker::LandingWatch::new(store)
                     .stall(run.id, &stalled, at(20))
+                    .unwrap()
+            );
+        }),
+        (NewsKind::StackCheckFailed, |store| {
+            let failed = tracker::FailedCheck {
+                check: String::from("suite"),
+                quick: false,
+                pull_requests: vec![3],
+                failures: vec![String::from("reads")],
+                job: jobs::JobId(1),
+                output: PathBuf::from("/jobs/output"),
+            };
+            let heads = BTreeMap::from([(3, String::from("a3f1c5"))]);
+            assert!(
+                tracker::FailedStacks::new(store)
+                    .failed(failed, heads, at(20))
                     .unwrap()
             );
         }),

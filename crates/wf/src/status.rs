@@ -635,6 +635,8 @@ pub struct Status {
     pub no_stack_lander: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landing_stalled: Option<tracker::StalledLanding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_stack: Option<tracker::FailedStack>,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -1074,6 +1076,9 @@ impl Render for Status {
                 clock_time(stalled.since),
                 stalled.says
             ));
+        }
+        if let Some(failed) = &self.failed_stack {
+            text.push_str(&format!("  {}: {}\n", clock_time(failed.at), failed.says));
         }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
@@ -1646,6 +1651,7 @@ pub fn status(
             Some(run) => tracker::stalled_landing(store.sql()?, run.id)?,
             None => None,
         },
+        failed_stack: tracker::last_failed_stack(store.sql()?)?,
         lingering: run.as_ref().map(|_| os.lingering()),
         claims_held: run
             .as_ref()

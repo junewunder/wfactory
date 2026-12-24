@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
@@ -14,6 +15,7 @@ use strum::EnumCount;
 use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
 use crate::conflicts_again::met_conflicts_again;
+use crate::failed_stacks::failures_told;
 use crate::flaky_tests::told_flaky;
 use crate::held_watch::holds_told;
 use crate::incidents::{Incident, IncidentUnit, incidents};
@@ -43,6 +45,7 @@ pub enum NewsKind {
     LaneLeftDown,
     RunEnded,
     LandingStalled,
+    StackCheckFailed,
     AllWaitOnTheOwner,
     HeldLong,
     ConflictsAgain,
@@ -76,6 +79,7 @@ impl NewsKind {
         NewsKind::LaneLeftDown,
         NewsKind::RunEnded,
         NewsKind::LandingStalled,
+        NewsKind::StackCheckFailed,
         NewsKind::AllWaitOnTheOwner,
         NewsKind::HeldLong,
         NewsKind::ConflictsAgain,
@@ -102,6 +106,7 @@ impl NewsKind {
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
             | NewsKind::LandingStalled
+            | NewsKind::StackCheckFailed
             | NewsKind::AllWaitOnTheOwner
             | NewsKind::HeldLong => Tier::Wake,
             NewsKind::ConflictsAgain
@@ -129,6 +134,7 @@ impl NewsKind {
             NewsKind::LaneLeftDown => "lane_left_down",
             NewsKind::RunEnded => "run_ended",
             NewsKind::LandingStalled => "landing_stalled",
+            NewsKind::StackCheckFailed => "stack_check_failed",
             NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
             NewsKind::HeldLong => "held_long",
             NewsKind::ConflictsAgain => "conflicts_again",
@@ -271,6 +277,14 @@ pub struct NewsItem {
     pub pull_request: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failures: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<PathBuf>,
     pub says: String,
 }
 
@@ -297,6 +311,10 @@ impl NewsItem {
             job: None,
             pull_request: None,
             files: None,
+            check: None,
+            pull_requests: None,
+            failures: None,
+            output: None,
             says,
         }
     }
@@ -1025,6 +1043,19 @@ fn read(
             stall.says,
         );
         item.run = Some(stall.run);
+        items.push(item);
+    }
+    for told in failures_told(conn, after.transition, cursor.transition)? {
+        let mut item = NewsItem::new(
+            NewsKind::StackCheckFailed,
+            time("transition", "at", told.at)?,
+            told.says,
+        );
+        item.job = Some(told.failed.job);
+        item.check = Some(told.failed.check);
+        item.pull_requests = Some(told.failed.pull_requests);
+        item.failures = Some(told.failed.failures);
+        item.output = Some(told.failed.output);
         items.push(item);
     }
     for told in holds_told(conn, after.transition, cursor.transition)? {

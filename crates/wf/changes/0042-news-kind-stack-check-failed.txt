@@ -1,0 +1,2 @@
+What changed: NewsKind::StackCheckFailed is a new variant, `stack_check_failed` in `news`: a check of the stack lander failed on a group of pull requests or on one. It is in the wake tier. Its item has check, pull_requests, failures and output. `status` shows the last such failure, as failed_stack with --json, until its pull requests have passed, gone back or changed.
+What to do: Handle NewsKind::StackCheckFailed where you match every kind of news. To keep it from ending a `news --wait`, add .news_tier(NewsKind::StackCheckFailed, Tier::Summary) to the factory.

@@ -4695,6 +4695,7 @@ variant NewsKind::Refused, open
 variant NewsKind::RequeueWorked, open
 variant NewsKind::RunEnded, open
 variant NewsKind::SignInRefused, open
+variant NewsKind::StackCheckFailed, open
 variant NewsKind::StuckAgain, open
 variant NewsKind::UnitStuck, open
 variant NewsKind::UsageLimit, open

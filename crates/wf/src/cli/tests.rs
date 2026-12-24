@@ -131,6 +131,10 @@ fn the_news_help_names_every_field_of_an_item() {
         job: Some(jobs::JobId(1)),
         pull_request: Some(1),
         files: Some(Vec::new()),
+        check: text(),
+        pull_requests: Some(Vec::new()),
+        failures: Some(Vec::new()),
+        output: Some(std::path::PathBuf::new()),
         says: String::new(),
     };
     let shown = serde_json::to_value(item).unwrap();
