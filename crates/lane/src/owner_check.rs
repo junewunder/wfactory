@@ -390,7 +390,13 @@ impl OwnerScope {
             }
         }
         let nth = so_far.earlier.last_run + 1;
-        match self.begin(runner, asked.offered, &run, nth, asked.budget)? {
+        match self.begin(
+            runner,
+            (asked.offered, &check.name),
+            &run,
+            nth,
+            asked.budget,
+        )? {
             Ok(job) => {
                 checks.unreported.insert(
                     job.id,

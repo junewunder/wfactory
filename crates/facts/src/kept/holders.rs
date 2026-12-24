@@ -28,7 +28,7 @@ impl Holders {
         let launches = Launches::read(&opened, &whose)?;
         let running = opened.reader.query(JOBS_THAT_RUN)?.rows;
         for job in running.iter().filter_map(|row| row.first()?.as_i64()) {
-            for (_, sessions) in launches.of_job(job) {
+            for (_, sessions) in launches.of_job(job).unwrap_or_default() {
                 let why = format!(
                     "job {job}, started by it or for its unit, had not ended when wf last looked, and job observe {job} looks again"
                 );

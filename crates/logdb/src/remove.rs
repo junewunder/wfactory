@@ -14,16 +14,28 @@ pub fn remove(log: &Path, events: &[i64]) -> Result<(), Error> {
     })
 }
 
-pub fn cut(log: &Path, fields_of_events: &[(i64, &[&str])]) -> Result<(), Error> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Event(i64),
+    Span(i64),
+}
+
+pub fn cut(log: &Path, fields_of_rows: &[(Row, &[&str])]) -> Result<(), Error> {
     rewrite(log, |tx| {
-        let mut cut =
+        let mut of_event =
             tx.prepare("UPDATE event SET fields = json_remove(fields, ?2) WHERE id = ?1")?;
-        for (event, fields) in fields_of_events {
+        let mut of_span =
+            tx.prepare("UPDATE span SET fields = json_remove(fields, ?2) WHERE id = ?1")?;
+        for (row, fields) in fields_of_rows {
+            let (cut, id) = match row {
+                Row::Event(id) => (&mut of_event, id),
+                Row::Span(id) => (&mut of_span, id),
+            };
             for field in *fields {
-                cut.execute((event, format!("$.\"{field}\"")))?;
+                cut.execute((id, format!("$.\"{field}\"")))?;
             }
         }
-        Ok(!fields_of_events.is_empty())
+        Ok(!fields_of_rows.is_empty())
     })
 }
 

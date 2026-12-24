@@ -252,7 +252,7 @@ pub use crate::pull_request::{
     PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
     STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
     failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};

@@ -14,8 +14,8 @@ use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
-    Budget, CheckRunner, RESTARTED, RunIn, SESSION_ACTOR, SessionScope, Unanswered, resolve,
-    tree_as_it_stands,
+    Budget, CheckRunner, NEW_TESTS_TOOL, RESTARTED, RunIn, SESSION_ACTOR, SessionScope, Unanswered,
+    resolve, tree_as_it_stands,
 };
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
@@ -337,7 +337,7 @@ impl CopiedFor {
                     .map(|(tag, _)| tag.run)
                     .max();
                 let nth = last.unwrap_or(0) + 1;
-                owner.begin_in(runner, &tree, (offered, nth), run, budget)
+                owner.begin_in(runner, &tree, (offered, nth), (NEW_TESTS_TOOL, run), budget)
             }
             CopiedFor::Unit(session) => {
                 let last = self
@@ -360,7 +360,7 @@ impl CopiedFor {
                         unit = session.unit.id.0,
                         attempt = session.attempt,
                         effect = session.effect,
-                        run = run.name,
+                        run = NEW_TESTS_TOOL,
                         job = job.id.0,
                         "job.started_by_session"
                     );

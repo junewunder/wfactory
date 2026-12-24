@@ -1083,6 +1083,17 @@ fn a_job_a_session_started_leaves_its_command_and_output_once_it_has_ended() {
     let too_large = ["start", "--memory-needed", "1000000G", "--", "echo", MARK];
     let refused = runs(Some(OWNERS), &too_large).output().unwrap();
     assert!(!refused.status.success(), "{refused:?}");
+    for (session, mark) in [(Some(OWNERS), MARK), (None, OTHERS_MARK)] {
+        let names_no_program = format!("greet {mark}");
+        runs(session, &["start", "--", &names_no_program])
+            .output()
+            .unwrap();
+        let moved = support::logged(&checkout.state(), "transition");
+        let detail = moved.last().unwrap()["detail"].as_str().unwrap();
+        for said in [mark, jobs::PROGRAM_MISSING] {
+            assert!(detail.contains(said), "no {said} in {detail}");
+        }
+    }
     let of_a_shell = starts(None, OTHERS_MARK);
 
     let not_yet = checkout.refuses_to_forget(&["--session", OWNERS]);
@@ -1106,6 +1117,144 @@ fn a_job_a_session_started_leaves_its_command_and_output_once_it_has_ended() {
     checkout.forget(&["--all"]);
 
     assert_eq!(kept_with(OTHERS_MARK), [""; 0]);
+}
+
+const TARGET_PACKAGE: &str = "small";
+
+fn a_target_marked(mark: &str) -> String {
+    format!("-p {TARGET_PACKAGE} --test {mark}")
+}
+
+fn a_world_with_a_test_marked(mark: &str) -> GitHub {
+    let github = GitHub::with_a_ready_issue();
+    let world = &github.world;
+    let metadata = json!({
+        "workspace_root": world.repo(),
+        "packages": [{"name": TARGET_PACKAGE, "targets": [{
+            "kind": ["test"], "name": mark, "test": true,
+            "src_path": world.repo().join(format!("tests/{mark}.rs"))
+        }]}]
+    });
+    std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();
+    let metadata = world.at("metadata").display().to_string();
+    world.gate_first(&format!(
+        "case \"$1\" in metadata) cat '{metadata}'; exit 0;; test) exit 0;; esac"
+    ));
+    let target = a_target_marked(mark);
+    let test: Vec<&str> = ["cargo", "test"]
+        .into_iter()
+        .chain(target.split(' '))
+        .collect();
+    github.remembers_the_memory_of(&test);
+    succeeds(github.runs(&["facts", "forget", "--all"]));
+    github
+}
+
+fn starts_the_test_marked(mark: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "start_job", "arguments": {"name": "test", "target": a_target_marked(mark)}
+    }})
+}
+
+#[test]
+fn the_target_a_lanes_session_gave_a_job_leaves_with_the_session() {
+    let lanes = Lanes {
+        github: a_world_with_a_test_marked(MARK),
+    };
+    let start = starts_the_test_marked(MARK);
+    lanes
+        .github
+        .sessions_ask_their_server(&[start], "outcome=cant");
+    assert_eq!(lanes.files_with(MARK), [""; 0]);
+    lanes.works_once();
+    let answered = format!("{:?}", lanes.github.answers_of_their_server());
+    assert!(answered.contains("started the job test"), "{answered}");
+    assert_eq!(lanes.events_with(MARK), ["job.launched", "os.run"]);
+
+    lanes.forgets(&lanes.ended("session.ended")[0]);
+
+    assert_eq!(lanes.files_with(MARK), [""; 0]);
+}
+
+#[test]
+fn the_target_a_persons_session_gave_a_job_leaves_with_the_session() {
+    let lanes = Lanes {
+        github: a_world_with_a_test_marked(MARK),
+    };
+    let mut server = lanes.github.runs(&["mcp"]);
+    server.env(lane::CLAUDE_SESSION_VAR, OWNERS);
+    let told = support::told(server, &starts_the_test_marked(MARK));
+    let answered = String::from_utf8(told.stdout).unwrap();
+    assert!(answered.contains("started the job test"), "{answered}");
+    let started = &support::logged(&lanes.state(), "job.started_by_owner_session")[0];
+    let job = started["job"].to_string();
+    succeeds(lanes.github.runs(&["job", "observe", &job]));
+    assert_eq!(lanes.events_with(MARK), ["job.launched", "os.run"]);
+
+    lanes.forgets(OWNERS);
+
+    assert_eq!(lanes.files_with(MARK), [""; 0]);
+}
+
+#[test]
+fn what_an_earlier_build_logged_of_jobs_and_their_targets_is_cut_from_events_and_spans() {
+    let checkout = Checkout::new();
+    let failed = |job: i64, tag: Option<&str>, mark: &str| {
+        let detail =
+            json!({"ended": "lost", "why": format!("no {mark}"), jobs::PROGRAM_MISSING: mark});
+        tracing::info!(name: "job.launched", machine = "job", id = job, name = format!("wf-1-{job}"), tag, actor = "owner", "job.launched");
+        tracing::info!(name: "transition", machine = "job", id = job, to = "lost", note = format!("no {mark}"), detail = detail.to_string(), "transition");
+        tracing::info!(name: "job.ended", machine = "job", id = job, "job.ended");
+    };
+    let named = |mark: &str| format!("test {}", a_target_marked(mark));
+    let (unit, attempt) = (LANES_UNIT, 1);
+    checkout.log(|| {
+        let holder = format!("{}{OWNERS}", lane::CLAUDE_HOLDER_PREFIX);
+        tracing::info!(name: "mcp.owner_session_started", owner_session = "0193abc", holder, "mcp.owner_session_started");
+        let start = tracing::info_span!("start_job", owner_session = "0193abc", job_name = named(MARK));
+        start.in_scope(|| {
+            failed(90, Some("o0193abc.j2.r1.l60000"), MARK);
+            tracing::info!(name: "job.started_by_owner_session", owner_session = "0193abc", run = named(MARK), job = 90, "job.started_by_owner_session");
+        });
+        failed(91, None, OTHERS_MARK);
+
+        tracing::info!(name: "session.ended", unit, attempt, job = LANES_JOB, session = LANES, "session.ended");
+        let start = tracing::info_span!("start_job", unit, attempt, job_name = named(LANES));
+        start.in_scope(|| {
+            tracing::info!(name: "job.started_by_session", unit, attempt, run = named(LANES), job = 92, "job.started_by_session");
+        });
+        tracing::info!(name: "handover.chosen", unit, attempt, targets = named(MARK), why = MARK, "handover.chosen");
+        tracing::info!(name: "review.ended", unit, attempt, session = LANES, why_no_answer = MARK, "review.ended");
+        let said = json!({"pr": "closed", "comment": MARK}).to_string();
+        tracing::info!(name: "probe.met", probe = lane::PR_PROBE, arg = lane::pr_arg(6, "abc", UnitId(unit), 1), detail = said, "probe.met");
+        tracing::info!(name: "transition", machine = "unit", id = unit, to = "done", note = MARK, detail = r#"{"attempt":1}"#, "transition");
+    });
+
+    checkout.forget(&["--session", OWNERS]);
+
+    let left = checkout.kept()["places"][1]["sessions"].clone();
+    assert_eq!(left, 1, "only the lane's session still has words");
+    let log = |query: &str| {
+        let log = Connection::open(wf::log_path(&checkout.state())).unwrap();
+        log.query_row(query, [MARK], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let in_spans = "SELECT count(*) FROM span WHERE instr(fields, ?1)";
+    assert_eq!(log(in_spans), 0);
+
+    checkout.forget(&["--session", LANES]);
+
+    assert_eq!(checkout.files_with(MARK), [""; 0]);
+    let moved = support::logged(&checkout.state(), "transition");
+    let of_the_unit = moved.iter().find(|moved| moved["machine"] == "unit");
+    assert_eq!(of_the_unit.unwrap()["detail"], r#"{"attempt":1}"#);
+    assert!(!checkout.files_with(OTHERS_MARK).is_empty());
+    let targets_of_the_lane = "SELECT count(*) FROM (SELECT fields FROM event UNION ALL SELECT fields FROM span) WHERE instr(fields, 'test -p') AND ?1 != ''";
+    assert_eq!(log(targets_of_the_lane), 0);
+
+    checkout.forget(&["--all"]);
+
+    assert_eq!(checkout.files_with(OTHERS_MARK), [""; 0]);
 }
 
 #[test]

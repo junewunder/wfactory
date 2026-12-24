@@ -937,6 +937,24 @@ fn a_job_started_with_a_target_counts_under_the_longest_offered_name_it_starts_w
 }
 
 #[test]
+fn a_start_whose_name_was_forgotten_counts_its_session_and_no_job() {
+    let fixture = Fixture::with_units(&["one"]).writes(|| {
+        Owner("a").started_job("lane_lib", 1);
+        Owner("b").started_job("lane_lib -p lane --lib", 2);
+    });
+    let log = wf::log_path(&fixture.state_dir);
+    let forgotten = logdb::Reader::open(&log, None)
+        .unwrap()
+        .query("SELECT id FROM event WHERE instr(fields, '--lib')")
+        .unwrap();
+    let row = logdb::Row::Event(forgotten.rows[0][0].as_i64().unwrap());
+    logdb::cut(&log, &[(row, &["run"])]).unwrap();
+    let owners = fixture.found_with_owner_jobs(None).owner_sessions;
+    assert_eq!(owners.sessions_started, 2);
+    assert_eq!((owners.jobs[0].sessions, owners.jobs[0].starts), (1, 1));
+}
+
+#[test]
 fn a_period_with_owner_sessions_and_no_lane_session_prints_the_group() {
     let fixture = two_owner_sessions();
     assert_eq!(

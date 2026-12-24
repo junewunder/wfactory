@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use logdb::{Filter, Reader};
+use logdb::{Filter, Reader, Row};
 use rusqlite::Connection;
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::SubscriberExt;
@@ -496,10 +496,20 @@ fn a_cut_field_leaves_nothing_in_the_files_and_the_rest_of_its_event_stays() {
     let word = "xylophone";
     record(&log.path, "open", || {
         log.record("words", || {
-            tracing::info!(id = 3, argv = word.repeat(3_000), "job.launched");
+            let span = tracing::info_span!("start_job", unit = 7, job_name = word.repeat(3_000));
+            span.in_scope(|| {
+                tracing::info!(id = 3, argv = word.repeat(3_000), "job.launched");
+            });
             tracing::info!(id = 4, argv = "make", "job.launched");
         });
-        logdb::cut(&log.path, &[(1, &["argv", "never_there"])]).unwrap();
+        logdb::cut(
+            &log.path,
+            &[
+                (Row::Event(1), &["argv", "never_there"]),
+                (Row::Span(1), &["job_name"]),
+            ],
+        )
+        .unwrap();
         for file in [&log.path, &log.path.with_extension("db-wal")] {
             let held = std::fs::read(file).unwrap();
             assert!(
@@ -512,5 +522,9 @@ fn a_cut_field_leaves_nothing_in_the_files_and_the_rest_of_its_event_stays() {
     assert_eq!(
         log.strings("SELECT fields FROM event ORDER BY id"),
         [r#"{"id":3}"#, r#"{"id":4,"argv":"make"}"#]
+    );
+    assert_eq!(
+        log.strings("SELECT fields FROM span ORDER BY id"),
+        [r#"{"unit":7}"#]
     );
 }

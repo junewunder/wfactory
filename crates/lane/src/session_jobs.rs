@@ -477,7 +477,7 @@ impl SessionScope {
             unit = self.unit.id.0,
             attempt = self.attempt,
             effect = self.effect,
-            job_name = run.name
+            job_name = name
         );
         let _entered = span.enter();
         self.still_open(runner.store)?;
@@ -518,7 +518,7 @@ impl SessionScope {
                         unit = self.unit.id.0,
                         attempt = self.attempt,
                         effect = self.effect,
-                        run = run.name,
+                        run = name,
                         job = job.id.0,
                         "job.started_by_session"
                     );

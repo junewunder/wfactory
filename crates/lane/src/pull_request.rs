@@ -489,6 +489,12 @@ pub fn pr_asker(unit: UnitId, attempt: u32) -> String {
     format!("t{unit}.a{attempt}")
 }
 
+pub fn unit_of_pr_arg(arg: &str) -> Option<UnitId> {
+    let (_, asker) = arg.rsplit_once('/')?;
+    let (unit, _) = asker.strip_prefix('t')?.split_once(".a")?;
+    unit.parse().ok().map(UnitId)
+}
+
 pub fn parse_pr_arg(arg: &str) -> Result<(u64, &str), String> {
     let (number, head) = arg
         .split_once('@')
@@ -2620,8 +2626,9 @@ pub(crate) fn tail(text: &str, chars: usize) -> String {
 mod tests {
     use super::{
         Author, CheckState, MERGED_WITHOUT_COMMIT, MergedFiles, Merges, Oid, PrSaid, Review,
-        Viewed, job_of_link, parse_pr_arg, pr_said,
+        Viewed, job_of_link, parse_pr_arg, pr_arg, pr_said, unit_of_pr_arg,
     };
+    use tracker::UnitId;
 
     fn open(head: &str) -> Viewed {
         Viewed {
@@ -2852,6 +2859,9 @@ mod tests {
     fn a_probe_argument_is_a_number_a_head_and_the_attempt_asking() {
         assert_eq!(parse_pr_arg("12@abc"), Ok((12, "abc")));
         assert_eq!(parse_pr_arg("12@abc/t7.a2"), Ok((12, "abc")));
+        let asked_for = pr_arg(12, "abc", UnitId(7), 2);
+        assert_eq!(unit_of_pr_arg(&asked_for), Some(UnitId(7)));
+        assert_eq!(unit_of_pr_arg("12@abc"), None);
         assert!(parse_pr_arg("12@abc/").is_err());
         assert!(parse_pr_arg("12@/t7.a2").is_err());
         assert!(parse_pr_arg("12").is_err());

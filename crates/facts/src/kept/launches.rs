@@ -10,7 +10,7 @@ const SPANS: &str = "
 SELECT id, parent, COALESCE(json_extract(fields, '$.unit'), json_extract(fields, '$.task')),
   CASE name WHEN 'step' THEN json_extract(fields, '$.kind') END,
   json_extract(fields, '$.session'), json_extract(fields, '$.thread'),
-  json_extract(fields, '$.pull_requests')
+  json_extract(fields, '$.pull_requests'), json_extract(fields, '$.owner_session')
 FROM span ORDER BY id";
 
 const LAUNCHED_AND_ENDED: &str = "
@@ -36,11 +36,12 @@ pub(super) struct Around {
     pub step: Option<String>,
     session: Option<String>,
     thread: Option<String>,
+    server: Option<String>,
     pull_requests: Vec<i64>,
 }
 
 impl Around {
-    pub fn sessions(&self, whose: &Whose) -> Vec<String> {
+    fn sessions(&self, whose: &Whose) -> Vec<String> {
         match (&self.session, &self.thread) {
             (Some(session), _) => vec![session.clone()],
             (None, Some(thread)) => whose.of_thread(thread),
@@ -66,7 +67,17 @@ pub(super) struct Launches<'w> {
 fn spans(opened: &Opened) -> anyhow::Result<HashMap<i64, Around>> {
     let mut spans: HashMap<i64, Around> = HashMap::new();
     for row in opened.reader.query(SPANS)?.rows {
-        let [id, parent, unit, step, session, thread, pull_requests] = row.as_slice() else {
+        let [
+            id,
+            parent,
+            unit,
+            step,
+            session,
+            thread,
+            pull_requests,
+            server,
+        ] = row.as_slice()
+        else {
             continue;
         };
         let outside = parent
@@ -79,6 +90,7 @@ fn spans(opened: &Opened) -> anyhow::Result<HashMap<i64, Around>> {
                 step: text(step).or(outside.step),
                 session: text(session).or(outside.session),
                 thread: text(thread).or(outside.thread),
+                server: text(server).or(outside.server),
                 pull_requests: pull_requests
                     .as_str()
                     .and_then(|numbers| serde_json::from_str(numbers).ok())
@@ -146,10 +158,9 @@ impl<'w> Launches<'w> {
             return Vec::new();
         }
         if let Some(asked) = tag.and_then(OwnerJobTag::parse) {
-            let by_server = || self.servers.get(&asked.server).into_iter().flatten();
             let sessions = match &asked.holder {
                 Some(holder) => self.whose.of_holder(holder),
-                None => by_server().cloned().collect(),
+                None => self.of_server(&asked.server),
             };
             return vec![(None, sessions)];
         }
@@ -164,6 +175,9 @@ impl<'w> Launches<'w> {
         if let Some(unit) = unit {
             return self.of_unit(unit).into_iter().collect();
         }
+        if let Some(server) = around.and_then(|around| around.server.as_ref()) {
+            return vec![(None, self.of_server(server))];
+        }
         let gated: Vec<OfWhom> = around
             .into_iter()
             .flat_map(|around| &around.pull_requests)
@@ -176,14 +190,26 @@ impl<'w> Launches<'w> {
         }
     }
 
+    fn of_server(&self, server: &str) -> Vec<String> {
+        let known = self.servers.get(server).into_iter().flatten();
+        known.cloned().collect()
+    }
+
+    pub fn of_a_session_around(&self, around: &Around) -> Option<Vec<String>> {
+        let server = around.server.as_ref();
+        Some(around.sessions(self.whose))
+            .filter(|sessions| !sessions.is_empty())
+            .or_else(|| server.map(|server| self.of_server(server)))
+    }
+
     fn of_unit(&self, unit: i64) -> Option<OfWhom> {
         self.whose
             .a_session_ran_for(unit)
             .then(|| (Some(unit), self.whose.of_unit(unit)))
     }
 
-    pub fn of_job(&self, job: i64) -> &[OfWhom] {
-        self.jobs.get(&job).map_or(&[], |launched| &launched.of)
+    pub fn of_job(&self, job: i64) -> Option<&[OfWhom]> {
+        self.jobs.get(&job).map(|launched| launched.of.as_slice())
     }
 
     pub fn job_started_by(&self, command: &str) -> Option<i64> {

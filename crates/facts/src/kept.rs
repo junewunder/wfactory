@@ -20,7 +20,7 @@ pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
 pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
 pub use self::job_output::JOB_OUTPUT;
 pub use self::lane_output::LANE_OUTPUT;
-pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS};
+pub use self::logged_words::{LOGGED_WORDS, WORDS_IN_EVENTS, WORDS_IN_SPANS};
 pub use self::printed::PRINTED;
 pub use self::prompts::PROMPTS;
 

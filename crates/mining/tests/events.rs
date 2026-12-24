@@ -23,24 +23,28 @@ const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
 const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
 const NAMES_A_SESSION: [&str; 4] = ["session", "thread", "owner_session", "subagent"];
-const HOLDS_WORDS: [&str; 15] = [
+const HOLDS_WORDS: [&str; 19] = [
     "answer",
     "args",
     "argv",
     "call",
     "command",
+    "detail",
     "input",
     "instead",
+    "job_name",
     "latest_note",
     "note",
     "plan",
     "prompt",
     "question",
     "report",
+    "run",
+    "targets",
     "text",
     "typed",
 ];
-const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
+const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
     "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",
@@ -49,7 +53,6 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
     "conflict.session_ended",
     "copy.made",
     "job.looked_in_on",
-    "job.started_by_owner_session",
     "job.stopped_left_by_owner_session",
     "job.taken_over_by_owner_session",
     "mcp.handed_over",
@@ -62,7 +65,6 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
     "owner_session.calls_not_copied",
     "owner_session.calls_not_understood",
     "owner_session.ended",
-    "review.ended",
     "session.asked",
     "session.calls_not_copied",
     "session.calls_not_understood",
@@ -75,14 +77,16 @@ const HOLD_NO_WORDS_OF_A_SESSION: [&str; 32] = [
     "worker.selected",
 ];
 
-const HOLD_WORDS_OF_NO_SESSION: [&str; 8] = [
+const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "case.cut",
     "case.opened",
+    "job.started_by_program",
     "need.added",
     "need.removed",
     "overlap.hold_switched",
     "run.granted",
     "run.moved_back",
+    "run.step_ended",
     "unit.added",
 ];
 
@@ -271,6 +275,22 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "usage.unreadable",
     "wait.unread_from_another_build",
 ];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: [&str; 2] = ["cmd", "soak.kill"];
+
+const RUN_IS_THE_NUMBER_OF_A_RUN: [&str; 11] = [
+    "goals.run_summarized",
+    "schedule",
+    "schedule.abandoned",
+    "schedule.dated_ahead: the run before was dated ahead of the clock, so the function counted as due",
+    "schedule.end_dropped: the run had already ended or was taken again",
+    "schedule.ended",
+    "schedule.failed",
+    "schedule.taken",
+    "up.move_back",
+    "up_goes_back",
+    "up_leaves",
+];
+
 const SAYS_WHY: [&str; 2] = ["error", "why"];
 
 const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: [&str; 4] = [
@@ -280,12 +300,13 @@ const SAY_WHAT_A_TRIALS_SESSION_SAID_IN_A_WORLD_OF_ITS_OWN: [&str; 4] = [
     "trial.ended",
 ];
 
-const HOLDS_NO_WORDS_IN: [(&str, &str); 7] = [
+const HOLDS_NO_WORDS_IN: [(&str, &str); 8] = [
     ("git.stale_lock_removed", "why"),
     ("job.left_without_room", "why"),
     ("job.refused", "why"),
     ("job.waits_for_room", "why"),
     ("owner.acted", "question"),
+    ("owner.acted", "run"),
     ("question.added", "question"),
     ("question.resolved", "question"),
 ];
@@ -446,6 +467,16 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
 struct Written {
     name: Option<String>,
     fields: BTreeSet<String>,
+    ids: BTreeSet<String>,
+}
+
+impl Written {
+    fn may_hold_words_in(&self, field: &str) -> bool {
+        self.fields.contains(field)
+            && !self.ids.contains(field)
+            && !(field == "run"
+                && RUN_IS_THE_NUMBER_OF_A_RUN.contains(&self.name.as_deref().unwrap_or_default()))
+    }
 }
 
 fn root() -> PathBuf {
@@ -522,10 +553,16 @@ fn calls_of(
     found
 }
 
+fn is_an_id(argument: &[TokenTree]) -> bool {
+    matches!(argument, [.., TokenTree::Punct(dot), TokenTree::Literal(first)]
+        if dot.as_char() == '.' && first.to_string() == "0")
+}
+
 fn event_in(arguments: &[TokenTree]) -> Written {
     let mut event = Written {
         name: None,
         fields: BTreeSet::new(),
+        ids: BTreeSet::new(),
     };
     for argument in arguments.split(|token| is_punct(Some(token), ',')) {
         match argument {
@@ -544,7 +581,12 @@ fn event_in(arguments: &[TokenTree]) -> Written {
                 Some(field) if field == "message" => {
                     event.name = argument.last().and_then(literal_name);
                 }
-                field => event.fields.extend(field),
+                field => {
+                    event
+                        .ids
+                        .extend(field.clone().filter(|_| is_an_id(argument)));
+                    event.fields.extend(field);
+                }
             },
         }
     }
@@ -557,9 +599,15 @@ fn span_in(arguments: &[TokenTree]) -> Written {
         [name @ TokenTree::Literal(_)] => Some(literal_name(name)),
         _ => None,
     });
+    let arguments: Vec<&[TokenTree]> = arguments.collect();
+    let ids = arguments.iter().filter(|argument| is_an_id(argument));
     Written {
         name: name.flatten(),
-        fields: arguments.filter_map(field_in).collect(),
+        ids: ids.filter_map(|argument| field_in(argument)).collect(),
+        fields: arguments
+            .iter()
+            .filter_map(|argument| field_in(argument))
+            .collect(),
     }
 }
 
@@ -731,6 +779,7 @@ fn rows_in(state: &Path) -> Vec<Written> {
         .map(|row| Written {
             name: Some(row.name),
             fields: row.fields.as_object().unwrap().keys().cloned().collect(),
+            ids: BTreeSet::new(),
         })
         .collect()
 }
@@ -976,6 +1025,7 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
             fields: ["unit", "check", "why", "how", "at.path"]
                 .map(String::from)
                 .into(),
+            ids: [String::from("unit")].into(),
         }]
     );
 }
@@ -1058,7 +1108,7 @@ fn cuts_the_words_of(event: &Written, name: &str) -> bool {
     cut.is_some_and(|cut| {
         fields_that_hold_words()
             .iter()
-            .filter(|field| event.fields.contains(**field))
+            .filter(|field| event.may_hold_words_in(field))
             .all(|field| cut.contains(field) || HOLDS_NO_WORDS_IN.contains(&(name, *field)))
     })
 }
@@ -1067,8 +1117,38 @@ fn says_only_why(event: &Written) -> bool {
     fields_that_hold_words()
         .into_iter()
         .chain(NAMES_A_SESSION)
-        .filter(|field| event.fields.contains(*field))
+        .filter(|field| event.may_hold_words_in(field))
         .all(|field| SAYS_WHY.contains(&field))
+}
+
+fn cuts_the_words_of_span(span: &Written, name: &str) -> bool {
+    let cut = facts::WORDS_IN_SPANS.iter().find(|(cut, _)| *cut == name);
+    cut.is_some_and(|(_, cut)| {
+        fields_that_hold_words()
+            .iter()
+            .filter(|field| span.may_hold_words_in(field))
+            .all(|field| cut.contains(field))
+    })
+}
+
+fn spans_not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
+    let words = fields_that_hold_words();
+    opened(source)
+        .into_iter()
+        .filter(|span| words.iter().any(|field| span.may_hold_words_in(field)))
+        .filter(|span| {
+            !span.name.as_deref().is_some_and(|name| {
+                cuts_the_words_of_span(span, name) || SPANS_WITH_NO_WORDS_OF_A_SESSION.contains(&name)
+            })
+        })
+        .map(|span| {
+            format!(
+                "{path} opens the span {:?} with the fields {:?}, so the log may keep words of a session that facts forget does not remove: add the span with each such field to WORDS_IN_SPANS in crates/facts/src/kept/logged_words.rs, or, if it can hold no command, path or text of a session, to SPANS_WITH_NO_WORDS_OF_A_SESSION in crates/mining/tests/events.rs",
+                span.name.unwrap_or_default(),
+                span.fields
+            )
+        })
+        .collect()
 }
 
 fn not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
@@ -1078,7 +1158,7 @@ fn not_listed_as_kept(path: &str, source: &[TokenTree]) -> Vec<String> {
     };
     written(source)
         .into_iter()
-        .filter(|event| named().any(|field| event.fields.contains(field)))
+        .filter(|event| named().any(|field| event.may_hold_words_in(field)))
         .filter(|event| {
             !event.name.as_deref().is_some_and(|name| {
                 facts::COPIED_EVENTS.contains(&name)
@@ -1210,6 +1290,11 @@ fn every_place_that_keeps_something_of_a_session_is_in_the_list_facts_forget_cle
             .iter()
             .flat_map(|(path, source)| not_listed_as_kept(path, source)),
     );
+    found.extend(
+        sources
+            .iter()
+            .flat_map(|(path, source)| spans_not_listed_as_kept(path, source)),
+    );
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
@@ -1276,9 +1361,19 @@ fn a_new_place_that_keeps_something_of_a_session_is_found() {
         r#"tracing::warn!(why, title, "keeper.failed")"#,
         r#"tracing::info!(plan = %arguments, "recap.planned")"#,
         r#"tracing::info!(unit, reason, "recap.asked_for")"#,
+        r#"tracing::info!(unit, detail, "recap.moved")"#,
+        r#"tracing::info!(unit, run = run.name, "recap.started")"#,
     ] {
         let found = not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(event));
         assert_eq!(found.len(), 1, "{event}");
         assert!(found[0].contains("COPIED_EVENTS"), "{found:#?}");
+    }
+    for span in [
+        r#"tracing::info_span!("recap", unit, command = asked.command)"#,
+        r#"tracing::info_span!("start_job", unit, job_name = run.name, input)"#,
+    ] {
+        let found = spans_not_listed_as_kept("crates/recaps/src/lib.rs", &tokens(span));
+        assert_eq!(found.len(), 1, "{span}");
+        assert!(found[0].contains("WORDS_IN_SPANS"), "{found:#?}");
     }
 }

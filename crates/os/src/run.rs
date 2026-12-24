@@ -17,6 +17,8 @@ pub fn call_began() -> Instant {
 
 pub const SLOW_READ: Duration = Duration::from_secs(1);
 
+pub(crate) const BEFORE_THE_JOBS_COMMAND: &str = "--";
+
 pub const READ_VERBS: [&str; 2] = ["show", "list-units"];
 
 pub struct Ran {
@@ -98,7 +100,7 @@ pub fn version_of(program: &Path, limit: Duration) -> Result<Ran, RunError> {
 }
 
 fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
-    let shown = || format!("{} {}", program.display(), shown_args(args));
+    let shown = || format!("{} {}", program.display(), without_the_jobs_command(args));
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -163,9 +165,20 @@ fn shown_args(args: &[OsString]) -> String {
         .join(" ")
 }
 
+fn without_the_jobs_command(args: &[OsString]) -> String {
+    match args.iter().position(|arg| arg == BEFORE_THE_JOBS_COMMAND) {
+        Some(at) => format!(
+            "{} (the job's command, {} words)",
+            shown_args(&args[..=at]),
+            args.len() - at - 1
+        ),
+        None => shown_args(args),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -176,7 +189,7 @@ mod tests {
     use tracing_subscriber::layer::{Context, SubscriberExt};
     use tracing_subscriber::{Layer, Registry};
 
-    use super::{SLOW_READ, reads_only, run};
+    use super::{RunError, SLOW_READ, reads_only, run};
 
     #[derive(Clone, Default)]
     struct Logged(Arc<Mutex<Vec<String>>>);
@@ -212,6 +225,31 @@ mod tests {
             let _ = run(&program, &args, Duration::from_secs(5));
         });
         logged.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn an_error_names_the_job_and_leaves_its_command_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("systemd-run");
+        crate::write_program(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
+        let nowhere = dir.path().join("nowhere");
+        let args: Vec<OsString> = ["--unit", "wf-1", "--", "claude", "a whole prompt"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        for program in [slow, nowhere] {
+            let Err(error) = run(&program, &args, Duration::from_millis(50)) else {
+                panic!("{} answered", program.display());
+            };
+            let why = match error {
+                RunError::NoAnswer(why) | RunError::Failed(why) => why,
+            };
+            assert!(
+                why.contains("--unit wf-1 -- (the job's command, 2 words)"),
+                "{why}"
+            );
+            assert!(!why.contains("prompt"), "{why}");
+        }
     }
 
     const SHOW: [&str; 4] = ["--user", "show", "-p", "MainPID"];

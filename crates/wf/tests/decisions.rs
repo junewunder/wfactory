@@ -184,7 +184,14 @@ fn a_decision_whose_reason_was_forgotten_is_still_listed_and_says_so() {
             |row| row.get(0),
         )
         .unwrap();
-    logdb::cut(&log, &[(answer, &["latest_note", "reason", "title"])]).unwrap();
+    logdb::cut(
+        &log,
+        &[(
+            logdb::Row::Event(answer),
+            &["latest_note", "reason", "title"],
+        )],
+    )
+    .unwrap();
     let said = fixture.said(&["report", "decisions"]);
     let line = said.lines().find(|line| line.contains("(q:1)")).unwrap();
     assert!(line.ends_with("(forgotten on request)"), "{said}");
