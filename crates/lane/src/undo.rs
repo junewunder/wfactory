@@ -164,6 +164,10 @@ pub fn undo(
     change
         .not_sure
         .extend(landings.begun_off_the_branch(&records, &all)?);
+    if let Some(range) = &change.range {
+        let taken_in = landings.taken_in(&records, range, &all, &change.not_sure)?;
+        change.not_sure.extend(taken_in);
+    }
     let landed: Vec<String> = if landed.is_empty() {
         vec![newest.commit.clone()]
     } else {

@@ -40,6 +40,11 @@ pub(crate) struct Range {
     pub(crate) after: String,
 }
 
+pub(crate) struct Merge {
+    pub(crate) tree: String,
+    pub(crate) conflicts: Option<BTreeSet<String>>,
+}
+
 enum Brought {
     ItsWholeChange,
     ItsHeadAsItIs,
@@ -214,7 +219,7 @@ impl Landings<'_> {
         Ok(own)
     }
 
-    fn is_all_new_on(&self, before: &str, commit: &str) -> Result<bool, NotUndone> {
+    pub(crate) fn is_all_new_on(&self, before: &str, commit: &str) -> Result<bool, NotUndone> {
         let fork = self.fork_of(commit, before)?;
         let Ok(tree) = self.merged(&fork, before, commit)? else {
             return Ok(false);
@@ -223,7 +228,7 @@ impl Landings<'_> {
         self.adds_the_whole_of(commit, before, &with_it)
     }
 
-    fn fork_of(&self, commit: &str, before: &str) -> Result<String, ToolError> {
+    pub(crate) fn fork_of(&self, commit: &str, before: &str) -> Result<String, ToolError> {
         self.git.run(self.root, &["merge-base", commit, before])
     }
 
@@ -381,6 +386,11 @@ impl Landings<'_> {
         Ok(listed.lines().map(str::to_owned).collect())
     }
 
+    pub(crate) fn all_of(&self, commit: &str) -> Result<HashSet<String>, ToolError> {
+        let listed = self.git.run(self.root, &["rev-list", commit])?;
+        Ok(listed.lines().map(str::to_owned).collect())
+    }
+
     pub(crate) fn on_the_way(
         &self,
         before: &str,
@@ -420,6 +430,14 @@ impl Landings<'_> {
         ours: &str,
         theirs: &str,
     ) -> Result<Result<String, Vec<String>>, ToolError> {
+        let merge = self.merge(base, ours, theirs)?;
+        Ok(match merge.conflicts {
+            None => Ok(merge.tree),
+            Some(files) => Err(files.into_iter().collect()),
+        })
+    }
+
+    pub(crate) fn merge(&self, base: &str, ours: &str, theirs: &str) -> Result<Merge, ToolError> {
         let base = format!("--merge-base={base}");
         let args = [
             "merge-tree",
@@ -433,14 +451,13 @@ impl Landings<'_> {
         ];
         let ran = self.git.ran(self.root, &args)?;
         let mut said = ran.stdout.split('\0').filter(|part| !part.is_empty());
-        match (ran.code, said.next()) {
-            (Some(0), Some(tree)) => Ok(Ok(tree.trim().to_owned())),
-            (Some(1), Some(_)) => {
-                let files: BTreeSet<&str> = said.collect();
-                Ok(Err(files.into_iter().map(str::to_owned).collect()))
-            }
-            _ => Err(failed(self.root, &args, &ran)),
-        }
+        let (Some(code @ (0 | 1)), Some(tree)) = (ran.code, said.next()) else {
+            return Err(failed(self.root, &args, &ran));
+        };
+        Ok(Merge {
+            tree: tree.trim().to_owned(),
+            conflicts: (code == 1).then(|| said.map(str::to_owned).collect()),
+        })
     }
 
     pub(crate) fn commit(
@@ -476,7 +493,7 @@ impl Landings<'_> {
         )?)
     }
 
-    fn recorded_head(&self, landing: &LandingStep) -> Result<Option<String>, NotUndone> {
+    pub(crate) fn recorded_head(&self, landing: &LandingStep) -> Result<Option<String>, NotUndone> {
         let Some(number) = landing.pull_request else {
             return self.landed_from(landing);
         };

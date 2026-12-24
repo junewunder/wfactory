@@ -96,6 +96,10 @@ fn built_on(other: UnitId) -> WhyNotSure {
     WhyNotSure::HoldsWorkOf(BTreeSet::from([other]))
 }
 
+fn may_hold(other: UnitId) -> WhyNotSure {
+    WhyNotSure::MayHoldWorkOf(BTreeSet::from([other]))
+}
+
 fn says_done() -> SessionPlan {
     SessionPlan::says(Submitted::Done, "nothing else to change")
 }
@@ -473,10 +477,7 @@ fn a_unit_that_landed_only_the_candidate_it_took_in_gets_no_revert() {
             says_done()
         } else {
             add(&harness, "take it in");
-            SessionPlan {
-                git_first: vec![["cherry-pick", &candidate].map(String::from).to_vec()],
-                ..says_done()
-            }
+            runs_git_first(&["cherry-pick", &candidate], says_done())
         };
         let lander = runs(&harness, one_session, &[plan]);
         let undone = withheld(&harness, lander);
@@ -485,11 +486,163 @@ fn a_unit_that_landed_only_the_candidate_it_took_in_gets_no_revert() {
     }
 }
 
-fn picks_then_writes(commit: &str, file: &str) -> SessionPlan {
+fn runs_git_first(git: &[&str], then: SessionPlan) -> SessionPlan {
     SessionPlan {
-        git_first: vec![["cherry-pick", commit].map(String::from).to_vec()],
-        ..SessionPlan::writes(file, file)
+        git_first: vec![git.iter().copied().map(String::from).collect()],
+        ..then
     }
+}
+
+#[test]
+fn a_unit_begun_on_the_branch_that_took_in_an_open_candidate_gets_no_revert() {
+    let upper = || SessionPlan::writes("upper.txt", "upper");
+    let rewritten = SessionPlan::writes("lower.txt", "taken in, then changed");
+    for (take, then) in [
+        (vec!["cherry-pick", "-n"], upper()),
+        (vec!["merge", "--squash"], upper()),
+        (vec!["cherry-pick", "-x"], says_done()),
+        (vec!["cherry-pick", "-n"], rewritten),
+    ] {
+        for moved in [false, true] {
+            let harness = world();
+            let (lower, candidate) = handed_off(&harness, "lower.txt");
+            if moved {
+                support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+            }
+            add(&harness, "take it in");
+            let take = [take.as_slice(), &[candidate.as_str()]].concat();
+            let taker = runs(
+                &harness,
+                one_session,
+                &[runs_git_first(&take, then.clone())],
+            );
+            let undone = withheld(&harness, taker);
+            assert_eq!(
+                named(&undone)[0].0,
+                may_hold(lower),
+                "{take:?}, moved: {moved}"
+            );
+            assert_eq!(undone.not_sure.len(), 1, "{undone:?}");
+            assert!(candidate.starts_with(undone.not_sure[0].commit.split_once(' ').unwrap().0));
+        }
+    }
+}
+
+#[test]
+fn the_unit_whose_open_candidate_another_took_in_gets_no_revert_once_it_lands() {
+    let harness = world();
+    let (lower, candidate) = handed_off(&harness, "lower.txt");
+    add(&harness, "take it in");
+    let plan = SessionPlan::writes("upper.txt", "upper");
+    let take = ["cherry-pick", "-n", &candidate];
+    runs(&harness, one_session, &[runs_git_first(&take, plan)]);
+    let landed = lander_takes_one(&harness);
+    assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
+    let refused = undo(&harness, lower).unwrap_err();
+    assert!(
+        matches!(refused, NotUndone::NoChangeOfItsOwn { .. }),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_open_candidate_withholds_only_the_revert_of_a_unit_that_holds_some_of_it_or_conflicts() {
+    for (file, content, withholds) in [
+        ("own.txt", "own", false),
+        ("lower.txt", "lower.txt", true),
+        ("lower.txt", "written another way", true),
+    ] {
+        let harness = world();
+        let (lower, _) = handed_off(&harness, "lower.txt");
+        add(&harness, "write a file");
+        let id = runs(&harness, one_session, &[SessionPlan::writes(file, content)]);
+        if withholds {
+            assert_eq!(whys(&withheld(&harness, id)), [may_hold(lower)]);
+        } else {
+            assert_eq!(files_once_undone(&harness, id), Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn a_candidate_that_conflicts_with_the_branch_withholds_only_what_touched_its_files() {
+    for (file, withholds) in [("own.txt", false), ("lower.txt", true)] {
+        let harness = world();
+        let (lower, _) = handed_off(&harness, "lower.txt");
+        support::push_elsewhere(&harness.origin, "lower.txt", "landed before");
+        add(&harness, "write a file");
+        let id = runs(&harness, one_session, &[SessionPlan::writes(file, "own")]);
+        if withholds {
+            assert_eq!(whys(&withheld(&harness, id)), [may_hold(lower)]);
+        } else {
+            assert_eq!(files_once_undone(&harness, id), ["lower.txt"]);
+        }
+    }
+}
+
+#[test]
+fn a_candidate_that_landed_below_withholds_only_what_brought_some_of_it_back() {
+    for (content, withholds) in [("new", false), ("lower.txt", true)] {
+        let harness = world();
+        support::push_elsewhere(&harness.origin, "lower.txt", "at first");
+        let (lower, _) = handed_off(&harness, "lower.txt");
+        support::push_elsewhere(&harness.origin, "before.txt", "landed before");
+        let landed = lander_takes_one(&harness);
+        assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
+        support::push_elsewhere(&harness.origin, "lower.txt", "changed since");
+        add(&harness, "write it again");
+        let plan = SessionPlan::writes("lower.txt", content);
+        let id = runs(&harness, one_session, &[plan]);
+        if withholds {
+            assert_eq!(whys(&withheld(&harness, id)), [may_hold(lower)]);
+        } else {
+            assert_eq!(files_once_undone(&harness, id), ["before.txt", "lower.txt"]);
+        }
+    }
+}
+
+#[test]
+fn a_lost_commit_withholds_the_revert_of_a_unit_worked_while_its_own_unit_was_open() {
+    #[derive(Debug, PartialEq)]
+    enum Open {
+        Before,
+        Meanwhile,
+        Since,
+    }
+    for open in [Open::Before, Open::Meanwhile, Open::Since] {
+        let harness = world();
+        let lost = || {
+            let (id, _) = handed_off(&harness, "lower.txt");
+            let sql = harness.sql();
+            let forget = "UPDATE candidate SET commit_sha = ?1 WHERE unit = ?2";
+            sql.execute(forget, rusqlite::params!["1".repeat(40), id.0])
+                .unwrap();
+            harness.clock.advance(EVERY);
+            id
+        };
+        let before = (open != Open::Since).then(&lost);
+        if let (Open::Before, Some(id)) = (&open, before) {
+            Tracker::new(&mut harness.store())
+                .drop_unit(id, "not needed", harness.clock.now())
+                .unwrap();
+            harness.clock.advance(EVERY);
+        }
+        let id = landed(&harness, "own.txt");
+        harness.clock.advance(EVERY);
+        if open == Open::Since {
+            lost();
+        }
+        if open == Open::Meanwhile {
+            let why = WhyNotSure::OpenWorkWasLost(BTreeSet::from(before.map(|id| [id]).unwrap()));
+            assert_eq!(whys(&withheld(&harness, id)), [why]);
+        } else {
+            assert_eq!(files_once_undone(&harness, id), Vec::<String>::new());
+        }
+    }
+}
+
+fn picks_then_writes(commit: &str, file: &str) -> SessionPlan {
+    runs_git_first(&["cherry-pick", commit], SessionPlan::writes(file, file))
 }
 
 #[test]

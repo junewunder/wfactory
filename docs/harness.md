@@ -101,6 +101,10 @@ Everything it promises nothing about is the factory's own Rust.
   It makes none either for a unit that began on a commit the branch did not hold when its first work tree was made, nor for the unit whose work that commit holds.
   Where a unit began decides that, not who made each commit, so it covers work wf committed when an attempt ended.
   A unit made by `tracker undo` begins on wf's own revert and is left out of that rule.
+  It makes none for a unit that merged or picked another unit's open work either, whatever message or commit the work ended up in.
+  wf sees that by its content: a commit another unit recorded would merge as wholly new onto the branch below the landed work, and no longer does above it.
+  Work of another unit that conflicts with what landed counts too, as does a commit that git no longer has, when its unit was open while this one was worked.
+  Work that a session wrote anew in other files or other words is not seen.
   A copy of a recorded commit with the same author, time and message counts as that commit, both another unit's and this unit's own, which can only withhold a revert.
   So wf makes no revert when something else brought one of this unit's commits, or a copy, to the branch, when what landed is less than the whole change it was made from, or when git no longer has a commit the unit recorded.
   It makes none either when the branch below the unit's landed work already held some of what the unit had recorded, or conflicts with it.

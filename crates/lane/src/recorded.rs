@@ -23,6 +23,8 @@ pub enum WhyNotSure {
     NobodyRecordedIt,
     AnotherUnitRecordedIt(BTreeSet<UnitId>),
     HoldsWorkOf(BTreeSet<UnitId>),
+    MayHoldWorkOf(BTreeSet<UnitId>),
+    OpenWorkWasLost(BTreeSet<UnitId>),
     Merge,
     HandedOffOnAnOlderBase,
     NotBroughtByItsLanding,
@@ -33,6 +35,28 @@ pub enum WhyNotSure {
     BelowPullRequest(u64),
     BeganOffTheBranch,
     AnotherUnitBeganOnIt(UnitId),
+}
+
+impl WhyNotSure {
+    pub(crate) fn other_units(&self) -> BTreeSet<UnitId> {
+        match self {
+            WhyNotSure::AnotherUnitRecordedIt(others)
+            | WhyNotSure::HoldsWorkOf(others)
+            | WhyNotSure::MayHoldWorkOf(others)
+            | WhyNotSure::OpenWorkWasLost(others) => others.clone(),
+            WhyNotSure::AnotherUnitBeganOnIt(other) => BTreeSet::from([*other]),
+            WhyNotSure::NobodyRecordedIt
+            | WhyNotSure::Merge
+            | WhyNotSure::HandedOffOnAnOlderBase
+            | WhyNotSure::NotBroughtByItsLanding
+            | WhyNotSure::DidNotLandWhole
+            | WhyNotSure::MayHaveLandedBefore
+            | WhyNotSure::LostFromTheCheckout
+            | WhyNotSure::OutOfLine
+            | WhyNotSure::BelowPullRequest(_)
+            | WhyNotSure::BeganOffTheBranch => BTreeSet::new(),
+        }
+    }
 }
 
 impl Display for WhyNotSure {
@@ -51,6 +75,16 @@ impl Display for WhyNotSure {
             WhyNotSure::HoldsWorkOf(others) => write!(
                 f,
                 "{} recorded it, and this unit's branch was built on it, so what landed may hold it",
+                units(others)
+            ),
+            WhyNotSure::MayHoldWorkOf(others) => write!(
+                f,
+                "{} recorded it, and what this unit landed holds some of its change or conflicts with it, so this unit may have taken it in",
+                units(others)
+            ),
+            WhyNotSure::OpenWorkWasLost(others) => write!(
+                f,
+                "{} recorded it and was open while this unit was worked, and this checkout no longer has it, so wf cannot tell whether what this unit landed holds some of its change",
                 units(others)
             ),
             WhyNotSure::Merge => write!(f, "it is a merge commit"),
@@ -108,6 +142,7 @@ pub(crate) struct Records {
     own_authorship: HashMap<String, String>,
     others: HashMap<String, BTreeSet<UnitId>>,
     others_by_authorship: HashMap<String, BTreeSet<UnitId>>,
+    others_known: Vec<Commit>,
 }
 
 impl Records {
@@ -118,6 +153,7 @@ impl Records {
             own_authorship: HashMap::new(),
             others: HashMap::new(),
             others_by_authorship: HashMap::new(),
+            others_known: Vec::new(),
         };
         let mut all = recorded(landings.conn)?;
         all.extend(left_by_sessions(landings.conn)?);
@@ -135,8 +171,10 @@ impl Records {
         }
         for commit in known(landings, records.others.keys())? {
             if let Some(by) = records.others.get(&commit.id) {
-                let known = records.others_by_authorship.entry(commit.authored);
+                let authored = commit.authored.clone();
+                let known = records.others_by_authorship.entry(authored);
                 known.or_default().extend(by);
+                records.others_known.push(commit);
             }
         }
         Ok(records)
@@ -162,6 +200,21 @@ impl Records {
 
     pub(crate) fn recorded(&self, commit: &str) -> bool {
         self.own.contains_key(commit)
+    }
+
+    pub(crate) fn others_known(&self) -> &[Commit] {
+        &self.others_known
+    }
+
+    pub(crate) fn others_lost(&self) -> BTreeSet<&str> {
+        let known = self.others_known.iter().map(|commit| commit.id.as_str());
+        let known: BTreeSet<&str> = known.collect();
+        let recorded = self.others.keys().map(String::as_str);
+        recorded.filter(|commit| !known.contains(commit)).collect()
+    }
+
+    pub(crate) fn recorded_by_others(&self, commit: &str) -> BTreeSet<UnitId> {
+        self.others.get(commit).cloned().unwrap_or_default()
     }
 
     pub(crate) fn others(&self, commit: &Commit) -> Option<BTreeSet<UnitId>> {

@@ -840,11 +840,12 @@ A unit made from a GitHub issue is not copied: its key is what claims the issue 
 
 The revert is one three-way merge from the branch after the unit to the branch without it.
 Commit by commit it would stop on conflicts between the unit's own commits.
-wf makes it only where every commit in between is recorded as the unit's and nothing else brought part of its work.
+wf makes it only when sure whose every commit is.
 A conflict with the branch below is doubt, since it can hide what was there.
-Each rule that guessed was wrong for some history.
+Every rule that guessed failed some history.
 A wrong revert might go unseen, while a session told what is unclear can look.
 A pruned commit's copies cannot be found, so an old unit may get none.
+Another unit's open work is told by content, since a squash keeps nothing else.
 A second undo names the first: the way back is to undo the undo.
 
 ### A lane stops only by being killed
