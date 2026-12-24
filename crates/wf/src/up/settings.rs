@@ -4,9 +4,9 @@ use anyhow::Context;
 use os::{JobName, Os};
 use serde::Serialize;
 
-use super::keeper::SERVICE_DIR_ENV;
+use super::keeper::KEEPERS_OWN;
 
-pub const NOT_SETTINGS: [&str; 3] = ["PATH", "HOME", SERVICE_DIR_ENV];
+const BESIDE_SETTINGS: [&str; 2] = ["PATH", "HOME"];
 const HIDDEN: &str = "(hidden)";
 const SECRET_ENDINGS: [&str; 4] = ["TOKEN", "KEY", "SECRET", "PASSWORD"];
 
@@ -28,9 +28,9 @@ pub fn changes_beside_settings(
     was: &BTreeMap<String, String>,
     now: &BTreeMap<String, String>,
 ) -> Vec<&'static str> {
-    NOT_SETTINGS
+    BESIDE_SETTINGS
         .into_iter()
-        .filter(|name| *name != SERVICE_DIR_ENV && was.get(*name) != now.get(*name))
+        .filter(|name| was.get(*name) != now.get(*name))
         .collect()
 }
 
@@ -41,6 +41,10 @@ pub(super) fn beside_settings_line(names: &[&str]) -> Option<String> {
             names.join(" and ")
         )
     })
+}
+
+fn is_setting(name: &str) -> bool {
+    !BESIDE_SETTINGS.contains(&name) && !KEEPERS_OWN.contains(&name)
 }
 
 pub fn is_secret(name: &str) -> bool {
@@ -54,7 +58,7 @@ pub fn setting_changes(
     let names: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
     names
         .into_iter()
-        .filter(|name| !NOT_SETTINGS.contains(&name.as_str()) && was.get(*name) != now.get(*name))
+        .filter(|name| is_setting(name) && was.get(*name) != now.get(*name))
         .map(|name| {
             let hidden = is_secret(name);
             let shown = |value: &String| {

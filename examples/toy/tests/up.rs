@@ -954,6 +954,62 @@ fn up_with_a_changed_setting_or_path_on_the_same_build_starts_the_lane_again_wit
 }
 
 #[test]
+fn an_up_killed_before_systemd_read_the_changed_setting_is_finished_by_the_next_up() {
+    let kept = Kept::new(&["slugify"]);
+    let bin = kept.root.join("systemctl-that-kills");
+    std::fs::create_dir_all(&bin).unwrap();
+    let kills = kept.root.join("kills-up");
+    let inherited = std::env::var("PATH").unwrap();
+    os::write_program(
+        bin.join("systemctl"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *daemon-reload*) if [ -e '{kills}' ]; then rm '{kills}'; kill -9 $PPID; exit 1; fi;; esac\nPATH='{inherited}' exec systemctl \"$@\"\n",
+            kills = kills.display()
+        ),
+    )
+    .unwrap();
+    let path = format!("{}:{inherited}", bin.display());
+    let up = |poll: &str, more: &[&str]| {
+        kept.toy(&[&["--json", "up"], more].concat())
+            .env(toy::POLL_MS_ENV, poll)
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let read = |output: std::process::Output| -> Value {
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    read(up("100", &["--lanes", "1"]));
+    until(&kept, "the session starts", || kept.started("slugify"));
+    let before = job_of(&kept.lane("lane-1"));
+    let new_poll = format!("{}=150", toy::POLL_MS_ENV);
+    assert!(!environment_of(&before).contains(&new_poll));
+
+    std::fs::write(&kills, "").unwrap();
+    let killed = up("150", &["--change-setting", toy::POLL_MS_ENV]);
+    assert!(!killed.status.success() && !kills.exists(), "{killed:?}");
+    assert_eq!(job_of(&kept.lane("lane-1")), before);
+
+    let finished = read(up("150", &[]));
+    assert_eq!(
+        (&finished["installed"], &finished["restarts"]),
+        (&"unchanged".into(), &true.into()),
+        "{finished}"
+    );
+    until(&kept, "lane-1 is started again", || {
+        let line = kept.lane("lane-1");
+        running(&line) && job_of(&line) != before
+    });
+    let environment = environment_of(&job_of(&kept.lane("lane-1")));
+    assert!(environment.contains(&new_poll), "{environment}");
+    let same = read(up("150", &[]));
+    assert_eq!(same["restarts"], false, "{same}");
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
 fn up_back_returns_a_run_to_the_build_it_left_whose_lane_finishes_what_the_new_build_began() {
     let kept = Kept::installed(&["slugify", "clamp"]);
     let schema = || kept.sql("SELECT user_version FROM pragma_user_version");

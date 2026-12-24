@@ -171,10 +171,11 @@ pub fn why_claims_are_held(first: &InFlight, build: &os::Build) -> String {
         .map(|change| change.name.as_str())
         .chain(first.changes.beside_settings.iter().copied())
         .collect();
-    format!(
-        "up waits to change the environment the run passes on ({})",
-        named.join(", ")
-    )
+    let change = "up waits to change the environment the run passes on";
+    if named.is_empty() {
+        return String::from(change);
+    }
+    format!("{change} ({})", named.join(", "))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,5 +265,46 @@ impl Render for InFlightLine {
         }
         text.push_str(&sign_in_lines(&self.sign_ins));
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EnvironmentChanges, InFlight, why_claims_are_held};
+
+    #[test]
+    fn held_claims_name_what_changes_and_say_no_empty_list_when_an_earlier_up_wrote_it_already() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let build = os::Build::of(b"build");
+        let at = jiff::Timestamp::UNIX_EPOCH;
+        let mut runs = tracker::Runs::new(&mut store);
+        let lanes = tracker::Up {
+            lanes: Some(1),
+            ..tracker::Up::default()
+        };
+        let run = runs.up(&lanes, at).unwrap().run;
+        let run = runs.move_to_build(&run, &build, || at).unwrap();
+        let why = |beside_settings| {
+            let first = InFlight {
+                run: Some(run.clone()),
+                restarts: true,
+                changes: EnvironmentChanges {
+                    beside_settings,
+                    ..EnvironmentChanges::default()
+                },
+                ..InFlight::default()
+            };
+            why_claims_are_held(&first, &build)
+        };
+        assert_eq!(
+            why(vec!["PATH"]),
+            "up waits to change the environment the run passes on (PATH)"
+        );
+        assert_eq!(
+            why(Vec::new()),
+            "up waits to change the environment the run passes on"
+        );
     }
 }

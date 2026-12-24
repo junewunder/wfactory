@@ -875,7 +875,10 @@ CREATE TABLE draft_close (
 PRAGMA user_version = 35;
 ";
 
-#[cfg(any(test, feature = "older-stores"))]
+pub fn schema_with(migration: &str) -> Result<i64, Error> {
+    Ok(version_after(up_to(migration)?))
+}
+
 fn up_to(last: &str) -> Result<&'static [Migration], Error> {
     let at = MIGRATIONS
         .iter()

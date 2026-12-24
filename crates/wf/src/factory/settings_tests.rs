@@ -74,9 +74,8 @@ impl World {
 
     fn environment_of_the_keeper(&self) -> String {
         let keeper = crate::up::keeper_name(&self.store()).unwrap();
-        crate::up::environment_of_the_keeper(&self.os, &keeper)
-            .unwrap()
-            .unwrap()
+        let service = os::Os::service_env(&self.os, &keeper).unwrap().unwrap();
+        crate::up::environment_the_keeper_started_with(|name| service.get(name).cloned()).unwrap()
     }
 
     fn keeper_takes_the_environment(&self) {
