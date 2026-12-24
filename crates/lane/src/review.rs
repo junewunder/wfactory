@@ -373,6 +373,13 @@ impl Cx<'_> {
         })
     }
 
+    pub(crate) fn has_named_the_last_fixes(&self, ask: &ReviewAsk) -> Result<bool, Error> {
+        let Some(another) = ask.another_approach else {
+            return Ok(false);
+        };
+        Ok(self.fix_rounds()?.len() > another.must_choose_after_fixes as usize)
+    }
+
     pub(crate) fn submitted_by_reviewer(
         &mut self,
         dir: &Path,

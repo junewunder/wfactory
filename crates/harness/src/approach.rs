@@ -18,8 +18,11 @@ const FILES_SHOWN: usize = 40;
 const ABOUT: &str = "# The tries at this issue that were given up
 
 A review found the design of each one wrong and asked for another approach. The oldest is first.";
-const TO_THE_SESSION: &str = "This is a new try at the issue. A review found the design of the last one wrong, and {account} tells what each earlier try did, what reviews found in it and why it was given up. Read it before you edit. Take another approach, and do differently what the last review says a new try has to do differently.{tree} The last try is kept at commit {commit}. Take from it the parts that were right, such as with `git show {commit}:PATH`, and leave the rest.";
+const TO_THE_SESSION: &str = "This is a new try at the issue. A review found the design of the last one wrong, and {account} tells what each earlier try did, what reviews found in it and why it was given up. Read it before you edit. Take another approach, and do differently what the last review says a new try has to do differently.{tree} The last try is kept at commit {commit}. Take from it the parts that were right, such as with `git show {commit}:PATH`, and leave the rest.{asked}";
 const PUT_BACK: &str = " The work tree is as the base branch has it.";
+const ASKED_OF_THE_SESSION: &str = " The pull request was sent back in an earlier try, and what settled that is gone with the code: settle everything {account} says the pull request asked for in this try too.";
+const ASKED_OF_THE_REVIEWER: &str =
+    " Check too that this try settles everything {account} says the pull request asked for.";
 const OWNER_SAID: &str = " In {previous}, owner_said is what the owner wrote about this unit, oldest first: follow it, and the newer note where two differ.";
 const TO_THE_REVIEWER: &str = "Earlier tries at this issue were given up, and {account} tells what each one did, what reviews found in it and why. Check that this try does differently what the last of those reviews asked for. Do not ask for something an earlier review had sent back.";
 const NO_MORE: &str = "The unit has had every new approach it gets, so asking for another leaves it stuck for the owner.";
@@ -40,6 +43,16 @@ pub struct Approach {
 struct GivenUp {
     account: Gathered,
     last: RefusedTry,
+    sent_back_on_the_pull_request: bool,
+}
+
+impl GivenUp {
+    fn asked(&self, told: &str, account: &str) -> String {
+        match self.sent_back_on_the_pull_request {
+            true => fill(told, &[("account", account)]),
+            false => String::new(),
+        }
+    }
 }
 
 impl Approach {
@@ -75,7 +88,13 @@ impl Approach {
             state,
             fixes_asked,
             has_work: !starts_over,
-            given_up: Some(GivenUp { account, last }),
+            given_up: Some(GivenUp {
+                account,
+                last,
+                sent_back_on_the_pull_request: earlier
+                    .iter()
+                    .any(|one| !one.asked_on_the_pull_request.is_empty()),
+            }),
         };
         Ok((later, tree))
     }
@@ -99,16 +118,21 @@ impl Approach {
     }
 
     pub fn told_to_the_session(&self, previous: Option<&Gathered>) -> Option<String> {
-        let GivenUp { account, last } = self
+        let given_up = self
             .given_up
             .as_ref()
             .filter(|it| it.last.put_back || !self.has_work)?;
+        let GivenUp { account, last, .. } = given_up;
         let told = fill(
             TO_THE_SESSION,
             &[
                 ("account", &named(account)),
                 ("commit", &last.commit),
                 ("tree", if self.has_work { "" } else { PUT_BACK }),
+                (
+                    "asked",
+                    &given_up.asked(ASKED_OF_THE_SESSION, &named(account)),
+                ),
             ],
         );
         let owner_said = previous
@@ -118,11 +142,13 @@ impl Approach {
     }
 
     pub fn tell_the_reviewer(&self, review: &mut ReviewAsk) {
-        let Some(GivenUp { account, .. }) = &self.given_up else {
+        let Some(given_up) = &self.given_up else {
             return;
         };
+        let account = &given_up.account;
         let told = fill(TO_THE_REVIEWER, &[("account", account.name())]);
-        review.prompt = format!("{} {told}", review.prompt);
+        let asked = given_up.asked(ASKED_OF_THE_REVIEWER, account.name());
+        review.prompt = format!("{} {told}{asked}", review.prompt);
         if matches!(self.state, State::Third | State::NoneLeft) {
             review.prompt = format!("{} {NO_MORE}", review.prompt);
         }
@@ -165,26 +191,24 @@ pub fn after_landing(
     if matches!(outcome, Outcome::Cant { .. }) && asked_last {
         return after_a_refusal(cx, workspace);
     }
-    Ok(After::Ends(outcome))
+    with_every_try(cx, workspace, outcome).map(After::Ends)
 }
 
 pub fn with_every_try(
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     workspace: &Workspace,
     outcome: Outcome,
 ) -> Result<Outcome, Stop> {
-    let Outcome::Cant { why } = outcome else {
+    if !matches!(outcome, Outcome::Cant { .. }) {
         return Ok(outcome);
-    };
+    }
     let mut tries = cx.tries()?;
     if tries.len() < 2 {
-        return Ok(Outcome::Cant { why });
+        return Ok(outcome);
     }
     tries.retain(|one| *one != Try::default());
     let account = told(&tries, cx.repo(), workspace).map_err(unread)?;
-    Ok(Outcome::Cant {
-        why: format!("{why}\n\n# Every try at it\n\n{account}"),
-    })
+    Ok(cx.add_to_why(outcome, &format!("# Every try at it\n\n{account}")))
 }
 
 fn events_of(tries: &[Try]) -> Vec<Event> {
@@ -270,6 +294,12 @@ fn told_of(number: usize, one: &Try, repo: &Repo, tree: &Workspace) -> Result<St
         format!(
             "Review {round} asked for fixes:\n\n{}",
             asked.findings.trim()
+        )
+    }));
+    parts.extend(one.asked_on_the_pull_request.iter().map(|asked| {
+        format!(
+            "The pull request asked for this, and a later try has to settle it too:\n\n{}",
+            asked.trim()
         )
     }));
     parts.extend(one.refused.as_ref().map(|refused| {

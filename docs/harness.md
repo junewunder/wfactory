@@ -99,6 +99,7 @@ Everything it promises nothing about is the factory's own Rust.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  When the review that uses the last of `rounds` was told to choose between the last fixes and another approach, and named fixes, one more session makes them.
   A failure the stack lander reports on a commit of the branch that the pull request does not hold yet uses neither: those repairs have their own limit, set with `cx.limit_moved_base_rounds`.
   When the pull request already holds that commit, nothing moved, and the failure uses one of `rounds`.
   Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.

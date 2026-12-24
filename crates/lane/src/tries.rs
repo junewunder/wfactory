@@ -2,6 +2,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::journal::read_journaled;
+use crate::pull_request::PULL_REQUEST_FINDINGS_STEP;
 use crate::review::{REVIEW_STEP, ReviewRecord, Reviewed};
 use crate::reviewed_before::{FixRound, ReviewedCommit};
 use crate::session::{SESSION_STEP, SaidRecord, SessionRecord};
@@ -14,6 +15,7 @@ pub const START_OVER_STEP: &str = "start_over";
 pub struct Try {
     pub reports: Vec<String>,
     pub fixes: Vec<FixRound>,
+    pub asked_on_the_pull_request: Vec<String>,
     pub refused: Option<RefusedTry>,
 }
 
@@ -94,8 +96,8 @@ impl Cx<'_> {
             .sql()?
             .prepare(
                 "SELECT id, attempt, kind, input, result, build FROM effect
-                 WHERE unit = ?1 AND kind IN (?2, ?3, ?4) AND result IS NOT NULL
-                   AND (attempt < ?5 OR (attempt = ?5 AND seq < ?6))
+                 WHERE unit = ?1 AND kind IN (?2, ?3, ?4, ?5) AND result IS NOT NULL
+                   AND (attempt < ?6 OR (attempt = ?6 AND seq < ?7))
                  ORDER BY attempt, seq",
             )?
             .query_map(
@@ -104,6 +106,7 @@ impl Cx<'_> {
                     SESSION_STEP,
                     REVIEW_STEP,
                     START_OVER_STEP,
+                    PULL_REQUEST_FINDINGS_STEP,
                     self.attempt,
                     self.next_seq
                 ],
@@ -152,6 +155,12 @@ impl Cx<'_> {
                     if now.refused.is_some() {
                         earlier.push(std::mem::take(&mut now));
                     }
+                }
+                PULL_REQUEST_FINDINGS_STEP => {
+                    let asked: Option<String> =
+                        read_journaled(effect, "result", &result, began_by, this)?;
+                    let asked = asked.filter(|it| !now.asked_on_the_pull_request.contains(it));
+                    now.asked_on_the_pull_request.extend(asked);
                 }
                 _ => {
                     if let Some(refused) = earlier.last_mut().and_then(|it| it.refused.as_mut()) {

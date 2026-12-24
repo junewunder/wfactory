@@ -635,6 +635,7 @@ field Tried::actor: String
 field Tried::at: jiff::Timestamp
 field Tried::event: UnitEvent
 field Tried::note: String
+field Try::asked_on_the_pull_request: Vec<String>
 field Try::fixes: Vec<FixRound>
 field Try::refused: Option<RefusedTry>
 field Try::reports: Vec<String>
@@ -1766,6 +1767,7 @@ fn ClaudeCode::settings(self, &str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>, in impl ClaudeCode
 fn Codex::effort(self, Effort) -> Self, in impl Codex
 fn Codex::new(&str) -> Self, in impl Codex
+fn Cx::add_to_why(&mut self, Outcome, &str) -> Outcome, in impl<'a> Cx<'a>
 fn Cx::add_unit(&mut self, &str, &NewUnit<'_>) -> Result<UnitId, Stop>, in impl Cx<'_>
 fn Cx::answers(&self) -> Result<Vec<Answer>, Stop>, in impl<'a> Cx<'a>
 fn Cx::attempt(&self) -> u32, in impl<'a> Cx<'a>

@@ -183,7 +183,7 @@ pub fn maintain_under(
         if let Some(ended) =
             cx.check_reviewed(workspace, passed.candidate(), &[Check::Run(status)])?
         {
-            return Ok(ended);
+            return approach::with_every_try(cx, workspace, ended);
         }
         let usage = unit_usage::observe(cx, workspace)?;
         let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;

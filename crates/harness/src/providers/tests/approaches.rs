@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use tracker::Tracker;
+use tracker::{Cause, Tracker};
 use wf::{Outcome, json};
 
 use super::support::{self, Harness, Reading, Readings, SessionPlan, exited};
@@ -13,6 +13,8 @@ const POLLING: &str =
 const LOCKED: &str = "The bell waits under the lamp's lock. A new try has to ring without a lock.";
 const TOO_MANY: &str = "The bell rings from a thread of its own. A new try has to need no thread.";
 const RINGS_TWICE: &str = "crates/bell/src/ring.rs:3 rings twice when the door is open.";
+
+const RENAME: &str = "Name the bell after the door.";
 
 const BY_POLLING: &str = "crates/bell/src/polling.rs";
 const BY_WAITING: &str = "crates/bell/src/waiting.rs";
@@ -102,6 +104,35 @@ impl Watched {
     fn gated_bells(&self) -> Vec<Vec<String>> {
         let gated = self.gated.lock().unwrap();
         gated.iter().map(|one| one.bells.clone()).collect()
+    }
+
+    fn checks_fail_until(&self, bells: &'static [&'static str], ring: &'static str) {
+        let checks = self.factory.gh_state.join("checks");
+        std::fs::write(&checks, FAILED).unwrap();
+        let gated = self.gated.clone();
+        self.harness().check_does(GATE, move |spec| {
+            let now = Gated::of(&spec.dir);
+            let shown = |bell: &String| std::fs::read_to_string(spec.dir.join(bell)).unwrap();
+            if now.bells == bells && shown(&now.bells[0]) == ring {
+                std::fs::write(&checks, PASSED).unwrap();
+            }
+            gated.lock().unwrap().push(now);
+            vec![exited(0)]
+        });
+    }
+
+    fn lands(&self) {
+        let settled = self.factory.work();
+        assert!(
+            matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
+            "{settled:?}"
+        );
+    }
+
+    fn stuck_on(&self) -> Cause {
+        let store = self.harness().store();
+        let mut stuck = tracker::stuck_units(store.sql().unwrap()).unwrap();
+        stuck.pop().unwrap().cause
     }
 
     fn ends_stuck(&self) -> String {
@@ -360,17 +391,7 @@ fn a_new_attempt_in_the_middle_of_a_new_try_keeps_its_work_and_hears_of_the_earl
 #[test]
 fn another_approach_asked_of_a_fix_on_the_pull_request_starts_over_there_too() {
     let watched = Watched::new();
-    let checks = watched.factory.gh_state.join("checks");
-    std::fs::write(&checks, FAILED).unwrap();
-    let gated = watched.gated.clone();
-    watched.harness().check_does(GATE, move |spec| {
-        let now = Gated::of(&spec.dir);
-        if now.bells == [BY_WAITING] {
-            std::fs::write(&checks, PASSED).unwrap();
-        }
-        gated.lock().unwrap().push(now);
-        vec![exited(0)]
-    });
+    watched.checks_fail_until(&[BY_WAITING], "// waits\n");
     watched.plans(vec![
         SessionPlan::writes(BY_POLLING, "// polls\n"),
         passes(),
@@ -379,16 +400,125 @@ fn another_approach_asked_of_a_fix_on_the_pull_request_starts_over_there_too() {
         SessionPlan::writes(BY_WAITING, "// waits\n"),
         passes(),
     ]);
-    let settled = watched.factory.work();
-    assert!(
-        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
-        "{settled:?}"
-    );
+    watched.lands();
     let landed = support::git(
         &watched.harness().origin,
         &["ls-tree", "-r", "--name-only", "main", "crates/bell"],
     );
     assert_eq!(landed, BY_WAITING);
+}
+
+#[test]
+fn the_last_fixes_a_review_names_on_the_pull_request_get_a_session_there_too() {
+    let watched = Watched::new();
+    watched.checks_fail_until(&[BY_POLLING], "// four\n");
+    let last_fixes = "Say in the report that it rings once.";
+    watched.plans(vec![
+        SessionPlan::writes(BY_POLLING, "// polls\n"),
+        passes(),
+        SessionPlan::writes(BY_POLLING, "// one\n"),
+        asks_for(RINGS_TWICE),
+        SessionPlan::writes(BY_POLLING, "// two\n"),
+        asks_for(RINGS_TWICE),
+        SessionPlan::writes(BY_POLLING, "// three\n"),
+        asks_for(last_fixes),
+        SessionPlan::writes(BY_POLLING, "// four\n"),
+        passes(),
+    ]);
+    watched.lands();
+    let prompts = watched.prompts();
+    let must_choose = prompts.iter().filter(|it| it.contains(MUST_CHOOSE)).count();
+    assert_eq!(must_choose, 2, "{prompts:#?}");
+    let fixed_last = &prompts[prompts.len() - 2];
+    assert!(fixed_last.contains(last_fixes), "{fixed_last}");
+}
+
+#[test]
+fn a_try_stuck_on_the_pull_request_ends_with_the_account_of_every_try_and_the_cause_wf_gave() {
+    let watched = Watched::new();
+    std::fs::write(watched.factory.gh_state.join("checks"), FAILED).unwrap();
+    let mut plans = vec![
+        SessionPlan::writes(BY_POLLING, "// polls\n"),
+        another(POLLING),
+        SessionPlan::writes(BY_WAITING, "// waits\n"),
+        another(LOCKED),
+        SessionPlan::writes(BY_THREAD, "// a thread\n"),
+        passes(),
+    ];
+    for ring in ["// one\n", "// two\n", "// three\n", "// four\n"] {
+        plans.push(SessionPlan::writes(BY_THREAD, ring));
+        plans.push(asks_for(RINGS_TWICE));
+    }
+    watched.plans(plans);
+    let why = watched.ends_stuck();
+    in_order(
+        &why,
+        &[
+            "still needs fixing after 4 rounds",
+            "# Every try at it",
+            POLLING,
+            LOCKED,
+            BY_THREAD,
+            "Review 4 asked for fixes",
+            "The check test failed",
+        ],
+    );
+    assert_eq!(why.matches("# Every try at it").count(), 1, "{why}");
+    assert_eq!(watched.stuck_on(), Cause::FixRounds);
+}
+
+#[test]
+fn a_fix_session_that_gives_up_on_the_pull_request_of_a_later_try_leaves_the_account_too() {
+    let watched = Watched::new();
+    std::fs::write(watched.factory.gh_state.join("checks"), FAILED).unwrap();
+    watched.plans(vec![
+        SessionPlan::writes(BY_POLLING, "// polls\n"),
+        another(POLLING),
+        SessionPlan::writes(BY_WAITING, "// waits\n"),
+        passes(),
+        stops(),
+    ]);
+    let why = watched.ends_stuck();
+    in_order(&why, &["# Every try at it", POLLING, BY_WAITING]);
+}
+
+#[test]
+fn a_change_requested_on_the_pull_request_is_handed_to_the_new_try_and_its_reviewer() {
+    let watched = Watched::new();
+    let requested = json!([{
+        "author": {"login": "keeper"},
+        "body": RENAME,
+        "state": "CHANGES_REQUESTED",
+        "commit": {"oid": "HEAD_OF_IT"}
+    }]);
+    std::fs::write(
+        watched.factory.gh_state.join("reviews_on_opening"),
+        requested.to_string(),
+    )
+    .unwrap();
+    watched.plans(vec![
+        SessionPlan::writes(BY_POLLING, "// polls\n"),
+        passes(),
+        SessionPlan::writes(BY_POLLING, "// polls the door\n"),
+        another(POLLING),
+        SessionPlan::writes(BY_WAITING, "// waits\n"),
+        another(LOCKED),
+        SessionPlan::writes(BY_THREAD, "// the door's thread\n"),
+        passes(),
+    ]);
+    watched.lands();
+    let accounts = watched.accounts();
+    assert!(!accounts.is_empty());
+    for account in &accounts {
+        in_order(&account.content, &[RENAME, POLLING]);
+        assert_eq!(account.content.matches(RENAME).count(), 1, "{account:?}");
+    }
+    let prompts = watched.prompts();
+    assert_eq!(prompts.len(), 8, "{prompts:#?}");
+    for told in &prompts[4..] {
+        assert!(told.contains(GATHERED), "{told}");
+        assert!(told.contains("the pull request asked for"), "{told}");
+    }
 }
 
 #[test]

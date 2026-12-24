@@ -814,6 +814,19 @@ impl<'a> Cx<'a> {
         outcome
     }
 
+    pub fn add_to_why(&mut self, outcome: Outcome, more: &str) -> Outcome {
+        let said = |why: String| format!("{why}\n\n{more}");
+        let told = match outcome.clone() {
+            Outcome::Cant { why } => Outcome::Cant { why: said(why) },
+            Outcome::HandedBack { why } => Outcome::HandedBack { why: said(why) },
+            other => other,
+        };
+        if let Some(gave_up) = self.gave_up.as_mut().filter(|it| it.outcome == outcome) {
+            gave_up.outcome = told.clone();
+        }
+        told
+    }
+
     pub fn answers(&self) -> Result<Vec<tracker::Answer>, Stop> {
         tracker::answers(self.store.sql()?, self.unit.id)
             .map_err(|error| Stop::Broken(Error::Tracker(error)))

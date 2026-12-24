@@ -1023,6 +1023,7 @@ impl Cx<'_> {
         let mut gated = (!checked.checks().is_empty()).then(|| checked.commit().to_owned());
         let mut merges = pull_request.merges;
         let mut fixes = 0;
+        let mut rounds = pull_request.rounds;
         let mut conflicts = 0;
         let mut moved_bases = 0;
         let mut undecided = 0;
@@ -1225,7 +1226,7 @@ impl Cx<'_> {
                     "pull_request.failed_on_a_moved_base"
                 );
             } else {
-                if fixes == pull_request.rounds {
+                if fixes == rounds {
                     self.refuse_if_the_pull_request_brings_back(
                         workspace,
                         &head,
@@ -1429,6 +1430,12 @@ impl Cx<'_> {
                 match self.review(workspace, &candidate, &review)? {
                     Reviewed::Pass { .. } => {}
                     Reviewed::Fix { findings: asked } => {
+                        if fixes == rounds
+                            && rounds == pull_request.rounds
+                            && self.has_named_the_last_fixes(&review)?
+                        {
+                            rounds += 1;
+                        }
                         let fix = RefusedFix {
                             commit: candidate.commit().to_owned(),
                             gate: gate.clone(),
