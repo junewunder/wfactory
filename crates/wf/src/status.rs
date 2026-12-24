@@ -21,14 +21,20 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod look;
+mod outside;
 mod page;
 mod queue;
 
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
+pub use look::Look;
+pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
 pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
+#[cfg(test)]
+pub use queue::Listed;
+pub use queue::{Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -500,6 +506,8 @@ impl GithubLine {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<NotRead>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -797,6 +805,9 @@ impl Render for Status {
             ),
             _ => String::new(),
         });
+        for not_read in &self.not_read {
+            text.push_str(&not_read.line());
+        }
         if let Some(github) = &self.github {
             text.push_str(&github.line());
         }
@@ -1332,27 +1343,31 @@ pub fn status(
     landers: &Landers<'_>,
     installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
-    let disk = jobs::DiskSpace::read(store, os);
+    let disk = part("disk", || jobs::DiskSpace::read(store, os));
     let run = Runs::new(store).open_run()?;
     let stranded_run = run
         .as_ref()
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
-    let needs_the_owner = needs_the_owner(store, stranded_run, disk.needs_owner())?;
+    let needs_the_owner = part("needs_the_owner", || {
+        needs_the_owner(store, stranded_run, disk.needs_owner())
+    })?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
-    let waits = waits(store, now)?;
+    let waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),
         (None, None) => tracker::last_run_start(store.sql()?)?,
     };
-    let landed = since
-        .map(|since| -> anyhow::Result<LandedSince> {
-            Ok(LandedSince {
-                since,
-                units: tracker::landed_since(store.sql()?, since)?,
+    let landed = part("landed", || {
+        since
+            .map(|since| -> anyhow::Result<LandedSince> {
+                Ok(LandedSince {
+                    since,
+                    units: tracker::landed_since(store.sql()?, since)?,
+                })
             })
-        })
-        .transpose()?;
+            .transpose()
+    })?;
     let mut counts: BTreeMap<String, u32> =
         State::iter().map(|state| (state.to_string(), 0)).collect();
     for unit in Tracker::new(store).list(None)? {
@@ -1379,7 +1394,7 @@ pub fn status(
         });
     }
     let running = match &run {
-        Some(run) => running(store, os, run, now, landers.scopes)?,
+        Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
         None => Running::default(),
     };
     let on_another_build = run
@@ -1410,8 +1425,11 @@ pub fn status(
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
     let mut shown = Status {
+        not_read: Vec::new(),
         faults: Vec::new(),
-        evidence: faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)?,
+        evidence: part("faults", || {
+            faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)
+        })?,
         mcp_json: None,
         on_another_build,
         way_back: crate::way_back::newest(store.state_dir())?,
@@ -1451,7 +1469,7 @@ pub fn status(
         owner_sessions,
         waits,
         landed,
-        worth_caching: worth_caching(store, os, now)?,
+        worth_caching: part("worth_caching", || worth_caching(store, os, now))?,
         counts,
         queue: Queue::default(),
     };

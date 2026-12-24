@@ -21,7 +21,8 @@ up) if test -f in-flight; then
     exit 1
   fi
   echo "$@" >> starts; touch running;;
-status) if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
+status) if test -f slow; then exec sleep 60; fi
+  if test -f running; then run='{"id":7,"lanes":1}'; else run=null; fi
   if test -f faults; then faults=$(cat faults); else faults='[]'; fi
   if test -f silent-since; then silent='"'$(cat silent-since)'"'; else silent=null; fi
   if test -f attended; then attended='{"by":"'$(cat attended)'","unattended_since":'"$silent"'}'; else attended=null; fi
@@ -613,6 +614,32 @@ with tempfile.TemporaryDirectory() as tmp:
         out, _ = wait('quiet', 'quiet')
         assert 'standing faults not read' in out and 'cleared' not in out and out.splitlines()[-1] == 'woke: time', out
         assert told()['other'] == ['low_disk', 'left_down:lane-2'], 'an unread status clears nothing'
+
+        (root/'other'/'slow').touch()
+        too_long = 'status took too long: no answer within 2 seconds'
+
+        def wait_on_slow(mode):
+            for folder in (root, root/'other'):
+                (folder/'mode').write_text(mode)
+            return before_guide(inside('bridge.STATUS_LIMIT = 2; bridge.FAULTS_EVERY = .5; bridge.wait(1)'))
+
+        (root/'mode').write_text('quiet')
+        (root/'other'/'mode').write_text('quiet')
+        out = before_guide(inside('bridge.STATUS_LIMIT = 2; bridge.wait(1)'))
+        assert f'  standing faults not read: {too_long}\n' in out and out.endswith('woke: time\n'), 'one slow status is told and wakes nobody: ' + out
+        assert 'unreachable' not in out and 'cleared' not in out and told()['other'] == ['low_disk', 'left_down:lane-2'], out
+        out = wait_on_slow('sleep')
+        assert f'fault status_slow:other · {too_long}, 2 looks in a row' in out and out.endswith('woke: news\n'), 'a second slow status in a row wakes: ' + out
+        assert 'unreachable' not in out and wakes()[-1]['machines']['other']['state'] == 'stopped', 'a slow machine is not an unreachable one: ' + out
+        assert told()['other'] == ['low_disk', 'left_down:lane-2', 'status_slow:other'], out
+        out = wait_on_slow('quiet')
+        assert 'fault status_slow' not in out and out.endswith('woke: time\n'), 'a status that stays slow is told once: ' + out
+        out = inside('bridge.STATUS_LIMIT = 2; bridge.report()')
+        assert f'other (fakehost): {too_long}\n' in out and 'cannot be reached' not in out, out
+        (root/'other'/'slow').unlink()
+        faults(low, down)
+        out, _ = wait('quiet', 'quiet')
+        assert '  summary:\n  - fault status_slow:other · cleared' in out and out.endswith('woke: time\n'), out
 
         faults()
         out, _ = wait('quiet', 'quiet')

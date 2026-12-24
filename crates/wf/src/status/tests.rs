@@ -1686,6 +1686,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             },
         ],
         issue_kinds: Vec::new(),
+        from_earlier: false,
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(

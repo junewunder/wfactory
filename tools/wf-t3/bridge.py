@@ -4,8 +4,9 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
   python3 bridge.py ROOT FACTORY           serve MCP on stdio for the factory binary FACTORY run in ROOT
   python3 bridge.py wait ROOT FACTORY [--minutes N] [--attended-by NAME]
                                            block until any machine of ROOT reports news in the wake tier
-                                           or a new fault (including an unreachable machine), or N minutes
-                                           pass. The default doubles from 30 minutes up to 4 hours after
+                                           or a new fault, or N minutes pass. A machine
+                                           that does not answer at all is a fault at once, one whose
+                                           status took too long only when the next look is slow too. The default doubles from 30 minutes up to 4 hours after
                                            each time wake, even with summary items. Print what happened
                                            by machine, including which faults cleared and how its last
                                            hours compare with the day before (spent trend), then
@@ -75,6 +76,8 @@ NOTES = Path('docs')/'overseeing-a-run.md'
 ROOT = FACTORY = NAME = BASE = None
 OVERSEER = None
 FAULTS_EVERY = 5*60
+STATUS_LIMIT = 40
+SLOW_LOOKS_TO_WAKE = 2
 TREND_LIMIT = 20
 WAIT_MINUTES = (30, 60, 120, 240)
 DAILY_REPORT_AT = '09:00'
@@ -127,8 +130,19 @@ def run(*args, timeout=45, check=True, full_error=False):
     return p.stdout.strip()
 
 
+class StatusTooSlow(RuntimeError):
+    pass
+
+
+def status_of(command):
+    try:
+        return json.loads(run(*command, 'status', '--json', timeout=STATUS_LIMIT))
+    except subprocess.TimeoutExpired:
+        raise StatusTooSlow(f'status took too long: no answer within {STATUS_LIMIT} seconds') from None
+
+
 def status():
-    return json.loads(run(FACTORY, 'status', '--json'))
+    return status_of([FACTORY])
 
 
 def active(s):
@@ -173,8 +187,10 @@ def unreachable_reason(name, error):
 
 def machine_view(name, command, local=None):
     try:
-        s = local if name == 'local' and local is not None else json.loads(run(*command, 'status', '--json', timeout=40))
-    except (OSError, subprocess.TimeoutExpired) as e:
+        s = local if name == 'local' and local is not None else status_of(command)
+    except StatusTooSlow as e:
+        return dict(machine=host(name, command), error=str(e), slow=True)
+    except OSError as e:
         return dict(machine=host(name, command), error=unreachable_reason(name, e), unreachable=True)
     except Exception as e:
         return {'machine': host(name, command), 'error': str(e)[-400:]}
@@ -527,20 +543,25 @@ def failure_key(name, kind, reason):
     return f'news_error:{name}:' + hashlib.sha256(reason.encode()).hexdigest()[:12]
 
 
-def machine_fault_news(name, told, outcome, view):
-    """Only a readable status can clear factory faults, and only a news reply can resolve a news error."""
+def machine_fault_news(name, told, outcome, view, slow_looks=0):
+    """Only a readable status can clear factory faults, and only a news reply can resolve a news error.
+    slow_looks counts the looks in a row whose status took too long: a busy machine is slow once, so the first is no fault."""
     kind, value = outcome
     if view.get('unreachable') and kind in (None, 'stopped'):
         kind, value = 'unreachable', view['error']
     faults = list(view.get('faults') or [])
     if kind in ('unreachable', 'news_error'):
         faults.append(dict(key=failure_key(name, kind, value), since=now(), reason=value))
+    if slow_looks >= SLOW_LOOKS_TO_WAKE:
+        faults.append(dict(key=f'status_slow:{name}', since=now(), reason=f'{view["error"]}, {slow_looks} looks in a row'))
 
     def observed(key):
         if key == f'unreachable:{name}':
             return kind in ('unreachable', 'news', 'news_error', 'superseded') or view.get('faults') is not None
         if key.startswith(f'news_error:{name}:'):
             return kind in ('news', 'news_error', 'superseded')
+        if key == f'status_slow:{name}' and slow_looks >= SLOW_LOOKS_TO_WAKE:
+            return True
         return view.get('faults') is not None
 
     return fault_news([key for key in told if observed(key)], faults)
@@ -623,7 +644,7 @@ def act(args, why, machine='local'):
             raise ValueError('This server is not attached. Use overseer_start or overseer_take_over first.')
         if current != OVERSEER:
             raise ValueError(superseded_line(current))
-        if machine != 'local' and attended_by(json.loads(run(*command, 'status', '--json'))) != OVERSEER:
+        if machine != 'local' and attended_by(status_of(command)) != OVERSEER:
             raise ValueError(f'This overseer is not attached to {machine!r}. Check who attends its run.')
         separator = args.index('--') if '--' in args else len(args)
         note = ['--note', why] if not why.startswith('-') else [f'--note={why}']
@@ -775,7 +796,7 @@ def owner_waits(view):
 def not_well(view):
     """What the owner should hear of one machine, what needs them first."""
     if view.get('error'):
-        return [('cannot be reached: ' if view.get('unreachable') else 'its status cannot be read: ') + view['error']]
+        return [('cannot be reached: ' if view.get('unreachable') else '' if view.get('slow') else 'its status cannot be read: ') + view['error']]
     needs, attended = view.get('needs_the_owner') or {}, view.get('attended') or {}
     found = [f'a question waits on the owner: {q["title"]} ({q["question"]}), asked {ago(q["asked_at"])}' for q in needs.get('questions') or []]
     found += owner_waits(view)
@@ -874,7 +895,7 @@ def watch(record, minutes, overseer, before_names):
         return {}, {}
     began = time.monotonic()
     already_told = read(BASE/'faults.json')
-    woke, seen, by = False, None, None
+    woke, seen, by, slow_looks = False, None, None, {}
 
     def collect(name, p):
         out, err = p.communicate()
@@ -907,14 +928,17 @@ def watch(record, minutes, overseer, before_names):
         return {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
 
     def look():
-        return views(every=asked) if (asked := reachable()) else {}
+        looked = views(every=asked) if (asked := reachable()) else {}
+        for name, view in looked.items():
+            slow_looks[name] = slow_looks.get(name, 0) + 1 if view.get('slow') else 0
+        return looked
 
     def news_of(seen):
         told = read(BASE/'faults.json')
         changes, updated = {}, {}
         for name in every:
             before, view = told.get(name, []), seen.get(name, {})
-            new, cleared = machine_fault_news(name, before, outcome.get(name, (None, None)), view)
+            new, cleared = machine_fault_news(name, before, outcome.get(name, (None, None)), view, slow_looks.get(name, 0))
             changes[name] = new, cleared
             if new or cleared or view.get('faults') is not None:
                 updated[name] = [key for key in before if key not in cleared] + [f['key'] for f in new]

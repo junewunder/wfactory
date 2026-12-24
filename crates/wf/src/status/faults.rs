@@ -298,6 +298,7 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
             .queue
             .new
             .iter()
+            .filter(|_| !status.queue.from_earlier)
             .find(|issue| filter.takes(std::slice::from_ref(&issue.label)))?;
         format!("{:?} ({}) has no unit yet", issue.title, issue.key)
     };
