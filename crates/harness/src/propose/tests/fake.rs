@@ -43,16 +43,6 @@ elif args[:2] == ["issue", "create"]:
 else:
     sys.exit(1)
 "#;
-pub const ON: Proposals = Proposals {
-    on: true,
-    ..PROPOSALS
-};
-
-impl Proposals {
-    pub fn switched_off(self) -> Proposals {
-        Proposals { on: false, ..self }
-    }
-}
 
 pub struct Fake {
     dir: tempfile::TempDir,

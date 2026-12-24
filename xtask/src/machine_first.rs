@@ -150,6 +150,24 @@ pub fn default_branch_refs(root: &Path) -> anyhow::Result<Vec<String>> {
     refs_of(root, &default_branch(root)?)
 }
 
+pub fn changed_since_the_default_branch(root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let mut since_each = default_branch_refs(root)?
+        .into_iter()
+        .map(|base| {
+            let range = format!("{base}...HEAD");
+            let listed = read_git(root, &["diff", "--name-only", "--no-renames", "-z", &range])?;
+            Ok(between_nuls(&listed).into_iter().collect())
+        })
+        .collect::<anyhow::Result<Vec<BTreeSet<String>>>>()?
+        .into_iter();
+    let mut changed = since_each.next().unwrap_or_default();
+    for since_another in since_each {
+        changed.retain(|path| since_another.contains(path));
+    }
+    changed.extend(uncommitted(root)?);
+    Ok(changed)
+}
+
 fn refs_of(root: &Path, default: &str) -> anyhow::Result<Vec<String>> {
     let mut found = Vec::new();
     for name in [

@@ -1,0 +1,40 @@
+title = "Offer this repo's gate to an owner's session as a check, so a session outside a claim hears pass or fail"
+unit = "github:junewunder/wfactory#481"
+goal = "github:junewunder/wfactory#356"
+attempt = 1
+base = "dd2bd199cd5f93d57e62e49161695ead502d3b74"
+landed = "6a4bf8ba885c75ba8a5b89a154afc3b0fb271f7f"
+split = "development"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "owner_gate",
+    "-p",
+    "wfactory",
+]
+time_limit = "30m"
+files = [
+    "crates/harness/tests/owner_gate.rs",
+    "crates/harness/tests/support/ground_rules.txt",
+    "crates/harness/tests/support/mod.rs",
+]
+
+[sealed_check.results]
+names = [
+    "an_owners_session_with_no_unit_hears_the_gate_fail_then_pass_and_a_pass_is_not_run_again",
+    "an_owners_session_with_no_unit_is_offered_the_gate_as_a_check_and_never_as_a_job",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:889d5bdc2405e576bd5bcc74fd9e03b3d035676ad38b553880e418b68a02c380"
+assignment = "sha256:9a805cfe93db785607bd44e2f2c2804be2d119feafd8a6c348d28919cc1824ce"
+given = "sha256:e913710ce97c37f4a6ac52db0bfda702f90ba8bee461a8b850abe6355508a1b9"
+base_tree = "sha256:0622bc7f10c2e159aac2bfb331f5cb47c8f5f761b97a60080ed1a1b5e9d4d861"
+sealed_check = "sha256:4d14013e8ec2841e3422075ffcdcc21426b474af337b8f23e56720b4dbbdf651"

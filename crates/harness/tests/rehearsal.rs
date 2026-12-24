@@ -10,7 +10,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use support::github::GitHub;
 use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
-use support::{EDITED, answers, git, succeeds};
+use support::{EDITED, answers, git, logged, succeeds};
 use tracing_subscriber::layer::SubscriberExt;
 
 const LOOKUP: &str = "just find-greeting";
@@ -29,6 +29,15 @@ const NAMES_THE_BUILD_JOB: &str = r#""build""#;
 const OFFERED_JOBS: &str = "offered-jobs.txt";
 const LOOK_BACK: [&str; 3] = ["schedule", "run", "look-back-at-adoptions"];
 const A_FEW_SESSIONS: usize = 3;
+const ANOTHER_LOOKUP: &str = "just find-reader";
+const EXPERIMENTS_LANE: [&str; 6] = [
+    "lane",
+    "--name",
+    "e",
+    "--kind",
+    "experiments",
+    "--until-empty",
+];
 
 #[allow(
     clippy::disallowed_methods,
@@ -160,8 +169,7 @@ impl Rehearsal {
         self.github.shows_an_experiment_issue(&["wf-experiment"]);
         let admitted = self.github.admits_experiments();
         assert!(admitted.status.success(), "{admitted:?}");
-        let lane = ["lane", "--name", "e", "--kind", "experiments"];
-        succeeds(self.github.runs(&[&lane[..], &["--until-empty"]].concat()));
+        succeeds(self.github.runs(&EXPERIMENTS_LANE));
         let units = self.json(&["tracker", "list"]);
         let worked = units
             .as_array()
@@ -386,6 +394,57 @@ fn an_adoption_is_followed_up_as_not_active_then_too_few_sessions_then_a_fall() 
     rehearsal.opens_the_experiment_from_the_friction();
     rehearsal.adopts_only_once_it_is_closed_as_supported();
     rehearsal.follows_up_with_three_answers();
+}
+
+fn is_due_again(state: &Path, function: &str) {
+    let day = jiff::SignedDuration::from_hours(24).as_millis();
+    let made_due = Connection::open(state.join(wf::DATABASE_FILE))
+        .unwrap()
+        .execute(
+            "UPDATE schedule SET started_at = started_at - ?1, ended_at = ended_at - ?1 WHERE name = ?2",
+            params![i64::try_from(day).unwrap(), function],
+        )
+        .unwrap();
+    assert_eq!(made_due, 1, "the lane never ran {function}");
+}
+
+#[test]
+fn the_first_due_run_proposes_one_experiment_and_a_second_on_the_same_day_none() {
+    let github = GitHub::with_a_ready_issue();
+    let state = github.world.at("state");
+    for title in ["Greet the reader", "Greet the writer", "Greet the editor"] {
+        let commands = [LOOKUP, LOOKUP, ANOTHER_LOOKUP, ANOTHER_LOOKUP];
+        logs_sessions_of_a_unit(&state, title, "an arm", &commands);
+    }
+    succeeds(github.runs(&EXPERIMENTS_LANE));
+    let filed = github.issues_filed_by_command();
+    let [first] = &filed[..] else {
+        panic!("{filed:#?}");
+    };
+    assert_eq!(
+        first["labels"],
+        json!([{"name": "proposed"}]),
+        "Only the owner admits work, so a proposal gets no wf-ready or wf-experiment"
+    );
+
+    is_due_again(&state, "propose-experiments");
+    succeeds(github.runs(&EXPERIMENTS_LANE));
+    let weighed = logged(&state, "friction.weighed_for_experiment");
+    assert_eq!(weighed.len(), 2, "{weighed:#?}");
+    match &github.issues_filed_by_command()[..] {
+        [_] => assert!(
+            weighed.iter().any(|run| run["said"]
+                .as_str()
+                .unwrap()
+                .contains("the cap of 1 proposed a day")),
+            "{weighed:#?}"
+        ),
+        [first, second] => {
+            let day = |issue: &Value| issue["createdAt"].as_str().unwrap()[..10].to_owned();
+            assert_ne!(day(first), day(second), "one a day, and midnight passed");
+        }
+        filed => panic!("{filed:#?}"),
+    }
 }
 
 #[test]

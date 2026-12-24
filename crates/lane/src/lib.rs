@@ -29,6 +29,7 @@ mod fence;
 mod finished_check;
 mod fixes_asked;
 mod gather;
+mod gh_log;
 mod git;
 mod github;
 mod give_back;

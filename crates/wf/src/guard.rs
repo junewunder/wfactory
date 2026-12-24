@@ -1,0 +1,450 @@
+use std::any::Any;
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use globset::GlobBuilder;
+
+use crate::hand::Hand;
+use crate::hook::hearing::{Ask, Asking, Failure};
+use crate::hook::{self, App, Call, Event, Moment};
+use crate::report::shell::{Ran, Variables, everything_ran, pipelines};
+
+pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Advice>>;
+
+#[derive(Debug, Clone)]
+pub struct Guard {
+    pub name: String,
+    pub stops: Pattern,
+    pub answer: Answer,
+    pub advice: Advice,
+    pub examples: Examples,
+    pub looks_again: Option<LooksAgain>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Runs(Vec<CommandLine>),
+    Edits(Vec<String>),
+    Where(fn(&Asked<'_>) -> bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLine {
+    pub program: String,
+    pub arguments_in_order: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum Answer {
+    Refuse,
+    Warn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advice {
+    pub reason: String,
+    pub instead: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Examples {
+    pub stopped: Vec<Example>,
+    pub let_through: Vec<Example>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Example {
+    Runs(String),
+    Edits(PathBuf),
+}
+
+pub struct Asked<'a> {
+    event: &'a Event,
+    call: &'a Call,
+    ran: OnceCell<Vec<Ran>>,
+    edits: OnceCell<Option<Edited>>,
+}
+
+struct Edited {
+    file: PathBuf,
+    in_checkout: Option<PathBuf>,
+}
+
+impl CommandLine {
+    pub fn new(program: &str, arguments_in_order: &[&str]) -> CommandLine {
+        CommandLine {
+            program: program.to_owned(),
+            arguments_in_order: arguments_in_order
+                .iter()
+                .map(|argument| (*argument).to_owned())
+                .collect(),
+        }
+    }
+
+    fn is_run_by(&self, ran: &Ran) -> bool {
+        let mut given = ran.args.iter();
+        ran.program == self.program
+            && self
+                .arguments_in_order
+                .iter()
+                .all(|wanted| given.any(|argument| argument == wanted))
+    }
+}
+
+impl Example {
+    pub fn runs(command: &str) -> Example {
+        Example::Runs(command.to_owned())
+    }
+
+    pub fn edits(path_in_checkout: &str) -> Example {
+        Example::Edits(PathBuf::from(path_in_checkout))
+    }
+
+    fn event(&self) -> Event {
+        let app = App::ClaudeCode;
+        Event {
+            app,
+            session: String::from("example"),
+            subagent: None,
+            folder: PathBuf::from("/an-example-checkout"),
+            step: None,
+            moment: Moment::BeforeTool(match self {
+                Example::Runs(command) => app.call_that_runs(command),
+                Example::Edits(path) => app.call_that_edits(path),
+            }),
+        }
+    }
+}
+
+fn resolved(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
+}
+
+impl<'a> Asked<'a> {
+    fn of(event: &'a Event) -> Option<Asked<'a>> {
+        match &event.moment {
+            Moment::BeforeTool(call) => Some(Asked {
+                event,
+                call,
+                ran: OnceCell::new(),
+                edits: OnceCell::new(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn event(&self) -> &Event {
+        self.event
+    }
+
+    pub fn call(&self) -> &Call {
+        self.call
+    }
+
+    pub fn command(&self) -> Option<&str> {
+        self.event.app.shell_command(self.call)
+    }
+
+    pub fn ran(&self) -> &[Ran] {
+        self.ran.get_or_init(|| {
+            self.command().map_or_else(Vec::new, |command| {
+                everything_ran(&pipelines(command), Variables::new())
+            })
+        })
+    }
+
+    pub fn edited_file(&self) -> Option<&Path> {
+        self.edits().map(|edited| edited.file.as_path())
+    }
+
+    pub fn edited_path_in_checkout(&self) -> Option<&Path> {
+        self.edits()?.in_checkout.as_deref()
+    }
+
+    fn edits(&self) -> Option<&Edited> {
+        self.edits
+            .get_or_init(|| {
+                let named = self.event.app.edited_file(self.call)?;
+                let file = resolved(self.event.folder.join(named));
+                let top = file
+                    .ancestors()
+                    .skip(1)
+                    .find(|folder| folder.join(".git").exists())
+                    .map_or_else(|| resolved(self.event.folder.clone()), Path::to_path_buf);
+                Some(Edited {
+                    in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
+                    file,
+                })
+            })
+            .as_ref()
+    }
+
+    fn in_words(&self) -> Option<String> {
+        self.command()
+            .map(str::to_owned)
+            .or_else(|| self.edited_file().map(|file| file.display().to_string()))
+    }
+}
+
+impl Pattern {
+    fn matches(&self, asked: &Asked<'_>) -> anyhow::Result<bool> {
+        Ok(match self {
+            Pattern::Runs(commands) => asked
+                .ran()
+                .iter()
+                .any(|ran| commands.iter().any(|command| command.is_run_by(ran))),
+            Pattern::Edits(globs) => {
+                let Some(file) = asked.edited_file() else {
+                    return Ok(false);
+                };
+                for glob in globs {
+                    let matcher = GlobBuilder::new(glob)
+                        .literal_separator(true)
+                        .build()
+                        .with_context(|| format!("cannot read the glob {glob:?}"))?
+                        .compile_matcher();
+                    let path = if Path::new(glob).is_absolute() {
+                        Some(file)
+                    } else {
+                        asked.edited_path_in_checkout()
+                    };
+                    if path.is_some_and(|path| matcher.is_match(path)) {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            Pattern::Where(matches) => matches(asked),
+        })
+    }
+}
+
+fn unless_it_panics<T>(run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    catch_unwind(AssertUnwindSafe(run))
+        .unwrap_or_else(|panic| Err(anyhow::anyhow!("it panicked: {}", panic_words(&*panic))))
+}
+
+fn panic_words(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("it gave no words")
+}
+
+struct Fired<'g> {
+    guard: &'g Guard,
+    advice: Advice,
+}
+
+struct Broken<'g> {
+    guard: &'g Guard,
+    failure: Failure,
+}
+
+pub(crate) struct Judged<'g> {
+    fired: Vec<Fired<'g>>,
+    broken: Vec<Broken<'g>>,
+    limit: Duration,
+}
+
+pub(crate) struct Judging<'g> {
+    guards: &'g [Guard],
+    asking: Asking<Option<Advice>>,
+    limit: Duration,
+}
+
+impl<'g> Judging<'g> {
+    pub(crate) fn all_at_once<L>(
+        guards: &'g [Guard],
+        event: &Arc<Event>,
+        look_again: L,
+        limit: Duration,
+    ) -> Judging<'g>
+    where
+        L: Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>> + Clone + Send + 'static,
+    {
+        let guards = match event.moment {
+            Moment::BeforeTool(_) => guards,
+            _ => &[],
+        };
+        let asked = guards.iter().map(|guard| {
+            let name = guard.name.clone();
+            let (guard, event, look_again) = (guard.clone(), Arc::clone(event), look_again.clone());
+            let ask: Ask<Option<Advice>> = Box::new(move || guard.advises(&event, look_again));
+            (name, ask)
+        });
+        Judging {
+            guards,
+            asking: Asking::all_at_once(asked, limit),
+            limit,
+        }
+    }
+
+    pub(crate) fn judged(self) -> Judged<'g> {
+        let mut judged = Judged {
+            fired: Vec::new(),
+            broken: Vec::new(),
+            limit: self.limit,
+        };
+        for (guard, said) in self.guards.iter().zip(self.asking.said()) {
+            match said.answer {
+                Ok(None) => {}
+                Ok(Some(advice)) => judged.fired.push(Fired { guard, advice }),
+                Err(failure) => judged.broken.push(Broken { guard, failure }),
+            }
+        }
+        judged
+    }
+}
+
+impl Judged<'_> {
+    pub(crate) fn has_nothing_to_log(&self) -> bool {
+        self.fired.is_empty() && self.broken.is_empty()
+    }
+
+    pub(crate) fn answer(&self) -> hook::Answer {
+        let words: Vec<String> = self
+            .fired
+            .iter()
+            .map(|Fired { advice, .. }| format!("{} {}", advice.reason, advice.instead))
+            .collect();
+        if words.is_empty() {
+            return hook::Answer::Nothing;
+        }
+        let words = words.join("\n\n");
+        let refuses = |fired: &Fired<'_>| fired.guard.answer == Answer::Refuse;
+        if self.fired.iter().any(refuses) {
+            hook::Answer::Refusal(words)
+        } else {
+            hook::Answer::ForAgent(words)
+        }
+    }
+
+    pub(crate) fn log(&self, event: &Event) {
+        let call = Asked::of(event).and_then(|asked| asked.in_words());
+        for Fired { guard, advice } in &self.fired {
+            let answer: &str = guard.answer.into();
+            tracing::info!(
+                name: "guard.fired",
+                guard = guard.name,
+                answer,
+                session = event.session,
+                subagent = event.subagent,
+                unit = event.step.map(|step| step.unit.0),
+                attempt = event.step.map(|step| step.attempt),
+                effect = event.step.map(|step| step.effect),
+                call,
+                instead = advice.instead,
+                "guard.fired"
+            );
+        }
+        for Broken { guard, failure } in &self.broken {
+            let error = match failure {
+                Failure::Error(error) => error.clone(),
+                Failure::Panicked { at } => format!("it panicked at {at}"),
+                Failure::OverTime => format!("it gave no answer within {:?}", self.limit),
+            };
+            tracing::warn!(
+                name: "guard.failed",
+                guard = guard.name,
+                error,
+                "guard.failed"
+            );
+        }
+    }
+}
+
+impl Guard {
+    fn advises(
+        self,
+        event: &Event,
+        look_again: impl Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Advice>>,
+    ) -> anyhow::Result<Option<Advice>> {
+        let Some(asked) = Asked::of(event) else {
+            return Ok(None);
+        };
+        Ok(match (self.stops.matches(&asked)?, self.looks_again) {
+            (false, _) => None,
+            (true, None) => Some(self.advice),
+            (true, Some(looks)) => look_again(looks, &asked)?,
+        })
+    }
+
+    fn matches_example(&self, example: &Example) -> anyhow::Result<bool> {
+        let event = example.event();
+        unless_it_panics(|| Asked::of(&event).map_or(Ok(false), |asked| self.stops.matches(&asked)))
+    }
+
+    fn faults(&self) -> Vec<String> {
+        let name = &self.name;
+        let blanks = [
+            (name, "name", "a name, which the log calls it by"),
+            (
+                &self.advice.reason,
+                "reason",
+                "what goes wrong when the call runs",
+            ),
+            (
+                &self.advice.instead,
+                "instead",
+                "what works in place of the call",
+            ),
+        ];
+        let blanks = blanks
+            .into_iter()
+            .filter(|(text, ..)| text.trim().is_empty())
+            .map(|(_, field, says)| format!("the guard {name:?} has no {field}: give it {says}"));
+        let Examples {
+            stopped,
+            let_through,
+        } = &self.examples;
+        let none = [(stopped, "stopped"), (let_through, "let_through")]
+            .into_iter()
+            .filter(|(examples, _)| examples.is_empty())
+            .map(|(_, list)| {
+                format!(
+                    "the guard {name:?} has no example in {list}: add a call to examples.{list}"
+                )
+            });
+        let wrong = stopped
+            .iter()
+            .map(|example| (example, true))
+            .chain(let_through.iter().map(|example| (example, false)))
+            .filter_map(|(example, wanted)| match self.matches_example(example) {
+                Ok(matched) if matched == wanted => None,
+                Ok(true) => Some(format!(
+                    "the guard {name:?} stops {example:?}, which its examples say it lets through: correct its pattern or the example"
+                )),
+                Ok(false) => Some(format!(
+                    "the guard {name:?} lets {example:?} through, which its examples say it stops: correct its pattern or the example"
+                )),
+                Err(error) => Some(format!("the guard {name:?} fails on {example:?}: {error:#}")),
+            });
+        blanks.chain(none).chain(wrong).collect()
+    }
+}
+
+pub fn faults(guards: &[Guard]) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    let twice = guards
+        .iter()
+        .filter(|guard| !names.insert(guard.name.as_str()))
+        .map(|guard| {
+            format!(
+                "two guards are named {:?}: give each its own name, which the log tells them apart by",
+                guard.name
+            )
+        })
+        .collect::<Vec<_>>();
+    guards.iter().flat_map(Guard::faults).chain(twice).collect()
+}
+
+#[cfg(test)]
+mod tests;
