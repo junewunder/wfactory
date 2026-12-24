@@ -386,6 +386,20 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
+   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path.
+     It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
+     A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
+     Where git wrote the tree's index or moved its `HEAD` between the session's start and the look, as a stash, a commit, a reset or a new work tree does, a path missing from the record is `NotKnown` for the same reason.
+     In a tree without a reflog, a commit at `HEAD` made in the second of the start or later counts as such a move, and a move to an older commit that leaves the index alone is not noticed.
+     A look that fails is never made again, since the session's own edits would count as earlier ones: the answer for that tree stays `NotKnown`, as it does for a session whose start was not heard and for a lane's session.
+     A look made while the database was locked is stored at the session's next tool call.
+     The answer is worked out when you ask, from that record, the work tree and `HEAD`'s present history, so a commit that was undone does not count.
+     A path in the record answers `No` in two cases only: it has no uncommitted change now, or a commit made since and in `HEAD`'s history holds exactly the content recorded, or deletes a file recorded as deleted.
+     Everything else there keeps its warning, also a draft that was changed again before it was committed or was committed on another branch, once the file is edited after that.
+     A link, a file in an untracked folder and one too large to hash are recorded without their content, so they answer `No` only while they have no uncommitted change.
+     A path in the record that git ignores by now counts as uncommitted.
+     A file git already ignored at the look is not in the record, so it answers `No` also when it was there before.
+     An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
