@@ -19,7 +19,7 @@ pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
         Command::new("record")
             .about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function: exits 0 if every function has its file, 75 if one was not recorded")
-            .long_about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. Exits 0 if every function has its file, 75 if one was not recorded.")
+            .long_about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. The header names each file of the library that the function's file imports, directly or through another, with a digest of its bytes. It does not cover data files the library reads, installed packages or environment variables. Exits 0 if every function has its file, 75 if one was not recorded.")
             .arg(
                 Arg::new("originals")
                     .value_name("MODULE:FUNCTION")
@@ -109,7 +109,7 @@ impl Recorder<'_> {
         Ok(Recording {
             original: function.original(),
             source: function.source.clone(),
-            calls: function.calls.clone(),
+            files: function.files.clone(),
             python: self.described.python.clone(),
             unicode: self.described.unicode.clone(),
             generator: GENERATOR,

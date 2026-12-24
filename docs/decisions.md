@@ -896,13 +896,13 @@ The clock is moved under Python, where every way to read the time ends, because 
 A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
 When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
 
-### A recording names whole files where a call is not plainly one function
+### A recording depends on whole files along the imports
 
-A missing name makes an old recording look current, while one too many only costs recording again.
-Working out what `import *` brings meant copying Python's rules for names, and each version missed a case.
-So a star import, a module used as a value, a name looked up by its text, or a module's own `__doc__` takes whole files.
-The import lines of every loaded module count in order, because they decide what a name means and which of two patches wins.
-The cost: with `import *` in a package almost any edit asks for every recording again, and an edited import asks for each that loads its module.
+Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
+So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
+A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Data files the library reads, installed packages and environment variables are not covered.
+The cost: an edit to an unrelated function in one of those files asks for the recording again.
 
 ## Sessions and owner questions
 

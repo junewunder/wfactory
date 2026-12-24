@@ -14,7 +14,7 @@ const DIGEST: &str = "sha256:";
 pub struct Recording {
     pub original: String,
     pub source: String,
-    pub calls: BTreeMap<String, String>,
+    pub files: BTreeMap<String, String>,
     pub python: String,
     pub unicode: String,
     pub generator: u32,
@@ -47,15 +47,15 @@ impl Recording {
         header.exactly("recording", FORMAT)?;
         let original = header.text("original")?;
         let source = header.digest("source")?;
-        let mut calls = BTreeMap::new();
-        while let Some(call) = header.next_if("calls") {
-            let (name, sha256) = call
-                .split_once(' ')
-                .ok_or_else(|| header.lacks("a callee and its digest"))?;
+        let mut files = BTreeMap::new();
+        while let Some(file) = header.next_if("file") {
+            let (path, sha256) = file
+                .rsplit_once(' ')
+                .ok_or_else(|| header.lacks("a file and its digest"))?;
             let sha256 = sha256
                 .strip_prefix(DIGEST)
-                .ok_or_else(|| header.lacks("the digest of a callee"))?;
-            calls.insert(String::from(name), String::from(sha256));
+                .ok_or_else(|| header.lacks("the digest of a file"))?;
+            files.insert(String::from(path), String::from(sha256));
         }
         let python = header.text("python")?;
         let unicode = header.text("unicode")?;
@@ -98,7 +98,7 @@ impl Recording {
         Ok(Recording {
             original,
             source,
-            calls,
+            files,
             python,
             unicode,
             generator,
@@ -110,13 +110,13 @@ impl Recording {
     }
 
     fn header(&self) -> String {
-        let calls: String = self
-            .calls
+        let files: String = self
+            .files
             .iter()
-            .map(|(name, sha256)| format!("calls {name} {DIGEST}{sha256}\n"))
+            .map(|(path, sha256)| format!("file {path} {DIGEST}{sha256}\n"))
             .collect();
         format!(
-            "recording {FORMAT}\noriginal {}\nsource {DIGEST}{}\n{calls}python {}\nunicode {}\ngenerator {}\nseed {}\ndrawn {}\nunstable {}\ncases {}\n",
+            "recording {FORMAT}\noriginal {}\nsource {DIGEST}{}\n{files}python {}\nunicode {}\ngenerator {}\nseed {}\ndrawn {}\nunstable {}\ncases {}\n",
             self.original,
             self.source,
             self.python,

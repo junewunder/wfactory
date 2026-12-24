@@ -21,7 +21,7 @@ pub struct Described {
     pub module: String,
     pub name: String,
     pub source: String,
-    pub calls: BTreeMap<String, String>,
+    pub files: BTreeMap<String, String>,
     arguments: Vec<(String, Option<String>)>,
     not_by_place: Vec<String>,
 }

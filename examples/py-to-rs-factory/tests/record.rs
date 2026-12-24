@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use py_to_rs_factory::{
-    Bench, FUNCTIONS, GENERATOR, Kind, Recording, draw, write_library, written_input,
+    Bench, Described, FUNCTIONS, GENERATOR, Kind, Recording, draw, write_library, written_input,
 };
 use sha2::{Digest, Sha256};
 
@@ -345,680 +345,246 @@ fn a_recording_that_was_changed_or_is_not_there_or_is_of_another_function_is_ref
         .with(&records_again(PAGE_COUNT));
 }
 
-const TOOLS: &str = "import math
-from .numbers import double as twice
-from . import texts
+const NUMBERS: &str = "def double(given):\n    return given * 2\n";
+const TEXTS: &str =
+    "from .numbers import double\n\ndef show(given):\n    return str(double(given))\n";
+const ASKS_TEXTS: &str =
+    "from . import texts\n\ndef asked(given: int):\n    return texts.show(given)\n";
 
-SCALE = 3
-BASE = SCALE + 1
-
-def scaled(given: int):
-    return given * BASE
-
-def doubled(given: int):
-    return twice(given)
-
-def shown(given: int):
-    return texts.show(doubled(given))
-
-def floored(given: float):
-    return math.floor(given)
-
-def alone(given: int):
-    twice = given
-    return twice
-
-def late(given: int):
-    from .numbers import double
-    return double(given)
-";
-const NUMBERS: &str = "def double(given):\n    return add(given, given)\n\ndef add(one, other):\n    return one + other\n";
-const TEXTS: &str = "def show(given):\n    return str(given)\n\ndef hide(given):\n    return ''\n";
-const TOOL_NAMES: [&str; 6] = ["scaled", "doubled", "shown", "floored", "alone", "late"];
-
-type Digests = BTreeMap<&'static str, (String, BTreeMap<String, String>)>;
-
-fn digests(tools: &str, numbers: &str, texts: &str) -> Digests {
+fn asked_in(files: &[(&str, &str)]) -> Described {
     let desk = Desk::empty();
-    desk.write("src/kit/tools.py", tools);
-    desk.write("src/kit/numbers.py", numbers);
-    desk.write("src/kit/texts.py", texts);
-    let originals = TOOL_NAMES.map(|name| format!("kit.tools:{name}"));
-    let mut args: Vec<&str> = originals.iter().map(String::as_str).collect();
-    args.extend(["--cases", "3"]);
-    desk.record(&args).exits(0);
-    TOOL_NAMES
-        .into_iter()
-        .zip(&originals)
-        .map(|(name, original)| {
-            let recording = desk.recording(original);
-            (name, (recording.source, recording.calls))
-        })
-        .collect()
-}
-
-#[test]
-fn the_header_names_each_library_function_called_directly_or_through_another() {
-    let digests = digests(TOOLS, NUMBERS, TEXTS);
-    let calls = |name: &str| -> Vec<&str> { digests[name].1.keys().map(String::as_str).collect() };
-    let none: [&str; 0] = [];
-    assert_eq!(calls("scaled"), none);
-    assert_eq!(calls("alone"), none);
-    for name in ["doubled", "late"] {
-        assert_eq!(calls(name), ["kit.numbers:add", "kit.numbers:double"]);
+    for (path, contents) in files {
+        desk.write(&format!("src/{path}"), contents);
     }
-    assert_eq!(
-        calls("shown"),
-        [
-            "kit.numbers:add",
-            "kit.numbers:double",
-            "kit.texts:show",
-            "kit.tools:doubled"
-        ]
-    );
-}
-
-#[track_caller]
-fn asked_calls(desk: &Desk, asked: &str, calls: &[&str]) {
-    desk.write("src/kit/asked.py", asked);
-    desk.write("src/kit/numbers.py", NUMBERS);
-    desk.write("src/kit/texts.py", TEXTS);
-    desk.record(&["kit.asked:asked", "--cases", "3"]).exits(0);
-    let recording = desk.recording("kit.asked:asked");
-    let called: Vec<&str> = recording.calls.keys().map(String::as_str).collect();
-    assert_eq!(called, calls, "{asked}");
-}
-
-#[test]
-fn an_import_inside_a_definition_is_followed_however_it_is_written() {
-    let numbers = ["kit.numbers:add", "kit.numbers:double"];
-    let bodies = [
-        "    from . import numbers\n    return numbers.double(given)\n",
-        "    from kit import numbers as sums\n    return sums.double(given)\n",
-        "    import kit.numbers\n    return kit.numbers.double(given)\n",
-        "    import kit.numbers as sums\n    return sums.double(given)\n",
-        "    def inner():\n        from .numbers import double\n        return double(given)\n    return inner()\n",
-        "    class Held:\n        from .numbers import double\n    return Held.double(given)\n",
-    ];
-    for body in bodies {
-        let asked = format!("def asked(given: int):\n{body}");
-        asked_calls(&Desk::empty(), &asked, &numbers);
-    }
-}
-
-#[test]
-fn a_package_that_imports_its_own_submodule_is_followed_into_it() {
-    let uses = [
-        "from . import texts\n\ndef asked(given: int):\n    return texts.show(given)\n",
-        "from kit import texts\n\ndef asked(given: int):\n    return texts.show(given)\n",
-        "import kit.texts\n\ndef asked(given: int):\n    return kit.texts.show(given)\n",
-        "def asked(given: int):\n    from . import texts\n    return texts.show(given)\n",
-    ];
-    for package in ["from . import texts\n", "from kit import texts\n"] {
-        for asked in uses {
-            let desk = Desk::empty();
-            desk.write("src/kit/__init__.py", package);
-            asked_calls(&desk, asked, &["kit.texts:show"]);
-        }
-    }
-}
-
-type Header = (String, BTreeMap<String, String>);
-
-fn header(files: &[(&str, &str)]) -> Header {
-    let desk = Desk::empty();
-    for (name, contents) in [("numbers.py", NUMBERS), ("texts.py", TEXTS)]
-        .iter()
-        .chain(files)
-    {
-        desk.write(&format!("src/kit/{name}"), contents);
-    }
-    let library = Bench::default().describe(&desk.path("src")).unwrap();
-    let asked = library
+    Bench::default()
+        .describe(&desk.path("src"))
+        .unwrap()
         .functions
         .into_iter()
         .find(|function| function.original() == "kit.asked:asked")
-        .unwrap();
-    (asked.source, asked.calls)
+        .unwrap()
 }
 
-const STAR: &str = "from .numbers import *\n";
-const ASKED_WITH_A_STAR_ON_THE_WAY: [(&str, &str); 9] = [
-    (
-        STAR,
-        "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
-    ),
-    (
-        STAR,
-        "import kit\n\ndef asked(given: int):\n    return kit.double(given)\n",
-    ),
-    (
-        STAR,
-        "def asked(given: int):\n    from kit import double\n    return double(given)\n",
-    ),
-    (
-        STAR,
-        "from . import numbers\n\ndef asked(given: int):\n    return numbers.double(given)\n",
-    ),
-    (
-        "from .between import *\n",
-        "from kit import *\n\ndef asked(given: int):\n    return double(given)\n",
-    ),
-    (
-        "try:\n    from .numbers import *\nexcept ImportError:\n    pass\n",
-        "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
-    ),
-    (
-        "double = None\nfrom .numbers import *\n",
-        "from kit import double\n\ndef asked(given: int):\n    return double(given)\n",
-    ),
-    (
-        "from math import *\n",
-        "from kit import floor\n\ndef asked(given: int):\n    return floor(given)\n",
-    ),
-    (
-        "",
-        "from .between import *\n\ndef asked(given: int):\n    return double(given)\n",
-    ),
-];
+fn files_named(files: &[(&str, &str)]) -> Vec<String> {
+    asked_in(files).files.into_keys().collect()
+}
 
 #[test]
-fn a_star_import_on_the_way_takes_whole_files_and_works_no_name_out() {
-    for (package, asked) in ASKED_WITH_A_STAR_ON_THE_WAY {
-        let files = |numbers| {
-            header(&[
-                ("__init__.py", package),
+fn the_header_has_a_line_for_each_file_the_functions_file_imports_and_each_those_import() {
+    let desk = Desk::empty();
+    let reached = [
+        ("kit/__init__.py", "\"\"\"A kit.\"\"\"\n"),
+        ("kit/asked.py", ASKS_TEXTS),
+        ("kit/numbers.py", NUMBERS),
+        ("kit/texts.py", TEXTS),
+    ];
+    for (path, contents) in reached.iter().chain(&[("kit/unrelated.py", "RATE = 3\n")]) {
+        desk.write(&format!("src/{path}"), contents);
+    }
+    desk.record(&["kit.asked:asked", "--cases", "3"]).exits(0);
+    let lines: String = reached
+        .iter()
+        .map(|(path, contents)| format!("file {path} sha256:{:x}\n", Sha256::digest(contents)))
+        .collect();
+    let written = desk.written("kit.asked:asked");
+    assert!(written.contains(&format!("\n{lines}python ")), "{written}");
+}
+
+#[test]
+fn an_import_counts_wherever_it_is_and_however_it_is_written() {
+    let imports = [
+        "from . import numbers\n",
+        "from .numbers import double as twice\n",
+        "from kit import numbers as sums\n",
+        "from kit.numbers import *\n",
+        "import kit.numbers\n",
+        "import math, kit.numbers as sums\n",
+        "from .. import kit\nfrom ..kit import numbers\n",
+        "try:\n    from .missing import double\nexcept ImportError:\n    from .numbers import double\n",
+        "def late():\n    from .numbers import double\n",
+        "class Held:\n    def late(self):\n        import kit.numbers\n",
+    ];
+    for import in imports {
+        assert_eq!(
+            files_named(&[
+                ("kit/__init__.py", ""),
+                ("kit/numbers.py", NUMBERS),
+                ("kit/unrelated.py", ""),
                 (
-                    "between.py",
-                    "from .numbers import *\nfrom .between import *\n",
+                    "kit/asked.py",
+                    &format!("{import}\ndef asked(given: int):\n    return given\n"),
                 ),
-                ("numbers.py", numbers),
-                ("asked.py", asked),
-            ])
-        };
-        let (_, before) = files(NUMBERS);
-        let (_, after) = files(&format!("{NUMBERS}\nUNUSED = 1\n"));
-        assert_ne!(
-            before["kit.numbers"], after["kit.numbers"],
-            "{package}{asked}"
+            ]),
+            ["kit/__init__.py", "kit/asked.py", "kit/numbers.py"],
+            "{import}"
         );
     }
 }
 
 #[test]
-fn a_package_with_a_star_import_brings_all_its_submodules_and_what_those_import() {
-    let desk = Desk::empty();
-    desk.write("src/kit/__init__.py", "from math import *\n");
-    desk.write("src/kit/deep/er.py", "import other\n");
-    desk.write("src/other.py", "from far.away import thing\n");
-    desk.write("src/far/away.py", "thing = 1\n");
-    desk.write("src/unrelated.py", "thing = 1\n");
-    asked_calls(
-        &desk,
-        "from kit import floor\n\ndef asked(given: int):\n    return floor(given)\n",
-        &[
-            "far.away",
-            "kit",
-            "kit.asked",
-            "kit.deep",
-            "kit.deep.er",
-            "kit.numbers",
-            "kit.texts",
-            "other",
-        ],
+fn importing_a_module_counts_every_package_above_it_and_what_those_import() {
+    assert_eq!(
+        files_named(&[
+            (
+                "kit/asked.py",
+                "import far.deep.away\n\ndef asked(given: int):\n    return given\n",
+            ),
+            ("far/__init__.py", "from .side import RATE\n"),
+            ("far/side.py", "RATE = 3\n"),
+            ("far/deep/__init__.py", "from ..other import RATE\n"),
+            ("far/other.py", "RATE = 3\n"),
+            ("far/deep/away.py", ""),
+            ("far/deep/unrelated.py", ""),
+        ]),
+        [
+            "far/__init__.py",
+            "far/deep/__init__.py",
+            "far/deep/away.py",
+            "far/other.py",
+            "far/side.py",
+            "kit/asked.py",
+        ]
     );
 }
 
 #[test]
-fn a_submodule_that_binds_its_own_name_is_not_hidden_by_a_star_import_of_it() {
-    let submodules = [
-        ("_cache", "_cache = {}\n"),
-        (
-            "slug",
-            "__all__ = ['other']\n\ndef slug(given):\n    return given\n",
-        ),
-    ];
-    for (name, binds) in submodules {
-        for asked in [
-            format!(
-                "from . import {name}\n\ndef asked(given: int):\n    return {name}.cached(given)\n"
+fn a_star_import_of_a_package_counts_every_file_in_it_because_all_can_name_any() {
+    assert_eq!(
+        files_named(&[
+            (
+                "kit/asked.py",
+                "from tools import *\n\ndef asked(given: int):\n    return numbers.double(given)\n",
             ),
-            format!("import kit\n\ndef asked(given: int):\n    return kit.{name}.cached(given)\n"),
-        ] {
-            let with = |cached: &str| {
-                header(&[
-                    ("__init__.py", &format!("from .{name} import *\n")),
-                    (
-                        &format!("{name}.py"),
-                        &format!("{binds}\ndef cached(given):\n    return {cached}\n"),
-                    ),
-                    ("asked.py", &asked),
-                ])
-            };
-            assert_ne!(with("given + 1"), with("given + 2"), "{asked}");
-        }
+            ("tools/__init__.py", "__all__ = ['numbers', 'deep.er']\n"),
+            ("tools/numbers.py", "import other\n"),
+            ("tools/deep/er.py", ""),
+            ("toolset.py", ""),
+            ("other.py", ""),
+        ]),
+        [
+            "kit/asked.py",
+            "other.py",
+            "tools/__init__.py",
+            "tools/deep/er.py",
+            "tools/numbers.py",
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_may_import_by_a_computed_name_counts_every_file_of_the_library() {
+    let ways = [
+        "import importlib\n\ndef load(name):\n    return importlib.import_module(name)\n",
+        "from importlib import import_module as load\n",
+        "def load(name):\n    return __import__(name)\n",
+        "def load(name):\n    return __lazy_import__(name)\n",
+        "import builtins\n\ndef load(name):\n    return getattr(builtins, '__import__')(name)\n",
+        "def load(name):\n    exec(f'import {name}')\n",
+        "import sys\nsys.path.insert(0, 'vendored')\nimport thing\n",
+    ];
+    for way in ways {
+        assert_eq!(
+            files_named(&[
+                ("kit/asked.py", ASKS_TEXTS),
+                ("kit/texts.py", way),
+                ("far/away.py", ""),
+                ("vendored/thing.py", ""),
+            ]),
+            [
+                "far/away.py",
+                "kit/asked.py",
+                "kit/texts.py",
+                "vendored/thing.py"
+            ],
+            "{way}"
+        );
     }
 }
 
 #[test]
-fn an_edit_to_a_called_function_changes_the_header_when_the_call_is_not_plainly_one_function() {
-    let calls = "\ndef asked(given: int):\n    return double(given)\n";
-    let layouts = [
-        (
-            "",
-            String::from(
-                "import kit.numbers\n\ndef asked(given: int):\n    held = kit\n    return held.numbers.double(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from . import numbers\n\ndef asked(given: int):\n    return getattr(numbers, 'double')(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "import importlib\n\ndef asked(given: int):\n    return importlib.import_module('kit.numbers').double(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "import sys\nimport kit.numbers\n\ndef asked(given: int):\n    return sys.modules['kit.numbers'].double(given)\n",
-            ),
-        ),
-        (
-            "",
-            format!(
-                "try:\n    from .missing import double\nexcept ImportError:\n    from .numbers import double\n{calls}"
-            ),
-        ),
-        (
-            "",
-            format!("from . import numbers\nif numbers:\n    double = numbers.double\n{calls}"),
-        ),
-        (
-            "",
-            format!("from .numbers import double as other\nheld = (double := other)\n{calls}"),
-        ),
-        (
-            "",
-            String::from(
-                "numbers = None\n\ndef load():\n    global numbers\n    from . import numbers\n    numbers.add(1, 1)\n\ndef asked(given: int):\n    load()\n    return numbers.double(given)\n",
-            ),
-        ),
-        (
-            "",
-            format!(
-                "from . import numbers\ndouble = None\n\ndef load():\n    global double\n    double = numbers.double\n\nREADY = load()\n{calls}"
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "KNOWN = {}\n\ndef known(function):\n    KNOWN[function.__name__] = function\n    return function\n\n@known\ndef twice(given):\n    from .numbers import double\n    return double(given)\n\ndef asked(given: int):\n    return KNOWN['twice'](given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "KNOWN = []\n\nclass Base:\n    def __init_subclass__(cls):\n        KNOWN.append(cls)\n\nclass Twice(Base):\n    from .numbers import double\n\ndef asked(given: int):\n    return KNOWN[0].double(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from .numbers import double\n\nclass Held:\n    double = double\n\ndef asked(given: int):\n    return Held.double(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from .numbers import double as _Held__double\n\nclass Held:\n    def go(self, given):\n        return __double(given)\n\ndef asked(given: int):\n    return Held().go(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from . import patch, texts\n\ndef asked(given: int):\n    return texts.show(given)\n",
-            ),
-        ),
-        (
-            "def __getattr__(name):\n    from . import numbers\n    return getattr(numbers, name)\n",
-            format!("from kit import double\n{calls}"),
-        ),
-        (
-            "from . import numbers as texts\n",
-            String::from(
-                "import kit.texts as held\n\ndef asked(given: int):\n    return held.double(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from .numbers import double\n\nNAMES = vars()\n\ndef asked(given: int):\n    return NAMES['double'](given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from .numbers import double\n\nNAMES = locals()\n\ndef asked(given: int):\n    return NAMES['double'](given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "from .numbers import double\n\ndef asked(given: int):\n    return asked.__globals__['double'](given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "import sys\nfrom .numbers import double\n\ndef asked(given: int):\n    return sys._getframe().f_globals['double'](given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "import sys\nfrom .numbers import double\n\nNAMES = sys._getframe().f_locals\n\ndef asked(given: int):\n    return NAMES['double'](given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "import inspect\nfrom .numbers import double\n\ndef asked(given: int):\n    return getattr(inspect.getmodule(asked), 'double')(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "import builtins\nfrom .numbers import double\n\ndef asked(given: int):\n    return getattr(builtins, 'eval')('double')(given)\n",
-            ),
-        ),
-        (
-            "",
-            String::from(
-                "numbers = __lazy_import__('kit.numbers', fromlist=('double',))\n\ndef asked(given: int):\n    return numbers.double(given)\n",
-            ),
-        ),
-    ];
-    for (package, asked) in &layouts {
-        let with = |numbers: &str| {
-            header(&[
-                ("__init__.py", package),
-                (
-                    "patch.py",
-                    "from . import numbers, texts\n\ntexts.show = numbers.double\n",
-                ),
-                ("numbers.py", numbers),
-                ("asked.py", asked),
-            ])
-        };
-        let edited = NUMBERS.replace("one + other", "other + one");
-        assert_eq!(with(NUMBERS), with(NUMBERS), "{asked}");
-        assert_ne!(with(NUMBERS), with(&edited), "{package}{asked}");
-    }
+fn a_compiled_module_is_a_file_of_the_library_that_may_import_any_other() {
+    assert_eq!(
+        files_named(&[
+            ("kit/asked.py", ASKS_TEXTS),
+            ("kit/texts.abi3.so", "not python"),
+            ("kit/unrelated.py", ""),
+            ("kit/__pycache__/unrelated.cpython-315.pyc", "a cache"),
+        ]),
+        ["kit/asked.py", "kit/texts.abi3.so", "kit/unrelated.py"]
+    );
 }
 
 #[test]
-fn the_order_of_what_a_module_does_when_it_is_loaded_changes_the_header() {
-    let with = |first: &str, second: &str| {
-        header(&[(
-            "asked.py",
+fn files_that_import_each_other_are_each_named_once() {
+    assert_eq!(
+        files_named(&[
+            ("kit/asked.py", ASKS_TEXTS),
+            ("kit/texts.py", "from . import asked, texts\n"),
+        ]),
+        ["kit/asked.py", "kit/texts.py"]
+    );
+}
+
+#[test]
+fn a_package_counts_and_not_the_module_that_shares_its_name() {
+    assert_eq!(
+        files_named(&[
+            ("kit/asked.py", ASKS_TEXTS),
+            ("kit/texts/__init__.py", ""),
+            ("kit/texts.py", ""),
+        ]),
+        ["kit/asked.py", "kit/texts/__init__.py"]
+    );
+}
+
+#[test]
+fn any_edit_to_a_file_that_is_reached_changes_its_line_and_no_other() {
+    let with = |asked: &str, numbers: &str, unrelated: &str| {
+        asked_in(&[
+            ("kit/asked.py", asked),
+            ("kit/texts.py", TEXTS),
+            ("kit/numbers.py", numbers),
+            ("kit/unrelated.py", unrelated),
+        ])
+    };
+    let before = with(ASKS_TEXTS, NUMBERS, "");
+    assert_eq!(before, with(ASKS_TEXTS, NUMBERS, "RATE = 3\n"));
+
+    let numbers_edited = with(ASKS_TEXTS, &format!("{NUMBERS}\n"), "");
+    assert_eq!(before.source, numbers_edited.source);
+    assert_eq!(changed(&before, &numbers_edited), ["kit/numbers.py"]);
+
+    let beside_it = with(&format!("{ASKS_TEXTS}\nRATE = 3\n"), NUMBERS, "");
+    assert_eq!(before.source, beside_it.source);
+    assert_eq!(changed(&before, &beside_it), ["kit/asked.py"]);
+
+    let itself = with(&ASKS_TEXTS.replace("(given)", "(-given)"), NUMBERS, "");
+    assert_ne!(before.source, itself.source);
+    assert_eq!(changed(&before, &itself), ["kit/asked.py"]);
+}
+
+fn changed<'a>(before: &'a Described, after: &Described) -> Vec<&'a str> {
+    assert!(before.files.keys().eq(after.files.keys()));
+    before
+        .files
+        .iter()
+        .filter(|(path, digest)| after.files[*path] != **digest)
+        .map(|(path, _)| path.as_str())
+        .collect()
+}
+
+#[test]
+fn an_edited_decorator_changes_the_digest_of_the_functions_own_source() {
+    let with = |size: &str| {
+        asked_in(&[(
+            "kit/asked.py",
             &format!(
-                "from . import texts\n\ntexts.show = {first}\ntexts.show = {second}\n\ndef asked(given: int):\n    return texts.show(given)\n"
+                "import functools\n\n@functools.lru_cache({size})\ndef asked(given: int):\n    return given\n"
             ),
         )])
+        .source
     };
-    assert_ne!(with("int", "str"), with("str", "int"));
-    let first_of_known = |after: &str, before: &str| {
-        header(&[(
-            "asked.py",
-            &format!("KNOWN = [1]\n{before}{after}\ndef asked(given: int):\n    return FIRST\n"),
-        )])
-    };
-    let (reads, writes) = ("FIRST = KNOWN[0]\n", "KNOWN[0] = 2\n");
-    assert_ne!(first_of_known(reads, writes), first_of_known(writes, reads));
-}
-
-#[test]
-fn swapping_what_two_names_stand_for_changes_the_header() {
-    let gap = "\ndef gap(given: int):\n    return first(given) - second(given)\n";
-    let asks_gap =
-        "from .tools import gap\n\ndef asked(given: int):\n    return gap(given)\n".to_owned();
-    let asks_itself = "\ndef asked(given: int):\n    return first(given) - second(given)\n";
-    let asks_modules = "\ndef asked(given: int):\n    return a.show(given) + b.show(given)\n";
-    let asks_the_package =
-        "from kit import first, second\n\ndef asked(given: int):\n    return first(given) - second(given)\n"
-            .to_owned();
-    let names = "from .numbers import double as first, half as second\n";
-    let names_swapped = "from .numbers import half as first, double as second\n";
-    let modules = "from . import one as a, two as b\n";
-    let modules_swapped = "from . import two as a, one as b\n";
-    let numbers =
-        "def double(given):\n    return given * 2\n\ndef half(given):\n    return given / 2\n";
-    let with = |package: &str, tools: &str, asked: &str| {
-        header(&[
-            ("__init__.py", package),
-            ("numbers.py", numbers),
-            ("one.py", "def show(given):\n    return 'one'\n"),
-            ("two.py", "def show(given):\n    return 'two'\n"),
-            ("tools.py", tools),
-            ("asked.py", asked),
-        ])
-    };
-    assert_ne!(
-        with("", &format!("{names}{gap}"), &asks_gap),
-        with("", &format!("{names_swapped}{gap}"), &asks_gap),
-        "in the file of a called function"
-    );
-    assert_ne!(
-        with("", "", &format!("{names}{asks_itself}")),
-        with("", "", &format!("{names_swapped}{asks_itself}")),
-        "in the file of the recorded function"
-    );
-    assert_ne!(
-        with("", "", &format!("{modules}{asks_modules}")),
-        with("", "", &format!("{modules_swapped}{asks_modules}")),
-        "between two modules"
-    );
-    assert_ne!(
-        with(names, "", &asks_the_package),
-        with(names_swapped, "", &asks_the_package),
-        "in the package on the way"
-    );
-}
-
-#[test]
-fn swapping_the_constants_of_two_modules_changes_the_header() {
-    let with = |one: &str, two: &str| {
-        header(&[
-            ("one.py", one),
-            ("two.py", two),
-            (
-                "asked.py",
-                "from . import one, two\n\ndef asked(given: int):\n    return given * one.RATE - two.RATE\n",
-            ),
-        ])
-    };
-    assert_ne!(
-        with("RATE = 3\n", "RATE = 5\n"),
-        with("RATE = 5\n", "RATE = 3\n")
-    );
-}
-
-#[test]
-fn the_order_in_which_a_module_imports_changes_the_header() {
-    let asks = "\ndef asked(given: int):\n    return texts.show(given)\n";
-    let asks_shown = "\ndef asked(given: int):\n    return SHOWN(given)\n";
-    let orders = [
-        (
-            format!("from . import texts\nfrom . import patch_a\nfrom . import patch_b\n{asks}"),
-            format!("from . import texts\nfrom . import patch_b\nfrom . import patch_a\n{asks}"),
-        ),
-        (
-            format!(
-                "from . import texts\n\nclass A:\n    from . import patch_a\n\nclass B:\n    from . import patch_b\n{asks}"
-            ),
-            format!(
-                "from . import texts\n\nclass B:\n    from . import patch_b\n\nclass A:\n    from . import patch_a\n{asks}"
-            ),
-        ),
-        (
-            format!("from . import texts\nSHOWN = texts.show\nfrom . import patch_a\n{asks_shown}"),
-            format!("from . import texts\nfrom . import patch_a\nSHOWN = texts.show\n{asks_shown}"),
-        ),
-    ];
-    for (before, after) in &orders {
-        let with = |asked: &str| {
-            header(&[
-                (
-                    "patch_a.py",
-                    "from . import texts\n\ntexts.show = texts.hide\n",
-                ),
-                ("patch_b.py", "from . import texts\n\ntexts.show = str\n"),
-                ("asked.py", asked),
-            ])
-        };
-        assert_ne!(with(before), with(after), "{before}");
-    }
-}
-
-#[test]
-fn naming_an_import_as_lazy_changes_the_header() {
-    let with = |lazy: &str| {
-        header(&[
-            (
-                "patch.py",
-                "from . import texts\n\ntexts.show = texts.hide\n",
-            ),
-            (
-                "asked.py",
-                &format!(
-                    "__lazy_modules__ = [{lazy}]\nimport kit.texts\nimport kit.patch\n\ndef asked(given: int):\n    return kit.texts.show(given)\n"
-                ),
-            ),
-        ])
-    };
-    assert_ne!(with(""), with("'kit.patch'"));
-}
-
-#[test]
-fn an_edit_to_what_a_function_reads_of_its_whole_module_changes_the_header() {
-    let edits = [
-        ("Usage: one", "Usage: two"),
-        ("RATE: int", "RATE: str"),
-        ("return 1", "return 2"),
-    ];
-    let reads = [
-        ("", "__doc__", &edits[..1]),
-        ("__doc__ = __doc__.strip()\n", "__doc__", &edits[..1]),
-        ("USAGE = __doc__\n", "USAGE", &edits[..1]),
-        ("", "__annotations__", &edits[1..2]),
-        ("", "__annotate__(1)", &edits[1..2]),
-        ("", "__loader__.get_source(__name__)", &edits[..]),
-        ("", "__spec__.loader.get_source(__name__)", &edits[..]),
-    ];
-    let asks_texts =
-        "from . import texts\n\ndef asked(given: int):\n    return texts.show(given)\n";
-    for (sets, read, edits) in reads {
-        let file = |function: &str| {
-            format!(
-                "\"\"\"Usage: one\"\"\"\n{sets}RATE: int = 3\n\ndef unused():\n    return 1\n\ndef {function}:\n    return {read}\n"
-            )
-        };
-        let called = |texts: &str| header(&[("texts.py", texts), ("asked.py", asks_texts)]);
-        let recorded = |asked: &str| header(&[("asked.py", asked)]);
-        let texts = file("show(given)");
-        let asked = file("asked(given: int)");
-        for (from, to) in edits {
-            assert_ne!(
-                called(&texts),
-                called(&texts.replace(from, to)),
-                "{sets}{read} in the file of a called function: {from} became {to}"
-            );
-            assert_ne!(
-                recorded(&asked),
-                recorded(&asked.replace(from, to)),
-                "{sets}{read} in the file of the recorded function: {from} became {to}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_package_is_digested_and_not_the_module_that_shares_its_name() {
-    let asked = "from .numbers import double\n\ndef asked(given: int):\n    return double(given)\n";
-    let with = |package: &str, module: &str| {
-        header(&[
-            ("numbers/__init__.py", package),
-            ("numbers.py", module),
-            ("asked.py", asked),
-        ])
-    };
-    let edited = NUMBERS.replace("one + other", "other + one");
-    let before = with(NUMBERS, NUMBERS);
-    assert_ne!(before, with(&edited, NUMBERS));
-    assert_eq!(before, with(NUMBERS, &edited));
-}
-
-#[test]
-fn a_package_that_is_imported_more_than_once_is_still_followed_to_the_single_function() {
-    asked_calls(
-        &Desk::empty(),
-        "import kit.numbers\nimport kit.texts\nimport kit.numbers as sums\n\nCOUNT: int = 3\n\ndef asked(given: int):\n    return kit.texts.show(given) + str(sums.add(given, COUNT)) + __name__\n",
-        &["kit.numbers:add", "kit.texts:show"],
-    );
-}
-
-#[test]
-fn modules_that_import_one_name_from_each_other_can_be_recorded() {
-    let (_, calls) = header(&[
-        ("other.py", "from .asked import shared\n"),
-        (
-            "asked.py",
-            "from .other import shared\n\ndef asked(given: int):\n    return shared or given\n",
-        ),
-    ]);
-    assert_eq!(calls, BTreeMap::new());
-    asked_calls(
-        &Desk::empty(),
-        "try:\n    from .asked import shared\nexcept ImportError:\n    shared = None\n\ndef asked(given: int):\n    return shared or given\n",
-        &["kit.asked"],
-    );
-}
-
-#[test]
-fn an_edit_changes_the_digests_of_what_it_reaches_and_an_edited_import_changes_all_of_them() {
-    let before = digests(TOOLS, NUMBERS, TEXTS);
-    let all = ["alone", "doubled", "floored", "late", "scaled", "shown"];
-    let edits: [(&str, &str, &[&str]); 7] = [
-        ("SCALE = 3", "SCALE = 5", &["scaled"]),
-        ("twice(given)", "twice(-given)", &["doubled", "shown"]),
-        ("double as twice", "double as twice, add", &all),
-        ("one + other", "other + one", &["doubled", "late", "shown"]),
-        ("return ''", "return '-'", &[]),
-        ("import math", "import cmath as math", &all),
-        ("SCALE = 3", "SCALE = 3\nmath.floor = int", &all),
-    ];
-    std::thread::scope(|scope| {
-        for (from, to, reached) in edits {
-            let before = &before;
-            scope.spawn(move || {
-                let edited = |source: &str| source.replace(from, to);
-                let sources = [TOOLS, NUMBERS, TEXTS].map(edited);
-                assert_ne!(sources, [TOOLS, NUMBERS, TEXTS], "{from}");
-                let after = digests(&sources[0], &sources[1], &sources[2]);
-                let changed: Vec<&str> = after
-                    .iter()
-                    .filter(|(name, digests)| before[*name] != **digests)
-                    .map(|(name, _)| *name)
-                    .collect();
-                assert_eq!(changed, reached, "{from} became {to}");
-            });
-        }
-    });
+    assert_ne!(with("1"), with("2"));
 }
 
 #[test]
