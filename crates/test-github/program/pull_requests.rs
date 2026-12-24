@@ -28,7 +28,7 @@ fn open(github: &GitHub) -> Answer<Vec<String>> {
         }
         let head = pull_request.head()?;
         listed.push(format!(
-            r#"{{"number":{},"url":"{}","title":"{}","state":"OPEN","isDraft":{},"isCrossRepository":{},"headRefName":"{}","headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviews":{}}}"#,
+            r#"{{"number":{},"url":"{}","title":"{}","state":"OPEN","isDraft":{},"isCrossRepository":{},"headRefName":"{}","headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviews":{}}}"#,
             pull_request.number,
             pull_request.url()?,
             github.first_line(&pull_request.file("title"))?,
@@ -37,6 +37,7 @@ fn open(github: &GitHub) -> Answer<Vec<String>> {
             pull_request.branch()?,
             pull_request.mergeable()?,
             pull_request.checks(&head)?,
+            pull_request.review_decision()?,
             pull_request.list("reviews")?,
         ));
     }
@@ -148,12 +149,14 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
         None => pull_request.head()?,
     };
     says(format!(
-        r#"{{"number":{number},"url":"{}","state":"{}","mergeCommit":{},"headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviews":{},"comments":{},"headRefName":"{}","createdAt":"{}","isDraft":{},"isCrossRepository":{},"id":"PR_wf_{number}","title":{},"body":{},"baseRefName":"{}","author":{{"login":"{}"}}}}"#,
+        r#"{{"number":{number},"url":"{}","state":"{}","mergeCommit":{},"headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviewRequests":{},"reviews":{},"comments":{},"headRefName":"{}","createdAt":"{}","isDraft":{},"isCrossRepository":{},"id":"PR_wf_{number}","title":{},"body":{},"baseRefName":"{}","author":{{"login":"{}"}}}}"#,
         pull_request.url()?,
         pull_request.text("state")?,
         pull_request.merge()?,
         pull_request.mergeable()?,
         pull_request.checks(&head)?,
+        pull_request.review_decision()?,
+        pull_request.list("review_requests")?,
         pull_request.list("reviews")?,
         pull_request.list("comments")?,
         pull_request.branch()?,
@@ -207,6 +210,11 @@ pub fn merge(github: &GitHub, words: &Words) -> Answer {
     if pull_request.mergeable()? == "CONFLICTING" {
         return Err(Refused::because(format!(
             "X Pull request #{number} is not mergeable: the merge commit cannot be cleanly created."
+        )));
+    }
+    if !["", "APPROVED"].contains(&pull_request.review_decision()?.as_str()) {
+        return Err(Refused::because(format!(
+            "X Pull request #{number} is not mergeable: the base branch policy prohibits the merge."
         )));
     }
     if github.has("queue_merge") {

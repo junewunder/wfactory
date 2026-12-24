@@ -13,8 +13,8 @@ use lane::{
 };
 use machines::unit::State;
 use pull_requests::{
-    EVERY, FAILED_TEST, Lane, PASSED_TEST, RATE_LIMITED, add, landed_alone, landed_files,
-    on_pull_request, owner_merges, pull_request, unit, waits_on,
+    EVERY, FAILED_TEST, Lane, PASSED_TEST, RATE_LIMITED, add, answers_of_the_wait, landed_alone,
+    landed_files, on_pull_request, owner_merges, pull_request, unit, waits_on,
 };
 use store::Store;
 use support::fake_gh::FakeGh;
@@ -1106,4 +1106,139 @@ fn a_unit_waiting_on_its_pull_request_lands_while_new_claims_are_held_and_a_queu
         [harness.clock.now()],
         "a lane claims at its first look after the hold"
     );
+}
+
+fn green_and_waiting<'h>(harness: &'h Harness, gh: &'h FakeGh) -> (Lane<'h>, UnitId) {
+    let lane = Lane::new(harness, gh);
+    let id = add(harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, PASSED_TEST);
+    (lane, id)
+}
+
+fn still_waits_unmerged(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>, id: UnitId) -> String {
+    let merges_before = gh.called("pr merge");
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(gh.called("pr merge"), merges_before, "{:?}", gh.calls());
+    assert_eq!(unit(harness, id).state, State::Waiting);
+    let said = answers_of_the_wait(harness, id);
+    assert!(
+        said.contains("still going"),
+        "no lane resumes it yet: {said}"
+    );
+    said
+}
+
+fn lands_once_approved(harness: &Harness, gh: &FakeGh, lane: &Lane<'_>, id: UnitId) {
+    gh.decides_on_reviews(1, "APPROVED");
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(harness, gh, id, &settled);
+    assert_eq!(unit(harness, id).attempt, 1);
+}
+
+#[test]
+fn a_green_pull_request_waits_for_the_review_its_branch_requires_and_lands_once_it_is_given() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    gh.asks_for_reviews_by(1, "ada", "o/keepers");
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    let waits = "pull request #1 waits for an approving review by ada, o/keepers)";
+    assert!(said.contains(waits), "{said}");
+    gh.reviewed_by(1, "passer-by", "APPROVED");
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    assert!(said.contains(waits), "{said}");
+    lands_once_approved(&harness, &gh, &lane, id);
+}
+
+#[test]
+fn a_wait_for_a_review_says_so_when_nobody_is_asked_or_github_does_not_say_who() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    assert!(said.contains("GitHub names nobody"), "{said}");
+    std::fs::write(gh.pr(1).join("review_requests"), "null").unwrap();
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    assert!(said.contains("whose could not be read"), "{said}");
+    gh.checks_on_head(1, RUNNING_TEST);
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    assert!(said.contains("have not passed yet: test"), "{said}");
+}
+
+#[test]
+fn an_approval_lost_right_before_the_merge_makes_the_unit_wait_again_and_not_give_up() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "APPROVED");
+    let decision = gh.pr(1).join("review_decision");
+    gh.hook_before(
+        "pr-merge",
+        &format!("printf REVIEW_REQUIRED > '{}'", decision.display()),
+    );
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(gh.called("pr merge"), 1);
+    still_waits_unmerged(&harness, &gh, &lane, id);
+    lands_once_approved(&harness, &gh, &lane, id);
+    assert_eq!(gh.called("pr merge"), 2);
+}
+
+#[test]
+fn a_fix_of_what_a_review_asked_for_waits_for_that_reviewer_before_it_lands() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    gh.decides_on_reviews(1, "CHANGES_REQUESTED");
+    gh.reviewed_by(1, "ada", "CHANGES_REQUESTED");
+    harness.plan(SessionPlan::writes("notes.txt", "the reason"));
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, PASSED_TEST);
+    let said = still_waits_unmerged(&harness, &gh, &lane, id);
+    assert!(
+        said.contains("waits for an approving review by ada)"),
+        "{said}"
+    );
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    lands_once_approved(&harness, &gh, &lane, id);
+}
+
+#[test]
+fn a_pull_request_that_waits_for_a_review_is_not_counted_as_finished_and_not_landing() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = green_and_waiting(&harness, &gh);
+    let unlanded = || lane::unlanded(&harness.store(), harness.clock.now()).unwrap();
+    assert_eq!(unlanded().len(), 1);
+    gh.decides_on_reviews(1, "REVIEW_REQUIRED");
+    still_waits_unmerged(&harness, &gh, &lane, id);
+    assert_eq!(unlanded(), []);
+    let away = gh.program.with_extension("away");
+    std::fs::rename(&gh.program, &away).unwrap();
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert!(answers_of_the_wait(&harness, id).contains("could not tell"));
+    assert_eq!(
+        unlanded(),
+        [],
+        "the last answer stands while GitHub is away"
+    );
+    std::fs::rename(&away, &gh.program).unwrap();
+    gh.decides_on_reviews(1, "APPROVED");
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    assert_eq!(unlanded().len(), 1);
 }

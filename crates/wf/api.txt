@@ -1023,6 +1023,7 @@ field lane::pull_request::Viewed::head_ref_oid: String
 field lane::pull_request::Viewed::merge_commit: Option<lane::pull_request::Oid>
 field lane::pull_request::Viewed::mergeable: String
 field lane::pull_request::Viewed::number: u64
+field lane::pull_request::Viewed::review_decision: Option<String>
 field lane::pull_request::Viewed::reviews: Vec<lane::pull_request::Review>
 field lane::pull_request::Viewed::state: String
 field lane::pull_request::Viewed::status_check_rollup: Vec<lane::pull_request::CheckState>

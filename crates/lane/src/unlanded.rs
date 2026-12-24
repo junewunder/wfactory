@@ -10,7 +10,9 @@ use tracker::{
 };
 
 use crate::Error;
-use crate::pull_request::{PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE};
+use crate::pull_request::{
+    AWAITS_A_REVIEW, PR_PROBE, PULL_REQUEST_PUSH_STEP, PrSaid, STACK_LANDER_PR_PROBE,
+};
 use crate::sent_back::{SentBack, sent_back};
 
 pub const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
@@ -162,14 +164,17 @@ fn seen_unlanded_at(
                 Some(_) => return Ok(None),
             },
             _ => {
-                let asked: Option<i64> = conn
+                let last_answer: Option<(Option<i64>, Option<String>)> = conn
                     .query_row(
-                        "SELECT checked_at FROM probe WHERE name = ?1 AND arg = ?2",
+                        "SELECT checked_at, coalesce(why, error) FROM probe WHERE name = ?1 AND arg = ?2",
                         params![name, arg],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
-                    .optional()?
-                    .flatten();
+                    .optional()?;
+                let (asked, says) = last_answer.unwrap_or_default();
+                if says.is_some_and(|says| says.contains(AWAITS_A_REVIEW)) {
+                    return Ok(None);
+                }
                 seen = match asked {
                     Some(asked) => {
                         waiting

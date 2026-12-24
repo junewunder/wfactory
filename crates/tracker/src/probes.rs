@@ -199,12 +199,37 @@ fn last_asked(probed: &Probed) -> Option<Timestamp> {
     }
 }
 
+const LAST_ANSWER: &str = "; the last answer was: ";
+
+fn last_answer(conn: &Connection, name: &str, arg: &str) -> Result<Option<String>, Error> {
+    Ok(match probed(conn, name, arg)? {
+        Probed::NotYet { why, .. } => Some(why).filter(|why| !why.is_empty()),
+        Probed::CouldNotTell { error, .. } => error
+            .split_once(LAST_ANSWER)
+            .map(|(_, answer)| answer.to_owned()),
+        Probed::NotYetChecked | Probed::Met { .. } => None,
+    })
+}
+
+fn beside_the_last_answer(
+    conn: &Connection,
+    name: &str,
+    arg: &str,
+    error: &str,
+) -> Result<String, Error> {
+    Ok(match last_answer(conn, name, arg)? {
+        Some(answer) => format!("{error}{LAST_ANSWER}{answer}"),
+        None => error.to_owned(),
+    })
+}
+
 fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Result<(), Error> {
+    let error = beside_the_last_answer(conn, name, arg, STILL_BEING_ASKED)?;
     conn.execute(
         "INSERT INTO probe (name, arg, checked_at, error) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, why = NULL
          WHERE probe.met_at IS NULL",
-        params![name, arg, now.as_millisecond(), STILL_BEING_ASKED],
+        params![name, arg, now.as_millisecond(), error],
     )?;
     Ok(())
 }
@@ -220,8 +245,14 @@ fn record(
     let (met_at, detail, error, why) = match said {
         Ok(Probing::Met { detail }) => (Some(at), Some(detail), None, None),
         Ok(Probing::NotYet { why }) => (None, None, None, Some(why).filter(|why| !why.is_empty())),
-        Err(error) if error.is_empty() => (None, None, Some(String::from("it said nothing")), None),
-        Err(error) => (None, None, Some(error), None),
+        Err(error) => {
+            let error = match error.is_empty() {
+                true => "it said nothing",
+                false => &error,
+            };
+            let error = beside_the_last_answer(conn, name, arg, error)?;
+            (None, None, Some(error), None)
+        }
     };
     conn.execute(
         "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

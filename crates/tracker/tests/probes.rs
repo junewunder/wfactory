@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
-use tracker::{NewUnit, On, Probe, ProbeFn, Probed, Probes, Tracker, UnitId, Wait};
+use tracker::{NewUnit, On, Probe, ProbeFn, Probed, Probes, Probing, Tracker, UnitId, Wait};
 use uuid::Uuid;
 
 const TTL: SignedDuration = SignedDuration::from_secs(60);
@@ -166,6 +166,37 @@ fn a_probe_that_errors_leaves_the_need_unmet_with_its_error_and_is_asked_again_a
     );
     assert!(run_at(&db, &probes, at(2)).is_empty());
     assert_eq!(run_at(&db, &probes, at(1) + EVERY).len(), 1);
+}
+
+static MIRROR_ASKED: AtomicU32 = AtomicU32::new(0);
+
+fn answers_and_then_is_unreachable(_: &str) -> Result<Probing, String> {
+    match MIRROR_ASKED.fetch_add(1, Ordering::SeqCst) {
+        0 => Ok(Probing::NotYet {
+            why: String::from("2.0 waits for its mirror"),
+        }),
+        _ => Err(String::from("the registry is unreachable")),
+    }
+}
+
+#[test]
+fn a_probe_that_errors_keeps_its_last_answer_beside_the_error_however_often_it_errors() {
+    let db = Db::new();
+    let probes = [Probe::new("mirror", EVERY, answers_and_then_is_unreachable)];
+    add(&db, "use foo 2", &[probe("mirror", "foo@2.0")]);
+    run_at(&db, &probes, at(1));
+    for look in 1..=2 {
+        let asked = at(1) + EVERY * look;
+        assert_eq!(
+            run_at(&db, &probes, asked)[0].probed,
+            Probed::CouldNotTell {
+                checked_at: asked,
+                error: String::from(
+                    "the registry is unreachable; the last answer was: 2.0 waits for its mirror"
+                ),
+            }
+        );
+    }
 }
 
 #[test]

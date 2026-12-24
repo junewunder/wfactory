@@ -530,7 +530,7 @@ fn a_head_with_a_new_change_on_top_lands_as_it_was_checked_and_the_new_change_la
 #[test]
 fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the_next_stack() {
     type Withdraws = fn(&Stacks);
-    let withdrawn: [(&str, Withdraws); 7] = [
+    let withdrawn: [(&str, Withdraws); 8] = [
         ("was rewritten", |stacks| {
             let from = support::git(&stacks.writer, &["rev-parse", "origin/main"]);
             let origin = &stacks.harness.origin;
@@ -548,6 +548,9 @@ fn one_withdrawn_during_the_check_is_named_and_only_the_changes_below_it_are_the
             );
             stacks.gh.written("PRR_1", r#""author":{"login":"reviewer","__typename":"User"},"editor":null,"lastEditedAt":null"#);
             std::fs::write(stacks.gh.pr(2).join("reviews"), review).unwrap();
+        }),
+        ("waits for an approving review now", |stacks| {
+            stacks.gh.decides_on_reviews(2, "REVIEW_REQUIRED");
         }),
         ("was closed", |stacks| {
             stacks.gh.run(&["pr", "close", "2"]);
@@ -673,6 +676,22 @@ fn only_a_finished_pull_request_of_the_factory_lands() {
     for number in 1..finished {
         stacks.assert_left(number);
     }
+}
+
+#[test]
+fn one_whose_required_review_is_missing_is_in_no_stack_until_github_calls_it_approved() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(3, None);
+    stacks.gh.decides_on_reviews(1, "APPROVED");
+    stacks.gh.decides_on_reviews(2, "REVIEW_REQUIRED");
+    stacks.gh.reviewed_by(2, "passer-by", "APPROVED");
+    assert_eq!(landings(&stacks.round()), [[1, 3]]);
+    assert!(stacks.round().did_nothing());
+    assert_eq!(stacks.gates(), 1);
+    stacks.gh.decides_on_reviews(2, "CHANGES_REQUESTED");
+    assert!(stacks.round().did_nothing());
+    stacks.gh.decides_on_reviews(2, "APPROVED");
+    assert_eq!(landings(&stacks.round()), [[2]]);
 }
 
 #[test]

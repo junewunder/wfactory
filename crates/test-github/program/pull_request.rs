@@ -35,6 +35,10 @@ impl PullRequest<'_> {
         self.github.write(&self.file(name), text)
     }
 
+    pub fn review_decision(&self) -> Answer<String> {
+        self.text("review_decision")
+    }
+
     pub fn is_there(&self) -> bool {
         self.github.at(&format!("pr/{}", self.number)).is_dir()
     }
