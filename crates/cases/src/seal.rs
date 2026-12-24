@@ -29,8 +29,14 @@ struct Asked {
     failed: NamePattern,
 }
 
+struct LandedTests {
+    own: Vec<String>,
+    also_changed_by_others: Vec<String>,
+}
+
 struct Derived {
     check: SealedCheck,
+    left_out: Vec<String>,
     names: Vec<String>,
     not_passed_at_base: Vec<String>,
     base_failed_with: String,
@@ -39,7 +45,7 @@ struct Derived {
 pub(crate) fn command() -> Command {
     Command::new("seal")
         .about("Write a case's sealed check from the tests its landed revision added or changed, if they fail at the base and pass once landed")
-        .long_about(format!("Take the files the landed revision added or changed since the base whose paths match test_paths in the case's file (a list of globs from the top of the repository, [\"{DEFAULT_TEST_PATH}\"] when it is not there), and run the command with those files on the landed revision and then on the base, each in a fresh checkout as case check does. The command's output goes to stderr.\n\nWhen the landed revision passes and the base fails, a table sealed_check is added at the end of the case's file, naming those files and every result the landed run reported as passed. In every other case the file stays as it was and the reason is given: the landed revision is missing or does not descend from the base, no changed file matches, the landed revision does not pass or reports no result, the base passes or gives no verdict, every result passes at the base too, or the case has a sealed check already.\n\nThe defaults read what cargo test prints. When the command runs several test binaries, have it go on after a failure with --no-fail-fast."))
+        .long_about(format!("Take the test files of the landed work: those the landed revision added or changed since the base, or, when it is a merge, since the branch it merged into. A test file is one whose path matches test_paths in the case's file (a list of globs from the top of the repository, [\"{DEFAULT_TEST_PATH}\"] when it is not there). One that other work changed too between the base and that branch is left out and named. Run the command with those files on the landed revision and then on the base, each in a fresh checkout as case check does. The command's output goes to stderr.\n\nWhen the landed revision passes and the base fails, a table sealed_check is added at the end of the case's file, naming those files and every result the landed run reported as passed. In every other case the file stays as it was and the reason is given: the landed revision is missing or does not descend from the base, no changed file matches or other work changed each that does, the landed revision does not pass or reports no result, the base passes or gives no verdict, none of the results is reported at the base, as when the tests do not compile there, every result passes at the base too, or the case has a sealed check already.\n\nThe defaults read what cargo test prints. When the command runs several test binaries, have it go on after a failure with --no-fail-fast."))
         .arg(id())
         .arg(
             Arg::new(TIME_LIMIT)
@@ -110,12 +116,20 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
         base = manifest.past().map(|past| past.base.as_str()),
         landed = manifest.past().and_then(|past| past.landed.as_deref()),
         files = ?derived.check.files,
+        left_out = ?derived.left_out,
         results = derived.names.len(),
         "case.sealed"
     );
+    let left_out = match &derived.left_out[..] {
+        [] => String::new(),
+        paths => format!(
+            "\nleft out, since other work changed them after its base too: {}",
+            paths.join(", ")
+        ),
+    };
     hand.show(
         &format!(
-            "{} ({id}) is sealed by {}: the landed revision passes with {} named results, and the base fails ({}) without {}",
+            "{} ({id}) is sealed by {}: the landed revision passes with {} named results, and the base fails ({}) without {}{left_out}",
             manifest.title,
             derived.check.files.join(", "),
             derived.names.len(),
@@ -126,6 +140,7 @@ pub(crate) fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<E
             "id": id,
             "title": manifest.title,
             "files": derived.check.files,
+            "left_out": derived.left_out,
             "names": derived.names,
             "not_passed_at_base": derived.not_passed_at_base,
             "base_failed_with": derived.base_failed_with,
@@ -147,13 +162,13 @@ fn seal(
     let past = manifest.past().context(
         "it is synthetic, so no landed tests can seal it: put the sealed files in its directory sealed/ and name them in a table sealed_check in its file",
     )?;
-    let files = landed_tests(root, manifest, past)?;
-    let derived = derive(root, manifest, past, files, asked)?;
+    let tests = landed_tests(root, manifest, past)?;
+    let derived = derive(root, manifest, past, tests, asked)?;
     written.add_sealed_check(&derived.check)?;
     Ok(derived)
 }
 
-fn landed_tests(root: &Path, manifest: &Manifest, past: &Past) -> anyhow::Result<Vec<String>> {
+fn landed_tests(root: &Path, manifest: &Manifest, past: &Past) -> anyhow::Result<LandedTests> {
     manifest.refuse_short_revisions()?;
     let (base, landed) = (&past.base, past.landed()?);
     git::refuse_missing(root, "base", base)?;
@@ -170,27 +185,41 @@ fn landed_tests(root: &Path, manifest: &Manifest, past: &Past) -> anyhow::Result
             &default
         }
     };
-    let mut files = git::added_or_changed(root, base, landed)?;
-    files.retain(|path| test_paths.matches(path));
+    let merged_into = git::branch_it_merged_into(root, landed)?;
+    let before = merged_into.as_deref().unwrap_or(base);
+    let mut own = git::added_or_changed(root, before, landed)?;
+    own.retain(|path| test_paths.matches(path));
     ensure!(
-        !files.is_empty(),
+        !own.is_empty(),
         "its landed revision added or changed no file that matches {}: list the globs of its tests as test_paths in its file, or write its sealed_check by hand",
         test_paths.patterns().join(", ")
     );
-    Ok(files)
+    let others = git::added_or_changed(root, base, before)?;
+    let (also_changed_by_others, own): (Vec<_>, Vec<_>) =
+        own.into_iter().partition(|path| others.contains(path));
+    ensure!(
+        !own.is_empty(),
+        "other work that landed after its base changed every test file its landed revision did ({}), so none holds its tests alone: write its sealed_check by hand",
+        also_changed_by_others.join(", ")
+    );
+    Ok(LandedTests {
+        own,
+        also_changed_by_others,
+    })
 }
 
 fn derive(
     root: &Path,
     manifest: &Manifest,
     past: &Past,
-    files: Vec<String>,
+    tests: LandedTests,
     asked: Asked,
 ) -> anyhow::Result<Derived> {
+    let tests_of_others = tests.also_changed_by_others;
     let mut check = SealedCheck {
         command: asked.command,
         time_limit: asked.time_limit,
-        files,
+        files: tests.own,
         revision: None,
         results: Some(NamedResults::none_named_yet(asked.passed, asked.failed)),
     };
@@ -232,6 +261,10 @@ fn derive(
     let (Some(results), Some(mut output)) = (&check.results, output) else {
         bail!("the output of the command on the base was not kept");
     };
+    ensure!(
+        results.reports_any_in(&mut output)?,
+        "its base fails ({base_failed_with}) and reports none of the landed results, so the landed {tests} never ran there. If they do not compile against the base, they name what the landed change introduced, and would refuse other correct work that named it differently: write its sealed_check by hand from tests that run on the base"
+    );
     let not_passed_at_base = results.not_passed_in(&mut output)?;
     ensure!(
         !not_passed_at_base.is_empty(),
@@ -239,6 +272,7 @@ fn derive(
     );
     Ok(Derived {
         check,
+        left_out: tests_of_others,
         names,
         not_passed_at_base,
         base_failed_with,

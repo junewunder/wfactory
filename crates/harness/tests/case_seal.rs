@@ -176,6 +176,67 @@ fn a_changed_test_file_is_sealed_but_a_removed_one_is_not() {
     assert_eq!(fixture.seals(&[], RUNS)["files"], json!([LANDED_TEST]));
 }
 
+fn merge(repo: &Path, branch: &str) -> String {
+    git(repo, &["merge", "-q", "--no-ff", "-m", "land", branch]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn a_merge_is_sealed_by_its_own_tests_and_never_by_those_that_landed_meanwhile() {
+    const BOTH: &str = "tests/both.sh";
+    const MEANWHILE: &str = "tests/meanwhile.sh";
+    const TESTS_THE_OTHER: &str = "test -f src/other.txt\n";
+    let fixture = Fixture::new(&[(BOTH, "exit 0\n\n\n\nexit 0\n")], &[]);
+    let repo = fixture.factory();
+    git(&repo, &["checkout", "-q", "-b", "work", &fixture.base]);
+    commit(
+        &repo,
+        &[
+            (FIX, RIGHT),
+            (LANDED_TEST, TESTS_THE_FIX),
+            (BOTH, "exit 0\n\n\n\nexit 0 # work\n"),
+        ],
+    );
+    git(&repo, &["checkout", "-q", "main"]);
+    commit(
+        &repo,
+        &[
+            ("src/other.txt", "other\n"),
+            (MEANWHILE, TESTS_THE_OTHER),
+            (BOTH, "exit 0 # other\n\n\n\nexit 0\n"),
+        ],
+    );
+    let landed = merge(&repo, "work");
+    fixture.describes(&fixture.base, &landed, "");
+    let answer = fixture.seals(&[], RUNS);
+    assert_eq!(
+        [&answer["files"], &answer["left_out"]],
+        [&json!([LANDED_TEST]), &json!([BOTH])]
+    );
+
+    fixture.describes(
+        &fixture.base,
+        &landed,
+        &format!("test_paths = [\"{BOTH}\"]\n"),
+    );
+    let said = fixture.refused(RUNS);
+    assert!(
+        said.contains(&format!("did ({BOTH}), so none holds its tests alone")),
+        "{said}"
+    );
+}
+
+#[test]
+fn landed_tests_that_never_run_at_the_base_are_refused() {
+    let fixture = Fixture::new(&[], &[(FIX, RIGHT), (LANDED_TEST, TESTS_THE_FIX)]);
+    let does_not_compile = "grep -q world src/greeting.txt || exit 101; sh run-tests.sh";
+    let said = fixture.refused(&["sh", "-c", does_not_compile]);
+    assert!(
+        said.contains(&format!("the landed {LANDED_TEST} never ran there")),
+        "{said}"
+    );
+}
+
 #[test]
 fn landed_tests_that_pass_at_the_base_are_refused_by_name() {
     let holds_the_fix = Fixture::new(&[], &[(FIX, RIGHT), (LANDED_TEST, TESTS_THE_FIX)]);
@@ -255,7 +316,7 @@ fn a_case_edited_while_its_check_runs_keeps_the_edit() {
 #[test]
 fn a_cargo_test_that_should_panic_is_named_without_that_note() {
     let fixture = Fixture::new(&[], &[(FIX, RIGHT), (LANDED_TEST, TESTS_THE_FIX)]);
-    let reports = "sh tests/greets.sh && echo 'test greets - should panic ... ok'";
+    let reports = "if sh tests/greets.sh; then echo 'test greets - should panic ... ok'; else echo 'test greets - should panic ... FAILED'; exit 1; fi";
     let answer = fixture.seals(&[], &["sh", "-c", reports]);
     assert_eq!(answer["names"], json!(["greets"]));
 }

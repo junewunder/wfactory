@@ -250,6 +250,23 @@ pub(crate) fn added_or_changed(root: &Path, base: &str, head: &str) -> anyhow::R
         .collect()
 }
 
+pub(crate) fn branch_it_merged_into(root: &Path, commit: &str) -> anyhow::Result<Option<String>> {
+    let line = answer(
+        root,
+        &[
+            "rev-list",
+            "--parents",
+            "--no-walk",
+            "--end-of-options",
+            commit,
+        ],
+    )?;
+    Ok(match line.split_whitespace().collect::<Vec<_>>()[..] {
+        [_, first, _, ..] => Some(first.to_owned()),
+        _ => None,
+    })
+}
+
 pub(crate) fn adds_no_work(root: &Path, base: &str, head: &str) -> anyhow::Result<bool> {
     holds(root, &["diff", "--quiet", &format!("{base}...{head}")])
 }

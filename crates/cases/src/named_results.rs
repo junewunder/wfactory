@@ -42,6 +42,12 @@ impl NamedResults {
         Ok(self.names.difference(&passed).cloned().collect())
     }
 
+    pub(crate) fn reports_any_in(&self, output: &mut File) -> anyhow::Result<bool> {
+        let passed = reported(&self.passed, output)?;
+        let failed = reported(&self.failed, output)?;
+        Ok(!self.names.is_disjoint(&passed) || !self.names.is_disjoint(&failed))
+    }
+
     pub(crate) fn refuse_no_names(&self) -> anyhow::Result<()> {
         ensure!(
             !self.names.is_empty(),
