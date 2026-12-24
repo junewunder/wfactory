@@ -2459,6 +2459,44 @@ fn one_handed_over_that_conflicts_with_the_branch_goes_back_and_lands_once_mende
 }
 
 #[test]
+fn one_handed_over_that_a_merge_during_the_sorting_conflicts_with_goes_back_once() {
+    let stacks = Stacks::new();
+    let handed = stacks.opens_outside_any_unit("same.txt", "ours");
+    stacks.hands_over(handed).unwrap();
+    let broken = stacks.finishes(DOES_NOT_COMPILE);
+    let sound = stacks.finishes("sound.txt");
+    let round = stacks
+        .quick_lander()
+        .round(&mut |asked: &ToGate<'_>| {
+            let gated = stacks.gate(asked);
+            if asked.pull_requests == [handed] {
+                support::push_elsewhere(&stacks.harness.origin, "same.txt", "theirs");
+            }
+            Ok::<_, lane::Error>(gated)
+        })
+        .unwrap();
+    let checked = stacks.checked_quickly.borrow().clone();
+    let sorting: [&[u64]; 6] = [
+        &[handed, broken, sound],
+        &[],
+        &[handed],
+        &[broken, sound],
+        &[broken],
+        &[sound],
+    ];
+    assert_eq!(checked[..sorting.len()], sorting, "{checked:?}");
+    assert_eq!(round.sent_back, [handed, broken], "{round:?}");
+    assert_eq!(landings(&round), [[sound]], "{round:?}");
+    let comments = stacks.comments();
+    let of_the_conflict = comments
+        .iter()
+        .filter(|said| said.contains("conflicts with main"));
+    assert_eq!(of_the_conflict.count(), 1, "{comments:?}");
+    assert_eq!(stacks.failures_posted(), 2);
+    stacks.assert_left(handed);
+}
+
+#[test]
 fn one_handed_over_that_conflicts_only_with_another_waits_for_that_one() {
     let stacks = Stacks::new();
     stacks.finishes_with("same.txt", "one");

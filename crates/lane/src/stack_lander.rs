@@ -1062,6 +1062,9 @@ impl StackLander {
             if on.len() == self.most {
                 break;
             }
+            if self.sent_back.contains(&one.key()) {
+                continue;
+            }
             let commit = format!("{}^{{commit}}", one.head());
             let known = self
                 .git
