@@ -122,7 +122,7 @@ impl Wanted {
     }
 
     fn found(&self) -> String {
-        format!("{FOUND}/{}", file_name(&self.original()))
+        found_path(&self.original())
     }
 
     fn rulings(&self) -> String {
@@ -572,6 +572,10 @@ pub fn port_path(original: &str) -> String {
 
 pub fn recording_path(original: &str) -> String {
     format!("{RECORDED}/{}", file_name(original))
+}
+
+pub fn found_path(original: &str) -> String {
+    format!("{FOUND}/{}", file_name(original))
 }
 
 pub fn rulings_path(original: &str) -> String {
