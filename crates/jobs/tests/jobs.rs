@@ -10,10 +10,10 @@ use jiff::Timestamp;
 use jobs::{
     Basis, CALLER_STOPPED_ASKING, DEFAULT_MEMORY_SETTLE, DEFAULT_ROOM_POLL, Ended, Error,
     FIRST_IN_LINE_POLL, FOLLOWED_EVENT, FOLLOWING_LAPSES, FOUND_ROOM_EVENT, Job, JobId, Jobs,
-    LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, NoRoom, PLACE_IN_LINE_EVENT,
-    PLACE_LASTS_UNHEARD, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request, Room, SEEN_EVENT,
-    WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words, margin_for,
-    memory_minute,
+    LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MAX_ROOM_POLL, MEMORY_HOLD_EVENT, NoRoom,
+    PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, Promise, REFUSED_EVENT, ROOM_LOG_EVERY, Request,
+    Room, SEEN_EVENT, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, WaitForRoom, bytes_in_words,
+    margin_for, memory_minute,
 };
 use machines::Machine;
 use machines::job::State;
@@ -4005,6 +4005,238 @@ fn a_merge_check_goes_before_the_checks_that_asked_earlier_for_its_slot() {
     let merging = factory.asks(&merge, &mut lander, 5).unwrap();
     fixture.ends(&merging, 6);
     factory.asks(&lanes, &mut lane, 7).unwrap();
+}
+
+fn merge_check_needing(fixture: &Fixture, gib: u64) -> Request {
+    Request {
+        merge_check: true,
+        command: vec![String::from("merge-check")],
+        ..fixture.needing(gib)
+    }
+}
+
+struct SmallJobs<'f> {
+    fixture: &'f Fixture,
+    running: Vec<(Job, i64)>,
+    started: usize,
+}
+
+impl SmallJobs<'_> {
+    const MACHINE: u64 = 20;
+    const EACH: u64 = 2;
+    const RUN_FOR: i64 = 30;
+    const KEPT_BACK: u64 = 3;
+
+    fn leaves(&self) -> u64 {
+        let in_use = Self::EACH * u64::try_from(self.running.len()).unwrap();
+        Self::MACHINE - Self::KEPT_BACK - in_use
+    }
+
+    fn show_what_is_available(&self) {
+        self.fixture
+            .os
+            .set_available(gib(self.leaves() + Self::KEPT_BACK));
+    }
+
+    fn end_those_due(&mut self, second: i64) {
+        let (over, running) = std::mem::take(&mut self.running)
+            .into_iter()
+            .partition(|(_, ends_at)| *ends_at <= second);
+        self.running = running;
+        let over: Vec<(Job, i64)> = over;
+        for (job, _) in &over {
+            self.fixture.ends(job, second);
+        }
+        self.show_what_is_available();
+    }
+
+    fn one_more_asks(&mut self, factory: &mut Factory<'_>, second: i64) -> bool {
+        let small = Request {
+            command: vec![String::from("small"), second.to_string()],
+            ..self.fixture.needing(Self::EACH)
+        };
+        let Ok(job) = factory.launches(&small, second) else {
+            return false;
+        };
+        self.fixture.os.set_held(&job.name, gib(Self::EACH));
+        self.running.push((job, second + Self::RUN_FOR));
+        self.started += 1;
+        self.show_what_is_available();
+        true
+    }
+}
+
+#[test]
+fn a_merge_check_starts_as_soon_as_the_running_jobs_leave_enough_though_small_ones_keep_coming() {
+    let fixture = Fixture::new();
+    let mut lanes = fixture.other_factory(&[]);
+    let mut lander = fixture.factory(&[]);
+    let merge = merge_check_needing(&fixture, 8);
+    let mut small = SmallJobs {
+        fixture: &fixture,
+        running: Vec::new(),
+        started: 0,
+    };
+    let first_ask = 60;
+    let mut wait = WaitForRoom::new();
+    let mut merging: Option<(Job, i64)> = None;
+    let (seconds_enough_was_free, capture) = captured(|| {
+        let mut enough_was_free = 0;
+        for second in 0..first_ask + 60 {
+            small.end_those_due(second);
+            let in_time = (second - first_ask) % FIRST_IN_LINE_POLL.as_secs() == 0;
+            if second >= first_ask && merging.is_none() {
+                enough_was_free += i64::from(small.leaves() >= 8);
+                if in_time && let Ok(job) = lander.asks(&merge, &mut wait, second) {
+                    merging = Some((job, second));
+                    break;
+                }
+            }
+            let started = small.one_more_asks(&mut lanes, second);
+            assert!(
+                second < first_ask || !started || small.leaves() >= 8,
+                "a small job took memory the merge check waits for at {second}"
+            );
+        }
+        enough_was_free
+    });
+    assert!(
+        small.started > 8,
+        "small jobs were admitted while nobody waited"
+    );
+    let (merging, started_at) = merging.expect("the merge check never started");
+    assert!(seconds_enough_was_free <= FIRST_IN_LINE_POLL.as_secs());
+    let found = &capture.named(FOUND_ROOM_EVENT)[0];
+    assert_eq!(found["merge_check"], "true");
+    assert_eq!(
+        found["waited_ms"],
+        ((started_at - first_ask) * 1000).to_string()
+    );
+    let holds = capture.named(MEMORY_HOLD_EVENT);
+    let events: Vec<&str> = holds.iter().map(|moved| moved["event"].as_str()).collect();
+    assert_eq!(events, ["lacks_only_memory", "admitted"]);
+    assert_eq!(holds[1]["held_ms"], found["waited_ms"]);
+    fixture.os.set_held(&merging.name, gib(8));
+    fixture.os.set_available(gib(4));
+    assert!(lanes.room(started_at).memory_held_for_checks().is_empty());
+    fixture.ends(&merging, started_at + 1);
+    small.end_those_due(started_at + 1);
+    assert!(small.one_more_asks(&mut lanes, started_at + 1));
+}
+
+#[test]
+fn what_is_free_beyond_what_a_merge_check_waits_for_is_still_given_out() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    fixture.os.set_available(gib(20));
+    let running = factory.launches(&fixture.needing(10), 0).unwrap();
+    let merge = merge_check_needing(&fixture, 8);
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&merge, &mut wait, 1));
+    let refused = no_room(factory.launches(&fixture.needing(1), 2));
+    assert_eq!(
+        refused.to_string(),
+        "no room: it needs 1.0 GiB free, and the next memory that comes free goes first to a merge check that waits for it: 8.0 GiB for [\"merge-check\"] in /work, since 2027-01-15 08:00:01 UTC"
+    );
+    assert_eq!(
+        refused.lacks().to_string(),
+        "1.0 GiB of memory beside what is held for a merge check"
+    );
+    factory
+        .launches(&fixture.taking(&["heavy"]), 3)
+        .expect("a job that names no memory takes none of what is held");
+    fixture.ends(&running, 4);
+    no_room(factory.launches(&fixture.needing(10), 5));
+    factory.launches(&fixture.needing(9), 6).unwrap();
+    factory.asks(&merge, &mut wait, 7).unwrap();
+}
+
+#[test]
+fn no_memory_is_held_for_a_merge_check_that_would_not_fit_with_every_job_ended() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[]);
+    fixture.os.set_available(gib(20));
+    let running = factory.launches(&fixture.needing(10), 0).unwrap();
+    fixture.os.set_held(&running.name, gib(10));
+    fixture.os.set_available(gib(10));
+    let (mut too_large, mut fits) = (WaitForRoom::new(), WaitForRoom::new());
+    no_room(factory.asks(&merge_check_needing(&fixture, 18), &mut too_large, 1));
+    assert_eq!(factory.room(2).memory_held_for_checks(), []);
+    let small = factory.launches(&fixture.needing(1), 2).unwrap();
+    fixture.ends(&small, 3);
+    no_room(factory.asks(&merge_check_needing(&fixture, 17), &mut fits, 4));
+    assert_eq!(factory.room(5).memory_held_for_checks().len(), 1);
+    no_room(factory.launches(&fixture.needing(1), 5));
+}
+
+#[test]
+fn a_merge_check_that_also_lacks_its_slot_holds_no_memory_until_the_slot_is_free() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    fixture.os.set_available(gib(20));
+    let running = factory.launches(&fixture.needing(10), 0).unwrap();
+    let holder = factory.launches(&fixture.taking(&["heavy"]), 0).unwrap();
+    let merge = Request {
+        slots: vec![String::from("heavy")],
+        ..merge_check_needing(&fixture, 8)
+    };
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&merge, &mut wait, 1));
+    let small = factory.launches(&fixture.needing(1), 2).unwrap();
+    fixture.ends(&small, 3);
+    fixture.ends(&holder, 3);
+    no_room(factory.asks(&merge, &mut wait, 4));
+    no_room(factory.launches(&fixture.needing(1), 5));
+    let retaken = factory.launches(&fixture.taking(&["heavy"]), 6).unwrap();
+    no_room(factory.asks(&merge, &mut wait, 7));
+    factory.launches(&fixture.needing(1), 8).unwrap();
+    fixture.ends(&retaken, 9);
+    fixture.ends(&running, 9);
+    factory.asks(&merge, &mut wait, 10).unwrap();
+}
+
+#[test]
+fn memory_is_held_no_longer_for_a_merge_check_that_stopped_asking_or_left() {
+    let fixture = Fixture::new();
+    let lasts = PLACE_LASTS_UNHEARD.as_secs();
+    let (mut silent, mut leaves) = (WaitForRoom::new(), WaitForRoom::new());
+    let ((), capture) = captured(|| {
+        let mut factory = fixture.factory(&[]);
+        fixture.os.set_available(gib(20));
+        factory.launches(&fixture.needing(10), 0).unwrap();
+        let merge = merge_check_needing(&fixture, 8);
+        no_room(factory.asks(&merge, &mut silent, 1));
+        no_room(factory.launches(&fixture.needing(1), 1 + lasts));
+        let small = factory.launches(&fixture.needing(1), 2 + lasts).unwrap();
+        fixture.ends(&small, 3 + lasts);
+        no_room(factory.asks(&merge, &mut leaves, 4 + lasts));
+        no_room(factory.launches(&fixture.needing(1), 5 + lasts));
+        leaves.leave("the owner stopped it", at(6 + lasts));
+        factory.launches(&fixture.needing(1), 7 + lasts).unwrap();
+    });
+    let holds = capture.named(MEMORY_HOLD_EVENT);
+    let events: Vec<&str> = holds.iter().map(|moved| moved["event"].as_str()).collect();
+    assert_eq!(
+        events,
+        [
+            "lacks_only_memory",
+            "place_ended",
+            "lacks_only_memory",
+            "place_ended"
+        ]
+    );
+}
+
+#[test]
+fn a_lanes_check_that_waits_for_memory_has_none_held_for_it() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[]);
+    fixture.os.set_available(gib(20));
+    factory.launches(&fixture.needing(10), 0).unwrap();
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&fixture.needing(8), &mut wait, 1));
+    factory.launches(&fixture.needing(1), 2).unwrap();
+    assert!(factory.room(3).line.is_empty());
 }
 
 #[test]

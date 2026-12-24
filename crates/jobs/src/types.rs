@@ -559,6 +559,12 @@ impl NoRoom {
             .filter(|expected| self.lock_busy.is_none() && !self.room.has_memory_for(expected))
     }
 
+    pub(crate) fn lacks_memory_held_for_a_check(&self) -> Option<&Expected> {
+        self.expected
+            .as_ref()
+            .filter(|_| !self.standing.memory_held_for.is_empty())
+    }
+
     fn ahead_for(&self, slot: &str) -> String {
         match self
             .standing
@@ -604,6 +610,19 @@ impl Display for NoRoom {
                 bytes_in_words(room.reserve),
                 bytes_in_words(room.held_for_others()),
                 bytes_in_words(room.margin().max(expected.margin))
+            ));
+        }
+        if let Some(expected) = self.lacks_memory_held_for_a_check() {
+            let checks: Vec<String> = self
+                .standing
+                .memory_held_for
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            reasons.push(format!(
+                "it needs {} free, and the next memory that comes free goes first to a merge check that waits for it: {}",
+                bytes_in_words(expected.size),
+                checks.join(", ")
             ));
         }
         for slot in room.full_slots(&self.slots) {

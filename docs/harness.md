@@ -258,6 +258,8 @@ Everything it promises nothing about is the factory's own Rust.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   Commands waiting for the same slot get it in the order they asked, a lander's check first, and one that has not asked for 90 seconds holds nobody back.
   A session whose `run_check` or `start_job` call ends without room keeps its place if it calls again within that time.
+  While a lander's check lacks only memory, no other job is admitted into the memory it needs, unless it would not fit with every job of wf ended.
+  Jobs that run go on, what is free beyond its need is given out, and `job room` shows for whom memory is held and since when.
   wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
   When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.

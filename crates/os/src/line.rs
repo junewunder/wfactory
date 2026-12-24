@@ -27,6 +27,14 @@ pub struct Ticket {
     pub memory_earlier_peak: Option<u64>,
     pub memory_reserve: u64,
     pub disk_refuses: bool,
+    pub memory_held: Option<MemoryHeld>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryHeld {
+    pub since: Timestamp,
+    pub command: Vec<String>,
+    pub dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3,9 +3,9 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
-    FOUND_ROOM_EVENT, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR, PlaceFor, Promise,
-    REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
-    bytes_in_words,
+    FOUND_ROOM_EVENT, HeldForACheck, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR,
+    PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN,
+    WAITS_FOR_ROOM_EVENT, bytes_in_words,
 };
 use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory};
 use serde::Serialize;
@@ -212,6 +212,7 @@ pub struct RoomShown {
     held_for_others: u64,
     margin: u64,
     margin_asked_by: Option<JobName>,
+    held_for_merge_checks: Vec<HeldForACheck>,
     left: Option<u64>,
     cores: Cores,
     slots: Vec<SlotShown>,
@@ -262,7 +263,8 @@ impl RoomShown {
             margin: room.margin(),
             margin_asked_by: room.margin_asked_by().map(|promise| promise.name.clone()),
             margin_line: margin_in_words(&room),
-            left: room.left(),
+            left: room.left_beside_what_checks_wait_for(),
+            held_for_merge_checks: room.memory_held_for_checks(),
             disk: room.disk,
             available: room.available,
             reserve: room.reserve,
@@ -437,6 +439,12 @@ impl Render for RoomShown {
             lines.push(table(&rows));
         }
         lines.push(self.margin_line.clone());
+        for held in &self.held_for_merge_checks {
+            lines.push(format!(
+                "held for a merge check that waits for memory, before every other job: {held} ({})",
+                since_in_words(self.now.duration_since(held.since))
+            ));
+        }
         lines.push(left_in_words(self.left, self.margin));
         lines.push(self.disk.to_string());
         lines.push(cores_in_words(&self.cores));
@@ -533,7 +541,7 @@ impl Render for RoomShown {
 mod tests {
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
-    use os::{Admits, Cores, JobName, Memory, Promised, Ticket};
+    use os::{Admits, Cores, JobName, Memory, MemoryHeld, Promised, Ticket};
 
     use serde_json::json;
 
@@ -556,6 +564,7 @@ mod tests {
             memory_earlier_peak: None,
             memory_reserve: 3 * GIB,
             disk_refuses: false,
+            memory_held: None,
         }
     }
 
@@ -703,6 +712,53 @@ SLOT   CAPACITY           TAKEN BY  IN LINE
 heavy  2                  wf-1-4    2
 gpu    unset, admits all  -         0"#
         );
+    }
+
+    #[test]
+    fn memory_held_for_a_merge_check_is_shown_with_its_command_and_since_when_and_is_not_left_for_others()
+     {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let since = now - SignedDuration::from_secs(190);
+        let room = Room {
+            disk: os::Disk {
+                free: 90 * GIB,
+                total: 900 * GIB,
+            }
+            .into(),
+            available: Memory::Known { bytes: 9 * GIB },
+            reserve: 3 * GIB,
+            promised: Vec::new(),
+            slots: Vec::new(),
+            line: vec![Ticket {
+                merge_check: true,
+                slots: Vec::new(),
+                memory_held: Some(MemoryHeld {
+                    since,
+                    command: vec![String::from("cargo"), String::from("check")],
+                    dir: "/work/stack".into(),
+                }),
+                memory_needed: Some(8 * GIB),
+                ..in_line_for_heavy("77-1799999000000-0", since)
+            }],
+            unseen: None,
+        };
+        let shown = RoomShown::new(
+            room,
+            Cores::Known {
+                count: 24,
+                load_one_minute: 10.5,
+            },
+            &Admits::WithTheMachine,
+            Ok(Queue::default()),
+            now,
+        );
+        let human = shown.human();
+        assert!(
+            human.contains("held for a merge check that waits for memory, before every other job: 8.0 GiB for [\"cargo\", \"check\"] in /work/stack, since 2027-01-15 07:56:50 UTC (3m 10s)\nleft to admit into: 0 MiB"),
+            "{human}"
+        );
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["held_for_merge_checks"][0]["size"], json!(8 * GIB));
     }
 
     #[test]

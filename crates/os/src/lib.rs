@@ -57,7 +57,7 @@ pub use crate::fence::{
     hidden_by_every_fence,
 };
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, STALL_A_CALL_OUTLASTS};
-pub use crate::line::{InLine, Place, Ticket};
+pub use crate::line::{InLine, MemoryHeld, Place, Ticket};
 pub use crate::locks::{
     FlockHolders, PROC_LOCKS, parse_flock_holders, parse_job_of_cgroup, read_flock_holders,
     read_job_of_process,

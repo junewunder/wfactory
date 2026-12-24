@@ -6,6 +6,7 @@ mod error;
 mod follow;
 mod line;
 mod machine;
+mod memory_hold;
 mod reservation;
 mod types;
 mod wait;
@@ -35,6 +36,7 @@ pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
     machine_file, parse_size,
 };
+pub use crate::memory_hold::{HeldForACheck, MEMORY_HOLD_EVENT};
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::types::{
@@ -391,12 +393,11 @@ impl<'a> Jobs<'a> {
             .unwrap_or_default();
         let asking = Asking::of(request, &self.prefix, before, &room.line, now);
         let standing = room.standing(&asking, expected.as_ref(), &request.slots);
-        if room.refuses(expected.as_ref(), &request.slots) || !standing.goes_first.is_empty() {
+        if room.refuses(expected.as_ref(), &request.slots) || standing.lets_others_go_first() {
             if let Some(wait) = wait {
                 wait.stands_in_line(
                     &admission,
-                    asking.refused(request, earlier.peak, &room, now),
-                    &standing,
+                    asking.refused(request, earlier.peak, &room, &standing, now),
                 );
             }
             return Err(refused(room, standing, None));
@@ -960,6 +961,7 @@ fn log_refused(request: &Request, no_room: &NoRoom) {
         available = room.available.known(),
         reserve = room.reserve,
         held_back = room.held_for_others(),
+        held_for_merge_checks = room.held_for_merge_checks(),
         margin = room.margin().max(incoming_margin),
         left = room.left_with(incoming_margin),
         slots = request.slots.join(","),

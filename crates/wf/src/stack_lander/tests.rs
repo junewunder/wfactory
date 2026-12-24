@@ -268,6 +268,58 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
     assert_eq!(fixture.os.starts().len(), 1);
 }
 
+#[test]
+fn a_gate_that_waits_for_memory_gets_it_before_a_smaller_job_of_another_factory() {
+    const GIB: u64 = 1 << 30;
+    let mut fixture = Fixture::new();
+    fixture.check.memory_needed = Some(8 * GIB);
+    fixture.os.on_start(|spec| match spec.command[0].as_str() {
+        "lane-job" => vec![running()],
+        _ => vec![ended(How::Exited { code: 0 })],
+    });
+    let elsewhere = fixture.path("other-factory");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let other_store = RefCell::new(
+        Store::open(&elsewhere.join("state.db"), Uuid::from_u128(0x0bad_0002)).unwrap(),
+    );
+    let lane_job = |gib: u64| {
+        let request = Request {
+            merge_check: false,
+            sandbox: None,
+            command: vec![String::from("lane-job")],
+            dir: elsewhere.clone(),
+            env: BTreeMap::new(),
+            output_dir: elsewhere.clone(),
+            memory_max: None,
+            memory_needed: Some(gib * GIB),
+            slots: Vec::new(),
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: None,
+            tag: None,
+        };
+        Jobs::new(&mut other_store.borrow_mut(), &fixture.os).launch(&request, "lane", now())
+    };
+    fixture.os.set_available(Memory::Known { bytes: 20 * GIB });
+    let large = lane_job(10).unwrap();
+    fixture
+        .os
+        .set_held(&large.name, Memory::Known { bytes: 10 * GIB });
+    fixture.os.set_available(Memory::Known { bytes: 10 * GIB });
+    let asked = Cell::new(0);
+    let clock = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            let refused = lane_job(1).unwrap_err().to_string();
+            assert!(refused.contains("8.0 GiB for [\"run-suite\"]"), "{refused}");
+            fixture.os.set(&large.name, ended(How::Exited { code: 0 }));
+            fixture.os.set_available(Memory::Known { bytes: 20 * GIB });
+        }
+        now()
+    };
+    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(lane_job(1).is_ok(), "nothing is held once the gate ran");
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let ran = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
