@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> free
+    free --> conflicted_once: head_conflicts
+    conflicted_once --> kept_still: head_conflicts
+    conflicted_once --> free: landed
+    conflicted_once --> free: no_longer_open
+    kept_still --> kept_still: head_conflicts
+    kept_still --> free: landed
+    kept_still --> free: no_longer_open
+    kept_still --> free: limit_passed
