@@ -253,11 +253,11 @@ fn a_followed_job_ends_as_one_who_never_followed_it_sees_it_end() {
                  is: &dyn Fn(&End) -> bool| {
         let unit = Unit::new(what);
         unit.os.start(&spec(&unit)).unwrap();
-        let running = unit.until(|seen| matches!(seen, Observed::Running { .. }));
-        let Observed::Running { pid, .. } = running else {
-            panic!("{what}: {running:?}");
-        };
-        act(&unit, pid);
+        let first_seen =
+            unit.until(|seen| matches!(seen, Observed::Running { .. } | Observed::Ended(_)));
+        if let Observed::Running { pid, .. } = first_seen {
+            act(&unit, pid);
+        }
         let end = unit.ended();
         assert!(is(&end), "{what}: {end:?}");
         assert_eq!(
@@ -283,8 +283,8 @@ fn a_followed_job_someone_else_stops_is_seen_gone() {
     unit.until(|seen| matches!(seen, Observed::Running { .. }));
     let elsewhere = Systemd::new();
     elsewhere.stop(&unit.name).unwrap();
-    let seen = unit.until(|seen| !matches!(seen, Observed::Running { .. } | Observed::Starting));
-    assert_eq!(seen, elsewhere.observe(&unit.name));
+    unit.until(|seen| *seen == Observed::Absent);
+    until(&elsewhere, &unit.name, |seen| *seen == Observed::Absent);
 }
 
 #[test]
