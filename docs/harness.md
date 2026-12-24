@@ -31,6 +31,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
 
 - A **lane's session** runs a headless worker as one step of a unit's program.
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
+  A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   Reviews always start fresh and read-only.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
   A conversation stays with the worker and work tree that started it.
@@ -38,6 +39,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   The next worker sees the same tree.
   A usage pause waits for that provider and never chooses another.
   A Claude session whose sign-in is refused pauses the same way, and status keeps one standing fault for it until a session is served.
+  Codex without a network never fails but reconnects for ever, so five minutes of that pause its lanes too.
   A program that would rather ask another first reads the pause with `cx.plan_pause`, by the rule the wait itself uses.
   Codex needs a signed-in CLI and the factory's session tools enabled.
 - An **owner's session** is one a person opened in the repo.
@@ -144,6 +146,7 @@ Everything it promises nothing about is the factory's own Rust.
   While a run is open on another wf build, a wf build with a newer store schema refuses to open the store and changes nothing, since migrating it would leave the run's copy unable to open it.
   Run `up` from the newer build, which migrates the store and moves the run, or set `WF_STATE_DIR` to another directory to try that build.
   With no run open, any command migrates the store.
+  Never run a wf build from a branch that has not landed on a store you keep: its migration can take the number that another gets when it lands, and the landed build would then skip that one.
   Before `up` moves a run to another wf build, it keeps the one the run was on and a copy of the store as it stood, together in `way-back` in the state directory, and `status` names them.
   If the store's schema stays the same, the stack lander runs on until its gate ends, and what it writes after the copy is not in it.
   The next move replaces them.
@@ -176,11 +179,14 @@ Everything it promises nothing about is the factory's own Rust.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, or on another wf build's journal, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
   Steps already in the journal still replay.
+  GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.
   A program names its own with `cx.name_cause` before it returns `Outcome::Cant` or `Outcome::HandedBack`.
   wf carries the name and never reads it, so keep it short and the same each time: details belong in the note.
   A cause wf can tell itself wins over it.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
+  wf keeps 3 GiB back for the rest of the machine (`Factory::memory_reserve`), and one margin for all running jobs together, since few outgrow their earlier peak by much: 14 of 1,819 runs in one factory did by half.
+  When memory runs out all the same, the kernel is told to end a job before the owner's programs, because a job can run again.
   When the disk holding the state directory runs low, `status` asks the owner to free space.
   Lanes then also remove the ignored files, such as build output, from the work trees of waiting units with no running job, longest wait first, until enough is free.
   With less still, new jobs wait for space or are refused, and a job that waits frees space the same way.
@@ -384,7 +390,7 @@ Today it does not, in these ways:
 - **Only the checks named for it, and passes only it remembers.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
-  The session's server keeps those passes in memory: a restarted server, another session and a unit's gate run the check again.
+  The session's server keeps those passes in memory: a restarted or replaced server, another session and a unit's gate run the check again.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
@@ -393,7 +399,7 @@ Today it does not, in these ways:
   The calls from a prompt to its submit are copied at the submit, under the unit.
   The rest are copied when the session's server ends, whether or not it took a unit: `report tools` lists them under the kind `owner-session`.
   If the calls cannot be read, the log gets a `session.calls_not_copied` or `owner_session.calls_not_copied` warning.
-  Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed or that ended because the store moved while it held a unit, and those since a prompt that the session left without ever submitting.
+  Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.
   `report tools --checkout` reads the transcript file of a Claude Code session instead.
 - **Its waits are picked up by hand.**
   A lane's session that submits `waits` on a job is continued when it ends.
@@ -402,7 +408,8 @@ Today it does not, in these ways:
   Once the job has ended, it takes the unit again and its prompt says how the job ended.
   A lane may take the unit first, and starts a fresh session with the same news.
   An owner's other jobs stop at its submit or its end.
-  A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server for a session with no id.
+  A server that replaces one for the same session reaches them, but a `claude -p` inside a thread does not, and neither does a server started anew for a session with no id.
+  When the state moves to a newer wf build, that build takes over the session's server, jobs and unit by itself, so nobody reconnects.
 - **No limits or pauses.**
   A lane's session has a time limit, is stopped after long silence, and is held back when the plan's usage runs low.
   An owner's has none of these, except that a factory can set `Factory::holds_takes_while_paused` (off by default) to refuse a `take` that would claim a unit while the default worker's plan is paused by the rule lanes use, in a mixed factory too.

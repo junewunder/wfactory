@@ -188,8 +188,8 @@ and in a few minutes all five have landed on the origin's `main`. Lane and
 lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
 service instead. With `TOY_SCOPES=1` set, each function is a scope of
 its own beside a shared one, and `toy up` starts a function's lander
-only while it has something to land. Every command has `--help`. Why each part is built the
-way it is lives in [`docs/decisions.md`](docs/decisions.md).
+only while it has something to land. Every command has `--help`. The reason for
+each change is in its commit message.
 
 ## License
 

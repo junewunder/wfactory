@@ -9,7 +9,7 @@ use crate::{comment_lint, docs_lint, files, program_lint, test_items};
 
 const HARNESS: &str = "crates/harness/src";
 
-const DOCS_FREE_TO_CITE: [&str; 2] = ["README.md", "docs/decisions.md"];
+const DOC_FREE_TO_CITE: &str = "README.md";
 
 const PREFIX: &str = "E-";
 
@@ -77,7 +77,7 @@ fn cited_in_code(path: &Path, source: &str) -> Vec<Range<usize>> {
 fn is_guidance_doc(relative: &Path) -> bool {
     docs_lint::ALLOWED
         .iter()
-        .filter(|doc| !DOCS_FREE_TO_CITE.contains(doc))
+        .filter(|doc| **doc != DOC_FREE_TO_CITE)
         .any(|doc| relative == Path::new(doc))
 }
 
@@ -339,11 +339,10 @@ mod tests {
     }
 
     #[test]
-    fn reasons_and_tests_cite_freely_and_so_does_code_that_guides_no_session() {
+    fn the_readme_and_tests_cite_freely_and_so_does_code_that_guides_no_session() {
         let tree = Tree::with_two_experiments();
         for free in [
             "README.md",
-            "docs/decisions.md",
             "crates/harness/src/rules/tests.rs",
             "crates/harness/src/rules/tests/words.rs",
             "crates/harness/tests/rules.rs",
