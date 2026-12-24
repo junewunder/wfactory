@@ -4,6 +4,7 @@ mod add_unit;
 mod already_passed;
 mod ask_owner;
 mod base_commits;
+mod being_checked;
 mod blame;
 mod brings_back;
 mod build;
@@ -51,6 +52,8 @@ mod outage;
 mod owner;
 mod owner_calls;
 mod owner_check;
+mod picture_links;
+mod pictures;
 mod preview;
 mod pull_request;
 mod red_at_base;
@@ -101,6 +104,7 @@ pub use crate::ask_owner::{
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
+pub use crate::being_checked::{BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY};
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
@@ -190,6 +194,10 @@ pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
+pub use crate::pictures::{
+    Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
+    PICTURES_STEP, keep_picture, picture_link,
+};
 pub use crate::preview::{
     Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
     preview,
@@ -203,7 +211,7 @@ pub use crate::pull_request::{
     STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg,
     pr_arg, pr_asker, pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
-pub use crate::pull_request::{MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
+pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_STEP,
@@ -271,9 +279,9 @@ pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
     Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
     attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
-    expire_claims_of_gone_holders, expire_lapsed, finishes_waits, hold_keeper, hold_lander,
-    hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone, stops_claiming, tidy,
-    usage_pause, work, work_one, work_tree_of,
+    expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
+    hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
+    stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
@@ -353,6 +361,7 @@ pub struct Settings {
     pub pause_below: u32,
     pub probes: Vec<String>,
     pub gh: Gh,
+    pub download: Download,
     pub builds_kept_unused: SignedDuration,
     pub build: os::ThisBuild,
 }
@@ -388,6 +397,7 @@ impl Settings {
             pause_below: DEFAULT_PAUSE_BELOW,
             probes: Vec::new(),
             gh: Gh::default(),
+            download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),
         }

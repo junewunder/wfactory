@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::Subcommand;
 use jiff::SignedDuration;
 use machines::unit::State;
-use tracker::{LabelChange, On, OwnerAction, QuestionRef};
+use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, On, OwnerAction, QuestionRef};
 
 use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
 use super::{OwnerAct, QuestionCommand};
@@ -11,34 +11,42 @@ use super::{OwnerAct, QuestionCommand};
 #[derive(Debug, Subcommand)]
 pub enum TrackerCommand {
     #[command(
-        about = "Queue a new unit at the back of the line, or with --file a whole plan of units that need one another",
-        after_help = "A plan is JSON Lines: one JSON object a line, one line a unit, such as {\"name\":\"api\",\"title\":\"Write the API\"} and {\"title\":\"Call it\",\"needs\":[\"api\",4]}. Only title is required. The fields body, kind, needs, payload, key, labels (a list) and priority mean what the arguments here do, and start is --from. name is the entry's own within the file: needs takes such names, in any order, next to everything --needs takes. The whole plan is checked and written in one transaction, so no lane sees part of it, and one bad line refuses all of it. An entry whose key is on a unit that is still open adds nothing and stands for that unit, which keeps the needs it has. So the same file can be added again, but its entries without a key are then added twice. The answer gives each entry's unit id, and with --json ids maps each name to its id."
+        about = "Queue a new unit at the back of the line, with --like an earlier one again, or with --file a whole plan of units that need one another",
+        after_help = "With --like, the title, body, kind, payload, labels and priority come from the earlier unit, and each one given here replaces its own, except that --label adds to them. The new unit starts from the branch as it is now, with no attempts, needs, key or --from commit of the earlier one. Use it for work that repeats, or to bring back a dropped unit.\n\nA plan is JSON Lines: one JSON object a line, one line a unit, such as {\"name\":\"api\",\"title\":\"Write the API\"} and {\"title\":\"Call it\",\"needs\":[\"api\",4]}. Only title is required. The fields body, kind, needs, payload, key, labels (a list) and priority mean what the arguments here do, and start is --from. name is the entry's own within the file: needs takes such names, in any order, next to everything --needs takes. The whole plan is checked and written in one transaction, so no lane sees part of it, and one bad line refuses all of it. An entry whose key is on a unit that is still open adds nothing and stands for that unit, which keeps the needs it has. So the same file can be added again, but its entries without a key are then added twice. The answer gives each entry's unit id, and with --json ids maps each name to its id."
     )]
     Add {
-        #[arg(required_unless_present = "file", help = "A short title for the unit")]
+        #[arg(
+            required_unless_present_any = ["like", "file"],
+            help = "A short title for the unit; with --like, the earlier unit's if left out"
+        )]
         title: Option<String>,
         #[arg(
             long,
             value_name = "PLAN",
-            conflicts_with_all = ["title", "body", "kind", "needs", "from", "payload", "key", "labels", "priority"],
+            conflicts_with_all = ["title", "like", "body", "kind", "needs", "from", "payload", "key", "labels", "priority", "pictures"],
             help = "Add every unit in this JSON Lines file and the needs between them, or none of them if a line is refused"
         )]
         file: Option<PathBuf>,
         #[arg(
             long,
             requires = "file",
-            conflicts_with = "title",
+            conflicts_with_all = ["title", "like"],
             help = "Check the plan and print it in the order it could be worked, and add nothing"
         )]
         dry_run: bool,
-        #[arg(long, default_value = "", help = "What the unit asks for, in full")]
-        body: String,
         #[arg(
             long,
-            default_value = tracker::DEFAULT_KIND,
-            help = "Which program works the unit, such as unit or review"
+            value_name = "ID",
+            help = "Make the unit like this earlier one, whatever its state, with only the differences given; a unit made from a GitHub issue is refused"
         )]
-        kind: String,
+        like: Option<i64>,
+        #[arg(long, help = "What the unit asks for, in full")]
+        body: Option<String>,
+        #[arg(
+            long,
+            help = "Which program works the unit, such as unit or review; unit if neither this nor --like is given"
+        )]
+        kind: Option<String>,
         #[arg(
             long = "needs",
             value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
@@ -71,12 +79,17 @@ pub enum TrackerCommand {
         )]
         labels: Vec<String>,
         #[arg(
-            long,
-            default_value_t = 0,
-            allow_negative_numbers = true,
-            help = "Claimed before every unit of lower priority, oldest first among equals"
+            long = "picture",
+            value_name = "FILE",
+            help = "A PNG, JPEG, GIF or WebP picture the unit's session should look at: copied into the state directory and linked at the end of the body under its file name, for a program that gathers the unit's pictures; repeat for more"
         )]
-        priority: i64,
+        pictures: Vec<PathBuf>,
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            help = "Claimed before every unit of lower priority, oldest first among equals; 0 if neither this nor --like is given"
+        )]
+        priority: Option<i64>,
     },
     #[command(
         about = "Add labels to a unit and remove them, such as +gpu -small",
@@ -185,6 +198,21 @@ pub enum TrackerCommand {
     Show {
         #[arg(help = "The unit's id")]
         id: i64,
+    },
+    #[command(
+        about = "Estimate when units will be done, from how long the last finished units of their kind took",
+        after_help = format!("Each answer is two times: by the first, half of such units would be done, and by the second, nine in ten. A length runs from a unit's first claim to its end, with every wait and repeat in it, over the last {LAST_FINISHED} units of the kind that finished; with fewer than {LEAST_FINISHED} there is no time. The queue is played forward many times over the lanes that run now, in the order they claim, with needs, a lane's pause for usage and the run's stop time respected. A queued unit that needs an answer, a probe or a unit with no time has no time either, and what it waits on is named. The same holds for a suspended session that only the owner or a unit with no time can wake. One suspended on a job or on any other probe has a time, from what is left of earlier lengths, since those count such waits too. Issues no unit exists for yet are not counted, though lanes may take them first. It is an estimate and changes nothing about what is claimed.")
+    )]
+    When {
+        #[arg(
+            value_name = "ID",
+            required_unless_present = "all",
+            conflicts_with = "all",
+            help = "The units' ids; with more than one, also when all of them are done"
+        )]
+        ids: Vec<i64>,
+        #[arg(long, help = "Every queued unit, in the order lanes claim")]
+        all: bool,
     },
     #[command(
         about = "Claim the oldest queued unit, after returning any claim whose lease ran out and whose lane is gone"
@@ -340,6 +368,7 @@ impl TrackerCommand {
             TrackerCommand::Add { .. } => "tracker add",
             TrackerCommand::List { .. } => "tracker list",
             TrackerCommand::Show { .. } => "tracker show",
+            TrackerCommand::When { .. } => "tracker when",
             TrackerCommand::Claim { .. } => "tracker claim",
             TrackerCommand::Renew { .. } => "tracker renew",
             TrackerCommand::Finish { .. } => "tracker finish",

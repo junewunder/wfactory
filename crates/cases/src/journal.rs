@@ -354,7 +354,7 @@ fn steps(conn: &Connection, unit: i64, attempt: u32) -> anyhow::Result<Vec<Step>
     Ok(conn
         .prepare(
             "SELECT id, seq, kind, input, result, build FROM effect
-             WHERE unit = ?1 AND attempt = ?2 AND kind IN ('workspace', 'gather', 'session') ORDER BY seq",
+             WHERE unit = ?1 AND attempt = ?2 AND kind IN ('workspace', 'gather', 'gather_pictures', 'session') ORDER BY seq",
         )?
         .query_map(params![unit, attempt], |row| {
             Ok(Step {
@@ -375,6 +375,10 @@ fn as_its_worker_got_it(steps: &[Step], asked: Option<&str>) -> anyhow::Result<R
         .find(|step| step.kind == "workspace")
         .context("the journal holds no workspace step of the attempt, so its base is not known")?;
     let WorkspaceResult { base, head } = started_at(workspace, asked)?;
+    ensure!(
+        steps.iter().all(|step| step.kind != lane::PICTURES_STEP),
+        "the attempt's worker was given pictures, and a case holds text only: choose an attempt without them"
+    );
     let files = gathered_files(steps)?;
     ensure!(
         !files.is_empty(),

@@ -62,6 +62,9 @@ Everything it promises nothing about is the factory's own Rust.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  A fix that failed the gate stays in the tree for the next session in the same way.
+  If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.
+  The log counts each such gate as `pull_request.gate_failed_without_fault`, and a session that left the unit stuck as `pull_request.fix_changed_nothing`.
   A review that gives no verdict hands the unit back.
   A merge of the base to which no session added anything is gated but not reviewed.
   With a review named, a check that tells others the commit passed, such as one that posts a commit status, belongs in `after_review`: that runs on a fix once the review passed it, and on every other head wf pushes right after the gate.
@@ -76,6 +79,9 @@ Everything it promises nothing about is the factory's own Rust.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.
   If the branch gets none, the check cannot run on this machine: each try then waits longer than the one before, up to an hour, and `status` shows a standing fault with the reason.
+  While the stack lander checks a stack, a unit on any machine whose pull request is in it at its present head does not resume for a conflict GitHub reports.
+  It resumes once that check ends without landing it, or at most 15 minutes after the stack lander died.
+  This adds no call to GitHub's API: the stack lander pushes refs before a check, every 5 minutes during it and after it, and a lane lists them only when GitHub reports a conflict.
   Run one stack lander for all machines, once every lane is on a build that has it.
   A gate check that opts in with `red_at_base` passes when it fails at the merge base too and the change adds no failure: by the names its pattern finds, or by exit code when it has no pattern.
   When its pattern finds no name in the change's failure, the check fails and wf runs nothing at the base; the findings say the base fails too only when a run there is on record.
@@ -238,6 +244,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      Use `cx.gather_after_first_session` for updates.
      Each later session and review reads the new input when it has content.
      Replay restores the recorded bytes.
+     Pictures uploaded to the issue come with `cx.gather_pictures`, given the texts the program trusts and `Gh::rendered_issue`; add what it returns to `Ask::read_first`.
+     It also returns the pictures a unit was added with (`tracker add --picture`), and it fetches from GitHub's own picture hosts only: a link to any other host stays text.
    - a lookup requiring information the agent cannot get locally → consider `Factory::tool`, with `ToolFn::Anywhere` when it needs no unit;
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
@@ -283,6 +291,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
    A factory whose own take function or program calls GitHub declares it with `Factory::needs_github_sign_in`.
    `up` with one lane, then read `status` and `news --wait` until the first units land unattended.
+   To read the state in a browser away from the terminal, let a function given to `Factory::every` run the factory's own `status --page FILE` every few minutes: `executable` names the binary and `Hand::state_dir` its `--state-dir`.
+   A scheduled function cannot make the page itself, since `Hand` does not hold the factory's lanes and queues.
+   Where FILE is synced or served to is the factory's to choose; add `--titles-only` if others can read it there.
    Add lanes once the queue outruns one.
 7. **Mine again.**
    Run `report tools --since 7d` and compare similar weeks and kinds of work.
@@ -307,6 +318,10 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 
 ## Working inside a harness
 
+- To move a factory to a newer wf, read the change note number at the end of what the old build's `--version` prints, move the pin, and run `<factory> changes --after 1` on the new build with that number.
+  Each note says what changed and what to do.
+  If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
+  A change that compiles but follows a new rule shows up only there.
 - Start with the gathered assignment.
   This repo's factory keeps the original discussion and gives later sessions and reviewers the unit's answers and changes since the first gathering in `updates.json` through `read_inputs`.
   Use `github_read` for comments since the session began or a related issue.

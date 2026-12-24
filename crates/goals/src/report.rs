@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -18,7 +19,7 @@ use crate::owner_view::OwnerViews;
 use crate::progress::{Fact, Furthest, InTheRun, Landed, Progress, Sources, last_landed};
 use crate::records::Records;
 use crate::since::{Moved, Unchanged};
-use crate::told::{Scope, Told, told_in};
+use crate::told::{Pick, Scope, Told, told_in};
 use crate::tried::{Experiments, OnRecord, StillAsked, Tried};
 use crate::usage::{self, UsageOfGoals};
 use crate::work::opened;
@@ -28,6 +29,7 @@ const CAN_DO: &str = "What you can do now";
 const EVIDENCE: &str = "How we know";
 const UNCERTAIN: &str = "What remains uncertain";
 const DECISIONS: &str = "Decision needed";
+const PICKED: &str = "Picked without asking you";
 const MISUNDERSTOOD: &str = "What was misunderstood";
 const WANTED: &str = "What you wanted";
 const LANDED_SINCE: &str = "What landed since";
@@ -61,6 +63,7 @@ pub struct GoalReport {
     pub how_we_know: Known,
     pub what_remains_uncertain: Uncertain,
     pub decision_needed: Vec<Name>,
+    pub picked_without_asking: Vec<PickedFor>,
     pub usage: Option<Usage>,
 }
 
@@ -93,6 +96,13 @@ pub struct Works {
     pub state: Furthest,
     #[serde(serialize_with = "known_or_null")]
     pub recorded: Fact<Recorded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PickedFor {
+    pub issue: Name,
+    #[serde(serialize_with = "known_or_null")]
+    pub picked: Fact<Vec<Pick<FreeText>>>,
 }
 
 fn known_or_null<T: Serialize, S: Serializer>(
@@ -334,6 +344,34 @@ impl Recorded {
     }
 }
 
+struct ToldAtLanding {
+    landing: i64,
+    told: Fact<Told>,
+}
+
+impl ToldAtLanding {
+    fn recorded(&self, names: &Names<'_>, places: &Places) -> Fact<Recorded> {
+        self.told
+            .clone()
+            .map(|told| Recorded::of(&told, names, places), |why| why)
+    }
+
+    fn picked(self, names: &Names<'_>) -> Fact<Vec<Pick<FreeText>>> {
+        let told = match self.told {
+            Fact::Known(told) => told,
+            Fact::None => return Fact::None,
+            Fact::Unknown { why } => return Fact::Unknown { why },
+        };
+        told.picked.map_or(Fact::None, |picked| {
+            let spelled = picked.iter().map(|pick| Pick {
+                what: names.prose(&pick.what),
+                other_choice: names.prose(&pick.other_choice),
+            });
+            Fact::Known(spelled.collect())
+        })
+    }
+}
+
 struct Reading<'a> {
     conn: &'a Connection,
     listing: &'a Listing,
@@ -394,20 +432,24 @@ impl Reading<'_> {
         Experiments::of(records.filter(|record| belongs(record)), &self.names)
     }
 
-    fn recorded_for(&self, issue: &GoalIssue) -> Result<Fact<Recorded>, tracker::Error> {
+    fn told_at_landing(&self, issue: &GoalIssue) -> Result<Option<ToldAtLanding>, tracker::Error> {
         let Some((work, _)) = last_landed(&issue.units) else {
-            return Ok(Fact::None);
+            return Ok(None);
         };
         let Some(landing) = tracker::last_landing(self.conn, work.unit)? else {
-            return Ok(Fact::None);
+            return Ok(None);
         };
-        Ok(match told_in(self.conn, work.unit, landing.attempt) {
-            Ok(Some(told)) => Fact::Known(Recorded::of(&told, &self.names, self.places)),
+        let told = match told_in(self.conn, work.unit, landing.attempt) {
+            Ok(Some(told)) => Fact::Known(told),
             Ok(None) => Fact::None,
             Err(error) => Fact::Unknown {
                 why: self.names.prose(&error.to_string()),
             },
-        })
+        };
+        Ok(Some(ToldAtLanding {
+            landing: landing.effect,
+            told,
+        }))
     }
 
     fn report(&self, goal: &Goal) -> Result<GoalReport, tracker::Error> {
@@ -446,6 +488,7 @@ impl Reading<'_> {
                 unknown: self.unknowns_of_goal(goal, &name),
             },
             decision_needed: of_goal(&self.waiting.questions, &units),
+            picked_without_asking: Vec::new(),
             usage: self.usage.of(goal),
             what_you_asked_for: Asked {
                 goal: name,
@@ -456,13 +499,25 @@ impl Reading<'_> {
                     .map(|reason| names.prose(reason.as_str())),
             },
         };
+        let mut picked_at = Vec::new();
         for issue in &goal.issues {
             let name = names.name(
                 issue.title.as_ref().map(FreeText::as_str),
                 issue_id(issue.number),
             );
             let progress = Progress::of(&issue.url, &issue.units, self.sources, self.places);
-            let recorded = self.recorded_for(issue)?;
+            let at_landing = self.told_at_landing(issue)?;
+            let recorded = at_landing
+                .as_ref()
+                .map_or(Fact::None, |landed| landed.recorded(names, self.places));
+            if let Some(landed) = at_landing {
+                let landing = landed.landing;
+                let picked = PickedFor {
+                    issue: name.clone(),
+                    picked: landed.picked(names),
+                };
+                picked_at.push((landing, picked));
+            }
             for (transition, answered) in corrected_at.iter().zip(&mut report.corrections) {
                 if self.owner_views.landed_after(*transition, &issue.units) {
                     answered.landed_since.push(Works {
@@ -486,7 +541,7 @@ impl Reading<'_> {
             if let Some(why) = recorded.why_unknown() {
                 uncertain.unknown.push(Unsure {
                     about: name.clone(),
-                    what: "what its session recorded to try",
+                    what: "what its session recorded to try and what it picked",
                     why: why.clone(),
                 });
             }
@@ -523,6 +578,8 @@ impl Reading<'_> {
                 }
             }
         }
+        picked_at.sort_by_key(|(landing, _)| Reverse(*landing));
+        report.picked_without_asking = picked_at.into_iter().map(|(_, picked)| picked).collect();
         Ok(report)
     }
 }
@@ -671,6 +728,28 @@ impl Works {
             Fact::Unknown { why } => lines.push(format!("  Try: {}", unreadable(why))),
         }
         lines
+    }
+}
+
+impl PickedFor {
+    fn lines(&self) -> Vec<String> {
+        let said = match &self.picked {
+            Fact::Known(picked) if picked.is_empty() => String::from(": nothing"),
+            Fact::Known(_) => String::new(),
+            Fact::None => String::from(": not recorded"),
+            Fact::Unknown { why } => format!(": cannot tell. {}", why.brief()),
+        };
+        let picked = match &self.picked {
+            Fact::Known(picked) => picked.as_slice(),
+            Fact::None | Fact::Unknown { .. } => &[],
+        };
+        let picked = picked.iter().map(|pick| Pick {
+            what: pick.what.brief(),
+            other_choice: pick.other_choice.brief(),
+        });
+        std::iter::once(format!("- {}{said}", self.issue))
+            .chain(picked.map(|pick| format!("  - {pick}")))
+            .collect()
     }
 }
 
@@ -854,6 +933,10 @@ impl GoalReport {
     fn answer(&self) -> Vec<String> {
         let mut lines = vec![String::new(), self.what_you_asked_for.goal.to_string()];
         lines.extend(self.corrections.iter().flat_map(Answered::lines));
+        let picked = self.picked();
+        if !picked.is_empty() {
+            lines.extend(part(PICKED, picked, ""));
+        }
         let experiments = self.experiments();
         if !experiments.is_empty() {
             lines.extend(part(TRIED, experiments, ""));
@@ -865,6 +948,11 @@ impl GoalReport {
         }
         lines.extend(self.tokens_used());
         lines
+    }
+
+    fn picked(&self) -> Vec<String> {
+        let picked = self.picked_without_asking.iter();
+        picked.flat_map(PickedFor::lines).collect()
     }
 
     fn tokens_used(&self) -> Vec<String> {
@@ -923,6 +1011,7 @@ impl GoalReport {
             part(EVIDENCE, self.how_we_know.lines(), "Nothing to show yet"),
             part(UNCERTAIN, self.what_remains_uncertain.lines(), "Nothing"),
             part(DECISIONS, decisions.collect(), "None"),
+            part(PICKED, self.picked(), "Nothing has landed yet"),
             self.tokens_used(),
         ]
         .concat()

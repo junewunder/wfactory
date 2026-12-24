@@ -181,6 +181,7 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         })?;
     let given = Given {
         issue,
+        pictures: Vec::new(),
         corrections: None,
         case_gate: gate.map(case_gate),
         files_pieces_with: None,

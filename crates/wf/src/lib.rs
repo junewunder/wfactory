@@ -2,6 +2,7 @@
 
 mod awake;
 mod cache_view;
+mod changes;
 mod checks;
 mod cli;
 mod commands;
@@ -11,6 +12,7 @@ mod hand;
 mod install;
 mod issue_needs;
 mod job;
+mod like;
 mod logging;
 mod mcp;
 mod meant;

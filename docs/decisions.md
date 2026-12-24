@@ -330,6 +330,21 @@ Regular expressions are left out: a dialect git does not read, such as `\d`, fin
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
 
+### A record cites another by claim, and says how that record holds it
+
+A parent that quotes its child's file would turn what the child inferred into something observed.
+So a record is no evidence for an observed claim, and a citation copies the claim's words and names it observed, absent or inferred, which the check compares.
+It names the commit the record landed at, since a later answer to the same question may differ.
+Searches leave records out: each holds the text it looked for, so one answer would make the next claim of absence fail.
+
+### Whether a record leaves out a smaller question is checked apart from whether it holds
+
+A record cannot show what its question was split into, nor that one part got stuck: no file landed for that part.
+The program knows both from its wait and hands them to a second check, so a valid record that hides a gap does not land.
+That two claims contradict each other no program can tell.
+The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
+Whoever asks the question splits it, in the payload, so a replay files the same units.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -801,6 +816,14 @@ One factory's model of its work is a table of characters and moves, another's a 
 `Factory::command` adds the factory's own subcommands beside the built-in ones, and `Factory::every` runs its code on a schedule, which reads the project's state and files units by key.
 A `Planner` trait waits until two planners show what they share.
 
+### An estimate plays the queue many times, and a unit's lane is free before the unit is done
+
+Adding up the middle lengths of what stands before a unit gives no spread, and adding up the long ones gives a time almost nothing would reach.
+The draws come from each unit's id, so asking twice about the same state gives one answer.
+No lane is held through a unit's waits and landing, which were half the length of this factory's own units.
+Counted as lane time, they would put the end of a long queue about twice as far away.
+A unit of a kind too rare to judge still takes a lane, so leaving it out would promise those behind it a lane they will not get.
+
 ### Work nests by child unit, never by helpers inside a session
 
 Chosen by the owner.
@@ -820,6 +843,13 @@ Ids are checked before the first write, or a mistyped one could mean one of the 
 
 Dropping work is the owner's call, unit by unit: a parent dropped by mistake must not take children an hour from landing with it.
 `tracker park` and `tracker drop` name the children left open instead.
+
+### Work is done again as a new unit, and an earlier unit is the template
+
+Done and dropped stay final: reopening one would mix a second piece of work into the attempts, candidates and landing of the first.
+Nothing keeps templates, which would be a second description of work to hold in step with the units made from it.
+A key stays behind because it names one piece of work, and the starting commit because the branch has moved since.
+A unit made from a GitHub issue is not copied: its key is what claims the issue across machines, so a copy without it could work an issue another machine holds.
 
 ### A lane stops only by being killed
 
@@ -1188,6 +1218,14 @@ A look with no answer ends the launch: a stall that long cannot be told from a m
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
 
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
+
 ### A read of the service manager is asked twice, the second time for longer
 
 A read changes nothing, so asking again is safe, and a short first try finds a call that was lost.
@@ -1296,6 +1334,17 @@ A copy of the running image survives both a rebuild during `up` and deletion of 
 A session that outlives its lane can still call that copy to submit or start its tools.
 The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room.
 The keeper service still needs its copy after `down` for the next login.
+
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought, so additions need none.
+A new enum variant does, since a factory may match them all.
+A type wf hands out unexported counts too, but may move or gain members.
+Types are told apart by origin: several share a last name, and `?` needs a conversion from exactly one.
+The comparison is with the merge base, because a listing regenerated in the same change would hide a break.
+A note names each broken item, or it would excuse a second.
+No gate sees a rule changed behind the same signature: its author adds a note unasked.
+The number ends the version line: builds in use read what precedes it.
 
 ### Installing an older wf build does not take a migration back
 
@@ -1481,6 +1530,15 @@ So the record opens with each reserved choice and the owner's later words, whole
 It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below.
 A comment between two of the owner's counts as an earlier proposal, since the first may only be a question.
 The body is listed there too, for its options on that choice and not for the rest of what it asks.
+
+### A picture is fetched only from GitHub's own hosts, and matched by its upload's id
+
+Fetching any address in an issue would let its author make the machine call it.
+So wf takes an address only from GitHub's rendered text, only on the two hosts GitHub serves uploads from, and follows no redirect.
+The id in the trusted text and in that address must agree, so an edit made in between adds no picture.
+The address opens a private picture for some minutes, so it stays out of the journal, the log and the process list.
+A picture that cannot be had is left out and the session told so, because the text may be enough.
+The bytes are kept beside the store, which is copied whole before each move to another build.
 
 ### Two gatherings are compared by their texts
 
@@ -1741,6 +1799,16 @@ A resolver is written for a lane, where the pull request is checked out and the 
 The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first.
 A resolver that fails leaves its pull request to a lane rather than ending the round.
 One GitHub already calls conflicting stays with its lane, which may be pushing to it.
+
+### A stack says which heads it checks in refs that run out
+
+GitHub can start to call a pull request conflicting after the stack lander settled it, and a lane that then pushed a merge threw a passed check away.
+A commit status costs an API call for each pull request, and one a dead lander left pending would hide a failed check.
+One push names every head of the stack.
+The refs run out because nobody can take back what a dead machine said.
+A wrong clock costs only a check or a delay.
+A unit looks again as it resumes, since a lane may take it long after it was told.
+Given up: a repair already under way when a check begins still pushes.
 
 ### An entry in a list is known by its name, not by its place
 
@@ -2017,3 +2085,16 @@ The questions and stuck units also change as the owner acts on them.
 So the summary is a file written at the end, and never worked out later from the store.
 When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none.
 An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.
+
+### The status page takes markup and text through two functions, and tells the browser to load nothing
+
+A title can come from an issue somebody else wrote, and the page opens in the owner's browser.
+Escaping at each place a title is shown fails at the one place that forgets.
+So the function for markup takes only `&'static str`, and everything read from the store has one way in, which escapes it.
+The page's content policy is a second guard: markup that got through all the same could still run or load nothing.
+
+### A page of titles leaves out a question's options and a stuck unit's cause
+
+`--titles-only` is for a page that goes where others can read it.
+An option says what would change, and a program names its causes, so both can tell what the title does not.
+The page keeps titles, ids, times, states and the names of lanes, steps, checks and faults.
