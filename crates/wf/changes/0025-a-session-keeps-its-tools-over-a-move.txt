@@ -1,0 +1,3 @@
+What changed: A session or review in a lane keeps its tools when up moves the run to a wf build with a newer store, and one whose tool server died is resumed once in the same attempt. Transcript has the new field lost_tools: true when the last call to a wf tool found its server gone.
+
+What to do: Nothing for ClaudeCode and Codex. A factory with a Worker of its own that speaks MCP and can continue a conversation sets lost_tools in read to have such a session resumed. One that builds a Transcript with every field named adds it, or ends with `..Transcript::default()`. A session begun by a wf build from before this change loses its tools at the move once more, and the lane then resumes it.

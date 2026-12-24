@@ -53,6 +53,7 @@ mod lander;
 mod lander_of;
 mod landing_watch;
 mod look_outside;
+mod lost_tools;
 mod measure;
 mod missing_program;
 mod name_pattern;
@@ -227,6 +228,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::last_landing_of_any;
 pub use crate::look_outside::{FoundOutside, LookOutside};
+pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
