@@ -15,6 +15,7 @@ use crate::output::Render;
 
 pub const MCP_JSON: &str = ".mcp.json";
 pub const MCP_SERVER: &str = "wf";
+pub const SHIM_DIR: &str = ".local/bin";
 pub const SHIM_MARK: &str = "# a wf factory's shim, written by its install command:";
 pub const LAUNCHER: &str = "mcp.sh";
 pub const LAUNCHER_MARK: &str = "# a wf factory's MCP launcher, written by its mcp --install:";
@@ -96,6 +97,13 @@ impl Install {
 
     fn is_own_shim(&self, text: &str) -> bool {
         text.lines().nth(1) == Some(&format!("{SHIM_MARK} {}", self.name))
+    }
+
+    pub fn shim_in(&self, dir: &Path) -> Option<PathBuf> {
+        let path = dir.join(&self.name);
+        let text = std::fs::read(&path).ok()?;
+        self.is_own_shim(&String::from_utf8_lossy(&text))
+            .then_some(path)
     }
 
     pub fn install_shim(

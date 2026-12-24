@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::{
     ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, HeldPeak, InLine,
     InstallError, Installed, JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os,
-    Promised, Reserved, Service, StartError, Unreachable, WithFiles, fence_refusal,
+    Promised, Reserved, Service, StartError, TimedCommand, Unreachable, WithFiles, fence_refusal,
     systemd_unit_env, systemd_unit_text,
 };
 
@@ -26,6 +26,8 @@ pub enum Call {
     InstallService(Service),
     ServiceEnv(JobName),
     StartService { name: JobName, restart: bool },
+    SetTimer(TimedCommand),
+    RemoveTimer(JobName),
     ManagerAnswers,
     Lingering,
     Promised,
@@ -85,6 +87,7 @@ struct Script {
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
+    timers: BTreeMap<JobName, TimedCommand>,
     lingering: Option<Lingering>,
     other_factories_unnamed: bool,
 }
@@ -109,6 +112,7 @@ impl Default for Script {
             peaks: BTreeMap::new(),
             with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
+            timers: BTreeMap::new(),
             lingering: None,
             other_factories_unnamed: false,
             started: BTreeMap::new(),
@@ -284,6 +288,10 @@ impl Scripted {
                 _ => None,
             })
             .collect()
+    }
+
+    pub fn timers(&self) -> Vec<TimedCommand> {
+        self.script().timers.values().cloned().collect()
     }
 
     pub fn stops(&self) -> Vec<JobName> {
@@ -476,6 +484,24 @@ impl Os for Scripted {
         };
         drop(self.record(call.clone())?);
         self.service_refusal(&call)
+    }
+
+    fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
+        let call = Call::SetTimer(timed.clone());
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)?;
+        self.script()
+            .timers
+            .insert(timed.name.clone(), timed.clone());
+        Ok(())
+    }
+
+    fn remove_timer(&self, name: &JobName) -> Result<(), InstallError> {
+        let call = Call::RemoveTimer(name.clone());
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)?;
+        self.script().timers.remove(name);
+        Ok(())
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {

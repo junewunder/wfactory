@@ -34,7 +34,9 @@ const UNIT_TWO: UnitId = UnitId(2);
 const SPELLED: [&str; 4] = ["1", KEY, "o/r#2", "issue:2"];
 const U: &str = "<the unit>";
 
-const NUMBERS_THAT_NAME_NO_UNIT: [(&str, &str); 17] = [
+const NUMBERS_THAT_NAME_NO_UNIT: &[(&str, &str)] = &[
+    ("at cancel", "id"),
+    ("at run", "id"),
     ("grant", "run"),
     ("job observe", "id"),
     ("job show", "id"),

@@ -4,7 +4,8 @@ use strum::{Display, EnumIter};
 
 use crate::{
     Error, Exemption, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR,
-    Question, Run, STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
+    PlannedCommand, Question, Run, STACK_LANDER_ACTOR, TIMER_ACTOR, TRACKER_ACTOR, Unit, UnitId,
+    lane_of_holder, load,
 };
 
 pub const OWNER_ACTED_EVENT: &str = "owner.acted";
@@ -32,6 +33,8 @@ pub enum OwnerAction {
     EndGoalLane,
     Exempt,
     Unexempt,
+    PlanCommand,
+    CancelPlannedCommand,
     SetMachineLimit,
     UnsetMachineLimit,
 }
@@ -88,6 +91,7 @@ pub(crate) fn is_part_of_wf(actor: &str) -> bool {
         STACK_LANDER_ACTOR,
         KEEPER_ACTOR,
         FACTORY_ACTOR,
+        TIMER_ACTOR,
     ]
     .contains(&actor)
         || lane_of_holder(actor).is_some()
@@ -135,6 +139,7 @@ pub(crate) enum Stood<'a> {
         after: &'a GoalLane,
     },
     Exemption(&'a Exemption),
+    PlannedCommand(&'a PlannedCommand),
     MachineLimit(&'a LimitChanged),
 }
 
@@ -168,8 +173,8 @@ pub(crate) fn log_owner_action(
             .collect::<Vec<_>>()
             .join(" ")
     });
-    let (mut unit, mut question, mut run, mut goal_lane, mut exemption) =
-        (None, None, None, None, None);
+    let (mut unit, mut question, mut run, mut goal_lane, mut exemption, mut planned) =
+        (None, None, None, None, None, None);
     let mut machine_limit = None;
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
@@ -177,6 +182,7 @@ pub(crate) fn log_owner_action(
         Stood::Run { before, after } => run = Some((*before, *after)),
         Stood::GoalLane { before, after } => goal_lane = Some((*before, *after)),
         Stood::Exemption(stood) => exemption = Some(*stood),
+        Stood::PlannedCommand(stood) => planned = Some(*stood),
         Stood::MachineLimit(changed) => machine_limit = Some(*changed),
     }
     let goal_before = goal_lane.and_then(|(before, _)| before);
@@ -218,6 +224,9 @@ pub(crate) fn log_owner_action(
         reading = goal_after
             .and_then(|lane| lane.latest_reading.as_ref())
             .map(|reading| reading.value),
+        planned_command = planned.map(|planned| planned.id),
+        command = planned.map(|planned| planned.words.join(" ")),
+        planned_for = planned.map(|planned| planned.at.to_string()),
         limit = machine_limit.map(|changed| changed.limit.as_str()),
         limit_before = machine_limit.and_then(|changed| changed.before.as_deref()),
         limit_after = machine_limit.and_then(|changed| changed.after.as_deref()),

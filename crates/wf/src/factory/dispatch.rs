@@ -16,6 +16,7 @@ use crate::schedule::OwnCommand;
 impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
+        self = self.with_planned_variables(|name| std::env::var(name).ok());
         if let Err(refused) = self.checked_queue_cap() {
             output::error(&anyhow::anyhow!(refused));
             return ExitCode::FAILURE;
@@ -186,6 +187,9 @@ impl Factory {
                     self.goal_lane(command, &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::At(args) => crate::run(&cli.global, "at", |state_dir, _, out| {
+                self.at(args, &acting, state_dir, out)
+            }),
             FactoryCommand::Grant(args) => {
                 crate::run(&cli.global, "grant", |state_dir, clock, out| {
                     grant(args, &acting, state_dir, clock, out)

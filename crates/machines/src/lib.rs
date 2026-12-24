@@ -116,6 +116,7 @@ machines! {
     pub mod folder_wait;
     pub mod agent_call;
     pub mod look;
+    pub mod planned_command;
 }
 
 #[cfg(test)]

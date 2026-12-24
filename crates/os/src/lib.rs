@@ -34,6 +34,7 @@ mod scripted;
 mod service;
 mod show;
 mod systemd;
+mod timer;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -108,6 +109,7 @@ pub use crate::systemd::{
     DEFAULT_LIMIT, OOM_SCORE_ADJUST, SANDBOX_PROPERTIES, SETUP_EXIT_CODES, STOP_TIMED_OUT_KILLS,
     Systemd, start_args,
 };
+pub use crate::timer::{TimedCommand, timed_service_text, timer_unit, timer_unit_text};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {
@@ -269,6 +271,19 @@ pub trait Os {
         Err(Unreachable {
             why: format!("{SERVICES_UNSUPPORTED}: cannot {verb} {name}"),
         })
+    }
+    fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!(
+                "{SERVICES_UNSUPPORTED}: cannot set the timer {}",
+                timed.name
+            ),
+        }))
+    }
+    fn remove_timer(&self, name: &JobName) -> Result<(), InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            why: format!("{SERVICES_UNSUPPORTED}: cannot remove the timer {name}"),
+        }))
     }
     fn lingering(&self) -> Lingering {
         Lingering::Unknown {

@@ -1,0 +1,125 @@
+use std::path::{Path, PathBuf};
+
+use machines::planned_command::State;
+use os::Lingering;
+use serde::Serialize;
+use tracker::PlannedCommand;
+
+use super::sign_ins::local_time;
+use crate::output::Render;
+
+pub const PLANNED_OUTPUT_DIR: &str = "planned";
+
+pub fn planned_output(state_dir: &Path, id: i64) -> PathBuf {
+    state_dir.join(PLANNED_OUTPUT_DIR).join(format!("{id}.out"))
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlannedLine {
+    #[serde(flatten)]
+    pub command: PlannedCommand,
+    pub output: PathBuf,
+    pub lingering: Lingering,
+}
+
+impl Render for PlannedLine {
+    fn human(&self) -> String {
+        let command = &self.command;
+        let mut text = format!(
+            "planned command {}: {} runs at {}\nits output goes to {}",
+            command.id,
+            lane::shell_join(&command.words),
+            local_time(command.at),
+            self.output.display()
+        );
+        match &self.lingering {
+            Lingering::On => {}
+            Lingering::Off => text.push_str("\nwarning: lingering is off for this user, so it does not run while you are logged out: loginctl enable-linger turns it on"),
+            Lingering::Unknown { why } => text.push_str(&format!("\nwarning: whether it runs while you are logged out is unknown, since wf cannot read whether lingering is on ({why}): if it is off, loginctl enable-linger turns it on")),
+        }
+        text
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct PlannedMoved(pub PlannedCommand);
+
+impl Render for PlannedMoved {
+    fn human(&self) -> String {
+        let command = &self.0;
+        format!(
+            "planned command {} ({}) is {}{}",
+            command.id,
+            lane::shell_join(&command.words),
+            command.state,
+            because(command)
+        )
+    }
+}
+
+fn because(command: &PlannedCommand) -> String {
+    command
+        .ended_because
+        .as_deref()
+        .filter(|why| !why.is_empty())
+        .map(|why| format!(": {}", one_line(why)))
+        .unwrap_or_default()
+}
+
+fn one_line(text: &str) -> String {
+    text.replace('\n', " ⏎ ")
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListedCommand {
+    #[serde(flatten)]
+    pub command: PlannedCommand,
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
+pub struct PlannedTable(pub Vec<ListedCommand>);
+
+impl Render for PlannedTable {
+    fn human(&self) -> String {
+        if self.0.is_empty() {
+            return String::from("no command is planned");
+        }
+        let mut rows = vec![["ID", "AT", "STATE", "BY", "COMMAND", "WHY"].map(String::from)];
+        rows.extend(self.0.iter().map(|ListedCommand { command, .. }| {
+            [
+                command.id.to_string(),
+                local_time(command.at),
+                command.state.to_string(),
+                command.planned_by.clone(),
+                lane::shell_join(&command.words),
+                one_line(&command.why),
+            ]
+        }));
+        let ends = self
+            .0
+            .iter()
+            .filter_map(|ListedCommand { command, output }| {
+                let ended_at = command.ended_at?;
+                let ended_by = match (command.state, &command.ended_by) {
+                    (State::Cancelled, Some(by)) => format!(" by {by}"),
+                    _ => String::new(),
+                };
+                let output = output
+                    .as_ref()
+                    .map(|output| format!("; output: {}", output.display()))
+                    .unwrap_or_default();
+                Some(format!(
+                    "\n{} {} at {}{ended_by}{}{output}",
+                    command.id,
+                    command.state,
+                    local_time(ended_at),
+                    because(command)
+                ))
+            });
+        let table = crate::commands::table(&rows);
+        format!("{}{}", table.trim_end(), ends.collect::<String>())
+    }
+}
