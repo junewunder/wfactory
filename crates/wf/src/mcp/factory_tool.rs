@@ -42,6 +42,8 @@ pub struct SessionTool {
 #[derive(Debug, Clone, Copy)]
 pub struct Checkout<'a> {
     pub root: &'a Path,
+    pub gh: &'a lane::Gh,
+    pub state_dir: &'a Path,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,15 +127,14 @@ impl Server<'_> {
                     )
                 },
             ),
-            (ToolFn::Anywhere(call), Served::Lane(scope)) => call(
+            (ToolFn::Anywhere(call), session) => call(
                 &Checkout {
-                    root: &scope.workspace,
-                },
-                arguments,
-            ),
-            (ToolFn::Anywhere(call), Served::Owner(owner)) => call(
-                &Checkout {
-                    root: &owner.scope.checkout,
+                    root: match session {
+                        Served::Lane(scope) => &scope.workspace,
+                        Served::Owner(owner) => &owner.scope.checkout,
+                    },
+                    gh: &self.gh,
+                    state_dir: &self.state_dir,
                 },
                 arguments,
             ),

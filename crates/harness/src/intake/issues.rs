@@ -45,6 +45,12 @@ impl Filed {
     pub fn shown(&self) -> String {
         format!("{} (#{})", self.title, self.number)
     }
+
+    pub fn says(&self, words: &str) -> bool {
+        let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = self.body.as_deref().unwrap_or_default();
+        one_line(body).contains(&one_line(words))
+    }
 }
 
 impl Issues<'_> {

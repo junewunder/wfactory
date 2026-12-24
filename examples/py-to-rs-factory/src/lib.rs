@@ -40,7 +40,7 @@ pub use rulings::{
 };
 pub use settings::{Inputs, Limits, SETTINGS, Settings};
 pub use shrink::{SearchEnd, Shrinker, Shrunk};
-pub use source::{Described, Library};
+pub use source::{Described, Library, ReadOnce};
 pub use standing::{Changed, Standing};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

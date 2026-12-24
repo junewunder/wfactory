@@ -808,7 +808,7 @@ impl WorkForLanes {
         let rate = self.dry.claimed_an_hour;
         match self.dry.at {
             Some(at) if self.dry.takeable > 0 => format!(
-                "; at {rate:.1} claimed an hour the last goes at {}",
+                "; at the {rate:.1} an hour this machine's lanes claimed, the last goes at {}, or sooner if lanes elsewhere take the same label",
                 at.to_zoned_datetime(TimeZone::system())
                     .strftime("%Y-%m-%d %H:%M")
             ),

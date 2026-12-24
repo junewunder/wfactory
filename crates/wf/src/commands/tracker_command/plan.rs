@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::Context;
@@ -9,6 +9,7 @@ use super::add::{Start, pin_start, resolve_start};
 use super::needs::refuse_unregistered_probes;
 use crate::commands::{Call, FactoryKnows};
 use crate::output::Render;
+use crate::unit_name::UnitName;
 
 pub(super) fn add_plan(file: &Path, dry_run: bool, call: Call<'_>) -> anyhow::Result<()> {
     let (units, starts) = planned(file, dry_run, call)
@@ -50,6 +51,7 @@ fn planned(
         !plan.is_empty(),
         "it holds no units: write one JSON object a line, such as {{\"title\":\"Write the API\"}}"
     );
+    name_units(&mut plan, call)?;
     let units = call.tracker(|tracker| {
         if dry_run {
             tracker.preview_plan(&plan, call.now)
@@ -58,6 +60,30 @@ fn planned(
         }
     })?;
     Ok((units, starts))
+}
+
+fn name_units(plan: &mut [PlanEntry], call: Call<'_>) -> anyhow::Result<()> {
+    let entries: BTreeSet<String> = plan.iter().filter_map(|entry| entry.name.clone()).collect();
+    for entry in plan {
+        let line = entry.line;
+        for need in &mut entry.needs {
+            let PlanNeed::Entry(text) = need else {
+                continue;
+            };
+            if entries.contains(text) {
+                continue;
+            }
+            let Ok(name) = text.parse::<UnitName>() else {
+                continue;
+            };
+            match call.unit(&name) {
+                Ok(id) => *need = PlanNeed::Thing(On::Unit(id)),
+                Err(_) if name.is_any_key() => {}
+                Err(refused) => return Err(refused.context(format!("line {line}"))),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_entry(

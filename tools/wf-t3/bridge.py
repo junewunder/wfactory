@@ -668,7 +668,7 @@ tools = [
     tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.'),
     tool('overseer_status', 'Every machine\'s run, lanes, lanes for one goal, counts, what waits on the owner and how its last hours compare with the day before (trend), for check-ins. Changes nothing.'),
     tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
-    tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
+    tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. A unit is its id, its key, OWNER/REPO#N or issue:N; a plain number is always a unit id, never an issue. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
          dict(args={'type': 'array', 'items': string, 'minItems': 1}, why=string, machine=string), ['args', 'why'])]
 
 

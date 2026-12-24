@@ -262,6 +262,33 @@ fn a_kinds_sessions_calls_and_tools_are_counted_per_session_by_its_job() {
 }
 
 #[test]
+fn a_log_of_whole_commands_and_one_of_cut_commands_report_the_same() {
+    let command = [
+        String::from("claude"),
+        "Greet the world. ".repeat(4_000),
+        String::from("--model"),
+    ];
+    let [whole, cut] = [format!("{command:?}"), os::logged_argv(&command)].map(|argv| {
+        let temp = fixture();
+        let log = rusqlite::Connection::open(temp.path().join("log.db")).unwrap();
+        for (name, fields) in [
+            ("job.launched", json!({"id": 10, "argv": argv})),
+            ("os.run", json!({"command": argv, "code": 0, "took_ms": 9})),
+        ] {
+            log.execute(
+                "INSERT INTO event (at, level, target, name, span, invocation, fields)
+                 SELECT max(at), 'INFO', 'fixture', ?1, NULL, 'fixture', ?2 FROM event",
+                [name, &fields.to_string()],
+            )
+            .unwrap();
+        }
+        report(temp.path(), &[])
+    });
+    assert_eq!(kind(&whole, "fix")["sessions"], 3);
+    assert_eq!(whole, cut);
+}
+
+#[test]
 fn calls_before_the_first_edit_count_a_session_without_one_whole() {
     let temp = fixture();
     let fix = kind(&report(temp.path(), &[]), "fix").clone();

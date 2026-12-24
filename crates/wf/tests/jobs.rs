@@ -737,6 +737,62 @@ fn real_jobs_come_and_go_unseen_by_a_test_whose_own_jobs_wait_for_each_other() {
 }
 
 #[test]
+fn a_job_that_waits_for_a_slot_starts_once_another_factory_raises_the_slots_limit() {
+    let machine = StandInMachine::with_one_place();
+    let world = tempfile::tempdir().unwrap();
+    let [mut first, mut second] = [Factory::new(), Factory::new()];
+    let start = machine.command(world.path(), &first, &START);
+    let (first_id, _) = machine.takes_the_place(&mut first, start);
+    let waiting = machine
+        .command(world.path(), &second, &START)
+        .args(["--wait", "1m", "--poll", "200ms", "--slot", &machine.slot])
+        .args(["--", "sleep", "60"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("the second start to wait for the first", || {
+        let room = machine
+            .command(world.path(), &second, &["--json", "job", "room"])
+            .output()
+            .unwrap();
+        (json(&room)["waiting"].as_array()?.len() == 1).then_some(())
+    });
+    let limit = format!("slots.{}", machine.slot);
+    let set = |capacity: &str| {
+        let set = machine
+            .command(
+                world.path(),
+                &first,
+                &["machine", "set", &limit, capacity, "--note", "two fit"],
+            )
+            .output()
+            .unwrap();
+        assert!(set.status.success(), "{set:?}");
+    };
+    set("2");
+    let waited = waiting.wait_with_output().unwrap();
+    assert!(waited.status.success(), "{waited:?}");
+    second
+        .started
+        .push(json(&waited)["id"].as_i64().unwrap().to_string());
+
+    set("1");
+    let shown = machine
+        .command(world.path(), &second, &["--json", "machine", "show"])
+        .output()
+        .unwrap();
+    let shown = json(&shown);
+    assert_eq!(
+        (&shown["limits"][0]["value"], &shown["limits"][0]["in_use"]),
+        (&Value::from(1), &Value::from(2)),
+        "a lower limit stops no job: {shown}"
+    );
+    let first_job = json(&first.run(&["--json", "job", "show", &first_id]));
+    assert!(first_job["job"]["ended_at"].is_null(), "{first_job}");
+}
+
+#[test]
 fn a_job_told_of_a_folder_that_is_none_is_refused_instead_of_counted_nowhere() {
     let machine = StandInMachine::with_one_place();
     let factory = Factory::new();

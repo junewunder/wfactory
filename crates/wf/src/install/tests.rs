@@ -99,15 +99,21 @@ fn the_shim_outside_a_checkout_of_the_repo_says_so() {
     assert!(said.contains("has no harness/Cargo.toml"), "{said}");
 }
 
+fn a_path_with_only(dir: &Path, programs: &[&str]) -> std::path::PathBuf {
+    let only = dir.join("only");
+    std::fs::create_dir_all(&only).unwrap();
+    for program in programs {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|entry| entry.join(program))
+            .find(|found| found.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(found, only.join(program)).unwrap();
+    }
+    only
+}
+
 fn a_path_with_git_and_no_cargo(dir: &Path) -> std::path::PathBuf {
-    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|entry| entry.join("git"))
-        .find(|git| git.is_file())
-        .unwrap();
-    let only_git = dir.join("only-git");
-    std::fs::create_dir_all(&only_git).unwrap();
-    std::os::unix::fs::symlink(git, only_git.join("git")).unwrap();
-    only_git
+    a_path_with_only(dir, &["git"])
 }
 
 #[test]
@@ -264,7 +270,7 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
             "other": 1,
             "mcpServers": {
                 "zed": {"command": "z"},
-                "wf": {"command": "sh", "args": ["harness/mcp.sh"]}
+                "wf": gbaa().mcp_entry()
             }
         })
     );
@@ -279,6 +285,26 @@ fn mcp_install_writes_a_relative_entry_and_keeps_other_servers() {
         std::fs::read_to_string(dir.path().join(MCP_JSON)).unwrap(),
         text
     );
+}
+
+#[test]
+fn the_entry_that_started_only_from_the_top_is_drift_that_mcp_install_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    gbaa().write_mcp_json(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join(MCP_JSON),
+        r#"{"mcpServers": {"wf": {"command": "sh", "args": ["harness/mcp.sh"]}}}"#,
+    )
+    .unwrap();
+    let drift = gbaa().mcp_json_drift(dir.path()).unwrap();
+    assert_eq!(drift.found, Found::Differs);
+    assert!(drift.line().contains("run `gbaa mcp --install`"));
+    assert_eq!(
+        gbaa().write_mcp_json(dir.path()).unwrap().done,
+        Written::Updated
+    );
+    assert_eq!(gbaa().mcp_json_drift(dir.path()), None);
 }
 
 #[test]
@@ -527,12 +553,16 @@ impl Launched {
     }
 
     fn launch(&self, checkout: &Path) -> std::process::Child {
-        let entry = gbaa().mcp_entry();
         let path = format!(
             "{}:{}",
             self.dir.path().join("bin").display(),
             std::env::var("PATH").unwrap()
         );
+        self.launch_with(checkout, path.as_ref())
+    }
+
+    fn launch_with(&self, checkout: &Path, path: &std::ffi::OsStr) -> std::process::Child {
+        let entry = gbaa().mcp_entry();
         Command::new(entry["command"].as_str().unwrap())
             .args(
                 entry["args"]
@@ -561,12 +591,23 @@ impl Launched {
     }
 
     fn client(&self) -> Client {
-        let mut child = self.launch(&self.main());
-        Client {
-            to: child.stdin.take(),
-            from: std::io::BufReader::new(child.stdout.take().unwrap()),
-            child,
+        Client::of(self.launch(&self.main()))
+    }
+
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        let mut folders = vec![self.main()];
+        let mut files = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                }
+                files.push(path);
+            }
         }
+        files.sort();
+        files
     }
 }
 
@@ -577,6 +618,14 @@ struct Client {
 }
 
 impl Client {
+    fn of(mut child: std::process::Child) -> Client {
+        Client {
+            to: child.stdin.take(),
+            from: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+
     fn send(&mut self, messages: &[Value]) {
         let lines: String = messages.iter().map(|sent| format!("{sent}\n")).collect();
         std::io::Write::write_all(self.to.as_mut().unwrap(), lines.as_bytes()).unwrap();
@@ -641,6 +690,95 @@ fn the_launcher_starts_a_runs_copy_or_a_release_build_without_cargo() {
     assert_eq!(launched.starts(&launched.main()), heard(RELEASE));
     launched.built(CRATES_RELEASE, OPENS, 1);
     assert_eq!(launched.starts(&launched.main()), heard(CRATES_RELEASE));
+}
+
+fn two_folders_down(checkout: &Path) -> std::path::PathBuf {
+    let below = checkout.join("packages/a package");
+    std::fs::create_dir_all(&below).unwrap();
+    below
+}
+
+#[test]
+fn the_entry_serves_from_its_own_checkout_at_the_top_two_folders_down_and_in_a_worktree() {
+    let launched = Launched::new();
+    launched.git(&["worktree", "add", "-q", "-b", "tree", "../a tree"]);
+    let tree = launched.dir.path().join("a tree");
+    let serves_from_its_top = "[ \"$1\" = job ] && exit 0\npwd";
+    let of_the_tree = "../a tree/target/release/gbaa-factory";
+    launched.built(RELEASE, serves_from_its_top, 0);
+    launched.built(of_the_tree, serves_from_its_top, 9);
+    for (checkout, build) in [(launched.main(), RELEASE), (tree, of_the_tree)] {
+        let top = checkout.canonicalize().unwrap();
+        for folder in [checkout.clone(), two_folders_down(&checkout)] {
+            assert_eq!(
+                launched.starts(&folder),
+                (
+                    format!("{}\n{build} mcp heard hello\n", top.display()),
+                    String::new()
+                ),
+                "{}",
+                folder.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_session_two_folders_down_with_no_build_gets_one_made_at_the_top() {
+    let launched = Launched::new();
+    let below = two_folders_down(&launched.main());
+    let mut client = Client::of(launched.launch(&below));
+    client.initialize();
+    launched.set("may-end");
+    client.hears_that_the_tools_changed();
+    let listed = request(1, "tools/list", json!({}));
+    client.send(std::slice::from_ref(&listed));
+    assert_eq!(client.hear(), listed);
+    client.closes();
+    assert!(launched.main().join(RELEASE).exists());
+    assert_eq!(std::fs::read_dir(below).unwrap().count(), 0);
+}
+
+#[test]
+fn the_launcher_works_at_its_checkouts_top_whatever_folder_it_is_started_in() {
+    let launched = Launched::new();
+    launched.built(RELEASE, OPENS, 0);
+    let main = launched.main();
+    for (folder, launcher) in [
+        (main.clone(), "harness/mcp.sh"),
+        (main.join("harness"), "mcp.sh"),
+        (launched.dir.path().join("bin"), "../a main/harness/mcp.sh"),
+    ] {
+        let mut child = Command::new("sh")
+            .arg(launcher)
+            .current_dir(folder)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
+        let ran = child.wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8(ran.stdout).unwrap(),
+            format!("{RELEASE} mcp heard hello\n"),
+            "{launcher}"
+        );
+    }
+}
+
+#[test]
+fn outside_a_git_checkout_the_entry_fails_with_one_line() {
+    let launched = Launched::new();
+    let ran = launched
+        .launch(&launched.dir.path().join("bin"))
+        .wait_with_output()
+        .unwrap();
+    assert!(!ran.status.success());
+    assert_eq!(String::from_utf8(ran.stdout).unwrap(), "");
+    assert_eq!(
+        String::from_utf8(ran.stderr).unwrap(),
+        "gbaa: its harness did not start: git finds no checkout around this folder\n"
+    );
 }
 
 #[test]
@@ -740,6 +878,64 @@ fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every
     }
     client.closes();
     assert_eq!(launched.cargo_ran(), ["build", "run"]);
+}
+
+#[test]
+fn with_no_build_and_no_cargo_a_session_hears_what_is_missing_and_the_next_start_with_a_build_is_the_server()
+ {
+    let launched = Launched::new();
+    let path = a_path_with_only(
+        launched.dir.path(),
+        &["sh", "git", "dirname", "ls", "awk", "rm"],
+    );
+    let before = launched.files();
+    for version in ["2024-11-05", "2025-06-18", "2099-01-01"] {
+        let mut client = Client::of(launched.launch_with(&launched.main(), path.as_ref()));
+        client.send(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": "first \"one\"",
+                "method": "initialize",
+                "params": {"protocolVersion": version, "capabilities": {}},
+            }),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            request(7, "tools/list", json!({})),
+            request(8, "resources/list", json!({})),
+        ]);
+        let started = client.hear();
+        assert_eq!(started["id"], "first \"one\"");
+        assert_eq!(started["result"]["protocolVersion"], version);
+        let told = started["result"]["instructions"].as_str().unwrap();
+        for part in [
+            "This repository has a harness, gbaa,",
+            "checks, jobs, guides and guards",
+            "no cargo on the PATH",
+            "Ask the person first",
+            "install a Rust toolchain with `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`",
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        assert!(told.split(". ").count() <= 3, "{told}");
+        assert_eq!(
+            client.hear(),
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"tools": []}})
+        );
+        let refused = client.hear();
+        assert_eq!(refused["id"], 8);
+        assert_eq!(refused["error"]["code"], crate::mcp::METHOD_NOT_FOUND);
+        client.closes();
+    }
+    assert_eq!(launched.files(), before);
+    assert_eq!(launched.cargo_ran(), Vec::<String>::new());
+
+    launched.built(RELEASE, OPENS, 0);
+    let mut child = launched.launch_with(&launched.main(), path.as_ref());
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
+    let ran = child.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        format!("{RELEASE} mcp heard hello\n")
+    );
 }
 
 #[test]

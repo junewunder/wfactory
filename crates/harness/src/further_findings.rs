@@ -1,0 +1,92 @@
+use std::path::Path;
+
+use wf::anyhow::Result;
+use wf::{Cx, Gh, IssueRef, UnitId, as_one_list};
+
+use crate::intake::issues::Issues;
+use crate::intake::voice::Named;
+use crate::observed::Hidden;
+
+pub const GATHERED: &str = "further-findings.md";
+const OPEN_ISSUES: &str = "issues?state=open&per_page=100";
+
+struct Work {
+    at: IssueRef,
+    title: String,
+    unit: UnitId,
+}
+
+pub fn file_under(cx: &mut Cx<'_>, gh: &Gh, at: &IssueRef, title: &str) {
+    let gh = gh.clone();
+    let work = Work {
+        at: at.clone(),
+        title: title.to_owned(),
+        unit: cx.unit(),
+    };
+    cx.file_further_findings(GATHERED, move |findings, tree| {
+        let hidden = Hidden::of(&tree.path);
+        let findings: Vec<String> = findings.iter().map(|one| hidden.hide(one)).collect();
+        work.file(&gh, &tree.path, &findings)
+            .map_err(|error| format!("cannot file the further findings of the review: {error:#}"))
+    });
+}
+
+impl Work {
+    fn file(&self, gh: &Gh, root: &Path, findings: &[String]) -> Result<String> {
+        let number = self.at.number;
+        let issues = Issues {
+            gh,
+            root,
+            repo: &self.at.repo,
+        };
+        let of = format!("of #{number}");
+        let already = issues
+            .filed_as(OPEN_ISSUES, |named| {
+                (named == Named::Further(&of)).then_some(())
+            })?
+            .into_iter()
+            .next();
+        let issue = match already {
+            Some(((), issue)) => {
+                let new: Vec<&str> = findings
+                    .iter()
+                    .filter(|one| !issue.says(one))
+                    .map(String::as_str)
+                    .collect();
+                if !new.is_empty() {
+                    issues.comment(&issue, &found_later(&new), self.unit)?;
+                }
+                issue
+            }
+            None => issues.propose(
+                &format!("What the later reviews of \"{}\" set aside", self.title),
+                &self.body(findings),
+                &[],
+                self.unit,
+                Named::Further(&of),
+            )?,
+        };
+        if !issues.under(number)?.contains(&issue.id) {
+            issues.link_under(number, &issue)?;
+        }
+        Ok(issue.shown())
+    }
+
+    fn body(&self, findings: &[String]) -> String {
+        format!(
+            "Reviews of the work on #{} found this. It was there already when an earlier review looked, the last fix did not cause it, and that issue did not ask for it, so the change went on without it. The words are the reviewers'.\n\n{}\n\n## Done when\n\n- Each finding above is fixed, or this issue says why it is right as it is.\n",
+            self.at.number,
+            as_one_list(findings.iter().map(String::as_str))
+        )
+    }
+}
+
+fn found_later(findings: &[&str]) -> String {
+    format!(
+        "A later review of the same work set this aside too:\n\n{}",
+        as_one_list(findings.iter().copied())
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,10 +2,11 @@ use super::{Finished, Stack, StackLander};
 use crate::Error;
 use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
+use crate::latest_checks::{an_earlier_run_failed_or_was_held, holding_a_landing};
 use crate::pull_request::{CheckState, Standing, changes_asked_for, is_ancestor};
 
-const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
-const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]?]";
+const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion startedAt checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
+const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]? | .workflowName = .checkSuite.workflowRun.workflow.name]";
 
 pub(super) enum Lands {
     As(String),
@@ -58,11 +59,22 @@ impl StackLander {
             }
             self.checks_of(was)?
         };
-        if let Some(failed) = checks
-            .iter()
-            .find(|check| check.standing() == Standing::Failed)
-        {
-            return Ok(Some(format!("{} failed on {was}", failed.named())));
+        let speaks_against = holding_a_landing(&checks).into_iter().find_map(|check| {
+            let name = check.named();
+            match check.standing() {
+                Standing::Failed => Some(format!("{name} failed on {was}")),
+                Standing::NeedsApproval => Some(format!(
+                    "{name} waits until a person approves its run on {was}"
+                )),
+                Standing::Pending => Some(format!("{name} runs again on {was}")),
+                Standing::Cancelled => (was == is
+                    || an_earlier_run_failed_or_was_held(&checks, check))
+                .then(|| format!("the latest run of {name} was cancelled on {was}")),
+                Standing::Passed | Standing::Skipped => None,
+            }
+        });
+        if speaks_against.is_some() {
+            return Ok(speaks_against);
         }
         Ok((!changes_asked_for(&now.viewed, was).is_empty())
             .then(|| format!("a review asks for changes to {was}")))

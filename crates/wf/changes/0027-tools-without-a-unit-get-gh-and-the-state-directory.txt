@@ -1,0 +1,3 @@
+What changed: The Checkout that a ToolFn::Anywhere function gets has two new fields beside root: Checkout::gh, the factory's own Gh, with whose words it reads and the wait every factory shares, and Checkout::state_dir, the factory's state directory.
+
+What to do: Nothing for a function that only reads root. Code that builds a Checkout itself, such as a test of a tool function, now gives gh and state_dir too. A tool that ran gh by itself can call checkout.gh.run(checkout.root, args) instead.

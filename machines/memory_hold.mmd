@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> not_held
+    not_held --> held: lacks_only_memory
+    not_held --> not_held: could_not_use_it
+    held --> held: lacks_only_memory
+    held --> not_held: could_not_use_it
+    held --> taken: admitted
+    held --> given_back: place_ended
+    taken --> [*]
+    given_back --> [*]
