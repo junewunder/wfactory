@@ -7,7 +7,8 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            or a new fault (including an unreachable machine), or N minutes
                                            pass. The default doubles from 30 minutes up to 4 hours after
                                            each time wake, even with summary items. Print what happened
-                                           by machine, including which faults cleared, then
+                                           by machine, including which faults cleared and how its last
+                                           hours compare with the day before (spent trend), then
                                            "woke: news" or "woke: time". The last line is always the
                                            guide's path and when to read it again. Always exit 0.
                                            With NAME, wait as that overseer: once the local factory says
@@ -32,7 +33,8 @@ The thread follows the guide (overseer.md) and wakes itself by running the wait 
                                            format of wakes.jsonl. STATE-COPY is a copy of the factory's state
                                            directory, since reading it with a newer FACTORY can change it.
                                            Each wait is read as of its limit, so a question or a break that
-                                           ended before then is told only if another item woke that wait first
+                                           ended before then is told only if another item woke that wait first. The
+                                           trend is left out
   python3 bridge.py install [DIR]          copy bridge.py, test_bridge.py and docs/overseer.md into DIR
                                            (default ~/.local/share/wf-t3), backing up the old bridge.py
   python3 bridge.py remote HOST DIR PROG [ARGS...]
@@ -73,6 +75,7 @@ NOTES = Path('docs')/'overseeing-a-run.md'
 ROOT = FACTORY = NAME = BASE = None
 OVERSEER = None
 FAULTS_EVERY = 5*60
+TREND_LIMIT = 20
 WAIT_MINUTES = (30, 60, 120, 240)
 DAILY_REPORT_AT = '09:00'
 BACKSTOP_EVERY = 60*60
@@ -186,6 +189,39 @@ def views(local=None, every=None):
     with ThreadPoolExecutor(len(every)) as pool:
         found = {name: pool.submit(machine_view, name, command, local) for name, command in every.items()}
         return {name: f.result() for name, f in found.items()}
+
+
+def trend_of(name, command):
+    """What spent trend prints on one machine, or why it was not read. A factory that hangs is killed with all it started,
+    since a child left alive would hold the pipe open past the limit."""
+    try:
+        p = subprocess.Popen([*command, 'spent', 'trend'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+    except OSError as e:
+        return dict(trend_error=unreachable_reason(name, e))
+    try:
+        out, err = p.communicate(timeout=TREND_LIMIT)
+    except subprocess.TimeoutExpired:
+        kill(p, signal.SIGKILL)
+        p.communicate()
+        return dict(trend_error=f'no answer within {TREND_LIMIT} seconds')
+    if p.returncode or not out.strip():
+        return dict(trend_error=brief(last_error(err) or out) or f'it printed nothing (exit {p.returncode})')
+    return dict(trend=out.rstrip())
+
+
+def trends(every):
+    with ThreadPoolExecutor(len(every) or 1) as pool:
+        found = {name: pool.submit(trend_of, name, command) for name, command in every.items()}
+        return {name: f.result() for name, f in found.items()}
+
+
+def views_with_trends(local=None):
+    every = machines()
+    with ThreadPoolExecutor(1) as beside:
+        trended = beside.submit(trends, every)
+        seen = views(local, every)
+        return {name: view if view.get('unreachable') else view | trended.result()[name] for name, view in seen.items()}
 
 
 def legacy_watch(r):
@@ -513,7 +549,7 @@ def handoff(s, *, retired):
     not_attended = attend()
     unreachable = mark_now()
     result = dict(guide=guide(), project_notes=notes.read_text() if notes.exists() else None,
-                  run=s.get('run'), machines=views(s), wait_command=wait_command(), backstop=backstop(), daily_report=daily_report(),
+                  run=s.get('run'), machines=views_with_trends(s), wait_command=wait_command(), backstop=backstop(), daily_report=daily_report(),
                   next='Follow the guide as your job: orient from the notes and machines, report once to the owner, '
                        'make the daily_report call, which updates the scheduled task of its title if there is one, as the guide says, '
                        'call the tool in backstop with its arguments, then run wait_command in the background so its exit wakes you, '
@@ -602,7 +638,7 @@ tools = [
     tool('overseer_start', 'Use when the owner asks, in any words, for you to be the overseer and start the factory. Runs the factory\'s up when no run is open (one lane for 8h unless given lanes, until, or only labels); attaches to an open run without changing it. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.',
          dict(lanes=count, until=string, only={'type': 'array', 'items': string, 'minItems': 1})),
     tool('overseer_take_over', 'Use when the owner asks, in any words, for you to take over as the overseer or to oversee a run that is already going. Attaches to the open run only, and errors without starting anything when none is open. Returns the guide, the project notes, every machine\'s status, the wait command and two ready schedule_task calls, the backstop and the daily report: follow the guide as your job from then on.'),
-    tool('overseer_status', 'Every machine\'s run, lanes, counts and what waits on the owner, for check-ins. Changes nothing.'),
+    tool('overseer_status', 'Every machine\'s run, lanes, counts, what waits on the owner and how its last hours compare with the day before (trend), for check-ins. Changes nothing.'),
     tool('overseer_stop', 'Only on an explicit owner request to stop the factory: runs the factory\'s down, which drains the current run.'),
     tool('overseer_act', f'Run a factory command as the attached overseer on machine (default local) and return its output. Give args as one string per argument, e.g. ["tracker", "requeue", "32"], and the reason in why. The bridge supplies --by and --note. Choose one of {ACTION_NAMES}. {WAIT_IN_SHELL}',
          dict(args={'type': 'array', 'items': string, 'minItems': 1}, why=string, machine=string), ['args', 'why'])]
@@ -631,7 +667,7 @@ def call(name, a):
         return take_over()
     if name == 'overseer_status':
         s = status()
-        return dict(run=s.get('run'), active=active(s), machines=views(s))
+        return dict(run=s.get('run'), active=active(s), machines=views_with_trends(s))
     if name == 'overseer_stop':
         return stop()
     if name == 'overseer_act':
@@ -711,6 +747,11 @@ def describe(item):
     return '\n'.join(lines)
 
 
+def last_error(err):
+    """A factory's own error, without what it logged before it."""
+    return err[err.rfind('\nerror: ') + 1:]
+
+
 def brief(text):
     return next(iter(str(text or '').strip().splitlines()), '')[:300]
 
@@ -769,9 +810,9 @@ def report():
             print(f'{name} ({view["machine"]}): {run_line(view)}')
 
 
-def kill(p):
+def kill(p, by=signal.SIGTERM):
     try:
-        os.killpg(p.pid, signal.SIGTERM)
+        os.killpg(p.pid, by)
     except ProcessLookupError:
         pass
 
@@ -860,9 +901,11 @@ def watch(record, minutes, overseer, before_names):
         record['machines'][name]['state'] = 'stopped'
         threading.Thread(target=collect, args=(name, procs[name]), daemon=True).start()
 
+    def reachable():
+        return {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
+
     def look():
-        reachable = {name: command for name, command in every.items() if outcome.get(name, ('',))[0] != 'unreachable'}
-        return views(every=reachable) if reachable else {}
+        return views(every=asked) if (asked := reachable()) else {}
 
     def news_of(seen):
         told = read(BASE/'faults.json')
@@ -902,8 +945,7 @@ def watch(record, minutes, overseer, before_names):
                 settle(name, 'news', news)
                 woke = woke or bool(news.get('woke'))
             except ValueError:
-                error = err[err.rfind('\nerror: ') + 1:]
-                reason = (error or out or f'exit {code}').strip()[-400:]
+                reason = (last_error(err) or out or f'exit {code}').strip()[-400:]
                 failure(name, reason, 'unreachable' if code == 255 else 'news_error')
     finally:
         timed_out = not woke and not by and time.monotonic() >= deadline
@@ -920,8 +962,11 @@ def watch(record, minutes, overseer, before_names):
         return {}, {}
     if not woke and all(o[0] in ('unreachable', 'news_error', 'superseded') for o in outcome.values()):
         time.sleep(max(0, began + minutes*60 - time.monotonic()))
-    if seen is None:
-        seen = look()
+    with ThreadPoolExecutor(1) as beside:
+        trended = beside.submit(trends, reachable())
+        if seen is None:
+            seen = look()
+        trend = trended.result()
     faults, updated = news_of(seen)
     has_news = any(o[0] == 'news' and o[1].get('woke') for o in outcome.values())
     woke = has_news or any(new for new, _ in faults.values())
@@ -951,6 +996,10 @@ def watch(record, minutes, overseer, before_names):
             if chosen:
                 lines.append(f'  {tier}:')
                 lines.extend(describe(i) for i in chosen)
+        read_there = trend.get(name, {})
+        if 'trend' not in read_there and (not read_there or seen.get(name, {}).get('unreachable')):
+            read_there = dict(trend_error='its factory did not answer')
+        lines.extend(trend_lines(read_there))
     if by := superseded_now(overseer):
         end(record, 'superseded', superseded_line(by))
         return {}, {}
@@ -959,12 +1008,18 @@ def watch(record, minutes, overseer, before_names):
     return {name: o[1]['cursor'] for name, o in outcome.items() if o[0] == 'news' and o[1].get('cursor')}, updated
 
 
+def trend_lines(read):
+    if 'trend_error' in read:
+        return [f'  trend not read: {read["trend_error"]}']
+    return ['  trend:', *(f'    {line}' for line in read['trend'].splitlines())]
+
+
 def in_tier(items, wake):
     return [i for i in items if (i.get('tier') == 'wake') == wake]
 
 
 def replayed_text(command, items):
-    """What wait prints for one machine's news when no fault is new or cleared."""
+    """What wait prints for one machine's news when no fault is new or cleared, without the trend, which is not recorded."""
     lines = [f'local ({host("local", command)}):'] + ([] if items else ['  nothing new'])
     for tier in ('wake', 'summary'):
         if chosen := in_tier(items, tier == 'wake'):
@@ -996,7 +1051,7 @@ def replay(factory, state, start, to):
         return json.loads(run(*command, 'news', '--json', '--state-dir', str(state.resolve()),
                               *(['--after', after] if after else []), '--upto', utc(upto), timeout=300))
 
-    print('Faults from status are not replayed, since status is not recorded. Nor is a question or a break that ended '
+    print('Faults from status are not replayed, since status is not recorded. Nor is the trend, nor a question or a break that ended '
           'before its wait\'s limit, unless another item woke that wait first.', flush=True)
     clock, cursor, history = start, read_to(start)['cursor'], []
     while clock < to:
