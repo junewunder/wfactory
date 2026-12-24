@@ -1,3 +1,4 @@
+mod committed;
 mod compare;
 mod list_functions;
 mod port;

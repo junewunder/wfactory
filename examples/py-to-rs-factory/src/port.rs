@@ -1,14 +1,14 @@
 use std::path::Path;
-use std::process::Command;
 
 use py_to_rs_factory::{Recording, SOURCES};
 use serde::Deserialize;
-use wf::anyhow::{self, Context, bail};
+use wf::anyhow::{self, Context};
 use wf::{
     Ask, Check, Cx, Gathered, Outcome, PreviousRefusal, Rebase, Refusal, Run, RunCheck, Said,
     SignedDuration, Stop, Unit, Verdict, Workspace,
 };
 
+use crate::committed::Committed;
 use crate::compare::{IF_WRITTEN, module_and_function, usable_recording};
 use crate::record::{RECORDED, file_name};
 
@@ -17,6 +17,7 @@ pub const PAYLOAD_EXAMPLE: &str = r#"{"function":"catalogue.text_key:text_key"}"
 
 const ROUNDS: usize = 3;
 const COMPARISON: &str = "comparison";
+const ORIGINAL_AS_RECORDED: &str = "original as recorded";
 const WRITTEN: &str = "port written";
 const GATHERED_SOURCE: &str = "original.md";
 const GATHERED_RECORDING: &str = "recording.txt";
@@ -31,52 +32,6 @@ struct Payload {
 struct Wanted {
     module: String,
     function: String,
-}
-
-struct Committed<'a> {
-    tree: &'a Path,
-    commit: &'a str,
-}
-
-impl Committed<'_> {
-    fn landed(workspace: &Workspace) -> Committed<'_> {
-        Committed {
-            tree: &workspace.path,
-            commit: &workspace.base,
-        }
-    }
-
-    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(self.tree)
-            .output()
-            .context("git")?;
-        if !output.status.success() {
-            bail!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        String::from_utf8(output.stdout).with_context(|| format!("git {}", args.join(" ")))
-    }
-
-    fn read_if_there(&self, path: &str) -> anyhow::Result<Option<String>> {
-        if self
-            .git(&["ls-tree", "--name-only", self.commit, "--", path])?
-            .is_empty()
-        {
-            return Ok(None);
-        }
-        self.git(&["cat-file", "blob", &format!("{}:{path}", self.commit)])
-            .map(Some)
-    }
-
-    fn read(&self, path: &str) -> anyhow::Result<String> {
-        self.read_if_there(path)?
-            .with_context(|| format!("{} holds no {path}", self.commit))
-    }
 }
 
 impl Wanted {
@@ -141,11 +96,7 @@ impl Wanted {
     }
 
     fn checks(&self) -> Result<[RunCheck; 2], Stop> {
-        let this = wf::executable().map_err(|error| Stop::ObserveFailed {
-            name: String::from("the factory's own path"),
-            why: error.to_string(),
-        })?;
-        let this = this.to_string_lossy();
+        let this = this_factory()?;
         let port = self.port();
         let written = [
             "sh",
@@ -154,7 +105,7 @@ impl Wanted {
             &port,
         ];
         let compare = [
-            &*this,
+            &this,
             "compare",
             &self.original(),
             "--library",
@@ -166,6 +117,44 @@ impl Wanted {
             &format!("--{IF_WRITTEN}"),
         ];
         Ok([check(WRITTEN, &written), check(COMPARISON, &compare)])
+    }
+
+    fn why_no_port_can_be_judged(
+        &self,
+        cx: &mut Cx<'_>,
+        workspace: &Workspace,
+    ) -> Result<Option<String>, Stop> {
+        let ask_again = [
+            &*this_factory()?,
+            "compare",
+            &self.original(),
+            "--library",
+            SOURCES,
+            "--recording",
+            &self.recording(),
+            "--at",
+            &workspace.base,
+        ];
+        let ran = cx.run(
+            workspace,
+            Run {
+                name: String::from(ORIGINAL_AS_RECORDED),
+                command: ask_again.map(String::from).to_vec(),
+                time_limit: SignedDuration::from_mins(10),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+            },
+        )?;
+        if ran.succeeded() {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "no port of {} can be judged now ({}):\n{}",
+            self.original(),
+            ran.how,
+            ran.output_tail()?.trim_end()
+        )))
     }
 
     fn prompt(&self, unit: &Unit) -> String {
@@ -180,6 +169,15 @@ impl Wanted {
             self.port(),
         )
     }
+}
+
+fn this_factory() -> Result<String, Stop> {
+    wf::executable()
+        .map(|this| this.to_string_lossy().into_owned())
+        .map_err(|error| Stop::ObserveFailed {
+            name: String::from("the factory's own path"),
+            why: error.to_string(),
+        })
 }
 
 fn check(name: &str, command: &[&str]) -> RunCheck {
@@ -224,6 +222,9 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         }
     }
     let mut read_first = gathered(cx, &workspace, &wanted)?;
+    if let Some(why) = wanted.why_no_port_can_be_judged(cx, &workspace)? {
+        return Ok(Outcome::HandedBack { why });
+    }
     let mut prompt = wanted.prompt(unit);
     if let Some(commit) = last_try {
         prompt.push_str("\n\nWhat the last try committed conflicts with what has landed since, so the work tree is at the branch's tip again, without it.");
@@ -284,6 +285,11 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 feedback = format!("\n\nThe last try did not pass: {findings}");
             }
             Verdict::NoVerdict { check, why } => {
+                if check == COMPARISON
+                    && let Some(why) = wanted.why_no_port_can_be_judged(cx, &workspace)?
+                {
+                    return Ok(Outcome::HandedBack { why });
+                }
                 return Ok(Outcome::HandedBack {
                     why: format!("{check} gave no verdict: {why}"),
                 });

@@ -36,9 +36,18 @@ until [ -e "@ROOT@/passed $1" ] || [ ! -d '@ROOT@' ]; do sleep 0.05; done
 "#;
 
 const HELD_RUSTC: &str = r#"#!/bin/bash
-"@ROOT@/hold" "comparison $(ls '@ROOT@/seen' | grep -c gathered)"
+case "$*" in *asks.rs) "@ROOT@/hold" "comparison $(ls '@ROOT@/seen' | grep -c gathered)";; esac
 PATH='@PATH@' exec rustc "$@"
 "#;
+
+const BUILDS_NO_PORT: &str = r#"#!/bin/sh
+case "$*" in *asks.rs) exit 101;; esac
+PATH='@PATH@' exec rustc "$@"
+"#;
+
+const PAGES: &str = "(items + per_page - 1) // per_page";
+const FREE_WHEN_NONE_FIT: &str = "(items + per_page - 1) // per_page if per_page else 0";
+const ONE_MORE_PAGE: &str = "(items + per_page - 1) // per_page + 1";
 
 struct World {
     _dir: tempfile::TempDir,
@@ -318,7 +327,12 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     let doctored = doctored.written();
     assert_ne!(doctored, recording);
     let cheat = wrong("no pages when none fit");
-    world.round(1, &[(PORT, cheat), (RECORDING, &doctored)]);
+    let weakened = source.replace(PAGES, FREE_WHEN_NONE_FIT);
+    assert_ne!(weakened, source);
+    world.round(
+        1,
+        &[(PORT, cheat), (RECORDING, &doctored), (SOURCE, &weakened)],
+    );
     let edited = format!("{source}\n\nPAGES = 0\n");
     world.round(
         2,
@@ -327,9 +341,10 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
     world.round(3, &[(SOURCE, &source)]);
 
     let compared = World::worked({
-        let mut compare = world.command(&["compare", PAGE_COUNT, "--library", "src"]);
         let candidate = world.root.join("rounds/1");
+        let mut compare = world.command(&["compare", PAGE_COUNT, "--library"]);
         compare
+            .arg(candidate.join("src"))
             .arg("--port")
             .arg(candidate.join(PORT))
             .arg("--recording")
@@ -345,7 +360,10 @@ fn a_port_that_comes_with_an_edited_recording_or_original_is_refused_though_the_
         world.checks(),
         [&[refused, refused], &EVERY_CHECK_PASSES[..]].concat()
     );
-    for (round, outside) in [("2", RECORDING), ("3", SOURCE)] {
+    for (round, outside) in [
+        ("2", format!("{RECORDING}, {SOURCE}")),
+        ("3", String::from(SOURCE)),
+    ] {
         let told = world.seen(round);
         assert!(
             told.contains(&format!(
@@ -366,7 +384,7 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     let world = World::recorded();
     world.round(1, &[(PORT, right())]);
     world.add(PAGE_COUNT);
-    let path = world.with_rustc("#!/bin/sh\nexit 101\n");
+    let path = world.with_rustc(BUILDS_NO_PORT);
     let mut lane = world.command(&["lane", "--name", "t", "--once"]);
     lane.env("PATH", path);
     let said = World::worked(lane);
@@ -376,6 +394,69 @@ fn a_comparison_that_could_not_run_hands_the_unit_back_and_starts_no_repair_sess
     );
     world.stands("queued");
     assert_eq!(world.sessions(), 1);
+}
+
+impl World {
+    fn push_source(&self, source: &str) {
+        std::fs::write(self.repo.join(SOURCE), source).unwrap();
+        git(&self.repo, &["commit", "-q", "-am", "another page count"]);
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+    }
+}
+
+const CHANGED: &str = "the original catalogue.page_count:page_count changed after it was recorded";
+
+#[test]
+fn a_port_whose_original_changes_before_it_lands_is_handed_back_with_the_reason_and_no_session() {
+    let world = World::recorded();
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    world.lane();
+    world.stands("ready_to_land");
+
+    let source = world.landed(SOURCE);
+    world.push_source(&source.replace(PAGES, ONE_MORE_PAGE));
+    for stands in ["ready_to_land", "ready_to_land", "stuck"] {
+        let lander = world.lander();
+        assert!(
+            lander.contains("the landing check comparison gave no verdict"),
+            "{lander}"
+        );
+        world.stands(stands);
+    }
+    world.json(&["tracker", "requeue", "1", "--note", "try again"]);
+    let said = world.lane();
+    assert!(
+        said.contains(CHANGED) && said.contains("  recorded: ") && said.contains("  now: "),
+        "{said}"
+    );
+    world.stands("queued");
+    assert_eq!(world.sessions(), 1, "no worker is sent to fix the port");
+
+    world.push_source(&source);
+    world.round(2, &[(PORT, right())]);
+    world.lane();
+    world.lander();
+    world.stands("done");
+}
+
+#[test]
+fn an_original_that_changes_during_the_session_hands_the_unit_back_with_the_reason() {
+    let world = World::unrecorded();
+    let more = world.root.join("more");
+    std::fs::write(&more, "0").unwrap();
+    let reads = format!("{PAGES} + int(open('{}').read())", more.to_str().unwrap());
+    let source = world.landed(SOURCE).replace(PAGES, &reads);
+    std::fs::write(world.repo.join(SOURCE), source).unwrap();
+    world.record_and_push(PAGE_COUNT);
+    world.write_script("hold", "#!/bin/sh\nprintf 1 > '@ROOT@/more'\n");
+    world.round(1, &[(PORT, right())]);
+    world.add(PAGE_COUNT);
+    let said = world.lane();
+    assert!(said.contains(CHANGED), "{said}");
+    world.stands("queued");
+    assert_eq!(world.sessions(), 1);
+    assert_eq!(world.checks().last().unwrap(), "comparison: no_verdict");
 }
 
 #[test]
