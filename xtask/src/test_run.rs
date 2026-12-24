@@ -1039,6 +1039,14 @@ mod tests {
     const LOW: &str = "pub fn number() -> u8 { 1 }\n#[test]\nfn low() {}\n";
     const READS_THE_README: &str = "#[test]\nfn reads() { assert!(!std::fs::read_to_string(\"../README.md\").unwrap().contains(\"broken\")) }\n";
 
+    const ASKS_GIT_FOR_THE_README: &str = r#"
+use std::path::Path;
+use std::process::{Command, Output};
+fn git(dir: &Path, args: &[&str]) -> Output { Command::new("git").args(args).current_dir(dir).output().unwrap() }
+#[test]
+fn grepped() { assert_eq!(git(Path::new(env!("CARGO_MANIFEST_DIR")), &["grep", "--untracked", "-q", "broken", "--", ":/README.md"]).status.code(), Some(1)) }
+"#;
+
     #[test]
     fn only_what_can_see_a_change_runs_again() {
         let checkout = Checkout::of_packages_that_depend_on_each_other();
@@ -1150,6 +1158,7 @@ mod tests {
             "apart/tests/by_a_library.rs",
             "#[test]\nfn helped() { assert!(!kit::files::readme().contains(\"broken\")) }\n",
         );
+        checkout.write("apart/tests/by_git.rs", ASKS_GIT_FOR_THE_README);
         checkout.checked().0.unwrap();
         checkout.write("README.md", "broken\n");
         let (judged, _, said) = checkout.checked();
@@ -1161,6 +1170,7 @@ mod tests {
         for test in [
             "later.rs: later",
             "by_a_library.rs: helped",
+            "by_git.rs: grepped",
             "reads.rs: reads",
         ] {
             assert!(why.contains(test), "{why}");

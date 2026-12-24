@@ -1186,10 +1186,11 @@ fn a_commit_the_owner_pushed_to_the_branch_survives_the_next_fix() {
 
 #[test]
 fn the_pull_request_probes_are_registered_under_their_names() {
-    let names: Vec<String> = lane::pull_request_probes(&Gh::default(), &Repo::new("."), EVERY)
-        .into_iter()
-        .map(|probe| probe.name)
-        .collect();
+    let names: Vec<String> =
+        lane::pull_request_probes(&Gh::default(), &Repo::new("/no/checkout"), EVERY)
+            .into_iter()
+            .map(|probe| probe.name)
+            .collect();
     assert_eq!(names, vec![PR_PROBE, OWNER_PR_PROBE, STACK_LANDER_PR_PROBE]);
     assert!(tracker::waits_on_the_owner(OWNER_PR_PROBE));
     assert!(!tracker::waits_on_the_owner(STACK_LANDER_PR_PROBE));

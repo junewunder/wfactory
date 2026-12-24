@@ -18,6 +18,8 @@ const GOES_UP: [&str; 5] = [
     "set_file_name",
     "with_file_name",
 ];
+const OPENS: [&str; 3] = ["(", "[", "{"];
+const CLOSES: [&str; 3] = [")", "]", "}"];
 const READ_BY_THE_COMPILER: [&str; 3] = ["include", "include_bytes", "include_str"];
 const ONLY_LOOKS_AT_TEXT: [&str; 10] = [
     "contains",
@@ -40,6 +42,11 @@ const SAYS_WHERE: [&str; 4] = [
 ];
 const STARTS_WHAT_IT_IS_GIVEN: &str = "command_in_world";
 const RETURNS_A_PATH: [&str; 5] = ["OsString", "Path", "PathBuf", "String", "str"];
+const IS_A_FILE: [&str; 8] = ["html", "json", "md", "py", "rs", "sh", "toml", "txt"];
+const COMES_BEFORE_A_FOLDER: [&str; 13] = [
+    "&", "(", ")", ",", ".", ":", "[", "Path", "PathBuf", "arg", "args", "from", "new",
+];
+const ONLY_ADDS_TO_WHAT_IT_HAS: [&str; 3] = ["arg", "join", "push"];
 const ENDS_A_PATH: [char; 13] = [
     '"', '\'', '`', '=', ';', ':', ',', '|', '<', '>', '&', '\\', '#',
 ];
@@ -105,8 +112,13 @@ pub struct Source {
     pub starts_a_program_here: bool,
     pub goes_up_at: Option<usize>,
     pub helpers_that_name_a_folder: BTreeSet<String>,
+    pub helpers_to_start_in: BTreeSet<String>,
     pub starts_programs_in: Vec<Given>,
-    pub names: BTreeSet<String>,
+    pub names_a_folder_to_start_in: Option<Found>,
+    pub takes_the_current_folder: Option<Found>,
+    pub asks_where_it_is: Option<Found>,
+    pub uses: BTreeSet<String>,
+    pub libraries: BTreeSet<String>,
     pub modules: Vec<Module>,
 }
 
@@ -136,17 +148,25 @@ impl Source {
             text,
             words: compiled(text, linked),
         };
-        let goes_up = code.first(0..code.words.len(), |at| code.goes_up(at));
+        let all = 0..code.words.len();
+        let goes_up = code.first(all.clone(), |at| code.goes_up(at));
+        let named = |is: &dyn Fn(usize) -> bool| -> BTreeSet<String> {
+            let named = all.clone().filter(|at| is(*at));
+            named.map(|at| code.words[at].text.to_owned()).collect()
+        };
+        let first = |is: &dyn Fn(usize) -> bool| {
+            let at = code.first(all.clone(), is)?;
+            let name = code.words[at].text.trim_matches('"');
+            Some(code.found(at, format!("names {name}")))
+        };
         let mut found = Source {
             linked,
             goes_up_at: goes_up.map(|at| code.words[at].line_in(text)),
-            names: (0..code.words.len())
-                .filter(|at| {
-                    libraries.contains(code.words[*at].text)
-                        || goes_up.is_some() && code.uses_an_item(*at)
-                })
-                .map(|at| code.words[at].text.to_owned())
-                .collect(),
+            uses: named(&|at| code.uses_an_item(at)),
+            libraries: named(&|at| libraries.contains(code.words[at].text)),
+            names_a_folder_to_start_in: first(&|at| code.names_a_folder_to_start_in(at)),
+            asks_where_it_is: first(&|at| code.asks_where_it_is(at)),
+            takes_the_current_folder: first(&|at| code.takes_the_current_folder(at)),
             modules: code.modules(),
             ..Source::default()
         };
@@ -196,23 +216,28 @@ fn compiled(text: &str, linked: bool) -> Vec<Word<'_>> {
             .filter(names_a_file)
             .collect()
     };
-    let mut kept = Vec::new();
-    let mut words = words(text)
-        .into_iter()
-        .filter(|word| !left_out.iter().any(|region| word.starts_in(region)))
-        .peekable();
-    while let Some(word) = words.next() {
-        let is_read_by_the_compiler = READ_BY_THE_COMPILER.contains(&word.text)
-            && words.peek().is_some_and(|next| next.text == "!");
-        if is_read_by_the_compiler {
-            words
-                .by_ref()
-                .find(|word| [")", "]", "}"].contains(&word.text));
+    let mut kept: Vec<Word<'_>> = Vec::new();
+    let mut inside = 0usize;
+    for word in words(text) {
+        if left_out.iter().any(|region| word.starts_in(region)) {
+            continue;
+        }
+        let opens = OPENS.contains(&word.text);
+        if inside > 0 {
+            inside += usize::from(opens);
+            inside -= usize::from(CLOSES.contains(&word.text));
+        } else if opens && ends_with_a_macro_the_compiler_reads(&kept) {
+            kept.truncate(kept.len() - 2);
+            inside = 1;
         } else {
             kept.push(word);
         }
     }
     kept
+}
+
+fn ends_with_a_macro_the_compiler_reads(words: &[Word<'_>]) -> bool {
+    matches!(words, [.., name, mark] if mark.text == "!" && READ_BY_THE_COMPILER.contains(&name.text))
 }
 
 fn is_a_text_to_write(literal: &str) -> bool {
@@ -286,6 +311,56 @@ impl<'a> Code<'a> {
             || self.is(at, NAMES_THE_RUNNING_PROGRAM)
     }
 
+    fn names_a_folder_to_start_in(&self, at: usize) -> bool {
+        let names_a_folder = self.names_the_package(at) || self.is(at, NAMES_THE_BUILD_FOLDER);
+        names_a_folder && !self.goes_down_to_a_file(at)
+    }
+
+    fn goes_down_to_a_file(&self, named: usize) -> bool {
+        let is_joined_when_compiled = named >= 6 && self.is(named - 6, "concat");
+        let mut at = named + 1;
+        let mut last = "";
+        loop {
+            while self.is(at, ")") {
+                at += 1;
+            }
+            if self.is(at, ",") && is_joined_when_compiled {
+                at += 1;
+            } else if self.is(at, ".") && self.is_called(at + 1, "join") {
+                at += 3;
+            } else {
+                break;
+            }
+            if !self.is_literal(at) {
+                return false;
+            }
+            last = self.words[at].text.trim_matches('"');
+            at += 1;
+        }
+        last.rsplit_once('.')
+            .is_some_and(|(_, extension)| IS_A_FILE.contains(&extension))
+    }
+
+    fn asks_where_it_is(&self, at: usize) -> bool {
+        self.is_called(at, "current_dir") && self.is(at + 2, ")")
+    }
+
+    fn takes_the_current_folder(&self, at: usize) -> bool {
+        let is_handed_on = (self.is(at, "\".\"") || self.is(at, "\"./\""))
+            && at >= 2
+            && self.is(at - 1, "(")
+            && !ONLY_LOOKS_AT_TEXT.contains(&self.words[at - 2].text)
+            && !ONLY_ADDS_TO_WHAT_IT_HAS.contains(&self.words[at - 2].text);
+        is_handed_on || self.asks_where_it_is(at)
+    }
+
+    fn stays_where_it_is(&self, after: usize) -> bool {
+        self.words[after..]
+            .iter()
+            .find(|word| !COMES_BEFORE_A_FOLDER.contains(&word.text))
+            .is_some_and(|word| word.text.starts_with('"') && !word.text.starts_with("\"/"))
+    }
+
     fn names_what_a_build_script_wrote(&self, at: usize) -> bool {
         self.is(at, WRITTEN_BY_A_BUILD_SCRIPT)
             && at >= 3
@@ -294,11 +369,13 @@ impl<'a> Code<'a> {
     }
 
     fn says_where(&self, at: usize) -> Option<Range<usize>> {
-        if self.is_called(at, "current_dir") && !self.is(at + 2, ")") {
-            return Some(at + 2..self.closes(at + 1));
+        if self.is_called(at, "current_dir") && !self.asks_where_it_is(at) {
+            return (!self.stays_where_it_is(at + 1)).then(|| at + 2..self.closes(at + 1));
         }
-        self.begins_with_one_of(at, &SAYS_WHERE)
-            .then(|| at..self.next_outside_brackets(at, &[";", "}"]))
+        let is_said_next = !self.words[at].text.contains('=');
+        let says_where = self.begins_with_one_of(at, &SAYS_WHERE)
+            && !(is_said_next && self.stays_where_it_is(at + 1));
+        says_where.then(|| at..self.next_outside_brackets(at, &[";", "}"]))
     }
 
     fn closes(&self, opens: usize) -> usize {
@@ -407,7 +484,11 @@ impl<'a> Code<'a> {
     }
 
     fn ways_up(&self, found: &mut Source) {
-        found.helpers_that_name_a_folder = self.helpers_that_name_a_folder();
+        found.helpers_that_name_a_folder =
+            self.helpers_that_name(|at| self.names_a_folder_of_the_checkout(at));
+        found.helpers_to_start_in = self.helpers_that_name(|at| {
+            self.names_a_folder_to_start_in(at) || self.takes_the_current_folder(at)
+        });
 
         let all = 0..self.words.len();
         let up = self.first(all.clone(), |at| self.goes_up(at));
@@ -418,9 +499,7 @@ impl<'a> Code<'a> {
             let how = format!("goes up from a folder, in a file that names {named}");
             found.reaches.push(self.found(up, how));
         }
-        let asks_where_it_is = self.first(all, |at| {
-            self.is_called(at, "current_dir") && self.is(at + 2, ")")
-        });
+        let asks_where_it_is = self.first(all, |at| self.asks_where_it_is(at));
         if asks_where_it_is.is_some() {
             let looks = self.found(
                 up,
@@ -446,7 +525,7 @@ impl<'a> Code<'a> {
         );
     }
 
-    fn helpers_that_name_a_folder(&self) -> BTreeSet<String> {
+    fn helpers_that_name(&self, names_it: impl Fn(usize) -> bool) -> BTreeSet<String> {
         let returns_a_path = |function: &Function<'_>| {
             self.first(function.signature.clone(), |at| {
                 self.is(at, ">") && self.is(at.saturating_sub(1), "-")
@@ -473,7 +552,7 @@ impl<'a> Code<'a> {
         loop {
             let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|(_, given)| {
                 self.first(given.clone(), |at| {
-                    self.names_a_folder_of_the_checkout(at) || helpers.contains(self.words[at].text)
+                    names_it(at) || helpers.contains(self.words[at].text)
                 })
                 .is_some()
             });
@@ -637,66 +716,6 @@ mod tests {
     }
 
     #[test]
-    fn every_way_out_of_the_package_a_test_can_write_is_found() {
-        for source in [
-            r#"fn a() { read("../../README.md"); }"#,
-            r#"fn a() { read(concat!(env!("CARGO_MANIFEST_DIR"), "/../lock/key.txt")); }"#,
-            r#"fn a() { package().join("tests/../../lock"); }"#,
-            r#"fn a() { package().join(".."); }"#,
-            r##"fn a() { sh(r#"cat "$HOME" ../key"#); }"##,
-            r#"fn a() { git(&["--git-dir=../../.git", "log"]); }"#,
-            r#"fn a() { sh("cd x\n../key"); }"#,
-            r#"fn a() { read(format!("{here}/../key")); }"#,
-            r#"fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2); }"#,
-            r#"fn a() { let mut at = PathBuf::from(var("CARGO_MANIFEST_DIR")); at.pop(); }"#,
-            r#"fn a() { let here = std::env::current_dir().unwrap(); here.parent(); }"#,
-            r#"fn a() { Path::new(env!("CARGO_BIN_EXE_door")).parent(); }"#,
-            r#"fn a() { let door = Path::new(env!("CARGO_BIN_EXE_door")); door.parent(); }"#,
-            r#"const DOOR: &str = env!("CARGO_BIN_EXE_door"); fn a() { Path::new(DOOR).parent(); }"#,
-            r#"fn a() { Command::new("git").args(["log"]).output(); }"#,
-            r#"fn a() { Command::new(var_os("CARGO").unwrap()).arg("metadata"); }"#,
-            r#"fn a() { Command::new(DOOR).current_dir(env!("CARGO_MANIFEST_DIR")); }"#,
-            r#"fn a() { Command::new("git").args(["-C", env!("CARGO_MANIFEST_DIR"), "log"]); }"#,
-            r#"fn a() { std::env::current_exe().unwrap().parent().unwrap().join("other"); }"#,
-            r#"fn a() { let mut at = current_exe().unwrap(); at.set_file_name("other"); }"#,
-            r#"fn a() { Path::new(env!("CARGO_TARGET_TMPDIR")).ancestors().nth(2); }"#,
-            r#"fn a() { Command::new("git").current_dir(env!("CARGO_TARGET_TMPDIR")); }"#,
-            r#"fn a() { read(concat!(env!("OUT_DIR"), "/key.txt")); }"#,
-            r#"fn a() { sh("cat \"$(git rev-parse --show-toplevel)/README.md\""); }"#,
-            r#"fn a() { sh("cat $(git rev-parse --show-cdup)README.md") } fn b() { door.current_dir(at); }"#,
-            r#"const HERE: &str = file!();"#,
-            r#"#[cfg(test)] mod tests { fn a() { read("../../README.md"); } }"#,
-        ] {
-            assert!(way_out(&of_a_test(source)).is_some(), "{source}");
-        }
-    }
-
-    #[test]
-    fn what_stays_in_the_package_or_in_the_programs_own_bytes_is_not_a_way_out() {
-        for source in [
-            r#"const README: &str = include_str!("../../../README.md");"#,
-            r#"#[path = "../../lock/tests/support/mod.rs"] mod support;"#,
-            r#"fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("../door/tests/key.txt"); }"#,
-            r#"fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); }"#,
-            r#"fn a(path: &Path) { path.parent(); }"#,
-            r#"fn a() { println!("waits..."); let b = 0..2; git("main..branch"); }"#,
-            r#"fn a() { Command::new("git").current_dir(folder.path()); }"#,
-            r#"fn a() { Command::new("git").args(["-C", folder]); }"#,
-            r#"include!(concat!(env!("OUT_DIR"), "/keys.rs"));"#,
-            r#"fn a() { tempdir_in(env!("CARGO_TARGET_TMPDIR")); Command::new(current_exe()); }"#,
-            r#"fn a() { Command::new("sh").args(["-c", "git rev-parse --show-toplevel"]).current_dir(at); }"#,
-            r#"fn a() { git(tree, &["rev-parse", "--show-toplevel"]); }"#,
-            r#"fn a() { Command::new("true").output(); }"#,
-            r#"fn a() { if file != "Cargo.toml" {} }"#,
-            r#"fn a() { read(env!("CARGO_BIN_EXE_door")); self.exe.with_file_name("b"); }"#,
-            r#"fn a() { run(env!("CARGO_BIN_EXE_door"), dir.path().parent()); }"#,
-            r#"fn a() { matches!(part, "" | "." | "..") || part == ".." || part.contains(".."); }"#,
-        ] {
-            assert_eq!(way_out(&of_a_test(source)), None, "{source}");
-        }
-    }
-
-    #[test]
     fn a_linked_library_is_read_without_its_tests_and_may_look_from_where_it_is_started() {
         for stays in [
             r#"#[cfg(test)] mod tests { fn a() { read("../../README.md"); } }"#,
@@ -740,7 +759,7 @@ at = os.path.join("..", "src")"#;"##,
     fn a_local_or_a_field_called_like_a_helper_does_not_use_it() {
         let used = |text: &str| {
             let text = format!("fn a() {{ at.parent(); {text} }}");
-            of_a_test(&text).names.contains("package")
+            of_a_test(&text).uses.contains("package")
         };
         for uses in [
             "apart::package();",

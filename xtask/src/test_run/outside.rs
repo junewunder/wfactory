@@ -82,27 +82,87 @@ impl Reader<'_> {
             own.extend(self.own.get(path).map(Result::as_ref).transpose()?);
         }
         let linked = self.linked_into(test, &own)?;
+        Ok(self.way_out(&own, &linked, &place))
+    }
+
+    fn way_out(&self, own: &[&Read], linked: &[(&Read, bool)], place: &Place) -> Option<String> {
         let of_the_test = own.iter().map(|read| (*read, true));
         let reach =
             of_the_test
                 .chain(linked.iter().copied())
                 .find_map(|(read, is_of_the_same_package)| {
-                    let found = read.source.way_out_of(&place, is_of_the_same_package)?;
+                    let found = read.source.way_out_of(place, is_of_the_same_package)?;
                     Some(self.told(&read.path, found.line, &found.how))
                 });
-        let starts_here = own.iter().any(|read| read.source.starts_a_program_here);
-        let looks = || {
-            linked.iter().filter(|_| starts_here).find_map(|(read, _)| {
-                let looks = read.source.looks_around.as_ref()?;
-                let told = self.told(&read.path, looks.line, &looks.how);
+        reach
+            .or_else(|| self.way_up_through_a_helper(own, linked))
+            .or_else(|| self.start_in_a_folder_handed_on(own, linked))
+            .or_else(|| self.look_around_from_here(own, linked))
+    }
+
+    fn start_in_a_folder_handed_on(
+        &self,
+        own: &[&Read],
+        linked: &[(&Read, bool)],
+    ) -> Option<String> {
+        let all = || {
+            own.iter()
+                .copied()
+                .chain(linked.iter().map(|(read, _)| *read))
+        };
+        let start = all().find_map(|read| {
+            let given = read.source.starts_programs_in.first()?;
+            Some(self.told(&read.path, given.line, "starts a program in a folder"))
+        })?;
+        let helpers: BTreeSet<&String> = all()
+            .flat_map(|read| &read.source.helpers_to_start_in)
+            .collect();
+        let of_the_same_package = linked.iter().filter(|(_, is)| *is).map(|(read, _)| *read);
+        let named = own
+            .iter()
+            .copied()
+            .chain(of_the_same_package)
+            .find_map(|read| {
+                let named = read.source.names_a_folder_to_start_in.as_ref()?;
+                Some(self.told(&read.path, named.line, &named.how))
+            });
+        let taken = || {
+            own.iter().find_map(|read| {
+                let taken = read.source.takes_the_current_folder.as_ref()?;
+                Some(self.told(&read.path, taken.line, &taken.how))
+            })
+        };
+        let handed_out = || {
+            own.iter().find_map(|read| {
+                let helper = helpers
+                    .iter()
+                    .find(|name| read.source.uses.contains(**name))?;
+                let path = read.path.strip_prefix(&self.workspace.root);
+                let path = path.unwrap_or(&read.path).display();
                 Some(format!(
-                    "starts a program and does not say where, and {told}"
+                    "{path} uses {helper}, which names one of the checkout"
                 ))
             })
         };
-        Ok(reach
-            .or_else(|| self.way_up_through_a_helper(&own, &linked))
-            .or_else(looks))
+        let named = named.or_else(taken).or_else(handed_out)?;
+        Some(format!("{start} that may be of the checkout: {named}"))
+    }
+
+    fn look_around_from_here(&self, own: &[&Read], linked: &[(&Read, bool)]) -> Option<String> {
+        if !own.iter().any(|read| read.source.starts_a_program_here) {
+            return None;
+        }
+        let of_linked = || linked.iter().map(|(read, _)| *read);
+        let starts_programs = of_linked().any(|read| !read.source.starts_programs_in.is_empty());
+        let looks = of_linked().find_map(|read| {
+            let asks = read.source.asks_where_it_is.as_ref();
+            let looks = read.source.looks_around.as_ref();
+            let looks = looks.or(asks.filter(|_| starts_programs))?;
+            Some(self.told(&read.path, looks.line, &looks.how))
+        })?;
+        Some(format!(
+            "starts a program and does not say where, and {looks}"
+        ))
     }
 
     fn way_out_of_a_script(&self, package: &Path, place: &Place) -> Result<Option<String>, Unread> {
@@ -136,7 +196,7 @@ impl Reader<'_> {
         own.iter().chain(of_the_same_package).find_map(|read| {
             let goes_up = || {
                 let line = read.source.goes_up_at?;
-                let helper = used_in(&read.source.names)?;
+                let helper = used_in(&read.source.uses)?;
                 let how = format!(
                     "goes up from a folder, in a file that uses {helper}, which names one of the checkout"
                 );
@@ -174,7 +234,7 @@ impl Reader<'_> {
             for (library, called) in self.libraries_for(manifest) {
                 let is_called = callers
                     .iter()
-                    .any(|caller| caller.source.names.contains(&called));
+                    .any(|caller| caller.source.libraries.contains(&called));
                 if is_called && seen.insert(&library.source) {
                     let sources: Vec<&Read> = self.sources_of(library)?.iter().collect();
                     let is_of_the_same_package = library.manifest == test.manifest;
@@ -291,4 +351,130 @@ fn read_from(top: &Path, libraries: &BTreeSet<String>) -> Result<Vec<Read>, Unre
         found.push(Read { path, source });
     }
     Ok(found)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn way_out_of(test: &str) -> Option<String> {
+        way_out_beside(test, "", true)
+    }
+
+    fn way_out_beside(test: &str, library: &str, is_of_the_same_package: bool) -> Option<String> {
+        let workspace = Workspace {
+            root: PathBuf::from("/checkout"),
+            target_folder: PathBuf::from("/checkout/target"),
+            needs: BTreeMap::new(),
+        };
+        let reader = Reader {
+            workspace: &workspace,
+            parts: &[],
+            scripts: Vec::new(),
+            own: BTreeMap::new(),
+            linked: BTreeMap::new(),
+        };
+        let read = Read {
+            path: workspace.root.join("crates/door/tests/opens.rs"),
+            source: Source::of_a_test(test, &BTreeSet::new()),
+        };
+        let place = reader.place(&workspace.root.join("crates/door"));
+        let library = Read {
+            path: workspace.root.join("crates/library/src/lib.rs"),
+            source: Source::of_a_linked_part(library, &BTreeSet::new()),
+        };
+        reader.way_out(&[&read], &[(&library, is_of_the_same_package)], &place)
+    }
+
+    #[test]
+    fn a_folder_named_in_one_file_and_started_in_by_another_is_found() {
+        const GIT: &str = r#"pub fn git(dir: &Path) { Command::new("git").current_dir(dir); }"#;
+        let grep = |folder: &str| format!("{GIT} fn a() {{ git({folder}); }}");
+        let package =
+            r#"pub fn package() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")) }"#;
+        let here = "pub fn here() -> PathBuf { std::env::current_dir().unwrap() }";
+        let named = r#"fn a() { git(Path::new(env!("CARGO_MANIFEST_DIR"))); }"#;
+        for (test, library, is_of_the_same_package) in [
+            (grep("door::package()"), package, true),
+            (grep("&kit::here()"), here, false),
+            (named.to_owned(), GIT, true),
+            (named.to_owned(), GIT, false),
+        ] {
+            let found = way_out_beside(&test, library, is_of_the_same_package);
+            assert!(found.is_some(), "{test} beside {library}");
+        }
+        assert_eq!(way_out_beside(&grep("folder.path()"), here, false), None);
+    }
+
+    #[test]
+    fn every_way_out_of_the_package_a_test_can_write_is_found() {
+        for source in [
+            r#"fn a() { read("../../README.md"); }"#,
+            r#"fn a() { read(concat!(env!("CARGO_MANIFEST_DIR"), "/../lock/key.txt")); }"#,
+            r#"fn a() { package().join("tests/../../lock"); }"#,
+            r#"fn a() { package().join(".."); }"#,
+            r##"fn a() { sh(r#"cat "$HOME" ../key"#); }"##,
+            r#"fn a() { git(&["--git-dir=../../.git", "log"]); }"#,
+            r#"fn a() { sh("cd x\n../key"); }"#,
+            r#"fn a() { read(format!("{here}/../key")); }"#,
+            r#"fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2); }"#,
+            r#"fn a() { let mut at = PathBuf::from(var("CARGO_MANIFEST_DIR")); at.pop(); }"#,
+            r#"fn a() { let here = std::env::current_dir().unwrap(); here.parent(); }"#,
+            r#"fn a() { Path::new(env!("CARGO_BIN_EXE_door")).parent(); }"#,
+            r#"fn a() { let door = Path::new(env!("CARGO_BIN_EXE_door")); door.parent(); }"#,
+            r#"const DOOR: &str = env!("CARGO_BIN_EXE_door"); fn a() { Path::new(DOOR).parent(); }"#,
+            r#"fn a() { Command::new("git").args(["log"]).output(); }"#,
+            r#"fn a() { Command::new(var_os("CARGO").unwrap()).arg("metadata"); }"#,
+            r#"fn a() { Command::new(DOOR).current_dir(env!("CARGO_MANIFEST_DIR")); }"#,
+            r#"fn a() { Command::new("git").args(["-C", env!("CARGO_MANIFEST_DIR"), "log"]); }"#,
+            r#"fn a() { std::env::current_exe().unwrap().parent().unwrap().join("other"); }"#,
+            r#"fn a() { let mut at = current_exe().unwrap(); at.set_file_name("other"); }"#,
+            r#"fn a() { Path::new(env!("CARGO_TARGET_TMPDIR")).ancestors().nth(2); }"#,
+            r#"fn a() { Command::new("git").current_dir(env!("CARGO_TARGET_TMPDIR")); }"#,
+            r#"fn a() { read(concat!(env!("OUT_DIR"), "/key.txt")); }"#,
+            r#"fn a() { sh("cat \"$(git rev-parse --show-toplevel)/README.md\""); }"#,
+            r#"fn a() { sh("cat $(git rev-parse --show-cdup)README.md") } fn b() { door.current_dir(at); }"#,
+            r#"const HERE: &str = file!();"#,
+            r#"fn git(dir: &Path) { Command::new("git").arg("grep").current_dir(dir); } fn a() { git(Path::new(env!("CARGO_MANIFEST_DIR"))); }"#,
+            r#"fn a() { let here = Path::new(env!("CARGO_MANIFEST_DIR")); Command::new("git").args(["log"]).current_dir(here); }"#,
+            r#"fn a() { let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); Command::new("cargo").current_dir(here); }"#,
+            r#"fn a() { let here = var("CARGO_MANIFEST_DIR"); Command::new("git").arg("-C").arg(here); }"#,
+            r#"fn a() { let here = std::env::current_dir().unwrap(); Command::new(DOOR).current_dir(&here); }"#,
+            r#"fn git(dir: &Path) { Command::new("git").current_dir(dir); } fn a() { git(Path::new(".")); }"#,
+            r#"fn log(dir: &str, of: &str) { Command::new("git").arg(of).current_dir(dir); } fn a() { log(env!("CARGO_MANIFEST_DIR"), "key.md"); }"#,
+            r#"fn a() { Command::new("git").args(["log"]).current_dir("tests"); }"#,
+            r#"fn a() { Command::new("git").args(["-C", ".", "log"]); }"#,
+            r#"fn a() { let keys = include_str!(concat!(env!("OUT_DIR"), "/keys.txt")); Command::new("git").args(["log"]).output(); }"#,
+            r#"#[cfg(test)] mod tests { fn a() { read("../../README.md"); } }"#,
+        ] {
+            assert!(way_out_of(source).is_some(), "{source}");
+        }
+    }
+
+    #[test]
+    fn what_stays_in_the_package_or_in_the_programs_own_bytes_is_not_a_way_out() {
+        for source in [
+            r#"const README: &str = include_str!("../../../README.md");"#,
+            r#"#[path = "../../lock/tests/support/mod.rs"] mod support;"#,
+            r#"fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("../door/tests/key.txt"); }"#,
+            r#"fn a() { Path::new(env!("CARGO_MANIFEST_DIR")).join("src"); }"#,
+            r#"fn a(path: &Path) { path.parent(); }"#,
+            r#"fn a() { println!("waits..."); let b = 0..2; git("main..branch"); }"#,
+            r#"fn a() { Command::new("git").current_dir(folder.path()); }"#,
+            r#"fn a() { Command::new("git").args(["-C", folder]); }"#,
+            r#"fn a() { Command::new("git").current_dir(folder).args(["-C", "repo", "log"]); }"#,
+            r#"fn a() { let gh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gh.sh"); Command::new("bash").arg(gh).current_dir(folder); }"#,
+            r#"fn a() { read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/key.txt")); Command::new("git").current_dir(folder); }"#,
+            r#"include!(concat!(env!("OUT_DIR"), "/keys.rs"));"#,
+            r#"fn a() { tempdir_in(env!("CARGO_TARGET_TMPDIR")); Command::new(current_exe()); }"#,
+            r#"fn a() { Command::new("sh").args(["-c", "git rev-parse --show-toplevel"]).current_dir(at); }"#,
+            r#"fn a() { git(tree, &["rev-parse", "--show-toplevel"]); }"#,
+            r#"fn a() { Command::new("true").output(); }"#,
+            r#"fn a() { if file != "Cargo.toml" {} }"#,
+            r#"fn a() { read(env!("CARGO_BIN_EXE_door")); self.exe.with_file_name("b"); }"#,
+            r#"fn a() { run(env!("CARGO_BIN_EXE_door"), dir.path().parent()); }"#,
+            r#"fn a() { matches!(part, "" | "." | "..") || part == ".." || part.contains(".."); }"#,
+        ] {
+            assert_eq!(way_out_of(source), None, "{source}");
+        }
+    }
 }
