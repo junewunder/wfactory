@@ -1072,6 +1072,11 @@ fn installing_hooks_keeps_everyone_elses_and_a_second_time_changes_nothing() {
     std::fs::write(&settings, given.to_string()).unwrap();
     let installed = gbaa().write_mcp_json(dir.path()).unwrap();
     assert_eq!(installed.hooks.done, Written::Updated);
+    let said = installed.human();
+    assert!(
+        said.contains("on_hook") && said.contains("start_line"),
+        "Name both things the hooks carry, on_hook and start_line: {said}"
+    );
     let text = std::fs::read_to_string(&settings).unwrap();
     assert!(!text.contains(&dir.path().display().to_string()));
     let ours = json!({"hooks": [own]});

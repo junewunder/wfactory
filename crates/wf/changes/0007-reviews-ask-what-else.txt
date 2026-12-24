@@ -1,0 +1,3 @@
+What changed: `ReviewAsk` has a new field, `asks_what_else`. When it is true, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse. `Reviewed::Fix` then holds both answers as one list.
+
+What to do: Add `asks_what_else: false` where the factory builds a `ReviewAsk` to keep its reviews as they are, or `true` to ask. Turning it on changes what the review asks, so an attempt that already holds a review is handed back at the rollout and starts again.

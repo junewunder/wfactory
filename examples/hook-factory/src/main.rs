@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::hook::{Answer, Event, Handler, Limits, Moment};
+use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -30,6 +31,11 @@ fn main() -> ExitCode {
         Ok(names) => with_handlers(factory, &names),
         Err(_) => factory,
     };
+    let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
+        START_LINES.into_iter().fold(factory, Factory::start_line)
+    } else {
+        factory
+    };
     let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
         Ok(Ok(millis)) => {
             let limit = SignedDuration::from_millis(millis);
@@ -55,6 +61,28 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+const START_LINES: [StartLine; 2] = [
+    StartLine {
+        name: "ready",
+        rank: 2,
+        says: ready,
+    },
+    StartLine {
+        name: "stuck",
+        rank: 1,
+        says: stuck,
+    },
+];
+
+fn ready(_: &Start) -> wf::anyhow::Result<Says> {
+    Ok(Says::InTheFirstLine(String::from("Ready.")))
+}
+
+fn stuck(_: &Start) -> wf::anyhow::Result<Says> {
+    std::thread::sleep(std::time::Duration::from_mins(1));
+    Ok(Says::Nothing)
 }
 
 const HANDLERS: [(&str, Handler); 11] = [

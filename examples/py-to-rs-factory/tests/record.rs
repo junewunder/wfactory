@@ -796,3 +796,81 @@ fn inputs_that_change_for_a_seed_have_a_new_generator_version() {
         "the generator draws other inputs for the same seed: raise GENERATOR in src/draw.rs, then write the new version and digest here"
     );
 }
+
+#[test]
+fn every_right_port_of_a_stable_function_is_the_same_on_drawn_inputs_of_any_seed() {
+    let desk = Desk::with_the_fixtures();
+    std::thread::scope(|scope| {
+        for function in &FUNCTIONS {
+            let Some(ports) = &function.ports else {
+                continue;
+            };
+            let original = format!("catalogue.{0}:{0}", function.name);
+            let port = format!("{}.rs", function.name);
+            desk.write(&port, ports.right[0].code);
+            for seed in ["7", "18446744073709551615"] {
+                let args = [&original, "--port", &port, "--seed", seed];
+                let command = desk.command("compare", &args);
+                scope.spawn(move || Said::by(command).exits(SAME));
+            }
+        }
+    });
+}
+
+#[test]
+fn the_same_seed_shows_the_same_drawn_inputs_and_names_itself() {
+    let desk = Desk::with_the_fixtures();
+    desk.write(
+        "wrong.rs",
+        "pub fn page_count(_: i64, _: i64) -> i64 { -77 }",
+    );
+    let drawn = |seed: &str| {
+        let args = [PAGE_COUNT, "--port", "wrong.rs", "--seed", seed];
+        Said::by(desk.command("compare", &args))
+            .exits(DIFFERENT)
+            .with(&format!("drawn with the seed {seed}\n"))
+            .words
+    };
+    assert_eq!(drawn("7"), drawn("7"));
+    assert_ne!(drawn("7"), drawn("8"));
+}
+
+#[test]
+fn a_found_case_is_asked_only_if_its_answer_is_the_originals() {
+    let desk = Desk::with_the_fixtures();
+    let ports = const { &FUNCTIONS }
+        .iter()
+        .find(|function| function.name == "page_count")
+        .and_then(|function| function.ports.as_ref())
+        .unwrap();
+    desk.write("right.rs", ports.right[0].code);
+    desk.write("wrong.rs", "pub fn page_count(_: i64, _: i64) -> i64 { 2 }");
+    let compare = |port: &str| {
+        let args = [PAGE_COUNT, "--port", port, "--found", "found"];
+        Said::by(desk.command("compare", &args))
+    };
+    compare("right.rs").exits(COULD_NOT_RUN);
+    desk.write("found", "");
+    compare("right.rs").exits(SAME).with("holds no case");
+
+    desk.write(
+        "found",
+        "whole 6\twhole 4\t=> whole 2\nwhole 9\twhole 4\t=> whole 3\n",
+    );
+    compare("right.rs").exits(SAME);
+    compare("wrong.rs")
+        .exits(DIFFERENT)
+        .with("on line 2 of the found cases\n  input:    whole 9\twhole 4\n");
+
+    desk.write(
+        "found",
+        "whole 6\twhole 4\t=> whole 2\nwhole 9\twhole 4\t=> whole 2\n",
+    );
+    compare("wrong.rs").exits(DIFFERENT).with(
+        "line 2 of found does not hold the original's answer\n  input:    whole 9\twhole 4\n  kept:     whole 2\n  original: whole 3\n",
+    );
+    desk.write("found", "whole 6, whole 4: whole 2\n");
+    compare("right.rs")
+        .exits(DIFFERENT)
+        .with("line 1 of found is not an input and its answer");
+}

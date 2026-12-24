@@ -309,6 +309,38 @@ fn a_refusal_given_in_time_is_given_though_a_later_handler_hangs() {
 }
 
 #[test]
+fn a_start_is_told_its_lines_and_the_answers_in_time_though_a_line_and_a_handler_hang() {
+    let input = at("SessionStart", json!({"source": "startup"}));
+    for (limit_ms, limit) in [
+        ("300", Duration::from_millis(300)),
+        ("1000", Duration::from_secs(1)),
+    ] {
+        let expected = format!("Ready.\nLeft out: stuck (slow).\n\n{GREETED}");
+        let mut quickest = Duration::MAX;
+        for _ in 0..20 {
+            let world = World::new();
+            let mut hook = world.hook_of("starts,greets");
+            hook.env("HOOK_START_LINES", "1")
+                .env("HOOK_LIMIT_MS", limit_ms);
+            let (output, took) = timed(|| answer(hook, &input.to_string()));
+            assert_eq!(world.handlers_logged("hook.over_time"), ["starts"]);
+            assert_eq!(world.logged("hook.start_line_left_out").len(), 1);
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+            if reply["hookSpecificOutput"]["additionalContext"] == expected.as_str() {
+                quickest = quickest.min(took);
+            }
+            if quickest < limit + Duration::from_millis(400) {
+                break;
+            }
+        }
+        assert!(
+            quickest < limit + Duration::from_millis(400),
+            "{limit:?}: {quickest:?} at best"
+        );
+    }
+}
+
+#[test]
 fn at_the_limit_nothing_a_handler_started_is_left_even_in_a_session_of_its_own() {
     let world = World::new();
     let (reply, took) = timed(|| told(world.hook_of("starts,greets"), &before("true")));

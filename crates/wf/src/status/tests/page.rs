@@ -264,6 +264,36 @@ fn a_title_with_markup_in_it_appears_as_text_wherever_the_page_shows_it() {
 }
 
 #[test]
+fn the_page_says_when_a_plan_no_lane_waits_for_is_tried_next() {
+    let (db, mut store) = busy();
+    let file = db._dir.path().join("usage.json");
+    let limits = lane::RateLimits {
+        five_hour: None,
+        seven_day: Some(lane::Window {
+            used_percent: 100,
+            resets_at: at(NOW + 96 * 3600),
+            refused: true,
+        }),
+    };
+    lane::take_reading(lane::Plan::Claude, &file, &limits, at(NOW), at(NOW)).unwrap();
+    let why = lane::read_usage(&file).pause(at(NOW), 8).unwrap().why;
+    let os = os::Scripted::new();
+    let mut shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
+    shown.with_plans([lane::Plan::Claude, lane::Plan::Codex], Some(&file), 8);
+    let next = (at(NOW) + lane::PLAN_TRY_EVERY).to_zoned_datetime(TimeZone::UTC);
+    let next = crate::usage::next_try(&next.strftime("%H:%M").to_string());
+    for (shows, says_why) in [(Shows::Everything, true), (Shows::TitlesOnly, false)] {
+        let page = Page::of("toy", &shown, &mut store, shows, TimeZone::UTC).unwrap();
+        let html = page.html();
+        let lanes = section(&html, "lanes");
+        assert!(lanes.contains("claude is paused until"), "{lanes}");
+        assert!(lanes.contains(&next), "{lanes}");
+        assert_eq!(lanes.contains(&why), says_why, "{lanes}");
+        assert!(!lanes.contains("codex"), "{lanes}");
+    }
+}
+
+#[test]
 fn the_page_names_no_address_to_load_anything_from() {
     let (_db, mut store) = busy();
     add(&mut store, PICTURE, &[], 8400);

@@ -34,6 +34,7 @@ mod give_back;
 mod hand_off;
 mod ignored_files;
 mod issue_queue;
+mod issue_titles;
 mod issues;
 mod journal;
 mod keeper;
@@ -47,6 +48,7 @@ mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod numbered;
 mod observe;
 mod old_spelling;
 mod on_no_branch;
@@ -57,6 +59,7 @@ mod owner_check;
 mod owner_copy;
 mod picture_links;
 mod pictures;
+mod plan_try;
 mod preview;
 mod pull_request;
 mod recorded;
@@ -90,6 +93,7 @@ mod unlanded;
 mod usage;
 mod wait;
 mod wait_on;
+mod what_else;
 mod words;
 mod work;
 mod workspace;
@@ -207,6 +211,7 @@ pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
 };
+pub use crate::plan_try::{PLAN_TRY_EVERY, PlanTry};
 pub use crate::preview::{
     Fate, LANDING_PREVIEW_PANICKED, PREVIEW_CHANGES_NOTHING, PREVIEW_PANICKED, Preview, PutBack,
     preview,
@@ -286,6 +291,7 @@ pub use crate::usage::{
     usage_file, used_percent,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
+pub use crate::what_else::{WhatElse, what_else_prompt};
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,
 };
@@ -378,6 +384,7 @@ pub struct Settings {
     pub download: Download,
     pub builds_kept_unused: SignedDuration,
     pub build: os::ThisBuild,
+    pub resolvers: Vec<Resolver>,
 }
 
 impl Settings {
@@ -414,6 +421,7 @@ impl Settings {
             download: Download::default(),
             builds_kept_unused: DEFAULT_BUILDS_KEPT_UNUSED,
             build: build.into(),
+            resolvers: Vec::new(),
         }
     }
 }

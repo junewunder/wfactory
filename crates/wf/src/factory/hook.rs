@@ -3,15 +3,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 use super::{Chosen, Factory};
 use crate::cli::{Global, HookArgs};
 use crate::hook::hearing::{self, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::standing::Standings;
-use crate::hook::{Answer, Event, Handler, Limits, Step};
+use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
 use crate::output;
+use crate::start::{self, Asked, LINES_WAIT, LeftOut, Start, StartLine, StartText};
 
+const START_TEXT: &str = "start text";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
@@ -40,8 +42,18 @@ impl Factory {
         self
     }
 
+    pub fn start_line(mut self, line: StartLine) -> Factory {
+        self.start_lines.push(line);
+        self
+    }
+
+    pub fn start_text_bytes(mut self, most: usize) -> Factory {
+        self.start_text_bytes = Chosen::by_factory(most);
+        self
+    }
+
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
-        if self.hooks.is_empty() {
+        if self.hooks.is_empty() && self.start_lines.is_empty() {
             return ExitCode::SUCCESS;
         }
         if let Err(error) = self.hear(args, global) {
@@ -57,6 +69,9 @@ impl Factory {
         let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
             format!("the hook's input is not JSON of a moment {} has", args.app)
         })?;
+        if self.hooks.is_empty() && !self.tells_the_start(&event.moment) {
+            return Ok(());
+        }
         let limit = self.hook_limits.at(&event.moment).unsigned_abs();
         end_after(limit.saturating_add(AROUND_THE_HANDLERS))?;
         let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
@@ -83,15 +98,42 @@ impl Factory {
                 gh: self.gh.clone(),
                 scopes: self.scoped.clone(),
             };
+            let start_lines = self.ask_start_lines(&event, clock(), limit);
             let hearing = hearing::hear(&asked, &event, &surroundings, limit);
-            if let Some(reply) = event.reply(&hearing.answers()) {
+            let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
+            let told_at_the_start = start_text
+                .iter()
+                .map(|told| Answer::ForAgent(told.text.clone()));
+            let answers: Vec<Answer> = told_at_the_start.chain(hearing.answers()).collect();
+            if let Some(reply) = event.reply(&answers) {
                 output::hook_reply(&reply);
+            }
+            if let Some(start_text) = &start_text {
+                log_start_text(start_text);
             }
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
         })
         .map(|_: ExitCode| ())
+    }
+
+    fn tells_the_start(&self, moment: &Moment) -> bool {
+        !self.start_lines.is_empty() && matches!(moment, Moment::SessionStarts(_))
+    }
+
+    fn ask_start_lines(&self, event: &Event, now: Timestamp, limit: Duration) -> Option<Asked> {
+        if !self.tells_the_start(&event.moment) {
+            return None;
+        }
+        let wait = LINES_WAIT.min(limit);
+        let start = Start::new(
+            event.folder.clone(),
+            (&self.remote, &self.branch),
+            now,
+            wait,
+        );
+        Some(start::ask(&self.start_lines, &start, wait))
     }
 }
 
@@ -122,6 +164,16 @@ fn span_of(event: &Event) -> tracing::Span {
         attempt = event.step.map(|step| step.attempt),
         effect = event.step.map(|step| step.effect),
     )
+}
+
+fn log_start_text(StartText { text, left_out }: &StartText) {
+    for LeftOut { name, why, error } in left_out {
+        tracing::warn!(name: "hook.start_line_left_out", line = name, why = %why, error, "hook.start_line_left_out");
+    }
+    if !text.is_empty() {
+        let bytes = text.len();
+        tracing::info!(name: "hook.answered", handler = START_TEXT, answered = "for_agent", bytes, "hook.answered");
+    }
 }
 
 fn log(hearing: &Hearing, limit: Duration) {

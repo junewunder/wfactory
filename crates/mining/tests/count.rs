@@ -88,6 +88,7 @@ fn state_with(sessions: &[Ran<'_>]) -> tempfile::TempDir {
                     },
                     session: None,
                     diffed_from: None,
+                    what_else: None,
                     reviewer: Some(lane::Reviewer {
                         job: job_id,
                         workspace,
