@@ -117,6 +117,18 @@ impl Factory {
             ),
         }
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
+        if shown.run.is_some()
+            && let Some(root) = look.checkout()
+        {
+            shown.sign_in_lost_at_reboot = part("sign_in_after_a_reboot", || {
+                self.open_run_loses_its_sign_in_at_reboot(
+                    &os,
+                    state_dir,
+                    root,
+                    OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
+                )
+            });
+        }
         let (seen, not_read) = self.queue_seen(look, state_dir, now);
         shown.not_read = not_read;
         shown.not_read.extend(os.not_read());

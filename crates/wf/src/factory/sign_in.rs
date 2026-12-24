@@ -1,9 +1,38 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
+use os::Os;
 
 use super::Factory;
+use crate::up::SignInLostAtReboot;
+
+struct GithubSignInQuestion {
+    gh: lane::Gh,
+    remote: String,
+    root: PathBuf,
+    lanes_env: BTreeMap<String, String>,
+}
+
+impl GithubSignInQuestion {
+    fn host(&self) -> Result<String, lane::ToolError> {
+        self.gh.host_of(&self.root, &self.remote)
+    }
+
+    fn held_for(&self, host: &str) -> Result<lane::HeldSignIn, lane::ToolError> {
+        self.gh.sign_in_held(&self.root, host, &self.lanes_env)
+    }
+
+    fn lost_at_reboot(&self) -> Result<Option<SignInLostAtReboot>, lane::ToolError> {
+        let host = self.host()?;
+        let held = self.held_for(&host)?;
+        Ok(
+            (held == lane::HeldSignIn::OnlyByTheLoginSession)
+                .then(|| SignInLostAtReboot::of(&host)),
+        )
+    }
+}
 
 impl Factory {
     pub(super) fn unrunnable_requirements(&self) -> Option<String> {
@@ -21,23 +50,73 @@ impl Factory {
         (!refusals.is_empty()).then(|| refusals.join("\n"))
     }
 
-    pub(super) fn missing_github_sign_in(
+    fn github_sign_in_question(
         &self,
         root: &Path,
         services_env: impl FnOnce() -> BTreeMap<String, String>,
-    ) -> anyhow::Result<Option<String>> {
+        passed_env: impl FnOnce() -> BTreeMap<String, String>,
+    ) -> Option<GithubSignInQuestion> {
         if !self.needs_github_sign_in {
-            return Ok(None);
+            return None;
         }
         let mut lanes_env = services_env();
         lanes_env.retain(|name, _| lane::SIGN_IN_ENV.contains(&name.as_str()));
-        lanes_env.extend(self.passed_env());
-        let host = self.gh.host_of(root, &self.remote)?;
-        let signed_in = self
-            .gh
-            .holds_sign_in(root, &host, &lanes_env)
+        lanes_env.extend(passed_env());
+        Some(GithubSignInQuestion {
+            gh: self.gh.clone(),
+            remote: self.remote.clone(),
+            root: root.to_owned(),
+            lanes_env,
+        })
+    }
+
+    pub(super) fn github_sign_in_for_up(
+        &self,
+        root: &Path,
+        services_env: impl FnOnce() -> BTreeMap<String, String>,
+    ) -> anyhow::Result<Option<SignInLostAtReboot>> {
+        let Some(question) = self.github_sign_in_question(root, services_env, || self.passed_env())
+        else {
+            return Ok(None);
+        };
+        let host = question.host()?;
+        let held = question
+            .held_for(&host)
             .context("up started nothing: it could not ask gh whether it holds a sign-in")?;
-        Ok((!signed_in).then(|| crate::up::missing_github_sign_in(&host)))
+        match held {
+            lane::HeldSignIn::Missing => anyhow::bail!(crate::up::missing_github_sign_in(&host)),
+            lane::HeldSignIn::OnlyByTheLoginSession => Ok(Some(SignInLostAtReboot::of(&host))),
+            lane::HeldSignIn::WithNobodyLoggedIn => Ok(None),
+        }
+    }
+
+    pub(super) fn open_run_loses_its_sign_in_at_reboot(
+        &self,
+        os: &dyn Os,
+        state_dir: &Path,
+        root: &Path,
+        limit: Duration,
+    ) -> Option<SignInLostAtReboot> {
+        let env_of_the_run = || {
+            let keeper = crate::up::open_runs_keeper(state_dir).ok()??;
+            os.service_env(&keeper).ok()?
+        };
+        let question = self.github_sign_in_question(
+            root,
+            || os.environment().unwrap_or_default(),
+            || env_of_the_run().unwrap_or_else(|| self.passed_env()),
+        )?;
+        let why = match crate::status::within(limit, move || question.lost_at_reboot()) {
+            Some(Ok(lost)) => return lost,
+            Some(Err(error)) => error.to_string(),
+            None => format!("gh gave no answer within {limit:?}"),
+        };
+        tracing::warn!(
+            name: "status.sign_in_after_a_reboot_unknown",
+            why,
+            "status.sign_in_after_a_reboot_unknown"
+        );
+        None
     }
 
     pub(super) fn worker_sign_ins(
@@ -133,8 +212,10 @@ mod tests {
         let missing = |factory: &Factory, token: Option<&str>| {
             let services = token.map(|token| (String::from("GH_TOKEN"), token.to_owned()));
             factory
-                .missing_github_sign_in(dir.path(), || services.into_iter().collect())
-                .unwrap()
+                .github_sign_in_for_up(dir.path(), || services.into_iter().collect())
+                .map(|lost| assert_eq!(lost, None))
+                .err()
+                .map(|refused| refused.to_string())
         };
         assert_eq!(missing(&plain(), None), None);
         let queue = lane::IssueQueue {

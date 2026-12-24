@@ -7,7 +7,7 @@ use tracker::Run;
 use super::fates::in_flight_lines;
 use super::preview::InFlightLine;
 use super::settings::{SettingChange, beside_settings_line, ignored_settings_lines, setting_lines};
-use super::sign_ins::{SignInLine, local_time, sign_in_lines};
+use super::sign_ins::{SignInLine, SignInLostAtReboot, local_time, sign_in_lines};
 use crate::output::Render;
 
 #[derive(Debug, Serialize)]
@@ -17,6 +17,8 @@ pub struct UpLine {
     pub keeper: String,
     pub installed: &'static str,
     pub lingering: Lingering,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
     pub build: os::Build,
     pub moves: bool,
     pub restarts: bool,
@@ -105,7 +107,10 @@ impl Render for UpLine {
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }
-        text.push_str(&sign_in_lines(&self.sign_ins));
+        text.push_str(&sign_in_lines(
+            self.sign_in_lost_at_reboot.as_ref(),
+            &self.sign_ins,
+        ));
         text
     }
 }

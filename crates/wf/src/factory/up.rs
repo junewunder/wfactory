@@ -129,9 +129,7 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let services_env = || os.environment().unwrap_or_default();
-        if let Some(refused) = self.missing_github_sign_in(root, services_env)? {
-            anyhow::bail!(refused);
-        }
+        let sign_in_lost_at_reboot = self.github_sign_in_for_up(root, services_env)?;
         if args.stack_lander == Some(true) && self.stack_lander.is_none() {
             anyhow::bail!(crate::stack_lander::NOT_SET_UP);
         }
@@ -261,7 +259,13 @@ impl Factory {
         if args.dry_run {
             return Ok(Upped::Previewed(
                 in_flight
-                    .line(build, lingering, sign_ins_until(stop), now)
+                    .line(
+                        build,
+                        lingering,
+                        sign_in_lost_at_reboot,
+                        sign_ins_until(stop),
+                        now,
+                    )
                     .telling_how_to_settle(settings.how_to_settle),
             ));
         }
@@ -280,6 +284,7 @@ impl Factory {
             return Ok(Upped::HeldUp(in_flight.line(
                 build,
                 lingering,
+                sign_in_lost_at_reboot,
                 sign_ins_until(stop),
                 now,
             )));
@@ -358,6 +363,7 @@ impl Factory {
             keeper: name.to_string(),
             installed: crate::up::installed_name(started.installed),
             lingering,
+            sign_in_lost_at_reboot,
             build,
             unit_scopes: self.unit_scopes(),
             settings: in_flight.changes.settings,
