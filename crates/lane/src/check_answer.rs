@@ -83,6 +83,7 @@ mod tests {
             judged,
             ran: RAN,
             output: "/out".into(),
+            what_failed: None,
             output_tail: String::from("the check gate passed."),
             reuse,
         }

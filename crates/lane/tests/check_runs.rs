@@ -1083,3 +1083,43 @@ fn tidy_removes_the_copy_of_the_files_a_closed_session_left_and_keeps_one_of_an_
     let trees = support::git(&harness.root, &["worktree", "list"]);
     assert!(!trees.contains(of_ended.to_str().unwrap()), "{trees}");
 }
+
+#[test]
+fn a_failed_check_of_a_unit_is_answered_with_its_compiler_error_before_the_end_of_its_output() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.check_does("fast-tests", |spec| {
+        let output = format!(
+            "\u{1b}[1;31merror[E0308]\u{1b}[0m: mismatched types\n --> src/lib.rs:3:18\n  |\n3 | made up\n\n{}",
+            "and more\n".repeat(6_000)
+        );
+        std::fs::write(&spec.output, output).unwrap();
+        vec![exited(1)]
+    });
+    let ask = asked(vec![check(
+        "tests",
+        "fast-tests",
+        SignedDuration::from_mins(5),
+    )]);
+    let effect = open_session(&harness, &claim, &ask);
+    let answer = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("tests", 540),
+        &mut Unanswered::new(),
+    )
+    .unwrap();
+    let words = answer.in_words();
+    assert!(
+        words.starts_with("the check tests failed: exit 1."),
+        "{words}"
+    );
+    assert!(
+        words.contains(
+            "\nThe output shows 1 failure:\n- error[E0308]: mismatched types at src/lib.rs:3\n    3 | made up\nThe output ends:\n"
+        ),
+        "{words}"
+    );
+    assert!(words.ends_with("and more\n"), "{words}");
+}

@@ -519,7 +519,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 - A long answer from any of wf's tools is cut, and its last sentence says how much was left out.
   A failed job's log keeps its end, everything else its beginning.
   For a cut `read_inputs`, read the files that sentence names.
-- If the output tail misses the failure, read the path in the check or job answer.
+- A failed `run_check` answers with the failed tests and compiler errors it can read anywhere in the output, then the output's end.
+  With none it can read, it answers with the end alone, which does not mean nothing failed.
+  If an answer misses the failure, read the path in the check or job answer.
   Lanes share a jobs directory, so the newest file can belong to another unit.
   Follow a running check with `run_check` and a job you started with `job`.
   When nothing is left to do until that job ends, submit `waits` on it.

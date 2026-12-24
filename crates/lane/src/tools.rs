@@ -28,6 +28,7 @@ use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh
 use crate::session_build::Ready;
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
+use crate::what_failed::what_failed;
 use crate::work::CheckRunTag;
 use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
 
@@ -1038,13 +1039,15 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
     }
     let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
+    let judged = match check.keyed {
+        Some(_) => fenced_verdict(&ending, judged),
+        None => judged,
+    };
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         job: job.id,
-        judged: match check.keyed {
-            Some(_) => fenced_verdict(&ending, judged),
-            None => judged,
-        },
+        what_failed: what_failed(&judged, &job.spec.output)?,
+        judged,
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),

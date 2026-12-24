@@ -814,3 +814,59 @@ fn a_units_verdict_on_these_files_answers_a_session_that_ran_nothing() {
     assert!(matches!(session.needs(), OnTheseFiles::Failed(_)));
     assert_ne!(passed(&session.runs()).0, job);
 }
+
+const FAILS_AND_GOES_ON: &str = "running 2 tests
+test holds ... ok
+test tests::adds_up ... FAILED
+
+failures:
+
+---- tests::adds_up stdout ----
+
+thread 'tests::adds_up' (42) panicked at src/lib.rs:7:9:
+one and one made three
+
+
+failures:
+    tests::adds_up
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+";
+
+fn owner_told_of(output: String, code: i32) -> String {
+    let harness = Harness::new();
+    harness.check_does(GATE, move |spec| {
+        std::fs::write(&spec.output, &output).unwrap();
+        vec![exited(code)]
+    });
+    session(&harness).runs().in_words()
+}
+
+#[test]
+fn a_failed_check_is_answered_with_the_failure_however_much_was_printed_after_it() {
+    let output = format!("{FAILS_AND_GOES_ON}{}", "and more\n".repeat(6_000));
+    let words = owner_told_of(output.clone(), 1);
+    assert!(
+        words.starts_with("the check gate failed: exit 1."),
+        "{words}"
+    );
+    let (_, answer) = words.split_once('\n').unwrap();
+    assert!(
+        answer.starts_with("The output shows 1 failure (the test results in it count 2 run):\n- tests::adds_up at src/lib.rs:7\n    one and one made three\n"),
+        "{words}"
+    );
+    assert!(answer.ends_with("and more\n"), "{words}");
+    assert!(answer.len() <= 4000, "{}", answer.len());
+    let passed = owner_told_of(output.clone(), 0);
+    assert!(passed.starts_with("the check gate passed."), "{passed}");
+    assert!(passed.ends_with(&output[output.len() - 4000..]), "{passed}");
+    assert!(!passed.contains("tests::adds_up"), "{passed}");
+}
+
+#[test]
+fn a_failed_check_in_no_known_format_is_answered_with_the_end_of_its_output_alone() {
+    let output = format!("error: made up\n{}", "and more\n".repeat(6_000));
+    let words = owner_told_of(output.clone(), 1);
+    let (_, answer) = words.split_once('\n').unwrap();
+    assert_eq!(answer, &output[output.len() - 4000..]);
+}

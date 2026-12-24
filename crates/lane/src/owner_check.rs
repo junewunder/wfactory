@@ -19,6 +19,7 @@ use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
 };
+use crate::what_failed::what_failed;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EarlierRun {
@@ -361,6 +362,7 @@ impl OwnerScope {
         Ok(OwnerCheckRun::Ended(FinishedCheck {
             check: check.name.clone(),
             job: id,
+            what_failed: what_failed(&judged, &ran.output)?,
             reuse: (judged == Judged::Pass).then(|| kept.reuse()),
             judged,
             ran: SignedDuration::from_millis(ran.ms),

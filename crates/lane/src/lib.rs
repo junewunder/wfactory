@@ -108,6 +108,7 @@ mod usage;
 mod wait;
 mod wait_on;
 mod what_else;
+mod what_failed;
 mod words;
 mod work;
 mod workspace;
