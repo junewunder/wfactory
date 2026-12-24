@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> not_planned
+    not_planned --> planned: plan
+    planned --> running: start
+    planned --> failed: cannot_start
+    planned --> missed: too_late
+    planned --> cancelled: cancel
+    running --> done: succeed
+    running --> failed: fail
+    running --> failed: cut_off
+    done --> [*]
+    failed --> [*]
+    missed --> [*]
+    cancelled --> [*]
