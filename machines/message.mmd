@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> waiting
+    waiting --> sending: send
+    sending --> taken: take
+    sending --> put_off: fail
+    sending --> waiting: keeper_gone
+    put_off --> sending: send
+    taken --> [*]

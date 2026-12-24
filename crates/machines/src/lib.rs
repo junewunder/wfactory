@@ -119,6 +119,7 @@ machines! {
     pub mod agent_call;
     pub mod look;
     pub mod planned_command;
+    pub mod message;
 }
 
 #[cfg(test)]
