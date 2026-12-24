@@ -223,3 +223,40 @@ fn a_session_a_usage_limit_stopped_gives_no_verdict_and_is_not_waited_out() {
     assert!(trial["worker"]["model"].is_string(), "{trial:#}");
     assert!(trial["worker"].get("scripted").is_none(), "{trial:#}");
 }
+
+#[test]
+fn a_trial_planned_by_three_agents_records_the_settings_of_the_session_that_builds() {
+    let case = Case::new("development");
+    case.github
+        .world
+        .workers_edit_by("echo 'hello, world' >> greeting.txt");
+    for (arm, first_starts) in [
+        ("current", "accept_edits"),
+        ("current+three-plans", "read_only"),
+    ] {
+        let args = ["--json", "trial", "run", "--case", "greet", "--arm", arm];
+        let mut command = case.command(&args);
+        command.env_remove("WFACTORY_TRIAL_WORKER");
+        let trial = answers(command)["trial"].take();
+        assert_eq!(trial["verdict"], json!({"is": "pass"}), "{trial:#}");
+        let selected = logged(&trial, "worker.selected");
+        assert_eq!(selected[0]["permission_mode"], first_starts, "{arm}");
+        assert_eq!(
+            trial["worker"]["settings"]["permission_mode"], "accept_edits",
+            "{trial:#}"
+        );
+    }
+}
+
+#[test]
+fn a_trial_whose_planners_all_die_records_the_settings_of_the_first() {
+    let case = Case::new("development");
+    case.github.world.installs("claude", "exit 1");
+    let arm = "current+three-plans";
+    let args = ["--json", "trial", "run", "--case", "greet", "--arm", arm];
+    let mut command = case.command(&args);
+    command.env_remove("WFACTORY_TRIAL_WORKER");
+    let trial = answers(command)["trial"].take();
+    assert_eq!(sessions(&trial), 3, "{trial:#}");
+    assert_eq!(trial["worker"]["settings"]["permission_mode"], "read_only");
+}

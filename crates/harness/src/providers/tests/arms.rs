@@ -6,7 +6,10 @@ use tracker::{Tracker, UnitId};
 use wf::{Outcome, Value, json};
 
 use super::support::{self, Reading, Readings};
-use super::{Factory, wrote_repaired_and_fixed_reading};
+use super::{
+    FAILED, Factory, SessionPlan, Submitted, finds, passes, stops, wrote, wrote_repaired_and_fixed,
+    wrote_repaired_and_fixed_reading,
+};
 use crate::arm;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
 use crate::intake::tests::WHY_IT_WAS_ASKED;
@@ -85,6 +88,74 @@ fn a_payload_may_name_the_arm_it_gets_without_one() {
         named_by(json!({"repo": "o/r", "number": 42, "arm": arm::CURRENT})),
         current
     );
+}
+
+#[test]
+fn an_issue_planned_by_three_agents_lands_and_its_fix_session_is_told_of_the_other_plans() {
+    let payload = json!({"repo": "o/r", "number": 42, "arm": "current+three-plans"});
+    let factory = Factory::with_payload(&[], None, &payload);
+    for plan in ["say hello", "say hi", "wave"] {
+        factory.session(SessionPlan::says(Submitted::Done, plan));
+    }
+    assert_eq!(wrote_repaired_and_fixed(&factory), ["claude"; 9]);
+    let starts = support::starts_of(&factory.harness, "claude");
+    for planner in &starts[..3] {
+        assert_eq!(
+            support::arg_after(planner, "--permission-mode"),
+            Some("dontAsk"),
+            "Start a planner read-only"
+        );
+    }
+    let fix = support::prompt_of(&starts[7]);
+    for part in [
+        "If a review's findings are among what the pull request needs",
+        "`.wf-gathered/plan-3.md`",
+        "git restore --source=\"$(git merge-base HEAD origin/main)\"",
+    ] {
+        assert!(fix.contains(part), "{part}: {fix}");
+    }
+}
+
+#[test]
+fn each_session_after_a_refused_fix_is_told_to_read_the_plans_not_built() {
+    let payload = json!({"repo": "o/r", "number": 42, "arm": "current+three-plans"});
+    let factory = Factory::with_payload(&[], None, &payload);
+    std::fs::write(factory.gh_state.join("checks"), FAILED).unwrap();
+    for plan in ["say hello", "say hi", "wave"] {
+        factory.session(SessionPlan::says(Submitted::Done, plan));
+    }
+    factory
+        .session(SessionPlan {
+            submits: vec![(Submitted::Done, "Built from plan 2. It is short.".into())],
+            ..wrote()
+        })
+        .session(passes())
+        .session(SessionPlan::done("refused"))
+        .session(finds())
+        .session(SessionPlan::done("refused again"))
+        .session(SessionPlan::says(Submitted::Fix, "still too quiet"))
+        .session(stops());
+    let settled = factory.work();
+    assert!(
+        matches!(settled.last().unwrap().ended, Ok(Outcome::Cant { .. })),
+        "{settled:?}"
+    );
+    let starts = support::starts_of(&factory.harness, "claude");
+    assert_eq!(starts.len(), 10);
+    for (at, findings) in [(7, "say it louder"), (9, "still too quiet")] {
+        let prompt = support::prompt_of(&starts[at]);
+        let (told, needed) = prompt.split_once(lane::FIX_HEADING).unwrap();
+        assert!(needed.contains(lane::REFUSED_FIX_FINDINGS), "{prompt}");
+        assert!(needed.contains(findings), "{prompt}");
+        for part in [
+            "If a review's findings are among what the pull request needs",
+            "read what it was not built from: `.wf-gathered/plan-1.md`, `.wf-gathered/plan-3.md`.",
+            "git restore --source=",
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        assert!(!told.contains("sent this work back"), "{told}");
+    }
 }
 
 const EACH_KIND_OF_CHANGE_AT_ONCE: &str = "current+cue-machine-first+model-claude-test-1+no-first-inputs+no-job-build+no-rule-machine-first+no-tool-job";

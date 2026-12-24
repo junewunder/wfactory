@@ -44,6 +44,7 @@ mod splitting;
 mod tell_owner;
 mod test_proofs;
 mod test_target;
+mod three_plans;
 mod trial;
 mod trial_run;
 mod unit_usage;

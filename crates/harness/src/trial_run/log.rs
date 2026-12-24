@@ -1,8 +1,11 @@
 use std::path::Path;
 
 use experiments::{Arm, Usage, Worker};
+use logdb::EventRow;
 use wf::anyhow::{Context, Result};
 use wf::{Value, json};
+
+use crate::arm::PLAN_TASK;
 
 const UNIT: &str = "unit";
 const DEFAULT_WORKER: &str = "default";
@@ -78,33 +81,42 @@ impl Told {
 
     fn by_the_log_alone(state_dir: &Path, asked: &Arm) -> Result<Told> {
         let reader = logdb::Reader::open(&wf::log_path(state_dir), None)?;
-        let events = |name: &str| -> Result<Vec<Value>> {
-            let rows = reader.events(&logdb::Filter {
+        let rows = |name: &str| {
+            reader.events(&logdb::Filter {
                 name: Some(name.to_owned()),
                 limit: u32::MAX,
                 ..Default::default()
-            })?;
-            Ok(rows.into_iter().map(|row| row.fields).collect())
+            })
+        };
+        let events = |name: &str| -> Result<Vec<Value>> {
+            Ok(rows(name)?.into_iter().map(|row| row.fields).collect())
         };
         let used = cost::logged_usage(&reader)?;
-        let given = events("arm.given")?.into_iter().next();
-        let arm = match &given {
+        let asks = rows("arm.given")?;
+        let given = asks.first().map(|ask| &ask.fields);
+        let arm = match given {
             None => asked.clone(),
             Some(given) => Arm {
                 name: text(given, "arm").context("arm.given names no arm")?,
                 fingerprint: text(given, "fingerprint").context("arm.given has no fingerprint")?,
             },
         };
-        let selected = events("worker.selected")?;
+        let selected = rows("worker.selected")?;
         let mut sessions: Vec<String> = Vec::new();
-        for id in selected.iter().filter_map(|event| text(event, "session")) {
+        for id in selected
+            .iter()
+            .filter_map(|event| text(&event.fields, "session"))
+        {
             if !sessions.contains(&id) {
                 sessions.push(id);
             }
         }
         Ok(Told {
             arm,
-            worker: worker(selected.first(), given.as_ref().unwrap_or(&Value::Null)),
+            worker: worker(
+                the_one_that_builds(&selected, &asks).map(|event| &event.fields),
+                given.unwrap_or(&Value::Null),
+            ),
             sessions,
             outcome: events("run.ended")?
                 .last()
@@ -124,6 +136,19 @@ impl Told {
             ..Told::nothing(asked)
         })
     }
+}
+
+fn the_one_that_builds<'a>(selected: &'a [EventRow], asks: &[EventRow]) -> Option<&'a EventRow> {
+    let logged = |event: &EventRow| (event.at_micros, event.id);
+    let plans = |session: &EventRow| {
+        asks.iter()
+            .rfind(|ask| logged(ask) < logged(session))
+            .is_some_and(|ask| ask.fields["task"] == PLAN_TASK)
+    };
+    selected
+        .iter()
+        .find(|session| !plans(session))
+        .or(selected.first())
 }
 
 fn text(event: &Value, field: &str) -> Option<String> {
