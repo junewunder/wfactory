@@ -86,7 +86,7 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 8] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 184] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 183] = [
     "awake.not_held",
     "awake.not_needed",
     "branch.lander_probe_failed",
@@ -257,7 +257,6 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 184] = [
     "trial.not_tidied",
     "trial.service_not_stopped",
     "undo.made",
-    "unit.attempt_not_counted",
     "unlanded.answer_unread",
     "up.in_flight_unknown",
     "up.keeper_not_started_again: up --back stopped the run's keeper and could not start it again, so nothing brings the lanes back until up runs again",

@@ -153,20 +153,20 @@ pub(super) struct SettledLine {
 impl SettledLine {
     fn of_a_lane(settled: &Settled) -> SettledLine {
         let line = SettledLine::from(settled);
-        let may_quote_a_session = matches!(
+        let quotes_no_session = matches!(
             &settled.ended,
-            Ok(Outcome::HandedBack { .. }
-                | Outcome::Cant { .. }
-                | Outcome::Needs { .. }
-                | Outcome::Finished { .. }
-                | Outcome::SetAside { .. })
-                | Err(Stop::Suspended { .. } | Stop::ObserveFailed { .. })
+            Ok(Outcome::Landed(_) | Outcome::HandedOff(_))
+                | Err(Stop::ClaimLost
+                    | Stop::Recalled
+                    | Stop::NoProgram { .. }
+                    | Stop::SessionsUsedUp(_))
         );
-        if settled.wrote.is_ok() && may_quote_a_session {
+        let says_only_how_it_ended = settled.settle == lane::settle_of(&settled.ended);
+        if settled.wrote.is_err() || (quotes_no_session && says_only_how_it_ended) {
+            line
+        } else {
             let note = format!("tracker show {} says why", line.unit);
             SettledLine { note, ..line }
-        } else {
-            line
         }
     }
 }
@@ -204,9 +204,31 @@ impl Render for SettledLine {
 
 #[cfg(test)]
 mod tests {
+    fn printed(settled: &lane::Settled) -> String {
+        crate::output::Render::human(&super::SettledLine::of_a_lane(settled))
+    }
+
     #[test]
     fn a_lane_prints_no_words_of_a_session_since_its_output_is_kept() {
+        let prompt = || String::from("session with prompt = \"no greeting fits\"");
         for ended in [
+            Err(lane::Stop::FromAnotherBuild {
+                seq: 1,
+                began_by: format!("wf build {}", os::Build::of(b"before")),
+                build: os::Build::of(b"after"),
+                journal: prompt(),
+                program: prompt(),
+            }),
+            Err(lane::Stop::Diverged {
+                seq: 1,
+                unit: tracker::UnitId(4),
+                attempt: 2,
+                effect: 31,
+                journal: prompt(),
+                program: prompt(),
+                hint: String::new(),
+            }),
+            Err(lane::Stop::CalledOff { why: prompt() }),
             Ok(lane::Outcome::Cant {
                 why: String::from("no greeting fits"),
             }),
@@ -224,13 +246,39 @@ mod tests {
                 ended,
                 wrote: Ok(None),
             };
-            let line = crate::output::Render::human(&super::SettledLine::of_a_lane(&settled));
             let outcome = settled.outcome_name();
             assert_eq!(
-                line,
+                printed(&settled),
                 format!("unit 4 at attempt 2: {outcome}: tracker show 4 says why")
             );
         }
+    }
+
+    #[test]
+    fn a_lane_prints_why_only_while_the_settle_says_no_more_than_how_the_program_ended() {
+        let no_program = || {
+            Err(lane::Stop::NoProgram {
+                kind: String::from("chore"),
+            })
+        };
+        let settled = |settle| lane::Settled {
+            unit: tracker::UnitId(4),
+            attempt: 2,
+            settle,
+            ended: no_program(),
+            wrote: Ok(None),
+        };
+        assert_eq!(
+            printed(&settled(lane::settle_of(&no_program()))),
+            "unit 4 at attempt 2: no_program: no program for kind chore"
+        );
+        let called_off = lane::Settle::Release {
+            reason: String::from("this attempt was called off: no greeting fits"),
+        };
+        assert_eq!(
+            printed(&settled(called_off)),
+            "unit 4 at attempt 2: no_program: tracker show 4 says why"
+        );
     }
 
     #[test]

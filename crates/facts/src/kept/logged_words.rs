@@ -16,7 +16,7 @@ pub const LOGGED_WORDS: Place = Place {
     remove,
 };
 
-pub const WORDS_IN_EVENTS: [(&str, &[&str]); 25] = [
+pub const WORDS_IN_EVENTS: [(&str, &[&str]); 26] = [
     (CONFLICT_MOVED, &["why"]),
     ("gather.failed", &["why"]),
     ("gh.rate_limited", &["args"]),
@@ -41,6 +41,7 @@ pub const WORDS_IN_EVENTS: [(&str, &[&str]); 25] = [
     ("reading.ended", &["why"]),
     ("run.ended", &["error"]),
     ("transition", &["note"]),
+    ("unit.attempt_not_counted", &["why"]),
     ("wait.suspended", &["on"]),
 ];
 

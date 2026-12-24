@@ -995,6 +995,13 @@ fn a_forgotten_reading_leaves_its_folder_and_the_readings_say_so() {
 fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
     let checkout = Checkout::new();
     let (unit, attempt) = (LANES_UNIT, 1);
+    let replays_otherwise = lane::Stop::FromAnotherBuild {
+        seq: 3,
+        began_by: String::from("an earlier wf build"),
+        build: os::Build::of(b"later"),
+        journal: format!("session with prompt = \"{MARK}\""),
+        program: String::from("session with prompt = \"Greet\""),
+    };
     checkout.log(|| {
         let run = tracing::info_span!("run", unit, attempt);
         let _run = run.enter();
@@ -1015,6 +1022,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
     });
     checkout.log(|| {
         tracing::info!(name: "job.launched", machine = "job", id = LANES_JOB, argv = format!("[\"claude\", \"{MARK}\"]"), dir = "/work", "job.launched");
+        tracing::info!(name: "unit.attempt_not_counted", unit, attempt, why = %replays_otherwise, "unit.attempt_not_counted");
         tracing::info!(name: "job.launched", machine = "job", id = 71, argv = "[\"make\"]", "job.launched");
         tracing::info!(name: "question.added", question = 5, title = format!("which {MARK}?"), asked_by_unit = unit, asked_by_attempt = attempt, "question.added");
         tracing::debug!(name: "owner.acted", action = "answer", question = 5, title = format!("which {MARK}?"), reason = format!("say {MARK}"), "owner.acted");
@@ -1033,4 +1041,8 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
     assert_eq!(of("git.run")[1]["args"], "rev-parse HEAD");
     assert_eq!(of("os.run")[1]["command"], "systemctl --user stop wf-70");
     assert_eq!(of("transition")[0]["to"], "blocked");
+    assert_eq!(
+        of("unit.attempt_not_counted"),
+        [json!({"unit": unit, "attempt": attempt})]
+    );
 }
