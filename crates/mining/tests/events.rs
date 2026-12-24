@@ -26,9 +26,10 @@ const NAMES_A_SESSION: [&str; 4] = ["session", "thread", "owner_session", "subag
 const HOLDS_WORDS_OF_A_CALL: [&str; 7] = [
     "call", "command", "input", "instead", "prompt", "text", "typed",
 ];
-const HOLD_NO_WORDS_OF_A_SESSION: [&str; 29] = [
+const HOLD_NO_WORDS_OF_A_SESSION: [&str; 30] = [
     "check.call_not_ended",
     "check.checkout_tree_unread",
+    "check.kept_for_every_session",
     "check.tried_by_owner_session",
     "conflict.session_ended",
     "copy.made",
