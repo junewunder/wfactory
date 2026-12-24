@@ -46,7 +46,7 @@ case "$(tr '\0' ' ' < "/proc/$PPID/cmdline")" in
 esac
 case "$*" in
     *cdylib*) ;;
-    *) "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)" ;;
+    *) if [ "${PWD##*/}" != shrinks ]; then "@ROOT@/hold" "$check $(ls '@ROOT@/seen' | grep -c gathered)"; fi ;;
 esac
 PATH='@PATH@' exec rustc "$@"
 "#;
@@ -376,6 +376,26 @@ fn shown_difference<'a>(told: &'a str, which: &str) -> [&'a str; 3] {
     ["  input:", "  original:", "  port:"].map(line)
 }
 
+fn smallest_shown<'a>(told: &'a str, which: &str) -> [&'a str; 3] {
+    let smallest = format!("the smallest found that differs like the {which}, ");
+    match told.contains(&smallest) {
+        true => shown_difference(told, &smallest),
+        false => shown_difference(told, &format!("the {which} difference, ")),
+    }
+}
+
+fn cases_kept_of(told: &str, port_answer: Option<&str>) -> Vec<String> {
+    let mut kept = ["first", "last"]
+        .map(|which| {
+            let [input, original, port] = smallest_shown(told, which);
+            assert!(port_answer.is_none_or(|answer| answer == port), "{told}");
+            format!("{input}\t=> {original}")
+        })
+        .to_vec();
+    kept.dedup();
+    kept
+}
+
 #[test]
 fn a_wrong_first_port_comes_back_with_the_input_and_both_answers_and_the_second_lands() {
     let world = World::recorded();
@@ -629,12 +649,11 @@ fn a_table_of_the_recorded_answers_fails_on_drawn_inputs_and_what_it_was_shown_l
     assert_eq!(world.landed(PORT), right());
     let landed = world.landed(FOUND);
     let kept: Vec<&str> = landed.lines().collect();
-    let shown = ["the first difference, ", "the last difference, "].map(|which| {
-        let [input, original, port] = shown_difference(&told, which);
-        assert_eq!(port, "whole -77");
-        format!("{input}\t=> {original}")
-    });
-    assert_eq!(kept, shown);
+    assert!(
+        told.contains("the smallest found that differs like the first, "),
+        "{told}"
+    );
+    assert_eq!(kept, cases_kept_of(&told, Some("whole -77")));
 
     let passed = |checks: &[&str]| -> Vec<String> {
         checks
@@ -847,9 +866,8 @@ fn a_found_case_that_is_edited_or_added_with_another_answer_is_refused_and_a_lat
     world.stands("done");
     let landed = world.landed(FOUND);
     let shown = world.seen("2");
-    for which in ["the first difference, ", "the last difference, "] {
-        let [input, original, _] = shown_difference(&shown, which);
-        assert!(landed.contains(&format!("{input}\t=> {original}\n")));
+    for case in cases_kept_of(&shown, None) {
+        assert!(landed.contains(&format!("{case}\n")));
     }
     assert!(!landed.contains("whole 6\twhole 4\t=> whole 9\n") && !landed.contains("123456789\n"));
 }
@@ -902,12 +920,11 @@ fn inputs_shown_by_a_refusal_at_landing_are_kept_with_the_answers_of_the_origina
     );
     world.lander();
     world.stands("done");
-    let shown = ["the first difference, ", "the last difference, "].map(|which| {
-        let [input, original, _] = shown_difference(&told, which);
-        format!("{input}\t=> {original}")
-    });
     let landed = world.landed(FOUND);
-    assert_eq!(landed.lines().collect::<Vec<_>>(), shown);
+    assert_eq!(
+        landed.lines().collect::<Vec<_>>(),
+        cases_kept_of(&told, None)
+    );
 }
 
 #[test]
