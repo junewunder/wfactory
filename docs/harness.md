@@ -719,12 +719,17 @@ A unit it takes is worked in that unit's own work tree under the state directory
 ## Overseeing a factory from a chat thread
 
 `tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that makes a chat thread the overseer of a run.
-`overseer_start` opens a run with `up` when none is open, `overseer_take_over` attaches to an open one, and both return `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status, the wait command, the backstop and a `schedule_task` call for the daily report.
+`overseer_start` opens a run with `up` when none is open, on the machine it is given or else the local one.
+`overseer_take_over` starts nothing and needs an open run on any listed machine.
+Both return what is overseen and which machines have no open run, `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status, the wait command, the backstop and a `schedule_task` call for the daily report.
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
 A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
 A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
 Nor does one named in `faults_not_over`, such as a late pull request a lane has taken back: it wakes nobody when it waits again.
-Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
+Both tools `attend` every open run under a new name, which the wait, `overseer_act` and `overseer_stop` go by: once another overseer is current, the wait ends as superseded and the others are refused, whichever copy of the bridge the other thread used.
+An open local run that is attended says who is current.
+Without one, any machine whose open run names another overseer does, unless that one attended earlier, on a machine the take-over could not reach.
+The wait attends a run that opens later when it first sees it, within five minutes.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.
 The daily report comes from a new thread each day, which runs `bridge.py report`.
@@ -737,7 +742,7 @@ To set it up:
 3. To oversee other machines' factories too, list them under `roots` in `config.json` with `bridge.py remote HOST DIR PROGRAM` as their command.
 
 `overseer_act` runs a factory command on the selected machine (local by default) under the attached overseer's name.
-It checks that the local and selected factories still name this overseer and records the reason from `why` with the action.
+It checks that this overseer is still current and attends the selected machine's run, and records the reason from `why` with the action.
 
 Every wait leaves one line in a record of what the overseer was shown and when.
 `bridge.py wakes ROOT FACTORY` prints it, and `bridge.py --help` names its fields.
@@ -766,6 +771,7 @@ Setting it up is the owner's choice: an agent signs up for no service and sends 
    A ping says nothing about the run, but the service sees the machine's address and when it pinged.
 4. Save this script, with ROOT, FACTORY and BRIDGE as they stand in the wait command.
    It needs `jq` and `curl`.
+   It asks the local factory only, so while this machine has no run it pings even if a run elsewhere is overseen from here.
 
    ```sh
    #!/bin/sh
