@@ -7,7 +7,7 @@ use wf::{
 use crate::SOURCES;
 use crate::committed::Committed;
 use crate::port::{shown, start_again_at, this_factory};
-use crate::record::{NOT_ALL_RECORDED, RECORDED};
+use crate::record::{AS_BEFORE, NOT_ALL_RECORDED, RECORDED};
 
 pub const KIND: &str = "recordings";
 
@@ -86,6 +86,7 @@ fn record(functions: &[String]) -> Result<Run, Stop> {
     let mut command = vec![this_factory()?, String::from("record")];
     command.extend_from_slice(functions);
     command.extend(["--library", SOURCES, "--recorded", RECORDED].map(String::from));
+    command.push(format!("--{AS_BEFORE}"));
     Ok(Run {
         name: String::from("record"),
         command,

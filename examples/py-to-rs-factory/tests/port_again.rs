@@ -1,0 +1,294 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use py_to_rs_factory::{FUNCTIONS, Recording, written_input};
+use serde_json::Value;
+use support::{ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, SOURCE, World, git, right};
+
+const TEXT_KEY: &str = "catalogue.text_key:text_key";
+const TEXT_KEY_PORT: &str = "ports/catalogue.text_key.text_key.rs";
+const FILLED: &str = "(items + per_page - 1)";
+const LAST_LINE: &str = "Ok(toward_zero)\n";
+
+fn ported() -> World {
+    let world = World::unrecorded();
+    for function in &FUNCTIONS {
+        if !["page_count", "text_key"].contains(&function.name) {
+            let file = format!("src/catalogue/{}.py", function.name);
+            std::fs::remove_file(world.repo.join(file)).unwrap();
+        }
+    }
+    for (function, seed) in [(PAGE_COUNT, "5"), (TEXT_KEY, "1")] {
+        let drawn = ["--library", "src", "--seed", seed, "--cases", "40"];
+        world.json(&[&["record", function], &drawn[..]].concat());
+    }
+    let text_key = FUNCTIONS
+        .iter()
+        .find(|known| known.name == "text_key")
+        .unwrap();
+    let text_key = text_key.ports.as_ref().unwrap().right[0].code;
+    world.push(PORT, right());
+    world.push(TEXT_KEY_PORT, text_key);
+    world
+}
+
+fn change(world: &World, path: &str, text: &str) {
+    git(&world.repo, &["pull", "-q", "--rebase", "origin", "main"]);
+    world.push(path, text);
+}
+
+fn change_answers(world: &World, from: &str, to: &str) {
+    let source = world.landed(SOURCE);
+    assert!(source.contains(from), "{source}");
+    change(world, SOURCE, &source.replace(from, to));
+}
+
+fn look(world: &World) -> String {
+    World::worked(world.command(&["schedule", "run", "port-again"]))
+}
+
+fn units(world: &World) -> Vec<(String, String)> {
+    let listed = world.json(&["tracker", "list"]);
+    let text = |unit: &Value, field: &str| unit[field].as_str().unwrap().to_owned();
+    let mut units: Vec<(i64, String, String)> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|unit| {
+            let id = unit["id"].as_i64().unwrap();
+            (id, text(unit, "title"), text(unit, "state"))
+        })
+        .collect();
+    units.sort();
+    units
+        .into_iter()
+        .map(|(_, title, state)| (title, state))
+        .collect()
+}
+
+#[track_caller]
+fn stand(world: &World, wanted: &[(&str, &str)]) {
+    let units = units(world);
+    let units: Vec<(&str, &str)> = units.iter().map(|(a, b)| (&**a, &**b)).collect();
+    assert_eq!(units, wanted);
+}
+
+const RECORDED_AGAIN: &str = "Record catalogue.page_count:page_count again";
+const PORTED_AGAIN: &str = "Port catalogue.page_count:page_count again";
+
+fn record_again(world: &World) {
+    look(world);
+    world.lane();
+    world.lander();
+}
+
+fn standing(world: &World, name: &str) -> Value {
+    let output = world.command(&["--json", "ledger"]).output().unwrap();
+    let ledger: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut lines = ledger["lines"].as_array().unwrap().iter();
+    let line = lines.find(|line| line["name"] == name).unwrap();
+    line["standing"].clone()
+}
+
+fn ports_landed(world: &World) -> Vec<String> {
+    let log = ["log", "--format=%H", "main", "--", PORT];
+    git(&world.origin, &log)
+        .lines()
+        .map(|commit| git(&world.origin, &["show", &format!("{commit}:{PORT}")]))
+        .collect()
+}
+
+#[test]
+fn a_rewrite_that_keeps_its_answers_lands_a_new_header_and_starts_no_session() {
+    let world = ported();
+    look(&world);
+    stand(&world, &[]);
+    let before = Recording::read(&world.landed(RECORDING)).unwrap();
+
+    let rewritten = "filled = items + per_page - 1\n    return filled // per_page";
+    change_answers(&world, &format!("return {PAGES}"), rewritten);
+    assert_eq!(standing(&world, PAGE_COUNT), "open");
+    look(&world);
+    look(&world);
+    stand(&world, &[(RECORDED_AGAIN, "queued")]);
+    world.lane();
+    world.lander();
+
+    let after = Recording::read(&world.landed(RECORDING)).unwrap();
+    assert_ne!(after.files, before.files);
+    assert_eq!(
+        after.cases, before.cases,
+        "drawn from the seed of the first"
+    );
+    look(&world);
+    stand(&world, &[(RECORDED_AGAIN, "done")]);
+    assert_eq!(world.sessions(), 0);
+    assert_eq!(standing(&world, PAGE_COUNT), "proven");
+}
+
+#[test]
+fn one_changed_answer_files_one_port_told_the_input_and_both_answers_and_no_other() {
+    let world = ported();
+    let recording = Recording::read(&world.landed(RECORDING)).unwrap();
+    let case = recording
+        .cases
+        .iter()
+        .find(|case| case.answer.starts_with("whole "))
+        .unwrap();
+    let input = written_input(&case.input);
+    let (items, per_page) = input.split_once('\t').unwrap();
+    let digits = |whole: &str| whole.strip_prefix("whole ").unwrap().to_owned();
+    let (items, per_page) = (digits(items), digits(per_page));
+    let odd = format!("77 if (items, per_page) == ({items}, {per_page}) else {PAGES}");
+    change_answers(&world, PAGES, &odd);
+
+    record_again(&world);
+    stand(&world, &[(RECORDED_AGAIN, "done")]);
+    assert_eq!(standing(&world, PAGE_COUNT), "open");
+    look(&world);
+    look(&world);
+    stand(
+        &world,
+        &[(RECORDED_AGAIN, "done"), (PORTED_AGAIN, "queued")],
+    );
+
+    let start = "    if per_page == 0 {";
+    let also = format!("    if (items, per_page) == ({items}, {per_page}) {{ return Ok(77); }}\n");
+    let port = right().replace(start, &format!("{also}{start}"));
+    world.round(1, &[(PORT, &port)]);
+    world.lane();
+    let told = world.seen("1");
+    let answers = format!(
+        "  input:  {input}\n  before: {}\n  now:    whole 77",
+        case.answer
+    );
+    assert!(told.contains(&answers), "{told}");
+    assert_eq!(told.matches("  before: ").count(), 1, "{told}");
+    look(&world);
+    assert_eq!(units(&world).len(), 2, "the port waits to land");
+    world.lander();
+
+    look(&world);
+    stand(&world, &[(RECORDED_AGAIN, "done"), (PORTED_AGAIN, "done")]);
+    assert_eq!(world.sessions(), 1);
+    for function in [PAGE_COUNT, TEXT_KEY] {
+        assert_eq!(standing(&world, function), "proven");
+    }
+}
+
+#[test]
+fn a_port_of_older_answers_does_not_land_and_the_next_is_told_what_changed_since_the_landed_one() {
+    let world = ported();
+    let first = Recording::read(&world.landed(RECORDING)).unwrap();
+    change_answers(&world, PAGES, ONE_MORE_PAGE);
+    record_again(&world);
+    look(&world);
+    let older = right().replace(LAST_LINE, "Ok(toward_zero + 1)\n");
+    let older = older.replace("Ok(toward_zero - 1)", "Ok(toward_zero)");
+    world.round(1, &[(PORT, &older)]);
+    world.lane();
+    stand(
+        &world,
+        &[(RECORDED_AGAIN, "done"), (PORTED_AGAIN, "ready_to_land")],
+    );
+
+    change_answers(&world, ONE_MORE_PAGE, "items // per_page");
+    for _ in 0..3 {
+        world.lander();
+    }
+    record_again(&world);
+    look(&world);
+    let (record, port) = (RECORDED_AGAIN, PORTED_AGAIN);
+    let filed = [
+        (record, "done"),
+        (port, "stuck"),
+        (record, "done"),
+        (port, "queued"),
+    ];
+    stand(&world, &filed);
+
+    let newer = right().replace("items + per_page - 1", "items");
+    world.round(2, &[(PORT, &newer)]);
+    world.lane();
+    world.lander();
+    assert_eq!(ports_landed(&world), [newer, right().to_owned()]);
+    let now = Recording::read(&world.landed(RECORDING)).unwrap();
+    let (before, after) = first
+        .cases
+        .iter()
+        .zip(&now.cases)
+        .find(|(before, after)| before.answer != after.answer)
+        .unwrap();
+    let answers = format!("  before: {}\n  now:    {}\n", before.answer, after.answer);
+    let told = world.seen("2");
+    assert!(told.contains(&answers), "{told}");
+}
+
+#[test]
+fn a_queued_port_is_not_filed_twice_when_the_library_changes_again_and_ends_if_it_changes_back() {
+    let world = ported();
+    change_answers(&world, PAGES, ONE_MORE_PAGE);
+    record_again(&world);
+    look(&world);
+    world.json(&["tracker", "label", "2", "+later"]);
+    change_answers(&world, ONE_MORE_PAGE, PAGES);
+    look(&world);
+    let (record, port) = (RECORDED_AGAIN, PORTED_AGAIN);
+    stand(
+        &world,
+        &[(record, "done"), (port, "queued"), (record, "queued")],
+    );
+    let without_the_port = ["lane", "--name", "t", "--not", "later"];
+    world.once(&without_the_port);
+    world.lander();
+    look(&world);
+    world.lane();
+    stand(
+        &world,
+        &[(record, "done"), (port, "done"), (record, "done")],
+    );
+    assert_eq!(world.sessions(), 0);
+}
+
+#[test]
+fn a_port_whose_original_was_deleted_is_listed_as_having_none_and_stays() {
+    let world = ported();
+    git(&world.repo, &["rm", "-q", SOURCE]);
+    world.push("README", "the shop no longer counts pages");
+    let said = look(&world);
+    assert!(
+        said.contains(&format!("{PAGE_COUNT}: it is gone from the library")),
+        "{said}"
+    );
+    stand(&world, &[]);
+    assert_eq!(standing(&world, PAGE_COUNT), "no_original");
+    let output = world.command(&["ledger"]).output().unwrap();
+    assert!(output.status.success(), "nothing is left to port");
+    let said = String::from_utf8(output.stdout).unwrap();
+    let line = format!("no original: {PAGE_COUNT}: ");
+    assert!(said.contains(&line) && said.contains(PORT), "{said}");
+    assert!(said.trim_end().ends_with("1 proven, 1 without an original"));
+    assert_eq!(world.landed(PORT), right());
+}
+
+#[test]
+fn what_could_not_be_recorded_or_was_dropped_is_not_filed_again_until_the_library_changes() {
+    let world = ported();
+    let typed = "items: int";
+    change_answers(&world, typed, "items");
+    record_again(&world);
+    look(&world);
+    stand(&world, &[(RECORDED_AGAIN, "done")]);
+
+    let source = world.landed(SOURCE);
+    let source = source.replace("(items,", "(items: int,");
+    change(&world, SOURCE, &source.replace(FILLED, "items"));
+    look(&world);
+    world.json(&["tracker", "drop", "2", "--note", "not now"]);
+    look(&world);
+    stand(
+        &world,
+        &[(RECORDED_AGAIN, "done"), (RECORDED_AGAIN, "dropped")],
+    );
+}
