@@ -320,6 +320,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "facts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "logdb",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -355,6 +371,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
  "jiff",
  "lane",
  "logdb",
@@ -617,6 +634,7 @@ dependencies = [
  "strum",
  "synthetic",
  "tempfile",
+ "test-github",
  "test-services",
  "thiserror",
  "tracing",
@@ -1223,6 +1241,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-github",
  "test-services",
  "wf",
 ]
@@ -1238,6 +1257,14 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys",
+]
+
+[[package]]
+name = "test-github"
+version = "0.1.0"
+dependencies = [
+ "os",
+ "tempfile",
 ]
 
 [[package]]
@@ -1639,6 +1666,7 @@ dependencies = [
  "strum",
  "syn 3.0.10",
  "tempfile",
+ "test-github",
  "test-services",
  "thiserror",
  "tracing",
@@ -1656,6 +1684,7 @@ dependencies = [
  "change-notes",
  "cost",
  "experiments",
+ "facts",
  "follow-ups",
  "goals",
  "guards",
@@ -1676,6 +1705,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-github",
  "test-services",
  "toml",
  "tracing",

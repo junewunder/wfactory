@@ -509,6 +509,7 @@ Today it does not, in these ways:
   If the calls cannot be read, the log gets a `session.calls_not_copied` or `owner_session.calls_not_copied` warning.
   Some calls are never copied: those made while no server ran, or while the server ran without the session's lock or a session id, those of a server that was killed, and those since a prompt that the session left without ever submitting.
   `report tools --checkout` reads the transcript file of a Claude Code session instead.
+  A factory that registers `facts::register` has `facts show`, which reads that file too and says what one session did, whoever started it.
 - **Its waits are picked up by hand.**
   A lane's session that submits `waits` on a job is continued when it ends.
   An owner's can submit `waits` on a job it started for the unit it took, if its server holds the session's lock: the job keeps running, the unit waits, and the session holds none.

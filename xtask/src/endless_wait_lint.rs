@@ -8,13 +8,14 @@ use crate::files;
 use crate::program_lint::{is_crate_or_example, is_test_file};
 use crate::test_items::{Word, regions, words};
 
-pub const MESSAGE: &str = "a test waits for a condition with no end, so one that never comes holds up the whole check: in Rust wait with test_services::until(what, condition), in a script a test writes with test_services::wait_in_sh!(until condition, what), and in a .sh file exit after some minutes and say what it waited for";
+pub const MESSAGE: &str = "a test waits for a condition with no end, so one that never comes holds up the whole check: in Rust wait with test_services::until(what, condition), in a script a test writes with test_services::wait_in_sh!(until condition, what), and in a .sh file or a program its crate's build script compiles, which can use neither, stop after some minutes and say what it waited for";
 
 const ONLY_WAITS: [&str; 4] = ["sleep", "yield_now", "spin_loop", "park"];
 const MAY_BOUND_A_CONDITION: [&str; 3] = ["<", ">", "let"];
 const NO_CONDITION: [&str; 2] = [":", "true"];
 const ENDS_A_SCRIPT_LOOP: &str = r"\b(exit|break|return)\b";
 const LOOKS_AGAIN_WITHIN_A_SECOND: &str = r"\bsleep 0?\.\d";
+const CRATES_FOR_TESTS: &str = "test-";
 const SCRIPT_LOOP: &str = r"(?s)\b(?:while|until)\s+([^\n]*?)\s*[;\n]\s*do\b(.*?)\bdone\b";
 
 struct Patterns {
@@ -121,11 +122,19 @@ pub fn endless_waits(source: &str, whole_file_is_tests: bool) -> Vec<usize> {
         .collect()
 }
 
+fn is_only_for_tests(relative: &Path) -> bool {
+    let of_a_crate = relative.components().nth(1);
+    is_test_file(relative)
+        || of_a_crate
+            .and_then(|name| name.as_os_str().to_str())
+            .is_some_and(|name| name.starts_with(CRATES_FOR_TESTS))
+}
+
 pub fn scan(root: &Path, sources: &[PathBuf], scripts: &[PathBuf]) -> anyhow::Result<Vec<WaitsAt>> {
     let mut found = Vec::new();
     for path in sources.iter().chain(scripts) {
         let relative = path.strip_prefix(root).unwrap_or(path);
-        let is_test = is_test_file(relative);
+        let is_test = is_only_for_tests(relative);
         let is_script = path.extension().is_some_and(|extension| extension == "sh");
         if !is_crate_or_example(relative) || (is_script && !is_test) {
             continue;
@@ -201,6 +210,24 @@ let what_an_agent_typed = "until curl -s localhost:8000; do sleep 1; done";
 let reads = "while read -r line; do echo \"$line\"; done";
 "##;
         assert_eq!(endless_waits(source, true), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_scan_reads_the_crates_that_only_tests_use() {
+        let root = tempfile::tempdir().unwrap();
+        let sources = ["crates/test-a/program/main.rs", "crates/a/src/main.rs"].map(|relative| {
+            let path = root.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "while !gone() { sleep(LOOK); }\n").unwrap();
+            path
+        });
+        assert_eq!(
+            scan(root.path(), &sources, &[]).unwrap(),
+            [WaitsAt {
+                path: "crates/test-a/program/main.rs".into(),
+                line: 1
+            }]
+        );
     }
 
     #[test]

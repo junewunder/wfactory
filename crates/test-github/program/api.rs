@@ -1,0 +1,132 @@
+use crate::github::GitHub;
+use crate::pull_request::PullRequest;
+use crate::words::{Words, last_part, quoted};
+use crate::{Answer, Refused, says};
+
+const OF_THIS_REPOSITORY: &str = "repos/{owner}/{repo}/";
+const PUSHED_BY_FORCE: &str = "activity?ref=refs/heads/main&activity_type=force_push&";
+const FIRST_COMMENT: usize = 7000;
+const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
+
+pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
+    match path {
+        "graphql" => return graphql(github, words),
+        "rate_limit" => return says("{}"),
+        _ => {}
+    }
+    if path.starts_with("repos/") && path.contains("/statuses/") {
+        return reports_a_status(github, last_part(path), words);
+    }
+    let unknown = || Err(Refused::does_not_know(&format!("api {path}")));
+    let Some(path) = path.strip_prefix(OF_THIS_REPOSITORY) else {
+        return unknown();
+    };
+    if path.starts_with(PUSHED_BY_FORCE) {
+        return github.shows_if_there("moved_back_from");
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts[..] {
+        ["collaborators", login, "permission"] => permission(github, login),
+        ["issues", "comments", comment] => {
+            let text = github.needed(&format!("comments/{comment}"))?;
+            let text = quoted(&text);
+            says(format!(r#"{{"id":"IC_wf_{comment}","text":{text}}}"#))
+        }
+        ["issues", number, "comments"] => comments(github, number, words),
+        ["pulls", _, asked] if asked.starts_with("comments") => {
+            github.refuses_as_told_in("refuse-inline")?;
+            github.shows_if_there("inline")
+        }
+        ["pulls", number] => pull_request(github, number),
+        ["actions", "jobs", ..] => says("7"),
+        ["actions", "runs", ..] if github.has("run") => github.shows("run"),
+        ["actions", "runs", ..] => {
+            let viewer = github.viewer()?;
+            says(format!(
+                r#"{{"actor":{viewer},"triggering_actor":{viewer},"repository":{{"full_name":"o/r"}},"head_repository":{{"full_name":"o/r"}}}}"#
+            ))
+        }
+        _ => unknown(),
+    }
+}
+
+fn permission(github: &GitHub, login: &str) -> Answer {
+    if github.has(&format!("unknown-{login}")) {
+        return Err(Refused::because("gh: Not Found (HTTP 404)"));
+    }
+    says(github.text_or(&format!("permission-{login}"), "write")?)
+}
+
+fn graphql(github: &GitHub, words: &Words) -> Answer {
+    let asked = words.joined();
+    let viewer = github.viewer()?;
+    if asked.contains("nodes(ids") {
+        let mut nodes = Vec::new();
+        for id in words.fields("ids[]") {
+            let who = match github.text(&format!("written/{id}"))? {
+                Some(who) => who,
+                None if id.contains("_wf_") => {
+                    format!(r#""author":{viewer},"editor":null,"lastEditedAt":null"#)
+                }
+                None => {
+                    return Err(Refused::because(format!(
+                        "gh: Could not resolve to a node with the global id of '{id}'"
+                    )));
+                }
+            };
+            nodes.push(format!(r#"{{"id":"{id}",{who}}}"#));
+        }
+        let nodes = nodes.join(",");
+        return says(format!(
+            r#"{{"data":{{"viewer":{viewer},"nodes":[{nodes}]}}}}"#
+        ));
+    }
+    let asks_for_a_node = asked.split_once("node(id:");
+    if asks_for_a_node.is_some_and(|(_, of_it)| of_it.contains("authorAssociation")) {
+        return says(r#"{"data":{"node":{"authorAssociation":"OWNER"}}}"#);
+    }
+    if asked.contains(ONLY_THE_VIEWER) {
+        return says(format!(r#"{{"data":{{"viewer":{viewer}}}}}"#));
+    }
+    github.shows(if asked.contains("--cache") {
+        "listing"
+    } else {
+        "fresh"
+    })
+}
+
+fn comments(github: &GitHub, number: &str, words: &Words) -> Answer {
+    github.makes_folder("comments")?;
+    let comment = FIRST_COMMENT + github.files_in("comments")?.len();
+    github.write(&format!("comments/{comment}"), words.field("body"))?;
+    let url = PullRequest::new(github, number).url()?;
+    says(format!("{url}#issuecomment-{comment}"))
+}
+
+fn reports_a_status(github: &GitHub, head: &str, words: &Words) -> Answer {
+    let context = words.field("context");
+    let state = words.field("state").to_ascii_uppercase();
+    let target = words.field("target_url");
+    let folder = format!("statuses/{head}");
+    github.makes_folder(&folder)?;
+    github.write(
+        &format!("{folder}/{}", context.replace('/', "-")),
+        &format!(
+            r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":"{target}"}}"#
+        ),
+    )
+}
+
+fn pull_request(github: &GitHub, number: &str) -> Answer {
+    let state = PullRequest::new(github, number).text("state")?;
+    says(match state.as_str() {
+        "OPEN" => r#"{"state":"open","merged":false}"#,
+        "CLOSED" => r#"{"state":"closed","merged":false}"#,
+        "MERGED" => r#"{"state":"closed","merged":true}"#,
+        _ => {
+            return Err(Refused::because(format!(
+                "pull request {number} is in no state the fake gh knows: {state:?}"
+            )));
+        }
+    })
+}

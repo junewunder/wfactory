@@ -15,9 +15,8 @@ use crate::hook::standing::Standings;
 use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
 use crate::opened::{Mark, Opened};
 use crate::output;
-use crate::start::{self, Asked, LINES_WAIT, LeftOut, Start, StartLine, StartText};
+use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
 
-const START_TEXT: &str = "start text";
 const OPENED_SESSION: &str = "opened_session";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
@@ -170,11 +169,13 @@ impl Factory {
 
     fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
+        let owner_checks = self.owner_checks.clone();
         move |state_dir| Surroundings {
             state_dir,
             root: crate::logging::git_toplevel(),
             gh: gh.clone(),
             scopes: scopes.clone(),
+            owner_checks: owner_checks.clone(),
         }
     }
 
