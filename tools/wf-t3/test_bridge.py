@@ -3,7 +3,7 @@ touches no real factory or service. Run it beside bridge.py and overseer.md, or 
 import datetime, faulthandler, fcntl, json, pathlib, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from bridge import wait_minutes
+from bridge import longest_wait, wait_minutes
 
 # cargo xtask check ends this test after ten minutes: say before that which line it stands at.
 faulthandler.dump_traceback_later(9*60)
@@ -127,21 +127,26 @@ def quiet_week(hourly_landings):
     week = 7 * 24 * 60
     while elapsed < week:
         minutes = wait_minutes(history)
-        assert 0 < minutes <= 240, 'even a quiet overseer must wake at least every four hours'
+        assert 0 < minutes < 120, 'a background command may be given at most two hours'
         until = min(elapsed + minutes, week)
         items = [dict(kind='landed', tier='summary', unit=hour)
                  for hour in range(elapsed // 60 + 1, until // 60 + 1)] if hourly_landings else []
         history.append(dict(ended_by='time', minutes=minutes, machines=dict(local=dict(items=items, new_faults=[]))))
         elapsed = until
-    assert len(history) <= 50, f'{len(history)} wakes in a quiet week: summary items must not reset the wait limit'
-    assert [w['minutes'] for w in history[:5]] == [30, 60, 120, 240, 240]
-    assert wait_minutes(history, 'next') == 30, 'a new overseer starts with a 30-minute wait'
+    assert len(history) <= 95, f'{len(history)} wakes in a quiet week: summary items must not reset the wait limit'
+    assert [w['minutes'] for w in history[:5]] == [20, 40, 80, 110, 110]
+    assert wait_minutes(history, 'next') == 20, 'a new overseer starts with a 20-minute wait'
     for ended_by in ('news', 'fault'):
-        assert wait_minutes(history + [dict(ended_by=ended_by)]) == 30, f'{ended_by} must reset the wait limit'
+        assert wait_minutes(history + [dict(ended_by=ended_by)]) == 20, f'{ended_by} must reset the wait limit'
+    return max(w['minutes'] for w in history)
 
 
-quiet_week(hourly_landings=False)
-quiet_week(hourly_landings=True)
+LONGEST = max(quiet_week(hourly_landings=False), quiet_week(hourly_landings=True))
+TIMEOUTS = [int(ms) for ms in re.findall(r'`timeout: (\d+)`', GUIDE.read_text())]
+assert len(TIMEOUTS) == 1, f'step 3 of the guide names the one `timeout: MILLISECONDS` to give the wait command, not {TIMEOUTS}'
+assert longest_wait(LONGEST)*1000 < TIMEOUTS[0], \
+    f'a wait of {LONGEST} minutes can print after {longest_wait(LONGEST)} seconds, past the guide\'s timeout of {TIMEOUTS[0]} ms: shorten WAIT_MINUTES'
+assert TIMEOUTS[0] <= 2*60*60*1000, 'Claude Code gives a background command at most two hours'
 
 
 def at(clock):
@@ -188,8 +193,8 @@ def replays():
         question = happened('00:40', 'wake', 'question_asked', answered='01:45', question='q:key', title='Which key?', waiting=2)
         before = happened('00:00', 'wake', 'unit_stuck', unit=1)
         before['item']['at'] = '2026-12-18T23:50:00.000Z'
-        wakes = replayed([before, landed, earlier, question, later], '00:00', '02:00')
-        assert ends(wakes) == [(at('00:30'), 'time', 30), (at('00:40'), 'news', 60), (at('01:10'), 'time', 30)], ends(wakes)
+        wakes = replayed([before, landed, earlier, question, later], '00:00', '01:30')
+        assert ends(wakes) == [(at('00:20'), 'time', 20), (at('00:40'), 'news', 40), (at('01:00'), 'time', 20)], ends(wakes)
         told = [w['machines']['local']['items'] for w in wakes]
         assert told == [[landed['item']], [earlier['item'], question['item']], [later['item']]], told
         asked = [json.loads(line) for line in (root/'asked').read_text().splitlines()]
@@ -204,13 +209,13 @@ def replays():
             recorded = json.loads(next(root.glob('wf-oversee-*/wakes.jsonl')).read_text().splitlines()[-1])
             assert recorded.keys() == wake.keys() and recorded['machines']['local'].keys() == wake['machines']['local'].keys(), 'a replay keeps the format of the record'
 
-        brief = happened('00:35', 'wake', 'question_asked', answered='00:50', question='q:brief')
+        brief = happened('00:35', 'wake', 'question_asked', answered='00:45', question='q:brief')
         stuck = happened('00:40', 'wake', 'unit_stuck', unit=5)
-        wakes = replayed([brief, stuck], '00:30', '01:00')
-        assert ends(wakes) == [(at('00:35'), 'news', 30), (at('00:40'), 'news', 30)], 'a question answered since wakes first when an earlier reading holds it'
+        wakes = replayed([brief, stuck], '00:30', '00:59')
+        assert ends(wakes) == [(at('00:35'), 'news', 20), (at('00:40'), 'news', 20)], 'a question answered since wakes first when an earlier reading holds it'
         assert [w['machines']['local']['items'] for w in wakes] == [[brief['item']], [stuck['item']]]
 
-        assert [w[0] for w in ends(replayed([], '00:00', '08:00'))] == [at(clock) for clock in ('00:30', '01:30', '03:30', '07:30')], 'a quiet replay backs off as wait does'
+        assert [w[0] for w in ends(replayed([], '00:00', '08:00'))] == [at(clock) for clock in ('00:20', '01:00', '02:20', '04:10', '06:00', '07:50')], 'a quiet replay backs off as wait does'
 
 
 CASES = (
@@ -225,6 +230,8 @@ CASES = (
     'tells_a_late_pull_request_once',
     'tells_faults_during_a_wait',
     'backs_off_and_tells_a_machine_that_is_down',
+    'prints_a_default_wait_before_it_is_killed',
+    'tells_what_a_stopped_wait_could_not_reach',
     'tells_a_moved_factory',
     'hands_over_to_another_copy',
     'says_whether_a_wait_runs',
@@ -808,7 +815,7 @@ def overseen(case):
             begin()
             faults(low)
             wait('summary', 'summary')
-            for override, expected in [(None, 30), (None, 60), (7, 7), (None, 240)]:
+            for override, expected in [(None, 20), (None, 40), (7, 7), (None, 110)]:
                 out, _ = wait('summary', 'summary', minutes=override)
                 assert 'landed' in out and out.endswith('woke: time\n'), out
                 assert wakes()[-1]['minutes'] == expected, 'use each time wake, even with summaries, and honor --minutes'
@@ -816,7 +823,7 @@ def overseen(case):
                     assert f'--wait {expected}m' in (folder/'news-args').read_text().splitlines()[-1]
             wait('wake', 'sleep', minutes=None)
             wait('summary', 'summary', minutes=None)
-            assert wakes()[-1]['minutes'] == 30, 'a wake item resets the next wait to 30 minutes'
+            assert wakes()[-1]['minutes'] == 20, 'a wake item resets the next wait to 20 minutes'
 
             settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
             (root/'config.json').write_text(json.dumps(settings))
@@ -836,6 +843,47 @@ def overseen(case):
             (root/'config.json').write_text(json.dumps(settings))
             faults()
 
+        def prints_a_default_wait_before_it_is_killed():
+            begin()
+            (root/'mode').write_text('sleep')
+            (root/'other'/'mode').write_text('quiet')
+            (root/'other'/'slow').touch()
+            state('faults.json').write_text(json.dumps(dict(local=['unreachable:local', 'status_slow:local'], other=['status_slow:other'])))
+            began = time.monotonic()
+            out = before_guide(inside('\n'
+                         'for limit in ("MINUTE", "NEWS_GRACE", "STATUS_LIMIT", "TREND_LIMIT", "FAULTS_EVERY"):\n'
+                         '    setattr(bridge, limit, getattr(bridge, limit) / 100)\n'
+                         f'bridge.wait(overseer="{attends()}")'))
+            minutes = (time.monotonic() - began) * 100 / 60
+            assert wakes()[-1]['machines']['local']['error'] == 'No answer before the deadline.' and minutes > 20, out
+            assert 'other (fakehost):\n  nothing new\n  standing faults not read: status took too long' in out and out.endswith('woke: time\n'), out
+            assert minutes < 30, f'Claude Code kills a background command after 30 minutes, and a default wait took {minutes:.0f}: shorten WAIT_MINUTES'
+
+        def tells_what_a_stopped_wait_could_not_reach():
+            begin()
+            settings['roots'][str(root)]['factories']['far'] = {'command': bridge + ['remote', 'downhost', 'other', './factory']}
+            (root/'config.json').write_text(json.dumps(settings))
+            (root/'mode').write_text('sleep')
+            (root/'other'/'mode').write_text('disconnect')
+            known = dict(other=['unreachable:other'], far=['unreachable:far'])
+            state('faults.json').write_text(json.dumps(known))
+            out = before_guide(inside('\n'
+                         'import os, signal\n'
+                         'judge, lost = bridge.machine_fault_news, set()\n'
+                         'def stop_once_both_are_lost(name, told, outcome, view, *slow):\n'
+                         '    if outcome[0] == "unreachable" or view.get("unreachable"):\n'
+                         '        lost.add(name)\n'
+                         '    if lost == {"other", "far"}:\n'
+                         '        os.kill(os.getpid(), signal.SIGTERM)\n'
+                         '    return judge(name, told, outcome, view, *slow)\n'
+                         'bridge.machine_fault_news = stop_once_both_are_lost\n'
+                         'bridge.FAULTS_EVERY = .5\n'
+                         'bridge.wait(1)'))
+            assert out.startswith('stopped by a signal. It could not reach:\n') and 'local' not in out, out
+            assert '  far (downhost): ssh: connect to host downhost: No route to host\n' in out, 'a machine whose news failed is told: ' + out
+            assert '  other (fakehost): ssh: connection lost\n' in out, 'a machine lost during the wait is told: ' + out
+            assert wakes()[-1]['ended_by'] == 'stopped' and told() == known, 'a stopped wait leaves its faults for the next one to tell'
+
         def tells_a_moved_factory():
             begin()
             (root/'faults').write_text(json.dumps([low]))
@@ -851,7 +899,7 @@ def overseen(case):
             out = before_guide(inside('from unittest.mock import patch\n'
                          'with patch("time.sleep") as sleep: bridge.wait()\n'
                          'sleep.assert_called_once()\n'
-                         'assert 1700 < sleep.call_args.args[0] <= 1800, "a new fault resets the limit to 30 minutes"'))
+                         'assert 1100 < sleep.call_args.args[0] <= 1200, "a new fault resets the limit to 20 minutes"'))
             assert out.endswith('woke: time\n') and 'unreachable' not in out and 'has moved' not in out, 'wait out the limit when the only machine is still down: ' + out
             program(root/'factory', FACTORY)
             (root/'config.json').write_text(json.dumps(settings))
@@ -859,7 +907,7 @@ def overseen(case):
             assert '  summary:\n' in out and 'fault unreachable:local · cleared' in out and 'low_disk' not in out and out.endswith('woke: time\n'), out
             assert wakes()[-1]['machines']['local']['cleared_faults'] == ['unreachable:local'] and told()['local'] == ['low_disk']
             out, _ = wait('summary', 'summary', minutes=None)
-            assert 'unreachable' not in out and wakes()[-1]['minutes'] == 120, 'a clearance is a one-time summary and keeps the backoff'
+            assert 'unreachable' not in out and wakes()[-1]['minutes'] == 80, 'a clearance is a one-time summary and keeps the backoff'
             (root/'faults').unlink()
 
             (root/'mode').write_text('move')
@@ -959,7 +1007,8 @@ def overseen(case):
             starts_and_acts, waits_and_records, tells_trends_and_how_a_wait_ended,
             reports, tells_each_fault_once, tells_a_slow_machine_once, tells_a_slow_machine_that_is_lost,
             clears_no_fault_it_could_not_judge, tells_a_late_pull_request_once, tells_faults_during_a_wait,
-            backs_off_and_tells_a_machine_that_is_down, tells_a_moved_factory, hands_over_to_another_copy,
+            backs_off_and_tells_a_machine_that_is_down, prints_a_default_wait_before_it_is_killed,
+            tells_what_a_stopped_wait_could_not_reach, tells_a_moved_factory, hands_over_to_another_copy,
             says_whether_a_wait_runs)}
         assert cases.keys() == set(CASES), 'every case written here is named in CASES, or it would not run'
         try:
@@ -977,5 +1026,5 @@ for case in failed:
     traceback.print_exception(running[case].exception())
 if failed:
     sys.exit(f'test_bridge: failed: {", ".join(failed)}')
-assert GUIDED == {'news', 'fault', 'time', 'failed', 'superseded'}, f'the guide\'s line must be seen after each way a wait ends, not only {GUIDED}'
+assert GUIDED == {'news', 'fault', 'time', 'failed', 'superseded', 'stopped'}, f'the guide\'s line must be seen after each way a wait ends, not only {GUIDED}'
 print('test_bridge: all passed')
