@@ -238,7 +238,7 @@ impl OwnerScope {
             return Ok(Some(job));
         }
         let left = OwnerCopy::all_in(runner.state_dir)?;
-        for (_, job) in self.started(runner)? {
+        for (_, job) in self.started(&runner.jobs())? {
             let Some(copy) = left.iter().find(|copy| copy.is_worked_by(&job)) else {
                 continue;
             };
@@ -389,7 +389,7 @@ impl OwnerScope {
         prepare_tree(runner, &self.checkout, &tree, &held.copy.kept())?;
         let offered = self.offer_of_copies();
         let nth = self
-            .started(runner)?
+            .started(&runner.jobs())?
             .iter()
             .filter(|(tag, _)| tag.server == self.server && tag.offered == offered)
             .map(|(tag, _)| tag.run)

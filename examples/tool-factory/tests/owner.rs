@@ -307,7 +307,7 @@ fn an_owners_session_is_told_wfs_ground_rules_then_the_factorys() {
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{FACTORY} cache --help` says how."
             ),
             &format!("The factory's own commands: run `{FACTORY} --help`."),
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: has_notes.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: has_notes.",
             "This session cannot take one of the factory's units: neither T3CODE_THREAD_ID nor CLAUDE_CODE_SESSION_ID is set where its server runs.",
             "",
             GROUND_RULES,
@@ -374,6 +374,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "count_lines",
         "count_words",
         "show_file",
+        "needed_checks",
         "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);
@@ -783,7 +784,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
                 replies[2]
             );
         }
-        assert_eq!(names(&mut mcp).len(), 11);
+        assert_eq!(names(&mut mcp).len(), 12);
         mcp.end_session();
         assert_ne!(
             checkout.job_state(slow),
@@ -948,4 +949,50 @@ fn the_server_that_replaces_a_killed_one_for_the_same_session_reaches_its_jobs_a
     wait_for("the job to end with the session that took it over", || {
         checkout.job_state(slow) != "running"
     });
+}
+
+#[test]
+fn the_tool_and_the_command_name_the_checks_the_change_calls_for_in_the_same_words() {
+    let checkout = Checkout::new();
+    let git = |args: &[&str]| {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&checkout.root)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    };
+    std::fs::write(checkout.root.join(".gitignore"), ".wf\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "work"]);
+    let command = |args: &[&str]| {
+        let ran = checkout.factory(args);
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let mut mcp = checkout.mcp();
+    let mut same = |says: &str| {
+        let (refused, told) = mcp.call("needed_checks", json!({}));
+        assert!(!refused && told.contains(says), "{told}");
+        assert_eq!(command(&["needed-checks"]).trim_end(), told);
+    };
+    same("no check is called for");
+    std::fs::write(checkout.root.join("notes.txt"), "one\n").unwrap();
+    git(&["commit", "-q", "-a", "-m", "the change"]);
+    same("- has_notes, called for by every change, here notes.txt: never ran on these files");
+    let said: Value = serde_json::from_str(&command(&["--json", "needed-checks"])).unwrap();
+    assert_eq!(said["checks"][0]["check"], "has_notes");
+    assert_eq!(said["checks"][0]["verdict"], "never_ran");
+    assert_eq!(said["checks"][0]["called_for_by"], json!(["notes.txt"]));
+
+    let (_, failed) = mcp.call("run_check", json!({"check": "has_notes"}));
+    assert!(failed.contains("failed: exit 1"), "{failed}");
+    let (_, told) = mcp.call("needed_checks", json!({}));
+    assert!(
+        told.contains("failed on these files, as job 1 at"),
+        "{told}"
+    );
 }

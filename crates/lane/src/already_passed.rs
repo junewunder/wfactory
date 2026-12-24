@@ -59,23 +59,23 @@ impl RanBy {
     }
 }
 
-struct Verdict {
-    passed: bool,
+pub(crate) struct Verdict {
+    pub(crate) passed: bool,
     by: RanBy,
-    run: EarlierPass,
+    pub(crate) run: EarlierPass,
 }
 
-pub(crate) struct OnTheseFiles(Vec<Verdict>);
+pub(crate) struct VerdictsOnFiles(Vec<Verdict>);
 
-impl OnTheseFiles {
+impl VerdictsOnFiles {
     pub(crate) fn of(
         store: &mut Store,
         check: &RunCheck,
         tree: &str,
-    ) -> Result<OnTheseFiles, Error> {
+    ) -> Result<VerdictsOnFiles, Error> {
         let mut verdicts = step_verdicts(store, check, tree)?;
         verdicts.extend(session_verdicts(store, check, tree)?);
-        Ok(OnTheseFiles(verdicts))
+        Ok(VerdictsOnFiles(verdicts))
     }
 
     pub(crate) fn last_failed_at(&self) -> Option<Timestamp> {
@@ -84,6 +84,12 @@ impl OnTheseFiles {
             .filter(|verdict| !verdict.passed)
             .map(|verdict| verdict.run.at)
             .max()
+    }
+
+    pub(crate) fn latest(self) -> Option<Verdict> {
+        self.0
+            .into_iter()
+            .max_by_key(|verdict| (verdict.run.at, !verdict.passed, verdict.run.job))
     }
 
     fn newest_pass(self, counts: impl Fn(&Verdict) -> bool) -> Option<EarlierPass> {
@@ -113,7 +119,10 @@ pub(crate) fn already_passed(
     check: &RunCheck,
     tree: &str,
 ) -> Result<Option<EarlierPass>, Error> {
-    Ok(OnTheseFiles::of(store, check, tree)?.newest_pass(|_| true))
+    Ok(VerdictsOnFiles::of(store, check, tree)?
+        .latest()
+        .filter(|latest| latest.passed)
+        .map(|latest| latest.run))
 }
 
 pub fn passed_before(
@@ -128,11 +137,11 @@ pub fn passed_before(
     }
     let mut verdicts = Vec::new();
     for check in std::iter::once(gate).chain(same_check) {
-        verdicts.extend(OnTheseFiles::of(store, check, asked.files)?.0);
+        verdicts.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
     }
     let Some(EarlierPass {
         job: Some(job), at, ..
-    }) = OnTheseFiles(verdicts).newest_pass(|verdict| verdict.run.unit.is_some())
+    }) = VerdictsOnFiles(verdicts).newest_pass(|verdict| verdict.run.unit.is_some())
     else {
         return Ok(None);
     };

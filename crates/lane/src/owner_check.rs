@@ -2,28 +2,105 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, NoRoom};
+use jobs::{Job, JobId, Jobs, NoRoom, load_job};
 use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use store::Store;
+use tracker::UnitId;
 
 use crate::Error;
-use crate::already_passed::{EarlierPass, already_passed};
+use crate::already_passed::{EarlierPass, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::command::Run;
 use crate::finished_check::{FinishedCheck, Reuse};
-use crate::owner::OwnerScope;
+use crate::needed_checks::{FilesOfRun, OnTheseFiles};
+use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EarlierRun {
+    pub unit: Option<UnitId>,
+    pub job: JobId,
+    pub at: Timestamp,
+    pub output: PathBuf,
+}
+
+impl EarlierRun {
+    fn as_a_pass(&self) -> EarlierPass {
+        EarlierPass {
+            unit: self.unit,
+            job: Some(self.job),
+            at: self.at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CheckedFiles {
+    command: Vec<String>,
+    tree: String,
+}
+
+impl CheckedFiles {
+    fn of(check: &RunCheck, tree: &str) -> CheckedFiles {
+        CheckedFiles {
+            command: check.command.clone(),
+            tree: tree.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
     unreported: BTreeMap<JobId, usize>,
+    set_aside: BTreeMap<CheckedFiles, JobId>,
 }
 
 impl OwnerChecks {
     pub fn new() -> OwnerChecks {
         OwnerChecks::default()
+    }
+
+    pub(crate) fn verdict_on(
+        &self,
+        store: &mut Store,
+        check: &RunCheck,
+        tree: &str,
+    ) -> Result<OnTheseFiles, Error> {
+        let Some(latest) = VerdictsOnFiles::of(store, check, tree)?.latest() else {
+            return Ok(OnTheseFiles::NeverRan);
+        };
+        let Some(job) = latest.run.job else {
+            return Ok(OnTheseFiles::NeverRan);
+        };
+        let run = EarlierRun {
+            unit: latest.run.unit,
+            job,
+            at: latest.run.at,
+            output: load_job(store.sql()?, job)?.spec.output,
+        };
+        let set_aside = self.set_aside.get(&CheckedFiles::of(check, tree)) == Some(&job);
+        Ok(match (latest.passed, set_aside) {
+            (false, _) => OnTheseFiles::Failed(run),
+            (true, true) => OnTheseFiles::PassSetAside(run),
+            (true, false) => OnTheseFiles::Passed(run),
+        })
+    }
+
+    fn set_pass_aside(
+        &mut self,
+        store: &mut Store,
+        check: &RunCheck,
+        tree: &str,
+    ) -> Result<(), Error> {
+        if let OnTheseFiles::Passed(run) = self.verdict_on(store, check, tree)? {
+            self.set_aside
+                .insert(CheckedFiles::of(check, tree), run.job);
+        }
+        Ok(())
     }
 
     fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
@@ -38,8 +115,7 @@ impl OwnerChecks {
 pub enum OwnerCheckRun {
     AlreadyPassed {
         check: String,
-        earlier: EarlierPass,
-        output: Option<PathBuf>,
+        earlier: EarlierRun,
     },
     Ended(FinishedCheck),
     Running {
@@ -64,19 +140,11 @@ fn whole_seconds(duration: SignedDuration) -> SignedDuration {
 impl OwnerCheckRun {
     pub fn in_words(&self) -> String {
         match self {
-            OwnerCheckRun::AlreadyPassed {
-                check,
-                earlier,
-                output,
-            } => {
-                let output = output.as_ref().map_or_else(String::new, |output| {
-                    format!(" Its full output is in {}.", output.display())
-                });
-                format!(
-                    "the check {check} was not run: {}.{output} To run it on these files anyway, call run_check with restart.",
-                    earlier.in_words()
-                )
-            }
+            OwnerCheckRun::AlreadyPassed { check, earlier } => format!(
+                "the check {check} was not run: {}. Its full output is in {}. To run it on these files anyway, call run_check with restart.",
+                earlier.as_a_pass().in_words(),
+                earlier.output.display()
+            ),
             OwnerCheckRun::Ended(finished) => finished.in_words(),
             OwnerCheckRun::Running {
                 check,
@@ -108,11 +176,22 @@ impl OwnerCheckRun {
 
     pub fn job(&self) -> Option<JobId> {
         match self {
-            OwnerCheckRun::AlreadyPassed { earlier, .. } => earlier.job,
+            OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.job),
             OwnerCheckRun::Ended(finished) => Some(finished.job),
             OwnerCheckRun::Running { job, .. } => Some(*job),
             OwnerCheckRun::WaitingForRoom { .. } => None,
         }
+    }
+}
+
+pub(crate) struct RunsSoFar {
+    earlier: EarlierRuns,
+    unreported: Option<JobId>,
+}
+
+impl RunsSoFar {
+    pub(crate) fn to_hear(&self) -> Option<JobId> {
+        self.unreported.or(self.earlier.live)
     }
 }
 
@@ -126,7 +205,7 @@ impl OwnerScope {
     pub fn check_names(&self) -> Vec<&str> {
         self.may_run
             .iter()
-            .map(|check| check.name.as_str())
+            .map(|check| check.run.name.as_str())
             .collect()
     }
 
@@ -140,6 +219,7 @@ impl OwnerScope {
         let Some((index, check)) = self
             .may_run
             .iter()
+            .map(|check| &check.run)
             .enumerate()
             .find(|(_, check)| check.name == ask.check)
         else {
@@ -171,6 +251,20 @@ impl OwnerScope {
         Ok(answer)
     }
 
+    pub(crate) fn runs_so_far(
+        &self,
+        jobs: &mut Jobs<'_>,
+        now: Timestamp,
+        offered: usize,
+        check: &RunCheck,
+        checks: &OwnerChecks,
+    ) -> Result<RunsSoFar, Error> {
+        Ok(RunsSoFar {
+            earlier: self.earlier_runs(jobs, now, offered, &Run::from(check))?,
+            unreported: checks.unreported_run_of(offered),
+        })
+    }
+
     fn answer_check(
         &self,
         runner: &mut CheckRunner<'_>,
@@ -181,36 +275,37 @@ impl OwnerScope {
     ) -> Result<OwnerCheckRun, Error> {
         let check = asked.check;
         let run = Run::from(check);
-        let earlier = self.earlier_runs(runner, asked.offered, &run)?;
-        let unreported = checks.unreported_run_of(asked.offered);
+        let now = runner.clock.now();
+        let so_far = self.runs_so_far(&mut runner.jobs(), now, asked.offered, check, checks)?;
         if restart {
-            if let Some(job) = earlier.live {
+            if let Some(job) = so_far.earlier.live {
                 let now = runner.clock.now();
                 runner.jobs().stop(job, SESSION_ACTOR, RESTARTED, now)?;
             }
-            for job in [earlier.live, unreported].into_iter().flatten() {
+            for job in [so_far.earlier.live, so_far.unreported]
+                .into_iter()
+                .flatten()
+            {
                 checks.unreported.remove(&job);
                 unanswered.ran.remove(&job);
             }
-        } else if let Some(job) = unreported.or(earlier.live) {
+        } else if let Some(job) = so_far.to_hear() {
             return self.follow_check(runner, asked, job, checks, unanswered);
         }
         let started_on = self.tree_of(&self.checkout);
-        if !restart
-            && let Some(tree) = &started_on
-            && let Some(earlier) = already_passed(runner.store, check, tree)?
-        {
-            let output = match earlier.job {
-                Some(job) => Some(jobs::load_job(runner.store.sql()?, job)?.spec.output),
-                None => None,
-            };
-            return Ok(OwnerCheckRun::AlreadyPassed {
-                check: check.name.clone(),
-                earlier,
-                output,
-            });
+        if let Some(tree) = &started_on {
+            if restart {
+                checks.set_pass_aside(runner.store, check, tree)?;
+            } else if let OnTheseFiles::Passed(earlier) =
+                checks.verdict_on(runner.store, check, tree)?
+            {
+                return Ok(OwnerCheckRun::AlreadyPassed {
+                    check: check.name.clone(),
+                    earlier,
+                });
+            }
         }
-        let nth = earlier.last_run + 1;
+        let nth = so_far.earlier.last_run + 1;
         match self.begin(runner, asked.offered, &run, nth, asked.budget)? {
             Ok(job) => {
                 self.keep_start(runner, check, job.id, started_on.as_deref())?;
@@ -257,7 +352,7 @@ impl OwnerScope {
                 });
             }
         };
-        let job = jobs::load_job(runner.store.sql()?, id)?;
+        let job = load_job(runner.store.sql()?, id)?;
         let (ending, stopped_past_limit) = ended_job(&job, runner.store)?;
         let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
         let kept = self.keep_end(runner, check, &job, &judged)?;
@@ -309,19 +404,7 @@ impl OwnerScope {
             "UPDATE owner_check_run SET verdict = ?1, ended_on = ?2 WHERE job = ?3 AND verdict IS NULL",
             params![judged.name(), ended_on, job.id.0],
         )?;
-        let ran_on = sql
-            .query_row(
-                "SELECT started_on, ended_on FROM owner_check_run WHERE job = ?1",
-                params![job.id.0],
-                |row| {
-                    Ok(RanOn {
-                        started_on: row.get(0)?,
-                        ended_on: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?
-            .unwrap_or_default();
+        let ran_on = RanOn::kept(runner.store, job.id)?;
         if kept > 0 {
             tracing::info!(
                 name: "check.kept_for_every_session",
@@ -354,6 +437,14 @@ impl OwnerScope {
     }
 }
 
+pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfRun, Error> {
+    Ok(match RanOn::kept(store, job)?.started_on {
+        Some(started_on) if started_on == tree => FilesOfRun::AsTheyStand,
+        Some(_) => FilesOfRun::ChangedSince,
+        None => FilesOfRun::Unknown,
+    })
+}
+
 #[derive(Debug, Default)]
 struct RanOn {
     started_on: Option<String>,
@@ -361,6 +452,23 @@ struct RanOn {
 }
 
 impl RanOn {
+    fn kept(store: &Store, job: JobId) -> Result<RanOn, Error> {
+        Ok(store
+            .sql()?
+            .query_row(
+                "SELECT started_on, ended_on FROM owner_check_run WHERE job = ?1",
+                params![job.0],
+                |row| {
+                    Ok(RanOn {
+                        started_on: row.get(0)?,
+                        ended_on: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
     fn reuse(&self) -> Reuse {
         match (&self.started_on, &self.ended_on) {
             (Some(started_on), Some(ended_on)) if started_on == ended_on => Reuse::WhileFilesStay,

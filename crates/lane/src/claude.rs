@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::call_refused::CallRefused;
 use crate::effort::Effort;
 use crate::git::ran_with_limit;
 use crate::session::{
@@ -561,8 +562,51 @@ fn tool_calls_on(line: &Value) -> impl Iterator<Item = ToolCall> {
                     .take(TOOL_INPUT_CHARS)
                     .collect(),
             };
-            ToolCall { name, input }
+            ToolCall {
+                name,
+                input,
+                ..ToolCall::default()
+            }
         })
+}
+
+#[derive(Default)]
+struct CallsById(HashMap<String, usize>);
+
+impl CallsById {
+    fn made_on(&mut self, line: &Value, calls_before: usize) {
+        let blocks = line["message"]["content"].as_array().into_iter().flatten();
+        let calls = blocks.filter(|block| block["type"] == "tool_use");
+        for (at, call) in (calls_before..).zip(calls) {
+            if let Some(id) = call["id"].as_str() {
+                self.0.insert(id.to_owned(), at);
+            }
+        }
+    }
+
+    fn answered_on<'a>(&self, line: &'a Value) -> impl Iterator<Item = (usize, &'a Value)> {
+        let blocks = line["message"]["content"].as_array().into_iter().flatten();
+        blocks
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| Some((*self.0.get(block["tool_use_id"].as_str()?)?, block)))
+    }
+}
+
+fn note_refusals(call: &mut ToolCall, answer: &Value) {
+    let failed = answer["is_error"] == true;
+    let text = text_of(&answer["content"]);
+    call.refusals = CallRefused::told_by_claude_code(&call.name, failed, &text);
+}
+
+pub(crate) fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        content => {
+            let blocks = content.as_array().into_iter().flatten();
+            let texts: Vec<&str> = blocks.filter_map(|block| block["text"].as_str()).collect();
+            texts.join("\n")
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,16 +625,23 @@ pub struct KeptTranscript {
 pub fn parse_kept_transcript(text: &str) -> KeptTranscript {
     let mut kept = KeptTranscript::default();
     let mut by_the_session_itself = false;
+    let mut calls_by_id = CallsById::default();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if value["type"] == "user" {
+            for (at, answer) in calls_by_id.answered_on(&value) {
+                note_refusals(&mut kept.calls[at].call, answer);
+            }
+        }
         if value["type"] != "assistant" {
             continue;
         }
         let at = value["timestamp"].as_str().and_then(|at| at.parse().ok());
         let cwd = value["cwd"].as_str().map(PathBuf::from);
         let calls_before = kept.calls.len();
+        calls_by_id.made_on(&value, calls_before);
         kept.calls
             .extend(tool_calls_on(&value).map(|call| KeptCall {
                 call,
@@ -651,6 +702,7 @@ pub fn parse_stream_json(text: &str) -> Transcript {
     let mut session_total = None;
     let mut last_error: Option<String> = None;
     let mut by_message = BTreeMap::new();
+    let mut calls_by_id = CallsById::default();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -687,7 +739,13 @@ pub fn parse_stream_json(text: &str) -> Transcript {
                 {
                     by_message.insert(id.to_owned(), tokens);
                 }
+                calls_by_id.made_on(&value, transcript.tools.len());
                 transcript.tools.extend(tool_calls_on(&value));
+            }
+            Some("user") => {
+                for (at, answer) in calls_by_id.answered_on(&value) {
+                    note_refusals(&mut transcript.tools[at], answer);
+                }
             }
             Some("result") => {
                 transcript.cost_micro_usd = value["total_cost_usd"]
@@ -763,7 +821,43 @@ mod tests {
             vec![ToolCall {
                 name: String::from("Bash"),
                 input: String::from("echo hi"),
+                ..ToolCall::default()
             }]
+        );
+    }
+
+    #[test]
+    fn a_refusal_is_kept_with_the_call_it_answers_and_no_other() {
+        let gh = crate::GH_REFUSED_IN_A_TRIAL;
+        let call = |id: &str| serde_json::json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
+        let answer = |id: &str, content: serde_json::Value| {
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": content}
+            ]}})
+        };
+        let printed = [
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "both"}, call("a"), call("b")
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [call("c"), call("d")]}}),
+            answer("c", format!("Exit code 1\n{gh}").into()),
+            answer("b", serde_json::json!([{"type": "text", "text": gh}])),
+            answer("a", "Exit code 1\nno such file".into()),
+            answer("unknown", gh.into()),
+        ]
+        .map(|line| line.to_string())
+        .join("\n");
+        let refused = |calls: Vec<ToolCall>| -> Vec<String> {
+            let refused = calls
+                .into_iter()
+                .filter(|call| call.refusals == BTreeSet::from([crate::CallRefused::GhInATrial]));
+            refused.map(|call| call.input).collect()
+        };
+        assert_eq!(refused(parse_stream_json(&printed).tools), ["b", "c"]);
+        let kept = parse_kept_transcript(&printed).calls;
+        assert_eq!(
+            refused(kept.into_iter().map(|kept| kept.call).collect()),
+            ["b", "c"]
         );
     }
 

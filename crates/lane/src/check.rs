@@ -9,11 +9,12 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::already_passed::OnTheseFiles;
+use crate::already_passed::VerdictsOnFiles;
 use crate::build::{Build, Built};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
 use crate::name_pattern::{BadNamePattern, NamePattern};
+use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
@@ -687,25 +688,8 @@ impl Cx<'_> {
         };
         self.step(CHECK_STEP, &input, |cx, _| {
             let diffed_from = cx.own_changes_start(&workspace.base, candidate.commit())?;
-            let listed = cx
-                .git()
-                .run(
-                    &cx.repo.root,
-                    &[
-                        "diff",
-                        "--name-only",
-                        "--no-renames",
-                        "-z",
-                        &diffed_from,
-                        candidate.commit(),
-                    ],
-                )
-                .map_err(Error::from)?;
-            let changed: Vec<String> = listed
-                .split('\0')
-                .filter(|path| !path.is_empty())
-                .map(String::from)
-                .collect();
+            let changed =
+                changed_files(&cx.git(), &cx.repo.root, &diffed_from, candidate.commit())?;
             let record = CheckRecord {
                 check: String::from(MAY_CHANGE_CHECK),
                 tree: Some(cx.tree_of(candidate.commit())?),
@@ -871,7 +855,7 @@ impl Cx<'_> {
         candidate: &Candidate,
         tree: &str,
     ) -> Result<Option<PassedBefore>, Error> {
-        let on_these_files = OnTheseFiles::of(self.store, check, tree)?;
+        let on_these_files = VerdictsOnFiles::of(self.store, check, tree)?;
         let last_failed_at = on_these_files.last_failed_at();
         if let Some(effect) = self.passed_on_commit(check, candidate, last_failed_at)? {
             return Ok(Some(PassedBefore::Step(effect)));

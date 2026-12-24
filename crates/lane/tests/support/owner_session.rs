@@ -3,7 +3,8 @@ use std::path::Path;
 
 use jiff::SignedDuration;
 use lane::{
-    CheckRunner, OwnerCheckRun, OwnerChecks, OwnerScope, Run, RunAsk, RunCheck, Unanswered,
+    CheckRunner, Clock, OnTheseFiles, OwnerCheckRun, OwnerChecks, OwnerScope, Repo, Run, RunAsk,
+    RunCheck, Unanswered,
 };
 
 use super::Harness;
@@ -70,7 +71,7 @@ impl<'a> OwnerSession<'a> {
 
     pub fn asks(&mut self, wait: SignedDuration, restart: bool) -> OwnerCheckRun {
         let ask = RunAsk {
-            check: self.scope.may_run[0].name.clone(),
+            check: self.scope.may_run[0].run.name.clone(),
             wait,
             restart,
         };
@@ -89,6 +90,21 @@ impl<'a> OwnerSession<'a> {
 
     pub fn restarts(&mut self) -> OwnerCheckRun {
         self.asks(SignedDuration::from_mins(5), true)
+    }
+
+    pub fn needs(&self) -> OnTheseFiles {
+        let needed = self
+            .scope
+            .needed_checks(
+                &mut self.harness.store(),
+                &*self.harness.os,
+                self.harness.clock.now(),
+                &Repo::new(&self.harness.root),
+                &self.checks,
+            )
+            .unwrap();
+        assert_eq!(needed.checks.len(), 1, "{needed:?}");
+        needed.checks[0].on_these_files.clone()
     }
 
     pub fn writes(&self, file: &str, text: &str) {

@@ -41,8 +41,9 @@ pub const START_JOB_TOOL: &str = "start_job";
 pub const JOB_TOOL: &str = "job";
 pub const GITHUB_READ_TOOL: &str = "github_read";
 pub const NEW_TESTS_TOOL: &str = "new_tests";
+pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
 pub const HAND_OVER_TOOL: &str = "hand_over";
-pub const HARNESS_TOOLS: [&str; 11] = [
+pub const HARNESS_TOOLS: [&str; 12] = [
     GITHUB_READ_TOOL,
     crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,
@@ -53,6 +54,7 @@ pub const HARNESS_TOOLS: [&str; 11] = [
     START_JOB_TOOL,
     JOB_TOOL,
     NEW_TESTS_TOOL,
+    NEEDED_CHECKS_TOOL,
     HAND_OVER_TOOL,
 ];
 pub const SESSION_ACTOR: &str = "session";

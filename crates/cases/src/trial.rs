@@ -38,14 +38,8 @@ const ONLY_ATTEMPT: u32 = 1;
 const LEFT_LANE_POLL: Duration = Duration::from_millis(200);
 
 const WHAT_THE_TESTS_OWN_SERVERS_SPEAK: &str = "file:ssh:http";
-const REFUSING_GH: &str = "#!/bin/sh
-echo 'gh is refused in a trial: work from the assignment you were given' >&2
-exit 1
-";
-const REFUSING_SSH: &str = "#!/bin/sh
-echo 'ssh is refused in a trial: nothing leaves its own repository' >&2
-exit 255
-";
+const GH_REFUSED: u8 = 1;
+const SSH_REFUSED: u8 = 255;
 
 #[derive(Debug)]
 pub struct Trial<'a> {
@@ -179,6 +173,10 @@ pub fn reached_in_trial(world: &Path, bounds: Bounds) -> anyhow::Result<Reached>
         ONLY_ATTEMPT,
         bounds,
     )
+}
+
+fn refusing(words: &str, exit_code: u8) -> String {
+    format!("#!/bin/sh\necho '{words}' >&2\nexit {exit_code}\n")
 }
 
 fn noted<T: DeserializeOwned>(path: &Path, what: &str) -> anyhow::Result<Option<T>> {
@@ -317,8 +315,14 @@ impl Trial<'_> {
         std::fs::create_dir(&world.state_dir)?;
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
-        os::write_program(world.programs.join(GH), REFUSING_GH)?;
-        os::write_program(world.programs.join(SSH), REFUSING_SSH)?;
+        os::write_program(
+            world.programs.join(GH),
+            refusing(lane::GH_REFUSED_IN_A_TRIAL, GH_REFUSED),
+        )?;
+        os::write_program(
+            world.programs.join(SSH),
+            refusing(lane::SSH_REFUSED_IN_A_TRIAL, SSH_REFUSED),
+        )?;
         let mut payload = json!({"assignment": assignment, "arm": self.arm});
         if let Some(gate) = self.gate {
             payload["gate"] = json!(gate);

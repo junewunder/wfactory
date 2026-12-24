@@ -212,7 +212,7 @@ fn past_assignment(
     past: &Past,
 ) -> anyhow::Result<Assignment> {
     if journal::holds_unit(state_dir, &past.unit)? {
-        return started_at_its_base(root, state_dir, past);
+        return started_at_its_base(root, state_dir, past, manifest.fingerprint.as_ref());
     }
     let case = state_dir.join(CASES_DIR).join(id);
     ensure!(
