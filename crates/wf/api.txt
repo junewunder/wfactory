@@ -1275,10 +1275,13 @@ field report::shell::Ran::args_as_sh_splits_them: Vec<String>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::RanIn::folder: Option<std::path::PathBuf>
+field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::ToldByExit::other_means_it_failed: bool
 field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
 field report::shell::git::Act::Discards::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::MovesBranch::branch: Option<String>
@@ -1286,7 +1289,9 @@ field report::shell::git::Act::MovesBranch::leaves: Vec<report::shell::git::Know
 field report::shell::git::Act::Pushes::0: report::shell::git::Push
 field report::shell::git::Act::RemovesUntracked::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Rewrites::commits: Vec<report::shell::git::KnownCommit>
+field report::shell::git::Act::Stages::already_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::Stages::files: Vec<std::path::PathBuf>
+field report::shell::git::Act::Stages::untracked: Vec<std::path::PathBuf>
 field report::shell::git::Act::Stashes::0: report::shell::git::Stash
 field report::shell::git::Act::Switches::to: String
 field report::shell::git::Act::Unstages::files: Vec<std::path::PathBuf>
@@ -1305,9 +1310,13 @@ field report::shell::git::PushedRef::on_the_remote: String
 field report::shell::git::RefChange::Updates::force: report::shell::git::Force
 field report::shell::git::RefChange::Updates::from: String
 field report::shell::git::Stash::Applies::entry: Option<String>
+field report::shell::git::Stash::Applies::restores_the_index: bool
 field report::shell::git::Stash::Drops::entry: Option<String>
 field report::shell::git::Stash::Pops::entry: Option<String>
+field report::shell::git::Stash::Pops::restores_the_index: bool
+field report::shell::git::Stash::Puts::come_back_staged: Vec<std::path::PathBuf>
 field report::shell::git::Stash::Puts::files: Vec<std::path::PathBuf>
+field report::shell::git::Stash::Puts::still_staged: Vec<std::path::PathBuf>
 field start::Says::InTheFirstLine::0: String
 field start::Says::OnItsOwnLine::0: String
 field start::StartLine::name: &'static str
@@ -2192,13 +2201,16 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::anything_was_changed_before<S>(&Hand<'_, S>, hook::App, &str) -> anyhow::Result<bool>
 fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
+fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_path_in_checkout(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
 fn guard::Asked::ran(&self) -> &[report::shell::Ran], in impl<'a> guard::Asked<'a>
+fn guard::Asked::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::time_left(&self) -> Option<std::time::Duration>, in impl<'a> guard::Asked<'a>
 fn guard::CommandLine::new(&str, &[&str]) -> guard::CommandLine, in impl guard::CommandLine
 fn guard::Example::edits(&str) -> guard::Example, in impl guard::Example
@@ -2347,6 +2359,7 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
+fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
@@ -2357,6 +2370,7 @@ fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
+fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
 fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
 fn start::Start::git(&self, &[&str]) -> anyhow::Result<String>, in impl start::Start
@@ -2645,6 +2659,7 @@ impl Clone for report::shell::Placed
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
+impl Clone for report::shell::RanIn
 impl Clone for report::shell::Simple
 impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
@@ -3028,6 +3043,7 @@ impl Eq for report::shell::Pipeline
 impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
+impl Eq for report::shell::RanIn
 impl Eq for report::shell::Simple
 impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
@@ -3384,6 +3400,7 @@ impl PartialEq for report::shell::Pipeline
 impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
+impl PartialEq for report::shell::RanIn
 impl PartialEq for report::shell::Simple
 impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
@@ -3985,6 +4002,7 @@ impl std::fmt::Debug for report::shell::Placed
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
+impl std::fmt::Debug for report::shell::RanIn
 impl std::fmt::Debug for report::shell::Simple
 impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
@@ -4366,6 +4384,7 @@ struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
+struct report::shell::RanIn
 struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open

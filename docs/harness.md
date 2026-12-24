@@ -399,7 +399,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
-   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path.
+   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
      Where git wrote the tree's index or moved its `HEAD` between the session's start and the look, as a stash, a commit, a reset or a new work tree does, a path missing from the record is `NotKnown` for the same reason.
@@ -415,6 +415,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
+     Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
+     They need `first_look::HANDLER` on `Factory::on_hook` and say nothing without its record, about a file whose answer is `NotKnown`, about `git add -p`, or where the shell's folder cannot be told.
+     They read the files as they are before the call and follow what its git commands stash, bring back, unstage and discard from there.
+     A file staged before the session and edited again after that counts as gone once the call discards the later edit with `git checkout --` or `git restore`, though its staged part is still there to commit.
+     They resolve every file a sweep would take, so give `hook_limits.before_tool` more time where large untracked folders lie in the checkout: over the limit the sweep goes through.
      Its `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
      It refuses any git command that may remove more than 200 MB of untracked files, such as a `git clean`, or a `git reset --hard` after a `git add` in the same call.
      It names files git ignores without copying them.
@@ -422,7 +427,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      When it cannot copy them in time, the command runs and the session is told that there is no copy.
      It reads the command's text, so what a script or an alias discards goes uncopied.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
-     In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     In a function, read a command through `wf::guard::Asked::ran`, or `ran_in_folders` when the folder a `cd` left it in matters, never by searching its text: a commit message or a heredoc can hold the same words.
      When it matters which folder a command runs in, `wf::report::shell::placed` gives each command of a line with the folder a `cd` before it leads to, or none where that cannot be told.
      What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
      When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.

@@ -170,7 +170,7 @@ impl Simple {
         )
     }
 
-    fn starts_elsewhere(&self) -> bool {
+    pub(super) fn starts_elsewhere(&self) -> bool {
         let before_the_program = self
             .ran(&Variables::new())
             .0

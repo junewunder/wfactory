@@ -518,7 +518,7 @@ impl Lost {
                             here.act_on();
                             here.untracked.extend(files);
                         }
-                        Act::Stages { files } | Act::Unstages { files } => {
+                        Act::Stages { files, .. } | Act::Unstages { files } => {
                             here.staged_or_unstaged_first.extend(files);
                         }
                         _ => {}
