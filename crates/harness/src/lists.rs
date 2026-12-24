@@ -1,3 +1,4 @@
+mod budgets;
 mod entries;
 mod machines;
 mod manifest;
@@ -29,9 +30,14 @@ const REASONS_NOW_IN_COMMIT_MESSAGES: &str = "docs/decisions.md";
 pub fn resolver() -> Result<Resolver, Stop> {
     Ok(Resolver::new(
         "lists",
-        manifest::in_workspace()
-            .into_iter()
-            .chain([REASONS_NOW_IN_COMMIT_MESSAGES, LISTS_OF_NAMES].map(String::from)),
+        manifest::in_workspace().into_iter().chain(
+            [
+                REASONS_NOW_IN_COMMIT_MESSAGES,
+                budgets::FILE,
+                LISTS_OF_NAMES,
+            ]
+            .map(String::from),
+        ),
         resolve,
     )?)
 }
@@ -59,10 +65,16 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
         return Ok(());
     };
     let sides = [base.as_str(), ancestor.as_str(), pr.as_str()];
-    if !path.ends_with(manifest::FILE_NAME) {
+    let merged = if file == budgets::FILE {
+        merged_by_entry(sides, |sides| {
+            budgets::merged(sides, |test| tree.join(test).is_file())
+        })
+    } else if path.ends_with(manifest::FILE_NAME) {
+        merged_by_entry(sides, manifest::merged)
+    } else {
         return settle_code(tree, file, sides);
-    }
-    match merged_by_entry(sides, manifest::merged) {
+    };
+    match merged {
         Some(settled) => {
             fs::write(&path, settled)?;
             stage(tree, file)
@@ -846,6 +858,169 @@ mod tests {
             "use a::{B, C, D};\n"
         );
         assert!(!git(tree, &["ls-files", "-u", renamed_away])?.is_empty());
+        Ok(())
+    }
+
+    fn after_merging_each(
+        listed: &str,
+        pull_requests: &[(&str, &[&str])],
+    ) -> wf::anyhow::Result<String> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path();
+        git(tree, &["init", "-q", "-b", "base"])?;
+        for (setting, value) in [
+            ("core.autocrlf", "false"),
+            ("user.name", "test"),
+            ("user.email", "test@example.invalid"),
+        ] {
+            git(tree, &["config", setting, value])?;
+        }
+        let commit = |message: &str| -> io::Result<()> {
+            git(tree, &["add", "-A"])?;
+            git(tree, &["commit", "-qm", message]).map(drop)
+        };
+        for file in ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"] {
+            fs::write(tree.join(file), file)?;
+        }
+        fs::create_dir_all(tree.join("xtask"))?;
+        fs::write(tree.join(budgets::FILE), listed)?;
+        commit("listed")?;
+        git(tree, &["tag", "listed"])?;
+        let resolver = crate::resolvers()?
+            .into_iter()
+            .find(|resolver| resolver.settles(budgets::FILE))
+            .ok_or_else(|| wf::anyhow::anyhow!("no resolver settles {}", budgets::FILE))?;
+        for (number, (budgets, deleted)) in pull_requests.iter().enumerate() {
+            let branch = format!("pr-{number}");
+            git(tree, &["switch", "-qc", &branch, "listed"])?;
+            fs::write(tree.join(budgets::FILE), budgets)?;
+            for file in *deleted {
+                fs::remove_file(tree.join(file))?;
+            }
+            commit(&branch)?;
+            let merge = Command::new("git")
+                .current_dir(tree)
+                .args(["merge", "-q", "--no-edit", "base"])
+                .output()?;
+            if number > 0 {
+                assert_eq!(merge.status.code(), Some(1), "{merge:?}");
+                resolver
+                    .resolve(tree, &[String::from(budgets::FILE)])
+                    .map_err(io::Error::other)?;
+                assert_eq!(git(tree, &["ls-files", "-u"])?, "");
+                commit("merged")?;
+            }
+            git(tree, &["switch", "-q", "base"])?;
+            git(tree, &["merge", "-q", "--ff-only", &branch])?;
+        }
+        Ok(git(tree, &["show", &format!("HEAD:{}", budgets::FILE)])?)
+    }
+
+    #[test]
+    fn budgets_several_pull_requests_set_for_neighbouring_test_files_all_land()
+    -> wf::anyhow::Result<()> {
+        assert_eq!(
+            after_merging_each(
+                "\"a.rs\" = 20\n\"e.rs\" = 50\n",
+                &[
+                    ("\"a.rs\" = 20\n\"d.rs\" = 40\n\"e.rs\" = 50\n", &[]),
+                    ("\"a.rs\" = 20\n\"b.rs\" = 30\n\"e.rs\" = 50\n", &[]),
+                    ("\"a.rs\" = 20\n\"c.rs\" = 35\n\"e.rs\" = 60\n", &[]),
+                ],
+            )?,
+            "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 35\n\"d.rs\" = 40\n\"e.rs\" = 60\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_both_sides_changed_is_the_larger_and_one_removed_stays_removed()
+    -> wf::anyhow::Result<()> {
+        let listed = "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 40\n";
+        for (what, one, other, merged) in [
+            (
+                "both changed one",
+                "\"a.rs\" = 20\n\"b.rs\" = 33\n\"c.rs\" = 40\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 31\n\"c.rs\" = 40\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 33\n\"c.rs\" = 40\n",
+            ),
+            (
+                "both added one",
+                "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 40\n\"d.rs\" = 100\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 40\n\"d.rs\" = 99\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 40\n\"d.rs\" = 100\n",
+            ),
+            (
+                "one lowered a number beside the line the other raised",
+                "\"a.rs\" = 20\n\"b.rs\" = 17\n\"c.rs\" = 40\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 45\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 17\n\"c.rs\" = 45\n",
+            ),
+            (
+                "one removed a line beside the one the other changed",
+                "\"a.rs\" = 20\n\"c.rs\" = 40\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 45\n",
+                "\"a.rs\" = 20\n\"c.rs\" = 45\n",
+            ),
+            (
+                "one removed the line the other changed",
+                "\"a.rs\" = 20\n\"c.rs\" = 40\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 31\n\"c.rs\" = 40\n",
+                "\"a.rs\" = 20\n\"b.rs\" = 31\n\"c.rs\" = 40\n",
+            ),
+        ] {
+            for sides in [[one, other], [other, one]] {
+                assert_eq!(
+                    after_merging_each(listed, &sides.map(|side| (side, &[][..])))?,
+                    merged,
+                    "{what}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_goes_with_the_test_file_one_side_deleted_though_the_other_changed_it()
+    -> wf::anyhow::Result<()> {
+        let deleted: (&str, &[&str]) = ("\"a.rs\" = 20\n", &["b.rs"]);
+        let raised: (&str, &[&str]) = ("\"a.rs\" = 20\n\"b.rs\" = 31\n", &[]);
+        for sides in [[deleted, raised], [raised, deleted]] {
+            assert_eq!(
+                after_merging_each("\"a.rs\" = 20\n\"b.rs\" = 30\n", &sides)?,
+                "\"a.rs\" = 20\n"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn budgets_that_hold_more_than_a_number_a_line_are_left_to_the_session() -> io::Result<()> {
+        let listed = "\"a.rs\" = 20\n";
+        for other in [
+            "# why\n\"a.rs\" = 21\n",
+            "\"a.rs\" = 21 # why\n",
+            "\"a.rs\" = 21\n\"a.rs\" = 22\n",
+            "\"a.rs\" = \"slow\"\n",
+            "[seconds]\n\"a.rs\" = 21\n",
+        ] {
+            for [base, pr] in [[other, "\"a.rs\" = 30\n"], ["\"a.rs\" = 30\n", other]] {
+                in_each_line_ending(budgets::FILE, [listed, base, pr], None, other)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_budgets_this_repository_lists_are_read_and_written_back_as_they_are() -> io::Result<()> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let listed = fs::read_to_string(source.join(budgets::FILE))?;
+        assert_eq!(
+            budgets::merged([&listed; 3], |test| source.join(test).is_file()).as_ref(),
+            Some(&listed),
+            "keep {} to one \"path\" = seconds a line, sorted by path, with no comment or blank line: a merge settles nothing else in it",
+            budgets::FILE
+        );
         Ok(())
     }
 

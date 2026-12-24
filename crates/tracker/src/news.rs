@@ -96,9 +96,9 @@ impl NewsKind {
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
             | NewsKind::LandingStalled
-            | NewsKind::AllWaitOnTheOwner
-            | NewsKind::ConflictsAgain => Tier::Wake,
-            NewsKind::Landed
+            | NewsKind::AllWaitOnTheOwner => Tier::Wake,
+            NewsKind::ConflictsAgain
+            | NewsKind::Landed
             | NewsKind::Finished
             | NewsKind::Refused
             | NewsKind::HandedBack

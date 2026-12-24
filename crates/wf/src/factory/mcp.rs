@@ -508,6 +508,7 @@ impl Factory {
         )
         .with_checks(self.owner_checks.clone())
         .taking_over_from(took_over_from);
+        let repo = self.repo(scope.checkout.clone());
         let has_programs = self.programs.kinds().next().is_some();
         let main_checkout =
             crate::logging::main_checkout().unwrap_or_else(|_| scope.checkout.clone());
@@ -546,6 +547,7 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo,
             copies: lane::OwnerCopies::new(),
             session_lock,
             hands_over_to,

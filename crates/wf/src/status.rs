@@ -574,6 +574,8 @@ pub struct Status {
     pub faults: Vec<Fault>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub faults_not_judged: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults_not_over: Vec<String>,
     #[serde(skip)]
     evidence: faults::Evidence,
 }
@@ -635,6 +637,7 @@ impl Status {
     fn judge_faults(&mut self) {
         self.faults = faults::standing(self);
         self.faults_not_judged = faults::not_judged(self);
+        self.faults_not_over = faults::not_over(self);
     }
 
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
@@ -1492,6 +1495,7 @@ pub fn status(
         not_read: Vec::new(),
         faults: Vec::new(),
         faults_not_judged: Vec::new(),
+        faults_not_over: Vec::new(),
         evidence: part("faults", || {
             faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
         })?,
