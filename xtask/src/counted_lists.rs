@@ -9,8 +9,11 @@ use crate::test_items::{Word, words};
 
 const FIX: &str = "another change that adds an entry writes the same length, the two merge without a conflict and the merged tree does not compile. Write the type as &[T] and the value as &[...], which hold no count, or for a constant that lists an enum use a length the compiler counts, such as strum's EnumCount";
 
+const ITEMS_THAT_HOLD_LISTS: [&str; 4] = ["fn", "impl", "mod", "trait"];
+
 #[derive(Debug, PartialEq, Eq)]
 struct Counted<'source> {
+    inside: String,
     name: &'source str,
     length: &'source str,
     line: usize,
@@ -44,6 +47,48 @@ fn length_written_in(brackets: &[Word<'_>]) -> Option<usize> {
     (separator.text == ";" && is_a_number).then_some(brackets.len() - 2)
 }
 
+fn items_open_after(words: &[Word<'_>]) -> String {
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut statement = 0;
+    for (at, word) in words.iter().enumerate() {
+        match word.text {
+            "(" | "[" => open.push((statement, at)),
+            "{" => {
+                open.push((statement, at));
+                statement = at + 1;
+            }
+            ")" | "]" => {
+                open.pop();
+            }
+            "}" => {
+                open.pop();
+                statement = at + 1;
+            }
+            ";" if open.last().is_none_or(|&(_, at)| words[at].text == "{") => {
+                statement = at + 1;
+            }
+            _ => {}
+        }
+    }
+    let named = |&(statement, opens): &(usize, usize)| {
+        let texts: Vec<&str> = words[statement..opens]
+            .iter()
+            .map(|word| word.text)
+            .skip_while(|text| !ITEMS_THAT_HOLD_LISTS.contains(text))
+            .collect();
+        match texts.as_slice() {
+            [] => None,
+            ["impl", ..] => Some(texts.join(" ")),
+            [keyword, name @ ..] => Some(format!("{keyword} {}", name.first()?)),
+        }
+    };
+    open.iter()
+        .filter(|&&(_, at)| words[at].text == "{")
+        .filter_map(named)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn counted_lists(source: &str) -> Vec<Counted<'_>> {
     let words = words(source);
     let counted_at = |at: usize| {
@@ -63,6 +108,7 @@ fn counted_lists(source: &str) -> Vec<Counted<'_>> {
         let value_ends = end_of_brackets(&words, value_opens)?;
         let repeats_one_value = length_written_in(&words[value_opens..=value_ends]).is_some();
         (!repeats_one_value).then(|| Counted {
+            inside: items_open_after(&words[..at]),
             name: name.text,
             length: words[length].text,
             line: name.line_in(source),
@@ -81,13 +127,17 @@ fn moved(here: &str, before: &[String]) -> Vec<String> {
         .filter_map(|list| {
             let mut earlier = before
                 .iter()
-                .filter(|other| other.name == list.name)
+                .filter(|other| (&other.inside, other.name) == (&list.inside, list.name))
                 .map(|other| other.length)
                 .peekable();
             let first = *earlier.peek()?;
             (!earlier.any(|length| length == list.length)).then(|| {
+                let inside = match list.inside.as_str() {
+                    "" => String::new(),
+                    items => format!(" in {items}"),
+                };
                 format!(
-                    "{}: this change moves the length of {} from {first} to {}",
+                    "{}: this change moves the length of {}{inside} from {first} to {}",
                     list.line, list.name, list.length
                 )
             })
@@ -140,10 +190,18 @@ mod tests {
     #[test]
     fn only_a_list_whose_length_is_a_written_number_is_counted() {
         let source = "impl Lamp {\n    pub const ALL: [Lamp; 2] = [Lamp::A, Lamp::B];\n}\nstatic PAIRS: [(&str, [u8; 2]); 1] = [(\"a\", [1, 2])];\n";
-        let counted = |name, length, line| Counted { name, length, line };
+        let counted = |inside, name, length, line| Counted {
+            inside: String::from(inside),
+            name,
+            length,
+            line,
+        };
         assert_eq!(
             counted_lists(source),
-            [counted("ALL", "2", 2), counted("PAIRS", "1", 4)]
+            [
+                counted("impl Lamp", "ALL", "2", 2),
+                counted("", "PAIRS", "1", 4)
+            ]
         );
         for uncounted in [
             THREE_UNCOUNTED,
@@ -162,6 +220,45 @@ mod tests {
         assert!(moved(THREE, &before).is_empty());
         assert!(moved(THREE, &[]).is_empty());
         assert_eq!(moved(THREE, &before[..1]).len(), 1);
+    }
+
+    #[test]
+    fn a_list_is_known_by_the_items_it_is_written_in() {
+        let source = "#[cfg(test)]\nmod tests {\n    use super::{A, B};\n    impl Of<A> for B {\n        fn all(given: [u8; 2]) -> usize {\n            if given == [1, 2] { return 2; }\n            const ALL: [u8; 1] = [1];\n            ALL.len()\n        }\n    }\n    const ALL: [u8; 1] = [1];\n}\nconst ALL: [u8; 1] = [1];\n";
+        let inside: Vec<String> = counted_lists(source)
+            .into_iter()
+            .map(|list| list.inside)
+            .collect();
+        assert_eq!(
+            inside,
+            ["mod tests, impl Of < A > for B, fn all", "mod tests", ""]
+        );
+    }
+
+    #[test]
+    fn lists_of_one_name_in_one_file_are_each_compared_with_their_own_earlier_length() {
+        let all = |item: &str, length: usize| {
+            format!(
+                "impl {item} {{\n    pub const ALL: [{item}; {length}] = [{}];\n}}\n",
+                vec![format!("{item}::Any"); length].join(", ")
+            )
+        };
+        let before = [all("Lamp", 2) + &all("Door", 3)];
+        let moved = |lists: &[String]| moved(&lists.concat(), &before);
+        for unmoved in [
+            vec![all("Lamp", 2), all("Door", 3), all("Reason", 4)],
+            vec![all("Reason", 4), all("Door", 3), all("Lamp", 2)],
+        ] {
+            assert!(moved(&unmoved).is_empty(), "{unmoved:?}");
+        }
+        assert_eq!(
+            moved(&[all("Lamp", 3), all("Door", 3)]),
+            ["2: this change moves the length of ALL in impl Lamp from 2 to 3"]
+        );
+        assert_eq!(
+            moved(&[all("Lamp", 2), all("Door", 4)]),
+            ["5: this change moves the length of ALL in impl Door from 3 to 4"]
+        );
     }
 
     #[test]

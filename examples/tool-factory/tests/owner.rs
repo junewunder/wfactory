@@ -752,6 +752,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
     for session in [None, Some("a-session")] {
         let checkout = Checkout::new();
         let mut mcp = mcp_of_session(&checkout.root, session);
+        let offered = names(&mut mcp);
         let slow = mcp.started_job("count_slowly");
         let store = MovedStore::of(&checkout.state_dir());
         store.has_a_newer_build();
@@ -784,7 +785,7 @@ fn calls_sent_at_once_after_the_store_moved_are_each_answered_once_by_the_newer_
                 replies[2]
             );
         }
-        assert_eq!(names(&mut mcp).len(), 11);
+        assert_eq!(names(&mut mcp), offered, "{session:?}");
         mcp.end_session();
         assert_ne!(
             checkout.job_state(slow),
