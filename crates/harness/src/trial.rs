@@ -22,7 +22,6 @@ const ON: &str = "on";
 const OFF: &str = "off";
 pub const ISSUE: &str = "issue.json";
 const REFUSES: &str = "false";
-const NOTED: &str = "trial-factory.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Trial {
@@ -42,15 +41,15 @@ impl Trial {
     pub fn from_env() -> Result<Option<Trial>, String> {
         if std::env::var_os(TRIAL).is_none()
             && let Some(state_dir) = std::env::var_os(lane::WF_STATE_DIR)
+            && let Ok(unit) = std::env::var(lane::WF_UNIT)
         {
-            return Trial::noted_in(Path::new(&state_dir));
+            return Trial::noted_at(&note_of(Path::new(&state_dir), &unit));
         }
         Trial::read(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
     }
 
-    fn noted_in(state_dir: &Path) -> Result<Option<Trial>, String> {
-        let path = state_dir.join(NOTED);
-        let text = match std::fs::read(&path) {
+    fn noted_at(path: &Path) -> Result<Option<Trial>, String> {
+        let text = match std::fs::read(path) {
             Ok(text) => text,
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
@@ -61,19 +60,18 @@ impl Trial {
         };
         serde_json::from_slice(&text).map(Some).map_err(|error| {
             format!(
-                "{} does not say which trial its state directory belongs to: {error}",
+                "{} does not say which trial its unit is: {error}",
                 path.display()
             )
         })
     }
 
-    fn note_for_its_sessions(&self, state_dir: &Path) -> Result<(), String> {
-        let path = state_dir.join(NOTED);
+    fn note_for_its_sessions(&self, path: &Path) -> Result<(), String> {
         let unfinished = path.with_extension("new");
         serde_json::to_vec(self)
             .map_err(std::io::Error::other)
             .and_then(|text| std::fs::write(&unfinished, text))
-            .and_then(|()| std::fs::rename(&unfinished, &path))
+            .and_then(|()| std::fs::rename(&unfinished, path))
             .map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 
@@ -161,6 +159,10 @@ fn refusing() -> Gh {
     }
 }
 
+fn note_of(state_dir: &Path, unit: &str) -> PathBuf {
+    state_dir.join(format!("trial-of-unit-{unit}.json"))
+}
+
 fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
@@ -202,7 +204,7 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         Ok(arm) => arm,
         Err(why) => return Ok(Outcome::Cant { why }),
     };
-    if let Err(why) = trial.note_for_its_sessions(cx.state_dir()) {
+    if let Err(why) = trial.note_for_its_sessions(&note_of(cx.state_dir(), &unit.id.to_string())) {
         return Ok(Outcome::HandedBack { why });
     }
     let workspace = cx.workspace()?;
