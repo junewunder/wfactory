@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::ffi::OsStrExt;
@@ -5,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, bail};
-use tracker::{Content, FoundChanged};
+use jiff::Timestamp;
 
 use crate::start::git::changes_nothing_in;
 
@@ -15,11 +16,18 @@ const SHARED_WITH: &str = "commondir";
 const LINKED: &str = "worktrees";
 const NOT_THERE: i32 = 1;
 const NEW_BLOB_FIELD: usize = 3;
+const HOLDS_WORK_ASIDE: [&str; 3] = ["rebase-merge", "rebase-apply", "MERGE_AUTOSTASH"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkTree {
     pub top: String,
     pub repository: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Committed {
+    pub path: Vec<u8>,
+    pub blob: Option<String>,
 }
 
 pub fn has_linked_trees(repository: &str) -> bool {
@@ -163,22 +171,22 @@ impl WorkTree {
         Ok(!self.status(Some(place))?.is_empty())
     }
 
-    pub fn committed_since(
+    pub fn commits_since(
         &self,
         head_then: Option<&str>,
         place: &Path,
-        found: &FoundChanged,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Vec<Committed>> {
         let head_now = self.head()?;
         if head_now.is_none() || head_now.as_deref() == head_then {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let range = head_then.map_or_else(|| String::from("HEAD"), |then| format!("{then}..HEAD"));
-        let commits = self.git(
+        let answer = self.git(
             &[
                 "log",
                 "--format=",
                 "--raw",
+                "-z",
                 "--no-abbrev",
                 "--no-renames",
                 "--full-history",
@@ -188,15 +196,79 @@ impl WorkTree {
             Some(place),
             None,
         )?;
-        let mut blobs = commits
+        let mut parts = answer.split(|byte| *byte == 0);
+        let mut commits = Vec::new();
+        while let Some(change) = parts.next() {
+            if !change.starts_with(b":") {
+                continue;
+            }
+            let read = change
+                .split(|byte| *byte == b' ')
+                .nth(NEW_BLOB_FIELD)
+                .zip(parts.next());
+            let (blob, path) = read.with_context(|| {
+                let change = String::from_utf8_lossy(change);
+                format!("cannot read git's line about a commit {change:?}")
+            })?;
+            let is_deleted = blob.iter().all(|digit| *digit == b'0');
+            commits.push(Committed {
+                path: path.to_vec(),
+                blob: (!is_deleted).then(|| String::from_utf8_lossy(blob).into_owned()),
+            });
+        }
+        Ok(commits)
+    }
+
+    pub fn committed_differently(
+        &self,
+        then: Option<&str>,
+        now: &str,
+    ) -> anyhow::Result<HashSet<Vec<u8>>> {
+        let answer = match then {
+            Some(then) => self.git(
+                &[
+                    "diff-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    "--no-renames",
+                    then,
+                    now,
+                ],
+                None,
+                None,
+            )?,
+            None => self.git(&["ls-tree", "-r", "-z", "--name-only", now], None, None)?,
+        };
+        Ok(answer
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    pub fn may_hold_work_aside(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let mut asked = vec!["rev-parse"];
+        for place in HOLDS_WORK_ASIDE {
+            asked.extend(["--git-path", place]);
+        }
+        let places = self.git(&asked, None, None)?;
+        let is_under_way = places
             .split(|byte| *byte == b'\n')
-            .filter(|line| line.starts_with(b":"))
-            .filter_map(|line| line.split(|byte| *byte == b' ').nth(NEW_BLOB_FIELD));
-        Ok(match &found.content {
-            Content::Deleted => blobs.any(|blob| blob.iter().all(|digit| *digit == b'0')),
-            Content::Blob(kept) => blobs.any(|blob| blob == kept.as_bytes()),
-            Content::NotHashed => false,
-        })
+            .filter(|place| !place.is_empty())
+            .any(|place| self.place(place).exists());
+        if is_under_way {
+            return Ok(true);
+        }
+        let stashed = self.git(&["stash", "list", "--format=%ct"], None, None)?;
+        String::from_utf8_lossy(&stashed)
+            .lines()
+            .try_fold(false, |found, second| {
+                let second: i64 = second
+                    .parse()
+                    .with_context(|| format!("cannot read when a stash was made: {second:?}"))?;
+                Ok(found || second >= since.as_second())
+            })
     }
 
     pub fn place(&self, path: &[u8]) -> PathBuf {

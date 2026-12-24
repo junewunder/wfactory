@@ -347,7 +347,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A tree first reached some other way inside a shell call, such as by a script or a tree the call itself made, is recorded only if that call left it clean.
      A look that fails is never made again, since the session's own edits would count as earlier ones: the answer for that tree stays `NotKnown`, as it does for a session whose start was not heard and for a lane's session.
      A look made while the database was locked is stored at the session's next tool call.
-     A file whose earlier change was committed since answers `No`, whoever committed it.
+     A file whose earlier change was committed since answers `No`, whoever committed it: a commit took in the content found at the look, or a file that was untracked then, or the handler found the file clean after `HEAD` moved and its commits changed it.
+     The handler looks for that at the session's start and before its tool calls, and after its shell calls, but not while a rebase is under way or a stash is newer than the look, since either may hold the change.
+     When commits took in other content of the file and the handler never found it clean, as after `git add -p`, a further edit answers `NotKnown`: part of the earlier change may still be uncommitted.
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.

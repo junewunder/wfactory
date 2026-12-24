@@ -1,3 +1,4 @@
+mod committed;
 mod content;
 mod looked_in;
 mod reached;
@@ -7,7 +8,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::Context;
-use jiff::Timestamp;
 use tracker::{Content, FirstLook, FirstLooks, FoundChanged, Looked};
 
 use crate::commands::{DATABASE_FILE, open_store};
@@ -15,6 +15,7 @@ use crate::hand::Hand;
 use crate::hook::{Answer, App, Event, Handler, Moment, StartedBy};
 use crate::opened::Opened;
 
+use committed::{Noted, Tells};
 use looked_in::LookedIn;
 use work_tree::WorkTree;
 
@@ -51,9 +52,12 @@ fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         return Ok(Answer::Nothing);
     };
     let mut new_here = Vec::new();
+    let mut watched = Vec::new();
     for tree in reached::trees(event, looked_in.repository()) {
         if looked_in.is_first_in(&tree)? {
             new_here.push(tree);
+        } else if looked_in.watched(&tree).is_some() {
+            watched.push(tree);
         }
     }
     for tree in &new_here {
@@ -64,24 +68,55 @@ fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
             tracing::info!(name: "first_look.too_late", work_tree = tree.top, found = found.len(), "first_look.too_late");
             continue;
         }
+        let is_clean = found.is_empty();
         looked_in.set_aside(&Looked {
             work_tree: tree.top.clone(),
-            head,
+            head: head.clone(),
             found,
             at,
         })?;
+        if !is_clean {
+            looked_in.watch(tree, head)?;
+        }
     }
     let set_aside = looked_in.looks_set_aside();
-    if set_aside.is_empty() {
-        return Ok(Answer::Nothing);
+    if !set_aside.is_empty() {
+        let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+        let session = opened.recorded_in(&mut store, hand.root().ok(), hand.now())?;
+        for file in set_aside {
+            FirstLooks::new(&mut store).keep_the_first(session, &looked_in::read(&file)?)?;
+            std::fs::remove_file(&file)
+                .with_context(|| format!("cannot remove {}", file.display()))?;
+        }
     }
-    let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
-    let session = opened.recorded_in(&mut store, hand.root().ok(), hand.now())?;
-    for file in set_aside {
-        FirstLooks::new(&mut store).keep_the_first(session, &looked_in::read(&file)?)?;
-        std::fs::remove_file(&file).with_context(|| format!("cannot remove {}", file.display()))?;
+    for tree in &watched {
+        note_commits(event, hand, &mut looked_in, tree)?;
     }
     Ok(Answer::Nothing)
+}
+
+fn note_commits(
+    event: &Event,
+    hand: &Hand<'_, ()>,
+    looked_in: &mut LookedIn,
+    tree: &WorkTree,
+) -> anyhow::Result<()> {
+    let head = tree.head()?;
+    let has_moved = looked_in
+        .watched(tree)
+        .is_some_and(|watched| watched.head != head);
+    let Some(head) = head.filter(|_| has_moved) else {
+        return Ok(());
+    };
+    let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
+    let app = event.app.to_string();
+    let Some(look) = tracker::first_look(store.sql()?, &app, &event.session, &tree.top)? else {
+        return Ok(());
+    };
+    match committed::note_what_is_clean(&mut store, tree, &look, &head, hand.now())? {
+        Noted::WhatIsClean => looked_in.watch(tree, Some(head)),
+        Noted::NothingWhileWorkMayBeSetAside => Ok(()),
+    }
 }
 
 pub fn changed_before<S>(
@@ -108,7 +143,8 @@ pub fn changed_before<S>(
     };
     let is_folder = work_tree::is_folder(&tree.folder().join(&place));
     if let Some(found) = tracker::found_changed(sql, look.id, place.as_os_str().as_bytes())? {
-        return since(&tree, &place, &look, &found);
+        let seen_committed = tracker::seen_committed(sql, look.id, &found.path)?;
+        return since(&tree, &place, &look, &found, seen_committed);
     }
     for folder in place.ancestors() {
         let itself = folder == place;
@@ -116,7 +152,7 @@ pub fn changed_before<S>(
             continue;
         }
         if tracker::found_changed(sql, look.id, &as_a_folder(folder))?.is_some() {
-            return since_in_a_folder(&tree, &place, itself, look.looked_at);
+            return since_in_a_folder(&tree, &place, itself, &look);
         }
     }
     if is_folder && tracker::any_found_below(sql, look.id, &as_a_folder(&place))? {
@@ -138,8 +174,14 @@ fn since(
     place: &Path,
     look: &FirstLook,
     found: &FoundChanged,
+    seen_committed: bool,
 ) -> anyhow::Result<ChangedBefore> {
-    if !tree.is_uncommitted(place)? || tree.committed_since(look.head.as_deref(), place, found)? {
+    if !tree.is_uncommitted(place)? {
+        return Ok(ChangedBefore::No);
+    }
+    let commits = tree.commits_since(look.head.as_deref(), place)?;
+    let history_tells = committed::of(found, &commits);
+    if history_tells == Tells::AllOfIt {
         return Ok(ChangedBefore::No);
     }
     let file = tree.folder().join(place);
@@ -150,10 +192,14 @@ fn since(
         Content::Blob(blob) => content::blob_of(tree, place)?.as_ref() != Some(blob),
         Content::NotHashed => content::is_changed_after(&file, look.looked_at)?,
     };
-    Ok(if changed {
-        ChangedBefore::AndSince
-    } else {
+    Ok(if !changed {
         ChangedBefore::AndUntouchedSince
+    } else if seen_committed {
+        ChangedBefore::No
+    } else if history_tells == Tells::PerhapsAPart {
+        ChangedBefore::NotKnown
+    } else {
+        ChangedBefore::AndSince
     })
 }
 
@@ -161,15 +207,34 @@ fn since_in_a_folder(
     tree: &WorkTree,
     place: &Path,
     is_the_folder: bool,
-    looked_at: Timestamp,
+    look: &FirstLook,
 ) -> anyhow::Result<ChangedBefore> {
-    if !tree.is_uncommitted(place)? {
+    let uncommitted = tree.status(Some(place))?;
+    if uncommitted.is_empty() {
+        return Ok(ChangedBefore::No);
+    }
+    let mut commits = tree.commits_since(look.head.as_deref(), place)?;
+    commits.retain(|commit| commit.blob.is_some());
+    let mut all_committed = true;
+    for entry in &uncommitted {
+        let path = content::path_in(entry)?;
+        all_committed &= commits.iter().any(|commit| commit.path == path);
+    }
+    if all_committed {
         return Ok(ChangedBefore::No);
     }
     let file = tree.folder().join(place);
-    Ok(if !content::is_changed_after(&file, looked_at)? {
+    if file.symlink_metadata().is_err() {
+        return Ok(ChangedBefore::NotKnown);
+    }
+    let was_there = if is_the_folder {
+        commits.is_empty()
+    } else {
+        content::was_there_at(&file, look.looked_at)
+    };
+    Ok(if !content::is_changed_after(&file, look.looked_at)? {
         ChangedBefore::AndUntouchedSince
-    } else if is_the_folder || content::was_there_at(&file, looked_at) {
+    } else if was_there {
         ChangedBefore::AndSince
     } else {
         ChangedBefore::NotKnown

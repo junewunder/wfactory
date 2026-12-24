@@ -17,6 +17,13 @@ const NOT_YET_IN_THE_STORE: &str = "look";
 struct Line {
     work_tree: String,
     repository: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watched: Option<Watched>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watched {
+    pub head: Option<String>,
 }
 
 pub struct LookedIn {
@@ -77,9 +84,26 @@ impl LookedIn {
         if elsewhere || self.lines.iter().any(|line| line.work_tree == tree.top) {
             return Ok(false);
         }
+        self.note(tree, None)?;
+        Ok(true)
+    }
+
+    pub fn watched(&self, tree: &WorkTree) -> Option<&Watched> {
+        let mut latest_first = self.lines.iter().rev();
+        latest_first
+            .find(|line| line.work_tree == tree.top)
+            .and_then(|line| line.watched.as_ref())
+    }
+
+    pub fn watch(&mut self, tree: &WorkTree, head: Option<String>) -> anyhow::Result<()> {
+        self.note(tree, Some(Watched { head }))
+    }
+
+    fn note(&mut self, tree: &WorkTree, watched: Option<Watched>) -> anyhow::Result<()> {
         let line = Line {
             work_tree: tree.top.clone(),
             repository: tree.repository.clone(),
+            watched,
         };
         let mut written = serde_json::to_vec(&line)?;
         written.push(b'\n');
@@ -87,7 +111,7 @@ impl LookedIn {
             .write_all(&written)
             .context("cannot note that the session was here")?;
         self.lines.push(line);
-        Ok(true)
+        Ok(())
     }
 
     fn file_of_look(&self, nth: usize) -> PathBuf {

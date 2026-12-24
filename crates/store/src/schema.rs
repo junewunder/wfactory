@@ -1341,6 +1341,14 @@ CREATE TABLE found_changed (
   blob TEXT CHECK (blob IS NULL OR (length(blob) > 0 AND deleted = 0)),
   PRIMARY KEY (first_look, path)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE found_committed (
+  first_look INTEGER NOT NULL,
+  path BLOB NOT NULL,
+  head TEXT NOT NULL CHECK (length(head) > 0),
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (first_look, path),
+  FOREIGN KEY (first_look, path) REFERENCES found_changed(first_look, path)
+) STRICT, WITHOUT ROWID;
 CREATE TRIGGER first_look_is_kept BEFORE UPDATE ON first_look
 BEGIN
   SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
@@ -1348,6 +1356,10 @@ END;
 CREATE TRIGGER found_changed_is_kept BEFORE UPDATE ON found_changed
 BEGIN
   SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+CREATE TRIGGER found_committed_is_kept BEFORE UPDATE ON found_committed
+BEGIN
+  SELECT RAISE(ABORT, 'a change seen committed stays so: an edit after that is a new change');
 END;
 ",
         then: None,

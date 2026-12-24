@@ -18,13 +18,7 @@ const UNTRACKED: &[u8] = b"??";
 pub fn uncommitted_in(tree: &WorkTree) -> anyhow::Result<Vec<FoundChanged>> {
     let mut found: BTreeMap<Vec<u8>, FoundChanged> = BTreeMap::new();
     for entry in tree.status(None)? {
-        let path = entry
-            .get(STATUS_LETTERS_AND_A_SPACE..)
-            .filter(|path| !path.is_empty())
-            .with_context(|| {
-                let entry = String::from_utf8_lossy(&entry).into_owned();
-                format!("cannot read git's status line {entry:?}")
-            })?;
+        let path = path_in(&entry)?;
         let untracked = entry.starts_with(UNTRACKED);
         let staged = !untracked && entry[0] != b' ';
         let one = found.entry(path.to_vec()).or_insert(FoundChanged {
@@ -39,6 +33,16 @@ pub fn uncommitted_in(tree: &WorkTree) -> anyhow::Result<Vec<FoundChanged>> {
     let mut found: Vec<FoundChanged> = found.into_values().collect();
     hash(tree, &mut found)?;
     Ok(found)
+}
+
+pub fn path_in(status_entry: &[u8]) -> anyhow::Result<&[u8]> {
+    status_entry
+        .get(STATUS_LETTERS_AND_A_SPACE..)
+        .filter(|path| !path.is_empty())
+        .with_context(|| {
+            let entry = String::from_utf8_lossy(status_entry);
+            format!("cannot read git's status line {entry:?}")
+        })
 }
 
 fn hash(tree: &WorkTree, found: &mut [FoundChanged]) -> anyhow::Result<()> {
