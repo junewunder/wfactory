@@ -7,6 +7,48 @@ const STRICT: &str = "strict";
 const COMPARE: &str = "compare";
 const FAILED_TESTS: &str = r"^failed test: (.+)$";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Strict,
+    Compare,
+}
+
+impl Mode {
+    pub fn from_env() -> Result<Mode, String> {
+        let value = std::env::var_os(RED_BASE).map(|value| value.to_string_lossy().into_owned());
+        Mode::read(value.as_deref())
+    }
+
+    fn read(value: Option<&str>) -> Result<Mode, String> {
+        match value {
+            None | Some(STRICT) => Ok(Mode::Strict),
+            Some(COMPARE) => Ok(Mode::Compare),
+            Some(other) => Err(format!(
+                "{RED_BASE} is {other:?}: set it to {STRICT} for the gate to fail whenever cargo xtask check does, or {COMPARE} for it to pass a change whose failing tests all fail at its merge base too"
+            )),
+        }
+    }
+
+    pub fn register(self, factory: Factory) -> Factory {
+        factory.env(
+            RED_BASE,
+            match self {
+                Mode::Strict => STRICT,
+                Mode::Compare => COMPARE,
+            },
+        )
+    }
+
+    fn red_base(self) -> Result<RedBase, String> {
+        match self {
+            Mode::Strict => Ok(RedBase::Strict),
+            Mode::Compare => FailureNames::new(FAILED_TESTS)
+                .map(RedBase::Compare)
+                .map_err(|error| error.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedBase {
@@ -17,34 +59,16 @@ pub enum RedBase {
 
 impl RedBase {
     pub fn from_env() -> Result<RedBase, String> {
-        let value = std::env::var_os(RED_BASE).map(|value| value.to_string_lossy().into_owned());
-        RedBase::read(value.as_deref())
+        Mode::from_env()?.red_base()
     }
 
+    #[cfg(test)]
     pub fn read(value: Option<&str>) -> Result<RedBase, String> {
-        match value {
-            None | Some(STRICT) => Ok(RedBase::Strict),
-            Some(COMPARE) => FailureNames::new(FAILED_TESTS)
-                .map(RedBase::Compare)
-                .map_err(|error| error.to_string()),
-            Some(other) => Err(format!(
-                "{RED_BASE} is {other:?}: set it to {STRICT} for the gate to fail whenever cargo xtask check does, or {COMPARE} for it to pass a change whose failing tests all fail at its merge base too"
-            )),
-        }
+        Mode::read(value)?.red_base()
     }
 
     pub fn is_strict(&self) -> bool {
         *self == RedBase::Strict
-    }
-
-    pub fn register(&self, factory: Factory) -> Factory {
-        factory.env(
-            RED_BASE,
-            match self {
-                RedBase::Strict => STRICT,
-                RedBase::Compare(_) => COMPARE,
-            },
-        )
     }
 
     pub fn when_red(&self) -> Option<WhenRedAtBase> {

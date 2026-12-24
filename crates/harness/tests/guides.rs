@@ -33,6 +33,7 @@ fn session(unit: i64, attempt: u32, job: i64, calls: &[(&str, &str)]) {
         .map(|&(name, input)| ToolCall {
             name: name.into(),
             input: input.into(),
+            ..ToolCall::default()
         })
         .collect();
     lane::log_session_ended(&lane::SessionEnded {
@@ -55,7 +56,7 @@ fn deliver(session: &str) {
 }
 
 fn used(state: &Path, args: &[&str]) -> Command {
-    let mut command = wfactory();
+    let mut command = wfactory(state);
     command
         .current_dir(state)
         .env("WF_STATE_DIR", state)

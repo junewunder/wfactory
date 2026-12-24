@@ -5,24 +5,39 @@ use std::time::Duration;
 
 use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
-use crate::memory::{MEMINFO, read_meminfo};
-use crate::promised::{
-    ADMISSION_LOCK, ADMISSION_WAIT, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
-    runtime_dir,
+use crate::folder_lock::read_held_folder;
+use crate::followed::Followed;
+use crate::held::{
+    CGROUPS, HeldPeak, MEMORY_STAT, held_peaks_beside, read_held_peak, write_held_peak,
 };
+use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
+use crate::line::{line_beside, read_line};
+use crate::memory::{read_meminfo, read_total, read_within};
+use crate::promised::{
+    ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
+};
+use crate::read::{READ_LIMITS, ReadLimits, read};
+use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
-    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 use crate::{
-    Admission, ForgetError, InstallError, Installed, JobName, JobSpec, Lingering, Memory, Observed,
-    Os, Promised, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
+    JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
+    Reserved, Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 
+const OBSERVE: [&str; 4] = ["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES];
+
 const NOT_LOADED: &str = "not loaded";
+
+const LEFT_LOADED_PROPERTIES: &str = "LoadState,ActiveState";
+
+const LOADED_AN_EARLIER_FILE: &str = "NeedDaemonReload";
 
 const UNLOAD_POLL: Duration = Duration::from_millis(50);
 
@@ -42,15 +57,19 @@ pub const SETUP_EXIT_CODES: std::ops::RangeInclusive<i32> = 200..=245;
 #[derive(Debug, Clone)]
 pub struct Systemd {
     systemctl: PathBuf,
-    systemd_run: PathBuf,
-    meminfo: PathBuf,
+    pub(crate) systemd_run: PathBuf,
+    meminfo: Option<PathBuf>,
+    cgroups: PathBuf,
     loadavg: PathBuf,
     cores_online: PathBuf,
-    admission_lock: PathBuf,
-    promised_prefix: String,
+    admits: Admits,
+    names_other_factories: bool,
     limit: Duration,
+    read_limits: ReadLimits,
+    pub(crate) launch_limits: LaunchLimits,
     unit_dir: Option<PathBuf>,
     linger_dir: PathBuf,
+    followed: Followed,
 }
 
 pub const OOM_SCORE_ADJUST: &str = "OOMScoreAdjust=500";
@@ -64,14 +83,18 @@ impl Default for Systemd {
         Systemd {
             systemctl: PathBuf::from("systemctl"),
             systemd_run: PathBuf::from("systemd-run"),
-            meminfo: PathBuf::from(MEMINFO),
+            meminfo: None,
+            cgroups: PathBuf::from(CGROUPS),
             loadavg: PathBuf::from(LOADAVG),
             cores_online: PathBuf::from(ONLINE),
-            admission_lock: runtime_dir().join(ADMISSION_LOCK),
-            promised_prefix: JOB_PREFIX.to_owned(),
+            admits: Admits::asked(std::env::var_os(ADMISSION_DIR_ENV)),
+            names_other_factories: std::env::var_os(OTHER_FACTORIES_ENV).is_none(),
             limit: DEFAULT_LIMIT,
+            read_limits: READ_LIMITS,
+            launch_limits: LAUNCH_LIMITS,
             unit_dir: None,
             linger_dir: PathBuf::from(LINGER_DIR),
+            followed: Followed::default(),
         }
     }
 }
@@ -91,8 +114,23 @@ impl Systemd {
         self
     }
 
+    pub fn memory_total(&self) -> Memory {
+        read_total(&self.meminfo(), self.limit)
+    }
+
+    fn meminfo(&self) -> PathBuf {
+        self.meminfo
+            .clone()
+            .unwrap_or_else(|| self.admits.meminfo())
+    }
+
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
-        self.meminfo = path.into();
+        self.meminfo = Some(path.into());
+        self
+    }
+
+    pub fn with_cgroups(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.cgroups = dir.into();
         self
     }
 
@@ -126,6 +164,10 @@ impl Systemd {
         Ok(crate::service::starts_with_program(&text, program))
     }
 
+    pub fn forget_failed_starts(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.unit_call(&["reset-failed"], name)
+    }
+
     fn unit_dir(&self) -> Result<PathBuf, InstallError> {
         if let Some(dir) = &self.unit_dir {
             return Ok(dir.clone());
@@ -141,24 +183,57 @@ impl Systemd {
         Ok(config.join("systemd").join("user"))
     }
 
-    pub fn with_admission_lock(mut self, path: impl Into<PathBuf>) -> Systemd {
-        self.admission_lock = path.into();
+    pub fn admitting_apart_in(mut self, dir: impl Into<PathBuf>) -> Systemd {
+        self.admits = Admits::asked(Some(dir.into().into_os_string()));
         self
     }
 
-    pub fn with_promised_prefix(mut self, prefix: impl Into<String>) -> Systemd {
-        self.promised_prefix = prefix.into();
-        self
+    pub fn admits(&self) -> &Admits {
+        &self.admits
     }
 
     pub fn with_limit(mut self, limit: Duration) -> Systemd {
         self.limit = limit;
+        self.with_read_limits(ReadLimits::each(limit))
+            .with_launch_limits(LaunchLimits::each(limit))
+    }
+
+    pub fn with_read_limits(mut self, limits: ReadLimits) -> Systemd {
+        self.read_limits = limits;
         self
     }
 
+    pub fn with_launch_limits(mut self, limits: LaunchLimits) -> Systemd {
+        self.launch_limits = limits;
+        self
+    }
+
+    pub(crate) fn observe_in_one_try(&self, name: &JobName, limit: Duration) -> Observed {
+        let unit = name.systemd_unit();
+        self.observed(&unit, self.systemctl_within(&OBSERVE, &unit, limit))
+    }
+
+    fn observed(&self, unit: &str, ran: Result<Ran, RunError>) -> Observed {
+        match ran {
+            Err(error) => Observed::Unknown { why: error.why() },
+            Ok(ran) if !ran.succeeded() => Observed::Unknown {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            },
+            Ok(ran) => parse_show(&ran.stdout, &|group| self.memory_stat_of(group)),
+        }
+    }
+
+    fn memory_stat_of(&self, control_group: &str) -> Result<String, String> {
+        let dir = self.cgroups.join(control_group.trim_start_matches('/'));
+        read_within(&dir.join(MEMORY_STAT), self.limit)
+    }
+
+    fn held_peaks(&self) -> Result<PathBuf, Unreachable> {
+        Ok(held_peaks_beside(&self.admits.lock()?))
+    }
+
     fn systemctl(&self, args: &[&str], unit: &str) -> Result<Ran, Unreachable> {
-        self.systemctl_within(args, unit, self.limit)
-            .map_err(|error| Unreachable { why: error.why() })
+        Ok(self.systemctl_within(args, unit, self.limit)?)
     }
 
     fn systemctl_within(
@@ -167,10 +242,11 @@ impl Systemd {
         unit: &str,
         limit: Duration,
     ) -> Result<Ran, RunError> {
-        let mut all: Vec<OsString> = vec![OsString::from("--user")];
-        all.extend(args.iter().map(OsString::from));
-        all.push(OsString::from(unit));
-        run(&self.systemctl, &all, limit)
+        run(&self.systemctl, &user_args(args, unit), limit)
+    }
+
+    fn systemctl_reads(&self, args: &[&str], unit: &str) -> Result<Ran, RunError> {
+        read(&self.systemctl, &user_args(args, unit), self.read_limits)
     }
 
     fn forget_call(
@@ -192,8 +268,7 @@ impl Systemd {
 
     fn stop_timeout_of(&self, name: &JobName) -> Result<Duration, ForgetError> {
         let unit = name.systemd_unit();
-        let ran =
-            self.systemctl_within(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit, self.limit)?;
+        let ran = self.systemctl_reads(&["show", "-p", STOP_TIMEOUT_PROPERTY], &unit)?;
         if !ran.succeeded() {
             return Err(ForgetError::Failed {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
@@ -214,24 +289,57 @@ impl Systemd {
         }
     }
 
+    fn reload(&self) -> Result<(), Unreachable> {
+        let ran = self.systemctl(&[], "daemon-reload")?;
+        if ran.succeeded() {
+            Ok(())
+        } else {
+            Err(Unreachable {
+                why: refusal("systemctl daemon-reload", &ran),
+            })
+        }
+    }
+
+    fn loaded_an_earlier_file(&self, name: &JobName) -> Result<bool, Unreachable> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_reads(&["show", "-p", LOADED_AN_EARLIER_FILE], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(ran
+            .stdout
+            .trim()
+            .strip_prefix(LOADED_AN_EARLIER_FILE)
+            .is_some_and(|answer| answer == "=yes"))
+    }
+
     fn until_unloaded(&self, name: &JobName) -> Result<(), ForgetError> {
         let unit = name.systemd_unit();
         let mut looks_left = UNLOAD_LOOKS;
+        let mut failure_kept = true;
         loop {
-            let ran = self.systemctl_within(&["show", "-p", "LoadState"], &unit, self.limit)?;
+            let ran = self.systemctl_reads(&["show", "-p", LEFT_LOADED_PROPERTIES], &unit)?;
             if !ran.succeeded() {
                 return Err(ForgetError::Failed {
                     why: refusal(&format!("systemctl show {unit}"), &ran),
                 });
             }
-            if ran.stdout.trim() == "LoadState=not-found" {
+            let shows = |property: &str| ran.stdout.lines().any(|line| line == property);
+            if shows("LoadState=not-found") {
                 return Ok(());
+            }
+            if failure_kept && shows("ActiveState=failed") {
+                self.forget_call(&["reset-failed"], name, self.limit)?;
+                failure_kept = false;
+                continue;
             }
             if looks_left == 0 {
                 return Err(ForgetError::Failed {
                     why: format!(
                         "{unit} stopped but was still loaded after {UNLOAD_LOOKS} more looks {UNLOAD_POLL:?} apart: {}",
-                        ran.stdout.trim()
+                        ran.stdout.trim().replace('\n', " ")
                     ),
                 });
             }
@@ -239,6 +347,15 @@ impl Systemd {
             std::thread::sleep(UNLOAD_POLL);
         }
     }
+}
+
+fn user_args(args: &[&str], unit: &str) -> Vec<OsString> {
+    ["--user"]
+        .iter()
+        .chain(args)
+        .chain([&unit])
+        .map(OsString::from)
+        .collect()
 }
 
 fn refusal(what: &str, ran: &Ran) -> String {
@@ -253,13 +370,16 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.to_string_lossy())
 }
 
-pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
+pub fn start_args(spec: &JobSpec, host: &Host, admitted_in: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
         .into_iter()
         .map(OsString::from)
         .collect();
     args.push(prefixed("--working-directory=", &spec.dir));
-    let promise_env = spec.promise_env();
+    let apart = admitted_in
+        .filter(|_| spec.promises())
+        .map(|dir| (ADMITTED_IN_ENV.to_owned(), dir.to_owned()));
+    let promise_env: Vec<(String, String)> = apart.into_iter().chain(spec.promise_env()).collect();
     let own = spec
         .env
         .iter()
@@ -276,6 +396,9 @@ pub fn start_args(spec: &JobSpec, host: &Host) -> Vec<OsString> {
     property(prefixed("StandardError=append:", &spec.output));
     property(OsString::from("RemainAfterExit=yes"));
     property(OsString::from(OOM_SCORE_ADJUST));
+    if let Some(weight) = spec.cpu_weight {
+        property(OsString::from(format!("CPUWeight={weight}")));
+    }
     if let Some(bytes) = spec.memory_max {
         property(OsString::from(format!("MemoryMax={bytes}")));
         property(OsString::from("MemorySwapMax=0"));
@@ -327,6 +450,10 @@ fn prefixed(prefix: &str, path: &Path) -> OsString {
 }
 
 impl Os for Systemd {
+    fn names_other_factories(&self) -> bool {
+        self.names_other_factories
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
@@ -344,56 +471,66 @@ impl Os for Systemd {
             })?,
             None => Host::unfenced(),
         };
-        let ran = run(&self.systemd_run, &start_args(spec, &host), self.limit)
-            .map_err(|error| Unreachable { why: error.why() })?;
-        if ran.succeeded() {
-            Ok(())
-        } else if spec.sandbox.is_some() {
+        let refused =
+            match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
+                Launch::Answered | Launch::FoundByName => return Ok(()),
+                Launch::Refused(ran) => refusal("systemd-run", &ran),
+                Launch::NotAsked(message) => {
+                    return Err(StartError::NotAsked {
+                        name: spec.name.clone(),
+                        message,
+                    });
+                }
+            };
+        if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
                 name: spec.name.clone(),
-                message: refusal("systemd-run", &ran),
+                message: refused,
             })
         } else {
             Err(StartError::Refused {
                 name: spec.name.clone(),
-                message: refusal("systemd-run", &ran),
+                message: refused,
             })
         }
     }
 
     fn observe(&self, name: &JobName) -> Observed {
-        let ran = match self.systemctl(
-            &["show", "--timestamp=us+utc", "-p", SHOWN_PROPERTIES],
-            &name.systemd_unit(),
-        ) {
-            Ok(ran) => ran,
-            Err(Unreachable { why }) => return Observed::Unknown { why },
-        };
-        if !ran.succeeded() {
-            return Observed::Unknown {
-                why: refusal(&format!("systemctl show {}", name.systemd_unit()), &ran),
-            };
+        if let Some(running) = self
+            .followed
+            .still_running(name, &self.cgroups, &|group| self.memory_stat_of(group))
+        {
+            return running;
         }
-        parse_show(&ran.stdout)
+        let unit = name.systemd_unit();
+        let observed = self.observed(&unit, self.systemctl_reads(&OBSERVE, &unit));
+        self.followed.seen(name, &observed);
+        observed
     }
 
     fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
+        self.followed.leave(name);
         self.unit_call(&["stop", "--no-block"], name)
     }
 
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
+        self.followed.leave(name);
         let stop_timeout = match stop_timeout {
             Some(stop_timeout) => stop_timeout,
             None => self.stop_timeout_of(name)?,
         };
         self.forget_call(&["stop"], name, stop_timeout.saturating_add(self.limit))?;
-        self.forget_call(&["reset-failed"], name, self.limit)?;
-        self.until_unloaded(name)
+        self.until_unloaded(name)?;
+        if let Err(error) = self.keep_held_peak(name, None) {
+            tracing::warn!(name: "os.held_peak_left", job = name.as_str(), why = error.why, "os.held_peak_left");
+        }
+        Ok(())
     }
 
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
         let pattern = format!("{prefix}*.service");
-        let ran = self.systemctl(&["list-units", "--all", "--plain", "--no-legend"], &pattern)?;
+        let ran =
+            self.systemctl_reads(&["list-units", "--all", "--plain", "--no-legend"], &pattern)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal(&format!("systemctl list-units {pattern}"), &ran),
@@ -413,7 +550,7 @@ impl Os for Systemd {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.meminfo, self.limit)
+        read_meminfo(&self.meminfo(), self.limit)
     }
 
     fn cores(&self) -> Cores {
@@ -422,28 +559,67 @@ impl Os for Systemd {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         let unit = name.systemd_unit();
-        match self.systemctl(&["show", "-p", HELD_PROPERTY], &unit) {
-            Err(Unreachable { why }) => Memory::Unknown { why },
+        match self.systemctl_reads(&["show", "-p", IN_USE_PROPERTIES], &unit) {
+            Err(error) => Memory::Unknown { why: error.why() },
             Ok(ran) if !ran.succeeded() => Memory::Unknown {
                 why: refusal(&format!("systemctl show {unit}"), &ran),
             },
-            Ok(ran) => parse_held(&ran.stdout),
+            Ok(ran) => parse_held(&ran.stdout, &|group| self.memory_stat_of(group)),
         }
     }
 
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(parse_cpu_used(&ran.stdout))
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        let processes = self.followed.processes_of(name, &self.cgroups);
+        read_held_folder(name, processes.as_deref())
+    }
+
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
-        let pattern = format!("{}*.service", self.promised_prefix);
-        let ran = self.systemctl(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
+        self.admits.lock()?;
+        let pattern = format!("{JOB_PREFIX}*.service");
+        let ran = self.systemctl_reads(&["show", "-p", PROMISED_PROPERTIES], &pattern)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal(&format!("systemctl show {pattern}"), &ran),
             });
         }
-        Ok(parse_promised(&ran.stdout))
+        let mut promised = parse_promised(&ran.stdout, self.admits.apart_in(), &|group| {
+            self.memory_stat_of(group)
+        });
+        for job in promised.iter_mut().filter(|job| job.started) {
+            job.peak = self.held_peak(&job.name);
+        }
+        Ok(promised)
     }
 
-    fn admission(&self) -> Result<Admission, Unreachable> {
-        Admission::take(&self.admission_lock, ADMISSION_WAIT)
+    fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
+        read_held_peak(&self.held_peaks().ok()?, name)
+    }
+
+    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        write_held_peak(&self.held_peaks()?, name, peak)
+    }
+
+    fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
+        read_reservations(&reservations_beside(&self.admits.lock()?))
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        read_line(&line_beside(&self.admits.lock()?))
+    }
+
+    fn admission(&self) -> Result<Admission, NotAdmitted> {
+        Admission::take(&self.admits.lock()?, ADMISSION_WAIT)
     }
 
     fn install_service(&self, service: &Service) -> Result<Installed, InstallError> {
@@ -473,22 +649,16 @@ impl Os for Systemd {
             std::fs::write(&partial, &text).map_err(file_error("write", &partial))?;
             std::fs::rename(&partial, &path).map_err(file_error("write", &path))?;
         }
-        if installed == Installed::Changed {
-            let reloaded = self.systemctl(&[], "daemon-reload").and_then(|ran| {
-                if ran.succeeded() {
-                    Ok(())
-                } else {
-                    Err(Unreachable {
-                        why: refusal("systemctl daemon-reload", &ran),
-                    })
-                }
-            });
-            if let Err(error) = reloaded {
-                if let Some(before) = before {
-                    std::fs::write(&path, before).map_err(file_error("restore", &path))?;
-                }
-                return Err(error.into());
+        let must_reload = match installed {
+            Installed::New => false,
+            Installed::Changed => true,
+            Installed::Unchanged => self.loaded_an_earlier_file(&service.name)?,
+        };
+        if must_reload && let Err(error) = self.reload() {
+            if let Some(before) = before {
+                std::fs::write(&path, before).map_err(file_error("restore", &path))?;
             }
+            return Err(error.into());
         }
         let mut enable = vec!["enable", "--no-reload", "--quiet"];
         if self.unit_dir.is_some() {
@@ -528,7 +698,7 @@ impl Os for Systemd {
     }
 
     fn manager_answers(&self) -> Result<(), Unreachable> {
-        let ran = self.systemctl(&["show", "--property"], MANAGER_VERSION)?;
+        let ran = self.systemctl_reads(&["show", "--property"], MANAGER_VERSION)?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal("systemctl --user show", &ran),
@@ -548,9 +718,7 @@ impl Os for Systemd {
     }
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
-        let args = ["--user", "show-environment"].map(OsString::from);
-        let ran = run(&self.systemctl, &args, self.limit)
-            .map_err(|error| Unreachable { why: error.why() })?;
+        let ran = self.systemctl_reads(&[], "show-environment")?;
         if !ran.succeeded() {
             return Err(Unreachable {
                 why: refusal("systemctl show-environment", &ran),
@@ -587,11 +755,12 @@ mod tests {
     use std::time::Duration;
 
     use super::start_args;
-    use crate::{Curve, Host, JobName, JobSpec, Sandbox, fence_refusal};
+    use crate::{Curve, EarlierPeak, Host, JobName, JobSpec, Sandbox, fence_refusal};
 
     #[test]
     fn start_keeps_the_result_caps_memory_carries_its_promise_and_passes_dollars_through() {
         let spec = JobSpec {
+            cpu_weight: Some(400),
             name: JobName::new("wf-1").unwrap(),
             command: vec![
                 String::from("sh"),
@@ -603,6 +772,7 @@ mod tests {
                 (String::from("K"), String::from("v w")),
                 (String::from("WF_SLOTS"), String::from("inherited")),
                 (String::from("WF_LAUNCHED_AT"), String::from("inherited")),
+                (String::from("WF_ADMITTED_IN"), String::from("inherited")),
                 (
                     String::from("WF_MEMORY_EARLIER_PEAK"),
                     String::from("inherited"),
@@ -611,19 +781,27 @@ mod tests {
                     String::from("WF_MEMORY_EARLIER_CURVE"),
                     String::from("inherited"),
                 ),
+                (
+                    String::from("WF_MEMORY_EARLIER_HELD"),
+                    String::from("inherited"),
+                ),
             ]),
             output: PathBuf::from("/out/1.out"),
             memory_max: Some(512),
             memory_needed: Some(1024),
-            memory_earlier_peak: Some(300),
+            memory_earlier_peak: Some(EarlierPeak {
+                bytes: 300,
+                counts_files: false,
+            }),
             memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
+            until_stopped: false,
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
             sandbox: None,
         };
-        let args: Vec<String> = start_args(&spec, &Host::unfenced())
+        let args: Vec<String> = start_args(&spec, &Host::unfenced(), Some("/tmp/a world"))
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -638,9 +816,13 @@ mod tests {
                 "-E",
                 "K=v w",
                 "-E",
+                "WF_ADMITTED_IN=/tmp/a world",
+                "-E",
                 "WF_MEMORY_NEEDED=1024",
                 "-E",
                 "WF_MEMORY_EARLIER_PEAK=300",
+                "-E",
+                "WF_MEMORY_EARLIER_HELD=1",
                 "-E",
                 "WF_MEMORY_EARLIER_CURVE=0:300,1:200,2:40,5:0",
                 "-E",
@@ -655,6 +837,8 @@ mod tests {
                 "RemainAfterExit=yes",
                 "-p",
                 "OOMScoreAdjust=500",
+                "-p",
+                "CPUWeight=400",
                 "-p",
                 "MemoryMax=512",
                 "-p",
@@ -677,6 +861,7 @@ mod tests {
 
     fn fenced_spec() -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             name: JobName::new("wf-2").unwrap(),
             command: vec![String::from("make"), String::from("all")],
             dir: PathBuf::from("/state/keyed/lane/tree"),
@@ -690,6 +875,7 @@ mod tests {
             stop_timeout: Duration::from_secs(1),
             time_limit: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             sandbox: Some(Sandbox {
                 hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
                 writable: vec![PathBuf::from("/state/keyed/lane/tree")],
@@ -713,7 +899,7 @@ mod tests {
             ..fenced_spec()
         };
         for (spec, host) in [(fenced_spec(), host()), (unfenced, Host::unfenced())] {
-            let args: Vec<String> = start_args(&spec, &host)
+            let args: Vec<String> = start_args(&spec, &host, None)
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect();
@@ -727,7 +913,7 @@ mod tests {
 
     #[test]
     fn a_sandboxed_start_hides_and_binds_its_paths_quoted_and_has_no_network_ipc_or_shared_tmp() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host())
+        let args: Vec<String> = start_args(&fenced_spec(), &host(), None)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -754,7 +940,7 @@ mod tests {
 
     #[test]
     fn a_fenced_command_gets_only_the_passed_environment_through_env_i_behind_the_network_guard() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host())
+        let args: Vec<String> = start_args(&fenced_spec(), &host(), None)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect();
@@ -793,7 +979,7 @@ mod tests {
     fn a_program_named_by_a_relative_path_is_found_in_the_job_directory_fenced_or_not_and_a_bare_or_absolute_one_is_left_as_given()
      {
         let after_dashes = |spec: &JobSpec, host: &Host| -> Vec<String> {
-            let args: Vec<String> = start_args(spec, host)
+            let args: Vec<String> = start_args(spec, host, None)
                 .into_iter()
                 .map(|arg| arg.into_string().unwrap())
                 .collect();

@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+use lane::IssueListing;
 use store::Store;
-use tracker::Tracker;
+use tracker::{Tracker, UnderKey, UnitId};
 use wf::anyhow::{self, Context};
-use wf::{DATABASE_FILE, Hand, Issue, ListedIssues, issue_key, json};
+use wf::{
+    DATABASE_FILE, Hand, Issue, IssueQueue, ListedIssues, NOT_THE_FACTORYS_WORDS, Unit, issue_key,
+    json,
+};
 
-use super::{Checkout, InFlight, NamedUnit, files_named_in};
+use super::{Checkout, InFlight, Listed, UnitSeen, Unread, files_named_in, on_another_machine};
 
 const HELD_FROM_SHARE: f64 = 0.5;
 const SWITCH: &str = "hold-overlapping-issues";
@@ -54,14 +59,10 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
     let mut store = Store::open_to_read(&listed.state_dir.join(DATABASE_FILE))?;
     let units = Tracker::new(&mut store).list(None)?;
     let checkout = Checkout::at(listed.checkout, listed.state_dir)?;
-    let in_flight = InFlight::read(&checkout, &store, &units);
+    let elsewhere = on_another_machine(&store, listed.repo, &units, listed.pull_requests)?;
+    let in_flight = InFlight::read(&checkout, &store, &units, &elsewhere);
     for unread in &in_flight.unread {
-        tracing::warn!(
-            name: "overlap.unit_unread",
-            unit = unread.unit.unit.0,
-            why = unread.why,
-            "overlap.unit_unread"
-        );
+        log_unread(unread);
     }
     let priority = |issue: &Issue| {
         let key = issue_key(listed.repo, issue.number);
@@ -74,11 +75,19 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
     let takeable: Vec<&Issue> = listed
         .open
         .iter()
-        .filter(|issue| listed.takeable.contains(&issue.number))
+        .filter(|issue| {
+            listed.takeable.contains(&issue.number)
+                && !elsewhere.iter().any(|taken| taken.issue == issue.number)
+        })
+        .collect();
+    let exempt: BTreeSet<String> = tracker::exemptions(store.sql()?)?
+        .into_iter()
+        .map(|exemption| exemption.key)
         .collect();
     let at_tip = checkout.files_at_tip()?;
     let mut overlapping: Vec<(&Issue, Overlap)> = takeable
         .iter()
+        .filter(|issue| !exempt.contains(&issue_key(listed.repo, issue.number)))
         .filter_map(|issue| {
             let overlap = Overlap::of(&issue.body, &at_tip, &in_flight.changed)?;
             (overlap.share() >= HELD_FROM_SHARE).then_some((*issue, overlap))
@@ -109,17 +118,106 @@ fn held(listed: &ListedIssues<'_>) -> anyhow::Result<BTreeMap<u64, String>> {
         .collect())
 }
 
+pub fn watch(hand: &mut Hand<'_>) -> Result<(), String> {
+    watch_held(hand).map_err(|error| format!("{error:#}"))
+}
+
+fn watch_held(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let now = hand.now();
+    if !is_on(hand.state_dir()) {
+        return Ok(hand.tracker().watch_held(&BTreeMap::new(), None, now)?);
+    }
+    let only_this_hold = IssueQueue {
+        holds: Some(holds),
+        ..crate::QUEUE
+    };
+    let Listed {
+        repo,
+        store,
+        listing,
+        ..
+    } = Listed::under(&only_this_hold, hand)?;
+    look(&mut hand.tracker(), &store, &repo, &listing, now)
+}
+
+fn look(
+    tracker: &mut Tracker<'_>,
+    store: &Store,
+    repo: &str,
+    listing: &IssueListing,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    if listing.holds_failed {
+        return Ok(());
+    }
+    let units = tracker.list(None)?;
+    let (first, held) = held_units(store, repo, listing, &units, now)?;
+    Ok(tracker.watch_held(&held, first, now)?)
+}
+
+fn held_units(
+    store: &Store,
+    repo: &str,
+    listing: &IssueListing,
+    units: &[Unit],
+    now: Timestamp,
+) -> anyhow::Result<(Option<UnitId>, BTreeMap<UnitId, String>)> {
+    let elsewhere = on_another_machine(store, repo, units, &listing.pull_requests)?;
+    let mut in_line = Vec::new();
+    let mut held = BTreeMap::new();
+    for issue in &listing.open {
+        let number = issue.number;
+        let why = listing.factory_holds.get(&number);
+        let waits_on_an_issue = listing.graph.get(&number).is_some_and(|on| !on.is_empty())
+            || listing.holds.contains_key(&number);
+        if waits_on_an_issue
+            || why.is_some_and(|why| why == NOT_THE_FACTORYS_WORDS)
+            || elsewhere.iter().any(|taken| taken.issue == number)
+        {
+            continue;
+        }
+        let UnderKey::Claimable(unit) =
+            tracker::under_key(store.sql()?, &issue_key(repo, number), now)?
+        else {
+            continue;
+        };
+        in_line.push((lane::issue_order(unit.priority, number), unit.id));
+        if let Some(why) = why {
+            held.insert(unit.id, why.clone());
+        }
+    }
+    let first = in_line.into_iter().min().map(|(_, unit)| unit);
+    Ok((first, held))
+}
+
+fn log_unread(unread: &Unread) {
+    match &unread.unit {
+        UnitSeen::Here(unit) => tracing::warn!(
+            name: "overlap.unit_unread",
+            unit = unit.unit.0,
+            why = unread.why,
+            "overlap.unit_unread"
+        ),
+        UnitSeen::Elsewhere(elsewhere) => tracing::warn!(
+            name: "overlap.pull_request_unread",
+            pull_request = elsewhere.pull_request,
+            why = unread.why,
+            "overlap.pull_request_unread"
+        ),
+    }
+}
+
 struct Overlap {
     named: usize,
     shared: usize,
-    units: Vec<(NamedUnit, Vec<String>)>,
+    units: Vec<(UnitSeen, Vec<String>)>,
 }
 
 impl Overlap {
     fn of(
         body: &str,
         at_tip: &BTreeSet<String>,
-        in_flight: &[(NamedUnit, BTreeSet<String>)],
+        in_flight: &[(UnitSeen, BTreeSet<String>)],
     ) -> Option<Overlap> {
         let named = files_named_in(body, at_tip);
         let mut shared = BTreeSet::new();

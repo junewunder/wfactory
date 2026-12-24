@@ -1,0 +1,523 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Context;
+use lane::Clock;
+use os::Os;
+use tracker::Acting;
+
+use super::{Factory, SystemClock};
+use crate::cli::UpArgs;
+use crate::output::Output;
+use crate::up::Upped;
+
+impl Factory {
+    pub(super) fn up(
+        &self,
+        args: &UpArgs,
+        acting: &Acting,
+        state_dir: &Path,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let root = crate::logging::main_checkout().context(
+            "up keeps lanes working the main git checkout of the directory it runs in, even from one of its worktrees",
+        )?;
+        if args.back {
+            let line = self.back_on(
+                &crate::up::systemd(),
+                root,
+                acting,
+                state_dir,
+                (&SystemClock, args.dry_run),
+            )?;
+            out.show(&line)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let exe = os::executable()?;
+        let exe = exe.canonicalize().unwrap_or(exe);
+        let built_from = std::env::var_os(crate::install::BUILT_FROM_ENV)
+            .filter(|checkout| !checkout.is_empty())
+            .map(std::path::PathBuf::from);
+        let top = crate::logging::git_toplevel();
+        if let Some(refused) =
+            crate::install::a_worktrees_build(&exe, built_from.as_deref(), top.as_deref(), &root)
+        {
+            anyhow::bail!(refused);
+        }
+        if let Some(refused) = self.unrunnable_requirements() {
+            anyhow::bail!(refused);
+        }
+        let os = crate::up::systemd();
+        match self.up_on(&os, (&root, &exe), args, acting, state_dir, &SystemClock)? {
+            Upped::Opened(line) => out.show(&*line)?,
+            Upped::Previewed(line) => out.show(&line)?,
+            Upped::HeldUp(line) => {
+                out.show(&line)?;
+                anyhow::bail!(crate::up::hand_back_refused(
+                    line.held_up(),
+                    crate::up::WaitedForQuiet::asked_by(args),
+                ));
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn back_on(
+        &self,
+        os: &dyn Os,
+        root: std::path::PathBuf,
+        acting: &Acting,
+        state_dir: &Path,
+        (clock, dry_run): (&dyn Clock, bool),
+    ) -> anyhow::Result<crate::move_back::BackLine> {
+        crate::move_back::move_back(
+            &crate::move_back::Ground {
+                os,
+                clock,
+                factory: &self.name,
+                state_dir: &std::path::absolute(state_dir)?,
+                repo: &self.repo(root),
+                gh: &self.gh,
+                passed_env: self.passed_env(),
+                acting,
+            },
+            dry_run,
+        )
+    }
+
+    pub(super) fn up_on(
+        &self,
+        os: &dyn Os,
+        (root, exe): (&Path, &Path),
+        args: &UpArgs,
+        acting: &Acting,
+        state_dir: &Path,
+        clock: &dyn Clock,
+    ) -> anyhow::Result<Upped> {
+        if let Some(refused) = crate::up::no_manager(os) {
+            anyhow::bail!(refused);
+        }
+        let services_env = || os.environment().unwrap_or_default();
+        if let Some(refused) = self.missing_github_sign_in(root, services_env)? {
+            anyhow::bail!(refused);
+        }
+        if args.stack_lander == Some(true) && self.stack_lander.is_none() {
+            anyhow::bail!(crate::stack_lander::NOT_SET_UP);
+        }
+        let lingering = os.lingering();
+        std::fs::create_dir_all(state_dir)?;
+        let state_dir = std::path::absolute(state_dir)?;
+        let asked_at = clock.now();
+        let until = args
+            .until
+            .map(|until| until.stop_time(asked_at, &jiff::tz::TimeZone::system()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?
+            .unwrap_or_default();
+        let only = crate::up::only(&args.only).map_err(anyhow::Error::msg)?;
+        let mut kinds = Vec::new();
+        for (name, lanes) in &args.kind {
+            let kind = self.kind_named(Some(name))?;
+            kinds.extend((0..*lanes).map(|_| kind.name().to_owned()));
+        }
+        let by_kind = !args.kind.is_empty();
+        let up = tracker::Up {
+            lanes: if by_kind {
+                Some(u32::try_from(kinds.len())?)
+            } else {
+                args.lanes
+            },
+            kinds: by_kind.then_some(kinds),
+            until,
+            only,
+            grace: args.grace,
+            stack_lander: args.stack_lander,
+        };
+        let build = os::Build::running()?;
+        let settings = self.settings_that_change(os, &state_dir, &args.change_setting)?;
+        if let Some(refused) = settings.refused.as_ref().filter(|_| !args.dry_run) {
+            anyhow::bail!(refused.clone());
+        }
+        let look = |changes: crate::up::EnvironmentChanges| {
+            let replays = args.dry_run || !changes.settings.is_empty();
+            let in_flight = self.in_flight(&state_dir, root, &build, replays)?;
+            anyhow::Ok(crate::up::InFlight {
+                changes,
+                ..in_flight
+            })
+        };
+        let refuse_ungranted = |in_flight: &crate::up::InFlight, at| -> anyhow::Result<()> {
+            if let Some(run) = &in_flight.run {
+                let needed = up.grants_needed(run, at)?;
+                tracker::grants_used(acting, run.id, &needed, &in_flight.grants)?;
+            }
+            Ok(())
+        };
+        let looked_at = clock.now();
+        let first = match look(settings.changes.clone()) {
+            Ok(first) => {
+                let names_lanes = by_kind || args.lanes.is_some();
+                if first.run.is_none() && !names_lanes && !args.dry_run {
+                    return Err(tracker::Error::FirstUpNeedsLanes.into());
+                }
+                if !args.dry_run {
+                    refuse_ungranted(&first, looked_at)?;
+                }
+                first
+            }
+            Err(error) if args.hand_back => {
+                tracing::warn!(name: "up.in_flight_unknown", why = %error, "up.in_flight_unknown");
+                crate::up::InFlight {
+                    changes: settings.changes,
+                    ..crate::up::InFlight::default()
+                }
+            }
+            Err(error) => return Err(error.context(crate::up::PREVIEW_FAILED)),
+        };
+        let claims = std::cell::RefCell::new(None);
+        let (in_flight, waited) = match args.when_quiet {
+            None => (first, None),
+            Some(limit) => {
+                let limit_ends = asked_at.saturating_add(limit)?;
+                let give_up_at = match until {
+                    tracker::StopTime::At(stop) => limit_ends.min(stop),
+                    tracker::StopTime::Clear | tracker::StopTime::Keep => limit_ends,
+                };
+                if args.hold_claims {
+                    let why = crate::up::why_claims_are_held(&first, &build);
+                    claims.replace(Some(lane::ClaimHold::begin(
+                        &state_dir, &why, give_up_at, clock,
+                    )?));
+                }
+                let look_again = || {
+                    if let Some(claims) = claims.borrow_mut().as_mut() {
+                        claims.still_waits();
+                    }
+                    let named = &args.change_setting;
+                    look(self.settings_that_change(os, &state_dir, named)?.changes)
+                };
+                let (mut in_flight, waited) =
+                    crate::up::when_quiet((first, looked_at), &look_again, give_up_at, clock)
+                        .context(crate::up::PREVIEW_FAILED)?;
+                let lapsed = match claims.borrow_mut().as_mut() {
+                    Some(claims) if in_flight.holds_up() == 0 => {
+                        let lapsed = claims.has_lapsed();
+                        claims.begin_the_move()?;
+                        lapsed
+                    }
+                    _ => false,
+                };
+                if lapsed {
+                    in_flight = look_again().context(crate::up::PREVIEW_FAILED)?;
+                }
+                (in_flight, Some(waited))
+            }
+        };
+        let now = clock.now();
+        let sign_ins_until = |stop| {
+            self.worker_sign_ins(root, services_env)
+                .into_iter()
+                .filter_map(|(plan, sign_in)| crate::up::SignInLine::of(plan, sign_in, stop, now))
+                .collect::<Vec<_>>()
+        };
+        let stop = match until {
+            tracker::StopTime::At(at) => Some(at),
+            tracker::StopTime::Clear => None,
+            tracker::StopTime::Keep => in_flight.run.as_ref().and_then(|run| run.until),
+        };
+        if args.dry_run {
+            return Ok(Upped::Previewed(
+                in_flight
+                    .line(build, lingering, sign_ins_until(stop), now)
+                    .telling_how_to_settle(settings.how_to_settle),
+            ));
+        }
+        if let Some(run) = waited.and_then(|waited| waited.stopped(in_flight.run.as_ref(), now)) {
+            return Err(tracker::Error::RunStoppedInTheWait(run).into());
+        }
+        if waited.is_some() {
+            let named = &args.change_setting;
+            if let Some(refused) = self.settings_that_change(os, &state_dir, named)?.refused {
+                anyhow::bail!(refused);
+            }
+        }
+        if waited.is_some() {
+            refuse_ungranted(&in_flight, now)?;
+        }
+        if in_flight.holds_up() > 0 && !args.hand_back {
+            return Ok(Upped::HeldUp(in_flight.line(
+                build,
+                lingering,
+                sign_ins_until(stop),
+                now,
+            )));
+        }
+        if let Some(until) = waited.and_then(|_| until.passed(now)) {
+            return Err(tracker::Error::StopTimePassedInTheWait(until).into());
+        }
+        let mut image = crate::run_image::copy(&state_dir, &build, exe)?;
+        let running_keeper = crate::up::open_runs_keeper(&state_dir)?;
+        let mut leaving =
+            crate::way_back::Leaving::new(&image, os, clock, &state_dir, running_keeper);
+        let moved = (|| {
+            let mut store =
+                crate::commands::open_store_to_move_the_run(&state_dir, now, |standing| {
+                    leaving.leave(standing, &build)
+                })?;
+            if store.migrated_on_open() {
+                leaving.may_have_left();
+                crate::up::warn_about_older_wf();
+            }
+            let mut runs = tracker::Runs::new(&mut store).acting(acting);
+            let opened = match waited {
+                None => runs.up(&up, now),
+                Some(waited) => runs.up_after_a_wait(&up, waited, || clock.now()),
+            }?;
+            let name = crate::up::keeper_name(&store)?;
+            let env = self.passed_env();
+            let environment = crate::up::environment_sha256(&env);
+            let keeper = crate::up::KeeperService {
+                factory: &self.name,
+                exe: &image.publish()?.to_string_lossy(),
+                state_dir: &state_dir,
+                root,
+                env,
+            };
+            leaving.may_have_left();
+            let started =
+                crate::up::start_keeper(os, &keeper.service(name.clone()), &opened.run, &build)?;
+            anyhow::Ok((opened, name, started, environment, store))
+        })();
+        let (opened, name, started, environment, mut store) = match moved {
+            Ok(moved) => moved,
+            Err(error) => {
+                leaving.failed();
+                return Err(error);
+            }
+        };
+        let (way_back, no_way_back) = leaving.moved();
+        drop(image);
+        if let Some(claims) = claims.into_inner() {
+            if !opened.new
+                && let Err(error) = crate::up::wait_for_the_lanes_to_move(
+                    &mut store,
+                    os,
+                    &opened.run,
+                    (&build, &environment),
+                    clock,
+                )
+            {
+                tracing::warn!(
+                    name: "up.lanes_not_seen_moved",
+                    run = opened.run.id.0,
+                    why = %format!("{error:#}"),
+                    "up.lanes_not_seen_moved: a lane started before this up may claim before it is stopped"
+                );
+            }
+            drop(claims);
+        }
+        let sign_ins = sign_ins_until(opened.run.until);
+        Ok(Upped::Opened(Box::new(crate::up::UpLine {
+            moves: !opened.new && !opened.run.on_build(&build),
+            restarts: opened.run.on_build(&build) && !opened.run.passes_on(&environment),
+            no_stack_lander: self.lacks_a_stack_lander(&opened.run),
+            run: opened.run,
+            new: opened.new,
+            keeper: name.to_string(),
+            installed: crate::up::installed_name(started.installed),
+            lingering,
+            build,
+            unit_scopes: self.unit_scopes(),
+            settings: in_flight.changes.settings,
+            beside_settings: in_flight.changes.beside_settings,
+            in_flight: in_flight.units,
+            sign_ins,
+            way_back,
+            no_way_back,
+            now,
+        })))
+    }
+
+    fn unit_scopes(&self) -> Vec<String> {
+        self.scoped
+            .as_ref()
+            .map(lane::Scopes::unit_scope_names)
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::path::Path;
+
+    use clap::Parser;
+    use os::{Lingering, Scripted};
+
+    use super::Factory;
+    use crate::cli::{FactoryCli, FactoryCommand};
+    use crate::output::Render;
+    use crate::up::Upped;
+
+    pub(in crate::factory) fn asks_no_worker() -> Factory {
+        Factory::new("f").env("PATH", "/no-worker-here")
+    }
+
+    pub(in crate::factory) fn up_said(
+        os: &Scripted,
+        dir: &Path,
+        words: &[&str],
+    ) -> Result<String, String> {
+        up_of(&asks_no_worker(), os, dir, words)
+    }
+
+    pub(in crate::factory) struct Sleeps<'a> {
+        pub(in crate::factory) now: std::cell::Cell<jiff::Timestamp>,
+        pub(in crate::factory) on_sleep: &'a dyn Fn(jiff::Timestamp),
+    }
+
+    impl lane::Clock for Sleeps<'_> {
+        fn now(&self) -> jiff::Timestamp {
+            self.now.get()
+        }
+
+        fn awake(&self) -> jiff::SignedDuration {
+            self.now.get().duration_since(jiff::Timestamp::UNIX_EPOCH)
+        }
+
+        fn sleep(&self, duration: jiff::SignedDuration) {
+            self.now.set(self.now.get() + duration);
+            (self.on_sleep)(self.now.get());
+        }
+    }
+
+    pub(in crate::factory) fn up_of(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        words: &[&str],
+    ) -> Result<String, String> {
+        up_sleeping(factory, os, dir, words, &|_| panic!("up waited unasked"))
+    }
+
+    pub(in crate::factory) fn up_sleeping(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        words: &[&str],
+        on_sleep: &dyn Fn(jiff::Timestamp),
+    ) -> Result<String, String> {
+        let owner = tracker::Acting::default();
+        up_acting(factory, os, dir, (&owner, words), on_sleep)
+    }
+
+    pub(in crate::factory) fn up_acting(
+        factory: &Factory,
+        os: &Scripted,
+        dir: &Path,
+        (acting, words): (&tracker::Acting, &[&str]),
+        on_sleep: &dyn Fn(jiff::Timestamp),
+    ) -> Result<String, String> {
+        let cli = FactoryCli::try_parse_from(["f", "up"].iter().chain(words)).unwrap();
+        let FactoryCommand::Up(args) = cli.command else {
+            panic!("up parses as up");
+        };
+        let upped = factory.up_on(
+            os,
+            (dir, Path::new("/bin/f")),
+            &args,
+            acting,
+            &dir.join("state"),
+            &Sleeps {
+                now: std::cell::Cell::new(jiff::Timestamp::UNIX_EPOCH),
+                on_sleep,
+            },
+        );
+        match upped {
+            Ok(Upped::Opened(line)) => Ok(line.human()),
+            Ok(Upped::Previewed(line) | Upped::HeldUp(line)) => Ok(line.human()),
+            Err(error) => Err(format!("{error:#}")),
+        }
+    }
+
+    pub(in crate::factory) fn open_run(dir: &Path) -> Option<tracker::Run> {
+        let mut store =
+            crate::commands::open_store(&dir.join("state"), jiff::Timestamp::UNIX_EPOCH).unwrap();
+        tracker::Runs::new(&mut store).open_run().unwrap()
+    }
+
+    #[test]
+    fn up_and_its_dry_run_name_the_logout_a_run_does_not_outlive_only_while_lingering_is_not_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        for words in [&["--dry-run"][..], &["--lanes", "1"], &["--dry-run"]] {
+            os.set_lingering(Lingering::Off);
+            let off = up_said(&os, dir.path(), words).unwrap();
+            assert!(
+                off.contains("the run ends at your last logout")
+                    && off.contains("reboot")
+                    && off.contains("loginctl enable-linger"),
+                "{words:?}: {off}"
+            );
+            os.set_lingering(Lingering::Unknown {
+                why: String::from("permission denied"),
+            });
+            let unknown = up_said(&os, dir.path(), words).unwrap();
+            assert!(
+                unknown.contains("unknown") && unknown.contains("permission denied"),
+                "{words:?}: {unknown}"
+            );
+            os.set_lingering(Lingering::On);
+            let on = up_said(&os, dir.path(), words).unwrap();
+            assert!(
+                !on.contains("logout") && !on.contains("linger"),
+                "{words:?}: {on}"
+            );
+        }
+        assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+    }
+
+    #[test]
+    fn up_refuses_the_stack_lander_in_a_factory_that_lands_no_stacks_and_opens_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        for words in [
+            &["--lanes", "1", "--stack-lander"][..],
+            &["--dry-run", "--stack-lander"],
+        ] {
+            let refused = up_said(&Scripted::new(), dir.path(), words).unwrap_err();
+            assert_eq!(refused, crate::stack_lander::NOT_SET_UP);
+        }
+        assert_eq!(open_run(dir.path()), None);
+    }
+
+    #[test]
+    fn up_and_its_dry_run_refuse_while_no_service_manager_answers_and_open_or_move_no_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = Scripted::new();
+        let refuse = |words: &[&str]| {
+            os.unreachable("Failed to connect to bus: No medium found");
+            let refused = up_said(&os, dir.path(), words).unwrap_err();
+            for part in [
+                "No medium found",
+                "ssh or a console",
+                "loginctl enable-linger",
+                "XDG_RUNTIME_DIR",
+            ] {
+                assert!(refused.contains(part), "{words:?}: {refused}");
+            }
+            os.reachable();
+        };
+        refuse(&["--dry-run"]);
+        refuse(&["--lanes", "1"]);
+        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        assert_eq!(open_run(dir.path()), None, "a refused up opens no run");
+        up_said(&os, dir.path(), &["--lanes", "1"]).unwrap();
+        refuse(&["--dry-run"]);
+        refuse(&["--lanes", "2"]);
+        assert_eq!(
+            open_run(dir.path()).unwrap().lanes,
+            1,
+            "a refused up leaves the open run as it was"
+        );
+    }
+}

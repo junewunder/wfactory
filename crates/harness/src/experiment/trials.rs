@@ -1,3 +1,4 @@
+use crate::trial_run::room::in_seconds;
 use experiments::{Arm, Id, Trial, TrialCounts, count_trials};
 use wf::anyhow::Result;
 use wf::clap::{self, Args};
@@ -6,7 +7,7 @@ use wf::{Hand, Value, json};
 #[derive(Args)]
 #[command(
     about = "Count verdicts by arm and case, then list the experiment's recorded trials",
-    long_about = "Count verdicts by arm and case, then list the trials in recording order. Each arm is its name and fingerprint together. Only passes and failures count toward the pass rate. Trials without a verdict are counted separately.\n\nWith --json, a null case marks an arm total. Each trial includes its full fingerprint, duration in milliseconds, ending and any further facts."
+    long_about = "Count verdicts by arm and case, then list the trials in recording order. Each arm is its name and fingerprint together. Only passes and failures count toward the pass rate. Trials without a verdict are counted separately.\n\nWith --json, a null case marks an arm total. Each trial includes its full fingerprint, duration in milliseconds, ending and any further facts.\n\nWAITED is the time in which a job of the trial waited for a place in a slot or for memory on this machine, and WORKED is the rest from its start to its end. A trial recorded without the first is unknown there, and all its time counts as worked."
 )]
 pub struct Trials {
     #[arg(help = "The experiment's id, such as E-001")]
@@ -80,7 +81,7 @@ fn summary_table(summary: &[TrialCounts<'_>], width: usize) -> String {
 fn trial_table(trials: &[Trial], width: usize) -> String {
     let mut rows = vec![
         [
-            "CASE", "ARM", "REPEAT", "VERDICT", "SESSIONS", "DURATION", "EVIDENCE",
+            "CASE", "ARM", "REPEAT", "VERDICT", "SESSIONS", "WORKED", "WAITED", "EVIDENCE",
         ]
         .map(String::from),
     ];
@@ -96,7 +97,10 @@ fn trial_table(trials: &[Trial], width: usize) -> String {
             trial.repeat.to_string(),
             trial.verdict.to_string(),
             sessions,
-            format!("{:#}", trial.ended.duration_since(trial.started)),
+            in_seconds(trial.worked()),
+            trial
+                .waited_for_room()
+                .map_or_else(|| String::from("unknown"), in_seconds),
             trial.evidence.clone(),
         ]
         .map(one_line)
@@ -111,5 +115,6 @@ fn one_line(text: String) -> String {
 fn as_json(trial: &Trial) -> Result<Value> {
     let mut shown = serde_json::to_value(trial)?;
     shown["duration_ms"] = json!(trial.ended.duration_since(trial.started).as_millis());
+    shown["worked_ms"] = json!(trial.worked().as_millis());
     Ok(shown)
 }

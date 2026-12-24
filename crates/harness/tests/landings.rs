@@ -5,11 +5,11 @@ mod support;
 use std::process::Command;
 
 use lane::{
-    BASE_SYNC_STEP, Clock, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP, PULL_REQUEST_SYNC_STEP,
-    RESOLVE_STEP, REVIEW_STEP,
+    BASE_SYNC_STEP, Clock, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP, RESOLVE_STEP,
+    REVIEW_STEP,
 };
 use store::Store;
-use tracker::{PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, Tracker};
+use tracker::{PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, Tracker};
 use wf::{Cause, SignedDuration, Timestamp, UnitId, Value, json};
 
 struct Journal {
@@ -84,7 +84,7 @@ impl Journal {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = support::wfactory();
+        let mut command = support::wfactory(self.dir.path());
         command
             .current_dir(self.dir.path())
             .env("WF_STATE_DIR", self.dir.path())
@@ -174,6 +174,7 @@ fn one_recheck_wastes_the_pass_on_the_first_head_and_only_one_sync_merges_the_ba
     journal.stick("Behind again", Cause::BaseKeptMoving);
     journal.stick("Other failure", Cause::FixRounds);
     journal.stick("Conflicts again", Cause::ConflictRounds);
+    journal.stick("Fails with the next", Cause::MovedBaseRounds);
 
     let all = support::answers(journal.command(&["--json"]));
     assert_eq!(all["landed"].as_array().unwrap().len(), 2);
@@ -182,7 +183,8 @@ fn one_recheck_wastes_the_pass_on_the_first_head_and_only_one_sync_merges_the_ba
         all["stuck"],
         json!([
             {"title":"Behind again","unit":4,"cause":"base_kept_moving"},
-            {"title":"Conflicts again","unit":6,"cause":"conflict_rounds"}
+            {"title":"Conflicts again","unit":6,"cause":"conflict_rounds"},
+            {"title":"Fails with the next","unit":7,"cause":"moved_base_rounds"}
         ])
     );
     let recent = support::answers(journal.command(&["--since", "1h", "--json"]));
@@ -451,7 +453,7 @@ impl Journal {
     }
 
     fn gate_time_alarm(&self) -> Result<(), String> {
-        let ran = support::wfactory()
+        let ran = support::wfactory(self.dir.path())
             .current_dir(self.dir.path())
             .env("WF_STATE_DIR", self.dir.path())
             .args(["schedule", "run", "gate-time", "--json"])

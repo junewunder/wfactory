@@ -47,7 +47,7 @@ const LIST: &[Rule] = &[
         sentence: "To run one test file, call start_job with test and a target such as -p lane --test check_runs.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+            message: "Not run in the shell, where it cannot wait for memory.",
         },
     },
     Rule {
@@ -55,7 +55,7 @@ const LIST: &[Rule] = &[
         sentence: "For a build or Clippy of the workspace, call it with build or clippy.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+            message: "Not run in the shell, where it cannot wait for memory.",
         },
     },
     Rule {
@@ -71,7 +71,7 @@ const LIST: &[Rule] = &[
         sentence: "Let wf wait for room.",
         held_by: HeldBy::WfWords {
             file: "crates/lane/src/session_jobs.rs",
-            phrase: "it waits for memory, {no_room}. Make the same start_job call to try again.",
+            phrase: "has not started: {no_room}. Make the same start_job call to try again.",
         },
     },
     Rule {
@@ -102,7 +102,14 @@ const LIST: &[Rule] = &[
         sentence: "Never run it or the whole test suite in the shell, where wf cannot make it wait for room.",
         held_by: HeldBy::Check {
             file: SHELL_HOOK,
-            message: "Not run in the shell, where it cannot wait for memory: call {tool}",
+            message: "Not run in the shell, where it cannot wait for memory.",
+        },
+    },
+    Rule {
+        id: "every-tool-may-be-used",
+        sentence: "You may use subagents, the web and any other tool you find, wherever that gets the work done better.",
+        held_by: HeldBy::Nothing {
+            why: "No check exists. The sentence permits something and orders nothing, so no session can break it.",
         },
     },
     Rule {
@@ -185,6 +192,14 @@ impl Rules {
         let before = self.0.len();
         self.0.retain(|rule| rule.id != id);
         self.0.len() < before
+    }
+
+    pub fn are_none(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn take_all_away(&mut self) {
+        self.0.clear();
     }
 }
 

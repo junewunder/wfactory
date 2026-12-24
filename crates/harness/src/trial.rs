@@ -1,17 +1,21 @@
+mod older_base;
+
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use cases::TRIAL_ARM;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Stop, Unit};
 
-use crate::arm::{self, Arm};
+use crate::arm::{self, Arm, UnknownArm};
+use crate::chosen_tests::{self, CheckedBy, ChosenTests, RunAs, but_tests};
 use crate::intake::Assignment;
 use crate::issue_work::rounds::{Rounds, rounds};
 use crate::issue_work::{Given, gathered_in};
 use crate::plan_first;
 use crate::red_base::RedBase;
 use crate::rules;
-use crate::{MAX_SESSIONS, check, github, offered_to_sessions, settings, worker};
+use crate::{MAX_SESSIONS, cargo_jobs, check, github, offered_to_sessions, settings, worker};
 
 pub const TRIAL: &str = "WFACTORY_TRIAL";
 pub const TRIAL_WORKER: &str = "WFACTORY_TRIAL_WORKER";
@@ -20,9 +24,8 @@ pub const KIND: &str = "trial";
 const ON: &str = "on";
 const OFF: &str = "off";
 pub const ISSUE: &str = "issue.json";
-const REFUSES: &str = "false";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Trial {
     worker: Option<String>,
     arm: Option<String>,
@@ -38,7 +41,40 @@ struct Frozen {
 
 impl Trial {
     pub fn from_env() -> Result<Option<Trial>, String> {
+        if std::env::var_os(TRIAL).is_none()
+            && let Some(state_dir) = std::env::var_os(lane::WF_STATE_DIR)
+            && let Ok(unit) = std::env::var(lane::WF_UNIT)
+        {
+            return Trial::noted_at(&note_of(Path::new(&state_dir), &unit));
+        }
         Trial::read(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+    }
+
+    fn noted_at(path: &Path) -> Result<Option<Trial>, String> {
+        let text = match std::fs::read(path) {
+            Ok(text) => text,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        serde_json::from_slice(&text).map(Some).map_err(|error| {
+            format!(
+                "{} does not say which trial its unit is: {error}",
+                path.display()
+            )
+        })
+    }
+
+    fn note_for_its_sessions(&self, path: &Path) -> Result<(), String> {
+        let unfinished = path.with_extension("new");
+        serde_json::to_vec(self)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&unfinished, text))
+            .and_then(|()| std::fs::rename(&unfinished, path))
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 
     fn read(var: impl Fn(&str) -> Option<String>) -> Result<Option<Trial>, String> {
@@ -87,7 +123,6 @@ impl Trial {
         let Some(name) = &self.arm else {
             return factory;
         };
-        let factory = factory.env(TRIAL_ARM, name);
         match arm::named(Some(name.clone())) {
             Ok(Arm {
                 plan_first: Some(plan_first),
@@ -99,19 +134,19 @@ impl Trial {
 
     pub fn factory(self) -> Factory {
         let factory = Factory::new("wfactory-trial")
-            .env(TRIAL, ON)
             .gh(refusing())
             .max_sessions(MAX_SESSIONS)
             .ground_rules(rules::text())
             .owner_check(check())
             .program(KIND, work);
         let factory = self.with_its_arms_tools(factory);
-        offered_to_sessions(match self.worker {
-            Some(program) => {
-                worker::register_stand_in(factory.env(TRIAL_WORKER, &program), program)
-            }
-            None => worker::register(factory.requires("claude")),
-        })
+        offered_to_sessions(
+            match self.worker {
+                Some(program) => worker::register_stand_in(factory, program),
+                None => worker::register(factory.requires("claude")),
+            },
+            cargo_jobs(),
+        )
     }
 }
 
@@ -124,12 +159,16 @@ pub fn only_a_trial_takes_a_plan(arm: &Arm) -> String {
 
 fn refusing() -> Gh {
     Gh {
-        program: REFUSES.into(),
+        program: lane::RUNS_FOR_GH_IN_A_TRIAL.into(),
         ..github()
     }
 }
 
-fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
+fn note_of(state_dir: &Path, unit: &str) -> PathBuf {
+    state_dir.join(format!("trial-of-unit-{unit}.json"))
+}
+
+fn frozen(path: &Path, red_base: &RedBase, checked_by: CheckedBy) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
             "the payload names {}: give the assignment's absolute path, since the lane may run in any directory",
@@ -138,21 +177,31 @@ fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
     }
     let assignment = Assignment {
         red_base: red_base.clone(),
+        checked_by,
         ..Assignment::read(path)?
     };
     assignment.issue_ref()?;
     assignment.to_json()
 }
 
-fn case_gate(command: Vec<String>) -> RunCheck {
-    RunCheck { command, ..check() }
+pub fn arm_as_set(name: Option<String>, setting: ChosenTests) -> Result<Arm, UnknownArm> {
+    Ok(arm::named(name)?.or_checked_by(setting.of_a_unit_of_no_half()))
+}
+
+pub fn case_gate(command: Vec<String>) -> RunCheck {
+    RunCheck {
+        command,
+        slots: Vec::new(),
+        ..check()
+    }
 }
 
 fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let (share, red_base) = match settings() {
-        Ok(settings) => settings,
-        Err(why) => return Ok(Outcome::HandedBack { why }),
-    };
+    let ((share, red_base), chosen_tests) =
+        match settings().and_then(|settings| Ok((settings, ChosenTests::from_env()?))) {
+            Ok(settings) => settings,
+            Err(why) => return Ok(Outcome::HandedBack { why }),
+        };
     let Frozen {
         assignment,
         arm,
@@ -166,19 +215,45 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         Ok(arm) => arm,
         Err(why) => return Ok(Outcome::Cant { why }),
     };
+    if let Err(why) = trial.note_for_its_sessions(&note_of(cx.state_dir(), &unit.id.to_string())) {
+        return Ok(Outcome::HandedBack { why });
+    }
     let workspace = cx.workspace()?;
-    let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base))?;
-    let at = gathered_in(&workspace, &issue)?
-        .issue_ref()
-        .map_err(|why| Stop::GatherFailed {
-            name: ISSUE.into(),
-            why,
-            cause: Cause::Unclassified,
-        })?;
+    let by = arm
+        .or_checked_by(chosen_tests.of_a_unit_of_no_half())
+        .checked_by;
+    let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base, by))?;
+    let read = gathered_in(&workspace, &issue)?;
+    let arm = arm.checked_by(read.checked_by);
+    chosen_tests::log_way(cx.unit(), cx.attempt(), read.checked_by);
+    let chosen_run_as = match &gate {
+        Some(command) => RunAs {
+            but_tests: RunCheck {
+                command: command.clone(),
+                ..but_tests()
+            },
+            ..RunAs::default()
+        },
+        None if read.checked_by.is_whole()
+            || cx.observe(&workspace, older_base::OBSERVED, |tree| {
+                older_base::runs_chosen_tests(&tree.path, &tree.base)
+            })? =>
+        {
+            RunAs::default()
+        }
+        None => older_base::run_as(),
+    };
+    let at = read.issue_ref().map_err(|why| Stop::GatherFailed {
+        name: ISSUE.into(),
+        why,
+        cause: Cause::Unclassified,
+    })?;
     let given = Given {
         issue,
+        pictures: Vec::new(),
         corrections: None,
         case_gate: gate.map(case_gate),
+        chosen_run_as,
         files_pieces_with: None,
     };
     Ok(
@@ -286,7 +361,11 @@ mod tests {
 
     #[test]
     fn a_frozen_assignment_is_named_by_an_absolute_path_and_an_issue_url() {
-        let relative = frozen(Path::new("issue.json"), &RedBase::Strict);
+        let relative = frozen(
+            Path::new("issue.json"),
+            &RedBase::Strict,
+            CheckedBy::WholeCheck,
+        );
         assert!(relative.is_err_and(|why| why.contains("absolute path")));
         let mut answer = crate::intake::tests::raw_answer(&[]);
         answer["labels"] = wf::json!([]);

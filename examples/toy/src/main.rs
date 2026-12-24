@@ -25,6 +25,8 @@ fn main() -> ExitCode {
         .program(toy::MEASURING, measure_the_tip)
         .program(toy::WHOLE, write_every_function)
         .program(toy::BUILT, check_with_a_build)
+        .program(toy::UNDOES, take_a_change_out)
+        .undoes_with(toy::UNDOES)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
@@ -37,12 +39,19 @@ fn main() -> ExitCode {
         },
         Err(_) => factory,
     };
-    let factory = if let Ok(model) = std::env::var("TOY_CODEX_MODEL") {
-        factory
-            .named_worker("implementer", Codex::new(&model))
-            .env("TOY_CODEX_MODEL", &model)
-    } else {
-        factory
+    let factory = match Implementer::chosen() {
+        Implementer::Default => factory,
+        Implementer::Codex { model } => factory
+            .named_worker(IMPLEMENTER, Codex::new(&model))
+            .env("TOY_CODEX_MODEL", &model),
+        Implementer::Scripted { command } => {
+            factory.env(toy::IMPLEMENTER_ENV, &command).named_worker(
+                IMPLEMENTER,
+                Script {
+                    command: vec![command],
+                },
+            )
+        }
     };
     let factory = if let Ok(command) = std::env::var(toy::REQUIRES_ENV) {
         factory.requires(&command).env(toy::REQUIRES_ENV, &command)
@@ -77,7 +86,48 @@ fn main() -> ExitCode {
         }),
         Err(_) => factory.worker(ClaudeCode::new("haiku")),
     }
-    .main()
+    .main(wf::revision!())
+}
+
+const IMPLEMENTER: &str = "implementer";
+
+enum Implementer {
+    Default,
+    Codex { model: String },
+    Scripted { command: String },
+}
+
+impl Implementer {
+    fn chosen() -> Implementer {
+        if let Ok(command) = std::env::var(toy::IMPLEMENTER_ENV) {
+            Implementer::Scripted { command }
+        } else if let Ok(model) = std::env::var("TOY_CODEX_MODEL") {
+            Implementer::Codex { model }
+        } else {
+            Implementer::Default
+        }
+    }
+
+    fn of(review: Review) -> Implementer {
+        match review {
+            Review::No => Implementer::Default,
+            Review::AfterTheGate => Implementer::chosen(),
+        }
+    }
+
+    fn worker(&self) -> Option<WorkerChoice> {
+        match self {
+            Implementer::Default => None,
+            Implementer::Codex { .. } | Implementer::Scripted { .. } => {
+                Some(WorkerChoice::named(IMPLEMENTER))
+            }
+        }
+    }
+
+    fn hands_fixes_to_claude(&self) -> bool {
+        matches!(self, Implementer::Codex { .. })
+            && std::env::var("TOY_FIX_WITH").as_deref() == Ok("claude")
+    }
 }
 
 fn check(name: &str, command: &str) -> RunCheck {
@@ -111,7 +161,7 @@ fn with_scopes(factory: Factory) -> Result<Factory, String> {
                 .check(compiles),
         )
         .scope_of(toy::scope_of);
-    for function in &toy::FUNCTIONS {
+    for function in toy::every_function() {
         let scope = Scope::new(function.name, [toy::function_file(function.name)])
             .map_err(|error| error.to_string())?
             .check(written_tests_of(function.name));
@@ -193,6 +243,7 @@ fn add_a_check(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         slots: Vec::new(),
         may_run: checks_of(&listed),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -273,6 +324,7 @@ fn a_session_starts_a_job(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop>
             memory_needed: None,
             slots: Vec::new(),
         }],
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -366,8 +418,8 @@ fn solve_behind(
         Review::No => 3,
         Review::AfterTheGate => 5,
     };
-    let mixed = review == Review::AfterTheGate && std::env::var("TOY_CODEX_MODEL").is_ok();
-    let mut implementer = mixed.then(|| WorkerChoice::named("implementer"));
+    let implementer = Implementer::of(review);
+    let mut worker = implementer.worker();
     let mut continues = None;
     for _ in 0..rounds {
         let prompt = match &continues {
@@ -390,8 +442,9 @@ fn solve_behind(
             slots: Vec::new(),
             may_run: may_run.clone(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: vec![inputs.clone()],
-            worker: implementer.clone(),
+            worker: worker.clone(),
             continues: continues.take(),
             silent_after: None,
         };
@@ -420,8 +473,8 @@ fn solve_behind(
                     match cx.review(&workspace, &candidate, &review_ask(name, unit))? {
                         Reviewed::Pass { .. } => {}
                         Reviewed::Fix { findings } => {
-                            if mixed && std::env::var("TOY_FIX_WITH").as_deref() == Ok("claude") {
-                                implementer = None;
+                            if implementer.hands_fixes_to_claude() {
+                                worker = None;
                                 continues = None;
                             }
                             feedback = format!(
@@ -464,6 +517,50 @@ fn solve_behind(
     }
     Ok(Outcome::Needs {
         question: format!("{rounds} rounds did not pass the checks and the review"),
+    })
+}
+
+fn take_a_change_out(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = [Check::Run(RunCheck {
+        command: vec![landing_tests_bin()],
+        ..check("written tests", "")
+    })];
+    let workspace = cx.workspace()?;
+    let ask = Ask {
+        prompt: format!("Take a landed change out again.\n\n{}", unit.body),
+        time_limit: SignedDuration::from_mins(15),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        may_run: Vec::new(),
+        may_start: Vec::new(),
+        may_prove: Vec::new(),
+        read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
+    };
+    let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
+        Said::Done { candidate, .. } => candidate,
+        Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+        Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+        Said::HandsBack { why, .. } | Said::Waits { report: why, .. } | Said::Lost { how: why } => {
+            return Ok(Outcome::HandedBack { why });
+        }
+        Said::Silent => {
+            return Ok(Outcome::HandedBack {
+                why: String::from("the session ended without submitting"),
+            });
+        }
+    };
+    Ok(match cx.check(&workspace, &candidate, &gate)? {
+        Verdict::Pass(checked) => Outcome::HandedOff(cx.hand_off(&workspace, checked, &gate)?),
+        Verdict::Fail(findings) => Outcome::HandedBack {
+            why: failed(&findings),
+        },
+        Verdict::NoVerdict { check, why } => Outcome::HandedBack {
+            why: format!("{check} gave no verdict: {why}"),
+        },
     })
 }
 
@@ -519,6 +616,7 @@ fn check_with_a_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         slots: Vec::new(),
         may_run: Vec::new(),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: vec![inputs],
         worker: None,
         continues: None,
@@ -664,6 +762,7 @@ fn change_shared_code(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             slots: Vec::new(),
             may_run: Vec::new(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,
@@ -701,9 +800,7 @@ fn change_shared_code(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {
-    let specification = toy::FUNCTIONS
-        .iter()
-        .find(|function| function.name == name)
+    let specification = toy::function_named(name)
         .map_or("Its tests are its specification.", |function| {
             function.description
         });
@@ -715,6 +812,7 @@ fn review_ask(name: &str, unit: &Unit) -> ReviewAsk {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     }
 }
 
@@ -779,9 +877,7 @@ fn write_every_function(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })?;
     let mut children = Vec::new();
     for name in listed.lines() {
-        let description = toy::FUNCTIONS
-            .iter()
-            .find(|function| function.name == name)
+        let description = toy::function_named(name)
             .map_or("Implement it so that its tests pass.", |function| {
                 function.description
             });
@@ -863,8 +959,5 @@ fn refused(previous: &PreviousRefusal) -> String {
 }
 
 fn failed(findings: &Findings) -> String {
-    format!(
-        "\n\nThe last try did not pass: the check {} failed ({}):\n{}",
-        findings.check, findings.why, findings.output_tail
-    )
+    format!("\n\nThe last try did not pass: {findings}")
 }

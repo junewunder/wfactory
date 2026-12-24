@@ -6,8 +6,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 
 use super::assignment::Reason;
-use super::voice::{Voice, marked, marked_by};
+use super::voice::{Named, Voice, marked, marked_as, marked_by, named_in_mark};
 use super::{ASSOCIATION_QUERY, Assignment, ParentAnswer};
+use crate::chosen_tests::CheckedBy;
 use crate::red_base::RedBase;
 
 const GH_PRINTS_THE_ASKED_FIELDS: &str = r#"#!/bin/sh
@@ -208,7 +209,7 @@ impl FakeGh {
                 patience: Duration::ZERO,
                 ..lane::Backoff::default()
             },
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(wf::Timestamp::UNIX_EPOCH))
         };
         let fake = FakeGh { dir, gh };
         fake.writes(".", "association-query", ASSOCIATION_QUERY);
@@ -234,7 +235,13 @@ impl FakeGh {
             repo: String::from("fork/repo"),
             number: 42,
         };
-        crate::assignment(&self.gh, self.dir.path(), &at, &RedBase::Strict)
+        crate::assignment(
+            &self.gh,
+            self.dir.path(),
+            &at,
+            &RedBase::Strict,
+            CheckedBy::WholeCheck,
+        )
     }
 
     fn calls(&self) -> usize {
@@ -352,13 +359,19 @@ fn gathered_when_gh_prints(answer: &str) -> Result<String, String> {
     .unwrap();
     let gh = Gh {
         program,
-        ..Gh::default()
+        ..Gh::on(lane::VirtualClock::new(wf::Timestamp::UNIX_EPOCH))
     };
     let at = IssueRef {
         repo: String::from("fork/repo"),
         number: 42,
     };
-    crate::assignment(&gh, dir.path(), &at, &RedBase::Strict)
+    crate::assignment(
+        &gh,
+        dir.path(),
+        &at,
+        &RedBase::Strict,
+        CheckedBy::WholeCheck,
+    )
 }
 
 fn with(changes: &[(&str, Value)]) -> String {
@@ -694,6 +707,19 @@ fn the_mark_is_found_on_a_line_of_its_own_and_nowhere_else() {
     ] {
         assert_eq!(marked_by(&lacks), None, "{lacks}");
     }
+}
+
+#[test]
+fn the_mark_says_which_piece_or_defect_an_issue_is_and_the_first_mark_counts() {
+    for named in [Named::Piece("file of #42"), Named::Defect("a1b2")] {
+        let quoted = marked_as("Text.", UnitId(8), Named::Defect("other"));
+        let text = marked_as(&quoted, UnitId(7), named);
+        assert_eq!(named_in_mark(&text), Some(named), "{text}");
+        assert_eq!(marked_by(&text), Some(UnitId(7)), "{text}");
+    }
+    let plain = marked("Text.", UnitId(7));
+    assert_eq!(named_in_mark(&plain), None);
+    assert_eq!(marked_by(&plain.replace(" -->", ", door x -->")), None);
 }
 
 #[test]

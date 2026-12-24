@@ -33,12 +33,32 @@ pub const PROMISES: &[Promise] = &[
         opening: "A unit that holds a commit the default branch once had and no longer has does not land",
     },
     Promise {
+        name: "an-undo-takes-out-one-unit",
+        opening: "`tracker undo ID --note WHY` takes what one landed unit changed out of the branch",
+    },
+    Promise {
         name: "a-check-runs-once",
         opening: "A check runs once on the same files for a unit",
     },
     Promise {
+        name: "a-check-that-could-not-run-runs-again",
+        opening: "A check that gives no verdict is run again on the same commit, in the same attempt",
+    },
+    Promise {
+        name: "a-sessions-time-leaves-out-its-checks",
+        opening: "A lane's session is stopped once it has worked for its `time_limit`",
+    },
+    Promise {
+        name: "a-wait-for-a-build-folder-is-no-running-time",
+        opening: "The time a job is blocked on the lock of a cargo build folder",
+    },
+    Promise {
         name: "a-run-keeps-its-stack-lander",
         opening: "`up --stack-lander`, on one machine only, has a run keep the stack lander",
+    },
+    Promise {
+        name: "a-failing-keeper-is-started-less-and-less-often",
+        opening: "A keeper that fails is started again after five seconds",
     },
     Promise {
         name: "a-run-keeps-its-build",

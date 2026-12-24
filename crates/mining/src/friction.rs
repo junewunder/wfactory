@@ -32,6 +32,7 @@ pub enum Kind {
     EmptyInput,
     SharedFix,
     GateFailure,
+    ReviewFinding,
 }
 
 impl Kind {
@@ -45,7 +46,13 @@ impl Kind {
             Kind::EmptyInput => "empty-input",
             Kind::SharedFix => "shared-fix",
             Kind::GateFailure => "gate-failure",
+            Kind::ReviewFinding => "review-finding",
         }
+    }
+
+    pub(crate) fn names(self, name: &str) -> bool {
+        name.split_once(':')
+            .is_some_and(|(kind, _)| kind == self.as_str())
     }
 
     fn fewest_calls(self, shape: &str) -> usize {
@@ -234,7 +241,7 @@ fn loops_by_session(behind: &[&Call], unit_titles: &HashMap<i64, String>) -> Vec
     sessions
 }
 
-fn one_per_session_first<'a>(behind: &[&'a Call]) -> Vec<&'a Call> {
+pub(crate) fn one_per_session_first<'a>(behind: &[&'a Call], most: usize) -> Vec<&'a Call> {
     let mut seen: HashMap<Session, usize> = HashMap::new();
     let mut in_turns: Vec<(usize, &Call)> = behind
         .iter()
@@ -247,7 +254,7 @@ fn one_per_session_first<'a>(behind: &[&'a Call]) -> Vec<&'a Call> {
     in_turns.sort_by_key(|(turn, _)| *turn);
     in_turns
         .into_iter()
-        .take(MAX_EXAMPLES)
+        .take(most)
         .map(|(_, call)| call)
         .collect()
 }
@@ -280,7 +287,7 @@ impl Friction {
             calls: behind.len(),
             coverage,
             detour,
-            examples: one_per_session_first(behind)
+            examples: one_per_session_first(behind, MAX_EXAMPLES)
                 .into_iter()
                 .map(|call| Example {
                     unit_title: call

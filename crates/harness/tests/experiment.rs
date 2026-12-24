@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const NEW: [&str; 8] = [
     "experiment",
@@ -24,7 +25,7 @@ next = "try two"
 "#;
 
 struct Checkout {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     main: PathBuf,
     second: PathBuf,
     state_dir: PathBuf,
@@ -52,14 +53,14 @@ impl Checkout {
         git(&main, &["worktree", "add", "-q", second.to_str().unwrap()]);
         Checkout {
             state_dir: main.join(".wf"),
-            _dir: dir,
+            dir,
             main,
             second,
         }
     }
 
     fn command(&self, at: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wfactory"), self.dir.path());
         command
             .args(args)
             .current_dir(at)
@@ -69,7 +70,10 @@ impl Checkout {
             .env_remove("WFACTORY_CODEX_REVIEWS")
             .env_remove("WFACTORY_CLAUDE_EFFORT")
             .env_remove("WFACTORY_CODEX_EFFORT")
-            .env_remove("WFACTORY_RED_BASE");
+            .env_remove("WFACTORY_RED_BASE")
+            .env_remove("WFACTORY_CHOSEN_TESTS")
+            .env_remove("WFACTORY_SECOND_ARM")
+            .env_remove("WFACTORY_SECOND_ARM_SHARE");
         command
     }
 
@@ -521,9 +525,14 @@ fn trials_counts_only_judged_runs_in_the_pass_rate_and_lists_every_record() {
             trial["ending"] = json!({"how": "stopped", "why": "broken setup"});
             trial["sessions"] = json!([]);
         }
+        let waited = arm == "reminded";
+        if waited {
+            trial["waited_for_room_ms"] = json!(240_000);
+        }
         let added = checkout.adds_trial(at, &trial);
         assert!(added.status.success(), "{added:?}");
         trial["duration_ms"] = json!(1_800_000);
+        trial["worked_ms"] = json!(if waited { 1_560_000 } else { 1_800_000 });
         details.push(trial);
     }
     checkout.says(at, &CLOSE);
@@ -545,16 +554,16 @@ fn trials_counts_only_judged_runs_in_the_pass_rate_and_lists_every_record() {
             "reminded [123456789abc] first 1 0 of 1 passed, 1 failed, 0 no verdict",
             "reminded [123456789abc] second 1 1 of 1 passed, 0 failed, 0 no verdict",
             "",
-            "CASE ARM REPEAT VERDICT SESSIONS DURATION EVIDENCE",
+            "CASE ARM REPEAT VERDICT SESSIONS WORKED WAITED EVIDENCE",
         ]
     );
     assert_eq!(
         lines[10],
-        "first reminded [123456789abc] 1 fail 2 (one, two) 30m /made-up/evidence"
+        "first reminded [123456789abc] 1 fail 2 (one, two) 26m 4m /made-up/evidence"
     );
     assert_eq!(
         lines[15],
-        "second plain [123456789abc] 2 no verdict: check unavailable 0 30m /made-up/evidence"
+        "second plain [123456789abc] 2 no verdict: check unavailable 0 30m unknown /made-up/evidence"
     );
     let shown = checkout.json(at, &TRIALS);
     assert_eq!(shown["title"], lines[0]);
@@ -1501,6 +1510,78 @@ fn an_adoption_of_a_closed_supported_experiment_is_written_listed_and_logged() {
 }
 
 #[test]
+fn an_adoption_is_due_once_its_evidence_is_contradicted_and_show_lists_what_rests_on_it() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let list = ["experiment", "adoptions"];
+    let due = ["experiment", "adoptions", "--due"];
+    let show = ["experiment", "show", "E-001"];
+    std::fs::write(at.join("made-up.md"), "- Ask first = always.\n").unwrap();
+    checkout.starts_another("Made-up reminder", &[]);
+    checkout.says(at, &closing_as("supported"));
+    checkout.says(at, &ADOPT);
+    checkout.starts_another("Made-up answer", &["--contradicts", "E-001"]);
+    let mut other = ADOPT;
+    other[3] = "Made-up second line";
+    other[9] = "E-003";
+    checkout.starts_another("Made-up aside", &[]);
+    let mut close = closing_as("supported");
+    close[2] = "E-003";
+    checkout.says(at, &close);
+    checkout.says(at, &other);
+
+    let unmarked = checkout.says(at, &list);
+    assert!(!unmarked.contains("due"), "{unmarked}");
+    assert_eq!(
+        checkout.says(at, &due),
+        "no adoption in this checkout is due for review\n"
+    );
+    assert_eq!(checkout.json(at, &due), json!([]));
+    let shown = checkout.says(at, &show);
+    assert!(
+        shown.ends_with("\nadoption: Made-up reminder in the guidance (A-001)\n"),
+        "{shown}"
+    );
+
+    close[2] = "E-002";
+    checkout.says(at, &close);
+    let marked = "Made-up reminder in the guidance (A-001)  due for review
+  scope: made-up.md  text: - Ask first = always.
+  evidence: Made-up reminder (E-001)  closed as supported
+  due: Made-up reminder (E-001) is contradicted by Made-up answer (E-002), which is closed as supported
+  reopen when: a made-up model asks unprompted\n";
+    let unmarked = "Made-up second line (A-002)
+  scope: made-up.md  text: - Ask first = always.
+  evidence: Made-up aside (E-003)  closed as supported\n";
+    assert_eq!(checkout.says(at, &due), marked);
+    assert_eq!(checkout.says(at, &list), format!("{marked}{unmarked}"));
+    let reasons = json!([{
+        "reason": "Made-up reminder (E-001) is contradicted by Made-up answer (E-002), which is closed as supported",
+        "evidence": { "id": "E-001", "title": "Made-up reminder (E-001)" },
+        "by": { "id": "E-002", "title": "Made-up answer (E-002)" },
+    }]);
+    let listed = checkout.json(at, &due);
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["due"], reasons);
+    assert!(checkout.json(at, &list)[1].get("due").is_none());
+    let shown = checkout.says(at, &show);
+    assert!(
+        shown.ends_with("\nadoption: Made-up reminder in the guidance (A-001)  due for review\n"),
+        "{shown}"
+    );
+    assert_eq!(
+        checkout.json(at, &show)["adoptions"],
+        json!([{
+            "id": "A-001",
+            "title": "Made-up reminder in the guidance (A-001)",
+            "due": reasons,
+        }])
+    );
+    let contradicting = checkout.says(at, &["experiment", "show", "E-002"]);
+    assert!(!contradicting.contains("adoption"), "{contradicting}");
+}
+
+#[test]
 fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_writes_nothing() {
     let checkout = Checkout::new();
     let at = &checkout.main;
@@ -1518,19 +1599,68 @@ fn an_adoption_with_a_flag_missing_or_on_unsettled_evidence_is_refused_and_write
         &ADOPT,
         "Made-up reminder (E-001), which is closed as inconclusive",
     );
-    for flag in [
-        "--title",
-        "--scope",
-        "--replaces",
-        "--evidence",
-        "--reopen-when",
-    ] {
+    for flag in ["--title", "--scope", "--replaces", "--reopen-when"] {
         let at = ADOPT.iter().position(|arg| *arg == flag).unwrap();
         let without = [&ADOPT[..at], &ADOPT[at + 2..]].concat();
         refuses(&without, &format!("{flag} <"));
     }
     let one_arm = [&ADOPT[..], &["--arm-before", "made-up-old"]].concat();
     refuses(&one_arm, "--arm-after <");
+    let grounds = ADOPT.iter().position(|arg| *arg == "--evidence").unwrap();
+    let without = [&ADOPT[..grounds], &ADOPT[grounds + 2..]].concat();
+    refuses(&without, "--evidence <ID>|--issue <ISSUE>");
+    let on_an_issue = [&without[..], &["--issue", "#12"]].concat();
+    refuses(&on_an_issue, "rests on an issue alone and has made-up.md");
+    let misnamed = [&ADOPT[..], &["--rewords", "made-up.md=old..new"]].concat();
+    refuses(&misnamed, "names no change to a pinned text");
+}
+
+#[test]
+fn a_change_to_agents_md_is_adopted_on_an_issue_and_retired_with_its_fingerprints() {
+    let checkout = Checkout::new();
+    let at = &checkout.main;
+    let agents = at.join("AGENTS.md");
+    std::fs::write(&agents, "Be kind.\nAsk first.\n").unwrap();
+    let adopt = [
+        "experiment",
+        "adopt",
+        "--title",
+        "Made-up line",
+        "--scope",
+        "AGENTS.md=Ask first.",
+        "--replaces",
+        "nothing",
+        "--issue",
+        "#12",
+        "--reopen-when",
+        "a made-up model asks unprompted",
+        "--rewords",
+        "agents-md=made-up-old..made-up-new",
+    ];
+    checkout.says(at, &adopt);
+    let listed = checkout.says(at, &["experiment", "adoptions"]);
+    let shown = "Made-up line (A-001)
+  scope: AGENTS.md  text: Ask first.
+  issue: #12
+  rewords: agents-md=made-up-old..made-up-new\n";
+    assert!(listed.starts_with(shown), "{listed}");
+    let logged = checkout.json(at, &["log", "--name", "experiment.adopted"]);
+    assert_eq!(logged[0]["fields"]["issue"], "#12");
+
+    std::fs::write(&agents, "Be kind.\n").unwrap();
+    let rewords = ["--rewords", "agents-md=made-up-new..made-up-old"];
+    checkout.says(
+        at,
+        &[&RETIRE[..], &["--adoption", "A-001"], &rewords].concat(),
+    );
+    assert_eq!(
+        checkout.json(at, &["experiment", "retirements"])[0]["rewords"],
+        json!([{
+            "text": "agents-md",
+            "fingerprint_before": "made-up-new",
+            "fingerprint_after": "made-up-old",
+        }])
+    );
 }
 
 const RETIRE: [&str; 8] = [

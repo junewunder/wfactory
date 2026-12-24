@@ -5,11 +5,22 @@ use wf::report::shell::{
     Pipeline, Ran, Simple, SubmitCommand, Variables, everything_ran, pipelines,
 };
 
-use super::bounds::{Bounds, Reason, names_github, normal};
+use super::bounds::{Bounds, Reason, marks_in, names_github, normal};
+use super::reaches::{Program, Reach, Reaches};
 
 const GH: &str = "gh";
 const GIT: &str = "git";
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const CHANGES_WHAT_A_NAME_RUNS: [&str; 3] = ["source", ".", "alias"];
+const VARIABLES_THAT_CHANGE_WHAT_RUNS_OR_WHERE_GIT_MAY_GO: [&str; 5] = [
+    "PATH",
+    lane::GIT_PROTOCOLS_ENV,
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+];
+const SETS_EVERY_VARIABLE_IT_NAMES: [&str; 2] = ["read", "unset"];
+const SETS_THE_FIRST_VARIABLE_IT_NAMES: &str = "for";
 const PRINTS: [&str; 2] = ["echo", "printf"];
 const SEARCHES: [&str; 6] = ["grep", "egrep", "fgrep", "zgrep", "rg", "ag"];
 const TAKES_A_SCRIPT_FIRST: [&str; 4] = ["sed", "awk", "gawk", "jq"];
@@ -36,7 +47,7 @@ const FIND_RUNS: [&str; 8] = [
 ];
 const RUNS_ITS_WORDS_AS_SHELL: [&str; 3] = ["eval", "watch", "ssh"];
 const LAUNCHES: [&str; 13] = [
-    "env",
+    ENV,
     "timeout",
     "nice",
     "nohup",
@@ -50,6 +61,8 @@ const LAUNCHES: [&str; 13] = [
     "systemd-run",
     "caffeinate",
 ];
+const MAY_LOOK_FOR_PROGRAMS_ELSEWHERE: [&str; 4] = ["sudo", "doas", "systemd-run", "parallel"];
+const ENV: &str = "env";
 const LAUNCHER_FLAGS_WITH_A_VALUE: [&str; 11] = [
     "-I", "-u", "-s", "-d", "-a", "-E", "-C", "-g", "-p", "-S", "-k",
 ];
@@ -194,6 +207,9 @@ pub(super) struct ShellText<'a> {
     assigned: Vec<Pipeline>,
     exported: BTreeSet<String>,
     found: BTreeSet<Reason>,
+    shell: usize,
+    shells_started: usize,
+    reaches: Reaches,
 }
 
 impl<'a> ShellText<'a> {
@@ -209,12 +225,22 @@ impl<'a> ShellText<'a> {
             assigned: Vec::new(),
             exported: BTreeSet::new(),
             found: BTreeSet::new(),
+            shell: 0,
+            shells_started: 0,
+            reaches: Reaches::default(),
         }
     }
 
-    pub(super) fn read(mut self, command: &str) -> (BTreeSet<Reason>, Option<PathBuf>) {
-        self.walk(&pipelines(command), command);
-        (self.found, self.directory)
+    pub(super) fn read(mut self, command: &str) -> (Reaches, Option<PathBuf>) {
+        let (command, marks) = self.bounds.with_a_mark_after_each_landed(command);
+        self.reaches.marks_of_landed = marks;
+        self.walk(&pipelines(&command), &command);
+        self.reaches.add(Reach {
+            by: None,
+            shell: self.shell,
+            reasons: self.found,
+        });
+        (self.reaches, self.directory)
     }
 
     fn walk(&mut self, pipelines: &[Pipeline], written: &str) {
@@ -229,8 +255,13 @@ impl<'a> ShellText<'a> {
             for word in redirected_to(&pipeline.text) {
                 self.names(word);
             }
-            for value in values_assigned(pipeline) {
+            for (name, value) in assigned_in(pipeline) {
+                self.reaches.may_run_another_program |= changes_what_runs(&name);
+                if value.is_empty() {
+                    continue;
+                }
                 self.names(&value);
+                self.names_landed(&value);
                 if may_act_on_a_variable {
                     self.names_an_address(&value);
                 }
@@ -269,7 +300,10 @@ impl<'a> ShellText<'a> {
     }
 
     fn walk_script(&mut self, script: &str) {
+        self.shells_started += 1;
+        let around = std::mem::replace(&mut self.shell, self.shells_started);
         self.walk_apart(&pipelines(script), script);
+        self.shell = around;
     }
 
     fn move_on(&mut self, simple: &Simple) {
@@ -309,6 +343,28 @@ impl<'a> ShellText<'a> {
     }
 
     fn command(&mut self, simple: &Simple, given: &Given<'_>) {
+        let around = std::mem::take(&mut self.found);
+        self.read_command(simple, given);
+        let reasons = std::mem::replace(&mut self.found, around);
+        let words = simple.program_and_arguments_after_keywords_and_assignments();
+        let program = words.first().copied().unwrap_or_default();
+        self.reaches.may_run_another_program |= CHANGES_WHAT_A_NAME_RUNS.contains(&program)
+            || variables_changed_by(&words)
+                .iter()
+                .any(|name| changes_what_runs(name));
+        let by = match program {
+            GH => Some(Program::Gh),
+            GIT => Some(Program::Git),
+            _ => None,
+        };
+        self.reaches.add(Reach {
+            by,
+            shell: self.shell,
+            reasons,
+        });
+    }
+
+    fn read_command(&mut self, simple: &Simple, given: &Given<'_>) {
         let Given { feeds, written, .. } = *given;
         self.walk_apart(&simple.substitutions(), written);
         let words = simple.program_and_arguments_after_keywords_and_assignments();
@@ -335,6 +391,7 @@ impl<'a> ShellText<'a> {
             args,
             mut paths_named,
             read_from,
+            ..
         }) = self.ran(simple)
         else {
             return;
@@ -352,6 +409,15 @@ impl<'a> ShellText<'a> {
         }
         let git = (program == GIT).then(|| GitCommand::of(&args));
         let printed = PRINTS.contains(&program);
+        let prints_a_script = printed && feeds.iter().any(|program| is_shell(program));
+        if !prints_a_script {
+            for arg in &args {
+                self.names_landed(arg);
+                self.reaches
+                    .marks_in_words_of_a_command
+                    .extend(marks_in(arg).filter(|_| !holds_a_substitution(arg)));
+            }
+        }
         let inline = code_given_to(simple, program, &args);
         let is_code = |arg: &String| inline.iter().any(|code| code.argument == *arg);
         let texts: Vec<String> = if printed && feeds.is_empty() {
@@ -392,7 +458,7 @@ impl<'a> ShellText<'a> {
         } else if !only_handles_text(program) {
             self.runs_within(&args);
         }
-        if printed && feeds.iter().any(|program| is_shell(program)) {
+        if prints_a_script {
             self.walk_script(&args.join(" "));
         }
         for code in &inline {
@@ -456,6 +522,8 @@ impl<'a> ShellText<'a> {
         let (set_for_it, its_own): (Vec<&str>, Vec<&str>) = words[..launched]
             .iter()
             .partition(|word| LAUNCHES.contains(&launcher) && is_assignment(word));
+        let may_find_another_program = MAY_LOOK_FOR_PROGRAMS_ELSEWHERE.contains(&launcher)
+            || launcher == ENV && !its_own.is_empty();
         for word in its_own {
             self.names(word);
         }
@@ -465,7 +533,11 @@ impl<'a> ShellText<'a> {
             .map(|word| as_one_word(word))
             .collect();
         let command = command.join(" ");
-        self.walk_script(&command);
+        if may_find_another_program {
+            self.walk_script(&command);
+        } else {
+            self.walk_apart(&pipelines(&command), &command);
+        }
         match words.get(launched) {
             Some(program) if launcher != "xargs" => base_name(program),
             _ => launcher,
@@ -505,6 +577,12 @@ impl<'a> ShellText<'a> {
     fn names_within(&mut self, text: &str) {
         for path in self.bounds.paths_within(text) {
             self.crosses(&path);
+        }
+    }
+
+    fn names_landed(&mut self, word: &str) {
+        if self.bounds.names_landed(word) && !holds_a_substitution(word) {
+            self.found.insert(Reason::NamesLanded);
         }
     }
 
@@ -809,6 +887,30 @@ fn names_exported(simple: &Simple) -> Vec<String> {
         .collect()
 }
 
+fn changes_what_runs(variable: &str) -> bool {
+    VARIABLES_THAT_CHANGE_WHAT_RUNS_OR_WHERE_GIT_MAY_GO.contains(&variable)
+}
+
+fn variables_changed_by<'w>(words: &[&'w str]) -> Vec<&'w str> {
+    let Some((program, args)) = words.split_first() else {
+        return Vec::new();
+    };
+    let appended_to = |word: &&'w str| word.split_once("+=").map(|(name, _)| name);
+    if SETS_EVERY_VARIABLE_IT_NAMES.contains(program) {
+        args.to_vec()
+    } else if *program == SETS_THE_FIRST_VARIABLE_IT_NAMES {
+        args.first().copied().into_iter().collect()
+    } else if DECLARES.contains(program) {
+        args.iter().filter_map(appended_to).collect()
+    } else {
+        appended_to(program).into_iter().collect()
+    }
+}
+
+fn holds_a_substitution(word: &str) -> bool {
+    word.contains("$(") || word.contains('`')
+}
+
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -864,7 +966,7 @@ fn redirected_to(pipeline: &str) -> impl Iterator<Item = &str> {
         .filter(|target| !target.is_empty())
 }
 
-fn values_assigned(pipeline: &Pipeline) -> Vec<String> {
+fn assigned_in(pipeline: &Pipeline) -> Vec<(String, String)> {
     let after_keywords = pipeline
         .commands
         .iter()
@@ -873,8 +975,10 @@ fn values_assigned(pipeline: &Pipeline) -> Vec<String> {
     assigned_first(&pipeline.text)
         .into_iter()
         .chain(after_keywords)
-        .filter_map(|word| word.split_once('=').map(|(_, value)| value.to_owned()))
-        .filter(|value| !value.is_empty())
+        .filter_map(|word| {
+            word.split_once('=')
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        })
         .collect()
 }
 

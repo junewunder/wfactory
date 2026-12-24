@@ -1,12 +1,15 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::BufRead;
+use std::path::PathBuf;
 
 use jiff::Timestamp;
+use secrets::Secrets;
 use serde::Serialize;
 use serde_json::Value;
 
+use facts::line::{Head, Line};
+
 use crate::held::HeldUnit;
-use crate::line::{Head, Line};
 
 pub const MAX_CALLS: usize = 10;
 
@@ -31,12 +34,14 @@ pub struct Call {
 #[derive(Debug, Default)]
 pub struct Transcript {
     pub follow_ups: Vec<FollowUp>,
+    pub folders: BTreeSet<PathBuf>,
     pub unreadable_lines: usize,
 }
 
 #[derive(Default)]
 struct SoFar {
     follow_ups: Vec<FollowUp>,
+    folders: BTreeSet<PathBuf>,
     last_calls: VecDeque<Call>,
     interrupted: bool,
 }
@@ -56,12 +61,33 @@ pub fn read(mut lines: impl BufRead) -> std::io::Result<Transcript> {
     }
     Ok(Transcript {
         follow_ups: so_far.follow_ups,
+        folders: so_far.folders,
         unreadable_lines,
     })
 }
 
+impl FollowUp {
+    pub fn hide(&mut self, secrets: &Secrets) {
+        self.text = secrets.hide(&self.text);
+        for call in &mut self.calls_before {
+            secrets.hide_in(&mut call.input);
+        }
+    }
+}
+
 impl SoFar {
     fn take(&mut self, line: Line) {
+        let head = match &line {
+            Line::User(user) => Some(&user.head),
+            Line::Attachment(attached) => Some(&attached.head),
+            Line::Assistant(assistant) => Some(&assistant.head),
+            Line::System(_) | Line::Other => None,
+        };
+        if let Some(folder) = head.and_then(|head| head.cwd.as_ref())
+            && !self.folders.contains(folder)
+        {
+            self.folders.insert(folder.clone());
+        }
         match line {
             Line::User(user) if !user.head.is_sidechain => {
                 if user.interrupts() {

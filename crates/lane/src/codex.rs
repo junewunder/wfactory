@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use crate::claude::{BASH_COMMAND_CHARS, LIMIT_WORDS_CHARS, TOOL_INPUT_CHARS};
+use crate::call_refused::CallRefused;
+use crate::claude::{LIMIT_WORDS_CHARS, SHELL_TOOL, text_of};
+use crate::lost_tools;
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 use crate::{
     Effort, PermissionMode, Plan, ProviderLink, SessionEnv, SessionStart, ToolCall, Transcript,
@@ -103,11 +105,13 @@ fn last_turns_rate_limits(history: &Path) -> RateLimits {
     limits
 }
 
-const SERVER_ENV: [&str; 6] = [
+const SERVER_ENV: [&str; 8] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
     "WF_EFFECT",
+    os::ADMISSION_DIR_ENV,
+    os::OTHER_FACTORIES_ENV,
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
 ];
@@ -170,6 +174,9 @@ impl Worker for Codex {
     }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
+    }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        true
     }
     fn plan(&self) -> Option<Plan> {
         Some(Plan::Codex)
@@ -270,7 +277,7 @@ impl Worker for Codex {
             return Transcript::default();
         };
         let mut transcript = Transcript::default();
-        let mut seen = BTreeSet::new();
+        let mut calls_by_id = HashMap::new();
         for bytes in BufReader::new(file).split(b'\n').map_while(Result::ok) {
             let Ok(event) = serde_json::from_slice::<Value>(&bytes) else {
                 if transcript.native_id.is_none()
@@ -327,9 +334,20 @@ impl Worker for Codex {
                     let item = &event["item"];
                     if let Some(id) = item["id"].as_str()
                         && let Some(call) = tool(item)
-                        && seen.insert(id.to_owned())
                     {
-                        transcript.tools.push(call);
+                        let at = *calls_by_id.entry(id.to_owned()).or_insert_with(|| {
+                            transcript.tools.push(call);
+                            transcript.tools.len() - 1
+                        });
+                        if event["type"] != "item.started" {
+                            if lost_tools::is_served(&transcript.tools[at].name) {
+                                transcript.lost_tools = lost_tools::told_by_codex(
+                                    item["status"] == "failed",
+                                    &answer_of(item),
+                                );
+                            }
+                            note_refusals(&mut transcript.tools[at], item);
+                        }
                     }
                 }
                 _ => {}
@@ -383,12 +401,9 @@ fn tool(item: &Value) -> Option<ToolCall> {
     let (name, input) = match item["type"].as_str()? {
         "command_execution" => {
             return Some(ToolCall {
-                name: "Bash".into(),
-                input: item["command"]
-                    .as_str()?
-                    .chars()
-                    .take(BASH_COMMAND_CHARS)
-                    .collect(),
+                name: SHELL_TOOL.into(),
+                input: item["command"].as_str()?.to_owned(),
+                ..ToolCall::default()
             });
         }
         "file_change" => ("Edit".into(), &item["changes"]),
@@ -405,8 +420,23 @@ fn tool(item: &Value) -> Option<ToolCall> {
     };
     Some(ToolCall {
         name,
-        input: input.to_string().chars().take(TOOL_INPUT_CHARS).collect(),
+        input: input.to_string(),
+        ..ToolCall::default()
     })
+}
+
+fn note_refusals(call: &mut ToolCall, item: &Value) {
+    let failed = item["status"] == "failed";
+    call.refusals = CallRefused::told_by_the_trial(&call.name, failed, &answer_of(item));
+}
+
+fn answer_of(item: &Value) -> String {
+    match item["aggregated_output"].as_str() {
+        Some(printed) => printed.to_owned(),
+        None => item["error"]["message"]
+            .as_str()
+            .map_or_else(|| text_of(&item["result"]["content"]), str::to_owned),
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +513,14 @@ mod tests {
             ("WF_UNIT", "it does not know which unit it serves"),
             ("WF_ATTEMPT", "it does not know which attempt it serves"),
             ("WF_EFFECT", "it does not know which step it serves"),
+            (
+                "WF_ADMISSION_DIR",
+                "a test's checks and jobs are admitted with the machine's real ones",
+            ),
+            (
+                "WF_OTHER_FACTORIES",
+                "a trial's session is told the names of the real factory's jobs",
+            ),
             (
                 "XDG_RUNTIME_DIR",
                 "run_check and start_job cannot reach the systemd user manager",
@@ -659,6 +697,62 @@ mod tests {
                 "{why}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_is_read_from_the_item_once_it_ended() -> std::io::Result<()> {
+        let gh = crate::GH_REFUSED_IN_A_TRIAL;
+        let told = format!(
+            "{} issue view 7 in /w failed with exit code 1: ",
+            crate::RUNS_FOR_GH_IN_A_TRIAL
+        );
+        let item =
+            |event: &str, item: Value| serde_json::json!({"type": event, "item": item}).to_string();
+        let read = |id: &str, more: Value| {
+            let mut read = serde_json::json!({"id": id, "type": "mcp_tool_call", "server": "wf", "tool": "github_read", "arguments": {}});
+            if let (Some(read), Value::Object(more)) = (read.as_object_mut(), more) {
+                read.extend(more);
+            }
+            read
+        };
+        let shell = |printed: &str| serde_json::json!({"id": "1", "type": "command_execution", "command": "gh", "aggregated_output": printed});
+        let content = serde_json::json!({"content": [{"type": "text", "text": told}]});
+        let printed = [
+            item("item.started", shell("")),
+            item("item.completed", shell(&format!("{gh}\n"))),
+            item(
+                "item.completed",
+                read(
+                    "2",
+                    serde_json::json!({"status": "failed", "result": content}),
+                ),
+            ),
+            item(
+                "item.failed",
+                read(
+                    "3",
+                    serde_json::json!({"status": "failed", "error": {"message": told}}),
+                ),
+            ),
+            item(
+                "item.completed",
+                read(
+                    "4",
+                    serde_json::json!({"status": "completed", "result": content}),
+                ),
+            ),
+            item("item.started", read("5", Value::Null)),
+        ];
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), printed.join("\n"))?;
+        let refused: Vec<bool> = Codex::new("test")
+            .read(file.path())
+            .tools
+            .iter()
+            .map(|call| call.refusals.contains(&CallRefused::GhInATrial))
+            .collect();
+        assert_eq!(refused, [true, true, true, false, false]);
         Ok(())
     }
 

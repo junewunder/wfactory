@@ -21,14 +21,19 @@ dbg_macro = "deny"
 anyhow = "1.0.105"
 cache = { path = "crates/cache" }
 cases = { path = "crates/cases" }
+checked-out = { path = "crates/checked-out" }
+change-notes = { path = "crates/change-notes" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 cost = { path = "crates/cost" }
 jobs = { path = "crates/jobs" }
 lane = { path = "crates/lane" }
 experiments = { path = "crates/experiments" }
+facts = { path = "crates/facts" }
+failures = { path = "crates/failures" }
 follow-ups = { path = "crates/follow-ups" }
 globset = "0.4.18"
 goals = { path = "crates/goals" }
+guards = { path = "crates/guards" }
 jiff = { version = "1.1.0", features = ["serde"] }
 logdb = { path = "crates/logdb" }
 machines = { path = "crates/machines" }
@@ -36,11 +41,15 @@ mining = { path = "crates/mining" }
 os = { path = "crates/os" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
+pulls = { path = "crates/pulls" }
+public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+quote = { version = "1.0.47", default-features = false }
 ra-ap-rustc_lexer = "0.189.0"
 regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustix = { version = "1.1.6", features = ["fs"] }
+secrets = { path = "crates/secrets" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 serde_path_to_error = "0.1.20"
@@ -52,14 +61,17 @@ strum = { version = "0.28.0", features = ["derive"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing"] }
 tempfile = "3.27.0"
 synthetic = { path = "crates/synthetic" }
+test-github = { path = "crates/test-github" }
 test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
 toml = "0.9.12"
+toml_edit = { version = "0.23.10", features = ["serde"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 uuid = { version = "1.29.3", features = ["v7"] }
 wait-timeout = "0.2.1"
+wait4 = "0.2.0"
 wf = { path = "crates/wf" }
 
 [profile.dev]
@@ -79,4 +91,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.proc-macro2]
+opt-level = 3
+
+[profile.dev.package.ra-ap-rustc_lexer]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
 opt-level = 3

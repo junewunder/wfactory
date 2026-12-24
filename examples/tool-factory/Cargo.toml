@@ -8,11 +8,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+pulls.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+lane.workspace = true
 jiff.workspace = true
 os.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+test-services.workspace = true

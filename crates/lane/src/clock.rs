@@ -8,6 +8,51 @@ pub trait Clock {
     fn sleep(&self, duration: SignedDuration);
 }
 
+impl<C: Clock + ?Sized> Clock for Arc<C> {
+    fn now(&self) -> Timestamp {
+        (**self).now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        (**self).awake()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        (**self).sleep(duration);
+    }
+}
+
+#[derive(Clone)]
+pub struct SharedClock(Arc<dyn Clock + Send + Sync>);
+
+impl SharedClock {
+    pub fn new(clock: impl Clock + Send + Sync + 'static) -> SharedClock {
+        SharedClock(Arc::new(clock))
+    }
+}
+
+impl PartialEq for SharedClock {
+    fn eq(&self, other: &SharedClock) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedClock {}
+
+impl std::ops::Deref for SharedClock {
+    type Target = dyn Clock + Send + Sync;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl std::fmt::Debug for SharedClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SharedClock").field(&self.now()).finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stopwatch {
     before: SignedDuration,
@@ -37,6 +82,13 @@ impl Stopwatch {
 
 pub type OnSleep = Arc<dyn Fn(Timestamp) + Send + Sync>;
 
+#[derive(Clone)]
+pub struct SavedClock {
+    now: Timestamp,
+    awake: SignedDuration,
+    on_sleep: Option<OnSleep>,
+}
+
 pub struct VirtualClock {
     now: Mutex<Timestamp>,
     awake: Mutex<SignedDuration>,
@@ -50,6 +102,27 @@ impl VirtualClock {
             awake: Mutex::new(SignedDuration::ZERO),
             on_sleep: Mutex::new(None),
         }
+    }
+
+    pub fn saved(&self) -> SavedClock {
+        SavedClock {
+            now: self.now(),
+            awake: self.awake(),
+            on_sleep: self
+                .on_sleep
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
+    }
+
+    pub fn put_back(&self, saved: &SavedClock) {
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = saved.now;
+        *self.awake.lock().unwrap_or_else(PoisonError::into_inner) = saved.awake;
+        self.on_sleep
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&saved.on_sleep);
     }
 
     pub fn advance(&self, by: SignedDuration) {

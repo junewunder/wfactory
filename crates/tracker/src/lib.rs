@@ -12,19 +12,32 @@ mod branches;
 mod carried;
 mod checks;
 mod children;
+mod conflicts_again;
 mod error;
+mod exemptions;
 mod fences;
+mod first_looks;
 mod flaky_tests;
+mod goal_lanes;
 mod grants;
+mod held_watch;
 mod incidents;
 mod labels;
 mod lander_takes;
+mod landing_watch;
+mod landings;
 mod lane_waits;
+mod latest_moves;
 mod left;
 mod left_running;
+mod lengths;
+mod made_like;
 mod needs;
 mod news;
+mod opened_sessions;
 mod outside;
+mod plan;
+mod play;
 mod probes;
 mod questions;
 mod requeues;
@@ -34,8 +47,10 @@ mod scope_seats;
 mod seats;
 mod take_unit;
 mod types;
+mod undoes;
 mod wait_input;
 mod waits;
+mod when;
 
 use std::str::FromStr;
 
@@ -65,32 +80,53 @@ pub use crate::branches::{
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
 pub use crate::carried::{
-    CarriedUnit, Settles, becomes, bring_back_seats, carried_unit, live_job_tags, log_moved_back,
-    settle_carried, state_in_the_kept_store,
+    CarriedUnit, LANDING_PUSH_STEP, Settles, becomes, bring_back_seats, carried_unit,
+    live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
 };
 pub use crate::checks::{
-    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, VerdictRun, verdict_at_commit,
+    CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, RunOnTree, VerdictRun, verdict_at_commit,
 };
 pub use crate::children::{
     ADD_UNIT_STEP, AddUnitInput, Child, Filed, Parent, children, file_child, parent_of,
 };
 pub use crate::error::Error;
+pub use crate::exemptions::{Exemption, exemptions};
 pub use crate::fences::{Fence, FencePullRequest, NewFence, fence_of};
+pub use crate::first_looks::{
+    Content, FirstLook, FirstLookId, FirstLooks, FoundChanged, Looked, first_look,
+    found_any_changed, found_changed,
+};
 pub use crate::flaky_tests::{FlakyTest, PassingOutput, TOLD_AGAIN_AFTER};
+pub use crate::goal_lanes::{
+    GOAL_SEATS_FROM, Goal, GoalLane, GoalSeat, NewGoal, NewGoalLane, Reading, goal_lanes_of,
+    is_goal_seat,
+};
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
+pub use crate::held_watch::HELD_LONG;
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
 pub use crate::lander_takes::{LanderTakes, scopes_to_land};
+pub use crate::landing_watch::{LandingWatch, StalledLanding, stalled_landing};
+pub use crate::landings::{LandingStep, landings, unanswered_pushes};
 pub use crate::lane_waits::{
-    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, WaitsOn,
-    lane_waits_during, open_lane_waits, pauses_started,
+    BuildWait, LaneWait, LaneWaitId, LaneWaits, PROGRAM_MISSING_ENDED, RoomWait, STILL_REFUSED,
+    USAGE_LIMIT_ENDED, WaitsOn, lane_waits_during, open_lane_waits, pauses_started,
+    waits_of_every_lane_during,
 };
 pub use crate::left_running::LeftRunning;
+pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::news::{
-    BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
-    SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
-    last_run_start, news, news_up_to, run_start_as_of,
+    BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
+    NewsKind, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks,
+    landed_since, last_run_start, news, news_up_to, run_start_as_of,
+};
+pub use crate::opened_sessions::{
+    OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
+    SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
 pub use crate::outside::{Outside, UnderKey, under_key};
+pub use crate::plan::{
+    DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
+};
 pub use crate::probes::{
     OWNER_PROBE_PREFIX, Probe, ProbeCheck, ProbeFn, ProbeRan, Probes, Probing, STILL_BEING_ASKED,
     refuse_unregistered, waits_on_the_owner,
@@ -102,10 +138,10 @@ pub use crate::questions::{
 pub use crate::requeues::Requeued;
 pub use crate::runs::open_run as open_run_in;
 pub use crate::runs::{
-    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunId, RunSpan, Runs,
-    StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by, lane_claims_since,
-    lane_holder, lane_of_holder, median_finished_attempt, not_counted, queued_kinds,
-    sessions_since_requeue,
+    DEFAULT_GRACE, LANE_HOLDER_PREFIX, LeftDown, Only, Opened, Run, RunBuild, RunEnvironment,
+    RunId, RunSpan, Runs, StopTime, StopsClaiming, Up, Waited, counted_attempts, handed_back_by,
+    lane_claims_since, lane_holder, lane_of_holder, last_ended_run, median_finished_attempt,
+    not_counted, queued_kinds, sessions_since_requeue,
 };
 pub use crate::schedule::{
     Every, SCHEDULE_NAME_RULE, Schedule, ScheduleRow, TakenRun, is_schedule_name,
@@ -123,10 +159,13 @@ pub use crate::types::{
     Resolution, Resolved, Settled, TIME_PREFIX, Taken, Transition, Unit, UnitId, Wait,
     is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
 };
+pub use crate::undoes::newest_undo_of_each;
 pub use crate::waits::{
-    Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting, WaitingSince,
-    Woke, landed_commit, refuse_wait_cycle, resolve_wait, wait_of, waiting_since,
+    LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
+    WaitingSince, Woke, landed_commit, last_landing, refuse_wait_cycle, resolve_wait, wait_of,
+    waiting_since,
 };
+pub use crate::when::{ClaimRules, Foreseen, Together, UnitForeseen, When};
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_MAX_REFUSALS: u32 = 3;
@@ -152,7 +191,8 @@ pub struct Tracker<'store> {
     labels: LabelFilter,
     too_long: Vec<String>,
     fenced_keys: Option<String>,
-    only_kind: Option<String>,
+    only_kinds: Option<String>,
+    only_units: Option<Vec<UnitId>>,
     acting: Acting,
 }
 
@@ -179,7 +219,8 @@ impl<'store> Tracker<'store> {
             labels: LabelFilter::default(),
             too_long: Vec::new(),
             fenced_keys: None,
-            only_kind: None,
+            only_kinds: None,
+            only_units: None,
             acting: Acting::default(),
         }
     }
@@ -194,9 +235,20 @@ impl<'store> Tracker<'store> {
         self
     }
 
-    pub fn with_only_kind(mut self, kind: Option<&str>) -> Tracker<'store> {
-        self.only_kind = kind.map(str::to_owned);
+    pub fn with_only_kinds(mut self, kinds: Option<&[String]>) -> Tracker<'store> {
+        self.only_kinds = kinds.map(|kinds| json!(kinds).to_string());
         self
+    }
+
+    pub fn with_only_units(mut self, units: Option<&[UnitId]>) -> Tracker<'store> {
+        self.only_units = units.map(<[UnitId]>::to_vec);
+        self
+    }
+
+    fn only_units(&self) -> Option<String> {
+        self.only_units
+            .as_ref()
+            .map(|units| json!(units).to_string())
     }
 
     pub fn queued_unfenced(&self, prefix: &str, now: Timestamp) -> Result<Vec<Unit>, Error> {
@@ -206,10 +258,10 @@ impl<'store> Tracker<'store> {
             .store
             .sql()?
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KIND} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kind": self.only_kind},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds, ":units": self.only_units()},
                 UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
@@ -363,22 +415,23 @@ impl<'store> Tracker<'store> {
         let too_long = json!(self.too_long).to_string();
         let fit_rule_applies = !self.too_long.is_empty();
         let fenced = self.fenced_keys.clone();
-        let kind = self.only_kind.clone();
+        let kinds = self.only_kinds.clone();
+        let units = self.only_units();
         let mut change = self.begin()?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KIND} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kind": kind},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units},
                 |row| row.get(0),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
-                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KIND}"),
-                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kind": kind},
+                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS}"),
+                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds, ":units": units},
                 |row| row.get(0),
             )?
         } else {
@@ -390,7 +443,7 @@ impl<'store> Tracker<'store> {
                 queued: u32::try_from(wont_fit).unwrap_or(u32::MAX),
             }),
             None => Err(
-                match none_of_kind(change.sql(), &only, &not, kind.as_deref())? {
+                match none_of_kinds(change.sql(), &only, &not, kinds.as_deref())? {
                     Some(wait) => wait,
                     None => blocked_or_empty(change.sql(), &only, &not, now)?,
                 },
@@ -420,6 +473,15 @@ impl<'store> Tracker<'store> {
         };
         change.commit()?;
         Ok(outcome)
+    }
+
+    pub fn landing_queue_full(&self, now: Timestamp) -> Result<Option<Wait>, Error> {
+        let snapshot = self.store.sql()?.unchecked_transaction()?;
+        let waiting = waiting_to_land(&snapshot)?;
+        if !waiting.held_by.fills(self.queue_cap) {
+            return Ok(None);
+        }
+        queue_full(&snapshot, &waiting, now).map(Some)
     }
 
     pub fn renew(
@@ -1149,7 +1211,9 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
 
 pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
 
-const OF_KIND: &str = "(:kind IS NULL OR kind = :kind)";
+const OF_KINDS: &str = "(:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))";
+
+const OF_UNITS: &str = "(:units IS NULL OR id IN (SELECT value FROM json_each(:units)))";
 
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
@@ -1161,6 +1225,7 @@ pub const PULL_REQUEST_STEP: &str = "pull_request";
 pub const AT_BASE_STEP: &str = "at_base";
 pub const GATE_BASE_STEP: &str = "gate_base";
 pub const PULL_REQUEST_LANDED_STEP: &str = "pull_request_landed";
+pub const PULL_REQUEST_SYNC_STEP: &str = "pull_request_sync";
 
 struct WaitingToLand {
     units: Vec<UnitId>,
@@ -1216,20 +1281,20 @@ fn queue_full(conn: &Connection, waiting: &WaitingToLand, now: Timestamp) -> Res
     })
 }
 
-fn none_of_kind(
+fn none_of_kinds(
     conn: &Connection,
     only: &str,
     not: &str,
-    kind: Option<&str>,
+    kinds: Option<&str>,
 ) -> Result<Option<Wait>, Error> {
-    let Some(kind) = kind else {
+    let Some(kinds) = kinds else {
         return Ok(None);
     };
     let (queued, taken): (i64, i64) = conn.query_row(
         &format!(
-            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued' AND {OF_KIND}), (SELECT count(*) FROM unit WHERE state IN ('queued', 'waiting') AND {OF_KIND} AND {TAKEN})"
+            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued' AND {OF_KINDS}), (SELECT count(*) FROM unit WHERE state IN ('queued', 'waiting') AND {OF_KINDS} AND {TAKEN})"
         ),
-        named_params! {":only": only, ":not": not, ":kind": kind},
+        named_params! {":only": only, ":not": not, ":kinds": kinds},
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(match (queued, taken) {

@@ -1,20 +1,46 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+mod exit;
+pub mod git;
+mod places;
+mod public;
+
+pub use exit::{ToldByExit, told_by_exit};
+pub use places::{Placed, is_complete, placed, words_that_run};
+pub use public::{PublicCommand, PublicShell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
-    Separator,
+    Separator(Joint),
+    Paren(Paren),
     Pipe,
     Redirect { op: String, takes_target: bool },
     Heredoc(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Joint {
+    Sequence,
+    And,
+    Or,
+    Background,
+    Group,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paren {
+    Opens,
+    Closes,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Word {
     text: String,
     quoted: bool,
+    is_data: bool,
     substitutions: Vec<String>,
     variables: Vec<VariableUse>,
 }
@@ -23,24 +49,64 @@ struct Word {
 struct VariableUse {
     name: String,
     at: Range<usize>,
+    in_double_quotes: bool,
 }
 
 pub type Variables = BTreeMap<String, String>;
 
 impl Word {
-    fn expanded(&self, variables: &Variables) -> String {
-        let mut expanded = String::new();
+    fn parts<'a>(&'a self, variables: &'a Variables) -> Vec<WordPart<'a>> {
+        let mut parts = Vec::new();
         let mut copied = 0;
         for used in &self.variables {
             if let Some(value) = variables.get(&used.name) {
-                expanded.push_str(&self.text[copied..used.at.start]);
-                expanded.push_str(value);
+                parts.push(WordPart::Whole(&self.text[copied..used.at.start]));
+                parts.push(if used.in_double_quotes {
+                    WordPart::Whole(value)
+                } else {
+                    WordPart::SplitBySh(value)
+                });
                 copied = used.at.end;
             }
         }
-        expanded.push_str(&self.text[copied..]);
-        expanded
+        parts.push(WordPart::Whole(&self.text[copied..]));
+        parts
     }
+
+    fn expanded(&self, variables: &Variables) -> String {
+        self.parts(variables)
+            .into_iter()
+            .map(|(WordPart::Whole(text) | WordPart::SplitBySh(text))| text)
+            .collect()
+    }
+
+    fn split_by_sh(&self, variables: &Variables) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = self.quoted.then(String::new);
+        for part in self.parts(variables) {
+            let pieces: Vec<&str> = match part {
+                WordPart::Whole(text) => vec![text],
+                WordPart::SplitBySh(value) => value.split(SH_SPLITS_AT).collect(),
+            };
+            for (at, piece) in pieces.into_iter().enumerate() {
+                if at > 0 {
+                    words.extend(word.take());
+                }
+                if !piece.is_empty() {
+                    word.get_or_insert_default().push_str(piece);
+                }
+            }
+        }
+        words.extend(word);
+        words
+    }
+}
+
+const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
+
+enum WordPart<'a> {
+    Whole(&'a str),
+    SplitBySh(&'a str),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,6 +115,7 @@ pub struct Simple {
     heredoc: Option<String>,
     here_string: Option<String>,
     redirects: Vec<(String, Option<Word>)>,
+    subshells: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +143,9 @@ struct Lexer {
     bodies: Vec<String>,
     word: Option<Word>,
     pending: Vec<Pending>,
+    data_since_paren: Option<usize>,
+    in_a_test: bool,
+    is_cut_off: bool,
 }
 
 impl Lexer {
@@ -87,6 +157,9 @@ impl Lexer {
             bodies: Vec::new(),
             word: None,
             pending: Vec::new(),
+            data_since_paren: None,
+            in_a_test: false,
+            is_cut_off: false,
         }
     }
 
@@ -99,8 +172,34 @@ impl Lexer {
     }
 
     fn end_word(&mut self) {
-        if let Some(word) = self.word.take() {
+        if let Some(mut word) = self.word.take() {
+            word.is_data |= self.in_a_test || self.data_since_paren.is_some();
+            if !word.quoted {
+                match word.text.as_str() {
+                    TEST_OPENS => self.in_a_test = true,
+                    TEST_CLOSES => self.in_a_test = false,
+                    _ => {}
+                }
+            }
             self.tokens.push(Token::Word(word));
+        }
+    }
+
+    fn open_paren(&mut self, already_open: usize) {
+        let follows_a_word = self.word.is_some();
+        if let Some(word) = &mut self.word {
+            word.is_data |= !is_assignment(word);
+        }
+        self.end_word();
+        if follows_a_word || self.peek(1) == Some('(') {
+            self.data_since_paren.get_or_insert(already_open);
+        }
+    }
+
+    fn close_paren(&mut self, still_open: usize) {
+        self.end_word();
+        if self.data_since_paren == Some(still_open) {
+            self.data_since_paren = None;
         }
     }
 
@@ -109,10 +208,11 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.at += 1;
             if c == close {
-                break;
+                return text;
             }
             text.push(c);
         }
+        self.is_cut_off = true;
         text
     }
 
@@ -123,7 +223,7 @@ impl Lexer {
             match c {
                 '"' => {
                     self.at += 1;
-                    break;
+                    return;
                 }
                 '\\' => {
                     self.at += 1;
@@ -137,13 +237,34 @@ impl Lexer {
                     }
                 }
                 '`' => self.take_backticks(),
-                '$' => self.take_dollar(),
+                '$' => self.take_dollar(true),
                 c => {
                     self.at += 1;
                     self.word().text.push(c);
                 }
             }
         }
+        self.is_cut_off = true;
+    }
+
+    fn take_dollar_quoted(&mut self) {
+        self.at += 2;
+        self.word().quoted = true;
+        while let Some(c) = self.peek(0) {
+            self.at += 1;
+            match c {
+                '\'' => return,
+                '\\' => {
+                    self.word().text.push('\\');
+                    if let Some(escaped) = self.peek(0) {
+                        self.at += 1;
+                        self.word().text.push(escaped);
+                    }
+                }
+                c => self.word().text.push(c),
+            }
+        }
+        self.is_cut_off = true;
     }
 
     fn take_backticks(&mut self) {
@@ -156,7 +277,7 @@ impl Lexer {
         word.substitutions.push(script);
     }
 
-    fn take_dollar(&mut self) {
+    fn take_dollar(&mut self, in_double_quotes: bool) {
         if self.peek(1) == Some('(') {
             self.take_substitution();
             return;
@@ -185,6 +306,7 @@ impl Lexer {
         word.variables.push(VariableUse {
             name,
             at: start..word.text.len(),
+            in_double_quotes,
         });
     }
 
@@ -194,6 +316,7 @@ impl Lexer {
         let closed = inside.scan_to_closing_paren();
         self.chars = inside.chars;
         self.at = inside.at;
+        self.is_cut_off |= inside.is_cut_off || !closed;
         let script_end = if closed { self.at - 1 } else { self.at };
         let script: String = self.chars[start..script_end].iter().collect();
         let word = self.word();
@@ -234,6 +357,7 @@ impl Lexer {
             let mut body = Vec::new();
             loop {
                 if self.at >= self.chars.len() {
+                    self.is_cut_off = true;
                     break;
                 }
                 let start = self.at;
@@ -317,13 +441,17 @@ impl Lexer {
         });
     }
 
-    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+    fn scan_all(&mut self) {
         while self.scan_to_closing_paren() {
             self.end_word();
-            self.tokens.push(Token::Separator);
+            self.tokens.push(Token::Paren(Paren::Closes));
         }
         self.end_word();
         self.read_bodies();
+    }
+
+    fn run(mut self) -> (Vec<Token>, Vec<String>) {
+        self.scan_all();
         (self.tokens, self.bodies)
     }
 
@@ -334,7 +462,7 @@ impl Lexer {
                 '\n' => {
                     self.end_word();
                     self.at += 1;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(Joint::Sequence));
                     self.read_bodies();
                 }
                 ' ' | '\t' | '\r' => {
@@ -361,7 +489,8 @@ impl Lexer {
                     word.quoted = true;
                 }
                 '`' => self.take_backticks(),
-                '$' => self.take_dollar(),
+                '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
+                '$' => self.take_dollar(false),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
@@ -373,13 +502,22 @@ impl Lexer {
                 }
                 ';' | '(' | ')' => {
                     match c {
-                        '(' => open += 1,
-                        ')' => open -= 1,
-                        _ => {}
+                        '(' => {
+                            self.open_paren(open);
+                            open += 1;
+                        }
+                        ')' => {
+                            open -= 1;
+                            self.close_paren(open);
+                        }
+                        _ => self.end_word(),
                     }
-                    self.end_word();
                     self.at += 1;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(match c {
+                        '(' => Token::Paren(Paren::Opens),
+                        ')' => Token::Paren(Paren::Closes),
+                        _ => Token::Separator(Joint::Sequence),
+                    });
                 }
                 '&' if self.peek(1) == Some('>') => {
                     self.end_word();
@@ -388,13 +526,18 @@ impl Lexer {
                 }
                 '&' => {
                     self.end_word();
-                    self.at += if self.peek(1) == Some('&') { 2 } else { 1 };
-                    self.tokens.push(Token::Separator);
+                    let and = self.peek(1) == Some('&');
+                    self.at += if and { 2 } else { 1 };
+                    self.tokens.push(Token::Separator(if and {
+                        Joint::And
+                    } else {
+                        Joint::Background
+                    }));
                 }
                 '|' if self.peek(1) == Some('|') => {
                     self.end_word();
                     self.at += 2;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(Joint::Or));
                 }
                 '|' => {
                     self.end_word();
@@ -423,30 +566,66 @@ impl Lexer {
                 }
             }
         }
+        self.is_cut_off |= open > 0;
         false
     }
 }
 
-pub fn pipelines(command: &str) -> Vec<Pipeline> {
-    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
-    let mut found = Vec::new();
-    let mut commands = vec![Simple::default()];
-    let mut text: Vec<String> = Vec::new();
-    let mut tokens = tokens.into_iter().peekable();
-    let finish = |commands: &mut Vec<Simple>, text: &mut Vec<String>, found: &mut Vec<Pipeline>| {
+struct Part {
+    pipeline: Pipeline,
+    piped: bool,
+    then: Joint,
+    subshells: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Parts {
+    parts: Vec<Part>,
+    grouped: bool,
+    subshells_open: Vec<usize>,
+    subshells_seen: usize,
+}
+
+impl Parts {
+    fn end_one(&mut self, commands: &mut Vec<Simple>, text: &mut Vec<String>, then: Joint) {
+        let piped = commands.len() > 1;
         let taken: Vec<Simple> = std::mem::take(commands)
             .into_iter()
             .filter(|simple| !simple.words.is_empty())
             .collect();
+        self.grouped |= then == Joint::Group;
         if !taken.is_empty() {
-            found.push(Pipeline {
-                text: text.join(" "),
-                commands: taken,
+            self.parts.push(Part {
+                pipeline: Pipeline {
+                    text: text.join(" "),
+                    commands: taken,
+                },
+                piped,
+                then,
+                subshells: self.subshells_open.clone(),
             });
+        } else if let Some(last) = self.parts.last_mut() {
+            last.then = last.then.max(then);
         }
         text.clear();
         commands.push(Simple::default());
-    };
+    }
+}
+
+pub fn pipelines(command: &str) -> Vec<Pipeline> {
+    parts(command)
+        .parts
+        .into_iter()
+        .map(|part| part.pipeline)
+        .collect()
+}
+
+fn parts(command: &str) -> Parts {
+    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
+    let mut found = Parts::default();
+    let mut commands = vec![Simple::default()];
+    let mut text: Vec<String> = Vec::new();
+    let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         let Some(simple) = commands.last_mut() else {
             continue;
@@ -454,9 +633,22 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
         match token {
             Token::Word(word) => {
                 text.push(shown(&word));
+                simple.subshells.clone_from(&found.subshells_open);
                 simple.words.push(word);
             }
-            Token::Separator => finish(&mut commands, &mut text, &mut found),
+            Token::Paren(paren) => {
+                found.end_one(&mut commands, &mut text, Joint::Group);
+                match paren {
+                    Paren::Opens => {
+                        found.subshells_open.push(found.subshells_seen);
+                        found.subshells_seen += 1;
+                    }
+                    Paren::Closes => {
+                        found.subshells_open.pop();
+                    }
+                }
+            }
+            Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {
                 text.push(String::from("|"));
                 commands.push(Simple::default());
@@ -489,7 +681,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
             }
         }
     }
-    finish(&mut commands, &mut text, &mut found);
+    found.end_one(&mut commands, &mut text, Joint::Sequence);
     found
 }
 
@@ -1002,37 +1194,140 @@ const LEADING_KEYWORDS: [&str; 10] = [
 ];
 const DECLARES: [&str; 5] = ["export", "declare", "local", "readonly", "typeset"];
 const WRAPPERS: [&str; 6] = ["timeout", "nohup", "env", "command", "exec", "nice"];
+const WRAPPER_FLAGS_WITH_A_VALUE: [(&str, &[&str]); 4] = [
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
+    ("env", &["-u", "--unset", "-C", "--chdir"]),
+    ("exec", &["-a"]),
+    ("nice", &["-n", "--adjustment"]),
+];
 const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+const TEST_OPENS: &str = "[[";
+const TEST_CLOSES: &str = "]]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub program: String,
     pub args: Vec<String>,
+    pub args_as_sh_splits_them: Vec<String>,
     pub paths_named: Vec<String>,
     pub read_from: Vec<String>,
 }
 
-pub fn everything_ran(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RanIn {
+    pub ran: Ran,
+    pub folder: Option<PathBuf>,
+}
+
+struct Step<'a> {
+    commands: &'a [Simple],
+    subshells: &'a [usize],
+    can_move_the_shell: bool,
+}
+
+impl<'a> Step<'a> {
+    fn of(part: &'a Part) -> Step<'a> {
+        Step {
+            commands: &part.pipeline.commands,
+            subshells: &part.subshells,
+            can_move_the_shell: !part.piped && part.then != Joint::Background,
+        }
+    }
+}
+
+pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
+    let steps = pipelines.iter().map(|pipeline| Step {
+        commands: &pipeline.commands,
+        subshells: &[],
+        can_move_the_shell: false,
+    });
+    ran_in_steps(steps, variables, None)
+        .into_iter()
+        .map(|found| found.ran)
+        .collect()
+}
+
+pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
+    ran_by_text(command, Variables::new(), Some(folder.to_path_buf()))
+}
+
+fn ran_by_text(command: &str, variables: Variables, folder: Option<PathBuf>) -> Vec<RanIn> {
+    ran_in_steps(parts(command).parts.iter().map(Step::of), variables, folder)
+}
+
+fn ran_in_steps<'a>(
+    steps: impl Iterator<Item = Step<'a>>,
+    mut variables: Variables,
+    mut folder: Option<PathBuf>,
+) -> Vec<RanIn> {
     let mut everything = Vec::new();
-    for simple in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
-        let (ran, assigned) = simple.ran(&variables);
-        let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
-        let only_assigns = ran.is_none();
-        everything.extend(ran);
-        for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
-            everything.extend(everything_ran(
-                &self::pipelines(substitution),
-                variables.clone(),
-            ));
+    let mut open: &[usize] = &[];
+    let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
+    for step in steps {
+        let still_open = open
+            .iter()
+            .zip(step.subshells)
+            .take_while(|(before, now)| before == now)
+            .count();
+        if let Some(outside) = folders_outside.drain(still_open..).next() {
+            folder = outside;
         }
-        if let Some(script) = script {
-            everything.extend(everything_ran(&self::pipelines(&script), assigned.clone()));
-        }
-        if only_assigns {
-            variables = assigned;
+        folders_outside.resize(step.subshells.len(), folder.clone());
+        open = step.subshells;
+        for simple in step.commands {
+            let (ran, assigned) = simple.ran(&variables);
+            let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
+            let only_assigns = ran.is_none();
+            let next_folder = match &ran {
+                Some(ran) if step.can_move_the_shell => ran.leaves_the_shell_in(folder.as_deref()),
+                _ => folder.clone(),
+            };
+            let its_folder = folder.clone().filter(|_| !simple.starts_elsewhere());
+            everything.extend(ran.map(|ran| RanIn {
+                ran,
+                folder: its_folder.clone(),
+            }));
+            for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
+                everything.extend(ran_by_text(substitution, variables.clone(), folder.clone()));
+            }
+            if let Some(script) = script {
+                everything.extend(ran_by_text(&script, assigned.clone(), its_folder));
+            }
+            if only_assigns {
+                variables = assigned;
+            }
+            folder = next_folder;
         }
     }
     everything
+}
+
+impl Ran {
+    fn leaves_the_shell_in(&self, folder: Option<&Path>) -> Option<PathBuf> {
+        if !matches!(self.program.as_str(), "cd" | "pushd" | "popd") {
+            return folder.map(Path::to_path_buf);
+        }
+        let target = self
+            .args
+            .iter()
+            .find(|arg| *arg == "-" || !arg.starts_with('-'));
+        let named = match (self.program.as_str(), target) {
+            ("cd", None) => std::env::home_dir()?,
+            (_, None) | ("popd", _) => return None,
+            (_, Some(target)) => match target.strip_prefix('~') {
+                Some("") => std::env::home_dir()?,
+                Some(rest) => std::env::home_dir()?.join(rest.strip_prefix('/')?),
+                None => PathBuf::from(target),
+            },
+        };
+        let there = match folder {
+            Some(folder) => folder.join(named),
+            None if named.is_absolute() => named,
+            None => return None,
+        };
+        there.is_dir().then_some(there)
+    }
 }
 
 impl Simple {
@@ -1058,6 +1353,10 @@ impl Simple {
                     paths_named: paths_among(&program, rest, variables),
                     program,
                     args: rest.iter().map(|word| word.expanded(variables)).collect(),
+                    args_as_sh_splits_them: rest
+                        .iter()
+                        .flat_map(|word| word.split_by_sh(variables))
+                        .collect(),
                     read_from: self
                         .redirects
                         .iter()
@@ -1068,11 +1367,7 @@ impl Simple {
                 };
                 return (Some(ran), assigned);
             }
-            let its_own = rest
-                .iter()
-                .take_while(|word| word.text.starts_with('-') || is_duration(&word.text))
-                .count();
-            words = &rest[its_own..];
+            words = after_what_the_wrapper_takes(&program, rest);
         }
         (None, assigned)
     }
@@ -1088,6 +1383,24 @@ impl Simple {
             None => self.heredoc.clone(),
         }
     }
+}
+
+fn after_what_the_wrapper_takes<'a>(wrapper: &str, mut words: &'a [Word]) -> &'a [Word] {
+    let takes_a_value = |word: &Word| {
+        WRAPPER_FLAGS_WITH_A_VALUE
+            .iter()
+            .any(|(name, flags)| *name == wrapper && flags.contains(&word.text.as_str()))
+    };
+    while let Some((first, rest)) = words.split_first()
+        && (first.text.starts_with('-') || is_duration(&first.text))
+    {
+        words = if takes_a_value(first) {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+    words
 }
 
 fn is_duration(text: &str) -> bool {
@@ -1378,6 +1691,47 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_told_with_the_folder_its_shell_is_in() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(top.path().join("a/b")).unwrap();
+        let folders = |command: &str| {
+            super::everything_ran_from(command, top.path())
+                .into_iter()
+                .filter(|found| found.ran.program == "here")
+                .map(|found| {
+                    let folder = found.folder?;
+                    let below = folder.strip_prefix(top.path()).unwrap();
+                    Some(below.display().to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        for (command, told) in [
+            ("here", vec![Some("")]),
+            ("cd a && here; cd b; here", vec![Some("a"), Some("a/b")]),
+            ("(cd a && here); here", vec![Some("a"), Some("")]),
+            ("(cd a); (here)", vec![Some("")]),
+            (
+                "cd a; (cd b; (here); here); here",
+                vec![Some("a/b"), Some("a/b"), Some("a")],
+            ),
+            ("bash -c 'cd a && here'; here", vec![Some("a"), Some("")]),
+            ("echo $(cd a && here); here", vec![Some("a"), Some("")]),
+            ("cd a | cat; here", vec![Some("")]),
+            ("at=a; cd $at && here", vec![Some("a")]),
+            ("cd \"$UNKNOWN\"; here", vec![None]),
+            ("cd a; cd -; here", vec![None]),
+            ("env -C a here; here", vec![None, Some("")]),
+            ("pushd a; here; popd; here", vec![Some("a"), None]),
+        ] {
+            let told: Vec<Option<String>> = told
+                .into_iter()
+                .map(|folder| folder.map(str::to_owned))
+                .collect();
+            assert_eq!(folders(command), told, "{command}");
+        }
+    }
+
+    #[test]
     fn what_ran_is_found_behind_keywords_wrappers_shells_and_substitutions() {
         let ran = |command: &str| {
             super::everything_ran(&pipelines(command), super::Variables::new())
@@ -1390,6 +1744,19 @@ mod tests {
             ["grep", "sleep", "done"]
         );
         assert_eq!(ran("timeout -k 5 10m nohup /bin/sleep 5"), ["sleep"]);
+        for wrapped in [
+            "timeout -s KILL 600 sleep 5",
+            "timeout --signal KILL --kill-after 5 10m sleep 5",
+            "timeout --signal=KILL 600 sleep 5",
+            "timeout -v -sKILL 600 sleep 5",
+            "env -i -u HOME A=1 sleep 5",
+            "env -C /tmp sleep 5",
+            "exec -a other sleep 5",
+            "nice -n 10 sleep 5",
+        ] {
+            assert_eq!(ran(wrapped), ["sleep"], "{wrapped}");
+        }
+        assert_eq!(ran("timeout -s"), [""; 0]);
         assert_eq!(
             ran("timeout 60 bash -lc 'sleep 5 && tail a.log'"),
             ["bash", "sleep", "tail"]
@@ -1444,6 +1811,27 @@ mod tests {
             "a variable not set yet stays as written"
         );
         assert_eq!(args("f=/a cat $f; cat $f"), ["$f", "$f"]);
+    }
+
+    #[test]
+    fn a_variable_is_split_where_sh_would_split_it() {
+        for command in [
+            "f='a b'; printf '<%s>' $f",
+            "f='a b'; printf '<%s>' \"$f\" '$f'",
+            "f=' a  b\n\tc '; printf '<%s>' x$f\"y z\"$f",
+            "f='a b'; printf '<%s>' \"$f\"$f'c d'",
+            "f=; printf '<%s>' x $f \"$f\" ''$f \"\"",
+            "f=a; printf '<%s>' $f/b ${f}c \"a b\"",
+        ] {
+            let ran = super::everything_ran(&pipelines(command), super::Variables::new());
+            let words = &ran[0].args_as_sh_splits_them[1..];
+            let split: String = words.iter().map(|word| format!("<{word}>")).collect();
+            let by_sh = std::process::Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .unwrap();
+            assert_eq!(split, String::from_utf8(by_sh.stdout).unwrap(), "{command}");
+        }
     }
 
     #[test]

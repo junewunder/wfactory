@@ -3,14 +3,17 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Backoff, Clock, Cx, Gh, GithubCalls, Issues, LaneKind, Mode, Outcome, Programs, Stop, Took,
-    ToolError,
+    Backoff, Clock, Cx, Gh, GithubCalls, IssueQueue, Issues, LaneKind, Mode, Outcome, Programs,
+    Stop, Took, ToolError, VirtualClock, WordsFrom,
 };
 use machines::github::State as Github;
 use machines::unit::State;
+use serde_json::json;
 use support::Harness;
 use tracker::{Tracker, Unit, UnitId, Wait};
 
@@ -19,28 +22,37 @@ const FIRST_WAIT: Duration = Duration::from_millis(40);
 
 struct FakeGithub {
     dir: PathBuf,
+    clock: Arc<VirtualClock>,
 }
 
 impl FakeGithub {
     fn new(dir: &Path) -> FakeGithub {
+        FakeGithub::on(dir, Arc::new(VirtualClock::new(support::start())))
+    }
+
+    fn of(harness: &Harness) -> FakeGithub {
+        FakeGithub::on(harness.dir.path(), harness.clock.clone())
+    }
+
+    fn on(dir: &Path, clock: Arc<VirtualClock>) -> FakeGithub {
         let dir = dir.join("github");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("calls"), "").unwrap();
         let script = format!(
-            "#!/bin/sh\nS='{}'\necho \"$*\" >> \"$S/calls\"\nif [ \"$1 $2\" = \"api rate_limit\" ]; then cat \"$S/rate_limit\" 2>/dev/null; exit 0; fi\nleft=$(cat \"$S/refuse\" 2>/dev/null || echo 0)\nif [ \"$left\" -gt 0 ]; then echo $((left - 1)) > \"$S/refuse\"; echo '{REFUSAL}' >&2; exit 1; fi\necho answered\n",
+            "#!/bin/sh\nS='{}'\necho \"$*\" >> \"$S/calls\"\nif [ \"$1 $2\" = \"api rate_limit\" ]; then cat \"$S/rate_limit\" 2>/dev/null; exit 0; fi\nleft=$(cat \"$S/refuse\" 2>/dev/null || echo 0)\nif [ \"$left\" -gt 0 ]; then echo $((left - 1)) > \"$S/refuse\"; echo '{REFUSAL}' >&2; exit 1; fi\ncat \"$S/answer-$1\" 2>/dev/null || echo answered\n",
             dir.display()
         );
         let program = dir.join("gh");
         os::write_program(&program, script).unwrap();
-        FakeGithub { dir }
+        FakeGithub { dir, clock }
     }
 
-    fn offline(dir: &Path) -> Self {
-        Self::saying(dir, "error connecting to api.github.com")
+    fn offline(harness: &Harness) -> Self {
+        Self::saying(harness, "error connecting to api.github.com")
     }
 
-    fn saying(dir: &Path, said: &str) -> Self {
-        let github = Self::new(dir);
+    fn saying(harness: &Harness, said: &str) -> Self {
+        let github = Self::of(harness);
         let program = github.dir.join("gh");
         os::write_program(&program, format!("#!/bin/sh\necho '{said}' >&2\nexit 1\n")).unwrap();
         github
@@ -66,19 +78,39 @@ impl FakeGithub {
         lane::read_github(&self.file())
     }
 
-    fn ends_the_wait(&self) {
-        let mut known = self.known();
-        let refused = known.last.as_mut().unwrap();
-        refused.until = refused.at;
-        std::fs::write(self.file(), serde_json::to_string(&known).unwrap()).unwrap();
-    }
-
     fn gh(&self, patience: Duration) -> Gh {
-        gh_in(&self.dir, patience)
+        gh_in(&self.dir, patience, &Gh::on(self.clock.clone()))
     }
 }
 
-fn gh_in(dir: &Path, patience: Duration) -> Gh {
+struct EachCallTakes {
+    time: SignedDuration,
+    calls: PathBuf,
+    besides: VirtualClock,
+}
+
+impl EachCallTakes {
+    fn in_calls(&self) -> SignedDuration {
+        let calls = std::fs::read_to_string(&self.calls).unwrap();
+        self.time * i32::try_from(calls.lines().count()).unwrap()
+    }
+}
+
+impl Clock for EachCallTakes {
+    fn now(&self) -> Timestamp {
+        self.besides.now() + self.in_calls()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.besides.awake() + self.in_calls()
+    }
+
+    fn sleep(&self, duration: SignedDuration) {
+        self.besides.sleep(duration);
+    }
+}
+
+fn gh_in(dir: &Path, patience: Duration, on: &Gh) -> Gh {
     Gh {
         program: dir.join("gh"),
         backoff: Backoff {
@@ -88,7 +120,100 @@ fn gh_in(dir: &Path, patience: Duration) -> Gh {
             patience,
             spread: Duration::ZERO,
         },
-        ..Gh::default()
+        ..on.clone()
+    }
+}
+
+const KEPT: SignedDuration = SignedDuration::from_mins(1);
+const QUEUE: IssueQueue = IssueQueue {
+    kind: "issue",
+    label: "ready",
+    repository: |_| Ok(String::from("o/r")),
+    prerequisites: None,
+    holds: None,
+};
+
+impl FakeGithub {
+    fn has_an_issue(&self, title: &str) {
+        let keeper = json!({"login": "keeper", "__typename": "User"});
+        let listed = json!([{"number": 1, "title": title, "state": "OPEN"}]);
+        let record = json!({
+            "number": 1, "title": title, "state": "OPEN", "labels": {"nodes": []},
+            "blockedBy": {"totalCount": 0, "nodes": []},
+            "author": keeper, "editor": null, "lastEditedAt": null
+        });
+        let written = json!({"data": {"viewer": keeper, "repository": {"i1": record}}});
+        std::fs::write(self.dir.join("answer-issue"), listed.to_string()).unwrap();
+        std::fs::write(self.dir.join("answer-api"), written.to_string()).unwrap();
+    }
+
+    fn lists(&self, factory: &Gh) -> (SignedDuration, String) {
+        let issues = Issues::new(factory, &self.dir, "o/r");
+        let mut listing = QUEUE.listed_to_show(&issues, KEPT).unwrap();
+        let age = self.clock.now().duration_since(listing.at);
+        (age, listing.issues.remove(0).title)
+    }
+
+    fn called(&self) -> [usize; 3] {
+        let calls = self.calls();
+        ["issue list", "api graphql", "pr view"]
+            .map(|asks| calls.iter().filter(|call| call.starts_with(asks)).count())
+    }
+}
+
+fn a_listing_grows_old_and_a_wait_ends_from(start: Timestamp) {
+    let dir = tempfile::tempdir().unwrap();
+    let github = FakeGithub::on(dir.path(), Arc::new(VirtualClock::new(start)));
+    let factory = |patience| {
+        let mut gh = github.gh(patience);
+        gh.words_from = WordsFrom::SignedInAccount;
+        gh.backoff.first_wait = lane::FIRST_WAIT;
+        gh.backoff.longest_wait = lane::LONGEST_WAIT;
+        gh
+    };
+    let (one, other) = (factory(Duration::ZERO), factory(lane::PATIENCE));
+    let second = SignedDuration::from_secs(1);
+    let old = |age| (age, String::from("old"));
+
+    github.has_an_issue("old");
+    assert_eq!(github.lists(&one), old(SignedDuration::ZERO));
+    github.has_an_issue("new");
+    github.clock.advance(KEPT - second);
+    assert_eq!(github.lists(&other), old(KEPT - second), "from {start}");
+    assert_eq!(
+        github.called(),
+        [1, 1, 0],
+        "share one listing and its titles"
+    );
+    github.clock.advance(second);
+    let new = (SignedDuration::ZERO, String::from("new"));
+    assert_eq!(github.lists(&other), new, "from {start}");
+    assert_eq!(github.lists(&one), new, "from {start}");
+    assert_eq!(github.called(), [2, 2, 0], "ask again once it is old");
+
+    github.refuses(1);
+    let began = github.clock.now();
+    let ends = began + SignedDuration::try_from(lane::FIRST_WAIT).unwrap();
+    let refused = |gh: &Gh| match gh.run(dir.path(), &VIEW) {
+        Err(ToolError::RateLimited { until, .. }) => until,
+        answered => panic!("from {start}: {answered:?}"),
+    };
+    assert_eq!(refused(&one), ends);
+    github.clock.sleep(ends.duration_since(began) - second);
+    assert_eq!(refused(&factory(Duration::ZERO)), ends);
+    assert_eq!(github.called(), [2, 2, 1], "share one wait");
+    assert_eq!(other.run(dir.path(), &VIEW).unwrap(), "answered");
+    assert_eq!(github.clock.now(), ends, "wait on the clock gh was given");
+    assert_eq!(one.run(dir.path(), &VIEW).unwrap(), "answered");
+    github.refuses(1);
+    assert_eq!(other.run(dir.path(), &VIEW).unwrap(), "answered");
+    assert_eq!(github.known().state, Github::Answering);
+}
+
+#[test]
+fn a_kept_listing_grows_old_and_a_wait_ends_alike_in_any_year() {
+    for start in support::long_ago_and_far_ahead() {
+        a_listing_grows_old_and_a_wait_ends_from(start);
     }
 }
 
@@ -145,7 +270,7 @@ fn while_the_machine_backs_off_a_call_with_no_patience_is_refused_without_asking
     );
     assert_eq!(github.calls().len(), 2, "{:?}", github.calls());
     assert!(lane::Error::from(again).is_githubs_rate_limit());
-    github.ends_the_wait();
+    github.clock.sleep(until.duration_since(github.clock.now()));
     assert_eq!(another_process.run(dir.path(), &VIEW).unwrap(), "answered");
     assert_eq!(github.calls().len(), 3);
     assert_eq!(github.known().state, Github::Answering);
@@ -183,13 +308,17 @@ fn a_refused_call_slower_than_its_wait_spends_the_patience_and_gives_up() {
     os::write_program(
         github.dir.join("gh"),
         format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\nsleep 0.1\nif [ \"$1 $2\" = \"api rate_limit\" ]; then exit 0; fi\necho '{REFUSAL}' >&2\nexit 1\n",
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1 $2\" = \"api rate_limit\" ]; then exit 0; fi\necho '{REFUSAL}' >&2\nexit 1\n",
             calls.display()
         ),
     )
     .unwrap();
-    let refused = github
-        .gh(FIRST_WAIT * 4)
+    let slow = Gh::on(EachCallTakes {
+        time: SignedDuration::from_millis(100),
+        calls,
+        besides: VirtualClock::new(support::start()),
+    });
+    let refused = gh_in(&github.dir, FIRST_WAIT * 4, &slow)
         .run(dir.path(), &VIEW)
         .unwrap_err();
     assert!(
@@ -223,8 +352,8 @@ fn a_failure_that_is_not_the_rate_limit_is_returned_as_it_is_and_begins_no_back_
     assert!(!github.file().exists());
 }
 
-fn asks_github(_cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+fn asks_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO, cx.gh());
     let shown = gh
         .run(Path::new(&unit.body), &VIEW)
         .map_err(lane::Error::from)?;
@@ -245,7 +374,7 @@ fn add(harness: &Harness, github: &FakeGithub) -> UnitId {
 #[test]
 fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_is_not_made_stuck() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     github.refuses(3);
     let unit = add(&harness, &github);
     let mut store = harness.store();
@@ -258,7 +387,9 @@ fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_i
         if settled.last().unwrap().ended.is_ok() {
             break;
         }
-        std::thread::sleep(FIRST_WAIT / 4);
+        harness
+            .clock
+            .advance(SignedDuration::try_from(FIRST_WAIT / 4).unwrap());
     }
     drop(store);
     let (answered, refused) = settled.split_last().unwrap();
@@ -309,7 +440,7 @@ fn attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_i
 #[test]
 fn a_listing_github_refuses_gives_up_at_once_whatever_its_gh_and_asks_nothing_more_meanwhile() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     github.refuses(1);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
@@ -338,7 +469,7 @@ fn a_listing_github_refuses_gives_up_at_once_whatever_its_gh_and_asks_nothing_mo
 
 fn issue_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO, cx.gh());
     let issues = Issues::new(&gh, &workspace.path, "o/r");
     let run = match unit.title.as_str() {
         "view" => issues.view_step(1),
@@ -355,7 +486,7 @@ fn issue_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 #[test]
 fn a_refused_issue_step_shares_the_wait_and_releases_the_attempt_without_counting() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.max_attempts = 1;
@@ -421,7 +552,7 @@ const VERBS: [&str; 3] = ["view", "comment", "close"];
 
 fn started_issue_step(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO, cx.gh());
     let run = Issues::new(&gh, &workspace.path, "o/r").view_step(1);
     let started = cx.start(&workspace, run)?;
     let woke = cx.wait_on(lane::Wait::on([started.on()]))?;
@@ -455,11 +586,11 @@ fn an_unanswered_job_is_not_counted(
     expected: &str,
 ) {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
     setup.settings.max_attempts = 1;
-    setup.settings.poll = jiff::SignedDuration::from_mins(1);
+    setup.settings.poll = SignedDuration::from_mins(1);
     setup.settings.gh = github.gh(Duration::ZERO);
     let issues = Issues::new(&setup.settings.gh, &harness.root, "o/r");
     let run = match verb {
@@ -551,11 +682,11 @@ fn a_started_gh_job_github_leaves_unanswered_begins_a_wait_and_is_not_counted() 
 #[test]
 fn a_gh_job_that_watches_a_run_past_its_limit_or_quotes_an_outage_early_is_left_to_the_program() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     let claim = harness.claim("watch a run");
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    setup.settings.poll = jiff::SignedDuration::from_mins(1);
+    setup.settings.poll = SignedDuration::from_mins(1);
     setup.settings.gh = github.gh(Duration::ZERO);
     harness
         .os
@@ -601,7 +732,7 @@ fn a_gh_job_that_watches_a_run_past_its_limit_or_quotes_an_outage_early_is_left_
 
 fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let workspace = cx.workspace()?;
-    let gh = gh_in(Path::new(&unit.body), Duration::ZERO);
+    let gh = gh_in(Path::new(&unit.body), Duration::ZERO, cx.gh());
     cx.gather(&workspace, "pr", |tree| {
         gh.run(&tree.path, &VIEW)
             .map_err(|error| format!("reading the pull request: {error}"))
@@ -614,7 +745,7 @@ fn gather_from_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
 #[test]
 fn a_handled_network_error_does_not_classify_the_closures_own_words() {
     let harness = Harness::new();
-    let github = FakeGithub::offline(harness.dir.path());
+    let github = FakeGithub::offline(&harness);
     add(&harness, &github);
     let claim = harness.claim_next("lane");
     let mut store = harness.store();
@@ -644,7 +775,7 @@ fn a_gather_github_leaves_unanswered_is_neither_journaled_as_a_failure_nor_count
         "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
     ] {
         let harness = Harness::new();
-        let github = FakeGithub::saying(harness.dir.path(), said);
+        let github = FakeGithub::saying(&harness, said);
         let id = add(&harness, &github);
         let claim = harness.claim_next("lane");
         let mut store = harness.store();
@@ -674,7 +805,7 @@ fn gather_from_a_silent_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, 
     let workspace = cx.workspace()?;
     let gh = Gh {
         limit: Duration::from_millis(200),
-        ..gh_in(Path::new(&unit.body), Duration::ZERO)
+        ..gh_in(Path::new(&unit.body), Duration::ZERO, cx.gh())
     };
     cx.gather(&workspace, "pr", |tree| gh.run(&tree.path, &VIEW))?;
     Ok(Outcome::Finished {
@@ -685,7 +816,7 @@ fn gather_from_a_silent_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, 
 #[test]
 fn a_gather_whose_gh_call_hangs_is_not_counted() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     os::write_program(github.dir.join("gh"), "#!/bin/sh\nexec sleep 60\n").unwrap();
     let id = add(&harness, &github);
     let claim = harness.claim_next("lane");
@@ -709,7 +840,7 @@ fn a_gather_whose_gh_call_hangs_is_not_counted() {
 #[test]
 fn a_refused_gather_is_neither_journaled_as_a_failure_nor_counted() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     github.refuses(1);
     let id = add(&harness, &github);
     let claim = harness.claim_next("lane");
@@ -736,7 +867,7 @@ fn a_refused_gather_is_neither_journaled_as_a_failure_nor_counted() {
 #[test]
 fn only_a_failed_gh_job_that_says_it_was_refused_starts_a_wait() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     let claim = harness.claim("read a pull request");
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
@@ -778,7 +909,7 @@ fn only_a_failed_gh_job_that_says_it_was_refused_starts_a_wait() {
 #[test]
 fn a_gather_can_handle_a_refusal_and_fail_for_another_reason() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     github.refuses(1);
     let claim = harness.claim("gather a reference");
     let mut store = harness.store();
@@ -802,7 +933,7 @@ fn a_gather_can_handle_a_refusal_and_fail_for_another_reason() {
 #[test]
 fn a_wait_recognizes_a_refused_gh_job_even_when_its_start_step_replays() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     let claim = harness.claim("read an issue");
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
@@ -835,7 +966,7 @@ fn a_wait_recognizes_a_refused_gh_job_even_when_its_start_step_replays() {
 #[test]
 fn a_gh_step_waiting_for_memory_checks_again_for_a_refusal_before_it_starts() {
     let harness = Harness::new();
-    let github = FakeGithub::new(harness.dir.path());
+    let github = FakeGithub::of(&harness);
     let claim = harness.claim("read an issue");
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);

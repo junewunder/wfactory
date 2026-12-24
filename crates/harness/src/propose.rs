@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -20,14 +20,10 @@ const FIELDS: &str = "number,title,body,state,labels,createdAt";
 const CLOSE_SHARED: usize = 4;
 const CLOSE_OF: usize = 5;
 
-pub const PROPOSALS: Proposals = Proposals {
-    on: false,
-    a_day: 1,
-};
+pub const PROPOSALS: Proposals = Proposals { a_day: 1 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct Proposals {
-    on: bool,
     a_day: usize,
 }
 
@@ -39,6 +35,19 @@ pub struct Draft {
     source_key: String,
     #[serde(default)]
     labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tried {
+    pub ended: Ended,
+    pub passed_over: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    Filed { url: String },
+    NoneLeft,
+    AtTheCap { why: String },
 }
 
 #[derive(Deserialize)]
@@ -67,7 +76,7 @@ fn command() -> Command {
     Propose::augment_args(
         Command::new(NAME)
             .about("File one drafted issue labelled proposed, for the owner to admit or close")
-            .after_help("Refuses a draft that asks for any other label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's, and any draft once the day's cap is reached. A day is a UTC day. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
+            .after_help("Refuses a draft that asks for any other label, one whose source key is on an issue already, open or closed, one whose title is close to an open issue's unless each title holds the source key of its own proposal, and any draft once the day's cap is reached. A day is a UTC day, and a defect report does not count toward its cap. Two titles are close when at least four fifths of their distinct words are shared, whatever the order or case."),
     )
 }
 
@@ -93,6 +102,15 @@ pub fn source_keys(body: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Draft {
+    pub fn new(title: String, body: String, source_key: String) -> Draft {
+        Draft {
+            title,
+            body,
+            source_key,
+            labels: Vec::new(),
+        }
+    }
+
     fn read(path: &Path) -> Result<Draft> {
         let text = std::fs::read(path)
             .with_context(|| format!("cannot read the draft {}", path.display()))?;
@@ -133,6 +151,71 @@ impl Draft {
             self.source_key
         )
     }
+
+    fn already_in(&self, existing: &[Existing]) -> Option<String> {
+        if let Some(Existing { issue, .. }) = existing
+            .iter()
+            .find(|it| source_keys(&it.issue.body).any(|key| key == self.source_key))
+        {
+            return Some(format!(
+                "issue #{} ({}) already carries the source key {}: a source is proposed once, even if the owner closed it",
+                issue.number,
+                issue.state.to_lowercase(),
+                self.source_key
+            ));
+        }
+        existing
+            .iter()
+            .map(|it| &it.issue)
+            .find(|issue| {
+                issue.is_open()
+                    && close(&issue.title, &self.title)
+                    && !self.is_told_apart_by_source_from(issue)
+            })
+            .map(|issue| {
+                format!(
+                    "the title is close to that of open issue #{}: add to that issue instead",
+                    issue.number
+                )
+            })
+    }
+
+    fn is_told_apart_by_source_from(&self, issue: &Issue) -> bool {
+        self.title.contains(&self.source_key)
+            && !issue.title.contains(&self.source_key)
+            && source_keys(&issue.body).any(|key| issue.title.contains(key))
+    }
+
+    fn create(&self, gh: &Gh, root: &Path, repo: &str) -> Result<String> {
+        let url = gh.run(
+            root,
+            &[
+                "issue",
+                "create",
+                "--repo",
+                repo,
+                "--title",
+                &self.title,
+                "--body",
+                &self.body(),
+                "--label",
+                PROPOSED,
+            ],
+        )?;
+        tracing::info!(
+            name: "issue.proposed",
+            url,
+            source_key = self.source_key,
+            "issue.proposed"
+        );
+        Ok(url)
+    }
+}
+
+impl Existing {
+    fn is_a_filed_draft(&self) -> bool {
+        self.issue.has_label(PROPOSED) && source_keys(&self.issue.body).next().is_some()
+    }
 }
 
 impl Proposals {
@@ -145,72 +228,70 @@ impl Proposals {
         draft: &Draft,
         now: Timestamp,
     ) -> Result<String> {
-        ensure!(
-            self.on,
-            "proposing is off: the owner's decision on whether the factory may file issues that propose its own work (#642) keeps it off until the first complete loop (#657) has run once"
-        );
         draft.check()?;
-        let lock = state_dir.join(LOCK_FILE);
-        let _one_at_a_time = File::create(&lock)
-            .and_then(|file| file.lock().map(|()| file))
-            .with_context(|| format!("cannot lock {}", lock.display()))?;
-        self.room_for(draft, &existing(gh, root, repo)?, now)?;
-        let url = gh.run(
-            root,
-            &[
-                "issue",
-                "create",
-                "--repo",
-                repo,
-                "--title",
-                &draft.title,
-                "--body",
-                &draft.body(),
-                "--label",
-                PROPOSED,
-            ],
-        )?;
-        tracing::info!(
-            name: "issue.proposed",
-            url,
-            source_key = draft.source_key,
-            "issue.proposed"
-        );
-        Ok(url)
+        let _one_at_a_time = lock(state_dir)?;
+        let existing = existing(gh, root, repo)?;
+        if let Some(why) = draft
+            .already_in(&existing)
+            .or_else(|| self.why_full(&existing, now))
+        {
+            bail!(why);
+        }
+        draft.create(gh, root, repo)
     }
 
-    fn room_for(self, draft: &Draft, existing: &[Existing], now: Timestamp) -> Result<()> {
-        if let Some(Existing { issue, .. }) = existing
-            .iter()
-            .find(|it| source_keys(&it.issue.body).any(|key| key == draft.source_key))
-        {
-            bail!(
-                "issue #{} ({}) already carries the source key {}: a source is proposed once, even if the owner closed it",
-                issue.number,
-                issue.state.to_lowercase(),
-                draft.source_key
-            );
+    pub fn file_first_new(
+        self,
+        gh: &Gh,
+        root: &Path,
+        repo: &str,
+        state_dir: &Path,
+        drafts: impl Iterator<Item = Result<Draft>>,
+        now: Timestamp,
+    ) -> Result<Tried> {
+        let _one_at_a_time = lock(state_dir)?;
+        let existing = existing(gh, root, repo)?;
+        let mut passed_over = Vec::new();
+        for draft in drafts {
+            let draft = draft?;
+            draft.check()?;
+            if let Some(why) = draft.already_in(&existing) {
+                passed_over.push(format!("{}: {why}", draft.source_key));
+                continue;
+            }
+            let ended = match self.why_full(&existing, now) {
+                Some(why) => Ended::AtTheCap { why },
+                None => Ended::Filed {
+                    url: draft.create(gh, root, repo)?,
+                },
+            };
+            return Ok(Tried { ended, passed_over });
         }
-        if let Some(Existing { issue, .. }) = existing
-            .iter()
-            .find(|it| it.issue.is_open() && close(&it.issue.title, &draft.title))
-        {
-            bail!(
-                "the title is close to that of open issue #{}: add to that issue instead",
-                issue.number
-            );
-        }
+        Ok(Tried {
+            ended: Ended::NoneLeft,
+            passed_over,
+        })
+    }
+
+    fn why_full(self, existing: &[Existing], now: Timestamp) -> Option<String> {
         let today = existing
             .iter()
-            .filter(|it| it.issue.has_label(PROPOSED) && utc_day(it.created_at) == utc_day(now))
+            .filter(|it| it.is_a_filed_draft() && utc_day(it.created_at) == utc_day(now))
             .count();
-        ensure!(
-            today < self.a_day,
-            "the cap of {} proposed a day is reached, with {today} filed today (UTC): try again tomorrow",
-            self.a_day
-        );
-        Ok(())
+        (today >= self.a_day).then(|| {
+            format!(
+                "the cap of {} proposed a day is reached, with {today} filed today (UTC): try again tomorrow",
+                self.a_day
+            )
+        })
     }
+}
+
+fn lock(state_dir: &Path) -> Result<File> {
+    let lock = state_dir.join(LOCK_FILE);
+    File::create(&lock)
+        .and_then(|file| file.lock().map(|()| file))
+        .with_context(|| format!("cannot lock {}", lock.display()))
 }
 
 fn existing(gh: &Gh, root: &Path, repo: &str) -> Result<Vec<Existing>> {

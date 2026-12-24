@@ -8,6 +8,7 @@ use wf::{
 };
 
 use crate::arm::{self, Arm, Session, Task};
+use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate, RunAs};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
     readiness,
@@ -15,7 +16,7 @@ use crate::intake::{
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
-use crate::splitting::Splitting;
+use crate::second_arm::{self, Compared, SecondArm};
 use crate::{
     READINESS, READY, check, corrections, experiment, lists, lock, settings, trial, unit_usage,
 };
@@ -41,93 +42,145 @@ gh api --silent -X POST "repos/$1/statuses/$head" -f state=success -f context=wf
             .map(String::from)
             .into(),
         time_limit: SignedDuration::from_mins(3),
+        slots: Vec::new(),
         ..check()
     }
 }
 
+#[derive(Clone)]
+pub struct WorkedWith {
+    pub gh: Gh,
+    pub share: Option<CodexShare>,
+    pub red_base: RedBase,
+    pub by: CheckedBy,
+    pub compared: Option<Compared>,
+}
+
+impl WorkedWith {
+    fn set_for(unit: UnitId, gh: Gh) -> Result<WorkedWith, String> {
+        let (share, red_base) = settings()?;
+        let chosen_tests = ChosenTests::from_env()?;
+        Ok(WorkedWith {
+            gh,
+            share,
+            red_base,
+            by: chosen_tests.of(unit),
+            compared: SecondArm::from_env()?.and_then(|second| second.beside(chosen_tests, unit)),
+        })
+    }
+}
+
 pub fn maintain(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    match settings() {
-        Ok((share, red_base)) => {
-            maintain_with(cx, unit, &cx.gh().clone(), share.as_ref(), &red_base)
-        }
+    match WorkedWith::set_for(unit.id, cx.gh().clone()) {
+        Ok(with) => maintain_with(cx, unit, &with),
         Err(why) => Ok(Outcome::HandedBack { why }),
     }
 }
 
-pub fn maintain_with(
-    cx: &mut Cx<'_>,
-    unit: &Unit,
-    gh: &Gh,
-    share: Option<&CodexShare>,
-    red_base: &RedBase,
-) -> Result<Outcome, Stop> {
-    let arm = match arm::named_by(unit)? {
-        Ok(arm) => arm,
+pub fn maintain_with(cx: &mut Cx<'_>, unit: &Unit, with: &WorkedWith) -> Result<Outcome, Stop> {
+    let named = match arm::named_by(unit)? {
+        Ok(named) => named,
         Err(unknown) => {
             return Ok(Outcome::Cant {
                 why: unknown.in_a_payload(),
             });
         }
     };
-    if arm.plan_first.is_some() {
+    if let Some(arm) = named.as_ref().filter(|arm| arm.plan_first.is_some()) {
         return Ok(Outcome::Cant {
-            why: trial::only_a_trial_takes_a_plan(&arm),
+            why: trial::only_a_trial_takes_a_plan(arm),
         });
     }
-    maintain_under(cx, unit, &arm, gh, share, red_base)
+    let workspace = cx.workspace()?;
+    let arm = match named {
+        Some(arm) => arm,
+        None => match second_arm::arm_for(cx, &workspace, with.compared.as_ref())? {
+            Ok(arm) => arm,
+            Err(unknown) => {
+                return Ok(Outcome::Cant {
+                    why: unknown.to_string(),
+                });
+            }
+        },
+    };
+    maintain_under(cx, unit, &workspace, &arm, with)
 }
 
 pub fn maintain_under(
     cx: &mut Cx<'_>,
     unit: &Unit,
+    workspace: &Workspace,
     arm: &Arm,
-    gh: &Gh,
-    share: Option<&CodexShare>,
-    red_base: &RedBase,
+    with: &WorkedWith,
 ) -> Result<Outcome, Stop> {
-    let workspace = cx.workspace()?;
+    let WorkedWith {
+        gh,
+        share,
+        red_base,
+        by,
+        compared: _,
+    } = with;
     let at: IssueRef = unit.payload()?;
-    let issue = cx.gather(&workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at, red_base)
+    let by = arm.names_its_checks.unwrap_or(*by);
+    let issue = cx.gather(workspace, ASSIGNMENT, |tree| {
+        assignment(gh, &tree.path, &at, red_base, by)
     })?;
-    let labels = gathered_in(&workspace, &issue)?.labels;
-    if experiment::has_both_labels(|name| labels.iter().any(|label| label == name)) {
+    let read = gathered_in(workspace, &issue)?;
+    let arm = &arm.checked_by(read.checked_by);
+    chosen_tests::log_way(cx.unit(), cx.attempt(), read.checked_by);
+    if read.checked_by == CheckedBy::ChosenTests {
+        chosen_tests::gate_fixes_by_their_choice(cx, &read.red_base);
+    }
+    if experiment::has_both_labels(|name| read.labels.iter().any(|label| label == name)) {
         return Ok(Outcome::Cant {
             why: approved_twice(&at),
         });
     }
-    let corrections = corrections::gather(cx, &workspace, &issue)?;
+    let pictures = cx.gather_pictures(workspace, &read.texts(), |tree| {
+        gh.rendered_issue(&tree.path, &at)
+    })?;
+    let corrections = corrections::gather(cx, workspace, &issue)?;
     let given = Given {
         issue,
+        pictures,
         corrections,
         case_gate: None,
-        files_pieces_with: Splitting::in_force().files_pieces_with(gh),
+        chosen_run_as: RunAs::default(),
+        files_pieces_with: Some(gh.clone()),
     };
     let gh = gh.clone();
     let claimed = at.clone();
-    let passed = match rounds(cx, arm, &workspace, &at, &given, share, move |root| {
-        read_issue(&gh, root, &claimed)
-    })? {
+    let passed = match rounds(
+        cx,
+        arm,
+        workspace,
+        &at,
+        &given,
+        share.as_ref(),
+        move |root| read_issue(&gh, root, &claimed),
+    )? {
         Rounds::Passed(passed) => passed,
         Rounds::Ended(outcome) => return Ok(outcome),
     };
     let fix = arm.ask(Session {
         unit: cx.unit(),
         attempt: cx.attempt(),
-        task: Task::Fix,
+        task: Task::Fix { issue: &at.key() },
         picked_worker: passed.writer(),
         issue: given.issue,
+        pictures: &given.pictures,
         corrections: given.corrections,
         previous: None,
         guides_called_for: passed.guides_called_for(),
+        plans: passed.plans(),
     });
     let status = post_status(&at.repo, passed.gate_result());
-    if let Some(ended) = cx.check_reviewed(&workspace, passed.candidate(), &[Check::Run(status)])? {
+    if let Some(ended) = cx.check_reviewed(workspace, passed.candidate(), &[Check::Run(status)])? {
         return Ok(ended);
     }
-    let usage = unit_usage::observe(cx, &workspace)?;
+    let usage = unit_usage::observe(cx, workspace)?;
     let pr = passed.pull_request(cx.unit(), &unit.title, &at.repo, fix, usage)?;
-    cx.land_by_pull_request(&workspace, passed.checked().clone(), &pr)
+    cx.land_by_pull_request(workspace, passed.checked().clone(), &pr)
 }
 
 fn approved_twice(at: &IssueRef) -> String {
@@ -153,11 +206,13 @@ pub fn assignment(
     root: &Path,
     at: &IssueRef,
     red_base: &RedBase,
+    checked_by: CheckedBy,
 ) -> Result<String, String> {
     read_issue(gh, root, at)
         .and_then(|read| {
             let gathered = Assignment {
                 red_base: red_base.clone(),
+                checked_by,
                 ..read
             };
             readiness::log(&gathered, READINESS);
@@ -181,18 +236,16 @@ pub fn read_issue(gh: &Gh, root: &Path, at: &IssueRef) -> Result<Assignment, Str
             ],
         )
         .map_err(|error| error.to_string())?;
+    let asking = gh.asking_about("issue", [at.number]);
     Assignment::from_raw(
         &answer,
         at.number,
         |parent| read_parent(gh, root, parent),
-        |ids| gh.trusted(root, ids).map_err(|error| error.to_string()),
+        |ids| asking.trusted(root, ids).map_err(|error| error.to_string()),
         |id| {
             let id = format!("id={id}");
-            gh.run(
-                root,
-                &["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id],
-            )
-            .map_err(|error| error.to_string())
+            let args = ["api", "graphql", "-f", ASSOCIATION_QUERY, "-f", &id];
+            asking.run(root, &args).map_err(|error| error.to_string())
         },
     )
 }
@@ -212,21 +265,24 @@ fn read_parent(gh: &Gh, root: &Path, parent: &LinkedIssue) -> Result<ParentAnswe
 
 pub struct Given {
     pub issue: Gathered,
+    pub pictures: Vec<Gathered>,
     pub corrections: Option<Gathered>,
     pub case_gate: Option<RunCheck>,
+    pub chosen_run_as: RunAs,
     pub files_pieces_with: Option<Gh>,
 }
 
 impl Given {
-    fn gate(&self, red_base: &RedBase) -> RunCheck {
-        self.case_gate.clone().unwrap_or_else(|| gate(red_base))
+    fn gate(&self, red_base: &RedBase) -> Gate {
+        let check = self.case_gate.clone().unwrap_or_else(|| gate(red_base));
+        Gate::whole(check, red_base)
     }
 
     fn offers(&self, mut ask: Ask) -> Ask {
-        if let Some(case_gate) = &self.case_gate {
+        for stands_in in self.case_gate.iter().chain([&self.chosen_run_as.but_tests]) {
             for offered in &mut ask.may_run {
-                if offered.name == case_gate.name {
-                    offered.clone_from(case_gate);
+                if offered.name == stands_in.name {
+                    offered.clone_from(stands_in);
                 }
             }
         }
@@ -242,12 +298,14 @@ pub fn review(at: &IssueRef, given: &Given, judge_changes: &Gathered) -> ReviewA
             judge_changes.name()
         ),
         read_first: std::iter::once(&given.issue)
+            .chain(&given.pictures)
             .chain(&given.corrections)
             .chain([judge_changes])
             .cloned()
             .collect(),
         time_limit: SignedDuration::from_mins(40),
         worker: None,
+        asks_what_else: true,
     }
 }
 
@@ -262,14 +320,10 @@ pub fn pull_request(
     reported: Reported,
     observed: &Observed,
     repo: &str,
-    red_base: &RedBase,
+    gate: &Gate,
     fix: Ask,
     review: ReviewAsk,
 ) -> Result<PullRequest, Stop> {
-    let description = match red_base {
-        RedBase::Strict => GATE_PASSED,
-        RedBase::Compare(_) => NO_NEW_FAILURES,
-    };
     let body = marked(&observed.below(&reported.report), reported.unit);
     Ok(PullRequest {
         title: reported.title,
@@ -278,8 +332,8 @@ pub fn pull_request(
         method: MergeMethod::Merge,
         fix,
         review: Some(review),
-        gate: vec![Check::Run(gate(red_base))],
-        after_review: vec![Check::Run(post_status(repo, description))],
+        gate: gate.checks.clone(),
+        after_review: vec![Check::Run(post_status(repo, gate.result_on_a_later_head()))],
         rounds: 3,
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
@@ -288,7 +342,24 @@ pub fn pull_request(
 }
 
 pub fn resolvers() -> Result<Vec<Resolver>, Stop> {
-    Ok(vec![lists::resolver()?, lock::resolver()?])
+    Ok(vec![
+        lists::resolver()?,
+        lock::resolver()?,
+        Resolver::numbers("change notes", change_notes::DIRECTORY),
+        api_listing(),
+    ])
+}
+
+const API_LISTING: &str = "crates/wf/api.txt";
+const WRITES_THE_API_LISTING: &str = "api-listing";
+
+fn api_listing() -> Resolver {
+    Resolver::writes_again(
+        "api listing",
+        API_LISTING,
+        "cargo",
+        ["xtask", WRITES_THE_API_LISTING],
+    )
 }
 
 pub fn gate(red_base: &RedBase) -> RunCheck {
@@ -306,6 +377,82 @@ mod tests {
     use crate::{GATE_STATUS, STACK_GATE_MEMORY, judge_changes, stack_gate, tell_owner};
 
     const MAIN: &str = include_str!("main.rs");
+
+    #[test]
+    fn the_api_listing_is_written_again_by_a_verb_xtask_has() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(API_LISTING).is_file(), "{API_LISTING} moved");
+        assert!(resolvers().is_ok_and(|all| all.iter().any(|by| by.settles(API_LISTING))));
+        let verb = format!("Verb::new(\"{WRITES_THE_API_LISTING}\", ");
+        let xtask = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap_or_default();
+        assert!(
+            xtask.contains(&verb),
+            "xtask/src/main.rs has no {verb}...), which a merge runs"
+        );
+    }
+
+    #[test]
+    fn a_merge_numbers_the_change_notes_as_their_reader_wants_them() -> wf::anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=wf", "-c", "user.email=wf@localhost"];
+            Command::new("git")
+                .current_dir(root)
+                .args(identity)
+                .args(args)
+                .output()
+        };
+        let notes = root.join(change_notes::DIRECTORY);
+        std::fs::create_dir_all(&notes)?;
+        let name = |number| change_notes::file_name(number, "lamp");
+        let commits = |number, lamp: &str| -> wf::anyhow::Result<()> {
+            let text = format!(
+                "{} the lamp is {lamp}.\n\n{} look.\n",
+                change_notes::CHANGED,
+                change_notes::TO_DO
+            );
+            std::fs::write(notes.join(name(number)), text)?;
+            git(&["add", "-A"])?;
+            wf::anyhow::ensure!(git(&["commit", "-q", "-m", lamp])?.status.success());
+            Ok(())
+        };
+        git(&["init", "-q", "-b", "base"])?;
+        commits(1, "red")?;
+        git(&["switch", "-qc", "pr"])?;
+        commits(2, "green")?;
+        git(&["switch", "-q", "base"])?;
+        commits(2, "blue")?;
+        git(&["switch", "-q", "pr"])?;
+        assert_eq!(git(&["merge", "-q", "base"])?.status.code(), Some(1));
+        let conflicted = [format!("{}/{}", change_notes::DIRECTORY, name(2))];
+        let resolver = resolvers()?
+            .into_iter()
+            .find(|by| by.settles(&conflicted[0]))
+            .ok_or_else(|| wf::anyhow::anyhow!("no resolver numbers {}", conflicted[0]))?;
+        resolver
+            .resolve(root, &conflicted)
+            .map_err(wf::anyhow::Error::msg)?;
+        assert!(
+            git(&["diff", "--name-only", "--diff-filter=U"])?
+                .stdout
+                .is_empty()
+        );
+        let files = change_notes::files_in(&notes)?;
+        let lamps: Vec<&str> = change_notes::read(&files)?
+            .iter()
+            .map(|note| note.changed)
+            .collect();
+        assert_eq!(
+            lamps,
+            [
+                "the lamp is red.",
+                "the lamp is blue.",
+                "the lamp is green."
+            ]
+        );
+        Ok(())
+    }
 
     fn steps_run_in(source: &str) -> Vec<String> {
         let names_cx = source
@@ -434,12 +581,19 @@ mod tests {
             serde_json::from_value(wf::json!({"name":judge_changes::GATHERED,"bytes":100}))?;
         let given = Given {
             issue: issue.clone(),
+            pictures: Vec::new(),
             corrections: None,
             case_gate: None,
+            chosen_run_as: RunAs::default(),
             files_pieces_with: None,
         };
         let reviewer = review(&at, &given, &judge_changes);
+        assert!(
+            reviewer.asks_what_else,
+            "Ask a reviewer that refuses a change for everything else it would refuse"
+        );
         let current = arm::named(None).map_err(wf::anyhow::Error::msg)?;
+        let key = at.key();
         let asks = |task| {
             current.ask(Session {
                 unit: UnitId(1),
@@ -447,12 +601,14 @@ mod tests {
                 task,
                 picked_worker: None,
                 issue: issue.clone(),
+                pictures: &[],
                 corrections: None,
                 previous: None,
                 guides_called_for: &[],
+                plans: None,
             })
         };
-        let observed = Observed::begin(&check(), Path::new("/made/up/tree"));
+        let observed = Observed::begin(check().command.join(" "), Path::new("/made/up/tree"));
         let opened = |red_base: &RedBase, usage| {
             pull_request(
                 Reported {
@@ -463,8 +619,8 @@ mod tests {
                 },
                 &observed,
                 &at.repo,
-                red_base,
-                asks(Task::Fix),
+                &Gate::whole(gate(red_base), red_base),
+                asks(Task::Fix { issue: &key }),
                 reviewer.clone(),
             )
         };
@@ -544,6 +700,8 @@ mod tests {
             "Leave worker unset so every session gets the model CLAUDE_MODEL pins"
         );
         assert_eq!(pr.fix.may_start, initial.may_start);
+        assert_eq!(pr.fix.may_prove, initial.may_prove);
+        assert!(initial.may_prove.iter().any(|run| run.name == "test"));
         assert!(initial.may_start.iter().any(|job| job.name == "build"));
         assert_eq!(
             pr.merges,

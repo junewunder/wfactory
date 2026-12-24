@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::ops::AddAssign;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -22,6 +22,8 @@ pub struct Trial {
     pub sessions: Vec<String>,
     pub started: Timestamp,
     pub ended: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for_room_ms: Option<i64>,
     pub ending: Ending,
     pub verdict: Verdict,
     #[serde(default, skip_serializing_if = "Usage::is_unreported")]
@@ -98,6 +100,14 @@ impl std::fmt::Display for FrictionCount {
 impl Trial {
     pub fn friction_count(&self) -> FrictionCount {
         FrictionCount::deserialize(&self.facts).unwrap_or(FrictionCount::UNKNOWN)
+    }
+
+    pub fn waited_for_room(&self) -> Option<SignedDuration> {
+        self.waited_for_room_ms.map(SignedDuration::from_millis)
+    }
+
+    pub fn worked(&self) -> SignedDuration {
+        self.ended.duration_since(self.started) - self.waited_for_room().unwrap_or_default()
     }
 
     pub fn has_a_model_worker(&self) -> bool {

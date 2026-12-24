@@ -1,8 +1,8 @@
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, JobTarget, Outcome, Run, RunCheck, Said, SessionTool,
-    SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
+    Ask, Check, Checkout, Cx, Factory, JobTarget, Outcome, Run, RunCheck, Said, Script,
+    SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
@@ -14,6 +14,12 @@ pub const NOTES: &str = "notes";
 pub const NOTES_WITHOUT_JOBS: &str = "notes-without-jobs";
 pub const SAYS_DONE: &str = "says_done";
 pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
+pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
+pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
+pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
+pub const RUN_TESTS: &str = "run_tests";
+pub const STARTS_NOTHING: &str = "starts_nothing";
+pub const PREPARED: &str = "prepared.txt";
 pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
@@ -68,6 +74,20 @@ fn main() -> ExitCode {
             description: String::from("a file in the work tree"),
             args: file_in,
         });
+    let factory = match std::env::var(WORKER_ENV) {
+        Ok(command) => factory.env(WORKER_ENV, &command).worker(Script {
+            command: vec![command],
+        }),
+        Err(_) => factory,
+    };
+    let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
+        Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
+    let factory = match std::env::var_os(PULLS_ENV) {
+        Some(_) => pulls::register(factory),
+        None => factory,
+    };
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
         factory
             .tool(SessionTool {
@@ -76,10 +96,29 @@ fn main() -> ExitCode {
                 input_schema: json!({ "type": "object" }),
                 call: ToolFn::Anywhere(count_words),
             })
-            .main()
+            .main(wf::revision!())
     } else {
-        factory.main()
+        factory.main(wf::revision!())
     }
+}
+
+fn proves_new_tests(factory: Factory) -> Factory {
+    let runs = |name: &str, program: &str| RunCheck {
+        command: vec![program.to_owned()],
+        ..shell_check(name, "")
+    };
+    factory
+        .owner_check(runs(RUN_TESTS, "sh"))
+        .owner_check(runs(STARTS_NOTHING, "no-such-program"))
+        .job_target(JobTarget {
+            job: String::from(RUN_TESTS),
+            description: String::from("the script that runs the tests"),
+            args: file_in,
+        })
+        .prepare(|made| {
+            std::fs::write(made.tree.join(PREPARED), "prepared").map_err(|error| error.to_string())
+        })
+        .proves_new_tests()
 }
 
 fn file_in(root: &std::path::Path, target: &str) -> Result<Vec<String>, String> {
@@ -107,7 +146,10 @@ fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
 }
 
 fn says_done() -> RunCheck {
-    shell_check(SAYS_DONE, "grep -q done notes.txt")
+    shell_check(
+        SAYS_DONE,
+        r#"grep -q done notes.txt || { echo "notes.txt does not say done, only: $(cat notes.txt)"; exit 1; }"#,
+    )
 }
 
 fn shell_check(name: &str, script: &str) -> RunCheck {
@@ -133,11 +175,11 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 "Write the word done into notes.txt.\n\n{}{feedback}",
                 unit.body
             ),
+            may_run: vec![says_done()],
             time_limit: SignedDuration::from_mins(15),
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
-            may_run: vec![says_done()],
             may_start: match unit.kind.as_str() {
                 NOTES_WITHOUT_JOBS => Vec::new(),
                 _ => vec![shell_run(
@@ -146,6 +188,7 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                     SignedDuration::from_mins(1),
                 )],
             },
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,
@@ -175,10 +218,7 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                 });
             }
             Verdict::Fail(findings) => {
-                feedback = format!(
-                    "\n\nThe last try did not pass: the check {} failed ({}).",
-                    findings.check, findings.why
-                );
+                feedback = format!("\n\nThe last try did not pass: {findings}");
             }
             Verdict::NoVerdict { check, why } => {
                 return Ok(Outcome::HandedBack {

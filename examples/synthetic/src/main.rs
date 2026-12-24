@@ -52,10 +52,12 @@ fn parse_time(text: &str) -> Result<Duration, String> {
 }
 
 fn main() -> ExitCode {
+    let revision = wf::revision!();
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_none_or(|first| first != REHEARSE) {
-        return factory().main();
+        return factory().main(revision);
     }
+    revision.names_this_program();
     match rehearse(&Rehearse::parse_from(args)) {
         Ok(code) => code,
         Err(error) => {
@@ -93,7 +95,7 @@ fn factory() -> Factory {
     let factory = Factory::new("synthetic-factory")
         .gh(Gh {
             program: PathBuf::from(gh.as_deref().unwrap_or("gh")),
-            ..Gh::default()
+            ..Gh::on(wf::SystemClock)
         })
         .pull_requests(LONG_ENOUGH_TO_ASK_GH_SEVERAL_TIMES)
         .looks_at_jobs_every(LOOK)
@@ -198,6 +200,7 @@ fn land_the_change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         slots: Vec::new(),
         may_run: Vec::new(),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,

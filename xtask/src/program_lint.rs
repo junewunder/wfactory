@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
+
+use crate::files;
+
 pub const SETTERS: [&str; 3] = ["from_mode(", "set_mode(", ".mode("];
 
 pub const ALWAYS_FOUND: [&str; 2] = ["\"chmod\"", "set_executable("];
@@ -107,7 +111,7 @@ pub fn is_test_file(relative: &Path) -> bool {
         || relative.file_stem().is_some_and(|stem| stem == "tests")
 }
 
-fn is_crate_or_example(relative: &Path) -> bool {
+pub fn is_crate_or_example(relative: &Path) -> bool {
     matches!(
         relative
             .components()
@@ -133,6 +137,18 @@ pub fn scan(root: &Path, files: &[PathBuf]) -> anyhow::Result<Vec<WrittenAt>> {
         }
     }
     Ok(found)
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "rs")?;
+    let found = scan(root, &files)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for written in &found {
+        eprintln!("{}:{}", written.path.display(), written.line);
+    }
+    bail!(MESSAGE)
 }
 
 #[cfg(test)]

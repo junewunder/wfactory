@@ -1,0 +1,3 @@
+What changed: `Ask` has a new field `may_prove`: the commands the tool `new_tests` may run for a lane's session. With none, the session is not offered the tool. A session that merges a conflict in a pull request is not offered it either.
+
+What to do: Add `may_prove: Vec::new()` where the factory writes out an `Ask`. To offer the tool, name a command there that runs the tests and goes on after a failure, such as `cargo test --no-fail-fast`, and give `Factory::job_target` its name if it needs a target.

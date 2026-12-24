@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use wait_timeout::ChildExt;
 
+use crate::logged::logged_call;
+
 #[expect(
     clippy::disallowed_methods,
     reason = "how long a call to the OS took is measured around the call, on the monotonic clock"
@@ -54,11 +56,17 @@ impl From<RunError> for crate::ForgetError {
     }
 }
 
+impl From<RunError> for crate::Unreachable {
+    fn from(error: RunError) -> crate::Unreachable {
+        crate::Unreachable { why: error.why() }
+    }
+}
+
 pub fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
     let began = call_began();
     let ran = run_within(program, args, limit);
     let took = began.elapsed();
-    let command = || format!("{} {}", program.display(), shown_args(args));
+    let command = || logged_call(program, args);
     let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
     match &ran {
         Err(error) => tracing::warn!(
@@ -92,7 +100,7 @@ pub fn version_of(program: &Path, limit: Duration) -> Result<Ran, RunError> {
 }
 
 fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {
-    let shown = || format!("{} {}", program.display(), shown_args(args));
+    let shown = || logged_call(program, args);
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -148,13 +156,6 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
         }
     }
     receiver
-}
-
-fn shown_args(args: &[OsString]) -> String {
-    args.iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]
@@ -255,6 +256,29 @@ mod tests {
     fn a_command_that_changes_something_writes_its_row_even_when_it_succeeds() {
         let rows = logged_running("exit 0", &["--user", "stop", "--no-block", "wf-x.service"]);
         assert_eq!(rows.len(), 1, "{rows:?}");
+    }
+
+    #[test]
+    fn a_long_argument_is_cut_in_the_row_of_a_call_that_worked_and_of_one_that_could_not_run() {
+        let prompt = "Greet the world. ".repeat(4_000);
+        let args = ["--unit", "wf-x", "--", "claude", &prompt, "--model", "opus"];
+        let worked = logged_running("exit 0", &args);
+        let logged = Logged::default();
+        let subscriber = Registry::default().with(logged.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            let _ = run(
+                "/nonexistent/systemd-run".as_ref(),
+                &args,
+                Duration::from_secs(5),
+            );
+        });
+        let failed = logged.0.lock().unwrap().clone();
+        for rows in [worked, failed] {
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert!(rows[0].len() < 1_000, "{rows:?}");
+            assert!(rows[0].contains(") --model opus"), "{rows:?}");
+        }
     }
 
     #[test]

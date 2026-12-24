@@ -1,10 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod newer_build;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
+use newer_build::MovedStore;
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const SESSION: &str = "a-session";
@@ -71,7 +75,7 @@ impl Factory {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, &self.root);
         command
             .args(args)
             .current_dir(&self.root)
@@ -227,7 +231,7 @@ fn mcp_in(dir: &Path, session: Option<&str>) -> Mcp {
 }
 
 fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
-    let mut command = Command::new(FACTORY);
+    let mut command = command_in_world(FACTORY, dir);
     command
         .arg("mcp")
         .current_dir(dir)
@@ -421,6 +425,8 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "count_lines",
             "count_words",
             "show_file",
+            "needed_checks",
+            "verified",
             "github_read"
         ]
     );
@@ -461,6 +467,11 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
     assert!(
         text.ends_with("run_check's check is one of: says_done"),
         "a session holding a unit keeps that unit's checks: {text}"
+    );
+    let (refused, text) = mcp.call("needed_checks", json!({}));
+    assert!(
+        refused && text.contains(&format!("the session is working unit {id} ")),
+        "{text}"
     );
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "claimed");
@@ -563,6 +574,45 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
         "{text}"
     );
     assert_eq!(Checkout::of(&checkout), before);
+}
+
+#[test]
+fn a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed() {
+    let factory = Factory::new();
+    let id = factory.add_notes();
+    let scripted = factory.root.parent().unwrap().join("scripted");
+    std::fs::create_dir_all(&scripted).unwrap();
+    let worker = scripted.join("worker");
+    os::write_program(
+        &worker,
+        r#"#!/bin/bash
+set -eu
+root=$(dirname "$0")
+if [ -e "$root/first" ]; then
+  asked=second wrote=done
+else
+  asked=first wrote=almost
+fi
+cp "$WF_PROMPT_FILE" "$root/$asked"
+echo "$wrote" > notes.txt
+eval "$WF_SUBMIT --outcome done --report 'wrote $wrote'"
+"#,
+    )
+    .unwrap();
+
+    let worked = factory
+        .command(&["lane", "--name", "a", "--until-empty"])
+        .env("TOOL_FACTORY_WORKER", &worker)
+        .output()
+        .unwrap();
+
+    assert!(worked.status.success(), "{worked:?}");
+    assert_eq!(factory.unit(id)["state"], "done", "{worked:?}");
+    assert_eq!(factory.origin_notes(), "done");
+    let asked = |session: &str| std::fs::read_to_string(scripted.join(session)).unwrap();
+    let printed = "\nnotes.txt does not say done, only: almost\n";
+    assert!(!asked("first").contains(printed), "{}", asked("first"));
+    assert!(asked("second").contains(printed), "{}", asked("second"));
 }
 
 fn job_started(started: &str) -> i64 {
@@ -1156,6 +1206,7 @@ fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under
     let factory = Factory::new();
     let checkout = factory.session_checkout("session");
     let config = factory.root.parent().unwrap().join("claude");
+    let token = format!("ghp_{}", "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5");
     take_and_land_notes(
         &factory,
         &[
@@ -1170,7 +1221,11 @@ fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under
                 &[
                     ("Bash", json!({"command": "git log"}), before_take),
                     ("mcp__wf__take", json!({}), before_take),
-                    ("Bash", json!({"command": "cat notes.txt"}), after_take),
+                    (
+                        "Bash",
+                        json!({"command": format!("cat notes.txt # {token} read")}),
+                        after_take,
+                    ),
                     ("Edit", json!({"file_path": "notes.txt"}), after_take),
                     ("mcp__wf__submit", json!({"outcome": "done"}), after_take),
                 ],
@@ -1196,6 +1251,13 @@ fn a_claude_code_sessions_calls_while_it_held_the_unit_count_in_the_report_under
             {"tool": "Edit", "session": SESSION},
             {"tool": "mcp__wf__submit", "session": SESSION},
         ])
+    );
+    assert_eq!(
+        logged(
+            &factory,
+            "SELECT json_extract(fields, '$.input') AS ran FROM event WHERE name = 'session.tool' AND json_extract(fields, '$.tool') = 'Bash'",
+        ),
+        json!([{"ran": "cat notes.txt # (hidden) read"}])
     );
 }
 
@@ -1465,6 +1527,47 @@ fn a_unit_held_when_a_server_ends_leaves_its_calls_to_the_submit_through_the_nex
     assert_eq!(
         sessions_and_calls_by_kind(&session.factory),
         json!([["notes", 1, 2], ["owner-session", 1, 2]])
+    );
+}
+
+#[test]
+fn a_unit_held_when_the_store_moves_stays_the_sessions_and_its_next_submit_lands_it() {
+    let mut session = ClaudeSession::new();
+    let id = session.factory.add_notes();
+    let mut mcp = session.server();
+    session.runs("git log");
+    let tree = session.takes(&mut mcp, id);
+    session.runs("cat notes.txt");
+    let store = MovedStore::of(&session.factory.root.join(".wf"));
+    store.has_a_newer_build();
+    store.moves();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        mcp.child.try_wait().unwrap().is_none(),
+        "the server stays up while its unit's program finds the store moved"
+    );
+    commit_notes(&tree, "done\n");
+    session.calls("mcp__wf__submit", json!({"outcome": "done"}));
+    mcp.next_id += 1;
+    let submit = json!({"name": "submit", "arguments": {"outcome": "done", "report": "wrote done", "wait_seconds": 120}});
+    mcp.send(
+        &json!({"jsonrpc": "2.0", "id": mcp.next_id, "method": "tools/call", "params": submit}),
+    );
+    let mut lines = [String::new(), String::new()];
+    for line in &mut lines {
+        mcp.stdout.read_line(line).unwrap();
+    }
+    assert!(
+        lines[0].contains("notifications/tools/list_changed"),
+        "{lines:?}"
+    );
+    assert!(lines[1].contains("landed"), "{lines:?}");
+    assert_eq!(session.factory.unit(id)["state"], "done");
+    mcp.end();
+    assert_eq!(
+        sessions_and_calls_by_kind(&session.factory),
+        json!([["notes", 1, 2], ["owner-session", 1, 2]]),
+        "each call is counted once, by the server before the move or the one after it"
     );
 }
 

@@ -1,10 +1,11 @@
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
+use strum::IntoEnumIterator;
 
 use crate::files::Filed;
 use crate::id::OfAdoptions;
-use crate::{AdoptionId, Id};
+use crate::{AdoptionId, Goal, Id, Pinned, Rewording};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,8 +14,12 @@ pub struct Adoption {
     pub title: String,
     pub replaces: String,
     pub evidence: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Goal>,
     pub reopen_when: String,
     pub scope: Vec<Scope>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewords: Vec<Rewording>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_arm: Option<DefaultArm>,
 }
@@ -57,7 +62,7 @@ impl Adoption {
         [
             ("title", blank(&self.title)),
             ("replaces", blank(&self.replaces)),
-            ("evidence", self.evidence.is_empty()),
+            ("evidence", self.evidence.is_empty() && self.issue.is_none()),
             ("reopen_when", blank(&self.reopen_when)),
             (
                 "scope",
@@ -68,6 +73,10 @@ impl Adoption {
                 self.scope
                     .iter()
                     .any(|scope| scope.text.as_deref().is_some_and(blank)),
+            ),
+            (
+                "rewords fingerprints",
+                self.rewords.iter().any(Rewording::is_blank),
             ),
             (
                 "default_arm.fingerprint_before",
@@ -82,9 +91,26 @@ impl Adoption {
         .filter_map(|(field, unstated)| unstated.then_some(field))
         .collect()
     }
+
+    pub(crate) fn beyond_its_issue(&self) -> impl Iterator<Item = &Scope> {
+        let rests_on_an_issue_alone = self.issue.is_some() && self.evidence.is_empty();
+        self.scope
+            .iter()
+            .filter(move |scope| rests_on_an_issue_alone && !scope.is_pinned())
+    }
 }
 
 impl Scope {
+    fn is_pinned(&self) -> bool {
+        Pinned::iter().any(|text| text.path() == self.path)
+    }
+
+    pub(crate) fn removes(&self, path: &str) -> bool {
+        self.text.is_none()
+            && !self.path.trim().is_empty()
+            && Path::new(path).starts_with(&self.path)
+    }
+
     pub(crate) fn is_from_the_root(&self) -> bool {
         let names: Vec<_> = Path::new(&self.path)
             .components()

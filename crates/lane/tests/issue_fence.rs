@@ -218,7 +218,7 @@ fn claim_commit(dir: &Path, number: u64, on: &str, at: Timestamp) -> String {
 
 fn fenced_claim_without_a_push(harness: &Harness, number: u64) -> (Claim, String) {
     let claim = claim_commit(&harness.root, number, "origin/main", harness.clock.now());
-    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let issues = Issues::new(&Gh::on(harness.clock.clone()), &harness.root, REPO);
     let outside: Outside = issues.outside(&issue(number), ISSUE_KIND);
     let claimed = Tracker::new(&mut harness.store())
         .claim_outside_fenced(
@@ -1459,7 +1459,7 @@ fn first_only_kind(gh: &Gh, numbers: &[u64]) -> LaneKind {
 }
 
 fn unfenced_unit_handed_back(harness: &Harness, number: u64) -> Claim {
-    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let issues = Issues::new(&Gh::on(harness.clock.clone()), &harness.root, REPO);
     let claim = Tracker::new(&mut harness.store())
         .claim_outside(
             "lane",
@@ -2091,7 +2091,7 @@ fn commit_dated(
 }
 
 fn fenced_on(harness: &Harness, number: u64, claim: &str) -> Claim {
-    let issues = Issues::new(&Gh::default(), &harness.root, REPO);
+    let issues = Issues::new(&Gh::on(harness.clock.clone()), &harness.root, REPO);
     Tracker::new(&mut harness.store())
         .claim_outside_fenced(
             "lane",
@@ -2811,12 +2811,14 @@ fn idle_for(
     stretch: SignedDuration,
     on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
 ) {
-    idle_capped(harness, fake, stretch, u32::MAX, on_sleep);
+    let kind = listing_kind(&fake.gh());
+    idle_in(harness, fake, kind, stretch, u32::MAX, on_sleep);
 }
 
-fn idle_capped(
+fn idle_in(
     harness: &Harness,
     fake: &FakeGh,
+    kind: LaneKind,
     stretch: SignedDuration,
     queue_cap: u32,
     on_sleep: impl Fn(SignedDuration) + Send + Sync + 'static,
@@ -2837,8 +2839,8 @@ fn idle_capped(
         let mut setup = harness.setup(&mut store, &harness.worker);
         setup.repo = machine.repo();
         setup.state_dir = machine.state_dir.clone();
-        setup.settings.gh = gh.clone();
-        setup.kind = Some(listing_kind(&gh));
+        setup.settings.gh = gh;
+        setup.kind = Some(kind);
         setup.settings.queue_cap = queue_cap;
         lane::work(&mut setup, &just_works(), Mode::Forever { idle: IDLE })
     }));
@@ -2936,19 +2938,216 @@ fn a_lane_idling_beside_an_issue_held_elsewhere_looks_at_it_once_in_the_minute()
     assert_eq!(fake.called("issue view 1"), 1);
 }
 
+fn fill_the_landing_queue(harness: &Harness) -> Vec<UnitId> {
+    let now = harness.clock.now();
+    let commit = support::remote_head(harness);
+    let mut store = harness.store();
+    (0..tracker::DEFAULT_QUEUE_CAP)
+        .map(|_| {
+            let id = Tracker::new(&mut store)
+                .add("land it", "", "elsewhere", now)
+                .unwrap();
+            let claim = Tracker::new(&mut store)
+                .with_only_units(Some(&[id]))
+                .claim("other", TTL, now)
+                .unwrap()
+                .unwrap();
+            Tracker::new(&mut store)
+                .hand_off(
+                    id,
+                    claim.attempt,
+                    &tracker::HandOff {
+                        commit: commit.clone(),
+                        base: commit.clone(),
+                        checked: serde_json::json!({}),
+                        checks: serde_json::json!([]),
+                        scope: None,
+                    },
+                    now,
+                )
+                .unwrap();
+            id
+        })
+        .collect()
+}
+
+fn queue_locally(harness: &Harness, number: u64) {
+    Tracker::new(&mut harness.store())
+        .ensure_outside(
+            &key(number),
+            &tracker::NewUnit {
+                title: "queued by hand",
+                kind: ISSUE_KIND,
+                ..tracker::NewUnit::default()
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+}
+
+fn claims_or_reaches_the_remote(git_args: &str) -> bool {
+    ["commit-tree", "fetch", "ls-remote", "push"]
+        .iter()
+        .any(|verb| git_args.contains(verb))
+}
+
+fn looks_with_a_full_queue(kind: LaneKind, harness: &Harness, fake: &FakeGh) {
+    let name = kind.name().to_owned();
+    let waiting = fill_the_landing_queue(harness);
+    let started = harness.clock.now();
+    let full_for = SignedDuration::from_secs(30);
+    let calls = fake.state.join("calls");
+    let calls_so_far = move || std::fs::read_to_string(&calls).unwrap_or_default();
+    let before = calls_so_far();
+    let capture = support::Capture::default();
+    let logged = capture.clone();
+    let while_full = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::clone(&while_full);
+    let db = harness.db.clone();
+    support::captured_by(&capture, || {
+        idle_in(
+            harness,
+            fake,
+            kind,
+            SignedDuration::from_mins(1),
+            tracker::DEFAULT_QUEUE_CAP,
+            move |since| {
+                let mut seen = seen.lock().unwrap();
+                if seen.is_some() || since < full_for {
+                    return;
+                }
+                let mut store = Store::open(&db, Uuid::from_u128(support::STORE_ID)).unwrap();
+                Tracker::new(&mut store)
+                    .park(waiting[0], "out of the way", started + since)
+                    .unwrap();
+                *seen = Some((
+                    since,
+                    calls_so_far(),
+                    logged.named("git.run"),
+                    logged.named("lane.queue_full"),
+                ));
+            },
+        );
+    });
+    let (freed, calls, git, full) = while_full.lock().unwrap().take().unwrap();
+    assert_eq!(calls, before, "{name}: a full queue asks GitHub nothing");
+    let git: Vec<&String> = git
+        .iter()
+        .map(|run| &run["args"])
+        .filter(|args| claims_or_reaches_the_remote(args))
+        .collect();
+    assert!(git.is_empty(), "{name}: {git:?}");
+    assert!(full.len() >= 5, "{name}: one per look: {full:?}");
+    let held = format!("{} candidates for the lander", tracker::DEFAULT_QUEUE_CAP);
+    assert!(
+        full.iter().all(|full| full["waits"].contains(&held)),
+        "{name}: {full:?}"
+    );
+    let taken = Machine::first(harness).unit_under(2).unwrap();
+    assert_eq!(taken.state, State::Done, "{name}");
+    let claimed = support::claimed_at(harness, taken.id)[0].duration_since(started);
+    assert!(
+        claimed <= freed + IDLE,
+        "{name}: a place was free after {freed:?}, and the issue was claimed after {claimed:?}"
+    );
+    assert!(
+        capture
+            .named("git.run")
+            .iter()
+            .any(|run| run["args"].contains("commit-tree")),
+        "{name}: the claim commit is made once there is a place"
+    );
+}
+
 #[test]
-fn a_lane_with_a_full_queue_keeps_looking_at_a_takeable_issue_listed_after_one_held_elsewhere() {
+fn a_lane_whose_landing_queue_is_full_looks_at_no_issue_until_a_place_is_free() {
+    let queued_here = LaneKind::queue;
+    let from_a_ready_queue = || LaneKind::issues("ready issues", READY_QUEUE);
+    for kind in [None, Some(from_a_ready_queue()), Some(queued_here())] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        hand_run_pull_request(&harness, &fake, 1);
+        ready_on_github(&fake, &[1, 2], &[], &[]);
+        let kind = kind.unwrap_or_else(|| listing_kind(&fake.gh()));
+        if kind.name() == lane::QUEUE_KIND {
+            queue_locally(&harness, 2);
+        }
+        looks_with_a_full_queue(kind, &harness, &fake);
+    }
+}
+
+#[test]
+fn a_lane_for_queued_units_with_nothing_queued_stops_beside_a_full_landing_queue() {
+    let harness = Harness::new();
+    fill_the_landing_queue(&harness);
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.kind = Some(LaneKind::queue());
+    let (settled, capture) =
+        support::captured(|| lane::work(&mut setup, &just_works(), Mode::UntilEmpty).unwrap());
+    assert!(settled.is_empty(), "{settled:?}");
+    assert!(capture.named("lane.queue_full").is_empty());
+}
+
+#[test]
+fn a_lane_that_loses_the_last_place_during_its_look_claims_nothing() {
+    let harness = std::rc::Rc::new(Harness::new());
+    let fake = FakeGh::new(&harness);
+    list_on_github(&fake, &[1, 2]);
+    harness.plan(SessionPlan::done("hello, world"));
+    let gh = fake.gh();
+    let other_lane = {
+        let harness = std::rc::Rc::clone(&harness);
+        let gh = gh.clone();
+        move || {
+            let mut store = harness.store();
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            setup.settings.holder = String::from("other-lane");
+            setup.settings.gh = gh.clone();
+            setup.settings.queue_cap = 1;
+            setup.kind = Some(listing_kind(&gh));
+            let programs = Programs::new().with(ISSUE_KIND, support::fix_and_hand_off);
+            lane::work(&mut setup, &programs, Mode::Once).unwrap()
+        }
+    };
+    let raced = std::cell::Cell::new(false);
+    let kind = LaneKind::new("issues", move |take| {
+        if !raced.replace(true) {
+            let settled = other_lane();
+            assert!(
+                matches!(settled[0].ended, Ok(Outcome::HandedOff(_))),
+                "{settled:?}"
+            );
+        }
+        listing_kind(&gh).take(take)
+    });
+    let ((), capture) = support::captured(|| {
+        idle_in(
+            &harness,
+            &fake,
+            kind,
+            SignedDuration::from_mins(1),
+            1,
+            |_| {},
+        );
+    });
+    let machine = Machine::first(&harness);
+    assert_eq!(machine.unit_under(1).unwrap().state, State::ReadyToLand);
+    assert_eq!(machine.unit_under(2), None);
+    assert!(!capture.named("lane.queue_full").is_empty());
+}
+
+#[test]
+fn an_owner_takes_an_issue_by_key_while_the_landing_queue_is_full() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
-    hand_run_pull_request(&harness, &fake, 1);
-    list_on_github(&fake, &[1, 2]);
-    idle_capped(&harness, &fake, SignedDuration::from_mins(1), 0, |_| {});
-    assert_eq!(fake.called("issue view 1"), 1);
-    assert!(
-        fake.called("issue view 2") >= 10,
-        "issue 2 waits on the queue, not on another machine: {}",
-        fake.called("issue view 2")
-    );
+    let machine = Machine::first(&harness);
+    fill_the_landing_queue(&harness);
+    let claim = machine
+        .take(&fake.gh(), 2, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.key, Some(key(2)));
 }
 
 #[test]
@@ -3048,7 +3247,13 @@ fn tidy_drafts(harness: &Harness, gh: &Gh) {
 
 #[test]
 fn a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit() {
-    let harness = Harness::new();
+    for start in support::long_ago_and_far_ahead() {
+        a_refused_close_waits_out_the_shared_rate_limit_from(start);
+    }
+}
+
+fn a_refused_close_waits_out_the_shared_rate_limit_from(start: Timestamp) {
+    let harness = Harness::at(start);
     let fake = FakeGh::new(&harness);
     let machine = Machine::first(&harness);
     let mut gh = fake.shared();
@@ -3071,9 +3276,13 @@ fn a_refused_close_survives_setting_aside_and_waits_out_the_shared_rate_limit() 
     );
     let calls = fake.called("");
     std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
-    tidy_drafts(&harness, &gh);
+    let ((), log) = support::captured(|| tidy_drafts(&harness, &gh));
     assert_eq!(fake.called(""), calls, "wait while the machine backs off");
-    std::fs::remove_file(fake.state.join("github.json")).unwrap();
+    let tried = log.named("fence.not_closed");
+    assert!(tried.is_empty(), "try no close from {start}: {tried:?}");
+    harness
+        .clock
+        .advance(SignedDuration::try_from(lane::FIRST_WAIT).unwrap());
     tidy_drafts(&harness, &gh);
     assert_eq!(
         fake.pr_file(1, "state"),
@@ -3578,7 +3787,7 @@ fn an_issue_written_or_edited_by_an_account_the_factory_does_not_read_is_held_ba
 }
 
 #[test]
-fn a_listing_to_show_leaves_out_the_titles_and_bodies_other_accounts_wrote() {
+fn a_listing_to_show_leaves_out_every_body_and_the_titles_other_accounts_wrote() {
     for (words_from, kept) in [
         (WordsFrom::SignedInAccount, vec![61]),
         (WordsFrom::Nobody, vec![61]),
@@ -3591,12 +3800,12 @@ fn a_listing_to_show_leaves_out_the_titles_and_bodies_other_accounts_wrote() {
         let listing = queue.listed_to_show(&issues, SignedDuration::ZERO).unwrap();
         assert_eq!(listing.issues.len(), 3);
         for shown in listing.issues {
-            let Issue { title, body, .. } = issue(shown.number);
             let expected = match kept.contains(&shown.number) {
-                true => (title, body),
-                false => (String::from(lane::TITLE_LEFT_OUT), String::new()),
+                true => issue(shown.number).title,
+                false => String::from(lane::TITLE_LEFT_OUT),
             };
-            assert_eq!((shown.title, shown.body), expected, "{words_from:?}");
+            assert_eq!(shown.title, expected, "{words_from:?}");
+            assert_eq!(shown.body, "", "status shows no body");
         }
     }
 }
@@ -3706,6 +3915,8 @@ fn an_owner_takes_a_held_issue_by_key() {
 #[test]
 fn a_hook_that_fails_holds_nothing_and_says_so_in_the_log() {
     let held = HeldQueue::new("broken");
+    let listing = listed(&held).unwrap();
+    assert!(listing.holds_failed && listing.factory_holds.is_empty());
     let (worked, log) =
         support::captured(|| [held.work_once(), held.work_once(), held.work_once()]);
     assert_eq!(worked, [1, 1, 1]);
@@ -3738,7 +3949,7 @@ fn import_blocker_graph(
     blocker: u64,
     dependent: u64,
 ) -> (UnitId, UnitId) {
-    let issues = Issues::new(&Gh::default(), &machine.root, REPO);
+    let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), &machine.root, REPO);
     let mut store = machine.store();
     let mut tracker = Tracker::new(&mut store);
     let mut import = |number: u64, needs: &[tracker::On], labels: &[String]| {
@@ -4184,12 +4395,200 @@ fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
     let now = harness.clock.now();
     let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
     ready_on_github(&fake, &full, &[], &[500]);
+    created_in_order(&fake, &full);
     prioritized(&machine, 500, 10, now);
     prioritized(&machine, 501, 20, now);
     assert_eq!(
         taken_in_order(&harness, &fake.gh()),
         [key(500), key(1), key(2)],
         "#501 cannot be read on GitHub and keeps no other issue back"
+    );
+}
+
+fn ready_by_second(fake: &FakeGh, created: &[(u64, i64)], free: &[u64]) {
+    let numbers: Vec<u64> = created.iter().map(|(number, _)| *number).collect();
+    let blocked: Vec<u64> = numbers
+        .iter()
+        .copied()
+        .filter(|number| !free.contains(number))
+        .collect();
+    ready_on_github(fake, &numbers, &blocked, &[]);
+    write_by_second(fake, created);
+}
+
+fn created_in_order(fake: &FakeGh, numbers: &[u64]) {
+    let created: Vec<(u64, i64)> = numbers.iter().copied().zip(1..).collect();
+    write_by_second(fake, &created);
+}
+
+fn write_by_second(fake: &FakeGh, created: &[(u64, i64)]) {
+    let rows: String = created
+        .iter()
+        .map(|(number, second)| {
+            let created = Timestamp::from_second(1_700_000_000 + second).unwrap();
+            let mut row = serde_json::json!(issue(*number));
+            row["createdAt"] = serde_json::json!(created);
+            format!("{created}\t{row}\n")
+        })
+        .collect();
+    std::fs::write(fake.state.join("issues-by-second"), rows).unwrap();
+}
+
+fn one_a_second(last: u64) -> Vec<(u64, i64)> {
+    (1..=last).zip(1..).collect()
+}
+
+fn works_ready_once(harness: &Harness, gh: &Gh) -> Vec<Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh.clone();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    lane::work(&mut setup, &just_works(), Mode::Once).unwrap()
+}
+
+fn shown_from(harness: &Harness, gh: &Gh) -> lane::Listing {
+    let issues = Issues::new(gh, &harness.root, REPO);
+    READY_QUEUE
+        .listed_to_show(&issues, SignedDuration::from_mins(5))
+        .unwrap()
+}
+
+#[test]
+fn a_lane_reads_on_only_until_a_page_gives_it_an_issue_to_take() {
+    for (open, free, pages) in [
+        (101, vec![101], 2),
+        (250, vec![7, 250], 1),
+        (250, vec![150, 250], 2),
+        (1200, vec![1200], 13),
+        (250, vec![], 3),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_by_second(&fake, &one_a_second(open), &free);
+        let settled = works_ready_once(&harness, &fake.gh());
+        assert_eq!(settled.len(), free.len().min(1), "{settled:?}");
+        if let Some(first) = free.first() {
+            let taken = Machine::first(&harness).unit_under(*first).unwrap();
+            assert_eq!(taken.state, State::Done);
+        }
+        assert_eq!(
+            fake.called("issue list"),
+            pages,
+            "{open} open issues, of which {free:?} are free"
+        );
+        let calls = fake.calls();
+        let mut listings = calls.iter().filter(|call| call.starts_with("issue list"));
+        assert!(
+            listings.all(|call| call.contains("--limit 100 ")),
+            "ask for a hundred at a time: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn issues_created_in_one_second_across_a_page_edge_are_listed_once_each() {
+    let at_the_edge = |number: u64| if number < 99 { number as i64 } else { 99 };
+    for (open, second) in [
+        (103, &at_the_edge as &dyn Fn(u64) -> i64),
+        (100, &at_the_edge),
+        (350, &|_| 1),
+        (450, &|number| (number / 150) as i64),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let created: Vec<(u64, i64)> = (1..=open).map(|number| (number, second(number))).collect();
+        ready_by_second(&fake, &created, &[open]);
+        let listing = shown_from(&harness, &fake.gh());
+        let mut numbers: Vec<u64> = listing.issues.iter().map(|issue| issue.number).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=open).collect::<Vec<_>>());
+        assert!(listing.complete);
+        assert_eq!(works_ready_once(&harness, &fake.gh()).len(), 1);
+    }
+}
+
+#[test]
+fn lanes_and_status_share_every_page_until_the_page_before_it_ends_elsewhere() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_by_second(&fake, &one_a_second(250), &[]);
+    let together = Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                together.wait();
+                assert_eq!(shown_from(&harness, &fake.shared()).issues.len(), 250);
+            });
+        }
+    });
+    assert!(works_ready_once(&harness, &fake.shared()).is_empty());
+    assert_eq!(fake.called("issue list"), 3, "ask once for each page");
+
+    let first_page = std::fs::read_dir(&fake.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.to_string_lossy().ends_with(".json")
+                && std::fs::read_to_string(path)
+                    .unwrap()
+                    .contains(r#""number":1,"#)
+        })
+        .unwrap();
+    std::fs::remove_file(first_page).unwrap();
+    let without_the_first: Vec<(u64, i64)> = one_a_second(250).split_off(1);
+    ready_by_second(&fake, &without_the_first, &[]);
+    let listing = shown_from(&harness, &fake.shared());
+    assert_eq!(
+        listing.issues.len(),
+        249,
+        "no issue at the moved edge is lost"
+    );
+    assert_eq!(fake.called("issue list"), 6);
+}
+
+#[test]
+fn a_lane_whose_next_page_fails_looks_again_at_its_next_poll() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_by_second(&fake, &one_a_second(101), &[1, 101]);
+    hand_run_pull_request(&harness, &fake, 1);
+    let refusal = fake.state.join("refuse_further_pages");
+    std::fs::write(&refusal, "the search broke\n").unwrap();
+    let issues = Issues::new(&fake.gh(), &harness.root, REPO);
+    let shown = READY_QUEUE.listed_to_show(&issues, SignedDuration::ZERO);
+    assert!(shown.is_err(), "status calls no partial list the whole one");
+    let machine = Machine::first(&harness);
+    idle_in(
+        &harness,
+        &fake,
+        LaneKind::issues("issues", READY_QUEUE),
+        IDLE * 3,
+        u32::MAX,
+        move |_| {
+            let _ = std::fs::remove_file(&refusal);
+        },
+    );
+    assert_eq!(
+        machine.unit_under(101).unwrap().state,
+        State::Done,
+        "every issue on the first page is blocked or held elsewhere, which earns no five-minute wait while a page is unread"
+    );
+}
+
+#[test]
+fn a_listing_stops_at_its_limit_of_pages_and_says_it_is_not_complete() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let most = u64::from(lane::ISSUE_LIST_LIMIT * lane::ISSUE_PAGES_LIMIT);
+    ready_by_second(&fake, &one_a_second(most + 1), &[most + 1]);
+    let listing = shown_from(&harness, &fake.gh());
+    let read_again_at_each_edge = u64::from(lane::ISSUE_PAGES_LIMIT - 1);
+    assert_eq!(listing.issues.len() as u64, most - read_again_at_each_edge);
+    assert!(!listing.complete);
+    assert!(works_ready_once(&harness, &fake.gh()).is_empty());
+    assert_eq!(
+        fake.called("issue list"),
+        2 * lane::ISSUE_PAGES_LIMIT as usize
     );
 }
 
@@ -4205,6 +4604,7 @@ fn another_accounts_issue_stays_held_wherever_its_priority_puts_it() {
     let now = harness.clock.now();
     let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
     ready_on_github(&fake, &full, &[], &[500, 501, 502]);
+    created_in_order(&fake, &full);
     for file in ["listing", "fresh"] {
         let at = fake.state.join(file);
         let mut answer: serde_json::Value =

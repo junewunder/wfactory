@@ -222,6 +222,7 @@ pub enum Cause {
     Harness,
     FixRounds,
     ConflictRounds,
+    MovedBaseRounds,
     BaseKeptMoving,
     NeedsOwner,
     Named(String),
@@ -248,6 +249,7 @@ impl Cause {
             | Cause::Harness
             | Cause::FixRounds
             | Cause::ConflictRounds
+            | Cause::MovedBaseRounds
             | Cause::BaseKeptMoving
             | Cause::NeedsOwner
             | Cause::Named(_)
@@ -271,6 +273,7 @@ impl Display for Cause {
             Cause::Harness => "harness",
             Cause::FixRounds => "fix rounds",
             Cause::ConflictRounds => "conflict rounds",
+            Cause::MovedBaseRounds => "moved base rounds",
             Cause::BaseKeptMoving => "base kept moving",
             Cause::NeedsOwner => "needs the owner",
             Cause::Named(name) => name,
@@ -671,6 +674,16 @@ impl Needed {
                 arg: arg.clone(),
             },
             Needed::Time { at, .. } => On::Time(*at),
+        }
+    }
+
+    pub fn is_on(&self, on: &On) -> bool {
+        match (self, on) {
+            (Needed::Question { id, .. }, On::Question(QuestionRef::Id(asked))) => id == asked,
+            (Needed::Time { at, .. }, On::Time(asked)) => {
+                at.as_millisecond() == asked.as_millisecond()
+            }
+            _ => self.on() == *on,
         }
     }
 }

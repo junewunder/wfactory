@@ -85,6 +85,12 @@ pub enum Error {
     SeatWithoutScope { seat: u32 },
     #[error("the pattern {pattern:?} of what a unit may change does not parse: {why}")]
     BadPattern { pattern: String, why: String },
+    #[error("the pattern {pattern:?} of the paths the check {check} covers does not parse: {why}")]
+    BadCoveredPattern {
+        check: String,
+        pattern: String,
+        why: String,
+    },
     #[error(
         "the pattern {pattern:?} that names a check's failures does not parse: {why}. Give a regular expression matched against each line of the check's output, whose first group, or else whole match, names one failure"
     )]
@@ -259,6 +265,12 @@ pub enum Error {
     ScopeLanderTaken { branch: String, scope: String },
     #[error("a stack lander for branch {branch} is already running here")]
     StackLanderTaken { branch: String },
+    #[error(
+        "another up is already holding claims here while it waits: let it finish, or stop it and lanes claim again"
+    )]
+    ClaimsAlreadyHeld,
+    #[error("a claim hold was moved out of turn: {0}")]
+    ClaimHoldIllegal(#[from] machines::Illegal),
     #[error("a lane named {holder} is already running here")]
     NameTaken { holder: String },
     #[error(

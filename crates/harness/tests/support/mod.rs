@@ -3,18 +3,23 @@
 pub mod github;
 pub mod runner;
 pub mod synthetic_case;
+pub mod trial_case;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world};
+
+pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 16] = [
+const SET_BY_A_SURROUNDING_FACTORY: &[&str] = &[
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -27,22 +32,31 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 16] = [
     "WFACTORY_CLAUDE_EFFORT",
     "WFACTORY_CODEX_EFFORT",
     "WFACTORY_RED_BASE",
-    "WFACTORY_REHEARSE_SPLITTING",
+    "WFACTORY_CHOSEN_TESTS",
+    "WFACTORY_SECOND_ARM",
+    "WFACTORY_SECOND_ARM_SHARE",
     "WFACTORY_TRIAL",
     "WFACTORY_TRIAL_ARM",
     "WFACTORY_TRIAL_WORKER",
 ];
 
-fn apart_from_a_surrounding_factory(program: &str) -> Command {
-    let mut command = Command::new(program);
+fn config_with_no_machine_limits(world: &Path) -> PathBuf {
+    world.join("config-with-no-machine-limits")
+}
+
+fn apart_from_a_surrounding_factory(program: &str, world: &Path) -> Command {
+    let mut command = command_in_world(program, world);
     for name in SET_BY_A_SURROUNDING_FACTORY {
         command.env_remove(name);
     }
     command
+        .current_dir(world)
+        .env("XDG_CONFIG_HOME", config_with_no_machine_limits(world));
+    command
 }
 
-pub fn wfactory() -> Command {
-    apart_from_a_surrounding_factory(env!("CARGO_BIN_EXE_wfactory"))
+pub fn wfactory(world: &Path) -> Command {
+    apart_from_a_surrounding_factory(env!("CARGO_BIN_EXE_wfactory"), world)
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -82,20 +96,30 @@ pub fn issue() -> Value {
 
 pub struct World {
     dir: tempfile::TempDir,
+    pub stand_in: Option<StandIn>,
 }
 
 impl World {
     pub fn new() -> World {
-        let world = World {
-            dir: tempfile::tempdir().unwrap(),
-        };
+        let dir = tempfile::tempdir().unwrap();
+        let stand_in = StandIn::install(dir.path().join("services")).unwrap();
+        World::with(dir, Some(stand_in))
+    }
+
+    pub fn on_real_systemd() -> World {
+        World::with(tempfile::tempdir().unwrap(), None)
+    }
+
+    fn with(dir: tempfile::TempDir, stand_in: Option<StandIn>) -> World {
+        let world = World { dir, stand_in };
         for made in ["bin", "prompts", "state"] {
             std::fs::create_dir(world.at(made)).unwrap();
         }
         let root = world.at("");
         git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
         git(&root, &["init", "-q", "-b", "main", "repo"]);
-        git(&world.repo(), &["remote", "add", "origin", "../origin.git"]);
+        let origin = world.at("origin.git").display().to_string();
+        git(&world.repo(), &["remote", "add", "origin", &origin]);
         git(
             &world.repo(),
             &["commit", "-q", "--allow-empty", "-m", "seed"],
@@ -151,6 +175,7 @@ fi"#,
   tool=Read
   outcome=pass
   report='scripted review'
+  if [ -f '{reviewing}' ]; then . '{reviewing}'; fi
   if [ -f '{findings}' ]; then
     outcome=fix
     report=$(cat '{findings}')
@@ -174,6 +199,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             once_found = self.at("once-found").display(),
             prompts = self.at("prompts").display(),
             records = self.records("session $role"),
+            reviewing = self.at("reviewing").display(),
         )
     }
 
@@ -189,6 +215,10 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
         std::fs::write(self.at("edit"), format!("{script}\n")).unwrap();
     }
 
+    pub fn reviews_first(&self, script: &str) {
+        std::fs::write(self.at("reviewing"), format!("{script}\n")).unwrap();
+    }
+
     pub fn next_review_finds(&self, findings: &str) {
         std::fs::write(self.at("findings"), findings).unwrap();
     }
@@ -202,7 +232,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        names.sort_unstable();
+        names.sort_by_key(|name| name.split_once('-').unwrap().0.parse::<usize>().unwrap());
         names
             .into_iter()
             .map(|name| {
@@ -244,25 +274,34 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     pub fn runs_a_trial(&self, base: &str, assignment: &Path, world: &Path) -> cases::TrialEnded {
         let state = self.at("state");
         let mut caller_env: BTreeMap<OsString, OsString> = std::env::vars_os()
-            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == set))
+            .filter(|(name, _)| !SET_BY_A_SURROUNDING_FACTORY.iter().any(|set| name == *set))
             .collect();
         for (name, value) in [
             ("PATH", self.path()),
             ("WFACTORY_TRIAL_WORKER", self.at("bin/worker").into()),
             ("WF_USAGE_FILE", self.at("usage.json").into()),
             ("WF_STATE_DIR", state.into()),
+            (
+                "XDG_CONFIG_HOME",
+                config_with_no_machine_limits(self.dir.path()).into(),
+            ),
             ("WF_UNIT", "77".into()),
             ("WF_ATTEMPT", "9".into()),
             ("WF_EFFECT", "5".into()),
             ("GIT_DIR", self.repo().join(".git").into()),
+            (os::ADMISSION_DIR_ENV, self.dir.path().into()),
         ] {
             caller_env.insert(name.into(), value);
+        }
+        if let Some(services) = &self.stand_in {
+            caller_env.insert(RUNTIME_DIR_ENV.into(), services.runtime_dir().into());
         }
         self.installs(
             "factory",
             &format!(
-                "env > '{}'\nexec timeout --kill-after=10 240 '{}' \"$@\"",
+                "env > '{}'\nexec timeout --kill-after=10 {} '{}' \"$@\"",
                 self.at("factory-env").display(),
+                COMMAND_TIME_LIMIT.as_secs(),
                 env!("CARGO_BIN_EXE_wfactory")
             ),
         );
@@ -275,6 +314,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             gate: None,
             world,
             recorded_answer: None,
+            kept: None,
             caller_env,
         }
         .run(jiff::Timestamp::UNIX_EPOCH)
@@ -314,6 +354,7 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     fn path(&self) -> OsString {
         std::env::join_paths(
             std::iter::once(self.at("bin"))
+                .chain(self.stand_in.iter().map(|services| services.dir().into()))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap()
@@ -330,9 +371,11 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     }
 
     pub fn usual(&self, args: &[&str]) -> Command {
-        let mut command = apart_from_a_surrounding_factory("timeout");
+        let mut command = apart_from_a_surrounding_factory("timeout", self.dir.path());
         command
-            .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_wfactory")])
+            .arg("--kill-after=10")
+            .arg(COMMAND_TIME_LIMIT.as_secs().to_string())
+            .arg(env!("CARGO_BIN_EXE_wfactory"))
             .args(args)
             .current_dir(self.repo())
             .env("PATH", self.path())
@@ -340,6 +383,9 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
             .env("WF_USAGE_FILE", self.at("usage.json"))
             .env("WF_GITHUB_FILE", self.at("github.json"))
             .env("WFACTORY_TRIAL_WORKER", self.at("bin").join("worker"));
+        if let Some(services) = &self.stand_in {
+            command.env(RUNTIME_DIR_ENV, services.runtime_dir());
+        }
         command
     }
 
@@ -379,11 +425,36 @@ pub fn session_began(state: &Path, effect: i64, unit: i64, ask: &Value) {
         .unwrap();
 }
 
-pub fn hooked(state: &Path, effect: Option<&str>, input: &Value) -> Output {
-    let mut command = wfactory();
+pub fn in_the_shell_of(
+    checkout: &Path,
+    state: &Path,
+    step: Option<[&str; 3]>,
+    command: &str,
+) -> Command {
+    let mut shell = apart_from_a_surrounding_factory("sh", state);
+    shell
+        .args(["-c", command])
+        .current_dir(checkout)
+        .env("CLAUDE_PROJECT_DIR", checkout)
+        .env("WF_STATE_DIR", state)
+        .env(
+            "WF_SUBMIT",
+            format!("'{}' submit", env!("CARGO_BIN_EXE_wfactory")),
+        );
+    if let Some([unit, attempt, effect]) = step {
+        shell
+            .env("WF_UNIT", unit)
+            .env("WF_ATTEMPT", attempt)
+            .env("WF_EFFECT", effect);
+    }
+    shell
+}
+
+pub fn hooked(checkout: &Path, state: &Path, effect: Option<&str>, input: &Value) -> Output {
+    let mut command = wfactory(state);
     command
-        .args(["refuse-offered", "--quiet"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["guide-on-edit", "--quiet"])
+        .current_dir(checkout)
         .env("WF_STATE_DIR", state)
         .env("WF_GITHUB_FILE", state.join("github.json"));
     if let Some(effect) = effect {

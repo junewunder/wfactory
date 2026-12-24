@@ -21,12 +21,20 @@ use crate::output::Render;
 
 mod attended;
 mod faults;
+mod look;
+mod outside;
+mod page;
 mod queue;
 
 pub use attended::{AttendedLine, AttendsShown};
 pub use faults::Fault;
+pub use look::Look;
+pub use outside::{AsksBriefly, NotRead, OUTSIDE_LIMIT, SERVICE_READS, part, within};
+pub use page::{LANDED_ON_THE_PAGE, Page, Shows, write as write_page};
 
-pub use queue::{LISTING_KEPT_FOR_STATUS, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
+#[cfg(test)]
+pub use queue::Listed;
+pub use queue::{Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub const NEWS_POLL: SignedDuration = SignedDuration::from_secs(2);
 
@@ -37,6 +45,8 @@ pub struct AskedLine {
     pub asked_at: Timestamp,
     pub waiting: u32,
     pub above: Vec<Above>,
+    #[serde(skip)]
+    full: tracker::Question,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,6 +121,39 @@ pub struct LaneLine {
     pub next_try: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<String>,
+}
+
+impl LaneLine {
+    fn does(&self) -> String {
+        let mut text = String::from(if self.running { ": running" } else { ": down" });
+        if let (Some(unit), Some(attempt)) = (self.unit, self.attempt) {
+            text.push_str(&format!(", unit {unit} at attempt {attempt}"));
+        }
+        if let Some(step) = &self.step {
+            text.push_str(&format!(", {step}"));
+        }
+        if let Some(since) = self.since {
+            text.push_str(&format!(" since {}", clock_time(since)));
+        }
+        if let Some(why) = &self.left_down {
+            text.push_str(&format!(", left down: {why}"));
+        }
+        if let Some(at) = self.next_try {
+            text.push_str(&format!(", next try at {}", clock_time(at)));
+        }
+        if let Some(why) = &self.idle {
+            text.push_str(&format!(", idle: {why}"));
+        }
+        text
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GoalLaneLine {
+    #[serde(flatten)]
+    pub goal: tracker::GoalLane,
+    #[serde(flatten)]
+    pub line: LaneLine,
 }
 
 #[derive(Debug, Serialize)]
@@ -212,6 +255,71 @@ pub struct BuildLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct FolderLine {
+    #[serde(flatten)]
+    pub wait: jobs::FolderWait,
+    pub command: Vec<String>,
+    pub unit: Option<UnitId>,
+    pub title: Option<String>,
+}
+
+impl FolderLine {
+    fn why(&self) -> String {
+        format!(
+            "{} holds the build folder {}, which job {} (`{}`) waits for",
+            self.wait.held_by,
+            self.wait.folder.display(),
+            self.wait.job,
+            jobs::command_in_brief(&self.command)
+        )
+    }
+
+    fn line(&self) -> String {
+        let of_unit = match (self.unit, &self.title) {
+            (Some(unit), Some(title)) => format!(" in unit {unit} {title:?}"),
+            _ => String::new(),
+        };
+        format!(
+            "  job {} waits since {}{of_unit}: {}",
+            self.wait.job,
+            clock_time(self.wait.since),
+            self.why()
+        )
+    }
+}
+
+fn folder_waits(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<Vec<FolderLine>> {
+    let mut jobs = jobs::Jobs::new(store, os);
+    let mut waiting = Vec::new();
+    for wait in jobs.folder_waits()? {
+        let job = jobs.observe(wait.job, now)?;
+        if let Some(wait) = jobs.folder_wait(wait.job)? {
+            waiting.push((wait, job));
+        }
+    }
+    waiting
+        .into_iter()
+        .map(|(wait, job)| {
+            let unit = job
+                .tag
+                .as_deref()
+                .and_then(lane::attempt_of_job)
+                .map(|(unit, _)| unit);
+            let title = unit
+                .map(|unit| Tracker::new(store).show(unit))
+                .transpose()?
+                .map(|(unit, ..)| unit.title);
+            Ok(FolderLine {
+                wait,
+                command: job.spec.command,
+                unit,
+                title,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
 pub struct KeyLine {
     pub key: String,
     pub name: Option<String>,
@@ -285,14 +393,17 @@ pub struct ProviderLine {
     pub provider: Option<lane::Plan>,
     pub until: Option<Timestamp>,
     pub why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
 }
 
 impl ProviderLine {
-    fn free(plan: lane::Plan) -> ProviderLine {
+    fn with_no_lane_waiting(plan: lane::Plan, pause: Option<lane::Pause>) -> ProviderLine {
         ProviderLine {
             provider: Some(plan),
-            until: None,
-            why: None,
+            until: pause.as_ref().map(|pause| pause.until),
+            next_try: pause.as_ref().and_then(|pause| pause.next_try),
+            why: pause.map(|pause| pause.why),
         }
     }
 
@@ -309,22 +420,54 @@ impl ProviderLine {
                 provider,
                 until: Some(lane.until),
                 why: Some(lane.why.clone()),
+                next_try: None,
             })
             .collect()
     }
 
+    fn next_try_in(&self, text: &mut String, indent: &str) {
+        if let Some(next) = self.next_try {
+            let says = crate::usage::next_try(&clock_time(next));
+            text.push_str(&format!("{indent}{says}\n"));
+        }
+    }
+
+    fn paused_with_no_lane_waiting(
+        &self,
+        paused: &[PausedLane],
+        shown_at: impl Fn(Timestamp) -> String,
+    ) -> Option<String> {
+        let until = self.until?;
+        if paused.iter().any(|lane| lane.provider == self.provider) {
+            return None;
+        }
+        Some(format!(
+            "{} is paused until {}, and no lane waits for it",
+            self.name(),
+            shown_at(until)
+        ))
+    }
+
+    fn name(&self) -> &'static str {
+        self.provider.map_or("unknown provider", lane::Plan::name)
+    }
+
+    fn why_unnamed(&self) -> &str {
+        let why = self.why.as_deref().unwrap_or_default();
+        lane::Plan::named_in(why).map_or(why, |(_, why)| why)
+    }
+
     fn human(&self, text: &mut String, paused: &[PausedLane]) {
-        let name = self.provider.map_or("unknown provider", lane::Plan::name);
+        let name = self.name();
         let Some(until) = self.until else {
             text.push_str(&format!("  {name} is free\n"));
             return;
         };
-        let why = self.why.as_deref().unwrap_or_default();
-        let why = lane::Plan::named_in(why).map_or(why, |(_, why)| why);
-        text.push_str(&format!(
-            "  {name} is waited for until {}: {why}\n",
-            clock_time(until)
-        ));
+        let says = self
+            .paused_with_no_lane_waiting(paused, clock_time)
+            .unwrap_or_else(|| format!("{name} is waited for until {}", clock_time(until)));
+        text.push_str(&format!("  {says}: {}\n", self.why_unnamed()));
+        self.next_try_in(text, "    ");
         for lane in paused.iter().filter(|lane| lane.provider == self.provider) {
             let ends = if lane.until == until {
                 String::from("then")
@@ -389,19 +532,10 @@ pub struct Waits {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BuildLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
-}
-
-impl Waits {
-    pub fn with_plans(&mut self, plans: impl IntoIterator<Item = lane::Plan>) {
-        for plan in plans {
-            if !self.usage.iter().any(|line| line.provider == Some(plan)) {
-                self.usage.push(ProviderLine::free(plan));
-            }
-        }
-        self.usage.sort_by_key(|line| line.provider);
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -463,6 +597,8 @@ impl GithubLine {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_read: Vec<NotRead>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     pub on_another_build: Option<OnAnotherBuild>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -477,15 +613,21 @@ pub struct Status {
     pub disk_usage: Option<crate::disk_usage::DiskUsage>,
     pub broken_branch: Vec<BrokenAt>,
     pub run: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claims_held: Option<lane::ClaimsHeld>,
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
     pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub goal_lanes: Vec<GoalLaneLine>,
     pub lander: Option<LaneLine>,
     pub scope_landers: Vec<LaneLine>,
     pub stack_lander: Option<LaneLine>,
     pub no_stack_lander: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing_stalled: Option<tracker::StalledLanding>,
     pub may_sleep: Vec<MaySleep>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
@@ -497,6 +639,10 @@ pub struct Status {
     pub counts: BTreeMap<String, u32>,
     pub queue: Queue,
     pub faults: Vec<Fault>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults_not_judged: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults_not_over: Vec<String>,
     #[serde(skip)]
     evidence: faults::Evidence,
 }
@@ -517,7 +663,25 @@ impl Status {
                 Some((plan, outage.sign_in?))
             })
             .collect();
-        self.faults = faults::standing(self);
+        self.judge_faults();
+    }
+
+    pub fn with_plans(
+        &mut self,
+        plans: impl IntoIterator<Item = lane::Plan>,
+        usage_file: Option<&std::path::Path>,
+        pause_below: u32,
+    ) {
+        let now = self.evidence.now;
+        let usage = &mut self.waits.usage;
+        for plan in plans.into_iter().collect::<BTreeSet<_>>() {
+            let pause = usage_file.and_then(|base| plan.pause_in(base, pause_below, now));
+            match usage.iter_mut().find(|line| line.provider == Some(plan)) {
+                Some(waited_for) => waited_for.next_try = pause.and_then(|pause| pause.next_try),
+                None => usage.push(ProviderLine::with_no_lane_waiting(plan, pause)),
+            }
+        }
+        usage.sort_by_key(|line| line.provider);
     }
 
     pub fn with_github(&mut self, file: Option<&std::path::Path>) {
@@ -534,10 +698,21 @@ impl Status {
             .unanswered_refusal(now)
             .map(|last| last.first_at.unwrap_or(last.at));
         self.github_outage = outage.backing_off(now).map(GithubLine::of);
+        self.judge_faults();
+    }
+
+    fn judge_faults(&mut self) {
         self.faults = faults::standing(self);
+        self.faults_not_judged = faults::not_judged(self);
+        self.faults_not_over = faults::not_over(self);
     }
 
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
+        self.members_but_goal_lanes()
+            .chain(self.goal_lanes.iter().map(|goal| &goal.line))
+    }
+
+    fn members_but_goal_lanes(&self) -> impl Iterator<Item = &LaneLine> {
         self.lanes
             .iter()
             .chain(&self.lander)
@@ -545,15 +720,18 @@ impl Status {
             .chain(&self.stack_lander)
     }
 
-    fn work_for_lanes(&self) -> Option<WorkForLanes> {
-        let run = self.run.as_ref()?;
-        let lanes = self
-            .lanes
+    fn lanes_that_claim(&self, run: &Run) -> usize {
+        self.lanes
             .iter()
             .filter(|lane| lane.running)
             .filter_map(|lane| tracker::lane_of_holder(&lane.lane))
             .filter(|lane| run.stops_claiming(*lane, self.evidence.now).is_none())
-            .count();
+            .count()
+    }
+
+    fn work_for_lanes(&self) -> Option<WorkForLanes> {
+        let run = self.run.as_ref()?;
+        let lanes = self.lanes_that_claim(run);
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
         Some(WorkForLanes {
             dry,
@@ -580,13 +758,22 @@ impl Status {
             .map(|run| tracker::LabelFilter::only(&run.only))
             .unwrap_or_default();
         queue.runs_dry = self.runs_dry(&queue, &labels);
-        let idle = queue.idle_because(&labels);
+        let idle = match &self.claims_held {
+            Some(held) => format!("{} ({})", held_until(held), held.why),
+            None => queue.idle_because(&labels),
+        };
+        for GoalLaneLine { goal, line } in &mut self.goal_lanes {
+            line.idle = (line.running && line.unit.is_none()).then(|| match &self.claims_held {
+                Some(_) => idle.clone(),
+                None => queue.idle_because(&tracker::LabelFilter::only([&goal.label])),
+            });
+        }
         queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
         }
         self.queue = queue;
-        self.faults = faults::standing(self);
+        self.judge_faults();
     }
 }
 
@@ -628,6 +815,13 @@ impl WorkForLanes {
             _ => String::new(),
         }
     }
+}
+
+fn held_until(held: &lane::ClaimsHeld) -> String {
+    format!(
+        "new claims are held until {} at the latest",
+        clock_time(held.until)
+    )
 }
 
 fn clock_time(at: Timestamp) -> String {
@@ -733,6 +927,9 @@ impl Render for Status {
             ),
             _ => String::new(),
         });
+        for not_read in &self.not_read {
+            text.push_str(&not_read.line());
+        }
         if let Some(github) = &self.github {
             text.push_str(&github.line());
         }
@@ -778,6 +975,12 @@ impl Render for Status {
                 ));
             }
         }
+        if !self.faults_not_judged.is_empty() {
+            text.push_str(&format!(
+                "faults that may stand, since what shows them was not read: {}\n",
+                self.faults_not_judged.join(", ")
+            ));
+        }
         match self.broken_branch.first() {
             None => text.push_str("the branch is not known to be broken\n"),
             Some(first) => {
@@ -814,6 +1017,14 @@ impl Render for Status {
             )),
             None => text.push_str("no run is open\n"),
         }
+        if let Some(held) = &self.claims_held {
+            text.push_str(&format!(
+                "  {}, since {}: {}. What is in flight goes on, and lanes claim again once up moves the run, gives up or ends\n",
+                held_until(held),
+                clock_time(held.since),
+                held.why
+            ));
+        }
         if let Some(way_back) = &self.way_back {
             text.push_str(&format!("  {}\n", way_back.line()));
         }
@@ -826,31 +1037,36 @@ impl Render for Status {
         if self.no_stack_lander {
             text.push_str(&format!("  {}\n", crate::up::NO_STACK_LANDER));
         }
+        if let Some(stalled) = &self.landing_stalled {
+            text.push_str(&format!(
+                "  landing has stalled since {}: {}\n",
+                clock_time(stalled.since),
+                stalled.says
+            ));
+        }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
         }
-        for line in self.members() {
-            let state = if line.running { "running" } else { "down" };
-            text.push_str(&format!("  {}: {state}", line.lane));
-            if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
-                text.push_str(&format!(", unit {unit} at attempt {attempt}"));
+        for line in self.members_but_goal_lanes() {
+            text.push_str(&format!("  {}{}\n", line.lane, line.does()));
+        }
+        if !self.goal_lanes.is_empty() {
+            text.push_str("lanes for one goal:\n");
+            for GoalLaneLine { goal, line } in &self.goal_lanes {
+                text.push_str(&format!(
+                    "  {} ({}), only {}{}{}\n{}",
+                    goal.name,
+                    goal.holder,
+                    goal.label,
+                    line.does(),
+                    if goal.state == machines::goal_lane::State::Ending {
+                        ", ending"
+                    } else {
+                        ""
+                    },
+                    crate::up::goal_lines(goal, "    ")
+                ));
             }
-            if let Some(step) = &line.step {
-                text.push_str(&format!(", {step}"));
-            }
-            if let Some(since) = line.since {
-                text.push_str(&format!(" since {}", clock_time(since)));
-            }
-            if let Some(why) = &line.left_down {
-                text.push_str(&format!(", left down: {why}"));
-            }
-            if let Some(at) = line.next_try {
-                text.push_str(&format!(", next try at {}", clock_time(at)));
-            }
-            if let Some(why) = &line.idle {
-                text.push_str(&format!(", idle: {why}"));
-            }
-            text.push('\n');
         }
         crate::awake::human(&self.may_sleep, &mut text);
         for turn in &self.turns {
@@ -893,8 +1109,9 @@ impl Render for Status {
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
+            || !waits.folders.is_empty()
             || !waits.keys.is_empty()
-            || (one_provider && !waits.paused.is_empty())
+            || (one_provider && waits.usage.iter().any(|line| line.until.is_some()))
         {
             text.push_str("waits:\n");
         }
@@ -946,12 +1163,22 @@ impl Render for Status {
                 line.why
             ));
         }
+        for line in &waits.folders {
+            text.push_str(&line.line());
+            text.push('\n');
+        }
         for line in &waits.keys {
             text.push_str(&line.line());
             text.push('\n');
         }
         if one_provider {
             paused_on_one_provider(&mut text, &waits.paused);
+            for line in &waits.usage {
+                if let Some(says) = line.paused_with_no_lane_waiting(&waits.paused, clock_time) {
+                    text.push_str(&format!("  {says}: {}\n", line.why_unnamed()));
+                }
+                line.next_try_in(&mut text, "  ");
+            }
         } else {
             text.push_str("providers:\n");
             for line in &waits.usage {
@@ -1021,10 +1248,11 @@ fn needs_the_owner(
             let blocker = Blocker::Question(question.id);
             AskedLine {
                 question: question.reference().to_string(),
-                title: question.title,
+                title: question.title.clone(),
                 asked_at: question.created_at,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
+                full: question,
             }
         })
         .collect();
@@ -1156,6 +1384,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         usage,
         room,
         builds,
+        folders: Vec::new(),
         keys: Vec::new(),
         paused,
     })
@@ -1254,27 +1483,31 @@ pub fn status(
     landers: &Landers<'_>,
     installed: Option<&os::Build>,
 ) -> anyhow::Result<Status> {
-    let disk = jobs::DiskSpace::read(store, os);
+    let disk = part("disk", || jobs::DiskSpace::read(store, os));
     let run = Runs::new(store).open_run()?;
     let stranded_run = run
         .as_ref()
         .and_then(|run| StrandedRun::of(run, store::SCHEMA_VERSION));
-    let needs_the_owner = needs_the_owner(store, stranded_run, disk.needs_owner())?;
+    let needs_the_owner = part("needs_the_owner", || {
+        needs_the_owner(store, stranded_run, disk.needs_owner())
+    })?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
-    let waits = waits(store, now)?;
+    let mut waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),
         (None, None) => tracker::last_run_start(store.sql()?)?,
     };
-    let landed = since
-        .map(|since| -> anyhow::Result<LandedSince> {
-            Ok(LandedSince {
-                since,
-                units: tracker::landed_since(store.sql()?, since)?,
+    let landed = part("landed", || {
+        since
+            .map(|since| -> anyhow::Result<LandedSince> {
+                Ok(LandedSince {
+                    since,
+                    units: tracker::landed_since(store.sql()?, since)?,
+                })
             })
-        })
-        .transpose()?;
+            .transpose()
+    })?;
     let mut counts: BTreeMap<String, u32> =
         State::iter().map(|state| (state.to_string(), 0)).collect();
     for unit in Tracker::new(store).list(None)? {
@@ -1301,7 +1534,7 @@ pub fn status(
         });
     }
     let running = match &run {
-        Some(run) => running(store, os, run, now, landers.scopes)?,
+        Some(run) => part("members", || running(store, os, run, now, landers.scopes))?,
         None => Running::default(),
     };
     let on_another_build = run
@@ -1331,9 +1564,16 @@ pub fn status(
         })
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
+    let evidence = part("faults", || {
+        faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
+    })?;
+    waits.folders = part("folders", || folder_waits(store, os, now))?;
     let mut shown = Status {
+        not_read: Vec::new(),
         faults: Vec::new(),
-        evidence: faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner)?,
+        faults_not_judged: Vec::new(),
+        faults_not_over: Vec::new(),
+        evidence,
         mcp_json: None,
         on_another_build,
         way_back: crate::way_back::newest(store.state_dir())?,
@@ -1348,13 +1588,21 @@ pub fn status(
                 .map(|attended| AttendedLine::at(attended, now)),
             None => None,
         },
+        landing_stalled: match &run {
+            Some(run) => tracker::stalled_landing(store.sql()?, run.id)?,
+            None => None,
+        },
         lingering: run.as_ref().map(|_| os.lingering()),
+        claims_held: run
+            .as_ref()
+            .and_then(|_| lane::claims_held(store.state_dir(), now)),
         run,
         unit_scopes: landers
             .scopes
             .map(lane::Scopes::unit_scope_names)
             .unwrap_or_default(),
         lanes: running.lanes,
+        goal_lanes: running.goal_lanes,
         lander: running.lander,
         scope_landers: running.scope_landers,
         stack_lander: running.stack_lander,
@@ -1365,7 +1613,7 @@ pub fn status(
         owner_sessions,
         waits,
         landed,
-        worth_caching: worth_caching(store, os, now)?,
+        worth_caching: part("worth_caching", || worth_caching(store, os, now))?,
         counts,
         queue: Queue::default(),
     };
@@ -1450,6 +1698,7 @@ fn worth_caching(
 #[derive(Default)]
 struct Running {
     lanes: Vec<LaneLine>,
+    goal_lanes: Vec<GoalLaneLine>,
     lander: Option<LaneLine>,
     scope_landers: Vec<LaneLine>,
     stack_lander: Option<LaneLine>,
@@ -1486,7 +1735,7 @@ fn running(
         latest
             .keys()
             .copied()
-            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::STACK_LANDER_SEAT),
+            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::GOAL_SEATS_FROM),
     );
     lanes.sort_unstable();
     lanes.dedup();
@@ -1513,6 +1762,8 @@ fn running(
             Ok((tracker::lander_holder(Some(scope)), seats.seat_in(scope)?))
         })
         .collect::<anyhow::Result<_>>()?;
+    let mut goals = Runs::new(store).goal_lanes(run.id)?;
+    goals.retain(|goal| run.goal_lane(goal.seat).is_some());
     let line = |holder: String, seat: Option<u32>| -> anyhow::Result<LaneLine> {
         let job = seat.and_then(|seat| latest.get(&seat));
         let held = claimed
@@ -1553,6 +1804,13 @@ fn running(
         lanes: lanes
             .into_iter()
             .map(|lane| line(tracker::lane_holder(lane), Some(lane)))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        goal_lanes: goals
+            .into_iter()
+            .map(|goal| {
+                let line = line(goal.holder.clone(), Some(goal.seat))?;
+                Ok(GoalLaneLine { goal, line })
+            })
             .collect::<anyhow::Result<Vec<_>>>()?,
         lander: Some(line(
             Member::Lander.to_string(),
@@ -1676,6 +1934,17 @@ pub fn read_news(
     Ok(in_tiers(news, tiers))
 }
 
+pub fn cursor_since(store: &Store, since: Since, now: Timestamp) -> anyhow::Result<Cursor> {
+    let from = since
+        .at(now, &TimeZone::system())
+        .map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        from <= now,
+        "--since {from} is still to come: give a time that has passed, or --wait to block until something happens"
+    );
+    Ok(Cursor::before(store.sql()?, from)?)
+}
+
 pub fn read_news_up_to(
     store: &Store,
     after: Option<Cursor>,
@@ -1777,6 +2046,10 @@ pub fn parse_since(text: &str) -> Result<Since, String> {
 
 pub fn parse_upto(text: &str) -> Result<Since, String> {
     parse_past(text, "read news up to")
+}
+
+pub fn parse_news_since(text: &str) -> Result<Since, String> {
+    parse_past(text, "read news since")
 }
 
 fn parse_past(text: &str, to: &str) -> Result<Since, String> {

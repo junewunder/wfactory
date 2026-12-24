@@ -2,20 +2,27 @@ mod acceptance;
 mod active;
 mod arm;
 mod carried;
+mod chosen_tests;
 mod corrections;
 mod culprit;
+mod defect_reports;
+mod earlier_findings;
 mod effort;
 mod experiment;
 mod flaky_tests;
+#[cfg(test)]
+mod full_check_slot;
 mod gate_time;
 mod goal_commands;
 mod guide;
+mod handed_over;
 mod intake;
 mod issue_work;
 mod judge_changes;
 mod landings;
 mod lists;
 mod lock;
+mod migration;
 mod model_changes;
 mod no_change;
 mod observed;
@@ -27,14 +34,19 @@ mod plan_first;
 mod propose;
 mod providers;
 mod readiness_command;
+mod readings;
 mod red_base;
 mod red_tip;
+mod request;
 mod retired;
 mod rules;
+mod second_arm;
+mod settle_conflict;
 mod splitting;
 mod tell_owner;
 mod test_proofs;
 mod test_target;
+mod three_plans;
 mod trial;
 mod trial_run;
 mod unit_usage;
@@ -43,8 +55,11 @@ mod worker;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
+use wf::hook::Limits;
+use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
+use crate::chosen_tests::ChosenTests;
 use crate::effort::Efforts;
 #[cfg(test)]
 use crate::intake::RAW_FIELDS;
@@ -53,13 +68,13 @@ use crate::intake::readiness;
 use crate::issue_work::rounds::work_of;
 #[cfg(test)]
 use crate::issue_work::{
-    ASSIGNMENT, GATE_PASSED, Given, Reported, UPDATES, assignment, gate, maintain_under,
-    maintain_with, post_status, pull_request, review,
+    ASSIGNMENT, GATE_PASSED, Given, Reported, UPDATES, WorkedWith, assignment, gate,
+    maintain_under, maintain_with, post_status, pull_request, review,
 };
 use crate::issue_work::{NO_NEW_FAILURES, read_issue, resolvers};
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
-use crate::splitting::Splitting;
+use crate::second_arm::SecondArm;
 use crate::trial::Trial;
 
 const MANIFEST: &str = "crates/harness/Cargo.toml";
@@ -76,9 +91,11 @@ const KIND: &str = "issue";
 const PREVIOUS: &str = "previous.json";
 const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
+const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
 const PROOF_NO_VERDICT: u8 = 75;
+const START_LINES: [StartLine; 3] = [BRANCH, UNCOMMITTED, DISTANCE];
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
@@ -87,7 +104,7 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 
 fn main() -> ExitCode {
     match factory_asked_for() {
-        Ok(factory) => offered::exit_code(factory.main()),
+        Ok(factory) => factory.main(wf::revision!()),
         Err(why) => {
             eprintln!("error: {why}");
             ExitCode::FAILURE
@@ -96,20 +113,39 @@ fn main() -> ExitCode {
 }
 
 fn factory_asked_for() -> Result<Factory, String> {
-    let (share, red_base) = settings()?;
+    let share = CodexShare::from_env()?;
+    let red_base = red_base::Mode::from_env()?;
     let efforts = Efforts::from_env()?;
-    let factory = match Trial::from_env()? {
+    let chosen_tests = ChosenTests::from_env()?;
+    let second_arm = SecondArm::from_env()?;
+    let mut factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
-    let factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
-    let factory = match share {
-        Some(share) => share.register(factory, efforts.codex),
-        None => factory,
-    };
-    Ok(offered::register(
-        red_base.register(efforts.register(factory)),
-    ))
+    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    if let Some(share) = share {
+        factory = share.register(factory, efforts.codex);
+    }
+    if let Some(second_arm) = second_arm {
+        factory = second_arm.register(factory);
+    }
+    factory = efforts.register(factory);
+    factory = red_base.register(factory);
+    factory = chosen_tests.register(factory);
+    factory = on_edit::register(factory);
+    factory = guarded(factory);
+    Ok(factory)
+}
+
+fn guarded(factory: Factory) -> Factory {
+    let factory = factory.hook_limits(Limits {
+        before_tool: offered::LONGEST_LOOK,
+        ..Limits::default()
+    });
+    let factory = std::iter::once(offered::guard())
+        .chain(guards::all())
+        .fold(factory, Factory::guard);
+    guards::kept::register(factory)
 }
 
 fn usual_factory() -> Result<Factory, String> {
@@ -145,20 +181,28 @@ fn usual_factory() -> Result<Factory, String> {
         .program(KIND, issue_work::maintain)
         .pull_requests(SignedDuration::from_mins(2))
         .stack_lander(stack_gate(), GATE_STATUS)
+        .stack_lander_takes_passes_of(check())
+        .stack_lander_quick_check(stack_quick_check())
+        .stack_lander_toolchain(&["rustc", "-vV"])
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(Splitting::in_force().register(parts(factory)))
+    Ok(parts(factory))
 }
 
 fn parts(mut factory: Factory) -> Factory {
-    factory = offered_to_sessions(factory);
+    let jobs = cargo_jobs();
+    let job_names: Vec<String> = jobs.iter().map(|job| job.name.clone()).collect();
+    factory = offered_to_sessions(factory, jobs);
     factory = active::register(factory);
     factory = arm::show::register(factory);
     factory = cases::register(factory);
+    factory = facts::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
+    factory = request::register(factory);
     factory = guide::used::register(factory);
-    factory = mining::register(factory, &owner_job_names());
+    factory = mining::register(factory, &job_names);
     factory = experiment::register(factory);
+    factory = migration::register(factory);
     factory = trial_run::register(factory);
     factory = cost::register(factory);
     factory = carried::register(factory);
@@ -166,9 +210,16 @@ fn parts(mut factory: Factory) -> Factory {
     factory = overlap::register(factory);
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
+    factory = readings::register(factory);
+    factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
     factory = gate_time::register(factory);
+    factory = handed_over::register(factory);
+    factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    factory = factory.tells_of_named_issues();
+    factory = factory.tool(defect_reports::tool());
+    factory = factory.tool(splitting::tool());
     factory
 }
 
@@ -176,17 +227,12 @@ fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Re
     proof::run(matches).map(ExitCode::from)
 }
 
-fn offered_to_sessions(factory: Factory) -> Factory {
-    cargo_jobs()
-        .into_iter()
-        .fold(factory, Factory::owner_job)
-        .job_target(test_target::job_target())
-        .tool(tell_owner::tool())
-        .tool(experiment::tried())
-}
-
-fn owner_job_names() -> Vec<String> {
-    cargo_jobs().into_iter().map(|job| job.name).collect()
+fn offered_to_sessions(mut factory: Factory, jobs: Vec<Run>) -> Factory {
+    factory = jobs.into_iter().fold(factory, Factory::owner_job);
+    factory = factory.job_target(test_target::job_target());
+    factory = factory.tool(tell_owner::tool());
+    factory = factory.tool(experiment::tried());
+    factory
 }
 
 fn cargo_jobs() -> Vec<Run> {
@@ -206,6 +252,10 @@ fn cargo_jobs() -> Vec<Run> {
             "land_thirty",
             "test -p lane --test script_landing -- --ignored --nocapture thirty_changes_to_the_same_three_files",
         ),
+        (
+            "rehearse_discard",
+            "test -p wfactory --test rehearsal -- --ignored a_change_that_leaves_the_friction_as_it_was a_change_that_ends_the_friction",
+        ),
     ]
     .into_iter()
     .map(|(name, args)| Run {
@@ -214,15 +264,25 @@ fn cargo_jobs() -> Vec<Run> {
             .chain(args.split_whitespace())
             .map(String::from)
             .collect(),
+        slots: Vec::new(),
         ..Run::from(&check())
     })
     .collect()
 }
 
+fn runs_new_tests() -> Run {
+    Run {
+        name: test_target::TEST_JOB.into(),
+        command: ["cargo", "test"].map(String::from).into(),
+        slots: Vec::new(),
+        ..Run::from(&check())
+    }
+}
+
 fn github() -> Gh {
     Gh {
         words_from: WORDS_FROM,
-        ..Gh::default()
+        ..Gh::on(wf::SystemClock)
     }
 }
 
@@ -273,7 +333,18 @@ fn stack_gate() -> RunCheck {
             .into(),
         memory_max: Some(STACK_GATE_MEMORY),
         memory_needed: Some(STACK_GATE_MEMORY),
+        slots: Vec::new(),
         ..check()
+    }
+}
+
+fn stack_quick_check() -> RunCheck {
+    RunCheck {
+        name: String::from("xtask_quick"),
+        command: ["cargo", "--locked", "xtask", "quick"]
+            .map(String::from)
+            .into(),
+        ..stack_gate()
     }
 }
 
@@ -284,7 +355,7 @@ fn check() -> RunCheck {
         time_limit: GATE_TIME_LIMIT,
         memory_max: None,
         memory_needed: None,
-        slots: Vec::new(),
+        slots: vec![String::from(FULL_CHECK_SLOT)],
         keyed: None,
         red_at_base: None,
     }
@@ -293,6 +364,14 @@ fn check() -> RunCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_registered_guard_is_whole_and_right_about_its_own_examples() -> Result<(), String> {
+        let factory = factory_asked_for()?;
+        assert!(!factory.guards().is_empty());
+        assert_eq!(wf::guard::faults(factory.guards()), [""; 0]);
+        Ok(())
+    }
 
     #[test]
     fn claims_follow_the_checkout_even_in_a_fork() {
@@ -321,6 +400,27 @@ mod tests {
     }
 
     #[test]
+    fn the_stack_lander_takes_a_pass_of_the_units_check_which_refuses_a_stale_lock_as_its_gate_does()
+    -> wf::anyhow::Result<()> {
+        let factory = usual_factory().map_err(wf::anyhow::Error::msg)?;
+        assert_eq!(factory.stack_lander_same_check(), [check()]);
+        assert!(
+            include_str!("../../../.cargo/config.toml").contains("xtask = \"run --locked "),
+            "Keep --locked in the xtask alias: without it a unit's check rewrites a stale Cargo.lock and passes, and the stack lander would land the stale one on that pass"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_full_check_reads_the_quick_pass_where_the_stack_lander_names_it() {
+        let read = format!("const PASSED_ON: &str = {:?};", lane::QUICK_CHECK_PASSED_ON);
+        assert!(
+            include_str!("../../../xtask/src/quick_pass.rs").contains(&read),
+            "Write `{read}` in xtask/src/quick_pass.rs: under another name cargo xtask check never hears of a quick pass, and the stack lander's full check repeats every step of the quick one"
+        );
+    }
+
+    #[test]
     fn only_open_issues_marked_ready_enter_the_queue() -> wf::anyhow::Result<()> {
         let mut issue = wf::parse_issue(
             "issue list",
@@ -339,23 +439,71 @@ mod tests {
     }
 
     #[test]
-    fn each_job_that_lands_a_script_runs_one_ignored_test_that_names_the_job() {
-        let tests = include_str!("../../lane/tests/script_landing.rs");
+    fn each_job_that_runs_ignored_tests_names_a_real_target_and_every_test_that_names_the_job()
+    -> Result<(), String> {
+        let files = [
+            (
+                "-p lane --test script_landing",
+                include_str!("../../lane/tests/script_landing.rs"),
+            ),
+            (
+                "-p wfactory --test rehearsal",
+                include_str!("../tests/rehearsal.rs"),
+            ),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for job in cargo_jobs() {
             if !job.command.iter().any(|word| word == "--ignored") {
                 continue;
             }
-            let filter = job.command.last().map(String::as_str).unwrap_or_default();
-            let named: Vec<&str> = tests
-                .split("#[test]")
-                .filter(|test| test.contains(&format!("fn {filter}")))
+            let command = job.command.join(" ");
+            let target = command
+                .strip_prefix("cargo test ")
+                .and_then(|rest| rest.split_once(" -- "))
+                .map(|(target, _)| target)
+                .ok_or_else(|| format!("Have the job {} run cargo test", job.name))?;
+            (test_target::job_target().args)(root, target)
+                .map_err(|why| format!("Point the job {} at a test target: {why}", job.name))?;
+            let (_, tests) = files
+                .iter()
+                .find(|(file, _)| *file == target)
+                .ok_or_else(|| format!("Add the file of {target} to this test's files"))?;
+            let says_to_start_it = format!("start the job {}\"]", job.name);
+            let filters: Vec<&String> = job
+                .command
+                .iter()
+                .skip_while(|word| *word != "--ignored")
+                .filter(|word| !word.starts_with("--"))
                 .collect();
             assert!(
-                matches!(named[..], [test] if test.contains(&format!("start the job {}\"]", job.name))),
-                "End the command of {} with the start of the name of the one ignored test that says to start it, or the job passes having run nothing: {filter}",
+                !filters.is_empty(),
+                "Name in the command of {} each ignored test it runs",
+                job.name
+            );
+            let tests: Vec<&str> = tests.split("#[test]").collect();
+            for filter in &filters {
+                let named: Vec<&&str> = tests
+                    .iter()
+                    .filter(|test| test.contains(&format!("fn {filter}")))
+                    .collect();
+                assert!(
+                    matches!(named[..], [test] if test.contains(&says_to_start_it)),
+                    "End the command of {} with the start of the name of each ignored test that says to start it, or the job passes having run nothing: {filter}",
+                    job.name
+                );
+            }
+            let waiting = tests
+                .iter()
+                .filter(|test| test.contains(&says_to_start_it))
+                .count();
+            assert_eq!(
+                waiting,
+                filters.len(),
+                "Name in the command of {} each ignored test that says to start it, or that test never runs",
                 job.name
             );
         }
+        Ok(())
     }
 
     #[test]

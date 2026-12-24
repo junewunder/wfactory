@@ -1,20 +1,38 @@
+use std::cmp::Reverse;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use wait4::{ResUse, Wait4};
 
 use super::build::Executable;
+use super::times::Times;
+use super::unfinished::{Unfinished, end_with_its_children, not_finished};
 
+pub const TOOK: &str = "     Took ";
+const NAMED_AS_COSTLIEST: usize = 10;
 const FAILED_TESTS_EXIT: i32 = 101;
 const NAME_WHAT_RUNS_EVERY: Duration = Duration::from_secs(60);
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "how long a test executable took is measured around its run, on the monotonic clock"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+pub const LONGER_THAN_ANY_TEST_PROGRAM: Duration = Duration::from_secs(600);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shape {
     pub at_once: usize,
     pub threads: usize,
+    pub limit: Duration,
 }
 
 impl Shape {
@@ -23,6 +41,15 @@ impl Shape {
         Shape {
             at_once,
             threads: (cores / at_once).max(1),
+            limit: LONGER_THAN_ANY_TEST_PROGRAM,
+        }
+    }
+
+    pub fn alone(&self) -> Shape {
+        Shape {
+            at_once: 1,
+            threads: 1,
+            limit: self.limit,
         }
     }
 }
@@ -32,102 +59,273 @@ pub enum Ended {
     Passed,
     Failed(Vec<String>),
     Crashed(String),
+    PastItsLimit(Unfinished),
 }
 
 pub struct Ran<'a> {
     pub executable: &'a Executable,
     pub ended: Ended,
     pub output: String,
+    pub took: Duration,
+    pub used: Duration,
+}
+
+pub struct Docs {
+    pub passed: bool,
+    pub output: String,
+}
+
+impl Docs {
+    pub fn of(command: &mut Command, beside: &Path, limit: Duration) -> Docs {
+        match output_of(command, beside, limit) {
+            Ok(done) => Docs {
+                passed: done.used.status.success(),
+                output: if done.past_its_limit {
+                    format!(
+                        "{}the doc tests had not ended after {limit:?}, so the check ended them\n",
+                        done.output
+                    )
+                } else {
+                    done.output
+                },
+            },
+            Err(error) => Docs {
+                passed: false,
+                output: format!("the doc tests could not be run: {error}\n"),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry<'a> {
+    Docs,
+    Tests(&'a Executable),
+}
+
+impl<'a> Entry<'a> {
+    fn title(self) -> &'a str {
+        match self {
+            Entry::Docs => "doc tests",
+            Entry::Tests(executable) => &executable.title,
+        }
+    }
+}
+
+enum End<'a> {
+    Docs(Docs),
+    Tests(Ran<'a>),
 }
 
 pub fn run_all<'a>(
     executables: &'a [Executable],
+    docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
+    times: &Times,
     say: &mut dyn FnMut(&str),
-) -> Vec<Ran<'a>> {
-    let mut waiting: Vec<&Executable> = executables.iter().collect();
-    waiting.sort_by_key(|executable| {
-        let length = std::fs::metadata(&executable.source).map_or(0, |source| source.len());
-        (std::cmp::Reverse(length), &executable.path)
-    });
+) -> (Vec<Ran<'a>>, Docs) {
+    let waiting: Vec<Entry<'a>> = std::iter::once(Entry::Docs)
+        .chain(
+            times
+                .longest_first(executables)
+                .into_iter()
+                .map(Entry::Tests),
+        )
+        .collect();
     let taken = AtomicUsize::new(0);
     let mut ended: Vec<Ran<'a>> = Vec::new();
+    let mut docs_ended: Option<Docs> = None;
+    let began = now();
+    let mut ends: Vec<Duration> = Vec::new();
     std::thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
         for _ in 0..shape.at_once {
             let sender = sender.clone();
             let (waiting, taken) = (&waiting, &taken);
             scope.spawn(move || {
-                while let Some(executable) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = sender.send(run(executable, shape.threads, &[]));
+                while let Some(entry) = waiting.get(taken.fetch_add(1, Ordering::Relaxed)) {
+                    let _ = sender.send(match entry {
+                        Entry::Docs => End::Docs(docs()),
+                        Entry::Tests(executable) => End::Tests(run(executable, shape, &[])),
+                    });
                 }
             });
         }
         drop(sender);
         loop {
             match receiver.recv_timeout(NAME_WHAT_RUNS_EVERY) {
-                Ok(ran) => {
+                Ok(End::Tests(ran)) => {
+                    ends.push(began.elapsed());
                     say(&told(&ran));
                     ended.push(ran);
                 }
+                Ok(End::Docs(docs)) => {
+                    say(docs_told(&docs));
+                    docs_ended = Some(docs);
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     let begun = waiting.iter().take(taken.load(Ordering::Relaxed));
-                    say(&still_running(begun.copied(), &ended));
+                    let all_ended = ended.iter().map(|ran| Entry::Tests(ran.executable));
+                    let all_ended = all_ended.chain(docs_ended.iter().map(|_| Entry::Docs));
+                    say(&still_running(
+                        begun.copied(),
+                        &all_ended.collect::<Vec<_>>(),
+                    ));
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
     });
-    ended
+    say(&told_of_the_end(&ends));
+    let docs = docs_ended.unwrap_or_else(|| Docs {
+        passed: false,
+        output: String::from("the pool ended without a result of the doc tests\n"),
+    });
+    (ended, docs)
 }
 
-fn still_running<'a>(begun: impl Iterator<Item = &'a Executable>, ended: &[Ran<'_>]) -> String {
+fn docs_told(docs: &Docs) -> &str {
+    if docs.passed {
+        &docs.output
+    } else {
+        "     Failed doc tests, shown at the end\n"
+    }
+}
+
+fn still_running<'a>(begun: impl Iterator<Item = Entry<'a>>, ended: &[Entry<'_>]) -> String {
     let titles: Vec<&str> = begun
-        .filter(|executable| ended.iter().all(|ran| ran.executable != *executable))
-        .map(|executable| executable.title.as_str())
+        .filter(|entry| !ended.contains(entry))
+        .map(Entry::title)
         .collect();
     format!("still running: {}\n", titles.join(", "))
 }
 
+fn told_of_the_end(ends: &[Duration]) -> String {
+    let [.., before, last] = ends else {
+        return String::new();
+    };
+    format!(
+        "{TOOK}{:.1}s in all, and the last test executable ended {:.1}s after the one before it\n",
+        last.as_secs_f64(),
+        last.saturating_sub(*before).as_secs_f64()
+    )
+}
+
+pub fn told_of_the_processor_time(root: &Path, ran: &[Ran<'_>]) -> String {
+    let mut costliest_first: Vec<&Ran<'_>> = ran.iter().collect();
+    costliest_first.sort_by_key(|ran| Reverse(ran.used));
+    let total: Duration = ran.iter().map(|ran| ran.used).sum();
+    let mut told = format!(
+        "{TOOK}{:.1}s of processor time in the {} test file(s) that ran\n",
+        total.as_secs_f64(),
+        ran.len()
+    );
+    for ran in costliest_first.iter().take(NAMED_AS_COSTLIEST) {
+        told += &format!(
+            "{TOOK}{:.1}s of processor time: {}\n",
+            ran.used.as_secs_f64(),
+            super::in_the_workspace(root, ran.executable)
+        );
+    }
+    told
+}
+
 fn told(ran: &Ran<'_>) -> String {
     let title = &ran.executable.title;
-    match &ran.ended {
+    let how = match &ran.ended {
         Ended::Passed => format!("     Running {title}\n{}", ran.output),
         Ended::Failed(names) => format!(
             "     Failed {title}: {} test(s), shown at the end\n",
             names.len()
         ),
         Ended::Crashed(_) => format!("     Crashed {title}, shown at the end\n"),
-    }
+        Ended::PastItsLimit(unfinished) => {
+            format!("     Ended {title}, shown at the end: {unfinished}\n")
+        }
+    };
+    format!("{how}{TOOK}{:.1}s: {title}\n", ran.took.as_secs_f64())
 }
 
-pub fn run<'a>(executable: &'a Executable, threads: usize, args: &[&str]) -> Ran<'a> {
+pub fn run<'a>(executable: &'a Executable, shape: &Shape, args: &[&str]) -> Ran<'a> {
     let beside = executable.path.parent().unwrap_or(Path::new("."));
-    let (ended, output) = match output_of(executable.command(threads).args(args), beside) {
-        Ok((status, output)) => (how_it_ended(status, &output), output),
+    let command = |args: &[&str]| {
+        let mut command = executable.command(shape.threads);
+        command.args(args);
+        command
+    };
+    let began = now();
+    let (ended, output, used) = match output_of(&mut command(args), beside, shape.limit) {
+        Ok(done) => (
+            if done.past_its_limit {
+                let mut list = command(&[args, &["--list", "--format", "terse"]].concat());
+                let listed = output_of(&mut list, beside, shape.limit)
+                    .map(|listed| listed.output)
+                    .unwrap_or_default();
+                Ended::PastItsLimit(Unfinished {
+                    after: shape.limit,
+                    tests: not_finished(&listed, &done.output),
+                })
+            } else {
+                how_it_ended(done.used.status, &done.output)
+            },
+            done.output,
+            done.used.rusage.utime + done.used.rusage.stime,
+        ),
         Err(error) => (
             Ended::Crashed(format!("could not be run: {error}")),
             String::new(),
+            Duration::ZERO,
         ),
     };
     Ran {
         executable,
         ended,
         output,
+        took: began.elapsed(),
+        used,
     }
 }
 
-pub fn output_of(command: &mut Command, beside: &Path) -> std::io::Result<(ExitStatus, String)> {
+struct Done {
+    used: ResUse,
+    past_its_limit: bool,
+    output: String,
+}
+
+fn output_of(command: &mut Command, beside: &Path, limit: Duration) -> std::io::Result<Done> {
     let file = tempfile::tempfile_in(beside)?;
-    let status = command
+    let child = command
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .stderr(file.try_clone()?)
-        .status()?;
-    Ok((status, written_to(&file)?))
+        .spawn()?;
+    let (used, reached) = ended_within(child, limit)?;
+    Ok(Done {
+        past_its_limit: reached && !used.status.success(),
+        used,
+        output: written_to(&file)?,
+    })
 }
 
-fn written_to(file: &File) -> std::io::Result<String> {
+pub fn ended_within(child: Child, limit: Duration) -> std::io::Result<(ResUse, bool)> {
+    let pid = child.id();
+    let (ended, waits) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(move || {
+            let reached = waits.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+            if reached {
+                end_with_its_children(pid);
+            }
+            reached
+        });
+        let used = child.wait4();
+        drop(ended);
+        let reached = watch.join().unwrap_or_default();
+        Ok((used?, reached))
+    })
+}
+
+pub fn written_to(file: &File) -> std::io::Result<String> {
     let mut written = vec![0; usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX)];
     file.read_exact_at(&mut written, 0)?;
     Ok(String::from_utf8_lossy(&written).into_owned())
@@ -143,7 +341,7 @@ fn how_it_ended(status: ExitStatus, output: &str) -> Ended {
     }
 }
 
-fn failed_tests(output: &str) -> Option<Vec<String>> {
+pub fn failed_tests(output: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = output.lines().collect();
     let result = lines
         .iter()
@@ -179,7 +377,9 @@ mod tests {
     #[test]
     fn the_pool_has_no_more_threads_than_cores() {
         let shape = |cores| {
-            let Shape { at_once, threads } = Shape::of(cores);
+            let Shape {
+                at_once, threads, ..
+            } = Shape::of(cores);
             (at_once, threads)
         };
         assert_eq!(
@@ -197,15 +397,62 @@ mod tests {
             title: title.into(),
             programs: Vec::new(),
         });
-        let ran = Ran {
-            executable: &ended,
-            ended: Ended::Passed,
-            output: String::new(),
+        let [ended, running] = [&ended, &running].map(Entry::Tests);
+        let told = |ended: &[Entry<'_>]| {
+            still_running([Entry::Docs, ended[0], running].into_iter(), ended)
         };
         assert_eq!(
-            still_running([&ended, &running].into_iter(), &[ran]),
-            "still running: tests/running.rs\n",
+            [told(&[ended]), told(&[ended, Entry::Docs])],
+            [
+                "still running: doc tests, tests/running.rs\n",
+                "still running: tests/running.rs\n"
+            ],
             "a gate killed at its time limit must show which test hung"
+        );
+    }
+
+    #[test]
+    fn the_end_says_how_long_the_last_executable_ran_on_after_the_one_before_it() {
+        let ends = [10, 60, 75].map(Duration::from_secs);
+        assert_eq!(
+            told_of_the_end(&ends),
+            "     Took 75.0s in all, and the last test executable ended 15.0s after the one before it\n"
+        );
+        assert_eq!(told_of_the_end(&ends[..1]), "");
+    }
+
+    #[test]
+    fn the_total_and_the_ten_costliest_files_are_told_costliest_first() {
+        let executables: Vec<Executable> = (1..=12)
+            .map(|number| Executable {
+                path: "made_up".into(),
+                source: format!("/w/a/tests/t{number}.rs").into(),
+                manifest: "/w/a/Cargo.toml".into(),
+                title: String::from("made up"),
+                programs: Vec::new(),
+            })
+            .collect();
+        let ran: Vec<Ran<'_>> = executables
+            .iter()
+            .zip(1..)
+            .map(|(executable, seconds)| Ran {
+                executable,
+                ended: Ended::Passed,
+                output: String::new(),
+                took: Duration::ZERO,
+                used: Duration::from_secs(seconds),
+            })
+            .collect();
+        let told = told_of_the_processor_time(Path::new("/w"), &ran);
+        let lines: Vec<&str> = told.lines().collect();
+        assert_eq!(lines.len(), 11, "{told}");
+        assert_eq!(
+            [lines[0], lines[1], lines[10]],
+            [
+                "     Took 78.0s of processor time in the 12 test file(s) that ran",
+                "     Took 12.0s of processor time: a/tests/t12.rs",
+                "     Took 3.0s of processor time: a/tests/t3.rs",
+            ]
         );
     }
 

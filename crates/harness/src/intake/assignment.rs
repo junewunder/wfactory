@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::decisions::Headed;
 use super::voice::Voice;
+use crate::chosen_tests::CheckedBy;
 use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ const PARENT_BY_ANOTHER_ACCOUNT: &str =
     "another account wrote its text or edited it last, so it is left out";
 const PARENT_BODY_BLANK: &str = "its body is blank, so it states no reason";
 pub const ASSOCIATION_QUERY: &str =
-    "query=query($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
+    "query=query CommentAssociation($id:ID!){node(id:$id){... on Comment{authorAssociation}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +44,8 @@ pub struct Assignment {
     pub linked_issues_left_out: usize,
     #[serde(default, skip_serializing_if = "RedBase::is_strict")]
     pub red_base: RedBase,
+    #[serde(default, skip_serializing_if = "CheckedBy::is_whole")]
+    pub checked_by: CheckedBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +233,7 @@ impl Assignment {
             comments_left_out,
             linked_issues_left_out,
             red_base: RedBase::Strict,
+            checked_by: CheckedBy::WholeCheck,
         })
     }
 
@@ -242,6 +246,13 @@ impl Assignment {
             .map_err(|error| error.to_string())
             .and_then(|text| Assignment::from_gathered(&text))
             .map_err(|error| format!("cannot read the issue in {}: {error}", path.display()))
+    }
+
+    pub fn texts(&self) -> Vec<&str> {
+        std::iter::once(&self.body)
+            .chain(self.comments.iter().map(|comment| &comment.body))
+            .map(String::as_str)
+            .collect()
     }
 
     pub fn issue_ref(&self) -> Result<IssueRef, String> {

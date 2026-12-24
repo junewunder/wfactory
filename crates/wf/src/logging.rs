@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::Context;
 use tracing_subscriber::filter::LevelFilter;
@@ -30,7 +31,18 @@ impl Verbosity {
 }
 
 pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
-    let dir = match flag_or_env {
+    let dir = state_dir(flag_or_env)?;
+    create_state_dir(&dir)?;
+    Ok(dir)
+}
+
+pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create the state directory {}", dir.display()))
+}
+
+pub fn state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
+    Ok(match flag_or_env {
         Some(dir) => dir.to_path_buf(),
         None => match main_checkout() {
             Ok(top) => top.join(STATE_DIR_NAME),
@@ -41,10 +53,43 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
                 return Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout: pass --state-dir to name it");
             }
         },
+    })
+}
+
+const STATE_DIR_LIMIT: Duration = Duration::from_secs(2);
+
+pub fn state_dir_in_time(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let given = flag_or_env.map(Path::to_path_buf);
+    let asked = crate::status::within(STATE_DIR_LIMIT, move || state_dir(given.as_deref()));
+    let dir = match asked {
+        Some(found) => found?,
+        None => std::env::current_dir()
+            .ok()
+            .filter(|_| std::env::var_os("GIT_DIR").is_none())
+            .and_then(|from| state_dir_without_git(&from))
+            .with_context(|| {
+                format!("git gave no answer within {STATE_DIR_LIMIT:?}, and no checkout around this directory holds a state directory: pass --state-dir to name it")
+            })?,
     };
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("cannot create the state directory {}", dir.display()))?;
+    create_state_dir(&dir)?;
     Ok(dir)
+}
+
+fn state_dir_without_git(from: &Path) -> Option<PathBuf> {
+    let git = from
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|git| git.exists())?;
+    let store = if git.is_dir() {
+        git
+    } else {
+        let text = std::fs::read_to_string(&git).ok()?;
+        let own = git.parent()?.join(text.strip_prefix("gitdir:")?.trim());
+        let common = std::fs::read_to_string(own.join("commondir")).ok()?;
+        std::fs::canonicalize(own.join(common.trim())).ok()?
+    };
+    let main = store.parent().filter(|_| store.ends_with(".git"))?;
+    Some(main.join(STATE_DIR_NAME)).filter(|dir| dir.is_dir())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -246,7 +291,7 @@ pub struct LogGuard {
 
 static DATABASE: Mutex<Option<logdb::Guard>> = Mutex::new(None);
 
-fn flush_the_log() {
+pub fn flush_the_log() {
     let mut held = DATABASE.lock().unwrap_or_else(PoisonError::into_inner);
     drop(held.take());
     drop(held);
@@ -401,6 +446,16 @@ mod tests {
         );
         for from in [&main, &main.join("sub"), &tree] {
             assert_eq!(super::main_checkout_of(from), Ok(main.clone()), "{from:?}");
+        }
+        assert_eq!(super::state_dir_without_git(&main), None);
+        let state = main.join(super::STATE_DIR_NAME);
+        std::fs::create_dir(&state).unwrap();
+        for from in [&main, &main.join("sub"), &tree] {
+            assert_eq!(
+                super::state_dir_without_git(from),
+                Some(state.clone()),
+                "{from:?}"
+            );
         }
     }
 

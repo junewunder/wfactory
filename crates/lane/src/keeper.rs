@@ -11,7 +11,7 @@ use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
 use crate::scope::{SHARED_SCOPE, Scopes};
-use crate::work::{CheckRunTag, SessionJobTag, StepTag};
+use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
 
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
@@ -114,6 +114,8 @@ impl std::fmt::Display for MemberTag {
     }
 }
 
+pub const CONFLICT_TAG: &str = "stack-lander-conflict:";
+
 pub fn stack_gate_tag(run: RunId) -> String {
     format!("{STACK_GATE_TAG}run{run}:")
 }
@@ -139,6 +141,43 @@ pub fn unit_scopes_to_land(store: &Store, scopes: Option<&Scopes>) -> Result<Vec
         .collect())
 }
 
+pub fn lanes_left_from_before_the_move(
+    store: &mut Store,
+    os: &dyn Os,
+    run: &Run,
+) -> Result<usize, Error> {
+    let Some(since) = run.members_start_since() else {
+        return Ok(0);
+    };
+    let jobs = Jobs::new(store, os).tagged_from(&MemberTag::of_run(run.id))?;
+    Ok(jobs
+        .into_iter()
+        .filter(|job| {
+            let tag = job.tag.as_deref().and_then(MemberTag::parse);
+            tag.is_some_and(|tag| tag.seat != LANDER_SEAT && tag.seat < STACK_LANDER_SEAT)
+                && !job.state.is_final()
+                && job.state != machines::job::State::Stopping
+                && job.launched_at < since
+        })
+        .count())
+}
+
+pub fn member_started_at(
+    store: &mut Store,
+    os: &dyn Os,
+    run: RunId,
+    member: &Member,
+) -> Result<Option<Timestamp>, Error> {
+    let jobs = Jobs::new(store, os).tagged_from(&MemberTag::of_run(run))?;
+    Ok(jobs
+        .into_iter()
+        .rfind(|job| {
+            let tag = job.tag.as_deref().and_then(MemberTag::parse);
+            tag.is_some_and(|tag| tag.seat == member.seat()) && !job.state.is_final()
+        })
+        .map(|job| job.launched_at))
+}
+
 pub type Launch<'a> = &'a dyn Fn(Member, &Run) -> Request;
 pub type FileBuild<'a> = &'a dyn Fn(&Path) -> Result<os::Build, os::BuildUnread>;
 
@@ -149,6 +188,7 @@ pub struct Keeper<'a> {
     launch: Launch<'a>,
     build: os::Build,
     file_build: FileBuild<'a>,
+    environment_sha256: Option<String>,
     scopes: Option<&'a Scopes>,
     grace: GraceWatch,
 }
@@ -260,6 +300,7 @@ impl<'a> Keeper<'a> {
             launch,
             build,
             file_build,
+            environment_sha256: None,
             scopes: None,
             grace: GraceWatch::default(),
         }
@@ -267,6 +308,11 @@ impl<'a> Keeper<'a> {
 
     pub fn with_scopes(mut self, scopes: Option<&'a Scopes>) -> Keeper<'a> {
         self.scopes = scopes;
+        self
+    }
+
+    pub fn passing_on(mut self, environment_sha256: Option<String>) -> Keeper<'a> {
+        self.environment_sha256 = environment_sha256;
         self
     }
 
@@ -286,6 +332,12 @@ impl<'a> Keeper<'a> {
         } else {
             Runs::new(self.store).move_to_build(&run, &self.build, || now)?
         };
+        let run = match &self.environment_sha256 {
+            Some(sha256) if !run.passes_on(sha256) => {
+                Runs::new(self.store).pass_on(&run, sha256, || now)?
+            }
+            _ => run,
+        };
         let mut seen = self.members(&run, now)?;
         let run = self.settle_seats(run, &seen, now)?;
         self.move_members(&run, &mut seen, now)?;
@@ -300,12 +352,12 @@ impl<'a> Keeper<'a> {
         if past_grace {
             self.stop_overrunning(&held, now)?;
         }
-        let finisher = if run.past_until(now) && !past_grace {
-            self.lane_to_finish_waits(&run, &held, &seen)?
+        let finishers = if run.past_until(now) && !past_grace {
+            self.lanes_to_finish_waits(&run, &held, &seen)?
         } else {
-            None
+            Vec::new()
         };
-        let mut lanes: Vec<u32> = (1..=run.lanes).collect();
+        let mut lanes: Vec<u32> = run.wanted_lanes().collect();
         lanes.extend(held.keys().copied());
         lanes.sort_unstable();
         lanes.dedup();
@@ -313,14 +365,15 @@ impl<'a> Keeper<'a> {
             let member = Member::Lane(lane);
             let wanted = !run.left_down.contains_key(&lane)
                 && (held.contains_key(&lane)
-                    || (!run.past_until(now) && lane <= run.lanes)
-                    || finisher == Some(lane));
+                    || run.stops_claiming(lane, now).is_none()
+                    || finishers.contains(&lane));
             if let ControlFlow::Break(ended) =
                 self.bring_up(&run, member, wanted, &mut seen, now)?
             {
                 return Ok(ended);
             }
         }
+        self.forget_ended_goal_lanes(&run, &held, &seen, now)?;
         let lanes_alive = seen
             .iter()
             .any(|(member, seen)| member.is_lane() && seen.alive());
@@ -347,6 +400,9 @@ impl<'a> Keeper<'a> {
             ControlFlow::Continue(wanted) => wanted,
             ControlFlow::Break(ended) => return Ok(ended),
         };
+        if let Err(why) = crate::landing_watch::watch_landings(self.store, &run, now) {
+            tracing::warn!(name: "keeper.landings_unread", run = run.id.0, why = %why, "keeper.landings_unread");
+        }
         let anything_alive = stack_gate_left || seen.values().any(Seen::alive);
         if run.past_until(now) && !anything_alive && !lander_wanted && !scope_lander_wanted {
             if let Err(why) = on_down() {
@@ -440,21 +496,60 @@ impl<'a> Keeper<'a> {
         Ok(runs.get(run.id)?)
     }
 
-    fn lane_to_finish_waits(
+    fn forget_ended_goal_lanes(
         &mut self,
         run: &Run,
         held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let alive = |seat: u32| seen.get(&Member::Lane(seat)).is_some_and(Seen::alive);
+        for goal in &run.goal_lanes {
+            if goal.state == machines::goal_lane::State::Ending
+                && !held.contains_key(&goal.seat)
+                && !alive(goal.seat)
+            {
+                Runs::new(self.store).goal_lane_gone(run.id, goal.seat, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn lanes_to_finish_waits(
+        &mut self,
+        run: &Run,
+        held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
+        seen: &BTreeMap<Member, Seen>,
+    ) -> Result<Vec<u32>, Error> {
+        let (for_a_goal, by_number): (Vec<u32>, Vec<u32>) = run
+            .wanted_lanes()
+            .partition(|lane| tracker::is_goal_seat(*lane));
+        let mut alike = vec![(run.labels(), by_number)];
+        alike.extend(
+            for_a_goal
+                .into_iter()
+                .map(|lane| (run.labels_of(lane), vec![lane])),
+        );
+        let mut finishers = Vec::new();
+        for (labels, lanes) in alike {
+            finishers.extend(self.lane_to_finish_waits(run, (labels, lanes), held, seen)?);
+        }
+        Ok(finishers)
+    }
+
+    fn lane_to_finish_waits(
+        &mut self,
+        run: &Run,
+        (labels, lanes): (tracker::LabelFilter, Vec<u32>),
+        held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
+        seen: &BTreeMap<Member, Seen>,
     ) -> Result<Option<u32>, Error> {
-        let labels = tracker::LabelFilter {
-            only: run.only.clone(),
-            not: Vec::new(),
-        };
         let tracker = Tracker::new(self.store).with_labels(labels);
         if !tracker.any_waiting()? {
             return Ok(None);
         }
-        let free: Vec<u32> = (1..=run.lanes)
+        let free: Vec<u32> = lanes
+            .into_iter()
             .filter(|lane| !held.contains_key(lane))
             .collect();
         let alive = |lane: &u32| seen.get(&Member::Lane(*lane)).is_some_and(Seen::alive);
@@ -576,6 +671,10 @@ impl<'a> Keeper<'a> {
                     .or_else(|| {
                         tag.and_then(SessionJobTag::parse)
                             .map(|job| (job.unit, job.attempt))
+                    })
+                    .or_else(|| {
+                        tag.and_then(SessionCopyTag::parse)
+                            .map(|copy| (copy.unit, copy.attempt))
                     });
                 if of_attempt == Some((unit, attempt))
                     && jobs
@@ -601,13 +700,10 @@ impl<'a> Keeper<'a> {
         seen: &mut BTreeMap<Member, Seen>,
         now: Timestamp,
     ) -> Result<(), Error> {
-        let Some(since) = run.build.as_ref().map(|build| build.since) else {
+        let Some(since) = run.members_start_since() else {
             return Ok(());
         };
-        let why = format!(
-            "it was started before the run moved to wf build {} at {since}, so it is started again from that wf build; its sessions keep running",
-            self.build
-        );
+        let moved = run.build.as_ref().map(|build| build.since);
         for (member, found) in seen
             .iter_mut()
             .filter(|(member, _)| **member != Member::StackLander)
@@ -618,6 +714,15 @@ impl<'a> Keeper<'a> {
             if job.state.is_final() || job.launched_at >= since {
                 continue;
             }
+            let why = match moved.filter(|moved| job.launched_at < *moved) {
+                Some(moved) => format!(
+                    "it was started before the run moved to wf build {} at {moved}, so it is started again from that wf build; its sessions keep running",
+                    self.build
+                ),
+                None => format!(
+                    "it was started before up changed the environment the run passes on, at {since}, so it is started again with the new one; its sessions keep running"
+                ),
+            };
             if let Some(stopped) = self.stop_member(run, member, job, &why, now)? {
                 *job = stopped;
             }
@@ -662,9 +767,9 @@ impl<'a> Keeper<'a> {
         if !wanted || found.alive() {
             return Ok(ControlFlow::Continue(()));
         }
-        let moved = run.build.as_ref().map(|build| build.since);
+        let restarted = run.members_start_since();
         let retried = run.retrying.get(&member.seat()).map(|retry| retry.since);
-        let counted_since = moved
+        let counted_since = restarted
             .into_iter()
             .chain(retried)
             .fold(run.upped_at, Timestamp::max);
@@ -730,7 +835,8 @@ impl<'a> Keeper<'a> {
             path: request.output_dir.clone(),
             source,
         })?;
-        let job = Jobs::new(self.store, self.os).launch(&request, KEEPER_ACTOR, now)?;
+        let job =
+            Jobs::new(self.store, self.os).launch_until_stopped(&request, KEEPER_ACTOR, now)?;
         tracing::info!(
             name: "keeper.started",
             run = run.id.0,

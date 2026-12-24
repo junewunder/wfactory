@@ -34,10 +34,14 @@ fn left_over(made: &Arm, to: &Arm) -> Vec<String> {
         rules,
         checks,
         jobs,
+        proves,
         first_inputs,
         wording,
         guides,
         plan_first,
+        three_plans,
+        checked_by,
+        names_its_checks: _,
     } = to;
     let inputs = [
         ("work", &made.first_inputs.work, &first_inputs.work),
@@ -58,9 +62,12 @@ fn left_over(made: &Arm, to: &Arm) -> Vec<String> {
         ("rules", *rules == made.rules),
         ("checks", *checks == made.checks),
         ("jobs", *jobs == made.jobs),
+        ("new tests' commands", *proves == made.proves),
         ("wording", *wording == made.wording),
         ("guides", *guides == made.guides),
         ("plan tool", *plan_first == made.plan_first),
+        ("planners", *three_plans == made.three_plans),
+        ("way it is checked", *checked_by == made.checked_by),
     ]
     .into_iter()
     .filter(|(_, same)| !same)

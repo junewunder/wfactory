@@ -1,16 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, RunCheck, STACK_GATE_TAG,
-    StackLander, ToGate, stack_gate_tag,
+    CONFLICT_TAG, EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound,
+    ToGate, ToSettle, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -18,18 +21,21 @@ use store::Store;
 use tracker::{RunId, Runs, Up};
 use uuid::Uuid;
 
-use super::{GateJobs, KeptBy, NOT_SET_UP, hold, land};
+use super::{GateJobs, KeptBy, NOT_SET_UP, SettlesConflicts, hold, land};
 use crate::cli::StackLanderArgs;
-use crate::output::Output;
+use crate::output::{Output, Render};
 
 const TERM: i32 = 15;
 const COMMIT: &str = "a3f1c5";
+const FILES: &str = "b7e204";
 const MOMENT: SignedDuration = SignedDuration::from_millis(1);
 
 struct Fixture {
     dir: tempfile::TempDir,
     os: Scripted,
     check: RunCheck,
+    quick_check: Option<RunCheck>,
+    same_check: Vec<RunCheck>,
     signals: Sender<i32>,
     ended_by: Receiver<i32>,
     kept_by: Option<KeptBy>,
@@ -78,6 +84,8 @@ impl Fixture {
                 keyed: None,
                 red_at_base: None,
             },
+            quick_check: None,
+            same_check: Vec::new(),
             signals,
             ended_by,
             kept_by: None,
@@ -98,6 +106,8 @@ impl Fixture {
             os: &self.os,
             policy: Policy::default(),
             check: &self.check,
+            quick_check: self.quick_check.as_ref(),
+            same_check: &self.same_check,
             env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             output_dir: self.path("jobs"),
             poll: MOMENT,
@@ -113,10 +123,15 @@ impl Fixture {
     fn gate(&self, clock: &dyn Fn() -> Timestamp) -> Gated {
         self.jobs(&mut self.store(), clock)
             .gate(&ToGate {
+                check: StackGate::Full,
                 tree: self.dir.path(),
                 commit: COMMIT,
+                files: FILES,
                 pull_requests: &[3],
+                earlier_passes: EarlierPasses::Counted,
+                passed_quickly: false,
                 free_a_low_disk_before_the_start: &|| {},
+                say_it_is_still_checked: &|| {},
             })
             .unwrap()
     }
@@ -127,7 +142,7 @@ impl Fixture {
         StackLander::new(
             lane::Gh {
                 program: gh,
-                ..lane::Gh::default()
+                ..lane::Gh::on(lane::VirtualClock::new(now()))
             },
             lane::Repo::new(self.dir.path()),
             self.dir.path(),
@@ -145,7 +160,7 @@ impl Fixture {
                 most: 16,
                 run: None,
             },
-            Output { json: false },
+            Output::of(false),
         )
     }
 }
@@ -156,7 +171,7 @@ fn a_gate_runs_as_a_job_of_its_check_in_the_stacks_tree() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     let starts = fixture.os.starts();
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].command, ["run-suite"]);
@@ -187,10 +202,91 @@ fn a_gate_that_exits_red_fails_with_the_end_of_its_output() {
 }
 
 #[test]
+fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
+    let mut fixture = Fixture::new();
+    fixture.quick_check = Some(RunCheck {
+        name: String::from("quick"),
+        command: vec![String::from("run-quick")],
+        ..fixture.check.clone()
+    });
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 101 })]);
+    let mut store = fixture.store();
+    let gated = fixture
+        .jobs(&mut store, &now)
+        .gate(&ToGate {
+            check: StackGate::Quick,
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            files: FILES,
+            pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
+        })
+        .unwrap();
+    assert!(matches!(&gated, Gated::Failed { why, .. } if why.starts_with("quick: ")));
+    assert_eq!(fixture.os.starts()[0].command, ["run-quick"]);
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
+    let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
+    assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
+}
+
+#[test]
+fn only_a_full_check_of_files_that_passed_quickly_is_told_which_they_are() {
+    let mut fixture = Fixture::new();
+    fixture.quick_check = Some(fixture.check.clone());
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let table = [
+        (StackGate::Full, true, Some(FILES)),
+        (StackGate::Full, false, None),
+        (StackGate::Quick, true, None),
+    ];
+    for (at, (check, passed_quickly, told)) in table.into_iter().enumerate() {
+        let clock = || Timestamp::from_second(i64::try_from(at).unwrap()).unwrap();
+        fixture
+            .jobs(&mut fixture.store(), &clock)
+            .gate(&ToGate {
+                check,
+                tree: fixture.dir.path(),
+                commit: COMMIT,
+                files: FILES,
+                pull_requests: &[3, 4],
+                earlier_passes: EarlierPasses::NotCounted,
+                passed_quickly,
+                free_a_low_disk_before_the_start: &|| {},
+                say_it_is_still_checked: &|| {},
+            })
+            .unwrap();
+        let starts = fixture.os.starts();
+        let env = &starts[at].env;
+        assert_eq!(
+            env.get(QUICK_CHECK_PASSED_ON).map(String::as_str),
+            told,
+            "{check:?} {passed_quickly}"
+        );
+    }
+}
+
+#[test]
 fn a_gate_killed_for_memory_gives_no_verdict() {
     let fixture = Fixture::new();
     fixture.os.on_start(|_| vec![ended(How::OutOfMemory)]);
     assert!(matches!(fixture.gate(&now), Gated::NoVerdict { .. }));
+}
+
+#[test]
+fn a_gate_gets_more_of_the_processor_than_other_jobs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
+    assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
 }
 
 #[test]
@@ -210,12 +306,64 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
         }
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     assert!(asked.get() >= 3);
     assert_eq!(fixture.os.starts().len(), 1);
 }
 
-fn git(dir: &Path, args: &[&str]) {
+#[test]
+fn a_gate_that_waits_for_memory_gets_it_before_a_smaller_job_of_another_factory() {
+    const GIB: u64 = 1 << 30;
+    let mut fixture = Fixture::new();
+    fixture.check.memory_needed = Some(8 * GIB);
+    fixture.os.on_start(|spec| match spec.command[0].as_str() {
+        "lane-job" => vec![running()],
+        _ => vec![ended(How::Exited { code: 0 })],
+    });
+    let elsewhere = fixture.path("other-factory");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let other_store = RefCell::new(
+        Store::open(&elsewhere.join("state.db"), Uuid::from_u128(0x0bad_0002)).unwrap(),
+    );
+    let lane_job = |gib: u64| {
+        let request = Request {
+            merge_check: false,
+            sandbox: None,
+            command: vec![String::from("lane-job")],
+            dir: elsewhere.clone(),
+            env: BTreeMap::new(),
+            output_dir: elsewhere.clone(),
+            memory_max: None,
+            memory_needed: Some(gib * GIB),
+            slots: Vec::new(),
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: None,
+            tag: None,
+        };
+        Jobs::new(&mut other_store.borrow_mut(), &fixture.os).launch(&request, "lane", now())
+    };
+    fixture.os.set_available(Memory::Known { bytes: 20 * GIB });
+    let large = lane_job(10).unwrap();
+    fixture
+        .os
+        .set_held(&large.name, Memory::Known { bytes: 10 * GIB });
+    fixture.os.set_available(Memory::Known { bytes: 10 * GIB });
+    let asked = Cell::new(0);
+    let clock = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            let refused = lane_job(1).unwrap_err().to_string();
+            assert!(refused.contains("8.0 GiB for [\"run-suite\"]"), "{refused}");
+            fixture.os.set(&large.name, ended(How::Exited { code: 0 }));
+            fixture.os.set_available(Memory::Known { bytes: 20 * GIB });
+        }
+        now()
+    };
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
+    assert!(lane_job(1).is_ok(), "nothing is held once the gate ran");
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
     let ran = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
         .args(["-c", "commit.gpgsign=false"])
@@ -224,6 +372,7 @@ fn git(dir: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    String::from_utf8(ran.stdout).unwrap()
 }
 
 fn waiting_unit_that_built(fixture: &Fixture, repo: &Path, at: Timestamp) -> PathBuf {
@@ -288,7 +437,7 @@ fn a_gate_under_the_refusal_floor_starts_once_waiting_units_gave_back_what_they_
         assert!(asked.get() < 50, "the gate still waits for disk space");
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     let left: Vec<bool> = built.iter().map(|built| built.exists()).collect();
     assert_eq!(
         left,
@@ -319,15 +468,62 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
     let gated = fixture
         .jobs(&mut fixture.store(), &now)
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &free,
+            say_it_is_still_checked: &|| {},
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(looks.get(), 3);
     assert_eq!(fixture.os.starts().len(), 1);
+}
+
+#[test]
+fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_while_it_runs() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![running(), running(), ended(How::Exited { code: 0 })]);
+    let disk = |free| {
+        let total = 1000 << 30;
+        fixture.os.set_disk(Ok(os::Disk { free, total }));
+    };
+    disk(1 << 30);
+    let (waiting, running) = (Cell::new(0), Cell::new(0));
+    let says = || {
+        let said = if fixture.os.starts().is_empty() {
+            &waiting
+        } else {
+            &running
+        };
+        said.set(said.get() + 1);
+        if waiting.get() == 3 {
+            disk(500 << 30);
+        }
+    };
+    let gated = fixture
+        .jobs(&mut fixture.store(), &now)
+        .gate(&ToGate {
+            check: StackGate::Full,
+            tree: fixture.dir.path(),
+            commit: COMMIT,
+            files: FILES,
+            pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &says,
+        })
+        .unwrap();
+    assert!(matches!(gated, Gated::Passed { .. }));
+    assert_eq!(waiting.get(), 3);
+    assert!(running.get() >= 2, "{}", running.get());
 }
 
 #[test]
@@ -341,10 +537,15 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
     let mut store = fixture.store();
     let mut jobs = fixture.jobs(&mut store, &now);
     let asked = ToGate {
+        check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
+        files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
+        passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
+        say_it_is_still_checked: &|| {},
     };
     for _ in 0..2 {
         assert_eq!(
@@ -384,10 +585,15 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             ..fixture.jobs(&mut store, &now)
         }
         .gate(&ToGate {
+            check: StackGate::Full,
             tree: fixture.dir.path(),
             commit: COMMIT,
+            files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
         })
         .unwrap();
         assert_eq!(
@@ -440,6 +646,7 @@ fn a_gate_that_outlived_its_failed_round_is_stopped_before_the_next_round_touche
 
 fn gate_left_under(fixture: &Fixture, store: &mut Store, tag: &str) -> jobs::JobId {
     let request = Request {
+        merge_check: false,
         sandbox: None,
         command: fixture.check.command.clone(),
         dir: fixture.dir.path().to_path_buf(),
@@ -499,7 +706,7 @@ fn a_factory_that_names_no_stack_gate_is_told_what_to_add() {
             },
             Path::new(dir.path()),
             &now,
-            Output { json: false },
+            Output::of(false),
         )
         .unwrap_err();
     assert_eq!(refused.to_string(), NOT_SET_UP);
@@ -520,6 +727,7 @@ fn kept_on(store: &mut Store, build: &os::Build) -> KeptBy {
     KeptBy {
         run: run.id,
         build: build.clone(),
+        started_at: Some(now()),
     }
 }
 
@@ -544,12 +752,17 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         ..fixture.jobs(&mut store, &now)
     };
     let asked = ToGate {
+        check: StackGate::Full,
         tree: fixture.dir.path(),
         commit: COMMIT,
+        files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
+        passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
+        say_it_is_still_checked: &|| {},
     };
-    assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
+    assert!(matches!(jobs.gate(&asked).unwrap(), Gated::Passed { .. }));
     assert!(
         matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains("another wf build"))
     );
@@ -563,8 +776,15 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
 #[test]
 fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
     let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
-    let changes: [fn(&mut Store); 3] = [
+    let changes: [fn(&mut Store); 4] = [
         |store| move_to(store, &build('b')),
+        |store| {
+            let run = Runs::new(store).open_run().unwrap().unwrap();
+            let later = || now() + MOMENT;
+            Runs::new(store)
+                .pass_on(&run, &"b".repeat(64), later)
+                .unwrap();
+        },
         |store| {
             let up = Up {
                 stack_lander: Some(false),
@@ -644,11 +864,551 @@ fn the_command_the_keeper_starts_asks_the_run_it_names() {
             },
             fixture.dir.path(),
             &now,
-            Output { json: false },
+            Output::of(false),
         );
     assert_eq!(
         ended.unwrap(),
         ExitCode::from(os::LOOK_AGAIN_EXIT),
         "the run is on another wf build than this one"
     );
+}
+
+fn says_it_runs(fixture: &Fixture) -> bool {
+    let refs = ["for-each-ref", lane::STACK_LANDER_RUNS_REFS];
+    !git(&fixture.path("origin"), &refs).trim().is_empty()
+}
+
+#[test]
+fn a_lander_that_stays_says_it_runs_until_it_ends_and_one_that_makes_one_round_does_not() {
+    for once in [false, true] {
+        let fixture = Fixture::new();
+        let mut lander = lander_of_finished(&fixture, 1);
+        let origin = fixture.path("origin");
+        let (seen, during_the_gate) = channel();
+        let signals = fixture.signals.clone();
+        fixture.os.on_start(move |_| {
+            let refs = ["for-each-ref", lane::STACK_LANDER_RUNS_REFS];
+            seen.send(!git(&origin, &refs).trim().is_empty()).unwrap();
+            signals.send(TERM).unwrap();
+            vec![running()]
+        });
+        let ended = land(
+            &mut lander,
+            &mut fixture.jobs(&mut fixture.store(), &now),
+            &StackLanderArgs {
+                once,
+                idle: MOMENT,
+                most: 16,
+                run: None,
+            },
+            Output::of(false),
+        );
+        assert_eq!(ended.unwrap(), ExitCode::from(143));
+        assert_eq!(during_the_gate.recv().unwrap(), !once);
+        assert!(!says_it_runs(&fixture));
+    }
+}
+
+#[test]
+fn whoever_hands_over_is_told_when_no_stack_lander_runs() {
+    let told = |stack_lander| {
+        lane::HandedOver {
+            pull_request: 7,
+            url: String::from("https://github.test/o/r/pull/7"),
+            head: String::from(COMMIT),
+            onto: String::from("main"),
+            stack_lander,
+        }
+        .human()
+    };
+    let missing = "No stack lander runs for main on any machine";
+    assert!(told(lane::StackLanderSeen::Nowhere).contains(missing));
+    let runs = told(lane::StackLanderSeen::Runs);
+    assert!(!runs.contains(missing) && runs.contains(COMMIT), "{runs}");
+}
+
+#[test]
+fn a_factory_without_a_stack_lander_hands_nothing_over() {
+    let refused = crate::Factory::new("toy").hand_over(7, now(), Output::of(false));
+    assert_eq!(refused.unwrap_err().to_string(), NOT_SET_UP);
+}
+
+const HOUR: i64 = 3600;
+const STEP: i64 = 10;
+
+fn lander_of_finished(fixture: &Fixture, count: u64) -> StackLander {
+    let (repo, origin) = (fixture.path("repo"), fixture.path("origin"));
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    let origin = origin.to_str().unwrap();
+    git(&repo, &["clone", "-q", "--bare", ".", origin]);
+    git(&repo, &["remote", "add", "origin", origin]);
+    let open: Vec<serde_json::Value> = (1..=count)
+        .map(|number| {
+            let branch = format!("wf/part-{number}");
+            git(&repo, &["checkout", "-q", "-b", &branch, "main"]);
+            std::fs::write(repo.join(format!("part-{number}.txt")), "text").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", &branch]);
+            git(&repo, &["push", "-q", "origin", &branch]);
+            serde_json::json!({
+                "number": number,
+                "title": branch,
+                "state": "OPEN",
+                "isDraft": false,
+                "isCrossRepository": false,
+                "headRefName": branch,
+                "headRefOid": git(&repo, &["rev-parse", "HEAD"]).trim(),
+                "statusCheckRollup": [{ "context": "gate", "state": "SUCCESS" }],
+            })
+        })
+        .collect();
+    let listed = fixture.path("listed.json");
+    std::fs::write(&listed, serde_json::Value::from(open).to_string()).unwrap();
+    let gh = fixture.path("gh");
+    let says = format!(
+        "#!/bin/sh\nif [ \"$1\" = pr ]; then cat '{}'; fi\n",
+        listed.display()
+    );
+    os::write_program(&gh, says).unwrap();
+    StackLander::new(
+        lane::Gh {
+            program: gh,
+            ..lane::Gh::on(lane::VirtualClock::new(now()))
+        },
+        lane::Repo::new(&repo),
+        fixture.dir.path(),
+        "gate",
+    )
+}
+
+fn stack_check_faults(fixture: &Fixture, now: Timestamp) -> Vec<crate::status::Fault> {
+    faults(fixture, now, "stack_check")
+}
+
+fn faults(fixture: &Fixture, now: Timestamp, key: &str) -> Vec<crate::status::Fault> {
+    let landers = crate::status::Landers {
+        branch: "main",
+        scopes: None,
+    };
+    let mut store = fixture.store();
+    let shown = crate::status::status(&mut store, &fixture.os, now, None, &landers, None);
+    let mut faults = shown.unwrap().faults;
+    faults.retain(|fault| fault.key == key);
+    faults
+}
+
+#[test]
+fn a_check_that_never_gives_a_verdict_starts_a_handful_of_times_in_an_hour_and_status_says_why() {
+    let fixture = Fixture::new();
+    let seconds = Arc::new(AtomicI64::new(0));
+    let started: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let (at_start, starts) = (Arc::clone(&seconds), Arc::clone(&started));
+    fixture.os.on_start(move |_| {
+        starts.lock().unwrap().push(at_start.load(Ordering::SeqCst));
+        vec![ended(How::OutOfMemory)]
+    });
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let shown = RefCell::new(None);
+    let clock = || {
+        let now = seconds.fetch_add(STEP, Ordering::SeqCst) + STEP;
+        if now >= HOUR && shown.borrow().is_none() {
+            *shown.borrow_mut() = Some(stack_check_faults(&fixture, at(now)));
+            fixture.signals.send(TERM).unwrap();
+        }
+        at(now)
+    };
+    let read = Arc::clone(&seconds);
+    let mut lander = lander_of_finished(&fixture, 3)
+        .reads_clock_with(move || Timestamp::from_second(read.load(Ordering::SeqCst)).unwrap());
+    let ended = land(
+        &mut lander,
+        &mut fixture.jobs(&mut fixture.store(), &clock),
+        &StackLanderArgs {
+            once: false,
+            idle: MOMENT,
+            most: 16,
+            run: None,
+        },
+        Output::of(false),
+    );
+    assert_eq!(ended.unwrap(), ExitCode::from(143));
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 5, "{started:?}");
+    let waits: Vec<i64> = started[2..].windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(waits[0] >= 600 && waits[1] >= 1200, "{waits:?}");
+    let faults = shown.into_inner().unwrap();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].since >= at(started[2]) && faults[0].since < at(started[3]));
+    assert!(faults[0].reason.contains("memory"), "{}", faults[0].reason);
+    assert_eq!(
+        stack_check_faults(&fixture, at(2 * HOUR)),
+        [],
+        "a stack lander that ended is not one whose check cannot run"
+    );
+}
+
+fn a_unit_passed(fixture: &Fixture, check: &RunCheck, files: &str) {
+    let mut store = fixture.store();
+    let unit = tracker::Tracker::new(&mut store)
+        .add("part", "", "unit", now())
+        .unwrap();
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let request = Request {
+        sandbox: None,
+        command: check.command.clone(),
+        dir: fixture.dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: fixture.path("jobs"),
+        merge_check: false,
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+        time_limit: None,
+        tag: None,
+    };
+    let job = Jobs::new(&mut store, &fixture.os)
+        .launch(&request, "lane", now())
+        .unwrap()
+        .id;
+    let input = serde_json::json!({ "name": check.name, "command": check.command, "commit": "c1" });
+    let result =
+        serde_json::json!({ "check": check.name, "tree": files, "verdict": "pass", "job": job.0 });
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 1, 'check', ?2, 0)",
+        rusqlite::params![unit.0, input.to_string()],
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = ?1, ended_at = 0 WHERE unit = ?2",
+        rusqlite::params![result.to_string(), unit.0],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_passed_on_its_files()
+{
+    let suite = |command: &str| RunCheck {
+        command: vec![String::from(command)],
+        ..Fixture::new().check
+    };
+    let table = [
+        ("run-suite", vec![], 0),
+        ("run-suite-loosely", vec![suite("run-suite-loosely")], 0),
+        ("run-suite-loosely", vec![], 1),
+    ];
+    let checks = [None, Some(suite("run-quick"))];
+    for ((command, same_check, gates), quick_check) in table
+        .iter()
+        .flat_map(|row| checks.iter().map(move |quick| (row, quick)))
+    {
+        let mut fixture = Fixture::new();
+        fixture.same_check = same_check.clone();
+        fixture.quick_check = quick_check.clone();
+        let checks_a_gate = 1 + usize::from(quick_check.is_some());
+        fixture
+            .os
+            .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+        let mut lander = lander_of_finished(&fixture, 1).quick_check_first(quick_check.is_some());
+        let repo = fixture.path("repo");
+        let files = git(&repo, &["rev-parse", "wf/part-1^{tree}"]);
+        a_unit_passed(&fixture, &suite(command), files.trim());
+        let before = fixture.os.starts().len();
+        let seconds = Cell::new(0);
+        let a_second_later = || {
+            seconds.set(seconds.get() + 1);
+            Timestamp::from_second(seconds.get()).unwrap()
+        };
+        let round = fixture
+            .jobs(&mut fixture.store(), &a_second_later)
+            .round(&mut lander)
+            .unwrap();
+        assert_eq!(round.landed.len(), 1, "{round:?}");
+        assert_eq!(
+            fixture.os.starts().len() - before,
+            gates * checks_a_gate,
+            "{command} {quick_check:?}"
+        );
+    }
+}
+
+#[test]
+fn a_round_says_why_a_pull_request_whose_file_could_not_be_written_again_was_left_out() {
+    let round = StackRound {
+        not_written_again: [(7, String::from("`make list` ended with exit 2"))].into(),
+        ..StackRound::default()
+    };
+    assert!(!round.did_nothing());
+    assert_eq!(round.human(), "left out #7: `make list` ended with exit 2");
+}
+
+fn settles(fixture: &Fixture) -> Settling {
+    settles_by(fixture, &now)
+}
+
+fn settles_by(fixture: &Fixture, clock: &dyn Fn() -> Timestamp) -> Settling {
+    fixture
+        .jobs(&mut fixture.store(), clock)
+        .settle(&ToSettle {
+            tree: fixture.dir.path(),
+            pull_request: 3,
+            head: COMMIT,
+            onto: FILES,
+            conflicted: &[String::from("list.txt")],
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_conflict_is_settled_by_a_job_in_its_tree_that_gets_no_more_of_the_processor_than_others() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    assert_eq!(settles(&fixture), Settling::BothSidesKept);
+    let starts = fixture.os.starts();
+    assert_eq!(starts[0].command, ["run-suite"]);
+    assert_eq!(starts[0].dir, fixture.dir.path());
+    assert_ne!(starts[0].cpu_weight, Some(400));
+    let mut store = fixture.store();
+    let jobs = Jobs::new(&mut store, &fixture.os);
+    assert_eq!(jobs.tagged_from(CONFLICT_TAG).unwrap().len(), 1);
+    assert_eq!(jobs.tagged_from(STACK_GATE_TAG).unwrap().len(), 0);
+}
+
+#[test]
+fn only_a_command_that_judged_a_conflict_says_it_is_not_settled_and_any_other_end_says_it_could_not_run()
+ {
+    let judged = i32::from(lane::NOT_SETTLED_EXIT);
+    for how in [judged, 1, 75, 101, 127]
+        .map(|code| How::Exited { code })
+        .into_iter()
+        .chain([How::OutOfMemory, How::Signaled { signal: 9 }])
+    {
+        let fixture = Fixture::new();
+        fixture.os.on_start(move |spec| {
+            std::fs::write(&spec.output, "what it printed\n").unwrap();
+            vec![ended(how)]
+        });
+        let (was_judged, why) = match settles(&fixture) {
+            Settling::NotSettled { why } => (true, why),
+            Settling::CouldNotRun { why } => (false, why),
+            other => panic!("a job that ended {how:?} gave {other:?}"),
+        };
+        assert_eq!(was_judged, how == How::Exited { code: judged }, "{how:?}");
+        assert!(why.contains("what it printed"), "{why}");
+    }
+}
+
+#[test]
+fn a_command_stopped_at_its_time_limit_has_not_settled_the_conflict() {
+    let mut fixture = Fixture::new();
+    fixture.check.time_limit = SignedDuration::from_mins(3);
+    fixture.os.on_start(|_| {
+        vec![Observed::Ended(End {
+            how: How::Signaled { signal: TERM },
+            ended_at: None,
+            memory_peak: None,
+            cpu_ns: None,
+            timed_out: true,
+        })]
+    });
+    let minutes = Cell::new(0);
+    let clock = || {
+        minutes.set(minutes.get() + 3);
+        now() + SignedDuration::from_mins(minutes.get())
+    };
+    let settling = settles_by(&fixture, &clock);
+    let Settling::NotSettled { why } = settling else {
+        panic!("{settling:?}");
+    };
+    assert!(why.contains("stopped at its limit of 3m"), "{why}");
+}
+
+#[test]
+fn a_signal_stops_the_job_that_settles_a_conflict_and_gives_no_verdict_on_it() {
+    let fixture = Fixture::new();
+    let signals = fixture.signals.clone();
+    fixture.os.on_start(move |_| {
+        signals.send(TERM).unwrap();
+        vec![running()]
+    });
+    assert!(matches!(settles(&fixture), Settling::Interrupted { .. }));
+    let mut store = fixture.store();
+    let jobs = Jobs::new(&mut store, &fixture.os)
+        .tagged_from(CONFLICT_TAG)
+        .unwrap();
+    assert_eq!(jobs[0].state, State::Stopped);
+}
+
+fn commits_a_list(repo: &Path, text: &str) -> String {
+    std::fs::write(repo.join("list.txt"), text).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", text.trim_end()]);
+    git(repo, &["rev-parse", "HEAD"]).trim_end().to_owned()
+}
+
+fn finished_pull_request(repo: &Path, number: u64) -> serde_json::Value {
+    let branch = [tracker::BRANCH_PREFIX, "pull-request-", &number.to_string()].concat();
+    git(repo, &["checkout", "-q", "-b", &branch, "main"]);
+    let head = commits_a_list(repo, &format!("first\n{number}\n"));
+    git(repo, &["push", "-q", "origin", &branch]);
+    git(repo, &["checkout", "-q", "main"]);
+    serde_json::json!({
+        "number": number,
+        "url": format!("https://github.com/o/r/pull/{number}"),
+        "title": branch,
+        "state": "OPEN",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "headRefName": branch,
+        "headRefOid": head,
+        "mergeable": "MERGEABLE",
+        "statusCheckRollup": [{"__typename": "StatusContext", "context": "gate", "state": "SUCCESS"}],
+        "reviews": [],
+    })
+}
+
+#[test]
+fn beside_the_lander_a_thread_settles_the_next_conflict_and_stops_its_job_when_the_lander_ends() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![running()]);
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let left = gate_left_under(&fixture, &mut fixture.store(), CONFLICT_TAG);
+    let (root, origin) = (fixture.path("repo"), fixture.path("origin.git"));
+    git(
+        fixture.dir.path(),
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    git(fixture.dir.path(), &["init", "-q", "-b", "main", "repo"]);
+    git(
+        &root,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    commits_a_list(&root, "first\n");
+    git(&root, &["push", "-q", "-u", "origin", "main"]);
+    let open = [1, 2].map(|number| finished_pull_request(&root, number));
+    std::fs::write(
+        fixture.path("open.json"),
+        serde_json::to_string(&open).unwrap(),
+    )
+    .unwrap();
+    let gh = fixture.path("gh");
+    let shows = format!("#!/bin/sh\ncat '{}'\n", fixture.path("open.json").display());
+    os::write_program(&gh, shows).unwrap();
+    let os = Arc::new(fixture.os);
+    let beside = SettlesConflicts {
+        os: os.clone(),
+        with: RunCheck {
+            command: vec![String::from("settle")],
+            ..fixture.check
+        },
+        gh: lane::Gh {
+            program: gh,
+            ..lane::Gh::on(lane::VirtualClock::new(now()))
+        },
+        repo: lane::Repo::new(&root),
+        state_dir: fixture.dir.path().to_path_buf(),
+        gate_status: String::from("gate"),
+        keeps_at_most: 1 << 30,
+        resolvers: Vec::new(),
+        policy: Policy::default(),
+        env: BTreeMap::new(),
+        poll: MOMENT,
+    }
+    .starts(MOMENT);
+    let settles = || {
+        os.starts()
+            .into_iter()
+            .find(|start| start.command == ["settle"])
+    };
+    let start = (0..60_000)
+        .find_map(|_| {
+            std::thread::sleep(MOMENT.unsigned_abs());
+            settles()
+        })
+        .expect("no conflict was handed on within a minute");
+    assert!(start.dir.ends_with("stack-lander/conflicts"));
+    assert_eq!(
+        start.env.get(lane::WF_STATE_DIR).map(Path::new),
+        Some(fixture.dir.path()),
+        "a command that opens the default state meets another run's"
+    );
+    let merged = std::fs::read_to_string(start.dir.join("list.txt")).unwrap();
+    assert!(merged.contains("<<<<<<<"), "{merged}");
+    drop(beside);
+    let mut store = store_in(fixture.dir.path());
+    let jobs = Jobs::new(&mut store, &*os);
+    let of_conflicts = jobs.tagged_from(CONFLICT_TAG).unwrap();
+    assert!(of_conflicts.len() == 2 && of_conflicts.iter().all(|job| job.state == State::Stopped));
+    let (_, moves) = jobs.show(left).unwrap();
+    assert!(
+        moves
+            .iter()
+            .any(|moved| moved.note == LEFT_BY_AN_EARLIER_LANDER)
+    );
+}
+
+#[test]
+fn a_conflict_the_machine_has_no_room_for_waits_no_longer_than_it_says() {
+    let mut fixture = Fixture::new();
+    fixture.check.memory_needed = Some(8 << 30);
+    fixture.os.set_available(Memory::Known { bytes: 1 << 30 });
+    let minutes = Cell::new(0);
+    let clock = || {
+        minutes.set(minutes.get() + 1);
+        now() + SignedDuration::from_mins(minutes.get())
+    };
+    let settling = settles_by(&fixture, &clock);
+    let Settling::CouldNotRun { why } = settling else {
+        panic!("{settling:?}");
+    };
+    assert!(why.contains("no room for it for 10m"), "{why}");
+    assert!(fixture.os.starts().is_empty());
+}
+
+#[test]
+fn a_job_that_outlived_its_failed_look_is_stopped_before_the_next_look_touches_the_tree() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|_| vec![running()]);
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let (mut store, mut other_store) = (fixture.store(), fixture.store());
+    let mut jobs = fixture.jobs(&mut store, &now);
+    let mut settler =
+        lane::ConflictSettler::new(fixture.lander("not json"), lane::Conflicts::new());
+    assert!(jobs.settles_the_next(&mut settler).is_err());
+    let left = gate_left_under(&fixture, &mut other_store, CONFLICT_TAG);
+    assert!(jobs.settles_the_next(&mut settler).is_err());
+    assert_stopped(&fixture, &mut other_store, left, LEFT_BY_A_FAILED_ROUND);
+}
+
+#[test]
+fn status_says_why_the_command_that_settles_conflicts_cannot_run_until_the_lander_ends() {
+    let fixture = Fixture::new();
+    fixture.os.on_start(|spec| {
+        std::fs::write(&spec.output, "cannot open the state\n").unwrap();
+        vec![ended(How::Exited { code: 1 })]
+    });
+    let (mut store, repo) = (fixture.store(), fixture.path("repo"));
+    let lander = lander_of_finished(&fixture, 1).reads_clock_with(now);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("part-1.txt"), "another").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "another"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let mut settler = lane::ConflictSettler::new(lander, lane::Conflicts::new());
+    let turned = fixture
+        .jobs(&mut store, &now)
+        .settles_the_next(&mut settler);
+    assert!(matches!(turned, Ok(lane::Turn::CouldNotRun { .. })));
+    let standing = faults(&fixture, now(), "settle_command");
+    assert_eq!(standing.len(), 1);
+    let reason = &standing[0].reason;
+    assert!(reason.contains("cannot open the state"), "{reason}");
+    drop(settler);
+    assert_eq!(faults(&fixture, now(), "settle_command"), []);
 }

@@ -1,0 +1,3 @@
+What changed: `os::Os::admission`, which a factory reaches through `Setup::os`, fails with `os::promised::NotAdmitted` where it failed with `os::Unreachable`. `LockBusy` means that another process held the machine's admission lock for the whole wait, and says nothing about room. `Unreachable` holds the error it gave before.
+
+What to do: Nothing if the factory never calls `admission`, or only passes its error on with `?` or prints it. If it reads the error's `why`, print the error itself instead: the text is the same. If it returns the error as `os::Unreachable`, turn it into the factory's own error.

@@ -2,27 +2,31 @@
 
 mod support;
 
-use support::{World, git};
+use support::github::GitHub;
+use support::succeeds;
 use wf::json;
 
+const PROPOSE: [&str; 3] = ["propose", "--from", "draft.json"];
+
 #[test]
-fn the_command_refuses_while_proposing_is_off_and_makes_no_gh_call() {
-    let world = World::new();
-    git(
-        &world.repo(),
-        &["remote", "set-url", "origin", "https://github.com/o/r.git"],
-    );
+fn the_command_files_a_draft_labelled_proposed_and_refuses_its_source_a_second_time() {
+    let github = GitHub::with_a_ready_issue();
     let draft = json!({"title": "Sweep the hall", "body": "Dust.", "source_key": "dust"});
-    std::fs::write(world.repo().join("draft.json"), draft.to_string()).unwrap();
-    let output = world
-        .usual(&["propose", "--from", "draft.json"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success(), "{output:?}");
-    let said = String::from_utf8(output.stderr).unwrap();
+    std::fs::write(github.world.repo().join("draft.json"), draft.to_string()).unwrap();
+    let filed = String::from_utf8(succeeds(github.runs(&PROPOSE)).stdout).unwrap();
+    assert_eq!(filed, "proposed https://github.test/o/r/issues/100\n");
+
+    let refused = github.runs(&PROPOSE).output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let why = String::from_utf8(refused.stderr).unwrap();
     assert!(
-        said.contains("proposing is off") && said.contains("(#642)"),
-        "{said}"
+        why.contains("issue #100 (open) already carries the source key dust"),
+        "{why}"
     );
-    assert!(world.gh_calls().is_empty(), "{:?}", world.gh_calls());
+    let issues = github.issues_filed_by_command();
+    let [issue] = &issues[..] else {
+        panic!("{issues:#?}");
+    };
+    assert_eq!(issue["title"], "Sweep the hall");
+    assert_eq!(issue["labels"], json!([{"name": "proposed"}]));
 }

@@ -77,6 +77,17 @@ pub struct VerdictRun {
     pub failures: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOnTree {
+    pub effect: i64,
+    pub tree: String,
+    pub verdict: Option<CheckVerdict>,
+    pub why: Option<String>,
+    pub job: Option<i64>,
+    pub at: Timestamp,
+    pub failures: Vec<String>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct RanAs {
     command: Option<String>,
@@ -91,6 +102,34 @@ impl RanAs {
 
 const NO_VERDICT: &str = "no_verdict";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    ReusesToo,
+    RunsAlone,
+    FailedRunsAlone,
+}
+
+impl Counted {
+    fn ended_at(self) -> &'static str {
+        match self {
+            Counted::ReusesToo => "check_run.ended_at",
+            Counted::RunsAlone | Counted::FailedRunsAlone => {
+                "COALESCE((SELECT ended_at FROM job WHERE id = json_extract(effect.result, '$.job')), check_run.ended_at)"
+            }
+        }
+    }
+
+    fn admits(self) -> &'static str {
+        match self {
+            Counted::ReusesToo => "TRUE",
+            Counted::RunsAlone => {
+                "check_run.reused_from IS NULL AND check_run.reused_session_run IS NULL"
+            }
+            Counted::FailedRunsAlone => "check_run.verdict = 'fail'",
+        }
+    }
+}
+
 const IS_KEYED: &str =
     "(check_run.key IS NOT NULL OR json_extract(effect.input, '$.reads') IS NOT NULL)";
 
@@ -102,7 +141,8 @@ pub fn verdict_at_commit(
     command: &[String],
     at: CommitTree<'_>,
 ) -> Result<Option<VerdictRun>, Error> {
-    verdict_run(conn, check, command, (Some(at.commit), at.tree), None)
+    let at = (Some(at.commit), at.tree);
+    verdict_run(conn, check, command, at, None, Counted::ReusesToo)
 }
 
 fn verdict_run(
@@ -111,21 +151,24 @@ fn verdict_run(
     command: &[String],
     (commit, tree): (Option<&str>, &str),
     judged: Option<UnitId>,
+    counted: Counted,
 ) -> Result<Option<VerdictRun>, Error> {
+    let (ended_at, admits) = (counted.ended_at(), counted.admits());
     let command = serde_json::Value::from(command.to_vec()).to_string();
     let found: Option<VerdictRow> = conn
         .query_row(
             &format!(
                 "SELECT check_run.effect, check_run.verdict, check_run.unit,
                    COALESCE(json_extract(effect.result, '$.job'), check_run.reused_session_run),
-                   check_run.ended_at, json_extract(effect.result, '$.failures')
+                   {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures')
                  FROM check_run JOIN effect ON effect.id = check_run.effect
                  WHERE check_run.check_name = ?1
                    AND (check_run.commit_id = ?3
                      OR (check_run.tree_id = ?4 AND NOT {IS_KEYED} AND check_run.unit IS NOT ?5))
                    AND check_run.verdict IN ('pass', 'fail')
                    AND json_extract(effect.input, '$.command') = json(?2)
-                 ORDER BY check_run.ended_at DESC, check_run.effect DESC LIMIT 1"
+                   AND {admits}
+                 ORDER BY run_ended_at DESC, check_run.effect DESC LIMIT 1"
             ),
             rusqlite::params![check, command, commit, tree, judged.map(|unit| unit.0)],
             |row| {
@@ -147,24 +190,30 @@ fn verdict_run(
                 verdict: verdict_of_row((effect, verdict))?,
                 unit: UnitId(unit),
                 job,
-                at: Timestamp::from_millisecond(ended_at).map_err(|_| Error::CorruptCheckRun {
-                    effect,
-                    column: "ended_at",
-                    value: ended_at.to_string(),
-                })?,
-                failures: match failures {
-                    Some(named) => {
-                        serde_json::from_str(&named).map_err(|_| Error::CorruptCheckRun {
-                            effect,
-                            column: "failures",
-                            value: named,
-                        })?
-                    }
-                    None => Vec::new(),
-                },
+                at: ended_at_of_row(effect, ended_at)?,
+                failures: failures_of_row(effect, failures)?,
             })
         })
         .transpose()
+}
+
+fn ended_at_of_row(effect: i64, ended_at: i64) -> Result<Timestamp, Error> {
+    Timestamp::from_millisecond(ended_at).map_err(|_| Error::CorruptCheckRun {
+        effect,
+        column: "ended_at",
+        value: ended_at.to_string(),
+    })
+}
+
+fn failures_of_row(effect: i64, failures: Option<String>) -> Result<Vec<String>, Error> {
+    let Some(named) = failures else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str(&named).map_err(|_| Error::CorruptCheckRun {
+        effect,
+        column: "failures",
+        value: named,
+    })
 }
 
 impl Tracker<'_> {
@@ -198,7 +247,71 @@ impl Tracker<'_> {
         command: &[String],
         tree: &str,
     ) -> Result<Option<VerdictRun>, Error> {
-        self.verdict_run(check, command, (None, tree), None)
+        self.run_on_tree(check, command, tree, Counted::RunsAlone)
+    }
+
+    pub fn failure_on_tree(
+        &self,
+        check: &str,
+        command: &[String],
+        tree: &str,
+    ) -> Result<Option<VerdictRun>, Error> {
+        self.run_on_tree(check, command, tree, Counted::FailedRunsAlone)
+    }
+
+    fn run_on_tree(
+        &self,
+        check: &str,
+        command: &[String],
+        tree: &str,
+        counted: Counted,
+    ) -> Result<Option<VerdictRun>, Error> {
+        let on_tree = (None, tree);
+        verdict_run(self.store.sql()?, check, command, on_tree, None, counted)
+    }
+
+    pub fn runs_on_trees(&self, check: &str, command: &[String]) -> Result<Vec<RunOnTree>, Error> {
+        let (ended_at, admits) = (Counted::RunsAlone.ended_at(), Counted::RunsAlone.admits());
+        let command = serde_json::Value::from(command.to_vec()).to_string();
+        let mut statement = self.store.sql()?.prepare(&format!(
+            "SELECT check_run.effect, check_run.tree_id, check_run.verdict,
+               json_extract(effect.result, '$.why'), json_extract(effect.result, '$.job'),
+               {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures')
+             FROM check_run JOIN effect ON effect.id = check_run.effect
+             WHERE check_run.check_name = ?1
+               AND json_extract(effect.input, '$.command') = json(?2)
+               AND check_run.verdict IN ('pass', 'fail', '{NO_VERDICT}')
+               AND check_run.tree_id IS NOT NULL AND NOT {IS_KEYED}
+               AND {admits}
+             ORDER BY run_ended_at DESC, check_run.effect DESC"
+        ))?;
+        let rows = statement.query_map(rusqlite::params![check, command], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (effect, tree, verdict, why, job, ended_at, failures) = row?;
+            Ok(RunOnTree {
+                effect,
+                tree,
+                verdict: match verdict.as_str() {
+                    NO_VERDICT => None,
+                    _ => Some(verdict_of_row((effect, verdict))?),
+                },
+                why,
+                job,
+                at: ended_at_of_row(effect, ended_at)?,
+                failures: failures_of_row(effect, failures)?,
+            })
+        })
+        .collect()
     }
 
     fn verdict_run(
@@ -208,7 +321,14 @@ impl Tracker<'_> {
         at: (Option<&str>, &str),
         judged: Option<UnitId>,
     ) -> Result<Option<VerdictRun>, Error> {
-        verdict_run(self.store.sql()?, check, command, at, judged)
+        verdict_run(
+            self.store.sql()?,
+            check,
+            command,
+            at,
+            judged,
+            Counted::ReusesToo,
+        )
     }
 
     pub fn verdict_under(&self, key: &str) -> Result<Option<CheckVerdict>, Error> {

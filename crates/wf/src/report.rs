@@ -306,7 +306,7 @@ impl Tallies {
     }
 }
 
-fn cut(text: &str, chars: usize) -> String {
+pub(crate) fn cut(text: &str, chars: usize) -> String {
     if text.chars().count() <= chars {
         text.to_owned()
     } else {
@@ -746,8 +746,8 @@ pub fn load_transcripts(
                     session,
                     step: Step::Session,
                     n,
+                    input: kept.call.input_shown(),
                     tool: kept.call.name,
-                    input: kept.call.input,
                     cwd: kept.cwd,
                 }),
         );

@@ -7,9 +7,10 @@ use machines::{Illegal, Machine, step};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
-use tracker::{Cause, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED};
+use tracker::{Cause, PROGRAM_MISSING_ENDED, SIGN_IN_REFUSED, STILL_REFUSED};
 
 use crate::Error;
+use crate::plan_try::PlanTry;
 
 pub const USAGE_FILE: &str = "wf/usage.json";
 pub const USAGE_FILE_ENV: &str = "WF_USAGE_FILE";
@@ -19,7 +20,7 @@ pub const LIMIT_WAIT: SignedDuration = SignedDuration::from_mins(30);
 pub const READING_AHEAD: SignedDuration = SignedDuration::from_mins(5);
 pub const FIRST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(1);
 pub const LONGEST_OUTAGE_WAIT: SignedDuration = SignedDuration::from_mins(30);
-pub const USAGE_LIMIT_ENDED: &str = "the plan's usage limit ended its session";
+pub use tracker::USAGE_LIMIT_ENDED;
 pub const PROVIDER_OUTAGE_ENDED: &str = "the provider could not serve its session";
 pub const SIGN_IN_REFUSED_ENDED: &str = "the provider refused the sign-in of its session";
 
@@ -38,6 +39,13 @@ impl Unserved {
             Unserved::Outage(words) => (PROVIDER_OUTAGE_ENDED, words),
             Unserved::ProgramMissing(program) => (PROGRAM_MISSING_ENDED, program),
             Unserved::SignIn(words) => (SIGN_IN_REFUSED_ENDED, words),
+        }
+    }
+
+    pub(crate) fn of_a_try(self) -> Unserved {
+        match self {
+            Unserved::Limit(words) => Unserved::Limit(format!("{STILL_REFUSED}: {words}")),
+            other => other,
         }
     }
 
@@ -231,17 +239,41 @@ pub struct Usage {
     pub limit_hit: Option<LimitHit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outage: Option<Outage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_try: Option<PlanTry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pause {
     pub until: Timestamp,
     pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
+}
+
+impl Pause {
+    pub(crate) fn new(until: Timestamp, why: String) -> Pause {
+        Pause {
+            until,
+            why,
+            next_try: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Pauses {
+    refused: Vec<Pause>,
+    others: Vec<Pause>,
 }
 
 impl Display for Pause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} until {}", self.why, self.until)
+        write!(f, "{} until {}", self.why, self.until)?;
+        match self.next_try {
+            Some(next) => write!(f, ", and one session tries the plan from {next}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -275,7 +307,20 @@ impl Usage {
                 changed = true;
             }
         }
-        changed
+        legal(self.end_try_with_its_refusal(now)) || changed
+    }
+
+    fn take_last(&mut self, limits: &RateLimits, ran: SessionRan, now: Timestamp) -> bool {
+        let unless_refused_while_it_ran = |last: Option<Window>, kept: Option<Reading>| {
+            let refused =
+                kept.is_some_and(|kept| kept.window.refused && kept.read_at > ran.launched_at);
+            last.filter(|last| last.refused || !refused)
+        };
+        let last = RateLimits {
+            five_hour: unless_refused_while_it_ran(limits.five_hour, self.five_hour),
+            seven_day: unless_refused_while_it_ran(limits.seven_day, self.seven_day),
+        };
+        self.take(&last, ran.ended_at, now)
     }
 
     fn moved_since(&self, before: &Usage) -> Vec<(WindowName, Reading, Option<Reading>)> {
@@ -297,6 +342,7 @@ impl Usage {
             seven_day: self.seven_day.filter(|reading| !ahead(reading.read_at)),
             limit_hit: self.limit_hit.clone().filter(|hit| !ahead(hit.at)),
             outage: self.outage.clone().filter(|outage| !ahead(outage.at)),
+            plan_try: self.plan_try.clone().filter(|tried| !ahead(tried.at)),
         }
     }
 
@@ -416,62 +462,84 @@ impl Usage {
 
     pub fn pause(&self, now: Timestamp, pause_below: u32) -> Option<Pause> {
         let usage = self.trusted(now);
-        let mut pauses = Vec::new();
-        for (name, reading) in usage.readings() {
+        let Pauses { refused, others } = usage.pauses(now, pause_below);
+        let held_until = others.iter().map(|pause| pause.until).max();
+        let longest = refused
+            .into_iter()
+            .chain(others)
+            .max_by_key(|pause| pause.until)?;
+        Some(Pause {
+            next_try: usage.next_try(now, held_until),
+            ..longest
+        })
+    }
+
+    pub(crate) fn only_refused(&self, now: Timestamp, pause_below: u32) -> bool {
+        let Pauses { refused, others } = self.pauses(now, pause_below);
+        !refused.is_empty() && others.is_empty()
+    }
+
+    fn pauses(&self, now: Timestamp, pause_below: u32) -> Pauses {
+        let mut pauses = Pauses::default();
+        for (name, reading) in self.readings() {
             let Some(reading) = reading.filter(|reading| reading.window.resets_at > now) else {
                 continue;
             };
             if reading.window.refused {
-                pauses.push(Pause {
-                    until: reading.window.resets_at,
-                    why: format!("the plan refused sessions for the {name}"),
-                });
+                pauses.refused.push(Pause::new(
+                    reading.window.resets_at,
+                    format!("the plan refused sessions for the {name}"),
+                ));
             }
         }
-        if let Some(reading) = usage
+        if let Some(reading) = self
             .five_hour
             .filter(|reading| reading.window.resets_at > now)
         {
             let left = 100u32.saturating_sub(reading.window.used_percent);
             if left < pause_below {
-                pauses.push(Pause {
-                    until: reading.window.resets_at,
-                    why: format!(
+                let of_the_same_reading = match reading.window.refused {
+                    true => &mut pauses.refused,
+                    false => &mut pauses.others,
+                };
+                of_the_same_reading.push(Pause::new(
+                    reading.window.resets_at,
+                    format!(
                         "{left}% of the 5-hour window is left, under the {pause_below}% the lanes keep"
                     ),
-                });
+                ));
             }
         }
-        if let Some(hit) = &usage.limit_hit {
-            let read_since = usage
+        if let Some(hit) = &self.limit_hit {
+            let read_since = self
                 .readings()
                 .into_iter()
                 .any(|(_, reading)| reading.is_some_and(|reading| reading.read_at > hit.at));
             let until = hit.at.saturating_add(LIMIT_WAIT).unwrap_or(hit.at);
             if !read_since && until > now {
-                pauses.push(Pause {
+                pauses.others.push(Pause::new(
                     until,
-                    why: format!(
+                    format!(
                         "{USAGE_LIMIT_ENDED} ({}) and no reading since says when it resets",
                         hit.why
                     ),
-                });
+                ));
             }
         }
-        if let Some(outage) = usage.outage.filter(|outage| outage.until > now) {
+        if let Some(outage) = self.outage.as_ref().filter(|outage| outage.until > now) {
             let sessions = match outage.in_a_row {
                 1 => String::from("a session"),
                 many => format!("sessions {many} times in a row"),
             };
-            pauses.push(Pause {
-                until: outage.until,
-                why: match &outage.sign_in {
+            pauses.others.push(Pause::new(
+                outage.until,
+                match &outage.sign_in {
                     Some(refused) => refused.to_string(),
                     None => format!("the provider could not serve {sessions} ({})", outage.why),
                 },
-            });
+            ));
         }
-        pauses.into_iter().max_by_key(|pause| pause.until)
+        pauses
     }
 }
 
@@ -514,8 +582,11 @@ impl Plan {
     }
 
     pub fn pause(self, settings: &crate::Settings, now: Timestamp) -> Option<Pause> {
-        let file = self.file(settings.usage_file.as_ref()?);
-        let mut pause = read_usage(&file).pause(now, settings.pause_below)?;
+        self.pause_in(settings.usage_file.as_ref()?, settings.pause_below, now)
+    }
+
+    pub fn pause_in(self, base: &Path, pause_below: u32, now: Timestamp) -> Option<Pause> {
+        let mut pause = read_usage(&self.file(base)).pause(now, pause_below)?;
         pause.why = self.names_itself_in(&pause.why);
         if pause
             .why
@@ -572,7 +643,7 @@ pub(crate) fn read_kept<T: Default + DeserializeOwned>(path: &Path) -> T {
     })
 }
 
-fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
+pub(crate) fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
     let io = |what: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { what, path, source }
@@ -584,7 +655,10 @@ fn write_kept(path: &Path, kept: &impl Serialize) -> Result<(), Error> {
     Ok(())
 }
 
-fn change_usage(path: &Path, change: impl FnOnce(&mut Usage) -> bool) -> Result<(), Error> {
+pub(crate) fn change_usage(
+    path: &Path,
+    change: impl FnOnce(&mut Usage) -> bool,
+) -> Result<(), Error> {
     change_kept(path, change)
 }
 
@@ -621,13 +695,34 @@ pub fn take_reading(
     read_at: Timestamp,
     now: Timestamp,
 ) -> Result<(), Error> {
+    keep_readings(plan, path, limits, |usage| usage.take(limits, read_at, now))
+}
+
+pub(crate) fn take_last_reading(
+    plan: Plan,
+    path: &Path,
+    limits: &RateLimits,
+    ran: SessionRan,
+    now: Timestamp,
+) -> Result<(), Error> {
+    keep_readings(plan, path, limits, |usage| {
+        usage.take_last(limits, ran, now)
+    })
+}
+
+fn keep_readings(
+    plan: Plan,
+    path: &Path,
+    limits: &RateLimits,
+    take: impl FnOnce(&mut Usage) -> bool,
+) -> Result<(), Error> {
     if limits.is_empty() {
         return Ok(());
     }
     let mut moved = Vec::new();
     change_usage(path, |usage| {
         let before = usage.clone();
-        let changed = usage.take(limits, read_at, now);
+        let changed = take(usage);
         moved = usage.moved_since(&before);
         changed
     })?;
@@ -821,7 +916,12 @@ mod tests {
     fn the_provider_read_from_a_pause_is_the_one_that_paused() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("usage.json");
-        let mut settings = crate::Settings::new("lane-1", Vec::new(), os::Build::of(b"build"));
+        let mut settings = crate::Settings::new(
+            "lane-1",
+            Vec::new(),
+            os::Build::of(b"build"),
+            crate::Gh::on(crate::VirtualClock::new(jiff::Timestamp::UNIX_EPOCH)),
+        );
         settings.usage_file = Some(base.clone());
         for plan in Plan::iter() {
             super::take_limit_hit(&plan.file(&base), "claude: codex: limit", at(0), at(0)).unwrap();

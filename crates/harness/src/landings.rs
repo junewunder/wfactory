@@ -2,12 +2,14 @@ use std::cmp::Ordering;
 
 use lane::{
     BASE_SYNC_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
-    PULL_REQUEST_SYNC_STEP, RESOLVE_STEP, REVIEW_STEP,
+    RESOLVE_STEP, REVIEW_STEP,
 };
 use rusqlite::{Connection, named_params};
 use serde::Serialize;
 use store::Store;
-use tracker::{GATE_BASE_STEP, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, WAIT_STEP};
+use tracker::{
+    GATE_BASE_STEP, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP, PULL_REQUEST_SYNC_STEP, WAIT_STEP,
+};
 use wf::anyhow::{Context, Result};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Cause, Factory, Hand, SignedDuration, Timestamp, UnitId, Value};
@@ -27,7 +29,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser(wf::parse_report_window)
                     .help("Only changes that landed this recently, such as 2h or 7d, with all their attempts"),
             )
-            .after_help("Sessions include reviews. Gate runs count the unit's gate checks, excluding reused passes and checks of the base for comparison. A pass is wasted if it ran on a different commit from the last recorded pull request head at merge. OPEN TO MERGE starts at the first recorded opening of that pull request.\n\nGATE TIME is how long the passing gate run on the merged head took, without its wait for room. A step that took an earlier pass shows the run that pass came from. The gate time trend compares the last ten landed changes that have a gate time with the ten before, regardless of --since, and shows once there are twenty. The scheduled function gate-time fails when recent gate runs come near the time limit.\n\nClean merges include conflicts the factory resolved without a session. A single merge can take several conflict sessions. The list after the average includes all units currently stuck because the base kept moving or conflict rounds ran out, regardless of --since."),
+            .after_help("Sessions include reviews. Gate runs count the unit's gate checks, excluding reused passes and checks of the base for comparison. A pass is wasted if it ran on a different commit from the last recorded pull request head at merge. OPEN TO MERGE starts at the first recorded opening of that pull request.\n\nGATE TIME is how long the passing gate run on the merged head took, without its wait for room. A step that took an earlier pass shows the run that pass came from. The gate time trend compares the last ten landed changes that have a gate time with the ten before, regardless of --since, and shows once there are twenty. The scheduled function gate-time fails when recent gate runs come near the time limit.\n\nClean merges include conflicts the factory resolved without a session. A single merge can take several conflict sessions. The list after the average includes all units currently stuck because the base kept moving, or because conflict rounds or moved base rounds ran out, regardless of --since."),
         run,
     )
 }
@@ -175,7 +177,12 @@ impl Report {
         let wasted: usize = landed.iter().map(|change| change.wasted_gate_runs).sum();
         let stuck = tracker::stuck_units(conn)?
             .into_iter()
-            .filter(|stuck| matches!(stuck.cause, Cause::BaseKeptMoving | Cause::ConflictRounds))
+            .filter(|stuck| {
+                matches!(
+                    stuck.cause,
+                    Cause::BaseKeptMoving | Cause::ConflictRounds | Cause::MovedBaseRounds
+                )
+            })
             .map(|stuck| Stuck {
                 title: stuck.title,
                 unit: stuck.unit,

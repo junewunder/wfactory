@@ -44,6 +44,11 @@ pub enum Error {
         value: String,
         why: serde_json::Error,
     },
+    #[error("line {line}: {fault}")]
+    InPlan {
+        line: usize,
+        fault: Box<crate::PlanFault>,
+    },
     #[error("unit {0}: no such unit")]
     NoSuchUnit(UnitId),
     #[error("{table}.{column} holds {value}, which is not a time")]
@@ -130,6 +135,46 @@ pub enum Error {
     NoSuchRun(crate::RunId),
     #[error("no run is open: start one with up --lanes N")]
     NoOpenRun,
+    #[error(
+        "{0:?} is not a goal lane's name: use lowercase letters, digits and dashes, such as trim-tests"
+    )]
+    BadGoalLaneName(String),
+    #[error(
+        "{0:?} is not a goal: give one line that says what the lane is to reach, such as \"a full check's tests take under 1475 processor seconds\""
+    )]
+    BadGoal(String),
+    #[error(
+        "a goal is kept with its reason, so whoever finds a better one knows what this one was for: add --note WHY"
+    )]
+    GoalWithoutReason,
+    #[error("run {0} has reached its stop time, so a new lane would take nothing: run up first")]
+    GoalLaneAfterStopTime(crate::RunId),
+    #[error(
+        "run {run} already has a goal lane {name}: give another name, or change its goal with goal-lane goal {name} GOAL --note WHY"
+    )]
+    GoalLaneExists { run: crate::RunId, name: String },
+    #[error("run {run} has no goal lane {name}; its goal lanes: {has}")]
+    NoSuchGoalLane {
+        run: crate::RunId,
+        name: String,
+        has: String,
+    },
+    #[error(
+        "an exemption is shown with its reason, so others know when to take it back: add --note WHY"
+    )]
+    ExemptionWithoutReason,
+    #[error(
+        "{key} is already exempt from the factory's hold, by {by}: {why}. Take that back first with `tracker unexempt {key}` to give another reason"
+    )]
+    AlreadyExempt {
+        key: String,
+        by: String,
+        why: String,
+    },
+    #[error("{title:?} (unit {id}) is done, so no lane would take it: there is nothing to exempt")]
+    ExemptsNothing { id: UnitId, title: String },
+    #[error("{key} is not exempt from the factory's hold; what is exempt: {has}")]
+    NotExempt { key: String, has: String },
     #[error(
         "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
     )]
@@ -300,6 +345,14 @@ pub enum Error {
         column: &'static str,
         value: String,
     },
+    #[error("opened session {id}: column {column} holds {value:?}, which is not a valid value")]
+    CorruptOpenedSession {
+        id: i64,
+        column: &'static str,
+        value: String,
+    },
+    #[error("first look {id}: looked_at holds {looked_at}, which is not a valid time")]
+    CorruptFirstLook { id: i64, looked_at: i64 },
     #[error(transparent)]
     Store(store::Error),
     #[error("the state database: {0}")]

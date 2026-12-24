@@ -6,9 +6,14 @@ use serde::Serialize;
 use crate::name::JobName;
 
 pub const PROC_LOCKS: &str = "/proc/locks";
-const READINGS_OF_LOCKS: usize = 4;
+pub(crate) const READINGS_OF_LOCKS: usize = 4;
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
+
+const _: () = assert!(
+    READINGS_OF_LOCKS > 1,
+    "the kernel hands /proc/locks over a page at a time, so one reading can miss a process that holds a lock: keep READINGS_OF_LOCKS above 1"
+);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FlockHolders {
@@ -16,35 +21,43 @@ pub struct FlockHolders {
     pub waiting: Vec<u32>,
 }
 
-fn names_inode(field: &str, inode: u64) -> bool {
-    field
-        .rsplit(':')
-        .next()
-        .is_some_and(|last| last.parse::<u64>() == Ok(inode))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Flock {
+    pub(crate) pid: u32,
+    pub(crate) inode: u64,
+    pub(crate) blocked: bool,
+}
+
+impl Flock {
+    fn parse(line: &str) -> Option<Flock> {
+        let mut words = line.split_whitespace().skip(1).peekable();
+        let blocked = words.next_if_eq(&BLOCKED_MARK).is_some();
+        let words: Vec<&str> = words.collect();
+        let ["FLOCK", _advisory, _mode, pid, id, ..] = words[..] else {
+            return None;
+        };
+        Some(Flock {
+            pid: pid.parse().ok()?,
+            inode: id.rsplit(':').next()?.parse().ok()?,
+            blocked,
+        })
+    }
+}
+
+pub(crate) fn flocks(locks: &str) -> impl Iterator<Item = Flock> + '_ {
+    locks.lines().filter_map(Flock::parse)
 }
 
 pub fn parse_flock_holders(locks: &str, inode: u64) -> FlockHolders {
     let mut holders = FlockHolders::default();
-    for line in locks.lines() {
-        let mut words = line.split_whitespace().skip(1).peekable();
-        let blocked = words.next_if_eq(&BLOCKED_MARK).is_some();
-        let words: Vec<&str> = words.collect();
-        let [kind, _advisory, _mode, pid, id, ..] = words[..] else {
-            continue;
-        };
-        if kind != "FLOCK" || !names_inode(id, inode) {
-            continue;
-        }
-        let Ok(pid) = pid.parse::<u32>() else {
-            continue;
-        };
-        let into = if blocked {
+    for flock in flocks(locks).filter(|flock| flock.inode == inode) {
+        let into = if flock.blocked {
             &mut holders.waiting
         } else {
             &mut holders.holding
         };
-        if !into.contains(&pid) {
-            into.push(pid);
+        if !into.contains(&flock.pid) {
+            into.push(flock.pid);
         }
     }
     holders

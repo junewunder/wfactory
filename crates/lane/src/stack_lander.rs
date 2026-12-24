@@ -1,44 +1,118 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use jobs::DiskSpace;
+use jiff::{SignedDuration, Timestamp};
+use jobs::{DiskSpace, JobId};
+use machines::Machine;
+use machines::stack_check::{Event, State};
 use os::Disk;
 use serde::{Deserialize, Serialize};
 
+use crate::being_checked::{
+    BEING_CHECKED_FOR, SAID_AGAIN_EVERY, say_no_stack_lander_runs, say_only,
+    say_the_stack_lander_runs,
+};
 use crate::brings_back::{Lost, lost_in};
 use crate::git::{AUTHOR, Git, ToolError};
+use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
 use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, tail, unmerged,
 };
-use crate::resolver::{Merge, Resolver};
+use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
+use crate::stack_check::{StackCheck, stack_check};
+use crate::stack_toolchain::{Looked, Toolchain};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
+mod conflicts;
+mod moved;
+
+pub use conflicts::{
+    ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
+    STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
+};
+use moved::Lands;
+
 pub const STACK_LANDER_STATUS: &str = "wf/stack-lander";
+pub const QUICK_CHECK_PASSED_ON: &str = "WF_QUICK_CHECK_PASSED_ON";
 pub const STACK_LANDER_DIR: &str = "stack-lander";
 pub const DEFAULT_MOST_STACKED: usize = 16;
 pub const DEFAULT_MOST_IGNORED_BYTES: u64 = 40 << 30;
 const FAILURES_BELIEVED_ALONE: usize = 2;
 const REMOTE_LACKS_IT: &str = "not our ref";
 pub const STACK_LANDER_TREE: &str = "tree";
-const LISTED_AT_MOST: &str = "200";
+const LISTED_AT_MOST: usize = 200;
+const SAID_AGAIN_AFTER_A_FAILURE: SignedDuration = SignedDuration::from_mins(1);
 const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable,statusCheckRollup,reviews";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gated {
-    Passed,
+    Passed { job: JobId },
+    PassedBefore { job: JobId, by: StackGate },
     Failed { why: String, output: String },
     NoVerdict { why: String },
     Stopped { why: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StackGate {
+    Quick,
+    Full,
+}
+
+impl StackGate {
+    fn name(self) -> &'static str {
+        match self {
+            StackGate::Quick => "quick",
+            StackGate::Full => "full",
+        }
+    }
+}
+
+impl Gated {
+    fn lands(&self) -> bool {
+        self.passed_by(StackGate::Full) == Some(StackGate::Full)
+    }
+
+    fn passed_by(&self, asked: StackGate) -> Option<StackGate> {
+        self.pass_of(asked).map(|pass| pass.by)
+    }
+
+    fn pass_of(&self, asked: StackGate) -> Option<Pass> {
+        match *self {
+            Gated::Passed { job } => Some(Pass { by: asked, job }),
+            Gated::PassedBefore { job, by } => Some(Pass { by, job }),
+            Gated::Failed { .. } | Gated::NoVerdict { .. } | Gated::Stopped { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pass {
+    by: StackGate,
+    job: JobId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlierPasses {
+    NotCounted,
+    Counted,
+    StartedSince(Timestamp),
+}
+
 pub struct ToGate<'a> {
+    pub check: StackGate,
     pub tree: &'a Path,
     pub commit: &'a str,
+    pub files: &'a str,
     pub pull_requests: &'a [u64],
+    pub earlier_passes: EarlierPasses,
+    pub passed_quickly: bool,
     pub free_a_low_disk_before_the_start: &'a dyn Fn(),
+    pub say_it_is_still_checked: &'a dyn Fn(),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,6 +126,7 @@ pub struct StackRound {
     pub landed: Vec<StackLanded>,
     pub sent_back: Vec<u64>,
     pub conflicts: BTreeMap<u64, Vec<String>>,
+    pub not_written_again: BTreeMap<u64, String>,
     pub fail_with_the_branch: Vec<u64>,
     pub without_a_verdict: BTreeMap<u64, String>,
     pub started_over: bool,
@@ -64,7 +139,8 @@ impl StackRound {
     }
 
     pub fn look_again_now(&self) -> bool {
-        !self.landed.is_empty() || !self.sent_back.is_empty() || self.started_over
+        let moved_on = !self.landed.is_empty() || !self.sent_back.is_empty() || self.started_over;
+        moved_on && self.no_verdict.is_none()
     }
 }
 
@@ -92,20 +168,38 @@ impl Finished {
         (self.number(), self.head().to_owned())
     }
 
-    fn already_merged_in_the_stack(&mut self) {
+    fn merge_message(&self) -> String {
+        format!(
+            "Merge pull request #{} from {}\n\n{}",
+            self.number(),
+            self.head_ref_name,
+            self.title
+        )
+    }
+
+    fn a_merge_tells_whether_it_conflicts(&mut self) {
         self.viewed.mergeable.clear();
     }
 
-    fn is_finished(&self, gate_status: &str) -> bool {
-        let checks = &self.viewed.status_check_rollup;
-        !self.is_draft
-            && !self.is_cross_repository
-            && self.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
-            && checks.iter().any(|check| {
+    fn is_handed_over(&self) -> bool {
+        is_handed_over(&self.head_ref_name, &self.viewed)
+    }
+
+    fn passed_its_units_gate(&self, gate_status: &str) -> bool {
+        self.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
+            && self.viewed.status_check_rollup.iter().any(|check| {
                 check.context.as_deref() == Some(gate_status)
                     && check.standing() == Standing::Passed
             })
-            && !checks
+    }
+
+    fn is_finished(&self, gate_status: &str) -> bool {
+        !self.is_draft
+            && !self.is_cross_repository
+            && (self.passed_its_units_gate(gate_status) || self.is_handed_over())
+            && !self
+                .viewed
+                .status_check_rollup
                 .iter()
                 .any(|check| check.standing() == Standing::Failed)
             && said_of_open(&self.viewed, self.head(), Merges::StackLander).is_none()
@@ -115,8 +209,83 @@ impl Finished {
 struct Stack {
     on: Vec<Finished>,
     base: String,
+    began: Timestamp,
     commit: String,
     files: String,
+}
+
+struct Sorted {
+    pass_together: Vec<Finished>,
+    left_out: Vec<Finished>,
+    judged_alone: Vec<Finished>,
+}
+
+impl Sorted {
+    fn new(
+        pass_together: Vec<Finished>,
+        left_out: Vec<Finished>,
+        judged_alone: Vec<Finished>,
+    ) -> Sorted {
+        let mut placed = numbers(&pass_together);
+        placed.extend(numbers(&left_out));
+        let mut placed = BTreeSet::from_iter(placed);
+        Sorted {
+            pass_together,
+            left_out,
+            judged_alone: judged_alone
+                .into_iter()
+                .filter(|one| placed.insert(one.number()))
+                .collect(),
+        }
+    }
+
+    fn into_groups_last_first(self) -> Vec<Vec<Finished>> {
+        if self.pass_together.is_empty() {
+            return self
+                .left_out
+                .into_iter()
+                .rev()
+                .map(|one| vec![one])
+                .collect();
+        }
+        vec![self.left_out, self.pass_together]
+    }
+}
+
+struct Answer {
+    by: StackGate,
+    gated: Gated,
+}
+
+enum Merged {
+    Onto,
+    Conflicts(Vec<String>),
+    NotWrittenAgain {
+        why: String,
+        gate_judges: bool,
+        conflicted: Vec<String>,
+    },
+}
+
+struct Refused {
+    conflicted: Vec<String>,
+    why_unsettled: Option<String>,
+}
+
+impl Refused {
+    fn of(merged: &Merged) -> Option<Refused> {
+        let (conflicted, why_unsettled) = match merged {
+            Merged::Onto => return None,
+            Merged::Conflicts(files) => (files, None),
+            Merged::NotWrittenAgain {
+                why, conflicted, ..
+            } => (conflicted, Some(why.clone())),
+        };
+        (!conflicted.is_empty()).then(|| Refused {
+            conflicted: conflicted.clone(),
+            why_unsettled,
+        })
+    }
 }
 
 struct Failures {
@@ -131,7 +300,24 @@ enum Base {
     NoVerdict { why: String },
 }
 
+impl Base {
+    fn of(gated: Gated) -> Base {
+        match gated {
+            Gated::Passed { .. } | Gated::PassedBefore { .. } => Base::Passes,
+            Gated::Failed { .. } => Base::Fails,
+            Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SaysItRuns {
+    looks_every: SignedDuration,
+    again_at: Timestamp,
+}
+
 type ReadDisk = Box<dyn Fn(&Path) -> Result<Disk, String>>;
+type ReadClock = Box<dyn Fn() -> Timestamp>;
 
 pub struct StackLander {
     gh: Gh,
@@ -142,19 +328,34 @@ pub struct StackLander {
     most: usize,
     most_ignored_bytes: u64,
     read_disk: ReadDisk,
+    read_clock: ReadClock,
+    check: StackCheck,
+    quick_check_first: bool,
+    branch_answered_this_round: Option<StackGate>,
+    branch_failed_this_round: Option<(String, StackGate)>,
+    say_again_at: Cell<Timestamp>,
+    may_have_said_so: Cell<bool>,
+    says_it_runs: Cell<Option<SaysItRuns>>,
     unmeasured_since_a_gate: bool,
     home: Option<PathBuf>,
+    toolchain: Option<Toolchain>,
+    same_toolchain_since: Option<Timestamp>,
     resolvers: Vec<Resolver>,
-    passed: BTreeSet<String>,
-    failed: BTreeMap<String, Failures>,
+    passed: BTreeMap<String, Pass>,
+    passed_this_round: BTreeMap<String, Pass>,
+    files_that_passed_quickly: BTreeMap<String, JobId>,
+    failed: BTreeMap<(StackGate, String), Failures>,
     sent_back: BTreeSet<(u64, String)>,
     set_apart: BTreeMap<(u64, String), String>,
     told_of_lost: BTreeSet<(u64, String)>,
     not_fetchable: BTreeSet<String>,
+    tree_name: &'static str,
+    conflicts: Option<Conflicts>,
 }
 
 impl StackLander {
     pub fn new(gh: Gh, repo: Repo, state_dir: &Path, gate_status: &str) -> StackLander {
+        let clock = gh.clock.clone();
         StackLander {
             gh,
             repo,
@@ -164,21 +365,53 @@ impl StackLander {
             most: DEFAULT_MOST_STACKED,
             most_ignored_bytes: DEFAULT_MOST_IGNORED_BYTES,
             read_disk: Box::new(Disk::read),
+            read_clock: Box::new(move || clock.now()),
+            check: stack_check(state_dir),
+            quick_check_first: false,
+            branch_answered_this_round: None,
+            branch_failed_this_round: None,
+            say_again_at: Cell::new(Timestamp::MIN),
+            may_have_said_so: Cell::new(true),
+            says_it_runs: Cell::new(None),
             unmeasured_since_a_gate: true,
             home: None,
+            toolchain: None,
+            same_toolchain_since: None,
             resolvers: Vec::new(),
-            passed: BTreeSet::new(),
+            passed: BTreeMap::new(),
+            passed_this_round: BTreeMap::new(),
+            files_that_passed_quickly: BTreeMap::new(),
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
             set_apart: BTreeMap::new(),
             told_of_lost: BTreeSet::new(),
             not_fetchable: BTreeSet::new(),
+            tree_name: STACK_LANDER_TREE,
+            conflicts: None,
         }
+    }
+
+    pub fn takes_settled_conflicts_from(mut self, conflicts: Conflicts) -> StackLander {
+        self.conflicts = Some(conflicts);
+        self
     }
 
     pub fn most(mut self, most: usize) -> StackLander {
         self.most = most;
         self
+    }
+
+    pub fn quick_check_first(mut self, first: bool) -> StackLander {
+        self.quick_check_first = first;
+        self
+    }
+
+    pub fn checks_quickly_first(&self) -> bool {
+        self.quick_check_first
+    }
+
+    pub fn knows_its_toolchain(&self) -> bool {
+        self.toolchain.is_some()
     }
 
     pub fn most_ignored_bytes(mut self, bytes: u64) -> StackLander {
@@ -194,8 +427,18 @@ impl StackLander {
         self
     }
 
+    pub fn reads_clock_with(mut self, read: impl Fn() -> Timestamp + 'static) -> StackLander {
+        self.read_clock = Box::new(read);
+        self
+    }
+
     pub fn home(mut self, home: Option<PathBuf>) -> StackLander {
         self.home = home;
+        self
+    }
+
+    pub fn toolchain(mut self, command: &[String], env: BTreeMap<String, String>) -> StackLander {
+        self.toolchain = Toolchain::named_by(command, env, &self.state_dir);
         self
     }
 
@@ -208,23 +451,98 @@ impl StackLander {
         &self.resolvers
     }
 
+    pub fn waits_until(&self) -> Option<Timestamp> {
+        self.check.cannot_run().map(|last| last.until)
+    }
+
+    pub fn say_it_runs(&self, looks_every: SignedDuration) {
+        let now = (self.read_clock)();
+        if self
+            .says_it_runs
+            .get()
+            .is_some_and(|said| now < said.again_at)
+        {
+            return;
+        }
+        let after = |wait| now.saturating_add(wait).unwrap_or(Timestamp::MAX);
+        self.says_it_runs.set(Some(SaysItRuns {
+            looks_every,
+            again_at: after(SAID_AGAIN_EVERY),
+        }));
+        let until = after(BEING_CHECKED_FOR.saturating_add(looks_every));
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        let root = &self.repo.root;
+        let said = self
+            .git
+            .run(root, &["fetch", "-q", &self.repo.remote])
+            .and_then(|_| self.git.run(root, &["rev-parse", "--verify", &tip]))
+            .and_then(|tip| say_the_stack_lander_runs(&self.repo, &tip, until));
+        match said {
+            Ok(()) => {
+                tracing::info!(name: "stack_lander.said_it_runs", until = %until, "stack_lander.said_it_runs");
+            }
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.did_not_say_it_runs", why = %why, "stack_lander.did_not_say_it_runs");
+            }
+        }
+    }
+
+    pub fn ends(&mut self) {
+        if self.says_it_runs.take().is_some()
+            && let Err(why) = say_no_stack_lander_runs(&self.repo)
+        {
+            tracing::warn!(name: "stack_lander.still_says_it_runs", why = %why, "stack_lander.still_says_it_runs");
+        }
+        self.conflicts = None;
+        self.say_nothing_is_checked();
+        if self.check.state() != State::INITIAL {
+            self.check_moved(Event::LanderEnded, "");
+        }
+    }
+
+    fn check_moved(&mut self, event: Event, why: &str) {
+        if let Err(illegal) = self.check.moved(event, why, (self.read_clock)()) {
+            tracing::warn!(name: "stack_check.illegal", why = %illegal, "stack_check.illegal");
+            return;
+        }
+        if let Err(error) = self.check.keep(&self.state_dir) {
+            tracing::warn!(name: "stack_check.not_kept", why = %error, "stack_check.not_kept");
+        }
+    }
+
     pub fn round<E: From<Error>>(
         &mut self,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<StackRound, E> {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
+        self.say_nothing_is_checked();
+        if let Some(conflicts) = &self.conflicts {
+            conflicts.nothing_is_checked();
+        }
         self.keep_the_tree_within_its_bound();
+        self.look_at_the_toolchain();
+        self.passed_this_round.clear();
+        self.branch_answered_this_round = None;
+        self.branch_failed_this_round = None;
         let mut round = StackRound::default();
+        if self.check.state() == State::CannotRun
+            && let Base::NoVerdict { why } = self.branch_anew(StackGate::Full, gate)?
+        {
+            round.no_verdict = Some(why);
+            return Ok(round);
+        }
         let mut to_try = vec![self.next_to_try()?];
-        let mut branch_failed_at: Option<String> = None;
         while let Some(asked) = to_try.pop() {
-            let Some(mut stack) = self.stacked(&asked, &mut round)? else {
+            let mut judged_alone: Vec<Finished> = Vec::new();
+            let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
+            try_each_alone_last(&mut to_try, judged_alone);
+            let Some(mut stack) = stacked else {
                 continue;
             };
-            let mut gated = self.gated(&stack, gate)?;
-            if gated == Gated::Passed {
-                if self.landed(&stack, &mut round)? {
+            let Answer { by, mut gated } = self.answered(&stack, gate)?;
+            if gated.lands() {
+                if self.landed(&stack, &mut round, &mut to_try)? {
                     continue;
                 }
                 break;
@@ -234,34 +552,72 @@ impl StackLander {
                 return Ok(round);
             }
             if stack.on.len() > 1 {
+                if let Gated::NoVerdict { why } = &gated
+                    && let Some(why) = self.keeps_it_whole(by, why, gate)?
+                {
+                    round.no_verdict = Some(why);
+                    return Ok(round);
+                }
+                if by == StackGate::Quick {
+                    match self.passes_alone(&stack.base, by, gate)? {
+                        Base::Passes => {
+                            let Some(mut sorted) = self.sorted(stack.on, &mut round, gate)? else {
+                                return Ok(round);
+                            };
+                            let judged_alone = std::mem::take(&mut sorted.judged_alone);
+                            try_each_alone_last(&mut to_try, judged_alone);
+                            to_try.extend(sorted.into_groups_last_first());
+                            continue;
+                        }
+                        Base::Fails => {}
+                        Base::Moved => {
+                            self.name_what_was_merged_past(&stack.base, stack.began);
+                            round.started_over = true;
+                            break;
+                        }
+                        Base::NoVerdict { why } => {
+                            round.no_verdict = Some(why);
+                            break;
+                        }
+                    }
+                }
                 let second = stack.on.split_off(stack.on.len() / 2);
                 to_try.push(second);
                 to_try.push(stack.on);
                 continue;
             }
-            let base = if branch_failed_at.as_ref() == Some(&stack.base) {
-                Base::Fails
+            let no_verdict = matches!(gated, Gated::NoVerdict { .. });
+            let base = if no_verdict
+                && !self.branch_failed_at(&stack.base, by)
+                && pass_by(&self.passed_this_round, &stack.base, by).is_none()
+            {
+                self.branch_anew(by, gate)?
             } else {
-                self.passes_alone(&stack.base, gate)?
+                self.passes_alone(&stack.base, by, gate)?
             };
-            if matches!(base, Base::Fails) {
-                branch_failed_at = Some(stack.base.clone());
+            if no_verdict && matches!(base, Base::Passes) {
+                self.branch_answered(by);
             }
             if matches!((&base, &gated), (Base::Passes, Gated::Failed { .. })) {
                 self.git
                     .restore(&self.tree(), &stack.commit)
                     .map_err(Error::from)?;
-                gated = self.gated(&stack, gate)?;
-                if gated == Gated::Passed {
-                    if self.landed(&stack, &mut round)? {
+                let again = self.answered(&stack, gate)?;
+                if again.gated.lands() {
+                    if self.landed(&stack, &mut round, &mut to_try)? {
                         continue;
                     }
                     break;
                 }
-                if let Gated::Stopped { why } = gated {
+                if let Gated::Stopped { why } = again.gated {
                     round.no_verdict = Some(why);
                     return Ok(round);
                 }
+                if again.by != by {
+                    to_try.push(stack.on);
+                    continue;
+                }
+                gated = again.gated;
             }
             for one in &stack.on {
                 match (&base, &gated) {
@@ -276,6 +632,9 @@ impl StackLander {
                     (Base::Passes | Base::Fails, Gated::NoVerdict { why }) => {
                         tracing::warn!(name: "stack_lander.set_apart", pull_request = one.number(), head = one.head(), base = stack.base, why, "stack_lander.set_apart");
                         self.set_apart.insert(one.key(), stack.base.clone());
+                        if let Some(conflicts) = &self.conflicts {
+                            conflicts.sets_apart(one.head());
+                        }
                         round.without_a_verdict.insert(one.number(), why.clone());
                     }
                     _ => {}
@@ -288,6 +647,7 @@ impl StackLander {
                 }
                 Base::Fails => {}
                 Base::Moved => {
+                    self.name_what_was_merged_past(&stack.base, stack.began);
                     round.started_over = true;
                     break;
                 }
@@ -300,38 +660,333 @@ impl StackLander {
         Ok(round)
     }
 
-    fn landed(&self, stack: &Stack, round: &mut StackRound) -> Result<bool, Error> {
-        if !self.still_finished(stack)? || !self.pushed(stack)? {
-            tracing::info!(name: "stack_lander.started_over", commit = stack.commit, base = stack.base, "stack_lander.started_over");
+    fn say_what_is_checked(&self, on: &[Finished]) {
+        let now = (self.read_clock)();
+        let after = |wait| now.saturating_add(wait).unwrap_or(Timestamp::MAX);
+        let (until, again_at) = (after(BEING_CHECKED_FOR), after(SAID_AGAIN_EVERY));
+        self.say_again_at.set(again_at);
+        let conflicts = self.conflicts.as_ref().map(Conflicts::to_say);
+        let mut says = conflicts
+            .as_ref()
+            .map(conflicts::ToSay::says)
+            .unwrap_or_default();
+        for head in on.iter().map(Finished::head) {
+            if !says.in_hand.contains(&head) {
+                says.in_hand.push(head);
+            }
+        }
+        if !says.nothing() {
+            self.may_have_said_so.set(true);
+        }
+        match say_only(&self.repo, &says, until) {
+            Ok(()) => {
+                self.may_have_said_so.set(!says.nothing());
+                tracing::info!(name: "stack_lander.said_what_is_checked", pull_requests = ?numbers(on), until = %until, "stack_lander.said_what_is_checked");
+            }
+            Err(why) => {
+                self.say_again_at.set(after(SAID_AGAIN_AFTER_A_FAILURE));
+                tracing::warn!(name: "stack_lander.did_not_say_what_is_checked", pull_requests = ?numbers(on), why = %why, "stack_lander.did_not_say_what_is_checked");
+            }
+        }
+    }
+
+    fn say_nothing_is_checked(&self) {
+        let conflicts = self.conflicts.as_ref();
+        let now = (self.read_clock)();
+        let news = conflicts.is_some_and(|conflicts| conflicts.has_news(now));
+        let all_said = conflicts.is_some_and(|conflicts| !conflicts.a_stack_is_checked())
+            && now < self.say_again_at.get();
+        if news || (self.may_have_said_so.get() && !all_said) {
+            self.say_what_is_checked(&[]);
+        }
+    }
+
+    fn say_again_when_due(&self, on: &[Finished]) {
+        if let Some(said) = self.says_it_runs.get() {
+            self.say_it_runs(said.looks_every);
+        }
+        let now = (self.read_clock)();
+        let conflicts = self.conflicts.as_ref();
+        let news = conflicts.is_some_and(|conflicts| conflicts.has_news(now));
+        let due = !on.is_empty() && now >= self.say_again_at.get();
+        if news || due {
+            self.say_what_is_checked(on);
+        }
+    }
+
+    fn landed(
+        &mut self,
+        stack: &Stack,
+        round: &mut StackRound,
+        to_try: &mut Vec<Vec<Finished>>,
+    ) -> Result<bool, Error> {
+        let landed = self.landed_as_checked(stack, round, to_try);
+        self.say_nothing_is_checked();
+        landed
+    }
+
+    fn landed_as_checked(
+        &mut self,
+        stack: &Stack,
+        round: &mut StackRound,
+        to_try: &mut Vec<Vec<Finished>>,
+    ) -> Result<bool, Error> {
+        let landed = match self.lands(stack)? {
+            Lands::As(commit) => self.pushed(&stack.base, &commit)?.then_some(commit),
+            Lands::NotOnAMovedBranch => None,
+            Lands::Without { at, why } => {
+                let withdrawn = stack.on[at].number();
+                let below = stack.on[..at].to_vec();
+                tracing::info!(name: "stack_lander.started_over", pull_request = withdrawn, why, next = ?numbers(&below), commit = stack.commit, base = stack.base, "stack_lander.started_over");
+                round.started_over = true;
+                let any_below = !below.is_empty();
+                to_try.extend(any_below.then_some(below));
+                return Ok(any_below);
+            }
+        };
+        let Some(commit) = landed else {
+            let why = format!("{} moved", self.repo.branch);
+            tracing::info!(name: "stack_lander.started_over", why, commit = stack.commit, base = stack.base, "stack_lander.started_over");
+            self.name_what_was_merged_past(&stack.base, stack.began);
             round.started_over = true;
             return Ok(false);
-        }
+        };
         let landed = StackLanded {
             pull_requests: numbers(&stack.on),
-            commit: stack.commit.clone(),
+            commit,
         };
-        tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, "stack_lander.landed");
+        tracing::info!(name: "stack_lander.landed", pull_requests = ?landed.pull_requests, commit = landed.commit, checked = stack.commit, "stack_lander.landed");
         round.landed.push(landed);
+        if let Some(conflicts) = &self.conflicts {
+            conflicts.landed(&stack.on);
+        }
         Ok(true)
+    }
+
+    fn name_what_was_merged_past(&self, base: &str, began: Timestamp) {
+        let checked_ms = (self.read_clock)().duration_since(began).as_millis();
+        match self.merged_past(base) {
+            Ok(Some(merged)) => {
+                tracing::warn!(name: "stack_lander.merged_by_hand", merged, base, checked_ms, "stack_lander.merged_by_hand");
+            }
+            Ok(None) => {}
+            Err(why) => {
+                tracing::warn!(name: "stack_lander.move_not_read", base, checked_ms, why = %why, "stack_lander.move_not_read");
+            }
+        }
+    }
+
+    fn merged_past(&self, base: &str) -> Result<Option<String>, Error> {
+        let root = &self.repo.root;
+        self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
+        let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);
+        if !is_ancestor(&self.git, root, base, &tip)? {
+            return Ok(None);
+        }
+        let since = format!("{base}..{tip}");
+        let merged = self.git.run(
+            root,
+            &[
+                "log",
+                "--first-parent",
+                "--reverse",
+                "--format=%h %s",
+                &since,
+            ],
+        )?;
+        Ok(Some(merged).filter(|merged| !merged.is_empty()))
+    }
+
+    fn sorted<E: From<Error>>(
+        &mut self,
+        failed_together: Vec<Finished>,
+        round: &mut StackRound,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Option<Sorted>, E> {
+        let mut pass_together: Vec<Finished> = Vec::new();
+        let mut left_out = Vec::new();
+        let mut judged_alone = Vec::new();
+        let mut to_add = Vec::from(halves_last_first(failed_together));
+        while let Some(adding) = to_add.pop() {
+            let asked: Vec<Finished> = pass_together.iter().chain(&adding).cloned().collect();
+            let Some(stack) = self.stacked(&asked, round, &mut judged_alone)? else {
+                continue;
+            };
+            let before = numbers(&pass_together);
+            let mut added = stack.on.clone();
+            added.retain(|one| !before.contains(&one.number()));
+            if added.is_empty() {
+                continue;
+            }
+            let check = StackGate::Quick;
+            match self.gated(&stack, check, gate)? {
+                Gated::Passed { .. } | Gated::PassedBefore { .. } => {
+                    pass_together = stack.on;
+                    continue;
+                }
+                Gated::Stopped { why } => {
+                    round.no_verdict = Some(why);
+                    return Ok(None);
+                }
+                Gated::NoVerdict { why } if stack.on.len() > 1 => {
+                    if let Some(why) = self.keeps_it_whole(check, &why, gate)? {
+                        round.no_verdict = Some(why);
+                        return Ok(None);
+                    }
+                }
+                Gated::NoVerdict { .. } | Gated::Failed { .. } => {}
+            }
+            if added.len() > 1 {
+                to_add.extend(halves_last_first(added));
+            } else {
+                left_out.append(&mut added);
+            }
+        }
+        let sorted = Sorted::new(pass_together, left_out, judged_alone);
+        tracing::info!(name: "stack_lander.sorted_by_the_quick_check", pass_together = ?numbers(&sorted.pass_together), left_out = ?numbers(&sorted.left_out), judged_alone = ?numbers(&sorted.judged_alone), "stack_lander.sorted_by_the_quick_check");
+        Ok(Some(sorted))
+    }
+
+    fn keeps_it_whole<E: From<Error>>(
+        &mut self,
+        by: StackGate,
+        why: &str,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Option<String>, E> {
+        if self.branch_answered_this_round >= Some(by) {
+            return Ok(None);
+        }
+        if self.check.state() == State::INITIAL {
+            self.check_moved(Event::NoVerdictOnAStack, why);
+            return Ok(Some(why.to_owned()));
+        }
+        Ok(match self.branch_anew(by, gate)? {
+            Base::NoVerdict { why } => Some(why),
+            Base::Passes | Base::Fails | Base::Moved => None,
+        })
+    }
+
+    fn branch_answered(&mut self, by: StackGate) {
+        self.branch_answered_this_round = self.branch_answered_this_round.max(Some(by));
+    }
+
+    fn branch_failed_at(&self, base: &str, check: StackGate) -> bool {
+        matches!(&self.branch_failed_this_round, Some((tip, by)) if tip == base && *by <= check)
+    }
+
+    fn checks_up_to(&self, last: StackGate) -> Vec<StackGate> {
+        [StackGate::Quick, StackGate::Full]
+            .into_iter()
+            .filter(|check| *check != StackGate::Quick || self.quick_check_first)
+            .filter(|check| *check <= last)
+            .collect()
     }
 
     fn passes_alone<E: From<Error>>(
         &mut self,
         base: &str,
+        last: StackGate,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Base, E> {
-        if self.passed.contains(base) {
+        self.look_at_the_toolchain();
+        if self.branch_failed_at(base, last) {
+            return Ok(Base::Fails);
+        }
+        let asks_the_store = self.same_toolchain_since.is_some();
+        if !asks_the_store && let Some(pass) = pass_by(&self.passed, base, last) {
+            tracing::info!(name: "stack_lander.branch_passed_before", commit = base, check = last.name(), relied_on_job = pass.job.0, relied_on_check = pass.by.name(), "stack_lander.branch_passed_before");
             return Ok(Base::Passes);
         }
         let alone = self.branch_alone()?;
         if alone.base != base {
             return Ok(Base::Moved);
         }
-        Ok(match self.gated_anew(&alone, gate)? {
-            Gated::Passed => Base::Passes,
-            Gated::Failed { .. } => Base::Fails,
-            Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
-        })
+        let mut checks = self.checks_up_to(last);
+        checks.retain(|check| asks_the_store || pass_by(&self.passed, base, *check).is_none());
+        let earlier_passes = self
+            .same_toolchain_since
+            .map_or(EarlierPasses::NotCounted, EarlierPasses::StartedSince);
+        self.branch_gated(&alone, &checks, earlier_passes, gate)
+    }
+
+    fn look_at_the_toolchain(&mut self) {
+        let tree = self.tree();
+        let dir = if tree.is_dir() {
+            &tree
+        } else {
+            &self.repo.root
+        };
+        let Some(toolchain) = &mut self.toolchain else {
+            return;
+        };
+        self.same_toolchain_since = match toolchain.look(dir, &self.state_dir, &self.read_clock) {
+            Looked::Same { since } => Some(since),
+            Looked::Changed { since } => {
+                self.passed.clear();
+                self.passed_this_round.clear();
+                self.files_that_passed_quickly.clear();
+                self.failed.clear();
+                self.branch_failed_this_round = None;
+                Some(since)
+            }
+            Looked::Unknown => None,
+        };
+    }
+
+    fn earlier_passes_of(&self, stack: &Stack) -> EarlierPasses {
+        if stack.on.len() != 1 {
+            return EarlierPasses::NotCounted;
+        }
+        match (&self.toolchain, self.same_toolchain_since) {
+            (None, _) => EarlierPasses::Counted,
+            (Some(_), Some(since)) => EarlierPasses::StartedSince(since),
+            (Some(_), None) => EarlierPasses::NotCounted,
+        }
+    }
+
+    fn branch_anew<E: From<Error>>(
+        &mut self,
+        last: StackGate,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Base, E> {
+        let alone = self.branch_alone()?;
+        self.look_at_the_toolchain();
+        let checks = self.checks_up_to(last);
+        self.branch_gated(&alone, &checks, EarlierPasses::NotCounted, gate)
+    }
+
+    fn branch_gated<E: From<Error>>(
+        &mut self,
+        alone: &Stack,
+        checks: &[StackGate],
+        earlier_passes: EarlierPasses,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Base, E> {
+        let mut base = Base::Passes;
+        for (at, check) in checks.iter().enumerate() {
+            if at > 0 {
+                self.git
+                    .restore(&self.tree(), &alone.commit)
+                    .map_err(Error::from)?;
+            }
+            let gated = self.gated_anew(alone, *check, earlier_passes, gate)?;
+            let ran_now = matches!(gated, Gated::Passed { .. });
+            base = Base::of(gated);
+            if !matches!(base, Base::Passes) {
+                break;
+            }
+            if ran_now && at + 1 == checks.len() {
+                self.branch_gave_a_verdict(*check);
+            }
+        }
+        Ok(base)
+    }
+
+    fn branch_gave_a_verdict(&mut self, by: StackGate) {
+        self.branch_answered(by);
+        if by == StackGate::Full && self.check.state() != State::INITIAL {
+            self.check_moved(Event::Answered, "");
+        }
     }
 
     fn next_to_try(&self) -> Result<Vec<Finished>, Error> {
@@ -350,9 +1005,18 @@ impl StackLander {
     }
 
     fn finished(&self) -> Result<Vec<Finished>, Error> {
+        Ok(self.finished_and_not()?.0)
+    }
+
+    fn finished_and_not(&self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
         let mut open = self.open()?;
-        open.retain(|one| self.may_land(one));
-        Ok(open)
+        if let Some(conflicts) = &self.conflicts {
+            for one in &mut open {
+                one.a_merge_tells_whether_it_conflicts();
+            }
+            conflicts.first_the_settled(&mut open);
+        }
+        Ok(open.into_iter().partition(|one| self.may_land(one)))
     }
 
     fn may_land(&self, one: &Finished) -> bool {
@@ -360,6 +1024,7 @@ impl StackLander {
     }
 
     fn open(&self) -> Result<Vec<Finished>, Error> {
+        let at_most = LISTED_AT_MOST.to_string();
         let args = [
             "pr",
             "list",
@@ -368,7 +1033,7 @@ impl StackLander {
             "--base",
             &self.repo.branch,
             "--limit",
-            LISTED_AT_MOST,
+            &at_most,
             "--json",
             LISTED_FIELDS,
         ];
@@ -379,10 +1044,15 @@ impl StackLander {
                 answer: self.gh.answer_in_an_error(&shown),
                 why: error.to_string(),
             })?;
-        let reviews = open.iter().flat_map(|one| &one.viewed.reviews);
-        let ids: Vec<&str> = reviews.map(|review| review.id.as_str()).collect();
-        let trusted = self.gh.trusted(&self.repo.root, &ids)?;
+        let reviews = open.iter().flat_map(|one| {
+            let reviews = one.viewed.reviews.iter();
+            reviews.map(|review| (one.number(), review.id.as_str()))
+        });
+        let trusted = self.gh.trusted_among(&self.repo.root, "pr", reviews)?;
         for one in &mut open {
+            if one.is_handed_over() {
+                one.a_merge_tells_whether_it_conflicts();
+            }
             one.viewed
                 .reviews
                 .retain(|review| trusted.comment(&review.id));
@@ -391,22 +1061,8 @@ impl StackLander {
         Ok(open)
     }
 
-    fn still_finished(&self, stack: &Stack) -> Result<bool, Error> {
-        let mut now = self.open()?;
-        for one in &mut now {
-            one.already_merged_in_the_stack();
-        }
-        now.retain(|one| self.may_land(one));
-        Ok(stack.on.iter().all(|gated| {
-            now.iter()
-                .any(|one| one.number() == gated.number() && one.head() == gated.head())
-        }))
-    }
-
     fn tree(&self) -> PathBuf {
-        self.state_dir
-            .join(STACK_LANDER_DIR)
-            .join(STACK_LANDER_TREE)
+        self.state_dir.join(STACK_LANDER_DIR).join(self.tree_name)
     }
 
     fn is_a_work_tree(&self, tree: &Path) -> Result<bool, Error> {
@@ -490,6 +1146,7 @@ impl StackLander {
         let (tree, base) = self.at_the_branch()?;
         Ok(Stack {
             on: Vec::new(),
+            began: (self.read_clock)(),
             commit: base.clone(),
             files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
             base,
@@ -535,8 +1192,17 @@ impl StackLander {
         let onto = &self.repo.branch;
         let remote = &self.repo.remote;
         let head = one.head();
+        let to_keep_its_own_work = if one.is_handed_over() {
+            format!(
+                "No unit works on it: to land only its own work, rebase the branch's own commits onto {onto}, push them and hand it over again."
+            )
+        } else {
+            String::from(
+                "The unit that opened it stops too, and its reason gives the commands that keep only its own work.",
+            )
+        };
         let body = format!(
-            "body={onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\nThe unit that opened it stops too, and its reason gives the commands that keep only its own work. To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
+            "body={onto} was moved back, and {head} still holds commits it dropped, so landing this pull request would bring them back. It did not land. The commits:\n\n{fence}text\n{}\n{fence}\n\n{to_keep_its_own_work} To land the dropped commits with this pull request after all, run this in a checkout:\n\n```sh\ngit push {remote} {} &&\ngh api 'repos/{{owner}}/{{repo}}/statuses/{head}' --silent -f state=success -f context={STACK_LANDER_STATUS}\n```",
             lost.named, lost.let_through
         );
         let says = format!("Holds commits {onto} dropped when it was moved back");
@@ -549,6 +1215,7 @@ impl StackLander {
         &mut self,
         asked: &[Finished],
         round: &mut StackRound,
+        judged_alone: &mut Vec<Finished>,
     ) -> Result<Option<Stack>, Error> {
         if asked.is_empty() {
             return Ok(None);
@@ -559,6 +1226,9 @@ impl StackLander {
         for one in asked {
             if on.len() == self.most {
                 break;
+            }
+            if self.sent_back.contains(&one.key()) {
+                continue;
             }
             let commit = format!("{}^{{commit}}", one.head());
             let known = self
@@ -582,12 +1252,34 @@ impl StackLander {
                 }
                 continue;
             }
-            match self.merged_onto(&tree, one)? {
-                None => {
-                    round.conflicts.remove(&one.number());
-                    on.push(one.clone());
+            round.conflicts.remove(&one.number());
+            round.not_written_again.remove(&one.number());
+            let merged = self.merged_onto(&tree, one, asked.len() == 1)?;
+            if matches!(merged, Merged::Conflicts(_)) && self.merged_as_settled(&tree, one)? {
+                on.push(one.clone());
+                continue;
+            }
+            if one.is_handed_over()
+                && !self.settles_it_meanwhile(one)
+                && let Some(refused) = self.conflicts_with_the_branch(&tree, &base, one, &merged)?
+            {
+                self.send_back_unmerged(one, &base, &refused)?;
+                round.sent_back.push(one.number());
+                continue;
+            }
+            match merged {
+                Merged::Onto => on.push(one.clone()),
+                Merged::NotWrittenAgain {
+                    why, gate_judges, ..
+                } => {
+                    if gate_judges && on.is_empty() {
+                        judged_alone.push(one.clone());
+                    }
+                    let why = self.without_paths(&why);
+                    tracing::warn!(name: "stack_lander.not_written_again", pull_request = one.number(), head = one.head(), why, after = ?numbers(&on), "stack_lander.not_written_again");
+                    round.not_written_again.insert(one.number(), why);
                 }
-                Some(files) => {
+                Merged::Conflicts(files) => {
                     tracing::info!(name: "stack_lander.left_out", pull_request = one.number(), head = one.head(), conflicts = ?files, after = ?numbers(&on), "stack_lander.left_out");
                     round.conflicts.insert(one.number(), files);
                 }
@@ -599,24 +1291,40 @@ impl StackLander {
         Ok(Some(Stack {
             on,
             base,
+            began: (self.read_clock)(),
             commit: self.git.head(&tree)?,
             files: self.git.run(&tree, &["rev-parse", "HEAD^{tree}"])?,
         }))
     }
 
-    fn merged_onto(&self, tree: &Path, one: &Finished) -> Result<Option<Vec<String>>, Error> {
+    fn merged_onto(&self, tree: &Path, one: &Finished, alone: bool) -> Result<Merged, Error> {
         let before = self.git.head(tree)?;
-        let message = format!(
-            "Merge pull request #{} from {}\n\n{}",
-            one.number(),
-            one.head_ref_name,
-            one.title
-        );
+        let message = one.merge_message();
         let mut args: Vec<&str> = AUTHOR.to_vec();
         args.extend(["merge", "-q", "--no-ff", "-m", &message, one.head()]);
         let ran = self.git.ran(tree, &args)?;
         if ran.code == Some(0) {
-            return Ok(None);
+            let merge = CleanMerge {
+                before: &before,
+                merged_in: one.head(),
+                base: Some(&before),
+            };
+            let not_written = mend_a_clean_merge(&self.git, tree, &merge, &self.resolvers)?;
+            let Some(not_written) = not_written else {
+                return Ok(Merged::Onto);
+            };
+            let gate_judges = matches!(not_written, NotWritten::CommandFailed(_));
+            let why = not_written.why();
+            if gate_judges && alone {
+                tracing::warn!(name: "stack_lander.gates_it_not_written_again", pull_request = one.number(), head = one.head(), why = self.without_paths(&why), "stack_lander.gates_it_not_written_again");
+                return Ok(Merged::Onto);
+            }
+            self.git.restore(tree, &before)?;
+            return Ok(Merged::NotWrittenAgain {
+                why,
+                gate_judges,
+                conflicted: Vec::new(),
+            });
         }
         let conflicted = unmerged(&self.git, tree)?;
         if conflicted.is_empty() {
@@ -625,19 +1333,67 @@ impl StackLander {
         let settled = self.settled(tree, one, &before, &conflicted);
         self.git.restore(tree, &before)?;
         let files = match settled {
-            Ok(Some(files)) => files,
-            Ok(None) => return Ok(Some(conflicted)),
+            Ok(Ok(files)) => files,
+            Ok(Err(None)) => return Ok(Merged::Conflicts(conflicted)),
+            Ok(Err(Some(why))) => {
+                return Ok(Merged::NotWrittenAgain {
+                    why,
+                    gate_judges: false,
+                    conflicted,
+                });
+            }
             Err(why) => {
                 tracing::warn!(name: "stack_lander.resolvers_failed", pull_request = one.number(), head = one.head(), why = %why, "stack_lander.resolvers_failed");
-                return Ok(Some(conflicted));
+                return Ok(Merged::Conflicts(conflicted));
             }
         };
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["commit-tree", &files, "-p", &before, "-p", one.head()]);
-        args.extend(["-m", &message]);
-        let commit = self.git.run(tree, &args)?;
+        self.commit_merge(tree, one, &before, &files)?;
+        Ok(Merged::Onto)
+    }
+
+    fn commit_merge(
+        &self,
+        tree: &Path,
+        one: &Finished,
+        before: &str,
+        files: &str,
+    ) -> Result<String, ToolError> {
+        let commit = self.merge_commit(tree, files, [before, one.head()], &one.merge_message())?;
         self.git.restore(tree, &commit)?;
-        Ok(None)
+        Ok(commit)
+    }
+
+    fn merge_commit(
+        &self,
+        tree: &Path,
+        files: &str,
+        [onto, merged_in]: [&str; 2],
+        message: &str,
+    ) -> Result<String, ToolError> {
+        let mut args: Vec<&str> = AUTHOR.to_vec();
+        args.extend(["commit-tree", files, "-p", onto, "-p", merged_in]);
+        args.extend(["-m", message]);
+        self.git.run(tree, &args)
+    }
+
+    fn conflicts_with_the_branch(
+        &self,
+        tree: &Path,
+        base: &str,
+        one: &Finished,
+        merged: &Merged,
+    ) -> Result<Option<Refused>, Error> {
+        let Some(refused) = Refused::of(merged) else {
+            return Ok(None);
+        };
+        let stacked = self.git.head(tree)?;
+        if stacked == base {
+            return Ok(Some(refused));
+        }
+        self.git.restore(tree, base)?;
+        let alone = self.merged_onto(tree, one, false)?;
+        self.git.restore(tree, &stacked)?;
+        Ok(Refused::of(&alone))
     }
 
     fn settled(
@@ -646,10 +1402,10 @@ impl StackLander {
         one: &Finished,
         stacked: &str,
         conflicted: &[String],
-    ) -> Result<Option<String>, ToolError> {
+    ) -> Result<Result<String, Option<String>>, ToolError> {
         let settles = |file: &String| self.resolvers.iter().any(|by| by.settles(file));
         if !conflicted.iter().all(settles) {
-            return Ok(None);
+            return Ok(Err(None));
         }
         let merged_as_a_lane_does = Merge {
             git: self.git,
@@ -657,37 +1413,68 @@ impl StackLander {
             head: one.head(),
             base: stacked,
         };
-        let left = merged_as_a_lane_does.settle_with(&self.resolvers, |ran| {
+        let Settlement {
+            conflicted: left,
+            not_written,
+        } = merged_as_a_lane_does.settle_with(&self.resolvers, |ran| {
             tracing::info!(name: "stack_lander.resolver_ran", pull_request = one.number(), head = one.head(), onto = stacked, resolver = ran.resolver, handed = ran.handed, settled = ran.settled, left = ran.left, "stack_lander.resolver_ran");
         })?;
-        if !left.is_empty() {
-            return Ok(None);
+        if not_written.is_some() || !left.is_empty() {
+            return Ok(Err(not_written));
         }
-        self.git.run(tree, &["write-tree"]).map(Some)
+        self.git.run(tree, &["write-tree"]).map(Ok)
+    }
+
+    fn answered<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Answer, E> {
+        if self.quick_check_first {
+            let by = StackGate::Quick;
+            let gated = self.gated(stack, by, gate)?;
+            if gated.passed_by(by) != Some(by) {
+                return Ok(Answer { by, gated });
+            }
+            self.git
+                .restore(&self.tree(), &stack.commit)
+                .map_err(Error::from)?;
+        }
+        let by = StackGate::Full;
+        let gated = self.gated(stack, by, gate)?;
+        Ok(Answer { by, gated })
     }
 
     fn gated<E: From<Error>>(
         &mut self,
         stack: &Stack,
+        check: StackGate,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
+        self.look_at_the_toolchain();
         let believed_after = if stack.on.len() == 1 {
             FAILURES_BELIEVED_ALONE
         } else {
             1
         };
-        if let Some(known) = self.failed.get(&stack.files)
+        if check == StackGate::Quick
+            && let Some(job) = self.files_that_passed_quickly.get(&stack.files)
+        {
+            return Ok(Gated::Passed { job: *job });
+        }
+        let key = (check, stack.files.clone());
+        if let Some(known) = self.failed.get(&key)
             && known.times >= believed_after
         {
-            tracing::info!(name: "stack_lander.failed_before", pull_requests = ?numbers(&stack.on), commit = stack.commit, files = stack.files, "stack_lander.failed_before");
+            tracing::info!(name: "stack_lander.failed_before", pull_requests = ?numbers(&stack.on), commit = stack.commit, files = stack.files, check = check.name(), "stack_lander.failed_before");
             return Ok(known.last.clone());
         }
-        let gated = self.gated_anew(stack, gate)?;
+        let earlier_passes = self.earlier_passes_of(stack);
+        let gated = self.gated_anew(stack, check, earlier_passes, gate)?;
         if matches!(gated, Gated::Failed { .. }) {
-            let times = self.failed.get(&stack.files).map_or(0, |known| known.times) + 1;
+            let times = self.failed.get(&key).map_or(0, |known| known.times) + 1;
             let last = gated.clone();
-            self.failed
-                .insert(stack.files.clone(), Failures { last, times });
+            self.failed.insert(key, Failures { last, times });
         }
         Ok(gated)
     }
@@ -695,30 +1482,85 @@ impl StackLander {
     fn gated_anew<E: From<Error>>(
         &mut self,
         stack: &Stack,
+        check: StackGate,
+        earlier_passes: EarlierPasses,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Gated, E> {
         let pull_requests = numbers(&stack.on);
-        let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base);
+        let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base, check = check.name());
         let _entered = span.enter();
-        tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, "stack_lander.gating");
+        tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, check = check.name(), "stack_lander.gating");
         let tree = self.tree();
         self.unmeasured_since_a_gate = true;
+        if !stack.on.is_empty() {
+            if let Some(conflicts) = &self.conflicts {
+                conflicts.is_checked(
+                    &stack.commit,
+                    &stack.base,
+                    stack.on.iter().map(Finished::key),
+                );
+            }
+            self.say_what_is_checked(&stack.on);
+        }
         let gated = gate(&ToGate {
+            check,
             tree: &tree,
             commit: &stack.commit,
+            files: &stack.files,
             pull_requests: &pull_requests,
+            earlier_passes,
+            passed_quickly: self.files_that_passed_quickly.contains_key(&stack.files),
             free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
-        })?;
+            say_it_is_still_checked: &|| self.say_again_when_due(&stack.on),
+        });
+        if !matches!(&gated, Ok(gated) if gated.lands()) {
+            self.say_nothing_is_checked();
+        }
+        let gated = gated?;
+        let (relied_on_job, relied_on_check) = match &gated {
+            Gated::PassedBefore { job, by } => (Some(job.0), Some(by.name())),
+            _ => (None, None),
+        };
         let (verdict, why) = match &gated {
-            Gated::Passed => ("passed", ""),
+            Gated::Passed { .. } => ("passed", ""),
+            Gated::PassedBefore { .. } => ("passed_before", ""),
             Gated::Failed { why, .. } => ("failed", why.as_str()),
             Gated::NoVerdict { why } => ("no_verdict", why.as_str()),
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
-        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
-        if gated == Gated::Passed {
-            self.passed.insert(stack.commit.clone());
-            self.failed.remove(&stack.files);
+        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, check = check.name(), verdict, relied_on_job, relied_on_check, why, "stack_lander.gated");
+        let branch_alone = stack.on.is_empty();
+        match &gated {
+            Gated::NoVerdict { why } if branch_alone => {
+                self.check_moved(Event::NoVerdictOnTheBranch, why);
+            }
+            Gated::Failed { .. } if branch_alone => {
+                self.branch_gave_a_verdict(StackGate::Full);
+                self.branch_failed_this_round = Some((stack.commit.clone(), check));
+                self.forget_passes_ended_by_a_failure(stack, check);
+            }
+            Gated::Passed { .. }
+                if !branch_alone
+                    && check == StackGate::Full
+                    && self.check.state() != State::INITIAL =>
+            {
+                self.check_moved(Event::Answered, "");
+            }
+            _ => {}
+        }
+        if let Gated::Passed { job } = gated {
+            let pass = Pass { by: check, job };
+            raise(&mut self.passed_this_round, &stack.commit, pass);
+            if check == StackGate::Quick {
+                self.files_that_passed_quickly
+                    .insert(stack.files.clone(), job);
+            }
+        }
+        if let Some(pass) = gated.pass_of(check) {
+            raise(&mut self.passed, &stack.commit, pass);
+            for passed in [check, pass.by] {
+                self.failed.remove(&(passed, stack.files.clone()));
+            }
         }
         if !matches!(gated, Gated::Stopped { .. }) {
             self.keep_the_tree_within_its_bound();
@@ -726,11 +1568,22 @@ impl StackLander {
         Ok(gated)
     }
 
-    fn pushed(&self, stack: &Stack) -> Result<bool, Error> {
+    fn forget_passes_ended_by_a_failure(&mut self, stack: &Stack, failed: StackGate) {
+        for passed in [&mut self.passed, &mut self.passed_this_round] {
+            if pass_by(passed, &stack.commit, failed).is_some() {
+                passed.remove(&stack.commit);
+            }
+        }
+        if failed == StackGate::Quick {
+            self.files_that_passed_quickly.remove(&stack.files);
+        }
+    }
+
+    fn pushed(&self, base: &str, commit: &str) -> Result<bool, Error> {
         let tree = self.tree();
         let branch = &self.repo.branch;
-        let only_over_its_base = format!("--force-with-lease=refs/heads/{branch}:{}", stack.base);
-        let refspec = format!("{}:refs/heads/{branch}", stack.commit);
+        let only_over_its_base = format!("--force-with-lease=refs/heads/{branch}:{base}");
+        let refspec = format!("{commit}:refs/heads/{branch}");
         let args = [
             "push",
             "-q",
@@ -757,15 +1610,45 @@ impl StackLander {
     ) -> Result<(), Error> {
         let output = tail(&self.without_paths(output), LOG_TAIL_CHARS);
         let fence = fence_around(&output);
-        let body = format!(
-            "body=The stack lander merged {} onto {} at {base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
-            one.head(),
-            self.repo.branch,
+        let mut body = format!(
+            "body={}{base}, and the gate failed there ({why}), so this pull request did not land. The gate's output ends:\n\n{fence}text\n{}\n{fence}",
+            merged_onto_the_branch(one.head(), &self.repo.branch),
             output.trim_end()
         );
+        if one.is_handed_over() {
+            body.push_str("\n\n");
+            body.push_str(&to_try_again("Push what mends it", one.number()));
+        }
         let says = format!("The gate failed with this merged onto {}", self.repo.branch);
         let link = self.comment_and_fail(one, &body, &says)?;
         tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, comment = link, "stack_lander.sent_back");
+        self.sent_back.insert(one.key());
+        Ok(())
+    }
+
+    fn send_back_unmerged(
+        &mut self,
+        one: &Finished,
+        base: &str,
+        refused: &Refused,
+    ) -> Result<(), Error> {
+        let onto = &self.repo.branch;
+        let mut said = refused.conflicted.join("\n");
+        if let Some(why) = &refused.why_unsettled {
+            said.push_str("\n\n");
+            said.push_str(&self.without_paths(why));
+        }
+        let fence = fence_around(&said);
+        let body = format!(
+            "body=This pull request did not land: {} conflicts with {onto} at {base} in\n\n{fence}text\n{said}\n{fence}\n\n{}",
+            one.head(),
+            to_try_again(
+                &format!("Merge {onto} into its branch, push that"),
+                one.number()
+            )
+        );
+        let link = self.comment_and_fail(one, &body, &format!("Conflicts with {onto}"))?;
+        tracing::info!(name: "stack_lander.sent_back", pull_request = one.number(), head = one.head(), base, conflicts = ?refused.conflicted, comment = link, "stack_lander.sent_back");
         self.sent_back.insert(one.key());
         Ok(())
     }
@@ -809,6 +1692,50 @@ impl StackLander {
             None => output,
         }
     }
+}
+
+fn merged_onto_the_branch(head: &str, branch: &str) -> String {
+    format!("The stack lander merged {head} onto {branch} at ")
+}
+
+pub(crate) fn failed_onto<'c>(comment: &'c str, head: &str, branch: &str) -> Option<&'c str> {
+    let (base, _) = comment
+        .strip_prefix(&merged_onto_the_branch(head, branch))?
+        .split_once(", and the gate failed there")?;
+    base.bytes()
+        .all(|byte| byte.is_ascii_hexdigit())
+        .then_some(base)
+}
+
+fn to_try_again(first: &str, number: u64) -> String {
+    format!(
+        "It was handed over from outside any unit, so no unit works on it. {first}, then hand it over again: call the tool `{}` with {number}, or run the factory's command `hand-over {number}`.",
+        crate::HAND_OVER_TOOL
+    )
+}
+
+fn try_each_alone_last(to_try: &mut Vec<Vec<Finished>>, judged_alone: Vec<Finished>) {
+    to_try.splice(0..0, judged_alone.into_iter().rev().map(|one| vec![one]));
+}
+
+fn halves_last_first(mut whole: Vec<Finished>) -> [Vec<Finished>; 2] {
+    let second = whole.split_off(whole.len() / 2);
+    [second, whole]
+}
+
+fn raise(passed: &mut BTreeMap<String, Pass>, commit: &str, pass: Pass) {
+    let known = passed.entry(commit.to_owned()).or_insert(pass);
+    if pass.by >= known.by {
+        *known = pass;
+    }
+}
+
+fn pass_by<'p>(
+    passed: &'p BTreeMap<String, Pass>,
+    commit: &str,
+    check: StackGate,
+) -> Option<&'p Pass> {
+    passed.get(commit).filter(|pass| pass.by >= check)
 }
 
 fn numbers(on: &[Finished]) -> Vec<u64> {

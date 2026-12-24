@@ -3,12 +3,15 @@
 mod support;
 
 use std::process::Command;
+use std::time::Duration;
 
+use experiments::{Arm, Ending, Records, Slot, Trial, Trials, Usage, Verdict, Worker};
 use serde_json::{Value, json};
 use support::github::GitHub;
-use support::runner::{Runner, wait_until};
+use support::runner::{Runner, Waited, looks_until};
 use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
-use support::{answers, git, succeeds};
+use support::{answers, git, logged, succeeds};
+use wf::Timestamp;
 
 const CASES: [&str; 2] = ["greet", "salute"];
 const LANE: [&str; 6] = [
@@ -24,12 +27,24 @@ const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
   *.current-*) echo 'hello, moon' >> greeting.txt ;;
   *.minimal-*) echo 'hello, world' >> greeting.txt ;;
 esac"#;
-const GIVES_UP_AT_ONCE: &str = r#"echo started >> "$saw"
+const GIVES_UP_AT_ONCE: &str = concat!(
+    r#"echo started >> "$saw"
 if [ -f "$saw.waits" ] && [ "$(wc -l < "$saw")" -eq 2 ]; then
-  while [ -d "$(dirname "$saw")" ] && [ ! -f "$saw.go" ]; do sleep 0.05; done
+  "#,
+    test_services::wait_in_sh!(until r#"[ -f "$saw.go" ] || [ ! -d "$(dirname "$saw")" ]"#, "the test to let the worker go on"),
+    r#"
 fi
 eval "$WF_SUBMIT --outcome cant --report 'nobody to greet'"
-exit 0"#;
+exit 0"#
+);
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary counts seven days back from its own clock"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
 
 struct Checkout {
     github: GitHub,
@@ -37,7 +52,11 @@ struct Checkout {
 
 impl Checkout {
     fn with_an_experiment(session_budget: &str, limit: &str) -> Checkout {
-        let checkout = Checkout::with_an_open_experiment(limit);
+        Checkout::with_an_experiment_repeated(1, session_budget, limit)
+    }
+
+    fn with_an_experiment_repeated(repeats: u32, session_budget: &str, limit: &str) -> Checkout {
+        let checkout = Checkout::with_an_open_experiment(repeats, limit);
         let start = [
             "experiment",
             "start",
@@ -56,7 +75,7 @@ impl Checkout {
         checkout
     }
 
-    fn with_an_open_experiment(limit: &str) -> Checkout {
+    fn with_an_open_experiment(repeats: u32, limit: &str) -> Checkout {
         let github = GitHub::with_a_ready_issue();
         for case in CASES {
             adds_a_synthetic_case(&github.world, case, READY_GATE);
@@ -76,7 +95,7 @@ impl Checkout {
         std::fs::write(
             path,
             format!(
-                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = 1\ncompare_whole_arms = true\n{limit}\n"
+                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = {repeats}\ncompare_whole_arms = true\n{limit}\n"
             ),
         )
         .unwrap();
@@ -146,6 +165,68 @@ impl Checkout {
         shown["trials"].as_array().unwrap().clone()
     }
 
+    fn has_recorded_with_a_model_worker(&self, experiment: Option<&str>, slots: &[Slot]) {
+        let world = &self.github.world;
+        let kept = Trials::of_state_dir(&world.at("state"));
+        let records = Records::of_checkout(&world.repo());
+        let just_now = now();
+        for slot in slots.iter().cloned() {
+            let trial = Trial {
+                experiment: experiment.map(|id| id.parse().unwrap()),
+                case: slot.case,
+                case_fingerprint: None,
+                arm: slot.arm,
+                repeat: slot.repeat,
+                worker: Worker {
+                    name: String::from("made-up"),
+                    model: None,
+                    settings: Default::default(),
+                    scripted: false,
+                },
+                factory_build: String::from("made-up"),
+                sessions: Vec::new(),
+                started: just_now,
+                ended: just_now,
+                waited_for_room_ms: None,
+                ending: Ending {
+                    how: String::from("cant"),
+                    why: None,
+                },
+                verdict: Verdict::Fail,
+                usage: Usage::UNREPORTED,
+                evidence: String::from("/made-up"),
+                facts: Default::default(),
+            };
+            kept.append(&trial, &records).unwrap();
+        }
+    }
+
+    fn planned_slots(&self) -> Vec<Slot> {
+        let listed = answers(self.github.runs(&["--json", "arm", "list"]));
+        let fingerprint = |name: &str| {
+            let arm = listed.as_array().unwrap().iter();
+            let mut named = arm.filter(|arm| arm["name"] == name);
+            named.next().unwrap()["fingerprint"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        self.planned()
+            .into_iter()
+            .map(|[case, arm, repeat]| {
+                let name = arm.as_str().unwrap().to_owned();
+                Slot {
+                    case: case.as_str().unwrap().to_owned(),
+                    arm: Arm {
+                        fingerprint: fingerprint(&name),
+                        name,
+                    },
+                    repeat: serde_json::from_value(repeat).unwrap(),
+                }
+            })
+            .collect()
+    }
+
     fn planned(&self) -> Vec<[Value; 3]> {
         let shown = answers(self.github.runs(&["--json", "experiment", "plan", "E-001"]));
         let planned = shown["trials"].as_array().unwrap().iter();
@@ -162,8 +243,8 @@ impl Checkout {
         self.workers_give_up_at_once();
         std::fs::write(self.github.world.at("saw.waits"), "").unwrap();
         self.queues_it();
-        let runner = Runner::starts(self.lane());
-        wait_until("a second trial started", || self.sessions_started() == 2);
+        let mut runner = Runner::starts(self.lane());
+        runner.wait_until("a second trial started", || self.sessions_started() == 2);
         assert_eq!(self.trials().len(), 1);
         runner
     }
@@ -226,33 +307,33 @@ fn an_experiment_of_two_cases_ends_finished_with_a_record_of_each_planned_trial(
 }
 
 #[test]
-fn a_trial_with_a_model_worker_is_refused_while_its_ceiling_is_zero() {
-    let checkout = Checkout::with_an_experiment("9", "");
+fn the_37th_trial_with_a_model_worker_runs_with_41_in_seven_days_and_the_log_gives_both_counts() {
+    let checkout = Checkout::with_an_experiment_repeated(10, "1", "");
+    let planned = checkout.planned_slots();
+    assert_eq!(planned.len(), 40);
+    checkout.has_recorded_with_a_model_worker(Some("E-001"), &planned[..36]);
+    checkout.has_recorded_with_a_model_worker(None, &planned[..5]);
     checkout.workers_give_up_at_once();
-    let worker = checkout.github.world.at("bin/worker");
-    checkout
-        .github
-        .world
-        .installs("claude", &format!("exec '{}'", worker.display()));
+    let world = &checkout.github.world;
+    let worker = world.at("bin/worker");
+    world.installs("claude", &format!("exec '{}'", worker.display()));
     checkout.queues_it();
-    let mut lane =
-        checkout
-            .github
-            .runs(&["lane", "--name", "e", "--kind", "experiments", "--once"]);
+    let mut lane = checkout.lane();
     lane.env_remove("WFACTORY_TRIAL_WORKER");
     succeeds(lane);
     let worked = checkout.worked();
-    assert_eq!(worked.state, "queued", "{worked:#?}");
-    for part in [
-        "Made-up reminder (E-001) has 0 recorded trials with a model worker",
-        "the ceiling for one experiment is 0",
-    ] {
-        assert!(worked.note.contains(part), "{part}: {worked:#?}");
-    }
-    assert!(worked.trials.is_empty());
-    assert_eq!(checkout.sessions_started(), 0);
-    let worlds = checkout.github.world.at("state/trial-worlds");
-    assert!(!worlds.exists(), "a repository was made");
+    worked.ends_finished_saying(&[
+        "37 of its 40 planned trials recorded",
+        "its session budget has none left, with 1 of 1 session",
+    ]);
+    assert_eq!(worked.slots(), checkout.planned()[..37]);
+    assert_eq!(checkout.sessions_started(), 1);
+    let counted = logged(&world.at("state"), "trial.model_trials_counted");
+    let [counted] = &counted[..] else {
+        panic!("{counted:#?}");
+    };
+    assert_eq!(counted["in_one_experiment"], 36, "{counted:#}");
+    assert_eq!(counted["in_seven_days"], 41, "{counted:#}");
 }
 
 #[test]
@@ -325,7 +406,7 @@ fn a_later_attempt_goes_on_from_the_trials_recorded_and_the_one_left_unfinished(
 
 #[test]
 fn an_experiment_not_running_on_the_default_branch_starts_no_session() {
-    let checkout = Checkout::with_an_open_experiment("");
+    let checkout = Checkout::with_an_open_experiment(1, "");
     checkout.lands_its_files();
     checkout.workers_give_up_at_once();
     let worked = checkout.works_it();
@@ -371,8 +452,8 @@ fn the_issue_that_asked_hears_once_how_the_experiment_ended_though_its_lane_died
     checkout.workers_give_up_at_once();
     checkout.is_asked_for_by_an_issue();
     std::fs::write(checkout.github.world.at("gh/comment_waits"), "").unwrap();
-    let runner = Runner::starts(checkout.lane());
-    wait_until("the comment was posted", || {
+    let mut runner = Runner::starts(checkout.lane());
+    runner.wait_until("the comment was posted", || {
         !checkout.github.comments_on_the_issue().is_empty()
     });
     runner.dies_with_its_lane();
@@ -417,4 +498,45 @@ fn approval_withdrawn_since_the_function_last_ran_starts_no_session() {
     );
     assert_eq!(checkout.sessions_started(), 0);
     assert!(checkout.github.comments_on_the_issue().is_empty());
+}
+
+#[test]
+fn a_wait_on_a_started_factory_outlasts_a_minute_and_ends_with_the_commands_own_limit() {
+    let waits = |needed: Duration| {
+        let paused = std::cell::Cell::new(Duration::ZERO);
+        let waited = looks_until(
+            || paused.get() >= needed,
+            || None,
+            |pause| paused.set(paused.get() + pause),
+        );
+        (waited, paused.get())
+    };
+    let past_a_minute = Duration::from_secs(200);
+    assert_eq!(waits(past_a_minute), (Waited::Held, past_a_minute));
+    assert_eq!(
+        waits(Duration::MAX),
+        (Waited::TooLong, support::COMMAND_TIME_LIMIT)
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "never a trial started: the process waited on ended first, exit status: 3\nno room"
+)]
+fn a_factory_that_ends_early_fails_the_wait_with_its_exit_status_and_what_it_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ends_early = test_services::command_in_world("sh", dir.path());
+    ends_early
+        .args(["-c", "echo 'no room' >&2; exit 3"])
+        .current_dir(dir.path());
+    Runner::starts(ends_early).wait_until("a trial started", || false);
+}
+
+#[test]
+fn what_a_factory_did_just_before_it_ended_still_counts() {
+    let ended = Command::new("true").status().unwrap();
+    assert_eq!(
+        looks_until(|| true, || Some(ended), |_| panic!("waited for nothing")),
+        Waited::Held
+    );
 }

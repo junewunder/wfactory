@@ -1,0 +1,231 @@
+#[test]
+fn a_factory_has_a_lane_and_every_wf_command_and_plain_wf_has_no_lane() {
+    use clap::Parser;
+
+    use super::{Cli, Command, FactoryCli, FactoryCommand, TrackerCommand};
+    let lane = FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--until-empty"]).unwrap();
+    let FactoryCommand::Lane(args) = lane.command else {
+        panic!("{lane:?}");
+    };
+    assert_eq!(
+        (args.name.as_str(), args.once, args.until_empty, args.idle),
+        ("n", false, true, None)
+    );
+    let listed = FactoryCli::try_parse_from(["toy", "tracker", "list"]).unwrap();
+    assert!(matches!(
+        listed.command,
+        FactoryCommand::Wf(Command::Tracker(TrackerCommand::List { .. }))
+    ));
+    assert!(
+        FactoryCli::try_parse_from(["toy", "lane", "--name", "n", "--once", "--until-empty"])
+            .is_err()
+    );
+    assert!(Cli::try_parse_from(["wf", "lane", "--name", "n"]).is_err());
+    let lander = FactoryCli::try_parse_from(["toy", "lander", "--until-empty"]).unwrap();
+    assert!(matches!(
+        lander.command,
+        FactoryCommand::Lander(super::LanderArgs {
+            until_empty: true,
+            once: false,
+            ..
+        })
+    ));
+    assert!(Cli::try_parse_from(["wf", "lander"]).is_err());
+    let scoped = FactoryCli::try_parse_from(["toy", "lander", "--scope", "zelda"]).unwrap();
+    assert!(matches!(
+        scoped.command,
+        FactoryCommand::Lander(super::LanderArgs { scope: Some(ref scope), .. }) if scope == "zelda"
+    ));
+}
+
+fn sentences_run_together(help: &str) -> Vec<&str> {
+    help.split_whitespace()
+        .filter(|word| {
+            word.as_bytes().windows(3).any(|three| {
+                (three[0].is_ascii_lowercase() || three[0] == b')')
+                    && three[1] == b'.'
+                    && three[2].is_ascii_uppercase()
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn every_command_help_has_a_space_between_sentences() {
+    use clap::CommandFactory;
+
+    assert_eq!(
+        sentences_run_together("up to its next session.A mixed factory waits."),
+        ["session.A"]
+    );
+    let mut commands = vec![super::Cli::command(), super::FactoryCli::command()];
+    while let Some(mut command) = commands.pop() {
+        let help = command.render_long_help().to_string();
+        let joined = sentences_run_together(&help);
+        assert!(
+            joined.is_empty(),
+            "Put a space after the full stop in the help of {}: {joined:?}",
+            command.get_name()
+        );
+        commands.extend(command.get_subcommands().cloned());
+    }
+}
+
+#[test]
+fn every_help_that_names_the_hook_handlers_names_the_guards_start_lines_and_issue_news_too() {
+    use clap::CommandFactory;
+
+    let mut commands = vec![super::FactoryCli::command()];
+    let mut naming = Vec::new();
+    while let Some(mut command) = commands.pop() {
+        let help = command.render_long_help().to_string();
+        if help.contains("on_hook") {
+            assert!(
+                [
+                    "Factory::guard",
+                    "Factory::start_line",
+                    "Factory::tells_of_named_issues"
+                ]
+                .iter()
+                .all(|carried| help.contains(carried)),
+                "Say in the help of {} what guards, start lines and issue news do too: the same hooks carry Factory::on_hook, Factory::guard, Factory::start_line and Factory::tells_of_named_issues",
+                command.get_name()
+            );
+            naming.push(command.get_name().to_owned());
+        }
+        commands.extend(command.get_subcommands().cloned());
+    }
+    naming.sort();
+    assert_eq!(naming, ["hook", "mcp"]);
+}
+
+#[test]
+fn the_news_help_names_every_field_of_an_item() {
+    use clap::CommandFactory;
+    use jiff::Timestamp;
+
+    let at = Timestamp::UNIX_EPOCH;
+    let text = || Some(String::new());
+    let item = tracker::NewsItem {
+        kind: tracker::NewsKind::ConflictsAgain,
+        at,
+        unit: Some(tracker::UnitId(1)),
+        title: text(),
+        question: text(),
+        waiting: Some(1),
+        run: Some(tracker::RunId(1)),
+        lane: text(),
+        commit: text(),
+        lanes: Some(Vec::new()),
+        until: Some(at),
+        incident: Some(1),
+        cause: Some(tracker::Cause::Network),
+        units: Some(Vec::new()),
+        held_before: Some(1),
+        requeued: Some(tracker::Requeued {
+            actor: String::new(),
+            at,
+            note: String::new(),
+        }),
+        test: text(),
+        job: Some(jobs::JobId(1)),
+        pull_request: Some(1),
+        files: Some(Vec::new()),
+        says: String::new(),
+    };
+    let shown = serde_json::to_value(item).unwrap();
+    let command = super::FactoryCli::command();
+    let help = command
+        .find_subcommand("news")
+        .and_then(clap::Command::get_after_help)
+        .unwrap()
+        .to_string();
+    let (_, fields) = help.split_once("each item has").unwrap();
+    let named: Vec<&str> = fields
+        .split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
+        .collect();
+    let missing: Vec<&String> = shown
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|field| !named.contains(&field.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "Name each field of a news item after \"each item has\" in the help of news, where a script learns what the JSON holds: {missing:?} is missing"
+    );
+}
+
+fn without_help(command: &clap::Command, path: &str) -> Vec<String> {
+    let blank = |text: Option<&clap::builder::StyledStr>| {
+        text.is_none_or(|text| text.to_string().trim().is_empty())
+    };
+    let arguments = command
+        .get_arguments()
+        .filter(|argument| !argument.is_hide_set() && blank(argument.get_help()))
+        .map(|argument| format!("{path}: the argument {} has no help", argument.get_id()));
+    let subcommands = command
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .flat_map(|sub| {
+            let path = format!("{path} {}", sub.get_name());
+            let mut found = without_help(sub, &path);
+            if blank(sub.get_about()) {
+                found.push(format!("{path} has no about"));
+            }
+            found
+        });
+    arguments.chain(subcommands).collect()
+}
+
+#[test]
+fn every_visible_command_has_an_about_and_every_visible_argument_a_help() {
+    use clap::CommandFactory;
+
+    for (name, command) in [
+        ("wf", super::Cli::command()),
+        ("<factory>", super::FactoryCli::command()),
+    ] {
+        let found = without_help(&command, name);
+        assert!(
+            found.is_empty(),
+            "Say in about when to use each command, and in help what each argument takes:\n{}",
+            found.join("\n")
+        );
+    }
+}
+
+#[test]
+fn the_help_walk_names_what_is_visible_at_any_depth_and_skips_what_is_hidden() {
+    use clap::{Arg, Command};
+
+    let fixture = |argument: Arg| {
+        Command::new("f")
+            .subcommand(Command::new("keep").hide(true).arg(Arg::new("unseen")))
+            .subcommand(
+                Command::new("tally")
+                    .about("Use it to count units")
+                    .subcommand(
+                        Command::new("list")
+                            .about("Use it to list the counts")
+                            .arg(Arg::new("effect").hide(true))
+                            .arg(argument),
+                    ),
+            )
+    };
+    let kind = Arg::new("kind").long("kind");
+    assert!(without_help(&fixture(kind.clone().help("Only this kind")), "f").is_empty());
+    assert_eq!(
+        without_help(&fixture(kind), "f"),
+        ["f tally list: the argument kind has no help"]
+    );
+    let undescribed = Command::new("f").subcommand(
+        Command::new("tally")
+            .about("Use it to count units")
+            .subcommand(Command::new("list")),
+    );
+    assert_eq!(
+        without_help(&undescribed, "f"),
+        ["f tally list has no about"]
+    );
+}

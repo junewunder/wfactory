@@ -15,12 +15,20 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + second).unwrap()
 }
 
+fn keep_every_callsite_interesting() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    });
+}
+
 struct Run {
     dir: tempfile::TempDir,
 }
 
 impl Run {
     fn of(work: impl FnOnce(&mut Tracker<'_>)) -> Run {
+        keep_every_callsite_interesting();
         let run = Run {
             dir: tempfile::tempdir().unwrap(),
         };

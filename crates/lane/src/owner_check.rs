@@ -1,41 +1,63 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{JobId, NoRoom};
+use jobs::{Job, JobId, Jobs, NoRoom, load_job};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use store::Store;
+use tracker::UnitId;
 
 use crate::Error;
-use crate::check::{Judged, RunCheck, verdict_of};
+use crate::already_passed::{EarlierPass, VerdictsOnFiles};
+use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::command::Run;
-use crate::owner::OwnerScope;
+use crate::finished_check::{FinishedCheck, Reuse};
+use crate::needed_checks::{FilesOfRun, OnTheseFiles};
+use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, RESTARTED, RunAsk, SESSION_ACTOR, Unanswered, ended_job, tree_as_it_stands,
 };
+use crate::what_failed::what_failed;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EarlierPass {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EarlierRun {
+    pub unit: Option<UnitId>,
     pub job: JobId,
     pub at: Timestamp,
     pub output: PathBuf,
 }
 
+impl EarlierRun {
+    fn as_a_pass(&self) -> EarlierPass {
+        EarlierPass {
+            unit: self.unit,
+            job: Some(self.job),
+            at: self.at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct PassedOn {
+struct CheckedFiles {
     command: Vec<String>,
     tree: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Unreported {
-    offered: usize,
-    started_on: Option<String>,
+impl CheckedFiles {
+    fn of(check: &RunCheck, tree: &str) -> CheckedFiles {
+        CheckedFiles {
+            command: check.command.clone(),
+            tree: tree.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
-    unreported: BTreeMap<JobId, Unreported>,
-    passes: BTreeMap<PassedOn, EarlierPass>,
+    unreported: BTreeMap<JobId, usize>,
+    set_aside: BTreeMap<CheckedFiles, JobId>,
 }
 
 impl OwnerChecks {
@@ -43,34 +65,50 @@ impl OwnerChecks {
         OwnerChecks::default()
     }
 
+    pub(crate) fn verdict_on(
+        &self,
+        store: &mut Store,
+        check: &RunCheck,
+        tree: &str,
+    ) -> Result<OnTheseFiles, Error> {
+        let Some(latest) = VerdictsOnFiles::of(store, check, tree)?.latest() else {
+            return Ok(OnTheseFiles::NeverRan);
+        };
+        let Some(job) = latest.run.job else {
+            return Ok(OnTheseFiles::NeverRan);
+        };
+        let run = EarlierRun {
+            unit: latest.run.unit,
+            job,
+            at: latest.run.at,
+            output: load_job(store.sql()?, job)?.spec.output,
+        };
+        let set_aside = self.set_aside.get(&CheckedFiles::of(check, tree)) == Some(&job);
+        Ok(match (latest.passed, set_aside) {
+            (false, _) => OnTheseFiles::Failed(run),
+            (true, true) => OnTheseFiles::PassSetAside(run),
+            (true, false) => OnTheseFiles::Passed(run),
+        })
+    }
+
+    fn set_pass_aside(
+        &mut self,
+        store: &mut Store,
+        check: &RunCheck,
+        tree: &str,
+    ) -> Result<(), Error> {
+        if let OnTheseFiles::Passed(run) = self.verdict_on(store, check, tree)? {
+            self.set_aside
+                .insert(CheckedFiles::of(check, tree), run.job);
+        }
+        Ok(())
+    }
+
     fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
         self.unreported
             .iter()
-            .find(|(_, run)| run.offered == offered)
+            .find(|(_, of)| **of == offered)
             .map(|(job, _)| *job)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PassReuse {
-    WhileFilesStay,
-    FilesChanged,
-    FilesUnknown,
-}
-
-impl PassReuse {
-    fn in_words(self) -> &'static str {
-        match self {
-            PassReuse::WhileFilesStay => {
-                " While the files stay as they are, run_check answers with this pass and starts nothing."
-            }
-            PassReuse::FilesChanged => {
-                " This pass is not reused: the files changed while it ran, counting untracked ones git does not ignore. Call run_check again to check them as they are now."
-            }
-            PassReuse::FilesUnknown => {
-                " This pass is not reused: which files it ran on could not be read."
-            }
-        }
     }
 }
 
@@ -78,17 +116,9 @@ impl PassReuse {
 pub enum OwnerCheckRun {
     AlreadyPassed {
         check: String,
-        earlier: EarlierPass,
+        earlier: EarlierRun,
     },
-    Ended {
-        check: String,
-        job: JobId,
-        judged: Judged,
-        ran: SignedDuration,
-        output: PathBuf,
-        output_tail: String,
-        reuse: Option<PassReuse>,
-    },
+    Ended(FinishedCheck),
     Running {
         check: String,
         job: JobId,
@@ -112,32 +142,11 @@ impl OwnerCheckRun {
     pub fn in_words(&self) -> String {
         match self {
             OwnerCheckRun::AlreadyPassed { check, earlier } => format!(
-                "the check {check} was not run: it already passed on exactly these files, as job {} at {}. Its full output is in {}. To run it on these files anyway, call run_check with restart.",
-                earlier.job,
-                earlier.at,
+                "the check {check} was not run: {}. Its full output is in {}. To run it on these files anyway, call run_check with restart.",
+                earlier.as_a_pass().in_words(),
                 earlier.output.display()
             ),
-            OwnerCheckRun::Ended {
-                check,
-                job,
-                judged,
-                ran,
-                output,
-                output_tail,
-                reuse,
-            } => {
-                let verdict = match judged {
-                    Judged::Pass => String::from("passed"),
-                    Judged::Fail { why, .. } => format!("failed: {why}"),
-                    Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
-                };
-                format!(
-                    "the check {check} {verdict}. It ran {:#}.{} Full output for job {job} is in {}.\n{output_tail}",
-                    whole_seconds(*ran),
-                    reuse.map_or("", PassReuse::in_words),
-                    output.display()
-                )
-            }
+            OwnerCheckRun::Ended(finished) => finished.in_words(),
             OwnerCheckRun::Running {
                 check,
                 job,
@@ -152,7 +161,7 @@ impl OwnerCheckRun {
                 output.display()
             ),
             OwnerCheckRun::WaitingForRoom { check, no_room } => format!(
-                "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to try again."
+                "the check {check} has not started: {no_room}. Call run_check with the same check to try again."
             ),
         }
     }
@@ -160,11 +169,7 @@ impl OwnerCheckRun {
     pub fn verdict(&self) -> &'static str {
         match self {
             OwnerCheckRun::AlreadyPassed { .. } => "already_passed",
-            OwnerCheckRun::Ended { judged, .. } => match judged {
-                Judged::Pass => "pass",
-                Judged::Fail { .. } => "fail",
-                Judged::NoVerdict { .. } => "no_verdict",
-            },
+            OwnerCheckRun::Ended(finished) => finished.judged.name(),
             OwnerCheckRun::Running { .. } => "running",
             OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
         }
@@ -173,9 +178,21 @@ impl OwnerCheckRun {
     pub fn job(&self) -> Option<JobId> {
         match self {
             OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.job),
-            OwnerCheckRun::Ended { job, .. } | OwnerCheckRun::Running { job, .. } => Some(*job),
+            OwnerCheckRun::Ended(finished) => Some(finished.job),
+            OwnerCheckRun::Running { job, .. } => Some(*job),
             OwnerCheckRun::WaitingForRoom { .. } => None,
         }
+    }
+}
+
+pub(crate) struct RunsSoFar {
+    earlier: EarlierRuns,
+    unreported: Option<JobId>,
+}
+
+impl RunsSoFar {
+    pub(crate) fn to_hear(&self) -> Option<JobId> {
+        self.unreported.or(self.earlier.live)
     }
 }
 
@@ -189,7 +206,7 @@ impl OwnerScope {
     pub fn check_names(&self) -> Vec<&str> {
         self.may_run
             .iter()
-            .map(|check| check.name.as_str())
+            .map(|check| check.run.name.as_str())
             .collect()
     }
 
@@ -203,6 +220,7 @@ impl OwnerScope {
         let Some((index, check)) = self
             .may_run
             .iter()
+            .map(|check| &check.run)
             .enumerate()
             .find(|(_, check)| check.name == ask.check)
         else {
@@ -234,6 +252,20 @@ impl OwnerScope {
         Ok(answer)
     }
 
+    pub(crate) fn runs_so_far(
+        &self,
+        jobs: &mut Jobs<'_>,
+        now: Timestamp,
+        offered: usize,
+        check: &RunCheck,
+        checks: &OwnerChecks,
+    ) -> Result<RunsSoFar, Error> {
+        Ok(RunsSoFar {
+            earlier: self.earlier_runs(jobs, now, offered, &Run::from(check))?,
+            unreported: checks.unreported_run_of(offered),
+        })
+    }
+
     fn answer_check(
         &self,
         runner: &mut CheckRunner<'_>,
@@ -244,45 +276,41 @@ impl OwnerScope {
     ) -> Result<OwnerCheckRun, Error> {
         let check = asked.check;
         let run = Run::from(check);
-        let earlier = self.earlier_runs(runner, asked.offered, &run)?;
-        let unreported = checks.unreported_run_of(asked.offered);
+        let now = runner.clock.now();
+        let so_far = self.runs_so_far(&mut runner.jobs(), now, asked.offered, check, checks)?;
         if restart {
-            if let Some(job) = earlier.live {
+            if let Some(job) = so_far.earlier.live {
                 let now = runner.clock.now();
                 runner.jobs().stop(job, SESSION_ACTOR, RESTARTED, now)?;
             }
-            for job in [earlier.live, unreported].into_iter().flatten() {
+            for job in [so_far.earlier.live, so_far.unreported]
+                .into_iter()
+                .flatten()
+            {
                 checks.unreported.remove(&job);
                 unanswered.ran.remove(&job);
             }
-        } else if let Some(job) = unreported.or(earlier.live) {
+        } else if let Some(job) = so_far.to_hear() {
             return self.follow_check(runner, asked, job, checks, unanswered);
         }
-        let started_on = self.checkout_tree(asked.offered);
+        let started_on = self.tree_of(&self.checkout);
         if let Some(tree) = &started_on {
-            let on = PassedOn {
-                command: check.command.clone(),
-                tree: tree.clone(),
-            };
             if restart {
-                checks.passes.remove(&on);
-            } else if let Some(earlier) = checks.passes.get(&on) {
+                checks.set_pass_aside(runner.store, check, tree)?;
+            } else if let OnTheseFiles::Passed(earlier) =
+                checks.verdict_on(runner.store, check, tree)?
+            {
                 return Ok(OwnerCheckRun::AlreadyPassed {
                     check: check.name.clone(),
-                    earlier: earlier.clone(),
+                    earlier,
                 });
             }
         }
-        let nth = earlier.last_run + 1;
+        let nth = so_far.earlier.last_run + 1;
         match self.begin(runner, asked.offered, &run, nth, asked.budget)? {
             Ok(job) => {
-                checks.unreported.insert(
-                    job.id,
-                    Unreported {
-                        offered: asked.offered,
-                        started_on,
-                    },
-                );
+                self.keep_start(runner, check, job.id, started_on.as_deref())?;
+                checks.unreported.insert(job.id, asked.offered);
                 self.follow_check(runner, asked, job.id, checks, unanswered)
             }
             Err(no_room) => Ok(OwnerCheckRun::WaitingForRoom {
@@ -313,10 +341,7 @@ impl OwnerScope {
                 output,
                 output_tail,
             } => {
-                checks.unreported.entry(id).or_insert(Unreported {
-                    offered: asked.offered,
-                    started_on: None,
-                });
+                checks.unreported.insert(id, asked.offered);
                 return Ok(OwnerCheckRun::Running {
                     check: name,
                     job,
@@ -328,65 +353,129 @@ impl OwnerScope {
                 });
             }
         };
-        let job = jobs::load_job(runner.store.sql()?, id)?;
+        let job = load_job(runner.store.sql()?, id)?;
         let (ending, stopped_past_limit) = ended_job(&job, runner.store)?;
         let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
+        let kept = self.keep_end(runner, check, &job, &judged)?;
         unanswered.ran.remove(&id);
-        let started_on = checks
-            .unreported
-            .remove(&id)
-            .and_then(|run| run.started_on)
-            .map(|tree| PassedOn {
-                command: check.command.clone(),
-                tree,
-            });
-        let reuse = match (&judged, started_on) {
-            (Judged::Pass, Some(on)) => Some(match self.checkout_tree(asked.offered) {
-                Some(tree) if on.tree == tree => {
-                    checks.passes.insert(
-                        on,
-                        EarlierPass {
-                            job: id,
-                            at: job.ended_at.unwrap_or_else(|| runner.clock.now()),
-                            output: ran.output.clone(),
-                        },
-                    );
-                    PassReuse::WhileFilesStay
-                }
-                Some(_) => PassReuse::FilesChanged,
-                None => PassReuse::FilesUnknown,
-            }),
-            (Judged::Pass, None) => Some(PassReuse::FilesUnknown),
-            (Judged::Fail { .. }, Some(on)) => {
-                checks.passes.remove(&on);
-                None
-            }
-            (Judged::Fail { .. }, None) | (Judged::NoVerdict { .. }, _) => None,
-        };
-        Ok(OwnerCheckRun::Ended {
+        checks.unreported.remove(&id);
+        Ok(OwnerCheckRun::Ended(FinishedCheck {
             check: check.name.clone(),
             job: id,
+            what_failed: what_failed(&judged, &ran.output)?,
+            reuse: (judged == Judged::Pass).then(|| kept.reuse()),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
             output_tail,
-            reuse,
-        })
+        }))
     }
 
-    fn checkout_tree(&self, offered: usize) -> Option<String> {
-        match tree_as_it_stands(&self.checkout, &format!("{}-{offered}", self.server)) {
+    fn keep_start(
+        &self,
+        runner: &CheckRunner<'_>,
+        check: &RunCheck,
+        job: JobId,
+        started_on: Option<&str>,
+    ) -> Result<(), Error> {
+        runner.store.sql()?.execute(
+            "INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, memory_max, started_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                job.0,
+                self.holder.as_deref().unwrap_or(&self.server),
+                check.name,
+                serde_json::to_string(&check.command)?,
+                limit_ms(check.time_limit),
+                memory_cap(check.memory_max),
+                started_on
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn keep_end(
+        &self,
+        runner: &CheckRunner<'_>,
+        check: &RunCheck,
+        job: &Job,
+        judged: &Judged,
+    ) -> Result<RanOn, Error> {
+        let sql = runner.store.sql()?;
+        let ended_on = self.tree_of(&job.spec.dir);
+        let kept = sql.execute(
+            "UPDATE owner_check_run SET verdict = ?1, ended_on = ?2 WHERE job = ?3 AND verdict IS NULL",
+            params![judged.name(), ended_on, job.id.0],
+        )?;
+        let ran_on = RanOn::kept(runner.store, job.id)?;
+        if kept > 0 {
+            tracing::info!(
+                name: "check.kept_for_every_session",
+                owner_session = self.server,
+                check = check.name,
+                job = job.id.0,
+                verdict = judged.name(),
+                started_on = ran_on.started_on,
+                ended_on = ran_on.ended_on,
+                "check.kept_for_every_session"
+            );
+        }
+        Ok(ran_on)
+    }
+
+    fn tree_of(&self, checkout: &Path) -> Option<String> {
+        match tree_as_it_stands(checkout, &self.server) {
             Ok(tree) => Some(tree),
             Err(error) => {
                 tracing::warn!(
                     name: "check.checkout_tree_unread",
                     owner_session = self.server,
-                    checkout = %self.checkout.display(),
+                    checkout = %checkout.display(),
                     why = %error,
                     "check.checkout_tree_unread"
                 );
                 None
             }
+        }
+    }
+}
+
+pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfRun, Error> {
+    Ok(match RanOn::kept(store, job)?.started_on {
+        Some(started_on) if started_on == tree => FilesOfRun::AsTheyStand,
+        Some(_) => FilesOfRun::ChangedSince,
+        None => FilesOfRun::Unknown,
+    })
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RanOn {
+    pub(crate) started_on: Option<String>,
+    ended_on: Option<String>,
+}
+
+impl RanOn {
+    pub(crate) fn kept(store: &Store, job: JobId) -> Result<RanOn, Error> {
+        Ok(store
+            .sql()?
+            .query_row(
+                "SELECT started_on, ended_on FROM owner_check_run WHERE job = ?1",
+                params![job.0],
+                |row| {
+                    Ok(RanOn {
+                        started_on: row.get(0)?,
+                        ended_on: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn reuse(&self) -> Reuse {
+        match (&self.started_on, &self.ended_on) {
+            (Some(started_on), Some(ended_on)) if started_on == ended_on => Reuse::WhileFilesStay,
+            (Some(_), Some(_)) => Reuse::FilesChanged,
+            _ => Reuse::FilesUnknown,
         }
     }
 }

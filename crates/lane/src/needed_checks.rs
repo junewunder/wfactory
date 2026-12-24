@@ -1,0 +1,273 @@
+use std::path::Path;
+
+use jiff::Timestamp;
+use jobs::{JobId, Jobs};
+use os::Os;
+use serde::Serialize;
+use store::Store;
+
+use crate::check::{Globs, RunCheck};
+use crate::git::Git;
+use crate::owner::OwnerScope;
+use crate::owner_check::{EarlierRun, OwnerChecks, files_of};
+use crate::tools::tree_as_it_stands;
+use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
+
+pub const PATHS_NAMED_PER_CHECK: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerCheck {
+    pub run: RunCheck,
+    covers: Option<Globs>,
+}
+
+impl From<RunCheck> for OwnerCheck {
+    fn from(run: RunCheck) -> OwnerCheck {
+        OwnerCheck { run, covers: None }
+    }
+}
+
+impl OwnerCheck {
+    pub fn covers(
+        self,
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<OwnerCheck, Error> {
+        let check = &self.run.name;
+        let covers = Globs::new(patterns, |pattern, why| Error::BadCoveredPattern {
+            check: check.clone(),
+            pattern,
+            why,
+        })?;
+        Ok(OwnerCheck {
+            covers: Some(covers).filter(|covers| !covers.patterns().is_empty()),
+            ..self
+        })
+    }
+
+    pub fn covered_patterns(&self) -> Option<&[String]> {
+        self.covers.as_ref().map(Globs::patterns)
+    }
+
+    fn is_called_for_by(&self, path: &str) -> bool {
+        self.covers
+            .as_ref()
+            .is_none_or(|covers| covers.matches(path))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesOfRun {
+    AsTheyStand,
+    ChangedSince,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum OnTheseFiles {
+    Passed(EarlierRun),
+    PassSetAside(EarlierRun),
+    Failed(EarlierRun),
+    NotHeardYet { job: JobId, started_on: FilesOfRun },
+    NeverRan,
+}
+
+impl OnTheseFiles {
+    fn in_words(&self) -> String {
+        let named = |run: &EarlierRun| {
+            format!(
+                "on these files, as job {} at {}. Its full output is in {}.",
+                run.job,
+                run.at,
+                run.output.display()
+            )
+        };
+        match self {
+            OnTheseFiles::Passed(run) => format!("passed {}", named(run)),
+            OnTheseFiles::PassSetAside(run) => format!(
+                "passed {} This session set that pass aside with restart, and no verdict has come since: call run_check to run it again.",
+                named(run)
+            ),
+            OnTheseFiles::Failed(run) => format!("failed {}", named(run)),
+            OnTheseFiles::NotHeardYet { job, started_on } => {
+                let started =
+                    format!("started as job {job}, whose verdict this session has not read yet:");
+                match started_on {
+                    FilesOfRun::AsTheyStand => format!("{started} call run_check to hear it."),
+                    FilesOfRun::ChangedSince => format!(
+                        "{started} it started on other files than these. Call run_check to hear it, or with restart to stop it and check these files."
+                    ),
+                    FilesOfRun::Unknown => format!(
+                        "{started} which files it started on is not known. Call run_check to hear it, or with restart to stop it and check these files."
+                    ),
+                }
+            }
+            OnTheseFiles::NeverRan => {
+                String::from("never ran on these files: no pass or failure is on record.")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NeededCheck {
+    pub check: String,
+    pub covers: Option<Vec<String>>,
+    pub called_for_by: Vec<String>,
+    #[serde(flatten)]
+    pub on_these_files: OnTheseFiles,
+}
+
+impl NeededCheck {
+    fn in_words(&self) -> String {
+        let named = self.called_for_by.len().min(PATHS_NAMED_PER_CHECK);
+        let more = match self.called_for_by.len() - named {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let every = match self.covers {
+            Some(_) => "",
+            None => "every change, here ",
+        };
+        format!(
+            "- {}, called for by {every}{}{more}: {}",
+            self.check,
+            self.called_for_by[..named].join(", "),
+            self.on_these_files.in_words()
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NeededChecks {
+    pub since: String,
+    pub changed: usize,
+    pub checks: Vec<NeededCheck>,
+    pub covered_by_no_check: Vec<String>,
+}
+
+impl NeededChecks {
+    pub fn in_words(&self) -> String {
+        let left = format!(
+            "commit {}, where this branch left the default branch",
+            self.since
+        );
+        if self.changed == 0 {
+            return format!("No file differs from {left}, so no check is called for.");
+        }
+        let mut lines = vec![format!(
+            "Files that differ from {left}, counting what is uncommitted and untracked: {}.",
+            self.changed
+        )];
+        if self.checks.is_empty() {
+            lines.push(String::from("They call for no check."));
+        } else {
+            lines.push(String::from("They call for these checks:"));
+            lines.extend(self.checks.iter().map(NeededCheck::in_words));
+        }
+        if !self.covered_by_no_check.is_empty() {
+            lines.push(format!(
+                "No check covers: {}.",
+                self.covered_by_no_check.join(", ")
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+impl OwnerScope {
+    pub fn needed_checks(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+        known: &OwnerChecks,
+    ) -> Result<NeededChecks, Error> {
+        Ok(self.needed_on_tree(store, os, now, repo, known)?.0)
+    }
+
+    pub(crate) fn needed_on_tree(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+        known: &OwnerChecks,
+    ) -> Result<(NeededChecks, String), Error> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let here = Repo {
+            root: self.checkout.clone(),
+            ..repo.clone()
+        };
+        let since = here.own_changes_start_with(&git, &here.branch, "HEAD")?;
+        let tree = tree_as_it_stands(&self.checkout, &format!("{}-needed", self.server))?;
+        let changed = changed_files(&git, &self.checkout, &since, &tree)?;
+        let mut checks = Vec::new();
+        for (index, check) in self.may_run.iter().enumerate() {
+            let called_for_by: Vec<String> = changed
+                .iter()
+                .filter(|path| check.is_called_for_by(path))
+                .cloned()
+                .collect();
+            if called_for_by.is_empty() {
+                continue;
+            }
+            let so_far = self.runs_so_far(
+                &mut Jobs::new(store, os),
+                now,
+                self.offer_of_check(index),
+                &check.run,
+                known,
+            )?;
+            let on_these_files = match so_far.to_hear() {
+                Some(job) => OnTheseFiles::NotHeardYet {
+                    job,
+                    started_on: files_of(store, job, &tree)?,
+                },
+                None => known.verdict_on(store, &check.run, &tree)?,
+            };
+            checks.push(NeededCheck {
+                check: check.run.name.clone(),
+                covers: check.covered_patterns().map(<[String]>::to_vec),
+                called_for_by,
+                on_these_files,
+            });
+        }
+        let covered_by_no_check = changed
+            .iter()
+            .filter(|path| {
+                !self
+                    .may_run
+                    .iter()
+                    .any(|check| check.is_called_for_by(path))
+            })
+            .cloned()
+            .collect();
+        let needed = NeededChecks {
+            since,
+            changed: changed.len(),
+            checks,
+            covered_by_no_check,
+        };
+        Ok((needed, tree))
+    }
+}
+
+pub(crate) fn changed_files(
+    git: &Git<'_>,
+    dir: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<String>, Error> {
+    let listed = git.run(
+        dir,
+        &["diff", "--name-only", "--no-renames", "-z", from, to],
+    )?;
+    Ok(listed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(String::from)
+        .collect())
+}

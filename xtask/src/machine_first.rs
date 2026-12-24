@@ -58,7 +58,7 @@ fn compare(root: &Path) -> anyhow::Result<Compared> {
             "{default}, the default branch, is checked out"
         )));
     }
-    let bases = bases(root, &default)?;
+    let bases = refs_of(root, &default)?;
     if bases.is_empty() {
         return Ok(Compared::Nothing(format!(
             "HEAD shares no commit with {REMOTE}/{default} or {default}: fetch {default} to compare"
@@ -146,7 +146,39 @@ fn default_branch(root: &Path) -> anyhow::Result<String> {
         .to_owned())
 }
 
-fn bases(root: &Path, default: &str) -> anyhow::Result<Vec<String>> {
+pub fn default_branch_refs(root: &Path) -> anyhow::Result<Vec<String>> {
+    refs_of(root, &default_branch(root)?)
+}
+
+pub fn commits_this_work_started_from(root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for branch in default_branch_refs(root)? {
+        for side in ["HEAD", "MERGE_HEAD"] {
+            found.extend(asked(root, &["merge-base", side, &branch])?);
+        }
+    }
+    Ok(found)
+}
+
+pub fn changed_since_the_default_branch(root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let mut since_each = default_branch_refs(root)?
+        .into_iter()
+        .map(|base| {
+            let range = format!("{base}...HEAD");
+            let listed = read_git(root, &["diff", "--name-only", "--no-renames", "-z", &range])?;
+            Ok(between_nuls(&listed).into_iter().collect())
+        })
+        .collect::<anyhow::Result<Vec<BTreeSet<String>>>>()?
+        .into_iter();
+    let mut changed = since_each.next().unwrap_or_default();
+    for since_another in since_each {
+        changed.retain(|path| since_another.contains(path));
+    }
+    changed.extend(uncommitted(root)?);
+    Ok(changed)
+}
+
+fn refs_of(root: &Path, default: &str) -> anyhow::Result<Vec<String>> {
     let mut found = Vec::new();
     for name in [
         format!("refs/remotes/{REMOTE}/{default}"),
@@ -225,7 +257,7 @@ fn between_nuls(listed: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn asked(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+pub fn asked(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let output = git(root, args)?;
     Ok(output.status.success().then(|| line(output.stdout)))
 }

@@ -506,6 +506,36 @@ fn a_run_moves_to_a_build_once_keeps_its_time_while_on_it_and_up_leaves_its_buil
 }
 
 #[test]
+fn a_run_keeps_the_time_the_environment_it_passes_on_last_changed_and_its_members_start_since_then()
+{
+    let (_dir, mut store) = store();
+    let mut runs = Runs::new(&mut store);
+    let (first, next) = ("a".repeat(64), "b".repeat(64));
+    let up = Up {
+        lanes: Some(1),
+        ..Up::default()
+    };
+    let opened = runs.up(&up, at(0)).unwrap().run;
+    assert_eq!(opened.members_start_since(), None);
+    assert!(!opened.passes_on(&first));
+    let on_build = runs
+        .move_to_build(&opened, &os::Build::of(b"first"), || at(1))
+        .unwrap();
+    let passing = runs.pass_on(&on_build, &first, || at(1)).unwrap();
+    assert!(passing.passes_on(&first) && !passing.passes_on(&next));
+    let again = runs.pass_on(&passing, &first, || at(2)).unwrap();
+    assert_eq!(again, passing, "the same environment is no change");
+    let changed = runs.pass_on(&again, &next, || at(3)).unwrap();
+    assert_eq!(changed.build, on_build.build);
+    assert_eq!(changed.members_start_since(), Some(at(3)));
+    let moved = runs
+        .move_to_build(&changed, &os::Build::of(b"next"), || at(4))
+        .unwrap();
+    assert_eq!(moved.environment, changed.environment);
+    assert_eq!(moved.members_start_since(), Some(at(4)));
+}
+
+#[test]
 fn resize_never_reopens_or_overwrites_a_changed_run() {
     let (_dir, mut store) = store();
     let mut runs = Runs::new(&mut store);
@@ -654,7 +684,7 @@ fn a_claim_of_one_kind_waits_for_that_kind_and_not_for_other_queued_work() {
     let (_dir, mut store) = store();
     let quick_claimed = |store: &mut Store, too_long: &[&str], labels: LabelFilter| {
         Tracker::new(store)
-            .with_only_kind(Some("quick"))
+            .with_only_kinds(Some(&[String::from("quick")]))
             .with_too_long(too_long.iter().map(|&kind| kind.to_owned()).collect())
             .with_labels(labels)
             .claim("lane-1", TTL, at(1))

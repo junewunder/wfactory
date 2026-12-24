@@ -1,0 +1,319 @@
+use std::cell::LazyCell;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use jiff::{SignedDuration, Timestamp};
+
+use super::{Chosen, Factory};
+use crate::cli::{Global, HookArgs};
+use crate::commands::DATABASE_FILE;
+use crate::guard::{Asked as AskedOf, Guard, Judging, LooksAgain};
+use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
+use crate::hook::issue_news::{self, ISSUE_NEWS};
+use crate::hook::standing::Standings;
+use crate::hook::{Answer, Event, Handler, Limits, Moment, Step};
+use crate::opened::{Mark, Opened};
+use crate::output;
+use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
+
+const OPENED_SESSION: &str = "opened_session";
+const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
+const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
+const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
+
+impl Factory {
+    pub fn on_hook(mut self, name: &str, handler: Handler) -> Factory {
+        assert!(
+            !self.hooks.iter().any(|hooked| hooked.name == name),
+            "hook handler {name:?} is already registered, give each handler a different name"
+        );
+        self.hooks.push(Hooked {
+            name: name.to_owned(),
+            handler,
+        });
+        self
+    }
+
+    pub fn guard(mut self, guard: Guard) -> Factory {
+        self.guards.push(guard);
+        self
+    }
+
+    pub fn guards(&self) -> &[Guard] {
+        &self.guards
+    }
+
+    pub fn hook_limits(mut self, limits: Limits) -> Factory {
+        for (moment, limit) in limits.each() {
+            assert!(
+                limit > SignedDuration::ZERO,
+                "hook_limits gives the handlers {limit:#} at {moment}, so none could answer: give it a positive time"
+            );
+        }
+        self.hook_limits = Chosen::by_factory(limits);
+        self
+    }
+
+    pub fn start_line(mut self, line: StartLine) -> Factory {
+        self.start_lines.push(line);
+        self
+    }
+
+    pub fn start_text_bytes(mut self, most: usize) -> Factory {
+        self.start_text_bytes = Chosen::by_factory(most);
+        self
+    }
+
+    pub fn tells_of_named_issues(mut self) -> Factory {
+        self.tells_of_named_issues = true;
+        self
+    }
+
+    pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
+        let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
+        let answers_nothing =
+            self.hooks.is_empty() && self.guards.is_empty() && self.start_lines.is_empty();
+        if in_a_lane && answers_nothing {
+            return ExitCode::SUCCESS;
+        }
+        if let Err(error) = self.hear(args, global) {
+            output::error(&error);
+        }
+        end_with_all_it_started()
+    }
+
+    fn hear(&self, args: &HookArgs, global: &Global) -> anyhow::Result<()> {
+        let mut input = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
+            .context("cannot read the hook's input")?;
+        let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
+            format!("the hook's input is not JSON of a moment {} has", args.app)
+        })?;
+        let limit = self.hook_limits.at(&event.moment).unsigned_abs();
+        end_after(limit.saturating_add(AROUND_THE_HANDLERS))?;
+        let adopted = os::adopt_orphans();
+        hearing::note_where_a_handler_panics();
+        let event = Arc::new(event);
+        let named = self.issues_to_tell_of(&event);
+        let judging = self.judge(&event, global, limit);
+        let judged = LazyCell::new(move || judging.judged());
+        let asks_no_other =
+            self.hooks.is_empty() && named.is_empty() && !self.tells_the_start(&event.moment);
+        let opened = Opened::by_a_hook(&event);
+        if asks_no_other && opened.is_none() && judged.has_nothing_to_log() {
+            return Ok(());
+        }
+        let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
+        let mark = opened
+            .as_ref()
+            .filter(|_| !matches!(event.moment, Moment::SessionStarts(_) | Moment::SessionEnds))
+            .and_then(|opened| opened.fresh_mark(&state_dir, crate::now()));
+        if asks_no_other && mark.is_some() && judged.has_nothing_to_log() {
+            return Ok(());
+        }
+        if let Err(error) = crate::logging::create_state_dir(&state_dir) {
+            output::error(&error);
+        }
+        let told_in_the_log = Global {
+            quiet: true,
+            ..global.clone()
+        };
+        crate::run_in(&state_dir, &told_in_the_log, "hook", |state_dir, clock, _| {
+            let span = span_of(&event, mark);
+            let _entered = span.enter();
+            if let Err(error) = adopted {
+                tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
+            }
+            let standings = Standings::of(state_dir, &event);
+            let left_out = standings.left_out();
+            let asked: Vec<&Hooked> = self
+                .hooks
+                .iter()
+                .filter(|hooked| !left_out.contains(&hooked.name))
+                .collect();
+            let surroundings = self.surroundings()(state_dir.to_path_buf());
+            let there_before_the_recording = state_dir.join(DATABASE_FILE).exists();
+            let tells_of_issues = !named.is_empty()
+                && there_before_the_recording
+                && !left_out.contains(ISSUE_NEWS);
+            let recording = opened.filter(|_| mark.is_none()).and_then(|opened| {
+                let top = surroundings.root.clone();
+                opened.record_beside(&event, top, state_dir, clock())
+            });
+            let start_lines = self.ask_start_lines(&event, clock(), limit);
+            let issue_news =
+                tells_of_issues.then(|| self.ask_issue_news(named, &event, &surroundings));
+            let hearing = hearing::hear(&asked, issue_news, &event, &surroundings, limit);
+            let start_text = start_lines.map(|asked| asked.text(*self.start_text_bytes));
+            let told_at_the_start = start_text
+                .iter()
+                .map(|told| Answer::ForAgent(told.text.clone()));
+            let answers: Vec<Answer> = std::iter::once(judged.answer())
+                .chain(told_at_the_start)
+                .chain(hearing.answers())
+                .collect();
+            if let Some(reply) = event.reply(&answers) {
+                output::hook_reply(&reply);
+            }
+            if let Some(id) = recording.and_then(|recording| recording.within(limit)) {
+                span.record(OPENED_SESSION, id.0);
+            }
+            if let Some(start_text) = &start_text {
+                log_start_text(start_text);
+            }
+            judged.log(&event);
+            log(&hearing, limit);
+            standings.note(&hearing.said, clock());
+            Ok(ExitCode::SUCCESS)
+        })
+        .map(|_: ExitCode| ())
+    }
+
+    fn judge(&self, event: &Arc<Event>, global: &Global, limit: Duration) -> Judging<'_> {
+        let given = global.state_dir.clone();
+        let surroundings = self.surroundings();
+        let look_again = move |looks: LooksAgain, asked: &AskedOf<'_>| {
+            let state_dir = crate::logging::state_dir(given.as_deref())?;
+            looks(asked, &surroundings(state_dir).hand())
+        };
+        Judging::all_at_once(&self.guards, event, look_again, limit)
+    }
+
+    fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
+        let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
+        let owner_checks = self.owner_checks.clone();
+        move |state_dir| Surroundings {
+            state_dir,
+            root: crate::logging::git_toplevel(),
+            gh: gh.clone(),
+            scopes: scopes.clone(),
+            owner_checks: owner_checks.clone(),
+        }
+    }
+
+    fn queues_to_tell_of(&self) -> Vec<lane::IssueQueue> {
+        if !self.tells_of_named_issues {
+            return Vec::new();
+        }
+        self.kinds
+            .iter()
+            .filter_map(lane::LaneKind::issue_queue)
+            .collect()
+    }
+
+    fn issues_to_tell_of(&self, event: &Event) -> Vec<lane::NamedIssue> {
+        if self.queues_to_tell_of().is_empty() {
+            return Vec::new();
+        }
+        issue_news::issues_a_person_named(event)
+    }
+
+    fn ask_issue_news(
+        &self,
+        named: Vec<lane::NamedIssue>,
+        event: &Arc<Event>,
+        surroundings: &Surroundings,
+    ) -> (String, Ask<Answer>) {
+        let queues = self.queues_to_tell_of();
+        let event = Arc::clone(event);
+        let surroundings = surroundings.clone();
+        let ask: Ask<Answer> =
+            Box::new(move || issue_news::told(&event, &named, &queues, &surroundings.hand()));
+        (ISSUE_NEWS.to_owned(), ask)
+    }
+
+    fn tells_the_start(&self, moment: &Moment) -> bool {
+        !self.start_lines.is_empty() && matches!(moment, Moment::SessionStarts(_))
+    }
+
+    fn ask_start_lines(&self, event: &Event, now: Timestamp, limit: Duration) -> Option<Asked> {
+        if !self.tells_the_start(&event.moment) {
+            return None;
+        }
+        let wait = LINES_WAIT.min(limit);
+        let start = Start::new(
+            event.folder.clone(),
+            (&self.remote, &self.branch),
+            now,
+            wait,
+        );
+        Some(start::ask(&self.start_lines, &start, wait))
+    }
+}
+
+fn end_after(limit: Duration) -> anyhow::Result<()> {
+    std::thread::Builder::new()
+        .name(String::from("hook limit"))
+        .spawn(move || {
+            std::thread::sleep(limit);
+            end_with_all_it_started()
+        })
+        .context("cannot start the thread that ends the hook at its limit")?;
+    Ok(())
+}
+
+fn end_with_all_it_started() -> ! {
+    os::start_nothing_more_and_end_descendants(ENDING_DESCENDANTS);
+    std::process::exit(0)
+}
+
+fn span_of(event: &Event, mark: Option<Mark>) -> tracing::Span {
+    tracing::info_span!(
+        "hook",
+        app = %event.app,
+        moment = <&str>::from(&event.moment),
+        session = event.session,
+        opened_session = mark.map(|mark| mark.id.0),
+        subagent = event.subagent,
+        unit = event.step.map(|step| step.unit.0),
+        attempt = event.step.map(|step| step.attempt),
+        effect = event.step.map(|step| step.effect),
+    )
+}
+
+fn log_start_text(StartText { text, left_out }: &StartText) {
+    for LeftOut { name, why, error } in left_out {
+        tracing::warn!(name: "hook.start_line_left_out", line = name, why = %why, error, "hook.start_line_left_out");
+    }
+    if !text.is_empty() {
+        let bytes = text.len();
+        tracing::info!(name: "hook.answered", handler = START_TEXT, answered = "for_agent", bytes, "hook.answered");
+    }
+}
+
+fn log(hearing: &Hearing, limit: Duration) {
+    let slow = hearing.together > TOGETHER_WORTH_LOGGING;
+    for Said {
+        handler,
+        answer,
+        took,
+    } in &hearing.said
+    {
+        match answer {
+            Ok(Answer::Nothing) => {}
+            Ok(answer) => {
+                let answered: &str = answer.into();
+                tracing::info!(name: "hook.answered", handler, answered, "hook.answered");
+            }
+            Err(Failure::Error(error)) => {
+                tracing::warn!(name: "hook.failed", handler, error, "hook.failed");
+            }
+            Err(Failure::Panicked { at }) => {
+                tracing::warn!(name: "hook.panicked", handler, at, "hook.panicked");
+            }
+            Err(Failure::OverTime) => {
+                tracing::warn!(name: "hook.over_time", handler, given_ms = millis(limit), "hook.over_time");
+            }
+        }
+        if slow && *answer != Err(Failure::OverTime) {
+            tracing::info!(name: "hook.took", handler, took_ms = millis(*took), "hook.took");
+        }
+    }
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}

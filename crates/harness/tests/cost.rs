@@ -1,10 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::process::Command;
+use test_services::command_in_world;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::Tracker;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary counts --since back from its own clock, so the test dates its rows by it too"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
 
 #[test]
 fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_json() {
@@ -13,7 +21,7 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
     std::fs::create_dir(&state_dir).unwrap();
     let mut store = Store::open(&state_dir.join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
     let mut tracker = Tracker::new(&mut store);
-    let then = Timestamp::from_second(1_800_000_000).unwrap();
+    let then = now();
     let unit = tracker.add("Greet the world", "", "issue", then).unwrap();
     let claim = tracker
         .claim("lane", SignedDuration::from_hours(1), then)
@@ -24,7 +32,7 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
         .unwrap();
     drop(store);
     let cost = |args: &[&str]| {
-        let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), dir.path())
             .arg("cost")
             .args(args)
             .current_dir(dir.path())
@@ -36,6 +44,9 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
             .env_remove("WFACTORY_CLAUDE_EFFORT")
             .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
+            .env_remove("WFACTORY_CHOSEN_TESTS")
+            .env_remove("WFACTORY_SECOND_ARM")
+            .env_remove("WFACTORY_SECOND_ARM_SHARE")
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");

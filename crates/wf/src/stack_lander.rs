@@ -5,19 +5,25 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, Jobs, Policy, Request};
+use jobs::{Ended, Job, Jobs, Policy, Request};
 use lane::{
-    Gated, Judged, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NameGuard, RunCheck,
-    STACK_GATE_TAG, StackLander, StackRound, ToGate,
+    CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, Gated, Judged,
+    LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackChecks, StackGate, StackLander,
+    StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
 };
 use machines::Machine;
 use os::Os;
 use store::Store;
-use tracker::{RunId, Runs, STACK_LANDER_ACTOR};
+use tracker::{RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR};
 
 use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
 use crate::output::{Output, Render};
+
+mod settler;
+
+pub use settler::SettlesConflicts;
 
 pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
 
@@ -25,6 +31,7 @@ pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(ga
 pub struct KeptBy {
     pub run: RunId,
     pub build: os::Build,
+    pub started_at: Option<Timestamp>,
 }
 
 impl KeptBy {
@@ -36,9 +43,16 @@ impl KeptBy {
             Some("its run no longer keeps a stack lander")
         } else if !run.on_build(&self.build) {
             Some("its run moved to another wf build, which starts it again")
+        } else if self.started_before(run.environment.as_ref()) {
+            Some("its run passes on another environment, and starts it again with that")
         } else {
             None
         })
+    }
+
+    fn started_before(&self, environment: Option<&RunEnvironment>) -> bool {
+        let changed = environment.zip(self.started_at);
+        changed.is_some_and(|(environment, started_at)| started_at < environment.since)
     }
 }
 
@@ -71,6 +85,8 @@ pub struct GateJobs<'a> {
     pub os: &'a dyn Os,
     pub policy: Policy,
     pub check: &'a RunCheck,
+    pub quick_check: Option<&'a RunCheck>,
+    pub same_check: &'a [RunCheck],
     pub env: BTreeMap<String, String>,
     pub output_dir: PathBuf,
     pub poll: SignedDuration,
@@ -82,12 +98,23 @@ pub struct GateJobs<'a> {
     pub kept_by: Option<KeptBy>,
 }
 
+struct Started<'a> {
+    check: &'a RunCheck,
+    waits_for_room: SignedDuration,
+    dir: &'a Path,
+    env: BTreeMap<String, String>,
+    tag: String,
+    before_the_merge: bool,
+    before_each_try: &'a dyn Fn(),
+    at_each_look: &'a dyn Fn(),
+}
+
 impl GateJobs<'_> {
     fn jobs(&mut self) -> Jobs<'_> {
         Jobs::new(self.store, self.os).with_policy(self.policy.clone())
     }
 
-    fn told_to_stop_within(&mut self, wait: SignedDuration) -> anyhow::Result<bool> {
+    pub fn told_to_stop_within(&mut self, wait: SignedDuration) -> anyhow::Result<bool> {
         if self.ended.is_none() {
             match self.ended_by.recv_timeout(wait.unsigned_abs()) {
                 Ok(signal) => self.ended = Some(signal),
@@ -117,7 +144,11 @@ impl GateJobs<'_> {
     }
 
     pub fn stop_every_gate(&mut self, why: &str) -> anyhow::Result<()> {
-        for job in self.jobs().tagged_from(STACK_GATE_TAG)? {
+        self.stop_every_job_of(STACK_GATE_TAG, why)
+    }
+
+    fn stop_every_job_of(&mut self, tag: &str, why: &str) -> anyhow::Result<()> {
+        for job in self.jobs().tagged_from(tag)? {
             self.stopped(&job, why)?;
         }
         Ok(())
@@ -131,6 +162,12 @@ impl GateJobs<'_> {
     }
 
     pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
+        let check = match asked.check {
+            StackGate::Full => self.check,
+            StackGate::Quick => self
+                .quick_check
+                .context("the stack lander asked for a quick check, and its factory names none")?,
+        };
         let interrupted = |signal| Gated::Stopped {
             why: interrupted_by(signal),
         };
@@ -144,36 +181,138 @@ impl GateJobs<'_> {
                 why: String::from(why),
             });
         }
+        let checks = StackChecks {
+            full: self.check,
+            same_as_full: self.same_check,
+            quick: self.quick_check,
+        };
+        if let Some(passed) = lane::passed_before(self.store, self.os, &checks, asked)? {
+            return Ok(passed);
+        }
+        let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
+        let began = (self.clock)();
+        let mut env = self.env.clone();
+        if asked.check == StackGate::Full && asked.passed_quickly {
+            env.insert(String::from(QUICK_CHECK_PASSED_ON), asked.files.to_owned());
+        }
+        let ran = self.ran(&Started {
+            check,
+            waits_for_room: SignedDuration::MAX,
+            dir: asked.tree,
+            env,
+            tag: lane::stack_gate_job_tag(run, asked.commit, began),
+            before_the_merge: true,
+            before_each_try: &|| {
+                (asked.free_a_low_disk_before_the_start)();
+                (asked.say_it_is_still_checked)();
+            },
+            at_each_look: asked.say_it_is_still_checked,
+        })?;
+        match ran {
+            Ok(job) => self.judged(&job, check),
+            Err(signal) => Ok(interrupted(signal)),
+        }
+    }
+
+    pub fn settle(&mut self, asked: &ToSettle<'_>) -> anyhow::Result<Settling> {
+        let interrupted = |signal| Settling::Interrupted {
+            why: interrupted_by(signal),
+        };
+        if self.told_to_stop_within(SignedDuration::ZERO)?
+            && let Some(signal) = self.ended
+        {
+            return Ok(interrupted(signal));
+        }
+        let began = (self.clock)().as_millisecond();
+        let check = self.check;
+        let ran = self.ran(&Started {
+            check,
+            waits_for_room: CONFLICTS_WAIT_FOR_THE_COMMAND,
+            dir: asked.tree,
+            env: self.env.clone(),
+            tag: format!("{CONFLICT_TAG}{}:{began}", asked.head),
+            before_the_merge: false,
+            before_each_try: &|| {},
+            at_each_look: &|| {},
+        });
+        let job = match ran {
+            Ok(Ok(job)) => job,
+            Ok(Err(signal)) => return Ok(interrupted(signal)),
+            Err(error) => match error.downcast_ref() {
+                Some(no_room @ jobs::Error::NoRoom(_)) => {
+                    let why = format!(
+                        "the machine had no room for it for {CONFLICTS_WAIT_FOR_THE_COMMAND:#}: {no_room}"
+                    );
+                    return Ok(Settling::CouldNotRun { why });
+                }
+                _ => return Err(error),
+            },
+        };
+        let Some(ending) = &job.ending else {
+            let why = format!("job {} ended with no ending recorded", job.id);
+            return Ok(Settling::CouldNotRun { why });
+        };
+        let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
+        let judged =
+            matches!(ending.ended, Ended::Exited { code } if code == i32::from(NOT_SETTLED_EXIT));
+        let why = || -> anyhow::Result<String> {
+            let output = lane::output_tail(&job.spec.output)?;
+            let ended = match timed_out {
+                true => format!("stopped at its limit of {:#}", check.time_limit),
+                false => ending.ended.to_string(),
+            };
+            Ok(format!("{}: {ended}\n{output}", check.name))
+        };
+        Ok(match ending.ended {
+            Ended::Exited { code: 0 } => Settling::BothSidesKept,
+            _ if judged || timed_out => Settling::NotSettled { why: why()? },
+            _ => Settling::CouldNotRun { why: why()? },
+        })
+    }
+
+    pub fn settles_the_next(&mut self, settler: &mut ConflictSettler) -> anyhow::Result<Turn> {
+        if self.round_failed {
+            self.stop_every_job_of(CONFLICT_TAG, LEFT_BY_A_FAILED_ROUND)
+                .inspect_err(|_| settler.look_failed())?;
+        }
+        self.round_failed = true;
+        let turn = settler.turn(&mut |asked| self.settle(asked))?;
+        self.round_failed = false;
+        Ok(turn)
+    }
+
+    fn ran(&mut self, asked: &Started<'_>) -> anyhow::Result<Result<Job, i32>> {
+        let check = asked.check;
         std::fs::create_dir_all(&self.output_dir)
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
         let clock = self.clock;
         let began = clock();
-        let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let request = Request {
+            merge_check: asked.before_the_merge,
             sandbox: None,
-            command: self.check.command.clone(),
-            dir: asked.tree.to_path_buf(),
-            env: self.env.clone(),
+            command: check.command.clone(),
+            dir: asked.dir.to_path_buf(),
+            env: asked.env.clone(),
             output_dir: self.output_dir.clone(),
-            memory_max: self.check.memory_max,
-            memory_needed: self.check.memory_needed,
-            slots: self.check.slots.clone(),
+            memory_max: check.memory_max,
+            memory_needed: check.memory_needed,
+            slots: check.slots.clone(),
             stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
-            time_limit: Some(self.check.time_limit),
-            tag: Some(lane::stack_gate_job_tag(run, asked.commit, began)),
+            time_limit: Some(check.time_limit),
+            tag: Some(asked.tag.clone()),
         };
         let asking = Asking {
-            patience: SignedDuration::MAX,
+            patience: asked.waits_for_room,
             poll: self.room_poll,
             ended_by: self.ended_by,
-            before_each_try: asked.free_a_low_disk_before_the_start,
+            before_each_try: asked.before_each_try,
         };
         let started = start_when_room(&mut self.jobs(), &request, &asking, began, clock)?;
         let mut job = match started {
             Ok(job) => job,
             Err(signal) => {
                 self.ended = Some(signal);
-                return Ok(interrupted(signal));
+                return Ok(Err(signal));
             }
         };
         while !job.state.is_final() {
@@ -181,11 +320,12 @@ impl GateJobs<'_> {
                 && let Some(signal) = self.ended
             {
                 self.stopped(&job, &interrupted_by(signal))?;
-                return Ok(interrupted(signal));
+                return Ok(Err(signal));
             }
+            (asked.at_each_look)();
             job = self.jobs().observe(job.id, clock())?;
         }
-        self.judged(&job)
+        Ok(Ok(job))
     }
 
     pub fn round(&mut self, lander: &mut StackLander) -> anyhow::Result<StackRound> {
@@ -198,7 +338,7 @@ impl GateJobs<'_> {
         Ok(round)
     }
 
-    fn judged(&self, job: &Job) -> anyhow::Result<Gated> {
+    fn judged(&self, job: &Job, check: &RunCheck) -> anyhow::Result<Gated> {
         let Some(ending) = &job.ending else {
             return Ok(Gated::NoVerdict {
                 why: format!("job {} ended with no ending recorded", job.id),
@@ -206,10 +346,10 @@ impl GateJobs<'_> {
         };
         let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
         Ok(
-            match lane::verdict_of(&ending.ended, timed_out, self.check.time_limit) {
-                Judged::Pass => Gated::Passed,
+            match lane::verdict_of(&ending.ended, timed_out, check.time_limit) {
+                Judged::Pass => Gated::Passed { job: job.id },
                 Judged::Fail { why, .. } => Gated::Failed {
-                    why: format!("{}: {why}", self.check.name),
+                    why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,
                 },
                 Judged::NoVerdict { why } => Gated::NoVerdict { why },
@@ -229,10 +369,27 @@ pub fn land(
     args: &StackLanderArgs,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
+    let ended = land_until_told(lander, gate, args, out);
+    if !args.once {
+        lander.ends();
+    }
+    ended
+}
+
+fn land_until_told(
+    lander: &mut StackLander,
+    gate: &mut GateJobs<'_>,
+    args: &StackLanderArgs,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
     gate.stop_every_gate(LEFT_BY_AN_EARLIER_LANDER)?;
     let mut said = StackRound::default();
     loop {
+        if !args.once {
+            lander.say_it_runs(args.idle);
+        }
         let round = gate.round(lander);
+        let until = round.as_ref().ok().and_then(|_| lander.waits_until());
         let again = match round {
             Ok(round) => {
                 if !round.did_nothing() && round != said {
@@ -248,7 +405,7 @@ pub fn land(
                 false
             }
         };
-        let wait = if again {
+        let mut wait = if again {
             SignedDuration::ZERO
         } else {
             args.idle
@@ -262,10 +419,21 @@ pub fn land(
         if args.once {
             return Ok(ExitCode::SUCCESS);
         }
-        if gate.told_to_stop_within(wait)?
-            && let Some(signal) = gate.ended
-        {
-            return Ok(ended_by_signal(signal));
+        loop {
+            if gate.told_to_stop_within(wait)?
+                && let Some(signal) = gate.ended
+            {
+                return Ok(ended_by_signal(signal));
+            }
+            let left = until.map(|until| until.duration_since((gate.clock)()));
+            let Some(left) = left.filter(|left| left.is_positive()) else {
+                break;
+            };
+            if let Some(why) = gate.let_go()? {
+                return Ok(ended_between_gates(why));
+            }
+            lander.say_it_runs(args.idle);
+            wait = args.idle.min(left);
         }
     }
 }
@@ -276,6 +444,26 @@ fn named(pull_requests: &[u64]) -> String {
         .map(|number| format!("#{number}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+impl Render for lane::HandedOver {
+    fn human(&self) -> String {
+        let onto = &self.onto;
+        let mut said = format!(
+            "#{} waits for the stack lander at {}. It lands on {onto} once a check of it with the others passes: do not merge it yourself. A new push does not land until it is handed over again. If it conflicts or fails the check, a comment on it says why.",
+            self.pull_request, self.head
+        );
+        match &self.stack_lander {
+            StackLanderSeen::Runs => {}
+            StackLanderSeen::Nowhere => said.push_str(&format!(
+                "\nNo stack lander runs for {onto} on any machine, so it lands only once one starts: run up --stack-lander on one machine. If one runs from a wf build older than this command, move it to this one."
+            )),
+            StackLanderSeen::CannotTell { why } => said.push_str(&format!(
+                "\nWhether a stack lander runs for {onto} could not be read: {why}"
+            )),
+        }
+        said
+    }
 }
 
 impl Render for StackRound {
@@ -293,7 +481,7 @@ impl Render for StackRound {
             .collect();
         if !self.sent_back.is_empty() {
             said.push(format!(
-                "sent back {}, which fail the gate alone",
+                "sent back {}, with the reason in a comment on each",
                 named(&self.sent_back)
             ));
         }
@@ -314,9 +502,12 @@ impl Render for StackRound {
                 files.join(", ")
             ));
         }
+        for (number, why) in &self.not_written_again {
+            said.push(format!("left out #{number}: {why}"));
+        }
         if self.started_over {
             said.push(String::from(
-                "the branch or a stacked pull request moved while the gate ran, so it starts over",
+                "the branch moved or a stacked pull request was withdrawn while the gate ran, so it starts over",
             ));
         }
         if let Some(why) = &self.no_verdict {

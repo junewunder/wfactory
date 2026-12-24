@@ -1,20 +1,19 @@
 use std::path::{Path, PathBuf};
 
-pub const ALLOWED: [&str; 6] = [
+use anyhow::{Context, bail};
+
+use crate::{files, sentence_lines};
+
+pub const ALLOWED: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "README.md",
-    "docs/decisions.md",
     "docs/harness.md",
     "docs/overseer.md",
 ];
+pub const DELETED_DECISIONS: &str = "docs/decisions.md";
 pub const AGENTS_MAX_WORDS: usize = 250;
-pub const DECISION_MAX_WORDS: usize = 120;
-
-const _: () = assert!(
-    experiments::FINDING_MAX_WORDS <= DECISION_MAX_WORDS,
-    "a finding may be no longer than a decision entry: lower experiments::FINDING_MAX_WORDS"
-);
+pub const OVERSEER_MAX_WORDS: usize = 1600;
 
 fn words(text: &str) -> usize {
     text.split_whitespace().count()
@@ -29,34 +28,23 @@ pub fn agents_over_limit(agents: &str) -> Option<String> {
     })
 }
 
-pub fn decisions_over_limit(decisions: &str) -> Vec<String> {
-    let mut entries: Vec<(&str, Vec<&str>)> = Vec::new();
-    for line in decisions.lines() {
-        if let Some(heading) = line
-            .strip_prefix("## ")
-            .or_else(|| line.strip_prefix("### "))
-        {
-            entries.push((heading.trim(), Vec::new()));
-        } else if let Some((_, body)) = entries.last_mut() {
-            body.push(line);
-        }
-    }
-    entries
-        .into_iter()
-        .filter_map(|(heading, body)| {
-            let count = body.iter().map(|line| words(line)).sum::<usize>();
-            (count > DECISION_MAX_WORDS).then(|| {
-                format!(
-                    "docs/decisions.md: \"{heading}\" is {count} words, over the {DECISION_MAX_WORDS} an entry may hold: keep the reason, cut the rest."
-                )
-            })
-        })
-        .collect()
+pub fn overseer_over_limit(guide: &str) -> Option<String> {
+    let count = words(guide);
+    (count > OVERSEER_MAX_WORDS).then(|| {
+        format!(
+            "docs/overseer.md is {count} words, over the {OVERSEER_MAX_WORDS} it may hold: it gives the overseer a goal and what looking cannot tell, and an answer to each incident boxes it in. Say what to do about a fault in the fault's own message, or cut a line the overseer would work out by itself."
+        )
+    })
 }
 
 pub fn message(path: &Path) -> String {
+    if path == Path::new(DELETED_DECISIONS) {
+        return format!(
+            "{DELETED_DECISIONS} was deleted and stays deleted: put the reason for a change in its commit message and delete the file. An issue or a review that asks for an entry there is met by the commit message."
+        );
+    }
     format!(
-        "{}: docs hold only what has no other source. Put a reason in docs/decisions.md and what an agent starting a harness needs in docs/harness.md; let code, --help, a diagram or the log say the rest.",
+        "{}: docs hold only what has no other source. Put the reason for a change in its commit message and what an agent starting a harness needs in docs/harness.md; let code, --help, a diagram or the log say the rest.",
         path.display()
     )
 }
@@ -73,12 +61,38 @@ fn is_allowed(relative: &Path) -> bool {
     ALLOWED.iter().any(|allowed| relative == Path::new(allowed))
 }
 
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let files = files::with_extension(root, "md")?;
+    let disallowed = disallowed(root, &files);
+    if !disallowed.is_empty() {
+        let refused: Vec<String> = disallowed.iter().map(|path| message(path)).collect();
+        bail!("{}", refused.join("\n"))
+    }
+    let read = |relative: &str| {
+        std::fs::read_to_string(root.join(relative))
+            .with_context(|| format!("cannot read {relative}"))
+    };
+    let mut faults: Vec<String> = agents_over_limit(&read("AGENTS.md")?)
+        .into_iter()
+        .chain(overseer_over_limit(&read("docs/overseer.md")?))
+        .collect();
+    for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+        faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
+    }
+    if faults.is_empty() {
+        return Ok(());
+    }
+    bail!("{}", faults.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::sentence_lines;
     use std::path::{Path, PathBuf};
 
     use super::{
-        AGENTS_MAX_WORDS, DECISION_MAX_WORDS, agents_over_limit, decisions_over_limit, disallowed,
+        AGENTS_MAX_WORDS, DELETED_DECISIONS, OVERSEER_MAX_WORDS, agents_over_limit, check,
+        disallowed, overseer_over_limit,
     };
 
     fn words(count: usize) -> String {
@@ -97,38 +111,19 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_may_hold_120_words_not_counting_its_heading() {
-        let doc = format!(
-            "# Decisions\n\n{}\n\n## Fits exactly\n\n{}\n\n## One too many\n\n{}\n{}\n",
-            words(500),
-            words(DECISION_MAX_WORDS),
-            words(DECISION_MAX_WORDS),
-            "word"
-        );
-        assert_eq!(
-            decisions_over_limit(&doc),
-            vec![String::from(
-                "docs/decisions.md: \"One too many\" is 121 words, over the 120 an entry may hold: keep the reason, cut the rest."
-            )]
-        );
-    }
-
-    #[test]
-    fn each_decision_in_a_topic_has_its_own_word_limit() {
-        let body = words(DECISION_MAX_WORDS);
-        let doc = format!(
-            "## Jobs\n\n### Fits\n{body}\n### Too long\n{body} extra\n## Cache\n### Fits again\n{body}"
-        );
-        let violations = decisions_over_limit(&doc);
-        assert_eq!(violations.len(), 1);
+    fn the_overseers_guide_may_hold_1600_words_and_past_them_says_where_an_answer_belongs() {
+        assert_eq!(overseer_over_limit(&words(OVERSEER_MAX_WORDS)), None);
+        let refused = overseer_over_limit(&words(OVERSEER_MAX_WORDS + 1));
         assert!(
-            violations[0].contains("Too long"),
-            "Report the individual decision that needs cutting"
+            refused.as_deref().is_some_and(|refused| refused
+                .starts_with("docs/overseer.md is 1601 words, over the 1600 it may hold")
+                && refused.contains("in the fault's own message")),
+            "Refuse the word past the limit and name where it belongs, but got {refused:?}"
         );
     }
 
     #[test]
-    fn only_the_six_docs_pass() {
+    fn only_the_five_docs_pass() {
         let root = Path::new("/w");
         let files: Vec<PathBuf> = [
             "/w/AGENTS.md",
@@ -144,7 +139,60 @@ mod tests {
         .collect();
         assert_eq!(
             disallowed(root, &files),
-            vec![PathBuf::from("crates/wf/AGENTS.md")]
+            [DELETED_DECISIONS, "crates/wf/AGENTS.md"].map(PathBuf::from)
         );
+    }
+
+    fn with_docs(text: &str) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        crate::files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
+        std::fs::create_dir(root.path().join("docs")).unwrap();
+        for path in ["AGENTS.md", "docs/harness.md", "docs/overseer.md"] {
+            std::fs::write(root.path().join(path), text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn the_docs_step_refuses_a_second_sentence_on_a_line_of_a_guide_and_a_long_overseers_guide() {
+        let shared = "- One stands. Two stands.\n";
+        let root = with_docs(shared);
+        let refused = check(root.path()).unwrap_err().to_string();
+        assert_eq!(refused.lines().count(), 2, "{refused}");
+        for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+            assert!(refused.contains(&format!("{guide}:1: ")), "{refused}");
+            std::fs::write(
+                root.path().join(guide),
+                shared.replace("stands. ", "stands.\n  "),
+            )
+            .unwrap();
+        }
+        check(root.path()).unwrap();
+        let too_long = "word ".repeat(OVERSEER_MAX_WORDS + 1);
+        std::fs::write(root.path().join("docs/overseer.md"), too_long).unwrap();
+        let refused = check(root.path()).unwrap_err().to_string();
+        assert!(
+            refused.contains("docs/overseer.md is 1601 words"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_docs_step_refuses_the_decisions_file_when_it_comes_back() {
+        let root = with_docs("One stands.\n");
+        check(root.path()).unwrap();
+        std::fs::write(root.path().join(DELETED_DECISIONS), "# Why\n").unwrap();
+        for tracked in [false, true] {
+            if tracked {
+                crate::files::tests::git(root.path(), &["add", DELETED_DECISIONS]).unwrap();
+            }
+            let refused = check(root.path()).unwrap_err().to_string();
+            for part in [
+                DELETED_DECISIONS,
+                "put the reason for a change in its commit message",
+            ] {
+                assert!(refused.contains(part), "{part}: {refused}");
+            }
+        }
     }
 }

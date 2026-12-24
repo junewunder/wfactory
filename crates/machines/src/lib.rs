@@ -86,17 +86,33 @@ machines! {
     pub mod job;
     pub mod entry;
     pub mod landing;
-    pub mod overseer;
+    pub mod landing_watch;
     pub mod room_wait;
+    pub mod reservation;
+    pub mod place_in_line;
+    pub mod memory_hold;
     pub mod github;
     pub mod draft_close;
     pub mod seat;
     pub mod provider;
+    pub mod plan_try;
     pub mod attendance;
     pub mod experiment;
     pub mod owner_view;
     pub mod fault;
     pub mod move_back;
+    pub mod migration_route;
+    pub mod stack_check;
+    pub mod conflict;
+    pub mod settle_command;
+    pub mod claim_hold;
+    pub mod goal_lane;
+    pub mod stand_in;
+    pub mod hook_handler;
+    pub mod opened_session;
+    pub mod hold_exemption;
+    pub mod held_watch;
+    pub mod folder_wait;
 }
 
 #[cfg(test)]

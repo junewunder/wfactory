@@ -3,10 +3,10 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use support::runner::Runner;
 use support::{git, wfactory};
 
 const VALID: i32 = 0;
@@ -25,8 +25,6 @@ const BY_BEHAVIOUR: &str = "for name in world moon; do\n  test \"$(sh greet.sh $
 const BY_THE_LANDED_NAME: &str =
     ". ./lib.sh\ntest \"$(greeting_for moon)\" = 'hello, moon' || exit 3\n";
 const BY_THE_EXAMPLE: &str = "test \"$(sh greet.sh world)\" = 'hello, world' || exit 3\n";
-const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(20);
-const LOOKS: u32 = 1500;
 
 struct Case {
     dir: tempfile::TempDir,
@@ -122,7 +120,7 @@ impl Case {
     }
 
     fn asks(&self) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(["case", "validate", "greet", "--use", "development"])
             .current_dir(self.root())
@@ -311,25 +309,9 @@ fn a_validation_told_to_stop_runs_nothing_more_and_writes_no_result() {
     let started = dir.path().join("started");
     let script = format!("echo run >> '{}'; sleep 600", started.display());
     let case = Case::with_command(BY_BEHAVIOUR, &["sh", "-c", &script]);
-    let running = case
-        .asks()
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    for _ in 0..LOOKS {
-        if started.exists() {
-            break;
-        }
-        std::thread::sleep(LOOKS_AGAIN_AFTER);
-    }
-    assert!(started.exists(), "the command never started");
-    let told = Command::new("kill")
-        .args(["-TERM", &running.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(told.success());
-    let ran = running.wait_with_output().unwrap();
+    let mut running = Runner::starts(case.asks());
+    running.wait_until("the command started", || started.exists());
+    let ran = running.ends_when_told_to_stop();
     assert_eq!(ran.status.code(), Some(UNPROVEN), "{ran:?}");
     assert!(said(&ran).contains("nothing more is run"), "{ran:?}");
     assert_eq!(std::fs::read_to_string(&started).unwrap(), "run\n");

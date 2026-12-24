@@ -8,9 +8,10 @@ use os::{Build, Call, End, How, JobName, Observed, Scripted, Unreachable};
 use rusqlite::{Connection, OpenFlags};
 use tracker::{HandOff, LanderTakes, Runs, Tracker, UnitId};
 
-use super::tests::Sleeps;
-use super::{Factory, open_store};
+use super::Factory;
+use super::up::tests::Sleeps;
 use crate::cli::{FactoryCli, FactoryCommand};
+use crate::commands::open_store;
 use crate::move_back::{BackLine, NOTHING_KEPT, SET_ASIDE_DIR};
 use crate::output::Render;
 use crate::way_back::newest;
@@ -204,23 +205,13 @@ impl World {
     fn factory(&self) -> Factory {
         let program = self.root().join("fake-gh");
         if !program.exists() {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lane/tests/support/gh.sh");
-            os::write_program(
-                &program,
-                format!(
-                    "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-                    self.gh().display(),
-                    self.root().join("origin.git").display(),
-                    script.display()
-                ),
-            )
-            .unwrap();
+            test_github::install(&program, &self.gh(), &self.root().join("origin.git")).unwrap();
         }
         Factory::new("toy")
             .env("PATH", "/no-worker-here")
             .gh(lane::Gh {
                 program,
-                ..lane::Gh::default()
+                ..lane::Gh::on(lane::VirtualClock::new(now()))
             })
     }
 
@@ -418,6 +409,25 @@ impl World {
         })
     }
 
+    fn installed_names_its_environment(&self) -> bool {
+        os::Os::service_env(&*self.os, &self.keeper_installed())
+            .unwrap()
+            .unwrap()
+            .contains_key(crate::up::ENVIRONMENT_ENV)
+    }
+
+    fn keeper_installed(&self) -> JobName {
+        self.os
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::InstallService(service) => Some(service.name),
+                _ => None,
+            })
+            .unwrap()
+    }
+
     fn runs(&self, name: &str) -> bool {
         os::Os::observe(&*self.os, &JobName::new(name).unwrap()) == RUNNING
     }
@@ -522,6 +532,19 @@ fn a_run_moved_back_keeps_what_landed_resumes_the_rest_and_leaves_none_of_the_ne
         )
         .unwrap();
     assert_eq!(kept, (store::SCHEMA_VERSION, String::from("claimed")));
+}
+
+#[test]
+fn a_kept_build_is_given_the_name_of_its_environment_only_if_it_knows_it_is_no_setting() {
+    let knows = World::on_build_a_with(&[]);
+    let knows_not = World::on_build_a_with(&[]).whose_build_a_cannot_read_this_schema();
+    for (world, named) in [(knows, true), (knows_not, false)] {
+        world.moves_to_build_b();
+        assert!(world.installed_names_its_environment());
+        world.goes_back(false).unwrap();
+        assert_eq!(world.installed(), Some(Build::of(BUILD_A)));
+        assert_eq!(world.installed_names_its_environment(), named);
+    }
 }
 
 #[test]

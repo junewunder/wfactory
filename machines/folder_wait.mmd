@@ -1,0 +1,5 @@
+stateDiagram-v2
+    [*] --> not_waiting
+    not_waiting --> waiting: block
+    waiting --> waiting: hand_over
+    waiting --> not_waiting: unblock

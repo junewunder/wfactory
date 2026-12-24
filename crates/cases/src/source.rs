@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use wf::clap::{Arg, ArgMatches, Command, value_parser};
 use wf::{Hand, json};
 
+use crate::also_told::AlsoTold;
 use crate::check::NO_VERDICT;
 use crate::manifest::Manifest;
 use crate::materialize::{ID, id};
@@ -118,7 +119,8 @@ pub(crate) fn run(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<E
     let _entered = span.enter();
     let gathered = gathered(&hand.state_dir().join(CASES_DIR).join(id), id)
         .with_context(|| format!("cannot compare the issue of {} ({id})", manifest.title))?;
-    let answer = since(&gathered, std::fs::read(later), later);
+    let also_told = manifest.past().and_then(|past| past.also_told.as_ref());
+    let answer = since(&gathered, std::fs::read(later), later, also_told);
     let (code, unknown) = match &answer {
         Answer::Compared(_) => (ExitCode::SUCCESS, None),
         Answer::Unknown { reason } => (ExitCode::from(NO_VERDICT), Some(reason)),
@@ -160,14 +162,24 @@ fn gathered(case: &Path, id: &str) -> anyhow::Result<Reading> {
     })
 }
 
-fn since(gathered: &Reading, later: std::io::Result<Vec<u8>>, path: &Path) -> Answer {
+fn since(
+    gathered: &Reading,
+    later: std::io::Result<Vec<u8>>,
+    path: &Path,
+    also_told: Option<&AlsoTold>,
+) -> Answer {
     let read = later
         .map_err(|error| error.to_string())
         .and_then(|bytes| Reading::of(&bytes))
         .map_err(|why| format!("cannot read an issue in {}: {why}", path.display()))
         .and_then(|later| gathered.refuse_another_issue(&later).map(|()| later));
     match read {
-        Ok(later) => Answer::Compared(Since::between(gathered, &later)),
+        Ok(mut later) => {
+            if let Some(told) = also_told {
+                later.body = told.ending(&later.body);
+            }
+            Answer::Compared(Since::between(gathered, &later))
+        }
         Err(reason) => Answer::Unknown { reason },
     }
 }

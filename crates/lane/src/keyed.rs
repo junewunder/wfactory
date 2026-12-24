@@ -1067,6 +1067,7 @@ impl Cx<'_> {
                 memory_max: run.memory_max,
                 memory_needed: run.memory_needed,
                 slots: run.slots.clone(),
+                merge_check: self.lands_for_every_lane(),
                 sandbox: Some(fenced.sandbox),
             },
         )?;
@@ -1092,7 +1093,7 @@ impl Cx<'_> {
                 )? {
                     Some(keying) => (job, keying),
                     None => {
-                        self.wait(job.id, check.time_limit, None)?;
+                        let waited = self.wait(job.id, check.time_limit, None)?;
                         let place = KeyedPlace::of(
                             self.state_dir,
                             &self.settings.holder,
@@ -1101,6 +1102,7 @@ impl Cx<'_> {
                         place.remove_tree()?;
                         let record = CheckRecord {
                             job: Some(job.id.0),
+                            stopped: crate::check::was_stopped(&waited.job),
                             ..CheckRecord::of(
                                 check,
                                 tree,

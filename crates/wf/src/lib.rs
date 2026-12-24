@@ -2,18 +2,29 @@
 
 mod awake;
 mod cache_view;
+mod changes;
 mod checks;
 mod cli;
 mod commands;
+mod describe;
 mod disk_usage;
 mod factory;
+pub mod first_look;
+pub mod guard;
 mod hand;
+pub mod hook;
 mod install;
 mod issue_needs;
 mod job;
+mod job_run;
+mod like;
 mod logging;
 mod mcp;
+mod meant;
 mod move_back;
+mod needed_checks;
+mod new_tests;
+mod opened;
 mod output;
 mod owner_take;
 #[cfg(test)]
@@ -23,17 +34,21 @@ mod room;
 mod run_copy;
 mod run_image;
 mod schedule;
+mod session_input;
 mod stack_lander;
+pub mod start;
 mod status;
+mod takeover;
 mod tool_answer;
 mod up;
 mod usage;
+mod verified;
 mod way_back;
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::output::Output;
@@ -54,26 +69,30 @@ pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
     KeyBuilder, Trust, Writer,
 };
+#[doc(hidden)]
+pub use checked_out;
 pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
-    Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, Candidate, Check, Checked,
-    ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, GITHUB_KEY_PREFIX, Gathered,
-    Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps,
-    Keyed, Landed, Lander, LanderOf, LaneKind, ListedIssues, MayChange, Measured, MergeMethod,
-    MergedFiles, Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, Outcome, Pause,
-    PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
-    PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk,
-    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv,
-    SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter, Take,
-    TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase, Woke,
-    WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
-    parse_issue, sent_prompt_path,
+    Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CallRefused, Candidate, Check,
+    Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound,
+    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
+    IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf,
+    LaneKind, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
+    Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,
+    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
+    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver,
+    ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script,
+    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
+    Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase,
+    Woke, WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
+    parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
 pub use serde_json::{Value, json};
+pub use store::Revision;
 pub use tracker::Wait as TakeWait;
 pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, Ensured, FACTORY_ACTOR, FlakyTest,
@@ -84,8 +103,24 @@ pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{NewsKind, Tier};
 pub use tracker::{ProbeFn, Probing};
 
-pub fn plain_main() -> ExitCode {
-    let cli = Cli::parse();
+#[macro_export]
+macro_rules! revision {
+    () => {
+        $crate::Revision::of_wf($crate::checked_out::commit!())
+    };
+}
+
+#[cfg(test)]
+const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
+
+pub fn plain_main(revision: Revision) -> ExitCode {
+    revision.names_this_program();
+    let cli = match meant::matches(Cli::command(), Cli::command, std::env::args_os())
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+    {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     let acting = match cli.acting() {
         Ok(acting) => acting,
         Err(refused) => return exit_code(Err(refused)),
@@ -132,7 +167,10 @@ fn exit_code_or(result: anyhow::Result<ExitCode>, on_error: ExitCode) -> ExitCod
         Ok(code) => code,
         Err(error) => {
             output::error(&error);
-            on_error
+            match error.downcast_ref::<job_run::NotRun>() {
+                Some(_) => ExitCode::from(job_run::NOT_RUN_EXIT),
+                None => on_error,
+            }
         }
     }
 }
@@ -146,7 +184,7 @@ fn run_command(
         && asked.of_transcripts()
     {
         let report = commands::tools_in_transcripts(global.state_dir.as_deref(), asked, now())?;
-        Output { json: global.json }.show(&report)?;
+        Output::of(global.json).show(&report)?;
         return Ok(ExitCode::SUCCESS);
     }
     run(global, command.name(), execute)
@@ -157,15 +195,24 @@ fn run(
     command: &'static str,
     execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
-    os::read_executable_at_start();
     let state_dir = logging::resolve_state_dir(global.state_dir.as_deref())?;
+    run_in(&state_dir, global, command, execute)
+}
+
+fn run_in(
+    state_dir: &Path,
+    global: &Global,
+    command: &'static str,
+    execute: impl FnOnce(&Path, &dyn Fn() -> Timestamp, Output) -> anyhow::Result<ExitCode>,
+) -> anyhow::Result<ExitCode> {
+    os::read_executable_at_start();
     let now = now();
     let invocation = uuid_v7(now).to_string();
-    let _log = logging::init(&state_dir, global.verbosity(), &invocation)?;
+    let _log = logging::init(state_dir, global.verbosity(), &invocation)?;
     let span = tracing::info_span!("cmd", command);
     let result = span.in_scope(|| {
-        let out = Output { json: global.json };
-        let result = execute(&state_dir, &clock_after(now), out);
+        let out = Output::of(global.json);
+        let result = execute(state_dir, &clock_after(now), out);
         match &result {
             Ok(code) => {
                 tracing::debug!(name: "cmd.end", ok = true, exit = format!("{code:?}"), "cmd.end");

@@ -8,11 +8,13 @@ use anyhow::{Context, ensure};
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
+use crate::also_told::AlsoTold;
 use crate::asked::RecordedAnswer;
 use crate::fingerprint::{Fingerprint, Places};
 use crate::materialize::CASES_DIR;
 use crate::named_results::NamedResults;
 use crate::owner_choice::OwnerChoice;
+use crate::referred::Referred;
 use crate::split::{Split, Use};
 use crate::synthetic::Synthetic;
 use crate::test_paths::TestPaths;
@@ -43,6 +45,8 @@ pub(crate) struct Past {
     pub(crate) base: String,
     pub(crate) landed: Option<String>,
     pub(crate) test_paths: Option<TestPaths>,
+    pub(crate) also_told: Option<AlsoTold>,
+    pub(crate) referred: Option<Referred>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -60,6 +64,8 @@ pub(crate) struct AsWritten {
     pub(crate) gate: Option<Vec<String>>,
     pub(crate) owner_choice: Option<OwnerChoice>,
     pub(crate) test_paths: Option<TestPaths>,
+    pub(crate) also_told: Option<AlsoTold>,
+    pub(crate) referred: Option<Referred>,
     pub(crate) fingerprint: Option<Fingerprint>,
     pub(crate) sealed_check: Option<SealedCheck>,
     pub(crate) recorded_answer: Option<RecordedAnswer>,
@@ -184,6 +190,8 @@ impl AsWritten {
                 ("base", self.base.is_some()),
                 ("landed", self.landed.is_some()),
                 ("test_paths", self.test_paths.is_some()),
+                ("also_told", self.also_told.is_some()),
+                ("referred", self.referred.is_some()),
                 ("sealed_check.revision", revision),
             ]
             .into_iter()
@@ -215,6 +223,8 @@ impl AsWritten {
             base: self.base.take().with_context(|| missing("base"))?,
             landed: self.landed.take(),
             test_paths: self.test_paths.take(),
+            also_told: self.also_told.take(),
+            referred: self.referred.take(),
         };
         ensure!(
             self.gate.is_none(),
@@ -280,6 +290,13 @@ impl Manifest {
             Origin::Past(_) => None,
             Origin::Synthetic(synthetic) => Some(synthetic),
         }
+    }
+
+    pub(crate) fn referred(&self) -> Option<&Referred> {
+        self.past()?
+            .referred
+            .as_ref()
+            .filter(|referred| referred.keeps_any())
     }
 
     pub(crate) fn unit(&self) -> Option<&str> {

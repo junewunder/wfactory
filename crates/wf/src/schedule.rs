@@ -147,40 +147,35 @@ impl Scheduled {
 }
 
 pub const SCHEDULE_STDERR_DIR: &str = "schedule";
+const BY: &str = "by";
 
 pub fn check_own_names(
     builtin: &clap::Command,
     commands: &[OwnCommand],
     scheduled: &[Scheduled],
 ) -> Result<(), String> {
-    let builtin_names: Vec<(String, String)> = builtin
+    let builtin_names: BTreeMap<&str, &str> = builtin
         .get_subcommands()
-        .flat_map(|sub| {
-            names_of(sub)
-                .into_iter()
-                .map(move |name| (name, sub.get_name().to_owned()))
-        })
-        .chain([(String::from("help"), String::from("help"))])
+        .flat_map(|sub| names_of(sub).map(move |name| (name, sub.get_name())))
+        .chain([("help", "help")])
         .collect();
-    for (n, own) in commands.iter().enumerate() {
+    let mut own_names: BTreeMap<&str, &str> = BTreeMap::new();
+    for own in commands {
         for name in names_of(&own.command) {
-            if let Some((_, taken_by)) = builtin_names.iter().find(|(found, _)| *found == name) {
+            if let Some(taken_by) = builtin_names.get(name) {
                 return Err(format!(
                     "the factory's command {:?} has the name {name:?}, which the built-in command {taken_by:?} answers to: rename the factory's command",
                     own.command.get_name()
                 ));
             }
-            if let Some(earlier) = commands[..n]
-                .iter()
-                .find(|earlier| names_of(&earlier.command).contains(&name))
-            {
+            if let Some(earlier) = own_names.get(name) {
                 return Err(format!(
-                    "the factory's commands {:?} and {:?} both answer to {name:?}: rename one",
-                    earlier.command.get_name(),
+                    "the factory's commands {earlier:?} and {:?} both answer to {name:?}: rename one",
                     own.command.get_name()
                 ));
             }
         }
+        own_names.extend(names_of(&own.command).map(|name| (name, own.command.get_name())));
     }
     for (n, every) in scheduled.iter().enumerate() {
         if !tracker::is_schedule_name(&every.name) {
@@ -222,10 +217,7 @@ pub fn check_own_help(commands: &[OwnCommand]) -> Result<(), String> {
 
 fn without_about(command: &clap::Command, above: &str) -> Option<String> {
     let path = format!("{above}{}", command.get_name());
-    let blank = command
-        .get_about()
-        .is_none_or(|about| about.to_string().trim().is_empty());
-    if blank {
+    if command.get_about().is_none_or(shows_nothing) {
         return Some(path);
     }
     let above = format!("{path} ");
@@ -234,11 +226,25 @@ fn without_about(command: &clap::Command, above: &str) -> Option<String> {
         .find_map(|sub| without_about(sub, &above))
 }
 
-fn names_of(command: &clap::Command) -> Vec<String> {
-    std::iter::once(command.get_name())
-        .chain(command.get_all_aliases())
-        .map(str::to_owned)
-        .collect()
+fn shows_nothing(about: &clap::builder::StyledStr) -> bool {
+    let styled = about.ansi().to_string();
+    let starts_with_a_shown_letter = styled
+        .trim_start()
+        .starts_with(|first: char| !first.is_control());
+    !starts_with_a_shown_letter && about.to_string().trim().is_empty()
+}
+
+pub fn declares_its_own_by(command: &clap::Command, asked: &clap::ArgMatches) -> bool {
+    command.get_arguments().any(|arg| arg.get_id() == BY)
+        || asked.subcommand().is_some_and(|(name, asked)| {
+            command
+                .find_subcommand(name)
+                .is_some_and(|sub| declares_its_own_by(sub, asked))
+        })
+}
+
+fn names_of(command: &clap::Command) -> impl Iterator<Item = &str> {
+    std::iter::once(command.get_name()).chain(command.get_all_aliases())
 }
 
 pub fn find<'a>(scheduled: &'a [Scheduled], name: &str) -> anyhow::Result<&'a Scheduled> {
@@ -619,7 +625,12 @@ mod tests {
         };
         let leaf = Command::new("open");
         assert!(check_own_help(&tally(leaf.clone().about("Use it before a run"))).is_ok());
-        for undescribed in [leaf.clone(), leaf.about(" \n")] {
+        assert!(check_own_help(&tally(leaf.clone().about("\u{1b}[1mUse\u{1b}[0m it"))).is_ok());
+        for undescribed in [
+            leaf.clone(),
+            leaf.clone().about(" \n"),
+            leaf.about(" \u{1b}[1m \u{1b}[0m\n"),
+        ] {
             let refused = check_own_help(&tally(undescribed)).unwrap_err();
             assert!(
                 refused.contains("\"tally by-kind open\"") && refused.contains("when to use"),
@@ -693,7 +704,7 @@ mod tests {
             &[every("first", minute), every("second", minute)],
             &lane,
             &an_hour_on_each_look,
-            crate::output::Output { json: true },
+            crate::output::Output::of(true),
         )
         .unwrap();
         assert!(ran);

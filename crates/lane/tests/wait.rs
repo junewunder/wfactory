@@ -270,6 +270,7 @@ fn launch(harness: &Harness, tag: Option<&str>, behave: Vec<Observed>) -> JobId 
     Jobs::new(&mut store, &*harness.os)
         .launch(
             &Request {
+                merge_check: false,
                 sandbox: None,
                 command: vec![String::from("slow")],
                 dir: harness.root.clone(),
@@ -954,4 +955,46 @@ fn dropping_a_waiting_unit_stops_nothing_itself_and_tidy_then_stops_its_jobs() {
     }
     assert_eq!(stopped, [job]);
     assert!(!tree(&harness, waiting, 1).exists());
+}
+
+#[test]
+fn while_claims_are_held_a_lane_claims_only_what_a_unit_in_flight_waits_for_and_then_everything() {
+    let harness = Harness::new();
+    let parent = add(
+        &harness,
+        "use the folded copies",
+        "waiter",
+        Some(&waits_on(vec![On::Unit(UnitId(2))])),
+    );
+    let awaited = add(&harness, "fold the copies", "finisher", None);
+    let under_it = add(&harness, "sort before the fold", "finisher", None);
+    let unrelated = add(&harness, "something new", "finisher", None);
+    Tracker::new(&mut harness.store())
+        .need(awaited, &On::Unit(under_it), harness.clock.now())
+        .unwrap();
+    assert_eq!(work(&harness, Mode::Once)[0].outcome_name(), "suspended");
+    let began = harness.clock.now();
+    let give_up_at = began + SignedDuration::from_hours(1);
+    let hold =
+        lane::ClaimHold::begin(&harness.state_dir, "a move", give_up_at, &*harness.clock).unwrap();
+    for done in [under_it, awaited, parent] {
+        let settled = work(&harness, Mode::Once);
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert_eq!(settled[0].unit, done);
+        assert_eq!(state(&harness, done), (State::Done, 1));
+    }
+    assert!(work(&harness, Mode::Once).is_empty());
+    assert_eq!(state(&harness, unrelated), (State::Queued, 0));
+    let settled = work(&harness, Mode::UntilEmpty);
+    assert_eq!(
+        settled.len(),
+        1,
+        "a lane that works until empty waits the hold out"
+    );
+    assert_eq!(state(&harness, unrelated), (State::Done, 1));
+    let waited = harness.clock.now().duration_since(hold.until());
+    assert!(
+        (SignedDuration::ZERO..=SignedDuration::from_mins(1)).contains(&waited),
+        "claims go on {waited:#} after the hold's time, though its holder still runs"
+    );
 }

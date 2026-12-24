@@ -1,4 +1,4 @@
-use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Record, Retirement};
+use crate::{Adoption, Arms, DefaultArm, EarlierClosing, Migration, Record, Retirement, Rewording};
 
 pub const FINDING_MAX_WORDS: usize = 120;
 pub const MAX_FINDINGS: usize = 7;
@@ -18,6 +18,8 @@ const REPLACES_MAX_WORDS: usize = 60;
 const REOPEN_WHEN_MAX_WORDS: usize = 80;
 const OBSERVED_MAX_WORDS: usize = 120;
 const RETURN_WHEN_MAX_WORDS: usize = 80;
+const ADVANCE_WHEN_MAX_WORDS: usize = 80;
+const RETURN_REASON_MAX_WORDS: usize = 120;
 pub const SCOPE_TEXT_MAX_WORDS: usize = 120;
 
 pub struct Text<'a> {
@@ -120,8 +122,10 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
         title,
         replaces,
         evidence: _,
+        issue: _,
         reopen_when,
         scope: _,
+        rewords,
         default_arm,
     } = adoption;
     let mut texts = vec![
@@ -141,7 +145,18 @@ pub fn texts_of_adoption(adoption: &Adoption) -> Vec<Text<'_>> {
             texts.push(one(field, FINGERPRINT_MAX_WORDS, text));
         }
     }
+    texts.extend(fingerprints(rewords));
     texts
+}
+
+fn fingerprints(rewords: &[Rewording]) -> impl Iterator<Item = Text<'_>> {
+    rewords.iter().flat_map(|rewording| {
+        [
+            ("rewords.fingerprint_before", &rewording.fingerprint_before),
+            ("rewords.fingerprint_after", &rewording.fingerprint_after),
+        ]
+        .map(|(field, text)| one(field, FINGERPRINT_MAX_WORDS, text))
+    })
 }
 
 pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
@@ -152,6 +167,7 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
         observed,
         return_when,
         retires: _,
+        rewords,
     } = retirement;
     let mut texts = vec![
         one("title", NAME_MAX_WORDS, title),
@@ -162,6 +178,38 @@ pub fn texts_of_retirement(retirement: &Retirement) -> Vec<Text<'_>> {
             .iter()
             .map(|text| one("observed", OBSERVED_MAX_WORDS, text)),
     );
+    texts.extend(fingerprints(rewords));
+    texts
+}
+
+pub fn texts_of_migration(migration: &Migration) -> Vec<Text<'_>> {
+    let Migration {
+        slug: _,
+        title,
+        old,
+        new,
+        routes,
+    } = migration;
+    let mut texts = vec![
+        one("title", NAME_MAX_WORDS, title),
+        one("old.name", NAME_MAX_WORDS, &old.name),
+        one("new.name", NAME_MAX_WORDS, &new.name),
+    ];
+    for route in routes {
+        let name = route.name();
+        texts.push(one(
+            &format!("route ({name}) advance_when"),
+            ADVANCE_WHEN_MAX_WORDS,
+            route.advance_when(),
+        ));
+        texts.extend(route.returned().iter().zip(1..).map(|(returned, item)| {
+            one(
+                &format!("route ({name}) returned (item {item}) reason"),
+                RETURN_REASON_MAX_WORDS,
+                &returned.reason,
+            )
+        }));
+    }
     texts
 }
 

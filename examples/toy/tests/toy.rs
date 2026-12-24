@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 #[test]
 fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
@@ -99,10 +100,22 @@ fn a_run_command_by_another_name_without_a_reason_is_refused_and_leaves_no_state
     }
 }
 
+fn checked_out_commit() -> String {
+    let git = Command::new("git")
+        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    if git.status.success() {
+        String::from_utf8(git.stdout).unwrap().trim().to_owned()
+    } else {
+        String::from("unknown")
+    }
+}
+
 #[test]
 fn version_reports_wfactory_even_outside_a_checkout() {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_toy"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_toy"), dir.path())
         .current_dir(dir.path())
         .env_remove("WF_STATE_DIR")
         .arg("--version")
@@ -110,13 +123,15 @@ fn version_reports_wfactory_even_outside_a_checkout() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let version = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(
-        version,
-        format!(
-            "toy wfactory {} (store schema {})\n",
-            store::WFACTORY_REV,
-            store::SCHEMA_VERSION
-        )
+    let build = format!(
+        "toy wfactory {} (store schema {}), change note ",
+        checked_out_commit(),
+        store::SCHEMA_VERSION
+    );
+    let note = version.strip_prefix(&build).map(str::trim_end);
+    assert!(
+        note.is_some_and(|note| note.parse::<u32>().is_ok_and(|note| note > 0)),
+        "{version}"
     );
 }
 
@@ -166,7 +181,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
         first.contains("wf on the PATH understands store schema 11"),
         "{first}"
     );
-    let install = store::install_wf(store::WFACTORY_REV);
+    let install = store::install_wf(&checked_out_commit());
     assert!(first.lines().any(|line| line == install), "{first}");
     let again = up(&old);
     assert!(!again.contains("wf on the PATH"), "{again}");
@@ -175,7 +190,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     ));
     assert!(legacy.contains("may not open store schema"), "{legacy}");
     let current = up(&prepare(&format!(
-        "echo 'wf wfactory new (store schema {})'",
+        "echo 'wf wfactory new (store schema {}), change note 7'",
         store::SCHEMA_VERSION
     )));
     assert!(!current.contains("wf on the PATH"), "{current}");
@@ -237,6 +252,11 @@ if grep -q 'You are reviewing this work' "$WF_PROMPT_FILE"; then
   fi
   exit 0
 fi
+if grep -q 'Take a landed change out again' "$WF_PROMPT_FILE"; then
+  cp "$WF_PROMPT_FILE" "{undoing}"
+  eval "$WF_SUBMIT --outcome done --report 'the revert was all it took'"
+  exit 0
+fi
 check=$(grep -o 'Add the check `[a-z_-]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 if [ -n "$check" ]; then
   mkdir -p checks
@@ -263,6 +283,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
                 stray = root.join("stray").display(),
                 reviewed = root.join("reviewed").display(),
                 added = root.join("added").display(),
+                undoing = root.join("undoing").display(),
             ),
         )
         .unwrap();
@@ -275,7 +296,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
     }
 
     fn toy(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_toy"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_toy"), &self.root);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -306,7 +327,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
     }
 
     fn run_until_empty(&self, args: &[&str]) -> Output {
-        let output = Command::new("timeout")
+        let output = command_in_world("timeout", &self.root)
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_toy")])
             .args(args)
             .current_dir(&self.repo)
@@ -404,7 +425,11 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
     assert!(toy.units().is_empty());
     let lane = toy.lane();
     let printed = String::from_utf8(lane.stdout).unwrap();
-    assert_eq!(printed.lines().count(), 3, "{printed}");
+    let units_ran = printed
+        .lines()
+        .filter(|line| !line.starts_with("scheduled function file-unwritten ran (run "))
+        .count();
+    assert_eq!(units_ran, 2, "{printed}");
     assert!(
         printed.starts_with("scheduled function file-unwritten ran (run 1)\n"),
         "{printed}"
@@ -488,6 +513,64 @@ fn a_lanes_scheduled_function_files_both_functions_and_the_lane_lands_them_on_th
         "",
         "landed branches are deleted"
     );
+}
+
+#[test]
+fn a_landed_unit_is_undone_by_a_unit_that_lands_through_the_same_check_and_only_once() {
+    let toy = Toy::new(&RIGHT);
+    let refused = toy
+        .toy(&["tracker", "undo", "1", "--note", "too early"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        !refused.status.success() && said.contains("tracker drop 1 --note WHY"),
+        "{said}"
+    );
+    toy.lane();
+    toy.lander();
+    let undo = ["tracker", "undo", "1", "--note", "it drops accents"];
+    let added = toy.json(&undo);
+    let id = added["id"].as_i64().unwrap();
+    assert_eq!(
+        (&added["added"], &added["kind"], &added["conflicts"]),
+        (
+            &Value::from(true),
+            &Value::from(toy::UNDOES),
+            &serde_json::json!([])
+        ),
+        "{added}"
+    );
+    let shown = toy.json(&["tracker", "show", &id.to_string()]);
+    assert_eq!(shown["unit"]["starts_from"], added["revert"], "{shown}");
+    assert_eq!(shown["undoes"]["id"], 1, "{shown}");
+    assert_eq!(toy.json(&["tracker", "show", "1"])["undone_by"]["id"], id);
+    toy.lane();
+    toy.lander();
+    let done = toy.json(&["tracker", "show", &id.to_string()]);
+    assert_eq!(done["unit"]["state"], "done", "{done}");
+    let at_tip = |name: &str| {
+        let file = format!("main:{}", toy::function_file(name));
+        git(&toy.origin, &["show", &file])
+    };
+    assert!(at_tip("slugify").contains(toy::NOT_WRITTEN));
+    assert_eq!(at_tip("clamp"), RIGHT[1].1.trim());
+    let prompt = std::fs::read_to_string(toy.root.join("undoing")).unwrap();
+    for told in [
+        "it drops accents",
+        "wrote slugify from first",
+        "say it is done",
+    ] {
+        assert!(prompt.contains(told), "{told} in {prompt}");
+    }
+    let units = toy.units().len();
+    let again = toy.json(&undo);
+    assert_eq!(
+        (&again["added"], &again["unit"]["id"]),
+        (&Value::from(false), &Value::from(id)),
+        "{again}"
+    );
+    assert_eq!(toy.units().len(), units);
 }
 
 #[test]
@@ -831,7 +914,7 @@ fn the_landing_tests_are_those_of_the_functions_written_in_the_tree_and_none_ski
         toy::landing_test_modules(&seeded.repo).unwrap(),
         ["tests.test_clamp", "tests.test_slugify"]
     );
-    let landing = Command::new(env!("CARGO_BIN_EXE_toy-landing-tests"))
+    let landing = command_in_world(env!("CARGO_BIN_EXE_toy-landing-tests"), dir.path())
         .current_dir(&seeded.repo)
         .output()
         .unwrap();
@@ -1547,9 +1630,10 @@ fn a_lane_whose_store_moved_mid_session_ends_with_75_and_leaves_the_session_and_
     os::write_program(
         toy.root.join("worker.sh"),
         format!(
-            "#!/bin/bash\nset -eu\ntouch \"{started}\"\nwhile [ ! -e \"{go}\" ]; do sleep 0.2; done\nexec \"{after}\"\n",
+            "#!/bin/bash\nset -eu\ntouch \"{started}\"\ngo=\"{go}\"\n{waits}\nexec \"{after}\"\n",
             started = started.display(),
             go = go.display(),
+            waits = test_services::wait_in_sh!(until r#"[ -e "$go" ]"#, "the test to let the worker go on"),
             after = toy.root.join("worker-after-go.sh").display(),
         ),
     )
@@ -1905,7 +1989,7 @@ decode=json.JSONDecoder().raw_decode
 program=decode(config.split('command=',1)[1])[0]
 args=decode(config.split('args=',1)[1])[0]
 keys=decode(config.split('env_vars=',1)[1])[0]
-assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
+assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','WF_ADMISSION_DIR','WF_OTHER_FACTORIES','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
 env={k:os.environ[k] for k in keys+['PATH','HOME'] if k in os.environ}
 with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as server:
     def request(i,method,**params):
@@ -2068,6 +2152,7 @@ fn a_case_cut_from_the_lanes_journal_holds_its_inputs_and_only_the_landed_work_p
     let made = cases::cut(
         &toy.repo,
         &state_dir,
+        &wf::Gh::on(wf::SystemClock),
         &cases::Cut {
             unit: "toy/slugify",
             id,

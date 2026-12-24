@@ -3,11 +3,15 @@ use std::num::NonZeroU64;
 
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
+use tracker::{Cursor, RunId};
 use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
 use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
 
-use goals::{Fact, GatePasses, Goals, Listing, MistakeName, Remark, Seen, Sources, Work};
+use goals::{
+    Fact, GatePasses, Goals, Listing, MistakeName, OnRecord, Places, Remark, Report, Seen, Sources,
+    Work,
+};
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
 const MOST_ISSUES: usize = 5000;
@@ -19,9 +23,39 @@ enum GoalCommand {
     Refresh,
     #[command(
         about = "Print each goal, the owner's view of it and how far each of its issues got, from the list the last refresh kept",
-        after_help = "Each issue is shown at the furthest of four states, with its evidence. Proposed: the issue itself. Demonstrated: the last commit of its work that the gate check passed on, and the check's name. A pass at the merge base, or a gate that only fails as the merge base does, demonstrates nothing. Landed: the commit it landed as, found on origin/main in this checkout. Active: the build the open run is using holds that commit. A landed issue is not active until up moves the run to a build that holds it.\n\nWhere the furthest state cannot be told, such as whether a landed commit is active while no run is open, the state is unknown, with the reason. When an issue landed more than once, the evidence is that of the last unit that landed it.\n\nWith --json each issue has progress, with the fields state, proposed, demonstrated, landed and active. Each of demonstrated and landed has fact (known, none or unknown). active has answer (held, not_held or cannot_tell), or is null when nothing landed. What is unknown has why."
+        after_help = "Each issue is shown at the furthest of four states, with its evidence. Proposed: the issue itself. Demonstrated: the last commit of its work that the gate check passed on, and the check's name. A pass at the merge base, or a gate that only fails as the merge base does, demonstrates nothing. Landed: the commit it landed as, found on origin/main in this checkout. Active: the build the open run is using holds that commit. A landed issue is not active until up moves the run to a build that holds it.\n\nWhere the furthest state cannot be told, such as whether a landed commit is active while no run is open, the state is unknown, with the reason. When an issue landed more than once, the evidence is that of the last unit that landed it.\n\nTitles, reasons and open corrections are shown by the rules of goals report. A correction is kept whole, and sessions read all of it.\n\nWith --json each issue has progress, with the fields state, proposed, demonstrated, landed and active. Each of demonstrated and landed has fact (known, none or unknown). active has answer (held, not_held or cannot_tell), or is null when nothing landed. What is unknown has why."
     )]
     List,
+    #[command(
+        about = "Report what needs the owner, then each goal as what was asked, what works now, how we know, what remains uncertain and what needs a decision",
+        after_help = "What needs the owner comes first. Each open question has the goal and issue of the unit that asked it, how many units wait on it up to the top, and each option with what choosing it changes, the default marked and the command that answers with it. A question no unit asked, or whose unit works for no goal in the list, belongs to no goal. A question without options has one command, refused until the answer stands between its quotes. Each stuck unit has the first line of its reason and the command that requeues it. When there is neither, the first line says nothing needs the owner.\n\nThe goals follow, in three groups. First those the owner corrected: each correction not yet closed by goals seen, with what was misunderstood, what was wanted and the issues that landed after it, each with what to try and any way it was narrower or wider than asked, then what was picked without asking for all the goal's landed issues. Then those the owner has not seen since they last changed, each in full. Then those the owner has seen, one line each: how many of its issues landed and how many of those the open run has. A goal not shown in full still names its open questions and stuck units, and its experiments: one the owner corrected with what each found or asks, one the owner has seen with only the outcome or state of each. Printing the report marks nothing as seen: only goals seen does.\n\nA goal in full has six parts, in this order. What you asked for: the goal and the first paragraph of its issue. What you can do now: its issues that are landed or active, as goals list judges them, each with what the session told the owner to try and what that shows. This is the recording of the attempt that landed, or nothing recorded when that attempt left none. How we know: for each of those, the gate check that passed, the commit it landed as, its pull request and whether the open run has it, then the goal's closed experiments, each with its outcome, a refuted one too, and the first thing learned. What remains uncertain: its other issues with their state, each landed or active issue whose session said it was narrower or wider than asked, with what was left out or added, its open and running experiments with the question each asks, its stuck units and why, and each fact nothing here can tell, with the reason. Decision needed: the open questions its units asked. A unit filed by one of the goal's units counts as the goal's. Picked without asking you: for each issue with a landing on record, the last landed first, what the session of that landing picked because the request left it open, with the other choice. Nothing means the session said it picked nothing. Not recorded means it did not say, as in every landing from before sessions were asked.\n\nA goal the owner corrected or has not seen, when its units had a session, ends with the tokens used, summed over every session of every attempt, landed or not: in is input not read from the provider's cache, cached is input read from it, and out is output. A session that reported no usage or only part of it, or still runs, is not counted as reported, and the sums then say \"at least\", or \"unknown\" when nothing was reported. A unit filed by another counts for the goal of its own issue if it has one, so no session is in two goals. A goal the owner has seen keeps to its one line, with its tokens only in --json.\n\nThe experiments are those on record in this checkout. Each belongs to the goal whose issue its goal field gives. Those that name no goal in the list follow the last goal, in a group of their own. When the records cannot be read, each goal says so.\n\nEverything is named by its title with its id after it, also inside text quoted from an issue, a unit or an experiment. Such text is cut to its first line and to 500 characters, in --json too, and a stuck unit's reason, what was left out or added, each pick and its other choice, and why something cannot be told are cut at 240 unless --json is given. A path of this machine in it is told from the root of the checkout or the unit's work tree. One outside them reads [path outside the checkout]. What to try keeps its own spacing and bare ids, so that a command can be run, but its paths are told the same way. The report reads no prompt, worker report or logged tool call. The first line of a stuck unit's reason is shown whoever wrote it.\n\nThe last line is the cursor to pass to the next report's --since. With --since, only the goals that changed after that report are shown: a unit of theirs moved or asked a question, one of their issues was created or closed, the record of one of their experiments was written in this checkout, or the owner corrected them and has not marked them seen since. Tokens used since then do not by themselves count as a change. The goals shown stand in the same three groups. The group of experiments that name no goal then has only those written since. While the records cannot be read, every goal is shown. An issue counts once the list the last refresh kept shows it, and one from the seconds before that list was read may be shown twice. An experiment written after that list was read may be shown twice too. Then comes how many goals did not change. What needs the owner is always printed whole, however long ago it was asked. Nothing is remembered between reports, so each reader keeps a cursor of their own, and the same cursor gives the same report unless something changed.\n\nWith --json it prints one object with the fields needs_the_owner, repo, read_at, goals, experiments_without_a_goal, unchanged and cursor. needs_the_owner has questions (question, belongs_to with goal and issue or null, asked_by or null, units_waiting, options and command) and stuck (unit, why and command). Each option has key, label, changes, default and command; a question's own command is null when it has options. unchanged is null without --since, else it has since and goals (how many). A landing after a correction makes the view not_seen, and the group stays corrected until goals seen. Each goal, in whichever group, has view (not_seen, seen or corrected, or null for a goal in another repo), group (corrected, not_seen or seen), corrections (at, misunderstood, wanted and landed_since, a list like what_you_can_do_now), what_you_asked_for (goal, url and reason), what_you_can_do_now (issue, state and recorded), how_we_know (issues, each with issue, check, commit, pull_request and run_has_it, and experiments, each with experiment, outcome and learned), what_remains_uncertain (issues, not_as_asked, stuck, unknown and experiments, each with experiment, state and question), decision_needed, picked_without_asking (a list, the last landed first, each with issue and picked) and usage. experiments_without_a_goal has how_we_know and what_remains_uncertain, each a list of such experiments. picked is a list, each with what and other_choice, empty when the session said it picked nothing. It is null when that was not recorded, and also when the recording cannot be read, which unknown then says. recorded has try, shows and scope (as_asked, narrower or wider), with left_out when narrower and added when wider. It is null when nothing was recorded, and also when the recording cannot be read, which unknown then says. Each of not_as_asked has issue, scope and left_out or added. usage is null when no session ran or the log cannot be read, and otherwise has sessions, usage_unknown (the sessions not counted as reported), input_tokens, cached_input_tokens and output_tokens. A token field is the sum of what was reported, or null when nothing was. Each name has title and id. Each of check and commit has fact (known, none or unknown)."
+    )]
+    Report {
+        #[arg(
+            long,
+            value_name = "CURSOR",
+            value_parser = parse_cursor,
+            help = "The cursor an earlier report printed: show only the goals that changed after it"
+        )]
+        since: Option<Cursor>,
+    },
+    #[command(
+        about = "Print the report as a digest of at most 4,000 characters: what needs the owner, then one line for each goal",
+        after_help = "Each open question has its title, the key and label of each option, and the command that answers it. Put the key you choose where the command says OPTION, or your answer between its quotes when the question has no options: it is refused until you do. Each stuck unit has its reason and the command that requeues it.\n\nThe goals stand in the order of the report: those the owner corrected, those not seen since they last changed, then those seen. Each has one line: how many of its issues landed, how many of those are active, how many of those may be active because nothing here can tell, and the first uncertain point the report has for it. A point about the goal's own issue comes last, and is given without its name.\n\nWhen the text would pass 4,000 characters, whole goals are left out from the end, then stuck units, then the options of every question, and the last line says what was left out and which command shows it. Experiments that name no goal in the list are only in the report. No question is ever left out: only when the titles and commands of the questions pass 4,000 characters by themselves is the digest longer. A long reason is cut at 240 characters, as in the report. Quoted text keeps one line and no path of this machine, as there.\n\nWith --json it prints one object with the fields text, options_left_out, stuck_left_out and goals_left_out."
+    )]
+    Digest,
+    #[command(
+        about = "Print what a run left when it ended: what waits on the owner, what landed during it, and how many units were still queued or waiting",
+        after_help = "The factory writes the summary once the run's stop time has passed and nothing of it is alive, just before the run closes, to run-summaries in the state directory. It shows things as they stood then: goals report shows them now. Before any run has ended it says so.\n\nWhat waited on the owner comes first, as in goals report: each open question with its options and commands, then each stuck unit with the first line of its reason. What landed between the run's start and its end follows, grouped by goal, by the issue list the last goals refresh kept. Active means the build the run was using held the landed commit, landed that it did not. Where that cannot be told, the reason stands there. A unit that is no issue's own is under the goal of the unit that filed it, or under no goal. Quoted text is cut, and paths of this machine in it are replaced, as in goals report.\n\nWith --json it prints one object with the fields run, started_at, written_at, needs_the_owner (as in goals report), landed, goals_unknown and still_open, or null before any run has ended. landed is a list with goal (title and id, or null for no goal) and issues, each with title, id, state (landed, active or unknown), cannot_tell (what and why when the state is unknown, else null), commit and landed_at. goals_unknown says why nothing is grouped by goal, or is null. still_open has queued and waiting."
+    )]
+    RunSummary {
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "The run to print instead of the last one that ended"
+        )]
+        run: Option<i64>,
+    },
     #[command(
         about = "Record that the owner has seen these goals as they stand, which closes their open corrections"
     )]
@@ -56,6 +90,14 @@ enum GoalCommand {
 enum Since {
     At(Timestamp),
     Ago(SignedDuration),
+}
+
+fn parse_cursor(text: &str) -> Result<Cursor, String> {
+    text.parse().map_err(|_: tracker::Error| {
+        format!(
+            "{text:?} is not a cursor: pass back the one on the last line of an earlier goals report, three numbers joined by dots such as 4812.7.1765500000000, or leave --since out to report every goal"
+        )
+    })
 }
 
 fn parse_since(text: &str) -> Result<Since, String> {
@@ -133,6 +175,7 @@ pub fn register(factory: Factory) -> Factory {
         .every("goals", EVERY, |hand| {
             refresh(hand).map(drop).map_err(|error| format!("{error:#}"))
         })
+        .on_down(|hand| summarize_run(hand).map_err(|error| format!("{error:#}")))
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -151,6 +194,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             )
         }
         GoalCommand::List => list(hand),
+        GoalCommand::Report { since } => {
+            let report = report(hand, since)?;
+            hand.show(&report.human(), &serde_json::to_value(&report)?)
+        }
+        GoalCommand::Digest => {
+            let digest = report(hand, None)?.digest(crate::BINARY);
+            hand.show(&digest.text, &serde_json::to_value(&digest)?)
+        }
+        GoalCommand::RunSummary { run } => run_summary(hand, run.map(RunId)),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
         GoalCommand::Measures { since } => measures(hand, since),
@@ -223,12 +275,11 @@ fn refresh(hand: &Hand<'_>) -> anyhow::Result<Listing> {
     Ok(listing)
 }
 
-fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?);
+fn judged<T>(hand: &mut Hand<'_>, judge: impl FnOnce(&Sources<'_>) -> T) -> T {
     let passes = GatePasses::read(hand.state_dir(), &crate::check().name);
     let copy = hand.run_copy();
     let hand = &*hand;
-    let goals = goals.with_progress(&Sources {
+    judge(&Sources {
         demonstrated: &|unit| passes.demonstrated(unit),
         landed: &|commit| match hand.root() {
             Ok(root) => goals::landed_on(root, crate::red_tip::TIP, commit),
@@ -237,7 +288,79 @@ fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
             },
         },
         active: &|commit| hand.run_holds(&copy, commit),
-    });
+    })
+}
+
+fn places(hand: &Hand<'_>) -> anyhow::Result<Places> {
+    Ok(Places::of(hand.state_dir(), hand.root().ok())?)
+}
+
+fn experiments_of(hand: &Hand<'_>) -> Result<OnRecord, String> {
+    let root = hand.root().map_err(|error| error.to_string())?;
+    OnRecord::in_checkout(root).map_err(|error| error.to_string())
+}
+
+fn report(hand: &mut Hand<'_>, since: Option<Cursor>) -> anyhow::Result<Report> {
+    let listing = kept(hand)?;
+    let state_dir = hand.state_dir().to_path_buf();
+    let places = places(hand)?;
+    let experiments = experiments_of(hand);
+    let experiments = experiments.as_ref().map_err(String::as_str);
+    judged(hand, |sources| {
+        goals::report(
+            &state_dir,
+            crate::BINARY,
+            &places,
+            &listing,
+            sources,
+            experiments,
+            since,
+        )
+    })
+}
+
+fn summarize_run(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let listing = kept(hand).map_err(|error| format!("{error:#}"));
+    let state_dir = hand.state_dir().to_path_buf();
+    let places = places(hand)?;
+    let experiments = experiments_of(hand).map_or_else(
+        |error| {
+            tracing::warn!(name: "goals.experiments_unread", error, "goals.experiments_unread");
+            Vec::new()
+        },
+        |experiments| experiments.records,
+    );
+    let now = hand.now();
+    judged(hand, |sources| {
+        goals::summarize_run(
+            &state_dir,
+            crate::BINARY,
+            &places,
+            listing,
+            sources,
+            &experiments,
+            now,
+        )
+    })?
+    .keep(&state_dir)
+}
+
+fn run_summary(hand: &Hand<'_>, run: Option<RunId>) -> anyhow::Result<()> {
+    let summary = match run {
+        Some(run) => Some(goals::run_summary(hand.state_dir(), run)?),
+        None => goals::last_run_summary(hand.state_dir())?,
+    };
+    let words = summary.as_ref().map_or_else(
+        || String::from("No run has ended yet, so there is no summary"),
+        goals::RunSummary::human,
+    );
+    hand.show(&words, &serde_json::to_value(&summary)?)
+}
+
+fn list(hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let places = places(hand)?;
+    let goals = Goals::of(&kept(hand)?, &Work::read(hand.state_dir())?, &places);
+    let goals = judged(hand, |sources| goals.with_progress(sources, &places));
     hand.show(&goals.human(), &serde_json::to_value(&goals)?)
 }
 

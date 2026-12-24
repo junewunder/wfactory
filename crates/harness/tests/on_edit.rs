@@ -49,6 +49,27 @@ impl Worked {
         worked
     }
 
+    fn picked_for(arm: &str) -> Worked {
+        let worked = Worked::under(None);
+        let picked = json!({"arm": arm, "second": arm, "share_set": 50, "share": 50});
+        let journal =
+            rusqlite::Connection::open(worked.state.path().join(wf::DATABASE_FILE)).unwrap();
+        journal
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, 1, 0, 'observe', ?2, 0)",
+                rusqlite::params![worked.unit, json!({"name": "picked_arm"}).to_string()],
+            )
+            .unwrap();
+        journal
+            .execute(
+                "UPDATE effect SET result = ?1, ended_at = 0 WHERE id = last_insert_rowid()",
+                [json!({"observed": "value", "value": picked}).to_string()],
+            )
+            .unwrap();
+        worked
+    }
+
     fn session_begins(&self, effect: i64) {
         let ask = json!({"prompt": "Fix it.", "may_run": [], "may_start": []});
         session_began(self.state.path(), effect, self.unit, &ask);
@@ -56,6 +77,7 @@ impl Worked {
 
     fn finishes(&self, effect: &str, conversation: &str, tool: &str, path: &Path) -> String {
         let output = hooked(
+            Path::new(env!("CARGO_MANIFEST_DIR")),
             self.state.path(),
             Some(effect),
             &json!({
@@ -111,6 +133,16 @@ fn the_first_edit_under_a_guides_paths_prints_its_body_and_the_next_prints_nothi
 }
 
 #[test]
+fn an_edit_in_a_unit_whose_arm_was_picked_by_the_share_prints_the_guide_that_arm_places() {
+    let worked = Worked::picked_for(ON_EDIT);
+    let printed = worked.edits("7", "one", MACHINE);
+    assert!(
+        context(&printed).contains("cargo xtask machines"),
+        "{printed}"
+    );
+}
+
+#[test]
 fn another_session_of_the_unit_gets_the_body_again_and_a_continued_one_does_not() {
     let worked = Worked::under(Some(ON_EDIT));
     let first = worked.edits("7", "one", MACHINE);
@@ -151,4 +183,16 @@ fn an_edit_elsewhere_and_an_arm_that_places_no_guide_on_edit_print_and_log_nothi
         assert_eq!(worked.edits("7", "one", MACHINE), "", "{arm:?}");
         assert_eq!(worked.deliveries(), Vec::<Value>::new(), "{arm:?}");
     }
+}
+
+#[test]
+fn the_command_is_left_out_of_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let help = support::succeeds({
+        let mut command = support::wfactory(dir.path());
+        command.arg("--help");
+        command
+    });
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("friction") && !help.contains("guide-on-edit"));
 }

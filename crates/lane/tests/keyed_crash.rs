@@ -4,12 +4,13 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use lane::{Check, Clock, Cx, Keyed, RunCheck, Said, Verdict};
 use os::Observed;
-use support::{Harness, PanicAt, SessionPlan, exited, quiet_crashes, run_check, starts_of};
+use support::crash_points::at_no_point_and_then_every_point;
+use support::{Harness, SessionPlan, exited, quiet_crashes, run_check, starts_of};
 use tracker::Claim;
 
 const COMMAND: &str = "greeting-tests";
@@ -115,46 +116,43 @@ fn where_it_stopped(harness: &Harness) -> &'static str {
 
 #[test]
 fn a_keyed_check_killed_at_any_point_runs_its_command_once_and_records_one_pass_under_its_key() {
-    quiet_crashes();
-    let (clean, clean_claim) = world();
-    let verdict = checked_on(&clean, &clean_claim, &*clean.clock);
-    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
-    let expected = keys(&clean);
-    let mut seen = BTreeSet::new();
-    for at in 0.. {
-        let (harness, claim) = world();
-        let clock = PanicAt {
-            inner: harness.clock.clone(),
-            calls: AtomicU32::new(0),
-            at: Some(at),
-        };
-        let crashed = catch_unwind(AssertUnwindSafe(|| checked_on(&harness, &claim, &clock)));
-        if crashed.is_ok() {
-            break;
-        }
-        let stopped = where_it_stopped(&harness);
-        seen.insert(stopped);
-        let verdict = checked_on(&harness, &claim, &*harness.clock);
-        assert!(
-            matches!(verdict, Verdict::Pass(_)),
-            "killed at call {at} {stopped}: {verdict:?}"
-        );
-        assert_eq!(
-            starts_of(&harness, COMMAND).len(),
-            1,
-            "killed at call {at} {stopped}"
-        );
-        assert_eq!(keys(&harness), expected, "killed at call {at} {stopped}");
-        assert!(
-            !harness
-                .state_dir
-                .join(lane::KEYED_DIR)
-                .join("lane")
-                .join(lane::KEYED_TREE)
-                .exists(),
-            "killed at call {at} {stopped}: the tree was left"
-        );
-    }
+    let expected = OnceLock::new();
+    let killed = at_no_point_and_then_every_point(
+        world,
+        |(harness, claim), clock| {
+            let verdict = checked_on(harness, claim, clock);
+            assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+        },
+        |(harness, claim), at| {
+            let stopped = where_it_stopped(harness);
+            let verdict = checked_on(harness, claim, &*harness.clock);
+            assert!(
+                matches!(verdict, Verdict::Pass(_)),
+                "killed at call {at:?} {stopped}: {verdict:?}"
+            );
+            assert_eq!(
+                starts_of(harness, COMMAND).len(),
+                1,
+                "killed at call {at:?} {stopped}"
+            );
+            assert_eq!(
+                keys(harness),
+                *expected.get_or_init(|| keys(harness)),
+                "killed at call {at:?} {stopped}"
+            );
+            assert!(
+                !harness
+                    .state_dir
+                    .join(lane::KEYED_DIR)
+                    .join("lane")
+                    .join(lane::KEYED_TREE)
+                    .exists(),
+                "killed at call {at:?} {stopped}: the tree was left"
+            );
+            stopped
+        },
+    );
+    let seen: BTreeSet<_> = killed.into_iter().collect();
     for point in [
         "before the reuse lookup and the tree",
         "between making the tree and launching",

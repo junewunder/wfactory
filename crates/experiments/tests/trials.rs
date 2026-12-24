@@ -103,6 +103,7 @@ fn trial(experiment: Option<Id>, repeat: u32) -> Trial {
         sessions: vec![String::from("one"), String::from("two")],
         started: "2026-01-01T10:00:00.123456789Z".parse().unwrap(),
         ended: "2026-01-01T10:30:00Z".parse().unwrap(),
+        waited_for_room_ms: None,
         ending: Ending {
             how: String::from("cant"),
             why: Some(String::from("made-up reason")),

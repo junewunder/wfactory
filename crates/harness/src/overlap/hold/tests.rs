@@ -2,7 +2,7 @@
 
 use jiff::SignedDuration;
 use lane::{Clock, Issues, LaneKind, Mode, Programs};
-use tracker::{Claim, HandOff, LanderTakes, NewUnit, On, Outside, Unit, UnitId};
+use tracker::{Claim, Cursor, HandOff, LanderTakes, NewUnit, NewsKind, On, Outside, Unit, UnitId};
 use wf::{Cx, IssueQueue, Outcome, Stop};
 
 use super::*;
@@ -32,6 +32,14 @@ struct Listed {
     number: u64,
     body: String,
     blocked: bool,
+    closed_by: Vec<serde_json::Value>,
+}
+
+fn open_pull_request(number: u64, branch: &str) -> serde_json::Value {
+    json!({
+        "number": number, "state": "OPEN", "headRefName": branch,
+        "isCrossRepository": false, "repository": {"nameWithOwner": REPO},
+    })
 }
 
 fn names(number: u64, files: &[&str]) -> Listed {
@@ -39,6 +47,7 @@ fn names(number: u64, files: &[&str]) -> Listed {
         number,
         body: format!("Change {}.", files.join(" and ")),
         blocked: false,
+        closed_by: Vec::new(),
     }
 }
 
@@ -76,6 +85,7 @@ impl World {
                 Vec::new()
             };
             record["blockedBy"] = json!({"totalCount": blockers.len(), "nodes": blockers});
+            record["closedByPullRequestsReferences"] = json!({"nodes": issue.closed_by});
             records.insert(format!("i{}", issue.number), record);
             rows.push(row);
         }
@@ -119,6 +129,25 @@ impl World {
         claim
     }
 
+    fn pushed_elsewhere(&self, branch: &str, files: &[&str]) {
+        let other = self.harness.state_dir.join(branch);
+        let origin = support::git(&self.harness.root, &["remote", "get-url", "origin"]);
+        let at = other.to_str().unwrap();
+        support::git(&self.harness.root, &["clone", "-q", &origin, at]);
+        support::git(&other, &["switch", "-q", "-c", branch, "origin/main"]);
+        for file in files {
+            std::fs::write(other.join(file), "changed\n").unwrap();
+        }
+        let author = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+        let commit = ["commit", "-q", "-a", "-m", "change"];
+        support::git(&other, &[&author[..], &commit[..]].concat());
+        support::git(&other, &["push", "-q", "origin", branch]);
+    }
+
+    fn fetches(&self) {
+        support::git(&self.harness.root, &["fetch", "-q", "origin"]);
+    }
+
     fn queued(&self, number: u64, labels: &[&str], priority: i64) -> UnitId {
         let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
         let now = self.harness.clock.now();
@@ -158,13 +187,16 @@ impl World {
         Some(lane::issue_of_key(&unit.key.unwrap()).unwrap().number)
     }
 
-    fn held(&self) -> BTreeMap<u64, String> {
+    fn listing(&self, queue: &IssueQueue) -> IssueListing {
         let gh = self.fake.gh();
         let issues = Issues::new(&gh, &self.harness.root, REPO);
-        QUEUE
+        queue
             .listing(&issues, &self.harness.store(), self.harness.clock.now())
             .unwrap()
-            .factory_holds
+    }
+
+    fn held(&self) -> BTreeMap<u64, String> {
+        self.listing(&QUEUE).factory_holds
     }
 }
 
@@ -191,6 +223,208 @@ fn a_lane_passes_over_an_overlapping_issue_until_the_unit_in_flight_lands() {
         .unwrap();
     assert!(world.held().is_empty());
     assert_eq!(world.takes(), Some(61));
+}
+
+const CONFLICT_ENDS: &str = "it ends the conflicts";
+
+impl World {
+    fn exempts(&self, number: u64) {
+        let now = self.harness.clock.now();
+        let overseer = tracker::Acting::new("overseer-1", CONFLICT_ENDS).unwrap();
+        let mut store = self.harness.store();
+        Tracker::new(&mut store)
+            .acting(&overseer)
+            .exempt(&issue_key(REPO, number), now)
+            .unwrap();
+    }
+
+    fn unexempts(&self, number: u64) {
+        let now = self.harness.clock.now();
+        self.tracked(|tracker| tracker.unexempt(&issue_key(REPO, number), now))
+            .unwrap();
+    }
+
+    fn held_in_line(&self) -> (Option<UnitId>, Vec<UnitId>) {
+        let (store, now) = (self.harness.store(), self.harness.clock.now());
+        let units = self.tracked(|tracker| tracker.list(None)).unwrap();
+        let (first, held) = held_units(&store, REPO, &self.listing(&QUEUE), &units, now).unwrap();
+        (first, held.into_keys().collect())
+    }
+
+    fn looks_under(&self, queue: &IssueQueue) {
+        let (store, now) = (self.harness.store(), self.harness.clock.now());
+        let listing = self.listing(queue);
+        self.tracked(|tracker| look(tracker, &store, REPO, &listing, now))
+            .unwrap();
+    }
+
+    fn looks_after(&self, minutes: i64) -> Vec<(UnitId, String)> {
+        self.harness
+            .clock
+            .advance(SignedDuration::from_mins(minutes));
+        self.looks_under(&QUEUE);
+        self.told()
+    }
+
+    fn told(&self) -> Vec<(UnitId, String)> {
+        let (store, now) = (self.harness.store(), self.harness.clock.now());
+        tracker::news(store.sql().unwrap(), Cursor::START, now, "")
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.kind == NewsKind::HeldLong)
+            .map(|item| (item.unit.unwrap(), item.says))
+            .collect()
+    }
+}
+
+#[test]
+fn an_exempted_issue_is_taken_while_another_with_the_same_files_stays_held() {
+    let world = World::new(&[
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/1.rs"]),
+    ]);
+    world.in_flight(50, &["src/0.rs"]);
+    assert!(world.held().keys().eq(&[61, 62]));
+    world.exempts(62);
+    assert!(world.held().keys().eq(&[61]));
+    assert_eq!(
+        [(); 3].map(|()| world.takes()),
+        [Some(62), Some(63), Some(61)],
+        "in the order of their numbers, and the held one only when nothing else is left"
+    );
+}
+
+#[test]
+fn an_exempted_queued_unit_is_taken_by_its_priority_and_alone_keeps_the_rest_held() {
+    let world = World::new(&[
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/1.rs"]),
+    ]);
+    world.queued(62, &[crate::READY], 0);
+    world.in_flight(50, &["src/0.rs"]);
+    world.exempts(62);
+    world.queued(63, &[crate::READY], 5);
+    assert_eq!(world.takes(), Some(63), "an exemption is no priority");
+    assert!(
+        world.held().keys().eq(&[61]),
+        "an exempted issue counts as one left to take"
+    );
+    assert_eq!(world.takes(), Some(62));
+}
+
+#[test]
+fn an_exemption_taken_back_holds_the_issue_again() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    world.exempts(61);
+    assert!(world.held().is_empty());
+    world.unexempts(61);
+    assert!(world.held().keys().eq(&[61]));
+    assert_eq!(world.takes(), Some(62));
+}
+
+#[test]
+fn the_watch_follows_every_held_unit_and_finds_the_first_that_could_go() {
+    let blocked = Listed {
+        blocked: true,
+        ..names(60, &["src/9.rs"])
+    };
+    let world = World::new(&[
+        blocked,
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/0.rs"]),
+        names(64, &["src/1.rs"]),
+        names(65, &["src/0.rs"]),
+        Listed {
+            closed_by: vec![open_pull_request(7, "elsewhere")],
+            ..names(66, &["src/9.rs"])
+        },
+    ]);
+    world.in_flight(50, &["src/0.rs"]);
+    world.queued(60, &[crate::READY], 9);
+    world.queued(66, &[crate::READY], 8);
+    let usual = world.queued(61, &[crate::READY], 0);
+    assert_eq!(world.held_in_line(), (Some(usual), vec![usual]));
+    let urgent = world.queued(62, &[crate::READY], 5);
+    let less = world.queued(63, &[crate::READY], 2);
+    assert_eq!(
+        world.held_in_line(),
+        (Some(urgent), vec![usual, urgent, less])
+    );
+    let free = world.queued(64, &[crate::READY], 7);
+    assert_eq!(
+        world.held_in_line(),
+        (Some(free), vec![usual, urgent, less])
+    );
+    world.exempts(62);
+    assert_eq!(world.held_in_line(), (Some(free), vec![usual, less]));
+}
+
+#[test]
+fn a_unit_held_before_it_was_prioritized_is_told_at_the_next_look_with_the_time_the_hold_began() {
+    let world = World::new(&[
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs"]),
+        names(63, &["src/1.rs"]),
+    ]);
+    world.in_flight(50, &["src/0.rs"]);
+    let ahead = world.queued(61, &[crate::READY], 0);
+    let unit = world.queued(62, &[crate::READY], 0);
+    let began = world.harness.clock.now();
+    assert!(world.looks_after(0).is_empty());
+    let first_told = world.looks_after(120);
+    assert!(
+        matches!(first_told.as_slice(), [(told, _)] if *told == ahead),
+        "{first_told:?}"
+    );
+
+    world.queued(62, &[crate::READY], 5);
+    let told = world.looks_after(5);
+    let [_, (now_first, says)] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*now_first, unit);
+    assert!(says.contains(&format!("since {began}")), "{says}");
+
+    world.queued(62, &[crate::READY], 0);
+    assert_eq!(world.looks_after(5), told, "its hold still stands");
+    world.queued(62, &[crate::READY], 5);
+    assert_eq!(world.looks_after(90), told, "one hold is told once");
+}
+
+#[test]
+fn the_only_held_unit_is_told_after_an_hour_also_at_the_default_priority() {
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    let unit = world.queued(61, &[crate::READY], 0);
+    assert!(world.looks_after(0).is_empty());
+    assert!(world.looks_after(60).is_empty());
+    let told = world.looks_after(5);
+    assert!(
+        matches!(told.as_slice(), [(only, says)] if *only == unit && says.contains("src/0.rs")),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_look_whose_hold_could_not_be_read_neither_lifts_a_hold_nor_starts_its_hour_again() {
+    let unreadable = IssueQueue {
+        holds: Some(|_| Err(String::from("cannot read the checkout"))),
+        ..QUEUE
+    };
+    let world = World::new(&[names(61, &["src/0.rs"]), names(62, &["src/1.rs"])]);
+    world.in_flight(50, &["src/0.rs"]);
+    world.queued(61, &[crate::READY], 0);
+    assert!(world.looks_after(0).is_empty());
+    world.looks_under(&unreadable);
+    let told = world.looks_after(65);
+    assert_eq!(told.len(), 1, "{told:?}");
+    world.looks_under(&unreadable);
+    assert_eq!(world.looks_after(65), told);
 }
 
 #[test]
@@ -365,10 +599,10 @@ fn when_the_issue_let_through_is_held_elsewhere_the_lane_takes_the_next_one() {
 #[test]
 fn a_reason_names_the_first_files_and_counts_the_rest() {
     let at_tip: BTreeSet<String> = (10..22).map(|number| format!("src/{number}.rs")).collect();
-    let unit = NamedUnit {
+    let unit = UnitSeen::Here(mining::NamedUnit {
         title: String::from("Move the sources"),
         unit: UnitId(7),
-    };
+    });
     let overlap = Overlap::of("All of src/.", &at_tip, &[(unit, at_tip.clone())]).unwrap();
     let why = overlap.reason();
     assert!(
@@ -376,4 +610,120 @@ fn a_reason_names_the_first_files_and_counts_the_rest() {
             && why.ends_with("src/19.rs and 2 more"),
         "{why}"
     );
+}
+
+fn taken_elsewhere(closed_by: Vec<serde_json::Value>) -> Listed {
+    Listed {
+        closed_by,
+        ..names(50, &["src/0.rs"])
+    }
+}
+
+#[test]
+fn an_issue_is_held_while_another_machines_open_pull_request_changes_its_files() {
+    let world = World::new(&[
+        taken_elsewhere(vec![open_pull_request(7, "elsewhere")]),
+        names(61, &["src/0.rs", "src/1.rs"]),
+        names(62, &["src/2.rs"]),
+    ]);
+    world.pushed_elsewhere("elsewhere", &["src/0.rs"]);
+    assert!(
+        world.held().is_empty(),
+        "a branch that is not fetched holds nothing back"
+    );
+    world.fetches();
+    assert_eq!(
+        world.held(),
+        BTreeMap::from([(
+            61,
+            String::from("pull request #7 for issue 50 (#50), which is changing src/0.rs")
+        )])
+    );
+    world.lists(&[names(61, &["src/0.rs"]), names(62, &["src/2.rs"])]);
+    assert!(world.held().is_empty(), "GitHub no longer lists it");
+    assert_eq!(world.takes(), Some(61));
+}
+
+#[test]
+fn only_an_open_pull_request_from_a_branch_of_this_repository_holds_an_issue_back() {
+    let with = |field: &str, value: serde_json::Value| {
+        let mut changed = open_pull_request(7, "elsewhere");
+        changed[field] = value;
+        changed
+    };
+    let world = World::new(&[]);
+    world.pushed_elsewhere("elsewhere", &["src/0.rs"]);
+    world.fetches();
+    for (closed_by, held) in [
+        (open_pull_request(7, "elsewhere"), true),
+        (with("state", json!("MERGED")), false),
+        (with("state", json!("CLOSED")), false),
+        (with("isCrossRepository", json!(true)), false),
+        (
+            with("repository", json!({"nameWithOwner": "o/other"})),
+            false,
+        ),
+        (serde_json::Value::Null, false),
+    ] {
+        world.lists(&[
+            taken_elsewhere(vec![closed_by.clone()]),
+            names(61, &["src/0.rs"]),
+            names(62, &["src/2.rs"]),
+        ]);
+        assert_eq!(world.held().contains_key(&61), held, "{closed_by}");
+    }
+}
+
+#[test]
+fn an_issue_another_machine_took_does_not_count_as_one_left_to_take() {
+    let world = World::new(&[
+        Listed {
+            closed_by: vec![open_pull_request(7, "elsewhere")],
+            ..names(50, &["src/9.rs"])
+        },
+        names(61, &["src/0.rs"]),
+        names(62, &["src/0.rs", "src/1.rs"]),
+    ]);
+    world.pushed_elsewhere("elsewhere", &["src/0.rs"]);
+    world.fetches();
+    let held = world.held();
+    assert!(held.keys().eq(&[61]), "{held:?}");
+}
+
+#[test]
+fn a_pull_request_of_this_machines_own_unit_holds_nothing_back_once_the_unit_is_let_go() {
+    let world = World::new(&[
+        taken_elsewhere(vec![open_pull_request(7, "own")]),
+        names(61, &["src/0.rs"]),
+        names(62, &["src/2.rs"]),
+    ]);
+    world.pushed_elsewhere("own", &["src/0.rs"]);
+    world.fetches();
+    let own = world.in_flight(50, &[]);
+    assert!(
+        world.held().is_empty(),
+        "the unit's own work tree says what it changes"
+    );
+    let now = world.harness.clock.now();
+    world
+        .tracked(|tracker| tracker.release(own.unit.id, own.attempt, "let go", now))
+        .unwrap();
+    assert!(
+        world.held().contains_key(&61),
+        "the unit here never opened pull request #7, so another machine did"
+    );
+    let store = world.harness.store();
+    let sql = store.sql().unwrap();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (?1, ?2, 1, ?3, '{}', 0)",
+        (own.unit.id.0, own.attempt, tracker::PULL_REQUEST_STEP),
+    )
+    .unwrap();
+    sql.execute(
+        "UPDATE effect SET result = '{\"number\": 7}', ended_at = 0 WHERE id = ?1",
+        [sql.last_insert_rowid()],
+    )
+    .unwrap();
+    assert!(world.held().is_empty());
 }

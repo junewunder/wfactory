@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use lane::{Build, Built, Check, Clock, Cx, Keeps, Keyed, RunCheck, Said, Verdict};
 use os::{JobSpec, Observed};
-use support::crash_points::{Swept, at_no_point_and_then_every_point};
-use support::{Harness, PanicAt, SessionPlan, exited, quiet_crashes, starts_of};
+use support::crash_points::{
+    at_no_point_and_then_every_point, at_no_point_and_then_every_point_in,
+};
+use support::{Harness, SessionPlan, exited, quiet_crashes, starts_of};
 use tracker::{Claim, Tracker};
 
 const MAKE: &str = "make-out";
@@ -481,10 +483,11 @@ fn where_it_stopped(harness: &Harness, claim: &Claim) -> &'static str {
     }
 }
 
+const BEFORE_THE_CHECK_STEP: [&str; 2] = ["session 1", "build 1"];
+
 #[test]
 fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_once_and_records_one_pass()
  {
-    quiet_crashes();
     let world = || {
         let harness = Harness::new();
         builds(
@@ -518,18 +521,8 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         let claim = unit(&harness, "first");
         (harness, claim)
     };
-    let killed = |at: Option<u32>, others: bool| {
-        let (harness, claim) = world();
-        let clock = PanicAt {
-            inner: harness.clock.clone(),
-            calls: AtomicU32::new(0),
-            at,
-        };
-        let crashed = catch_unwind(AssertUnwindSafe(|| {
-            checked_on(&harness, &claim, &clock, &uses_out())
-        }))
-        .is_err();
-        let stopped = where_it_stopped(&harness, &claim);
+    let killed = |(harness, claim): &(Harness, Claim), at: Option<u32>, others: bool| {
+        let stopped = where_it_stopped(harness, claim);
         let no_builder = harness
             .sql()
             .query_row(
@@ -545,41 +538,46 @@ fn a_lane_killed_at_any_point_of_a_check_that_uses_a_build_runs_each_command_onc
         );
         let other_first = others && no_builder && !check_begun;
         if other_first {
-            let other = unit(&harness, "other");
-            let verdict = checked(&harness, &other);
+            let other = unit(harness, "other");
+            let verdict = checked(harness, &other);
             assert!(
                 matches!(verdict, Verdict::Pass(_)),
                 "killed at call {at:?} {stopped}, the other unit: {verdict:?}"
             );
         }
-        let verdict = checked(&harness, &claim);
+        let verdict = checked(harness, claim);
         assert!(
             matches!(verdict, Verdict::Pass(_)),
             "killed at call {at:?} {stopped}: {verdict:?}"
         );
         assert_eq!(
-            starts_of(&harness, MAKE).len(),
+            starts_of(harness, MAKE).len(),
             1,
             "killed at call {at:?} {stopped}"
         );
         assert_eq!(
-            starts_of(&harness, USE).len(),
+            starts_of(harness, USE).len(),
             1,
             "killed at call {at:?} {stopped}"
         );
         assert_eq!(
-            passing_checks(&harness),
+            passing_checks(harness),
             if other_first { 2 } else { 1 },
             "killed at call {at:?} {stopped}"
         );
-        Swept {
-            crashed,
-            clock_reads: clock.calls.into_inner(),
-            found: (stopped, other_first),
-        }
+        (stopped, other_first)
     };
-    let mut points = at_no_point_and_then_every_point(|at| killed(at, false));
-    points.extend(at_no_point_and_then_every_point(|at| killed(at, true)));
+    let checks = |(harness, claim): &(Harness, Claim), clock: &dyn Clock| {
+        checked_on(harness, claim, clock, &uses_out());
+    };
+    let mut points =
+        at_no_point_and_then_every_point(world, checks, |world, at| killed(world, at, false));
+    points.extend(at_no_point_and_then_every_point_in(
+        &BEFORE_THE_CHECK_STEP,
+        world,
+        checks,
+        |world, at| killed(world, at, true),
+    ));
     let seen: BTreeSet<_> = points.iter().map(|(stopped, _)| *stopped).collect();
     let others_first: BTreeSet<_> = points
         .iter()
@@ -813,9 +811,10 @@ fn a_tip_where_a_landing_check_passes_with_its_builds_refuses_the_work() {
     );
 }
 
+const ASKING_THE_TIP: [&str; 5] = ["build 1", "check 2", "at_base 1", "build 2", "check 3"];
+
 #[test]
 fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the_same_decision() {
-    quiet_crashes();
     let world = || {
         let harness = Harness::new();
         other_builds_unless_broken(&harness);
@@ -823,38 +822,28 @@ fn a_lander_killed_at_any_point_of_asking_the_tip_through_a_build_replays_to_the
         let claim = landing_onto(&harness, "broken");
         (harness, claim)
     };
-    let crashes = at_no_point_and_then_every_point(|at| {
-        let (harness, claim) = world();
-        let clock = PanicAt {
-            inner: harness.clock.clone(),
-            calls: AtomicU32::new(0),
-            at,
-        };
-        let crashed =
-            catch_unwind(AssertUnwindSafe(|| landed_on(&harness, &claim, &clock))).is_err();
-        if !crashed {
-            return Swept {
-                crashed,
-                clock_reads: clock.calls.into_inner(),
-                found: (),
-            };
-        }
-        let outcome = landed_on(&harness, &claim, &*harness.clock);
-        assert!(
-            handed_back_as(&outcome, "BranchBroken"),
-            "killed at call {at:?}: {outcome:?}"
-        );
-        assert_eq!(
-            starts_of(&harness, MAKE_OTHER).len(),
-            2,
-            "killed at call {at:?}"
-        );
-        Swept {
-            crashed,
-            clock_reads: clock.calls.into_inner(),
-            found: (),
-        }
-    });
+    let crashes = at_no_point_and_then_every_point_in(
+        &ASKING_THE_TIP,
+        world,
+        |(harness, claim), clock| {
+            landed_on(harness, claim, clock);
+        },
+        |(harness, claim), at| {
+            if at.is_none() {
+                return;
+            }
+            let outcome = landed_on(harness, claim, &*harness.clock);
+            assert!(
+                handed_back_as(&outcome, "BranchBroken"),
+                "killed at call {at:?}: {outcome:?}"
+            );
+            assert_eq!(
+                starts_of(harness, MAKE_OTHER).len(),
+                2,
+                "killed at call {at:?}"
+            );
+        },
+    );
     assert!(!crashes.is_empty());
 }
 
@@ -1102,23 +1091,31 @@ fn landed_by_the_lander(harness: &Harness, clock: &dyn Clock) -> Vec<lane::Lande
 }
 
 #[test]
-fn a_lane_waiting_on_a_build_a_killed_lander_ran_at_the_tip_publishes_what_its_job_wrote_once_the_job_ends()
- {
-    quiet_crashes();
+fn a_fenced_landing_check_and_the_build_it_waits_for_weigh_more_than_what_the_lane_ran() {
     let harness = Harness::new();
-    let made = Arc::new(AtomicU32::new(0));
-    let counted = made.clone();
-    harness.check_does(MAKE_OTHER, move |spec: &JobSpec| {
-        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-            return vec![exited(1)];
-        }
+    harness.check_does(MAKE_OTHER, |spec: &JobSpec| {
         writes_out(&spec.dir, "built");
-        vec![Observed::Running {
-            pid: 5,
-            memory_in_use: None,
-        }]
+        vec![exited(0)]
     });
     harness.check_ends(LAND_CHECK, vec![exited(0)]);
+    handed_off_using_other(&harness);
+    let by_the_lane = harness.os.starts();
+    assert!(
+        by_the_lane.iter().all(|spec| spec.cpu_weight.is_none()),
+        "{by_the_lane:?}"
+    );
+    let settled = landed_by_the_lander(&harness, &*harness.clock);
+    assert_eq!(settled[0].outcome_name(), "landed", "{settled:?}");
+    for program in [MAKE_OTHER, LAND_CHECK] {
+        let weights: Vec<Option<u32>> = starts_of(&harness, program)
+            .iter()
+            .map(|spec| spec.cpu_weight)
+            .collect();
+        assert_eq!(weights, [Some(400)], "{program}");
+    }
+}
+
+fn handed_off_using_other(harness: &Harness) {
     Tracker::new(&mut harness.store())
         .add(
             "fix the greeting",
@@ -1136,9 +1133,28 @@ fn a_lane_waiting_on_a_build_a_killed_lander_ran_at_the_tip_publishes_what_its_j
         lane::Mode::Once,
     )
     .unwrap();
-    drop(setup);
-    drop(store);
     assert_eq!(settled[0].outcome_name(), "handed_off", "{settled:?}");
+}
+
+#[test]
+fn a_lane_waiting_on_a_build_a_killed_lander_ran_at_the_tip_publishes_what_its_job_wrote_once_the_job_ends()
+ {
+    quiet_crashes();
+    let harness = Harness::new();
+    let made = Arc::new(AtomicU32::new(0));
+    let counted = made.clone();
+    harness.check_does(MAKE_OTHER, move |spec: &JobSpec| {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            return vec![exited(1)];
+        }
+        writes_out(&spec.dir, "built");
+        vec![Observed::Running {
+            pid: 5,
+            memory_in_use: None,
+        }]
+    });
+    harness.check_ends(LAND_CHECK, vec![exited(0)]);
+    handed_off_using_other(&harness);
     support::push_elsewhere(&harness.origin, "other.txt", "broken");
     let lander_clock = lane::VirtualClock::new(harness.clock.now());
     let os = harness.os.clone();

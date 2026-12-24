@@ -1,0 +1,3 @@
+What changed: The field `permission_mode` of `ClaudeCode` is now an `Option<PermissionMode>`. `None` leaves the mode to wf, and `describe` then says that wf chose it. Sessions run in the same mode as before.
+
+What to do: Nothing if the factory calls `.permission_mode(mode)` or never sets the mode. Where it writes the field itself, wrap the mode in `Some`. Where it reads the field, `None` means `PermissionMode::default()`.

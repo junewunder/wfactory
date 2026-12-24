@@ -2,9 +2,13 @@
 
 mod support;
 
-use lane::{Clock, Cx, Mode, Outcome, Programs, Stop};
-use machines::unit::State;
-use support::Harness;
+use std::collections::BTreeSet;
+
+use jiff::SignedDuration;
+use lane::{Clock, Cx, Mode, Outcome, Programs, Settled, Stop, Submitted};
+use machines::unit::{Event, State};
+use store::Store;
+use support::{GREETING, Harness, SessionPlan, TTL, effects, exited, fix_and_land, git, starts_of};
 use tracker::{Tracker, Unit, UnitId};
 
 const LOCKED: &str = "database is locked";
@@ -85,7 +89,7 @@ fn attempts_the_store_ended_are_released_without_counting_so_the_unit_is_not_mad
     assert_eq!(
         transitions
             .iter()
-            .find(|t| t.event == machines::unit::Event::Release)
+            .find(|t| t.event == Event::Release)
             .unwrap()
             .cause,
         tracker::Cause::StoreLock
@@ -154,7 +158,6 @@ fn the_last_attempts_full_disk_is_why_the_unit_is_stuck() {
 }
 
 fn causes_of(harness: &Harness, unit: UnitId) -> Vec<tracker::Cause> {
-    use machines::unit::Event;
     Tracker::new(&mut harness.store())
         .show(unit)
         .unwrap()
@@ -241,4 +244,217 @@ fn a_unit_with_a_question_needs_the_owner_whatever_its_program_named() {
         1,
     );
     assert_eq!(causes_of(&harness, unit), [tracker::Cause::NeedsOwner]);
+}
+
+const SESSION_RESULT: &str = "UPDATE OF result ON main.effect WHEN NEW.kind = 'session'";
+const ANY_MOVE_OF_A_UNIT: &str = "INSERT ON main.transition WHEN NEW.machine = 'unit'";
+const OWN_COMMIT: &str = "the session's own commit";
+const PAGES_LEFT: i64 = 256;
+
+fn cannot_grow_for(store: &Store, writes: &[&str]) {
+    let conn = store.sql().unwrap();
+    let pragma = |name: &str| -> i64 {
+        conn.pragma_query_value(None, name, |row| row.get(0))
+            .unwrap()
+    };
+    let most = pragma("page_count") + PAGES_LEFT;
+    let more_than_is_left = pragma("page_size") * PAGES_LEFT * 2;
+    conn.pragma_update_and_check(None, "max_page_count", most, |_| Ok(()))
+        .unwrap();
+    for (at, write) in writes.iter().enumerate() {
+        conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER needs_more_room_{at} AFTER {write} BEGIN
+               INSERT INTO meta (key, value) VALUES ('more', printf('%.*c', {more_than_is_left}, 'x'));
+             END"
+        ))
+        .unwrap();
+    }
+}
+
+fn says_the_store_is_full(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source())
+        .filter_map(|error| error.downcast_ref::<rusqlite::Error>())
+        .any(|error| error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+}
+
+fn refused_as_full(settled: &Settled) -> (bool, bool) {
+    let ended = matches!(&settled.ended, Err(Stop::Broken(error)) if says_the_store_is_full(error));
+    let wrote = matches!(&settled.wrote, Err(error) if says_the_store_is_full(error));
+    (ended, wrote)
+}
+
+fn commits_its_own() -> SessionPlan {
+    let commit = ["commit", "-q", "--allow-empty", "-m", OWN_COMMIT];
+    SessionPlan {
+        git_first: vec![commit.map(String::from).to_vec()],
+        ..SessionPlan::done("hello, world")
+    }
+}
+
+fn claimed_with_a_session_planned() -> (Harness, UnitId) {
+    let harness = Harness::new();
+    harness.check_ends("suite", vec![exited(0)]);
+    let unit = harness.claim("fix the greeting").unit.id;
+    harness.plan(commits_its_own());
+    (harness, unit)
+}
+
+fn lands_with(
+    harness: &Harness,
+    holder: &str,
+    mode: Mode,
+    cannot_grow: &[&str],
+) -> Result<Vec<Settled>, lane::Error> {
+    let mut store = harness.store();
+    if !cannot_grow.is_empty() {
+        cannot_grow_for(&store, cannot_grow);
+    }
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.holder = holder.to_owned();
+    let programs = Programs::new().with("unit", fix_and_land);
+    lane::work(&mut setup, &programs, mode)
+}
+
+fn one_settled(settled: Result<Vec<Settled>, lane::Error>) -> Settled {
+    let mut settled = settled.unwrap();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    settled.remove(0)
+}
+
+fn stands(harness: &Harness, unit: UnitId) -> (State, u32) {
+    let found = Tracker::new(&mut harness.store()).show(unit).unwrap().0;
+    (found.state, found.attempt)
+}
+
+fn session_result_is_written(harness: &Harness) -> bool {
+    effects(harness)
+        .iter()
+        .any(|(attempt, _, kind, ended)| (*attempt, kind.as_str(), *ended) == (1, "session", true))
+}
+
+fn the_lease_lapses_and_the_unit_is_handed_back(harness: &Harness, unit: UnitId) {
+    assert!(harness.expire().is_empty(), "its lease still runs");
+    harness.clock.advance(TTL + SignedDuration::from_mins(1));
+    assert_eq!(harness.expire().len(), 1);
+    assert_eq!(stands(harness, unit), (State::Queued, 1));
+}
+
+fn landed_once_with_the_sessions_commit(harness: &Harness, unit: UnitId, attempt: u32) {
+    assert_eq!(stands(harness, unit), (State::Done, attempt));
+    let finished = Tracker::new(&mut harness.store())
+        .show(unit)
+        .unwrap()
+        .1
+        .iter()
+        .filter(|moved| moved.event == Event::Finish)
+        .count();
+    assert_eq!(finished, 1);
+    let landed = git(&harness.origin, &["log", "--format=%s", "main"]);
+    let own = landed.lines().filter(|line| *line == OWN_COMMIT).count();
+    assert_eq!(own, 1, "{landed}");
+    assert_eq!(support::remote_file(harness, GREETING), "hello, world");
+}
+
+fn no_job_started_twice(harness: &Harness) {
+    let tags: Vec<String> = harness
+        .sql()
+        .prepare("SELECT tag FROM job")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(harness.os.starts().len(), tags.len(), "{tags:?}");
+    let distinct: BTreeSet<&String> = tags.iter().collect();
+    assert_eq!(distinct.len(), tags.len(), "{tags:?}");
+    for check in ["check-greeting", "suite"] {
+        assert_eq!(starts_of(harness, check).len(), 1, "{check}");
+    }
+}
+
+fn recovers_once_the_store_grows(
+    cannot_grow: &[&str],
+    refused: (bool, bool),
+    result_was_written: bool,
+) {
+    for lapses in [false, true] {
+        let (harness, unit) = claimed_with_a_session_planned();
+        let settled = one_settled(lands_with(&harness, "lane", Mode::Once, cannot_grow));
+        assert_eq!(refused_as_full(&settled), refused, "{settled:?}");
+        assert_eq!(session_result_is_written(&harness), result_was_written);
+        assert_eq!(stands(&harness, unit), (State::Claimed, 1));
+
+        let (holder, attempt) = if lapses {
+            the_lease_lapses_and_the_unit_is_handed_back(&harness, unit);
+            harness.plan(SessionPlan::says(Submitted::Done, "nothing was left to do"));
+            ("another-lane", 2)
+        } else {
+            ("lane", 1)
+        };
+        let settled = one_settled(lands_with(&harness, holder, Mode::Once, &[]));
+        assert!(
+            matches!(settled.ended, Ok(Outcome::Landed(_))),
+            "{settled:?}"
+        );
+        landed_once_with_the_sessions_commit(&harness, unit, attempt);
+        no_job_started_twice(&harness);
+        assert_eq!(starts_of(&harness, "claude").len(), attempt as usize);
+        assert_eq!(
+            tracker::counted_attempts(harness.store().sql().unwrap(), unit, attempt).unwrap(),
+            1,
+            "a claim whose lane is gone costs no attempt"
+        );
+    }
+}
+
+#[test]
+fn a_store_that_cannot_grow_as_a_sessions_result_is_written_loses_nothing_once_it_can() {
+    recovers_once_the_store_grows(&[SESSION_RESULT, ANY_MOVE_OF_A_UNIT], (true, true), false);
+}
+
+#[test]
+fn a_store_that_cannot_grow_as_the_attempt_is_settled_loses_nothing_once_it_can() {
+    recovers_once_the_store_grows(&[ANY_MOVE_OF_A_UNIT], (false, true), true);
+}
+
+#[test]
+fn a_store_with_room_for_the_release_but_not_the_sessions_result_costs_an_attempt_and_a_session() {
+    let (harness, unit) = claimed_with_a_session_planned();
+    let settled = one_settled(lands_with(&harness, "lane", Mode::Once, &[SESSION_RESULT]));
+    assert_eq!(refused_as_full(&settled), (true, false), "{settled:?}");
+    assert!(!session_result_is_written(&harness));
+    assert_eq!(stands(&harness, unit), (State::Queued, 1));
+    assert_eq!(causes_of(&harness, unit), [tracker::Cause::Disk]);
+
+    harness.plan(SessionPlan::says(Submitted::Done, "nothing was left to do"));
+    one_settled(lands_with(&harness, "lane", Mode::Once, &[]));
+    landed_once_with_the_sessions_commit(&harness, unit, 2);
+    no_job_started_twice(&harness);
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    assert_eq!(
+        tracker::counted_attempts(harness.store().sql().unwrap(), unit, 2).unwrap(),
+        2
+    );
+}
+
+#[test]
+fn a_lane_on_a_store_that_cannot_grow_ends_only_when_it_goes_on_to_claim_another_unit() {
+    let (harness, unit) = claimed_with_a_session_planned();
+    let full = [ANY_MOVE_OF_A_UNIT];
+    let settled = one_settled(lands_with(&harness, "lane", Mode::UntilEmpty, &full));
+    assert_eq!(refused_as_full(&settled), (false, true), "{settled:?}");
+
+    let behind = add(&harness);
+    for _ in 0..2 {
+        let ended = lands_with(&harness, "lane", Mode::UntilEmpty, &full).unwrap_err();
+        assert!(says_the_store_is_full(&ended), "{ended:?}");
+        assert_eq!(stands(&harness, unit), (State::Claimed, 1));
+        assert_eq!(stands(&harness, behind), (State::Queued, 0));
+    }
+
+    harness.plan(SessionPlan::writes("behind.txt", "behind"));
+    let settled = lands_with(&harness, "lane", Mode::UntilEmpty, &[]).unwrap();
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    landed_once_with_the_sessions_commit(&harness, unit, 1);
+    assert_eq!(stands(&harness, behind), (State::Done, 1));
 }

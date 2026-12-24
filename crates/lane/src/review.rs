@@ -3,14 +3,18 @@ use std::path::Path;
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
+use crate::env_files::secrets_near;
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
-    Ask, Candidate, DEFAULT_SILENT_AFTER, Transcript, Worked, WorkerAsk, WorkerChoice, shell_join,
+    Ask, Candidate, Conversation, DEFAULT_SILENT_AFTER, SessionRef, Transcript, Worked, WorkerAsk,
+    WorkerChoice, shell_join, tools_ran_in,
 };
 use crate::submit::Submitted;
 use crate::tools::{SUBMIT_TOOL, served_name};
 use crate::wait::ended_in_words;
+use crate::what_else::WhatElse;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -22,6 +26,8 @@ pub struct ReviewAsk {
     pub time_limit: SignedDuration,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerChoice>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_what_else: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +35,8 @@ pub(crate) struct ReviewStep {
     #[serde(flatten)]
     pub ask: ReviewAsk,
     pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<SessionRef>,
 }
 
 pub const REVIEW_STEP: &str = "review";
@@ -43,14 +51,15 @@ impl ReviewStep {
             slots: Vec::new(),
             may_run: Vec::new(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: self.ask.read_first.clone(),
             worker: Some(self.choice()),
-            continues: None,
+            continues: self.continues.clone(),
             silent_after: None,
         }
     }
 
-    fn choice(&self) -> WorkerChoice {
+    pub(crate) fn choice(&self) -> WorkerChoice {
         self.ask.worker.clone().unwrap_or_default().read_only()
     }
 }
@@ -78,11 +87,47 @@ pub(crate) struct ReviewRecord {
     #[serde(flatten)]
     pub(crate) reviewed: Reviewed,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    job: Option<i64>,
+    pub(crate) job: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    diffed_from: Option<String>,
+    pub(crate) diffed_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    session: Option<String>,
+    pub(crate) session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<Box<Conversation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) what_else: Option<WhatElse>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lost_tools: bool,
+}
+
+impl ReviewRecord {
+    pub(crate) fn without_a_reviewer(reviewed: Reviewed) -> ReviewRecord {
+        ReviewRecord {
+            reviewed,
+            job: None,
+            diffed_from: None,
+            session: None,
+            owner: None,
+            what_else: None,
+            lost_tools: false,
+        }
+    }
+
+    pub(crate) fn of_a_reviewer(reviewed: Reviewed, worked: &Worked) -> ReviewRecord {
+        ReviewRecord {
+            job: Some(worked.waited.job.id.0),
+            session: Some(worked.session.id().to_owned()),
+            owner: worked.session.owner.clone(),
+            ..ReviewRecord::without_a_reviewer(reviewed)
+        }
+    }
+
+    pub(crate) fn conversation(&self) -> SessionRef {
+        SessionRef {
+            id: self.session.clone().unwrap_or_default().into(),
+            owner: self.owner.clone(),
+        }
+    }
 }
 
 pub const REVIEW_FOOTER: &str = "
@@ -102,11 +147,15 @@ You are reviewing this work, not changing it: you cannot edit files, and a chang
 - `fix` if it needs changes before it lands; `report` gives each finding: where, what is wrong, and why.
 Submitting ends the review: once you have submitted, do nothing more and stop.";
 
-pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
-    let footer = match tools {
+pub(crate) fn review_footer(tools: bool, submit_command: &[String]) -> String {
+    match tools {
         true => REVIEW_TOOLS_FOOTER.replace("{submit_tool}", &served_name(SUBMIT_TOOL)),
         false => REVIEW_FOOTER.replace("{submit}", &shell_join(submit_command)),
-    };
+    }
+}
+
+pub fn review_prompt(asked: &str, change: &str, tools: bool, submit_command: &[String]) -> String {
+    let footer = review_footer(tools, submit_command);
     format!("{asked}{change}{footer}")
 }
 
@@ -133,15 +182,31 @@ impl Cx<'_> {
         let mut step = ReviewStep {
             ask: ask.clone(),
             commit: candidate.commit().to_owned(),
+            continues: None,
         };
         let worker = self.resolve(&step.choice())?;
         self.add_later_input(workspace, &mut step.ask.read_first)?;
         let selected = self.selected(step, worker)?;
-        let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
+        let selected = self.as_begun_by_another_build(REVIEW_STEP, selected)?;
+        let mut record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;
-        Ok(record.reviewed)
+        if record.lost_tools {
+            record =
+                self.review_with_its_tools_back(workspace, &selected.input, worker, &record)?;
+            self.unless_called_off()?;
+        }
+        match record.reviewed {
+            Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {
+                self.ask_what_else(workspace, &selected.input, worker, &record, findings)
+            }
+            reviewed => Ok(reviewed),
+        }
+    }
+
+    pub(crate) fn is_at(&self, dir: &Path, commit: &str) -> Result<bool, Error> {
+        Ok(self.git().head(dir)? == commit && self.git().is_clean(dir)?)
     }
 
     fn run_review(
@@ -152,18 +217,10 @@ impl Cx<'_> {
         in_flight: crate::journal::InFlight,
     ) -> Result<ReviewRecord, Stop> {
         let dir = &workspace.path;
-        let at_candidate = |cx: &Self| -> Result<bool, Error> {
-            Ok(cx.git().head(dir)? == step.commit && cx.git().is_clean(dir)?)
-        };
-        if !in_flight.resuming && !at_candidate(self)? {
-            let record = ReviewRecord {
-                reviewed: Reviewed::NoVerdict {
-                    why: String::from(NOT_AT_THE_CANDIDATE),
-                },
-                job: None,
-                diffed_from: None,
-                session: None,
-            };
+        if !in_flight.resuming && !self.is_at(dir, &step.commit)? {
+            let record = ReviewRecord::without_a_reviewer(Reviewed::NoVerdict {
+                why: String::from(NOT_AT_THE_CANDIDATE),
+            });
             self.log_review(&record, in_flight.effect, None);
             return Ok(record);
         }
@@ -210,27 +267,53 @@ impl Cx<'_> {
             )?,
         };
         let submit_command = self.settings.submit_command.clone();
-        let worked: Worked = self.run_worker(
+        let ask = WorkerAsk {
+            worker,
+            prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
+            time_limit: step.ask.time_limit,
+            memory_max: None,
+            memory_needed: None,
+            slots: &[],
+            may_run: &[],
+            may_start: &[],
+            silent_after: DEFAULT_SILENT_AFTER,
+            choice: step.choice(),
+            continues: None,
+            attempt_goes_on_unserved: false,
+        };
+        let worked: Worked = self.run_worker(dir, &ask, in_flight)?;
+        let never_resumed = self
+            .reviewer_changed(dir, &step.commit, in_flight.seq)?
+            .map(|_| REVIEWER_CHANGED_THE_TREE);
+        let lost_tools = self.lost_its_tools(dir, &ask, &worked, in_flight.effect, never_resumed);
+        let reviewed = self.submitted_by_reviewer(
             dir,
-            &WorkerAsk {
-                worker,
-                prompt: &|tools| review_prompt(&asked, &change, tools, &submit_command),
-                time_limit: step.ask.time_limit,
-                memory_max: None,
-                memory_needed: None,
-                slots: &[],
-                may_run: &[],
-                may_start: &[],
-                silent_after: DEFAULT_SILENT_AFTER,
-                choice: step.choice(),
-                continues: None,
-            },
-            in_flight,
+            &step.commit,
+            &worked,
+            step.ask.time_limit,
+            in_flight.seq,
         )?;
-        let changed = self.reviewer_changed(dir, &step.commit, in_flight.seq)?;
-        let reviewed = if let Some(changed) = changed {
+        let record = ReviewRecord {
+            diffed_from: Some(diffed_from),
+            lost_tools,
+            ..ReviewRecord::of_a_reviewer(reviewed, &worked)
+        };
+        self.log_review(&record, in_flight.effect, Some(&worked));
+        Ok(record)
+    }
+
+    pub(crate) fn submitted_by_reviewer(
+        &mut self,
+        dir: &Path,
+        commit: &str,
+        worked: &Worked,
+        time_limit: SignedDuration,
+        seq: u32,
+    ) -> Result<Reviewed, Stop> {
+        let changed = self.reviewer_changed(dir, commit, seq)?;
+        Ok(if let Some(changed) = changed {
             let trees = self.hold_tree_while_claimed()?;
-            self.git().restore(dir, &step.commit).map_err(Error::from)?;
+            self.git().restore(dir, commit).map_err(Error::from)?;
             drop(trees);
             Reviewed::NoVerdict {
                 why: format!(
@@ -252,42 +335,24 @@ impl Cx<'_> {
                 Some((other, _)) => Reviewed::NoVerdict {
                     why: format!("the reviewer submitted {}, not pass or fix", other.stored()),
                 },
-                None => {
-                    Reviewed::NoVerdict {
-                        why: match &worked.unserved {
-                            Some(unserved) => unserved.to_string(),
-                            None if worked.waited.silent => String::from(
-                                "the reviewer fell silent without submitting pass or fix",
-                            ),
-                            None if worked.ended_well() => {
-                                String::from("the reviewer ended without submitting pass or fix")
-                            }
-                            None => worked.transcript.failure.clone().unwrap_or_else(|| {
-                                ended_in_words(&worked.waited, step.ask.time_limit)
-                            }),
-                        },
-                    }
-                }
+                None => Reviewed::NoVerdict {
+                    why: match &worked.unserved {
+                        Some(unserved) => unserved.to_string(),
+                        None if worked.waited.silent => {
+                            String::from("the reviewer fell silent without submitting pass or fix")
+                        }
+                        None if worked.ended_well() => {
+                            String::from("the reviewer ended without submitting pass or fix")
+                        }
+                        None => worked
+                            .transcript
+                            .failure
+                            .clone()
+                            .unwrap_or_else(|| ended_in_words(&worked.waited, time_limit)),
+                    },
+                },
             }
-        };
-        let record = ReviewRecord {
-            reviewed,
-            job: Some(worked.waited.job.id.0),
-            diffed_from: Some(diffed_from),
-            session: Some(worked.session.id().to_owned()),
-        };
-        let transcript = worked.transcript;
-        self.log_review(
-            &record,
-            in_flight.effect,
-            Some(Reviewer {
-                job: worked.waited.job.id,
-                workspace: &worked.waited.job.spec.dir,
-                submit_command: &self.settings.submit_command,
-                transcript: &transcript,
-            }),
-        );
-        Ok(record)
+        })
     }
 
     fn reviewer_changed(
@@ -325,7 +390,7 @@ impl Cx<'_> {
         Ok(Some(changed))
     }
 
-    fn log_review(&self, record: &ReviewRecord, effect: i64, reviewer: Option<Reviewer<'_>>) {
+    pub(crate) fn log_review(&self, record: &ReviewRecord, effect: i64, worked: Option<&Worked>) {
         log_review_ended(&ReviewEnded {
             unit: self.unit.id,
             attempt: self.attempt,
@@ -333,7 +398,13 @@ impl Cx<'_> {
             reviewed: &record.reviewed,
             session: record.session.as_deref(),
             diffed_from: record.diffed_from.as_deref(),
-            reviewer,
+            what_else: record.what_else.as_ref(),
+            reviewer: worked.map(|worked| Reviewer {
+                job: worked.waited.job.id,
+                workspace: &worked.waited.job.spec.dir,
+                submit_command: &self.settings.submit_command,
+                transcript: &worked.transcript,
+            }),
         });
     }
 }
@@ -354,6 +425,7 @@ pub struct ReviewEnded<'a> {
     pub reviewed: &'a Reviewed,
     pub session: Option<&'a str>,
     pub diffed_from: Option<&'a str>,
+    pub what_else: Option<&'a WhatElse>,
     pub reviewer: Option<Reviewer<'a>>,
 }
 
@@ -372,6 +444,8 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
         job = reviewer.map(|reviewer| reviewer.job.0),
         session = ended.session,
         diffed_from = ended.diffed_from,
+        what_else = ended.what_else.map(WhatElse::name),
+        why_no_answer = ended.what_else.and_then(WhatElse::why_no_answer),
         workspace = reviewer.map(|reviewer| reviewer.workspace.display().to_string()),
         submit = reviewer.map(|reviewer| shell_join(reviewer.submit_command)),
         cost_micro_usd = transcript.and_then(|transcript| transcript.cost_micro_usd),
@@ -387,7 +461,9 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
     let Some(reviewer) = reviewer else {
         return;
     };
-    for (n, tool) in reviewer.transcript.tools.iter().enumerate() {
+    let tools = &reviewer.transcript.tools;
+    let secrets = secrets_near(tools_ran_in(tools, reviewer.workspace));
+    for (n, tool) in tools.iter().enumerate() {
         tracing::debug!(
             name: "review.tool",
             unit = ended.unit.0,
@@ -395,7 +471,7 @@ pub fn log_review_ended(ended: &ReviewEnded<'_>) {
             job = reviewer.job.0,
             n,
             tool = tool.name,
-            input = tool.input,
+            input = tool.input_to_keep(&secrets),
             "review.tool"
         );
     }

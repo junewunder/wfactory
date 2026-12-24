@@ -244,6 +244,7 @@ fn check_review_and_land(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     };
     match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { .. } => Ok(outcome_of_land(cx.land(&workspace, checked, &[])?)),
@@ -419,6 +420,7 @@ fn session_then_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     };
     Ok(match cx.review(&workspace, &candidate, &review)? {
         Reviewed::Pass { report } => Outcome::Finished { note: report },
@@ -563,6 +565,7 @@ fn session_and_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         read_first: Vec::new(),
         time_limit: SignedDuration::from_mins(10),
         worker: None,
+        asks_what_else: false,
     };
     match cx.review(&workspace, &candidate, &review)? {
         lane::Reviewed::Pass { report } => Ok(Outcome::Finished { note: report }),
@@ -1192,6 +1195,31 @@ fn a_lander_under_the_share_left_takes_nothing_until_the_reset() {
             .state,
         State::ReadyToLand
     );
+}
+
+#[test]
+fn a_lander_with_work_tries_a_plan_that_refused_sessions_an_hour_ago() {
+    let harness = Harness::new();
+    let usage = usage_path(&harness);
+    handed_off(&harness);
+    let refused_at = harness.clock.now();
+    let week = Window {
+        used_percent: 100,
+        resets_at: refused_at + SignedDuration::from_hours(96),
+        refused: true,
+    };
+    let limits = RateLimits {
+        five_hour: None,
+        seven_day: Some(week),
+    };
+    lane::take_reading(lane::Plan::Claude, &usage, &limits, refused_at, refused_at).unwrap();
+    let sessions = starts_of(&harness, "claude").len();
+    assert!(land(&harness, &usage, Mode::Once).is_empty());
+    harness.clock.advance(lane::PLAN_TRY_EVERY);
+    harness.plan(SessionPlan::says(Submitted::Done, "looked"));
+    assert_eq!(land(&harness, &usage, Mode::Once).len(), 1);
+    assert_eq!(starts_of(&harness, "claude").len(), sessions + 1);
+    assert_eq!(lane::read_usage(&usage).pause(harness.clock.now(), 8), None);
 }
 
 #[test]

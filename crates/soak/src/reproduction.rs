@@ -220,6 +220,13 @@ mod tests {
         Timestamp::from_second(1_800_000_000 + second).unwrap()
     }
 
+    fn keep_every_callsite_interesting() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+        });
+    }
+
     struct Fixture {
         run: tempfile::TempDir,
         log: PathBuf,
@@ -231,6 +238,7 @@ mod tests {
 
     impl Fixture {
         fn unbroken(struck: &[Strike]) -> Fixture {
+            keep_every_callsite_interesting();
             let run = tempfile::tempdir().unwrap();
             let log = run.path().join(promises::LOG);
             let (layer, guard) = logdb::open(&log, String::from("fixture"), |error| {

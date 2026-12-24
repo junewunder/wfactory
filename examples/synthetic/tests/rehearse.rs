@@ -4,15 +4,15 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use synthetic::CHECK;
 use synthetic_factory::{Asked, Rehearsal, Workload};
+use test_services::{command_in_world, until};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_synthetic-factory");
 const PATIENCE: Duration = Duration::from_secs(120);
 const LONGER_THAN_ANY_TEST: Duration = Duration::from_secs(3600);
-const LOOK: Duration = Duration::from_millis(50);
 
 fn asked(session_time: Duration, time_limit: Duration) -> Asked {
     Asked {
@@ -71,18 +71,6 @@ fn a_session_works_in(dir: &Path) -> bool {
     processes_naming(dir)
         .iter()
         .any(|process| process.contains("apply-change"))
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test waiting on real services measures its deadline on the clock"
-)]
-fn until(what: &str, done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < PATIENCE, "still waiting: {what}");
-        std::thread::sleep(LOOK);
-    }
 }
 
 fn path_without_gh(links: &Path) -> OsString {
@@ -174,7 +162,7 @@ fn two_lanes_each_take_units_and_every_change_is_on_a_default_branch_that_passes
     for change in script.changes() {
         assert!(change.is_held_by(&tree).unwrap(), "{change:?}");
     }
-    let checked = Command::new(CHECK[0])
+    let checked = command_in_world(CHECK[0], around.path())
         .args(&CHECK[1..])
         .current_dir(&tree)
         .output()
@@ -191,7 +179,7 @@ fn the_command_lands_four_changes_without_gh_and_leaves_nothing() {
     let around = tempfile::tempdir().unwrap();
     let temporary = around.path().join("tmp");
     std::fs::create_dir(&temporary).unwrap();
-    let ran = Command::new(FACTORY)
+    let ran = command_in_world(FACTORY, around.path())
         .args([
             "rehearse",
             "--seed",
@@ -239,7 +227,7 @@ fn a_killed_rehearsal_is_cleaned_up_after() {
     let around = tempfile::tempdir().unwrap();
     let temporary = around.path().join("tmp");
     std::fs::create_dir(&temporary).unwrap();
-    let mut command = Command::new(FACTORY)
+    let mut command = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--session-time", "1h", "--time-limit", "1h"])
         .current_dir(around.path())
         .env("TMPDIR", &temporary)
@@ -264,7 +252,8 @@ fn a_rehearsal_killed_while_its_lanes_are_being_started_is_cleaned_up_once_they_
         r#"#!/bin/sh
 case "$*" in *" enable "*)
     touch '{starting}'
-    until [ -e '{killed}' ]; do sleep 0.05; done
+    killed='{killed}'
+    {waits}
     sleep {long_enough_for_a_cleanup_that_does_not_wait}
 esac
 echo "$*" >>'{calls}'
@@ -272,10 +261,12 @@ exec '{systemctl}' "$@"
 "#,
         starting = starting.display(),
         killed = killed.display(),
+        waits =
+            test_services::wait_in_sh!(until r#"[ -e "$killed" ]"#, "the rehearsal to be killed"),
         calls = calls.display(),
         systemctl = on_path("systemctl").display(),
     );
-    let mut command = Command::new(FACTORY)
+    let mut command = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--session-time", "1h", "--time-limit", "1h"])
         .current_dir(around.path())
         .env("TMPDIR", &temporary)
@@ -314,12 +305,13 @@ case "$*" in "clone -q "*/landed) ;; *) exec '{git}' "$@" ;; esac
 '{git}' "$@" || exit
 merged() {{ '{git}' -C "$1" rev-list --count --merges --first-parent main; }}
 merged "$4" >'{held}'
-until [ "$(merged "$3")" -ge 2 ]; do sleep 0.05; done
+{waits}
 "#,
         git = on_path("git").display(),
         held = held.display(),
+        waits = test_services::wait_in_sh!(until r#"[ "$(merged "$3")" -ge 2 ]"#, "the second change to be merged"),
     );
-    let ran = Command::new(FACTORY)
+    let ran = command_in_world(FACTORY, around.path())
         .args(["rehearse", "--lanes", "1", "--changes", "2"])
         .args(["--time-limit", "1ms"])
         .current_dir(around.path())

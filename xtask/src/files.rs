@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -5,7 +6,22 @@ use std::process::{Command, Output, Stdio};
 
 use anyhow::bail;
 
+const LISTS_FILES: &str = "ls-files";
+
+thread_local! {
+    static COMMITS_WERE_READ: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn and_whether_it_read_commits<T>(run: impl FnOnce() -> T) -> (T, bool) {
+    COMMITS_WERE_READ.set(false);
+    let ran = run();
+    (ran, COMMITS_WERE_READ.get())
+}
+
 pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Output> {
+    if args.first() != Some(&LISTS_FILES) {
+        COMMITS_WERE_READ.set(true);
+    }
     Ok(crate::start(
         Command::new("git")
             .args(args)
@@ -35,7 +51,7 @@ pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBu
     let listed = read_git(
         root,
         &[
-            "ls-files",
+            LISTS_FILES,
             "--cached",
             "--others",
             "--exclude-standard",
@@ -86,6 +102,41 @@ pub mod tests {
         Ok(())
     }
 
+    pub struct Checkout(tempfile::TempDir);
+
+    impl Checkout {
+        pub fn on_main(files: &[(&str, &str)]) -> Checkout {
+            let checkout = Checkout(tempfile::tempdir().unwrap());
+            checkout.git(&["init", "-q", "-b", "main"]);
+            checkout.git(&["config", "user.name", "Test"]);
+            checkout.git(&["config", "user.email", "test@example.com"]);
+            for (relative, text) in files {
+                checkout.put(relative, text);
+            }
+            checkout.commit();
+            checkout
+        }
+
+        pub fn root(&self) -> &Path {
+            self.0.path()
+        }
+
+        pub fn git(&self, args: &[&str]) {
+            git(self.root(), args).unwrap();
+        }
+
+        pub fn put(&self, relative: &str, text: &str) {
+            let path = self.root().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        pub fn commit(&self) {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", "work"]);
+        }
+    }
+
     #[test]
     fn lists_tracked_and_new_files_but_not_ignored_ones() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -94,7 +145,7 @@ pub mod tests {
         fs::write(root.join(".gitignore"), "private/\ntarget\n")?;
         for path in [
             "AGENTS.md",
-            "docs/decisions.md",
+            "docs/harness.md",
             "notes.md",
             "private/names.md",
             "target/doc.md",
@@ -106,7 +157,7 @@ pub mod tests {
             }
             fs::write(path, "x")?;
         }
-        git(root, &["add", "AGENTS.md", "docs/decisions.md"])?;
+        git(root, &["add", "AGENTS.md", "docs/harness.md"])?;
         let found: Vec<PathBuf> = with_extension(root, "md")?
             .into_iter()
             .map(|path| path.strip_prefix(root).map(Path::to_path_buf))
@@ -115,7 +166,7 @@ pub mod tests {
             found,
             vec![
                 PathBuf::from("AGENTS.md"),
-                PathBuf::from("docs/decisions.md"),
+                PathBuf::from("docs/harness.md"),
                 PathBuf::from("notes.md"),
             ]
         );

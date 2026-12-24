@@ -377,7 +377,7 @@ pub struct RanBytes {
     pub stderr: Vec<u8>,
 }
 
-fn ran_bytes(
+pub(crate) fn ran_bytes(
     program: &Path,
     dir: &Path,
     args: &[&str],
@@ -385,12 +385,25 @@ fn ran_bytes(
     env: &[(&str, &str)],
     input: Option<&[u8]>,
 ) -> Result<RanBytes, ToolError> {
-    let shown = args.join(" ");
-    let name = program.display().to_string();
-    let mut child = Command::new(program)
-        .args(args)
+    let mut command = Command::new(program);
+    command.args(args).envs(env.iter().copied());
+    ran_command(command, dir, limit, input)
+}
+
+pub(crate) fn ran_command(
+    mut command: Command,
+    dir: &Path,
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> Result<RanBytes, ToolError> {
+    let shown = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let name = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
         .current_dir(dir)
-        .envs(env.iter().copied())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {

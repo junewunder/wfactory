@@ -9,15 +9,16 @@ use serde::Deserialize;
 use store::Store;
 use tracker::{LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
 
-use crate::issues::{issue_key, issue_of_key};
+use crate::issue_titles::Titles;
+use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
 use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
-use crate::{FRESH_ISSUES_ENV, ISSUE_LIST_LIMIT, Issue, Issues, Listing, Take, TakeFailed, Took};
+use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
 pub const TITLE_LEFT_OUT: &str =
     "title left out: another account wrote the issue or edited it last";
 pub const TITLE_UNKNOWN: &str =
     "title left out: wf could not tell who wrote the issue, and its log says why";
-const ASKED_AT_ONCE: usize = 100;
+pub(crate) const ASKED_AT_ONCE: usize = 100;
 
 pub fn issue_order(priority: i64, number: u64) -> (Reverse<i64>, u64) {
     (Reverse(priority), number)
@@ -62,9 +63,18 @@ fn queued_priorities(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>
         .collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub branch: String,
+    pub issue: u64,
+    pub issue_title: Option<String>,
+}
+
 pub struct ListedIssues<'a> {
     pub repo: &'a str,
     pub open: &'a [Issue],
+    pub pull_requests: &'a [OpenPullRequest],
     pub takeable: &'a BTreeSet<u64>,
     pub checkout: &'a Path,
     pub state_dir: &'a Path,
@@ -82,11 +92,15 @@ pub struct IssueQueue {
     pub holds: Option<HoldsFn>,
 }
 
+#[derive(Default)]
 pub struct IssueListing {
     pub open: Vec<Issue>,
+    pub pull_requests: Vec<OpenPullRequest>,
     pub graph: BTreeMap<u64, BTreeSet<u64>>,
     pub holds: BTreeMap<u64, Vec<String>>,
     pub factory_holds: BTreeMap<u64, String>,
+    pub holds_failed: bool,
+    pub complete: bool,
 }
 
 impl IssueListing {
@@ -99,11 +113,15 @@ impl IssueListing {
     fn extend(&mut self, more: Self) {
         let Self {
             open,
+            pull_requests,
             graph,
             holds,
             factory_holds,
+            holds_failed: _,
+            complete: _,
         } = more;
         self.open.extend(open);
+        self.pull_requests.extend(pull_requests);
         self.graph.extend(graph);
         self.holds.extend(holds);
         self.factory_holds.extend(factory_holds);
@@ -132,14 +150,39 @@ struct Links {
     nodes: Vec<Blocker>,
 }
 
+#[derive(Default, Deserialize)]
+struct Closing {
+    nodes: Vec<Option<ClosingPullRequest>>,
+}
+
 #[derive(Deserialize)]
-struct Record {
+#[serde(rename_all = "camelCase")]
+struct ClosingPullRequest {
+    number: u64,
+    state: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+    repository: Repository,
+}
+
+impl ClosingPullRequest {
+    fn is_open_in(&self, repo: &str) -> bool {
+        self.state == "OPEN"
+            && !self.is_cross_repository
+            && self.repository.name.eq_ignore_ascii_case(repo)
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Record {
     #[serde(flatten)]
-    issue: Issue,
+    pub(crate) issue: Issue,
+    #[serde(default, rename = "closedByPullRequestsReferences")]
+    closing: Closing,
     #[serde(rename = "blockedBy")]
     links: Links,
     #[serde(skip)]
-    trusted: bool,
+    pub(crate) trusted: bool,
 }
 
 fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, TakeFailed> {
@@ -169,17 +212,23 @@ fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, Tak
         .collect()
 }
 
-fn records(issues: &Issues, batch: &[u64], fresh: bool) -> Result<Vec<Record>, TakeFailed> {
+pub(crate) fn records(
+    issues: &Issues,
+    batch: &[u64],
+    fresh: bool,
+) -> Result<Vec<Record>, TakeFailed> {
+    let asked_at = issues.gh.clock.now();
     let (owner, name) = issues
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
-        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}}}} "
+        blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
+        closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
     )).collect();
     let query = format!(
-        "query=query($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
+        "query=query IssueRecords($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{{fields}}}}}"
     );
     let owner = format!("owner={owner}");
     let name = format!("name={name}");
@@ -190,23 +239,12 @@ fn records(issues: &Issues, batch: &[u64], fresh: bool) -> Result<Vec<Record>, T
     let raw = issues
         .gh
         .impatient()
+        .asking_about("issue", batch.iter().copied())
         .run(&issues.dir, &args)
         .map_err(crate::Error::from)?;
-    parse(&raw, batch, issues.gh.words_from)
-}
-
-fn trusted_among(issues: &Issues, listed: &[Issue]) -> Result<BTreeSet<u64>, TakeFailed> {
-    let mut numbers: Vec<_> = listed.iter().map(|issue| issue.number).collect();
-    numbers.sort_unstable();
-    let mut trusted = BTreeSet::new();
-    for batch in numbers.chunks(ASKED_AT_ONCE) {
-        let read = records(issues, batch, false)?.into_iter();
-        trusted.extend(
-            read.filter(|record| record.trusted)
-                .map(|record| record.issue.number),
-        );
-    }
-    Ok(trusted)
+    let read = parse(&raw, batch, issues.gh.words_from)?;
+    Titles::of(issues).share(asked_at, &read);
+    Ok(read)
 }
 
 impl IssueQueue {
@@ -215,7 +253,7 @@ impl IssueQueue {
     }
 
     pub fn search(&self) -> String {
-        format!("label:{} sort:created-asc", self.label)
+        format!("label:{}", self.label)
     }
 
     pub fn listing(
@@ -224,10 +262,20 @@ impl IssueQueue {
         store: &Store,
         now: Timestamp,
     ) -> Result<IssueListing, TakeFailed> {
-        let mut listing = self.read(issues, &self.numbers(issues)?, false)?;
+        let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
+        let mut listing = IssueListing::default();
+        while let Some(page) = pages.next()? {
+            listing.extend(self.read(issues, &numbers_in_order(&page.issues), false)?);
+        }
+        listing.complete = pages.complete();
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
-        for (number, why) in self.held_by_factory(issues, store, &listing.open, &takeable)? {
-            listing.factory_holds.entry(number).or_insert(why);
+        match self.held_by_factory(issues, store, &listing, &takeable)? {
+            Some(held) => {
+                for (number, why) in held {
+                    listing.factory_holds.entry(number).or_insert(why);
+                }
+            }
+            None => listing.holds_failed = true,
         }
         Ok(listing)
     }
@@ -259,59 +307,26 @@ impl IssueQueue {
         Ok(takeable)
     }
 
-    fn numbers(&self, issues: &Issues) -> Result<Vec<u64>, TakeFailed> {
-        let mut numbers: Vec<_> = issues
-            .list(&self.search())?
-            .iter()
-            .map(|i| i.number)
-            .collect();
-        numbers.sort_unstable();
-        Ok(numbers)
-    }
-
-    fn listing_by_priority(
-        &self,
-        issues: &Issues,
-        priorities: &BTreeMap<u64, i64>,
-    ) -> Result<IssueListing, TakeFailed> {
-        let numbers = self.numbers(issues)?;
-        let mut listing = self.read(issues, &numbers, false)?;
-        if numbers.len() >= ISSUE_LIST_LIMIT as usize {
-            let past_the_limit: Vec<u64> = priorities
-                .iter()
-                .filter(|(number, priority)| **priority > 0 && !numbers.contains(number))
-                .map(|(number, _)| *number)
-                .collect();
-            self.read_each_it_can(issues, &past_the_limit, &mut listing)?;
-        }
-        listing.open.sort_by_key(|issue| {
-            let priority = priorities.get(&issue.number).copied().unwrap_or_default();
-            issue_order(priority, issue.number)
-        });
-        Ok(listing)
-    }
-
     pub fn listed_to_show(
         &self,
         issues: &Issues,
         kept: SignedDuration,
     ) -> Result<Listing, crate::Error> {
-        let mut listing = issues.listed_within(&self.search(), kept)?;
+        let mut listing = issues.oldest_first(&self.search(), kept).into_listing()?;
+        for issue in &mut listing.issues {
+            issue.body.clear();
+        }
         if issues.gh.words_from == WordsFrom::Everyone {
             return Ok(listing);
         }
-        let (trusted, left_out) = match trusted_among(issues, &listing.issues) {
-            Ok(trusted) => (trusted, TITLE_LEFT_OUT),
-            Err(error) => {
-                tracing::warn!(name: "issues.writers_unknown", repo = issues.repo(), why = %error, "issues.writers_unknown");
-                (BTreeSet::new(), TITLE_UNKNOWN)
-            }
-        };
+        let numbers = numbers_in_order(&listing.issues);
+        let mut titles = Titles::of(issues).among(&numbers, kept);
         for issue in &mut listing.issues {
-            if !trusted.contains(&issue.number) {
-                issue.title = left_out.to_owned();
-                issue.body.clear();
-            }
+            issue.title = match titles.remove(&issue.number) {
+                Some(Some(title)) => title,
+                Some(None) => TITLE_LEFT_OUT.to_owned(),
+                None => TITLE_UNKNOWN.to_owned(),
+            };
         }
         Ok(listing)
     }
@@ -344,16 +359,18 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         store: &Store,
-        open: &[Issue],
+        listing: &IssueListing,
         takeable: &BTreeSet<u64>,
-    ) -> Result<BTreeMap<u64, String>, TakeFailed> {
+    ) -> Result<Option<BTreeMap<u64, String>>, TakeFailed> {
+        let open = &listing.open;
         let Some(holds) = self.holds else {
-            return Ok(BTreeMap::new());
+            return Ok(Some(BTreeMap::new()));
         };
         let read_only = store.read_only().map_err(tracker::Error::from)?;
         let listed = ListedIssues {
             repo: issues.repo(),
             open,
+            pull_requests: &listing.pull_requests,
             takeable,
             checkout: &issues.dir,
             state_dir: store.state_dir(),
@@ -362,7 +379,7 @@ impl IssueQueue {
         match holds(&listed) {
             Ok(mut held) => {
                 held.retain(|number, _| open.iter().any(|issue| issue.number == *number));
-                Ok(held)
+                Ok(Some(held))
             }
             Err(why) => {
                 tracing::warn!(
@@ -372,7 +389,7 @@ impl IssueQueue {
                     why,
                     "issue.holds_failed"
                 );
-                Ok(BTreeMap::new())
+                Ok(None)
             }
         }
     }
@@ -383,16 +400,12 @@ impl IssueQueue {
         numbers: &[u64],
         fresh: bool,
     ) -> Result<IssueListing, TakeFailed> {
-        let mut listing = IssueListing {
-            open: Vec::new(),
-            graph: BTreeMap::new(),
-            holds: BTreeMap::new(),
-            factory_holds: BTreeMap::new(),
-        };
+        let mut listing = IssueListing::default();
         for batch in numbers.chunks(ASKED_AT_ONCE) {
             for record in records(issues, batch, fresh)? {
                 let Record {
                     issue,
+                    closing,
                     links,
                     trusted,
                 } = record;
@@ -414,6 +427,19 @@ impl IssueQueue {
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned());
                 }
+                listing.pull_requests.extend(
+                    closing
+                        .nodes
+                        .into_iter()
+                        .flatten()
+                        .filter(|pull_request| pull_request.is_open_in(issues.repo()))
+                        .map(|pull_request| OpenPullRequest {
+                            number: pull_request.number,
+                            branch: pull_request.head_ref_name,
+                            issue: n,
+                            issue_title: trusted.then(|| issue.title.clone()),
+                        }),
+                );
                 let needs = listing.graph.entry(n).or_default();
                 let mut extra = self
                     .prerequisites
@@ -507,31 +533,53 @@ impl IssueQueue {
             return Ok(or_only_other_labels(took, under_other_labels));
         }
         let priorities = queued_priorities(take.store, &repo)?;
-        let listing = self.listing_by_priority(&issues, &priorities)?;
-        let mut untried = self.takeable(&issues, take.store, &listing, take.labels, take.now)?;
+        let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
+        let mut listing = IssueListing::default();
+        let mut untried = BTreeSet::new();
         let mut tried = BTreeSet::new();
         let mut under_other_labels = 0;
-        loop {
-            let held = self.held_by_factory(&issues, take.store, &listing.open, &untried)?;
-            let candidates: Vec<Issue> = listing
-                .open
-                .iter()
-                .filter(|issue| {
-                    listing.waits_on_nothing(issue.number)
-                        && !held.contains_key(&issue.number)
-                        && !tried.contains(&issue.number)
-                })
-                .cloned()
-                .collect();
-            let took = self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
-            if took != Took::Nothing(Wait::Empty) {
-                return Ok(took);
+        while let Some(page) = pages.next()? {
+            let mut numbers = numbers_in_order(&page.issues);
+            numbers.retain(|number| !listing.graph.contains_key(number));
+            let mut more = self.read(&issues, &numbers, false)?;
+            if pages.on_the_first() && !pages.complete() {
+                let past_the_page: Vec<u64> = priorities
+                    .iter()
+                    .filter(|(number, priority)| **priority > 0 && !numbers.contains(number))
+                    .map(|(number, _)| *number)
+                    .collect();
+                self.read_each_it_can(&issues, &past_the_page, &mut more)?;
             }
-            tried.extend(candidates.iter().map(|issue| issue.number));
-            let before = untried.len();
-            untried.retain(|number| !tried.contains(number));
-            if untried.is_empty() || untried.len() == before {
-                break;
+            untried.extend(self.takeable(&issues, take.store, &more, take.labels, take.now)?);
+            listing.extend(more);
+            listing.open.sort_by_key(|issue| {
+                let priority = priorities.get(&issue.number).copied().unwrap_or_default();
+                issue_order(priority, issue.number)
+            });
+            loop {
+                let held = self
+                    .held_by_factory(&issues, take.store, &listing, &untried)?
+                    .unwrap_or_default();
+                let candidates: Vec<Issue> = listing
+                    .open
+                    .iter()
+                    .filter(|issue| {
+                        listing.waits_on_nothing(issue.number)
+                            && !held.contains_key(&issue.number)
+                            && !tried.contains(&issue.number)
+                    })
+                    .cloned()
+                    .collect();
+                let took = self.take_among(take, &issues, &candidates, &mut under_other_labels)?;
+                if took != Took::Nothing(Wait::Empty) {
+                    return Ok(took);
+                }
+                tried.extend(candidates.iter().map(|issue| issue.number));
+                let before = untried.len();
+                untried.retain(|number| !tried.contains(number));
+                if untried.is_empty() || untried.len() == before {
+                    break;
+                }
             }
         }
         take.listed.other += u32::try_from(untried.len()).unwrap_or(u32::MAX);
@@ -577,6 +625,12 @@ impl IssueQueue {
         }
         Ok((offered, under_other_labels))
     }
+}
+
+fn numbers_in_order(issues: &[Issue]) -> Vec<u64> {
+    let mut numbers: Vec<u64> = issues.iter().map(|issue| issue.number).collect();
+    numbers.sort_unstable();
+    numbers
 }
 
 fn or_only_other_labels(took: Took, queued: u32) -> Took {

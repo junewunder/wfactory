@@ -875,7 +875,10 @@ CREATE TABLE draft_close (
 PRAGMA user_version = 35;
 ";
 
-#[cfg(any(test, feature = "older-stores"))]
+pub fn schema_with(migration: &str) -> Result<i64, Error> {
+    Ok(version_after(up_to(migration)?))
+}
+
 fn up_to(last: &str) -> Result<&'static [Migration], Error> {
     let at = MIGRATIONS
         .iter()
@@ -971,10 +974,12 @@ pub fn open_after(
     loop {
         match open_once(path, id_if_new, open_run, before) {
             Err(Error::Sqlite(error))
-                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && tried < tries =>
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && tried < tries
+                    && !os::has_waited_long_enough() =>
             {
                 tried += 1;
-                std::thread::sleep(OPEN_RETRY);
+                os::wait_while_busy(OPEN_RETRY);
             }
             opened => return opened,
         }
@@ -1241,6 +1246,167 @@ CREATE TABLE flaky_test (
 ",
         then: None,
     },
+    Migration {
+        name: "session_check_call",
+        sql: "
+CREATE TABLE session_check_call (
+  id INTEGER PRIMARY KEY,
+  effect INTEGER NOT NULL REFERENCES effect(id),
+  started_at INTEGER NOT NULL,
+  until INTEGER NOT NULL CHECK (until >= started_at)
+) STRICT;
+CREATE INDEX session_check_call_of_session ON session_check_call(effect);
+CREATE TRIGGER session_check_call_keeps_its_start BEFORE UPDATE OF effect, started_at ON session_check_call
+BEGIN
+  SELECT RAISE(ABORT, 'a call for a check keeps its session and its start: only until moves, once the call has answered');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "made_like",
+        sql: "
+CREATE TABLE made_like (
+  unit INTEGER PRIMARY KEY REFERENCES unit(id),
+  earlier INTEGER NOT NULL REFERENCES unit(id) CHECK (earlier != unit)
+) STRICT;
+CREATE INDEX made_like_earlier ON made_like(earlier);
+",
+        then: None,
+    },
+    Migration {
+        name: "undoes",
+        sql: "
+CREATE TABLE undoes (
+  unit INTEGER PRIMARY KEY REFERENCES unit(id),
+  undone INTEGER NOT NULL REFERENCES unit(id) CHECK (undone != unit)
+) STRICT;
+CREATE INDEX undoes_undone ON undoes(undone);
+",
+        then: None,
+    },
+    Migration {
+        name: "run_environment",
+        sql: "
+ALTER TABLE run ADD COLUMN environment TEXT
+  CHECK (environment IS NULL OR (length(environment) = 64 AND environment NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE run ADD COLUMN environment_at INTEGER
+  CHECK ((environment IS NULL) = (environment_at IS NULL) AND (environment_at IS NULL OR environment_at >= started_at));
+",
+        then: None,
+    },
+    Migration {
+        name: "opened_session",
+        sql: "
+CREATE TABLE opened_session (
+  id INTEGER PRIMARY KEY,
+  app TEXT NOT NULL CHECK (length(app) > 0),
+  session TEXT NOT NULL CHECK (length(session) > 0),
+  thread TEXT CHECK (thread IS NULL OR length(thread) > 0),
+  checkout TEXT NOT NULL CHECK (length(checkout) > 0),
+  state TEXT NOT NULL,
+  reached_by TEXT NOT NULL CHECK (reached_by IN ('hooks', 'tools', 'both')),
+  started_at INTEGER NOT NULL,
+  seen_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK ((ended_at IS NOT NULL) = (state = 'ended')),
+  pid INTEGER,
+  process_started INTEGER CHECK ((process_started IS NULL) = (pid IS NULL)),
+  UNIQUE (app, session)
+) STRICT;
+CREATE INDEX opened_session_open ON opened_session(pid) WHERE state = 'open';
+CREATE TRIGGER opened_session_keeps_who_it_is BEFORE UPDATE OF id, app, session, started_at ON opened_session
+BEGIN
+  SELECT RAISE(ABORT, 'an opened session keeps its app, its id there and its start: a session with another id is a new row');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "owner_check_run",
+        sql: "
+CREATE TABLE owner_check_run (
+  job INTEGER PRIMARY KEY REFERENCES job(id),
+  session TEXT NOT NULL CHECK (length(session) > 0),
+  check_name TEXT NOT NULL CHECK (length(check_name) > 0),
+  command TEXT NOT NULL CHECK (json_valid(command) AND json_type(command) = 'array'),
+  time_limit_ms INTEGER NOT NULL CHECK (time_limit_ms > 0),
+  memory_max INTEGER CHECK (memory_max IS NULL OR memory_max > 0),
+  started_on TEXT CHECK (started_on IS NULL OR length(started_on) >= 40),
+  verdict TEXT CHECK (verdict IS NULL OR verdict IN ('pass', 'fail', 'no_verdict')),
+  ended_on TEXT CHECK (ended_on IS NULL OR (verdict IS NOT NULL AND length(ended_on) >= 40))
+) STRICT;
+CREATE INDEX owner_check_run_on_files ON owner_check_run(started_on, check_name) WHERE started_on IS NOT NULL;
+CREATE TRIGGER owner_check_run_keeps_its_start BEFORE UPDATE OF job, session, check_name, command, time_limit_ms, memory_max, started_on ON owner_check_run
+BEGIN
+  SELECT RAISE(ABORT, 'a check run keeps what it was started as: a new run is a new row');
+END;
+CREATE TRIGGER owner_check_run_ends_once BEFORE UPDATE OF verdict, ended_on ON owner_check_run
+WHEN OLD.verdict IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a check run ends once: its verdict and the files it ended on are never rewritten');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "job_memory_held",
+        sql: "ALTER TABLE job_memory ADD COLUMN held INTEGER CHECK (held IS NULL OR held >= 0);",
+        then: None,
+    },
+    Migration {
+        name: "job_folder_wait",
+        sql: "
+CREATE TABLE job_folder_wait (
+  id INTEGER PRIMARY KEY,
+  job INTEGER NOT NULL REFERENCES job(id),
+  folder TEXT NOT NULL CHECK (length(folder) > 0),
+  held_by TEXT NOT NULL CHECK (length(held_by) > 0),
+  holder INTEGER REFERENCES job(id) CHECK (holder IS NULL OR holder != job),
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at)
+) STRICT;
+CREATE INDEX job_folder_wait_of_job ON job_folder_wait(job);
+CREATE UNIQUE INDEX job_folder_wait_one_open ON job_folder_wait(job) WHERE ended_at IS NULL;
+CREATE TRIGGER job_folder_wait_ends_once BEFORE UPDATE ON job_folder_wait
+  WHEN OLD.ended_at IS NOT NULL OR NEW.job != OLD.job OR NEW.started_at != OLD.started_at
+BEGIN
+  SELECT RAISE(ABORT, 'a wait for a build folder keeps its job and its start, and ends once: a job that waits again gets a new row');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "first_look",
+        sql: "
+CREATE TABLE first_look (
+  id INTEGER PRIMARY KEY,
+  opened_session INTEGER NOT NULL REFERENCES opened_session(id),
+  work_tree TEXT NOT NULL CHECK (length(work_tree) > 0),
+  head TEXT CHECK (head IS NULL OR length(head) > 0),
+  looked_at INTEGER NOT NULL,
+  may_miss_some INTEGER NOT NULL CHECK (may_miss_some IN (0, 1)),
+  UNIQUE (opened_session, work_tree)
+) STRICT;
+CREATE TABLE found_changed (
+  first_look INTEGER NOT NULL REFERENCES first_look(id),
+  path BLOB NOT NULL CHECK (length(path) > 0),
+  staged INTEGER NOT NULL CHECK (staged IN (0, 1)),
+  untracked INTEGER NOT NULL CHECK (untracked IN (0, 1)),
+  deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+  blob TEXT CHECK (blob IS NULL OR (length(blob) > 0 AND deleted = 0)),
+  PRIMARY KEY (first_look, path)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER first_look_is_kept BEFORE UPDATE ON first_look
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+CREATE TRIGGER found_changed_is_kept BEFORE UPDATE ON found_changed
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -1441,7 +1607,7 @@ fn migrate_after(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
             params![
                 SCHEMA_REV_KEY,
-                format!("{supported}:{}", crate::WFACTORY_REV)
+                format!("{supported}:{}", crate::wfactory_rev())
             ],
         )?;
     }
@@ -1449,7 +1615,7 @@ fn migrate_after(
     tx.commit()?;
     let migrated = found > 0 && !applied.is_empty();
     if migrated {
-        tracing::info!(name: "store.migrated", from = found, to = supported, applied = applied.join(", "), revision = crate::WFACTORY_REV, "store.migrated");
+        tracing::info!(name: "store.migrated", from = found, to = supported, applied = applied.join(", "), revision = crate::wfactory_rev(), "store.migrated");
     }
     Ok((id, migrated))
 }
@@ -1787,6 +1953,37 @@ mod tests {
     }
 
     #[test]
+    fn a_store_that_ran_the_first_of_two_migrations_takes_the_second_when_a_merge_brings_it() {
+        const LAMP: Migration = Migration {
+            name: "lamp",
+            sql: "CREATE TABLE lamp (id INTEGER PRIMARY KEY) STRICT;",
+            then: None,
+        };
+        let id = Uuid::from_u128(8);
+        let latest = MIGRATIONS.last().unwrap().name;
+        for (lands_first, lands_second) in [(GADGET, LAMP), (LAMP, GADGET)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut one = file_as_of(&dir.path().join("one.db"), latest);
+            let mut neither = file_as_of(&dir.path().join("neither.db"), latest);
+            let alone = [MIGRATIONS, &[lands_first]].concat();
+            let merged = [MIGRATIONS, &[lands_first, lands_second]].concat();
+            migrate(&mut one, id, &alone, OpenRun::KeepsItsSchema).unwrap();
+            for conn in [&mut one, &mut neither] {
+                assert!(
+                    migrate(conn, id, &merged, OpenRun::KeepsItsSchema)
+                        .unwrap()
+                        .1
+                );
+                assert_eq!(user_version(conn), VERSION + 2);
+            }
+            assert_eq!(schema(&one), schema(&neither));
+            for table in ["gadget", "lamp"] {
+                assert!(schema(&one).iter().any(|(_, name, _, _)| name == table));
+            }
+        }
+    }
+
+    #[test]
     fn a_file_rewritten_as_of_an_older_migration_has_its_schema_and_keeps_the_rows_it_can_hold() {
         let (dir, conn) = fresh();
         conn.execute_batch(
@@ -1828,6 +2025,8 @@ mod tests {
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_units() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        crate::Revision::of_wf(rev).names_this_program();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = file_as_of(&path, "first_tables");
@@ -1846,10 +2045,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(
-            recorded(&conn),
-            format!("{VERSION}:{}", crate::WFACTORY_REV)
-        );
+        assert_eq!(recorded(&conn), format!("{VERSION}:{rev}"));
         conn.execute(
             "UPDATE meta SET value = 'keep' WHERE key = ?1",
             [super::SCHEMA_REV_KEY],
@@ -3105,6 +3301,45 @@ mod tests {
     }
 
     #[test]
+    fn an_older_file_keeps_its_run_with_no_environment_and_a_run_names_a_digest_with_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = file_as_of(&path, "undoes");
+        old.execute(
+            "INSERT INTO run (started_at, upped_at, lanes, grace_ms) VALUES (10, 10, 2, 0)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let kept: (i64, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT lanes, environment, environment_at FROM run",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, (2, None, None));
+        let digest = "ab".repeat(32);
+        for malformed in [
+            format!("environment = '{digest}', environment_at = NULL"),
+            String::from("environment = NULL, environment_at = 11"),
+            format!("environment = '{digest}', environment_at = 9"),
+            String::from("environment = 'PATH=/usr/bin', environment_at = 11"),
+        ] {
+            assert!(
+                refused(&conn, &format!("UPDATE run SET {malformed}")).contains("CHECK"),
+                "{malformed}"
+            );
+        }
+        conn.execute(
+            "UPDATE run SET environment = ?1, environment_at = 11",
+            params![digest],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn a_file_at_version_30_keeps_its_probes_and_gains_why_one_is_not_met_yet() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
@@ -3427,6 +3662,75 @@ mod tests {
             kept,
             (3, 0),
             "only retry a close wf tried and could not finish"
+        );
+    }
+
+    #[test]
+    fn a_job_has_one_open_wait_for_a_build_folder_and_a_wait_ends_once() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('waits', 'running', '{}', 0);
+             INSERT INTO job_folder_wait (job, folder, held_by, started_at) VALUES (1, '/t', 'process 5', 5);",
+        )
+        .unwrap();
+        let again = "INSERT INTO job_folder_wait (job, folder, held_by, started_at) VALUES (1, '/t', 'process 6', 9)";
+        assert!(refused(&conn, again).contains("UNIQUE"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET ended_at = 4").contains("CHECK"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET holder = 1").contains("CHECK"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET started_at = 1").contains("ends once"));
+        conn.execute("UPDATE job_folder_wait SET ended_at = 8", [])
+            .unwrap();
+        assert!(refused(&conn, "UPDATE job_folder_wait SET ended_at = 9").contains("ends once"));
+        conn.execute(again, []).unwrap();
+    }
+
+    #[test]
+    fn a_call_for_a_check_keeps_its_start_and_never_ends_before_it() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0);
+             INSERT INTO session_check_call (effect, started_at, until) VALUES (1, 5, 9);
+             UPDATE session_check_call SET until = 7;",
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE session_check_call SET started_at = 1")
+                .contains("keeps its session and its start")
+        );
+        assert!(refused(&conn, "UPDATE session_check_call SET until = 4").contains("CHECK"));
+    }
+
+    #[test]
+    fn an_owners_check_run_keeps_its_start_and_ends_once() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('check', 'running', '{}', 0);
+             INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, started_on)
+             VALUES (1, 'a session', 'tests', '[\"cargo\",\"test\"]', 60000, printf('%040d', 1));",
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE owner_check_run SET started_on = printf('%040d', 2)"
+            )
+            .contains("keeps what it was started as")
+        );
+        assert!(
+            refused(
+                &conn,
+                "UPDATE owner_check_run SET ended_on = printf('%040d', 1)"
+            )
+            .contains("CHECK"),
+            "files it ended on without a verdict"
+        );
+        conn.execute(
+            "UPDATE owner_check_run SET verdict = 'fail', ended_on = printf('%040d', 2)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE owner_check_run SET verdict = 'pass'").contains("ends once")
         );
     }
 

@@ -14,10 +14,14 @@ use tracker::{LaneWaitId, LaneWaits, RoomWait, Tracker, WaitsOn};
 use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::files_copy::FilesCopy;
 use crate::give_back::give_back_builds_for_room;
 use crate::missing_program::pause_of_program;
+use crate::plan_try::{pause_unless_it_tries, tries_as};
 use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
+use crate::session_time::{CheckTime, check_spans, session_past_its_limit};
+use crate::start::StopAndWait;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
@@ -29,6 +33,7 @@ pub struct Launch<'r> {
     pub memory_max: Option<u64>,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
+    pub merge_check: bool,
     pub sandbox: Option<os::Sandbox>,
 }
 
@@ -38,15 +43,22 @@ pub(crate) struct Watch<'w> {
     pub effect: i64,
     pub checks: &'w [RunCheck],
     pub starts: &'w [Run],
+    pub whole_limit: SignedDuration,
     pub silent_after: SignedDuration,
     pub resumed: bool,
 }
 
 pub struct Waited {
     pub job: Job,
-    pub timed_out: bool,
+    pub past_limit: Option<SignedDuration>,
     pub silent: bool,
     pub unreachable: Option<String>,
+}
+
+impl Waited {
+    pub fn timed_out(&self) -> bool {
+        self.past_limit.is_some()
+    }
 }
 
 const RECONNECTING_FOR: SignedDuration = SignedDuration::from_mins(5);
@@ -80,6 +92,7 @@ struct Hearing {
     open_calls: BTreeSet<String>,
     quiet: Stopwatch,
     rate_limits: RateLimits,
+    used_a_tool: bool,
     live_from: Option<u64>,
     reconnecting: Option<Reconnecting>,
 }
@@ -92,6 +105,7 @@ impl Hearing {
             open_calls: BTreeSet::new(),
             quiet: Stopwatch::start(clock),
             rate_limits: RateLimits::default(),
+            used_a_tool: false,
             live_from: None,
             reconnecting: None,
         }
@@ -128,6 +142,7 @@ impl Hearing {
             line_end += line.len() as u64;
             let line = String::from_utf8_lossy(&line);
             worker.hear(&line, &mut self.open_calls);
+            self.used_a_tool |= !self.open_calls.is_empty();
             match worker.provider_link(&line) {
                 Some(ProviderLink::Reconnecting(words)) => {
                     let before = self.reconnecting.take();
@@ -201,6 +216,10 @@ impl Cx<'_> {
         }
     }
 
+    pub(crate) fn lands_for_every_lane(&self) -> bool {
+        matches!(self.fence, crate::Fence::Candidate(_))
+    }
+
     pub(crate) fn launch(&mut self, seq: u32, launch: Launch<'_>) -> Result<Job, Stop> {
         self.launch_within(seq, launch, None, None, None)
     }
@@ -222,6 +241,7 @@ impl Cx<'_> {
         let mut env = self.passed_env.clone();
         env.extend(launch.env);
         let request = Request {
+            merge_check: launch.merge_check,
             sandbox: launch.sandbox,
             command: launch.command,
             dir: launch.dir.to_path_buf(),
@@ -272,7 +292,8 @@ impl Cx<'_> {
                         wait.leave(&stop.to_string(), self.clock.now());
                         break Err(stop);
                     }
-                    self.clock.sleep(self.settings.room_poll.min(MAX_ROOM_POLL));
+                    self.clock
+                        .sleep(wait.asks_again_in(self.settings.room_poll.min(MAX_ROOM_POLL)));
                 }
                 Err(other) => break Err(Error::from(other).into()),
             }
@@ -336,10 +357,21 @@ impl Cx<'_> {
         time_limit: SignedDuration,
         session: Option<Watch<'_>>,
     ) -> Result<Waited, Stop> {
+        self.wait_leaving_out(id, time_limit, session, &|_, _| SignedDuration::ZERO)
+    }
+
+    pub(crate) fn wait_leaving_out(
+        &mut self,
+        id: JobId,
+        time_limit: SignedDuration,
+        session: Option<Watch<'_>>,
+        no_working_time: &dyn Fn(Timestamp, Timestamp) -> SignedDuration,
+    ) -> Result<Waited, Stop> {
         let mut asked = false;
-        let mut timed_out = false;
+        let mut past_limit: Option<SignedDuration> = None;
         let mut silent = false;
         let mut ran: Option<Stopwatch> = None;
+        let mut check_time: Option<CheckTime> = None;
         let mut since_submitted: Option<Stopwatch> = None;
         let mut runs_ran: BTreeMap<JobId, Stopwatch> = BTreeMap::new();
         let mut hearing = Hearing::start(self.clock);
@@ -349,19 +381,19 @@ impl Cx<'_> {
                 .observe(id, now)
                 .map_err(Error::from)?;
             if job.state.is_final() {
-                timed_out = timed_out
-                    || jobs::stopped_past_limit(self.store.sql()?, id)
-                        .map_err(Error::from)?
-                        .is_some();
+                past_limit = jobs::stopped_past_limit(self.store.sql()?, id)
+                    .map_err(Error::from)?
+                    .or(past_limit);
                 if let Some(watch) = session {
                     self.stop_check_runs(watch, SESSION_ENDED, now)?;
+                    self.remove_copies_of_session(watch.effect)?;
                 }
                 let unreachable =
                     jobs::stopped_unreachable(self.store.sql()?, id).map_err(Error::from)?;
                 return Ok(Waited {
                     job,
                     unreachable,
-                    timed_out,
+                    past_limit,
                     silent,
                 });
             }
@@ -369,17 +401,30 @@ impl Cx<'_> {
                 self.stop_check_runs_past_their_limit(watch, &mut runs_ran, now)?;
             }
             let ran = *ran.get_or_insert_with(|| Stopwatch::since(self.clock, job.launched_at));
-            let past_limit = ran.elapsed(self.clock) > time_limit;
-            if past_limit && job.state == State::Stopping {
-                timed_out = true;
-            }
-            if past_limit && !asked && job.state != State::Stopping {
-                let note = past_its_limit(time_limit);
-                asked = true;
-                timed_out = Jobs::new(self.store, self.os)
-                    .stop_past_limit(id, LANE_ACTOR, &note, time_limit, now)
-                    .map_err(Error::from)?
-                    .asked;
+            let passed = match session {
+                Some(watch) => {
+                    let check_time =
+                        check_time.get_or_insert_with(|| CheckTime::since(job.launched_at));
+                    self.session_limit_passed(watch, time_limit, ran, check_time)?
+                }
+                None => {
+                    let ran = ran.elapsed(self.clock);
+                    (ran > time_limit && ran > time_limit + no_working_time(job.launched_at, now))
+                        .then_some(time_limit)
+                }
+            };
+            if let Some(limit) = passed {
+                if job.state == State::Stopping {
+                    past_limit = past_limit.or(passed);
+                } else if !asked {
+                    let note = session_past_its_limit(limit, time_limit);
+                    asked = true;
+                    past_limit = Jobs::new(self.store, self.os)
+                        .stop_past_limit(id, LANE_ACTOR, &note, limit, now)
+                        .map_err(Error::from)?
+                        .asked
+                        .then_some(limit);
+                }
             }
             if let Some(watch) = session {
                 hearing.listen(watch.worker, &job.spec.output, self.clock, watch.resumed);
@@ -389,6 +434,9 @@ impl Cx<'_> {
                     now,
                     now,
                 );
+                if std::mem::take(&mut hearing.used_a_tool) {
+                    self.served_since(watch.worker.plan(), job.launched_at);
+                }
                 if since_submitted.is_none()
                     && let Some(submitted_at) = self.submitted_at(watch.effect)?
                 {
@@ -446,9 +494,38 @@ impl Cx<'_> {
         }
     }
 
+    fn session_limit_passed(
+        &mut self,
+        watch: Watch<'_>,
+        time_limit: SignedDuration,
+        ran: Stopwatch,
+        check_time: &mut CheckTime,
+    ) -> Result<Option<SignedDuration>, Error> {
+        let spans = if watch.checks.is_empty() {
+            Vec::new()
+        } else {
+            check_spans(
+                self.store,
+                self.os,
+                self.unit.id,
+                self.attempt,
+                watch.effect,
+            )?
+        };
+        let now = self.clock.now();
+        let ran = ran.elapsed(self.clock);
+        let left_out = check_time.count_to(now, ran, spans);
+        Ok(if ran.saturating_sub(left_out) > time_limit {
+            Some(time_limit)
+        } else {
+            (ran > watch.whole_limit).then_some(watch.whole_limit)
+        })
+    }
+
     fn wait_until_served(&mut self, plan: Option<crate::Plan>, program: &str) -> Result<(), Stop> {
         let clock = self.clock;
         let holder = &self.settings.holder;
+        let by = tries_as(self.store, self.settings);
         let mut paused = false;
         let result = loop {
             let now = clock.now();
@@ -462,11 +539,8 @@ impl Cx<'_> {
             }) {
                 break Err(stop);
             }
-            let pause = plan
-                .and_then(|plan| plan.pause(self.settings, now))
-                .into_iter()
-                .chain(pause_of_program(self.state_dir, program, now))
-                .max_by_key(|pause| pause.until);
+            let missing = pause_of_program(self.state_dir, program, now);
+            let pause = pause_unless_it_tries(plan, missing, self.settings, &by, now);
             let Some(pause) = pause else {
                 break Ok(());
             };
@@ -524,6 +598,30 @@ impl Cx<'_> {
         now: Timestamp,
     ) -> Result<(), Error> {
         self.stop_runs_of_session(watch.effect, note, now)
+    }
+
+    fn remove_copies_of_session(&mut self, effect: i64) -> Result<(), Error> {
+        let session = (self.unit.id, self.attempt, effect);
+        let mut copies = FilesCopy::of_units(self.state_dir)?;
+        copies.retain(|copy| copy.session() == Some(session));
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let ended = StopAndWait {
+            store: self.store,
+            os: self.os,
+            clock: self.clock,
+            poll: self.settings.poll,
+            stop_timeout: self.settings.stop_timeout,
+            build: &self.settings.build,
+        }
+        .copies_of(session)?;
+        if ended {
+            for copy in copies {
+                copy.remove_or_warn(&self.repo.root);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn stop_runs_of_session(
@@ -645,8 +743,8 @@ impl Cx<'_> {
 }
 
 pub fn ended_in_words(waited: &Waited, time_limit: SignedDuration) -> String {
-    if waited.timed_out {
-        return past_its_limit(time_limit);
+    if let Some(limit) = waited.past_limit {
+        return session_past_its_limit(limit, time_limit);
     }
     waited.job.ending.as_ref().map_or_else(
         || String::from("ended with no ending recorded"),

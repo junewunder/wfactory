@@ -35,8 +35,6 @@ fn now() -> Timestamp {
 struct Machine {
     dir: tempfile::TempDir,
     os: Systemd,
-    stem: [u8; 3],
-    stores: u8,
     started: Vec<JobName>,
 }
 
@@ -50,35 +48,27 @@ impl Machine {
             format!("MemTotal: 1 kB\nMemAvailable: {} kB\n", bytes / 1024),
         )
         .unwrap();
-        let stem: [u8; 3] = random_bytes();
-        let stem_hex: String = stem.iter().map(|byte| format!("{byte:02x}")).collect();
         let os = Systemd::new()
             .with_meminfo(&meminfo)
-            .with_admission_lock(dir.path().join("admission.lock"))
-            .with_promised_prefix(format!("wf-{stem_hex}"));
+            .admitting_apart_in(dir.path());
         Machine {
             dir,
             os,
-            stem,
-            stores: 0,
             started: Vec::new(),
         }
     }
 
-    fn store(&mut self, name: &str) -> Store {
-        self.stores += 1;
-        let mut id: [u8; 16] = random_bytes();
-        id[12..15].copy_from_slice(&self.stem);
-        id[15] = self.stores;
+    fn store(&self, name: &str) -> Store {
         Store::open(
             &self.dir.path().join(format!("{name}.db")),
-            Uuid::from_bytes(id),
+            Uuid::from_bytes(random_bytes()),
         )
         .unwrap()
     }
 
     fn sleeper(&self, needed: u64) -> Request {
         Request {
+            merge_check: false,
             sandbox: None,
             command: vec![String::from("sleep"), String::from("60")],
             dir: self.dir.path().to_path_buf(),
@@ -210,6 +200,32 @@ fn a_heavy_slot_held_by_one_stores_job_is_full_for_another_store() {
         refused.room.slot("heavy").held_by,
         vec![theirs.name.clone()]
     );
+}
+
+#[test]
+fn a_job_admitted_in_another_folder_holds_no_slot_and_no_memory_here() {
+    let mut elsewhere = Machine::with_available(3 * GIB);
+    let mut here = Machine::with_available(3 * GIB);
+    let mut theirs = elsewhere.store("theirs");
+    let mut ours = here.store("ours");
+    let policy = Policy {
+        memory_reserve: 0,
+        slots: BTreeMap::from([(String::from("heavy"), 1)]),
+        ..Policy::default()
+    };
+    for (machine, store) in [(&mut elsewhere, &mut theirs), (&mut here, &mut ours)] {
+        let heavy = Request {
+            slots: vec![String::from("heavy")],
+            ..machine.sleeper(2 * GIB)
+        };
+        let mut jobs = Jobs::new(store, &machine.os).with_policy(policy.clone());
+        let job = jobs.launch(&heavy, "test", now()).unwrap();
+        machine.started.push(job.name.clone());
+        let room = jobs.room(now()).unwrap();
+        let promised: Vec<&JobName> = room.promised.iter().map(|promise| &promise.name).collect();
+        assert_eq!(promised, [&job.name]);
+        assert_eq!(room.slot("heavy").held_by, [job.name]);
+    }
 }
 
 #[test]

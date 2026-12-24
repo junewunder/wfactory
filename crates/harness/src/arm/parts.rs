@@ -1,10 +1,23 @@
 use wf::WorkerChoice;
 
-use crate::arm::Arm;
+use crate::arm::{
+    Arm, FIX, FIX_WITHOUT_FIRST_INPUTS, PROMPT, PROMPT_WITHOUT_FIRST_INPUTS, Wording,
+};
+use crate::chosen_tests::CheckedBy;
 use crate::plan_first;
+
+const CHECKED_BY: &str = "checks it is handed over after";
 
 impl Arm {
     pub fn parts_that_differ(&self, other: &Arm) -> Vec<String> {
+        if self.checked_by != other.checked_by {
+            let both_choose = [self, other].map(|arm| arm.checked_by(CheckedBy::ChosenTests));
+            return both_choose[0]
+                .parts_that_differ(&both_choose[1])
+                .into_iter()
+                .chain([CHECKED_BY.to_owned()])
+                .collect();
+        }
         let Arm {
             name: _,
             worker: _,
@@ -12,10 +25,14 @@ impl Arm {
             rules,
             checks,
             jobs,
+            proves,
             first_inputs,
-            wording,
+            wording: _,
             guides,
             plan_first,
+            three_plans,
+            checked_by: _,
+            names_its_checks: _,
         } = self;
         let mut parts = each_that_differs(
             "job",
@@ -26,6 +43,11 @@ impl Arm {
             "check",
             checks.iter().map(|check| (check.name.as_str(), check)),
             other.checks.iter().map(|it| (it.name.as_str(), it)),
+        ));
+        parts.extend(each_that_differs(
+            "tool",
+            proves.iter().map(|run| (lane::NEW_TESTS_TOOL, run)),
+            other.proves.iter().map(|run| (lane::NEW_TESTS_TOOL, run)),
         ));
         parts.extend(each_that_differs(
             "guide",
@@ -46,11 +68,16 @@ impl Arm {
             [
                 ("first inputs", *first_inputs != other.first_inputs),
                 ("ground rules", rules.text() != other.rules.text()),
-                ("prompt", *wording != other.wording),
+                (
+                    "prompt",
+                    self.wording_but_for_the_first_inputs()
+                        != other.wording_but_for_the_first_inputs(),
+                ),
                 (
                     "worker",
                     self.worker_but_for_a_hidden_tool() != other.worker_but_for_a_hidden_tool(),
                 ),
+                ("planners", *three_plans != other.three_plans),
                 ("time limit", *time_limit != other.time_limit),
             ]
             .into_iter()
@@ -58,6 +85,19 @@ impl Arm {
             .map(|(part, _)| part.to_owned()),
         );
         parts
+    }
+
+    fn wording_but_for_the_first_inputs(&self) -> Wording {
+        let mut wording = self.wording.clone();
+        if self.first_inputs.are_none() {
+            if wording.prompt == PROMPT_WITHOUT_FIRST_INPUTS {
+                wording.prompt = PROMPT;
+            }
+            if wording.fix == FIX_WITHOUT_FIRST_INPUTS {
+                wording.fix = FIX;
+            }
+        }
+        wording
     }
 
     fn worker_but_for_a_hidden_tool(&self) -> WorkerChoice {

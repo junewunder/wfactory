@@ -1,0 +1,880 @@
+mod unprinted;
+
+use jiff::SignedDuration;
+use serde::Serialize;
+
+use crate::commands::table;
+use crate::factory::ChosenBy;
+use crate::output::Render;
+
+pub use unprinted::{Printable, Unprinted, names_a_secret};
+
+pub const PROGRAMS_CHOOSE: &str = "The program of a kind names more in its code as it works a unit: the checks and jobs it runs or gives a session, another model for one step, and whether the work lands through the lander or a pull request. Those are not listed here.";
+const WFS_DEFAULT: &str = "wf's default";
+const SAME_AS_WFS_DEFAULT: &str = "the same as wf's default";
+const NONE: &str = "none";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Group {
+    #[value(help = "The kinds of unit, and which lanes take them")]
+    Kinds,
+    #[value(help = "The checks, each with its command and time limit")]
+    Checks,
+    #[value(help = "The jobs a session may start, each with its command and time limit")]
+    Jobs,
+    #[value(help = "The tools sessions get, from the factory and from wf")]
+    Tools,
+    #[value(help = "The scheduled functions and probes, each with its interval")]
+    Functions,
+    #[value(help = "The workers and their models")]
+    Workers,
+    #[value(help = "The limits, each with its value and who chose it")]
+    Limits,
+    #[value(help = "How work lands")]
+    Landing,
+    #[value(help = "What the factory needs to run, and what else it sets")]
+    Setup,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Time(SignedDuration);
+
+impl From<SignedDuration> for Time {
+    fn from(time: SignedDuration) -> Time {
+        Time(time)
+    }
+}
+
+impl std::fmt::Display for Time {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl Serialize for Time {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Description {
+    pub factory: Printable,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Kinds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<CheckShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<JobShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Tools>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<Functions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workers: Option<Vec<WorkerShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Vec<LimitShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing: Option<Landing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Setup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_listed: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Kinds {
+    pub kinds: Vec<KindShown>,
+    pub lanes: Vec<LaneShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KindShown {
+    pub kind: Printable,
+    pub has_program: bool,
+    pub lanes: Vec<Printable>,
+    pub lanes_that_may_take_it: Vec<Printable>,
+    pub expected_to_take: Option<Time>,
+    pub undoes_landed_units: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LaneShown {
+    pub lane: Printable,
+    pub takes: Printable,
+    pub chosen_by: ChosenBy,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckShown {
+    pub check: Printable,
+    pub command: Printable,
+    pub time_limit: Time,
+    pub run_by: Printable,
+    pub covers: Option<Vec<Printable>>,
+    pub new_tests_target: Option<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JobShown {
+    pub job: Printable,
+    pub command: Option<Printable>,
+    pub time_limit: Option<Time>,
+    pub target: Option<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Tools {
+    pub served_to_lanes: bool,
+    pub served_to_lanes_chosen_by: ChosenBy,
+    pub list: Vec<ToolShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolShown {
+    pub tool: Printable,
+    pub says: Printable,
+    pub chosen_by: ChosenBy,
+    pub lanes_sessions: bool,
+    pub owners_sessions: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Functions {
+    pub functions: Vec<FunctionShown>,
+    pub probes: Vec<FunctionShown>,
+    pub runs_a_function_when_a_run_ends: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FunctionShown {
+    pub name: Printable,
+    pub every: Time,
+    pub chosen_by: ChosenBy,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkerShown {
+    pub worker: Option<Printable>,
+    pub provider: Printable,
+    pub model: Option<Printable>,
+    pub effort: Option<Printable>,
+    pub permission_mode: Option<Printable>,
+    pub permission_mode_chosen_by: Option<ChosenBy>,
+    pub sets_without_showing: Vec<&'static str>,
+    pub chosen_by: ChosenBy,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LimitShown {
+    pub limit: &'static str,
+    pub says: &'static str,
+    pub value: Amount,
+    pub chosen_by: ChosenBy,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Amount {
+    Count(u32),
+    Percent(u32),
+    Bytes(u64),
+    Time(Time),
+    Whether(bool),
+    NoLimit,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Landing {
+    pub remote: Printable,
+    pub branch: Printable,
+    pub branch_chosen_by: ChosenBy,
+    pub lander_chosen_by: ChosenBy,
+    pub names_each_units_scope: bool,
+    pub scopes: Vec<ScopeShown>,
+    pub stack_lander: Option<StackLanderShown>,
+    pub stack_lander_quick_check: Option<Printable>,
+    pub stack_lander_takes_passes_of: Vec<Printable>,
+    pub stack_lander_toolchain: Option<Printable>,
+    pub stack_lander_resolvers: Vec<ResolverShown>,
+    pub stack_lander_settles_conflicts_with: Option<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResolverShown {
+    pub resolver: Printable,
+    pub settles: Vec<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScopeShown {
+    pub scope: Printable,
+    pub may_change: Vec<Printable>,
+    pub checks: Vec<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StackLanderShown {
+    pub gate: Printable,
+    pub commit_status: Printable,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Setup {
+    pub built_from: Option<BuiltFrom>,
+    pub requires: Vec<Printable>,
+    pub needs_github_sign_in: bool,
+    pub gh: Printable,
+    pub gh_chosen_by: Option<ChosenBy>,
+    pub reads_github_words_from: Printable,
+    pub reads_github_words_from_chosen_by: Option<ChosenBy>,
+    pub env: Vec<Printable>,
+    pub prepares_work_trees: bool,
+    pub ground_rules: Vec<Printable>,
+    pub hook_handlers: Vec<Printable>,
+    pub guards: Vec<Printable>,
+    pub start_lines: Vec<Printable>,
+    pub tells_of_named_issues: bool,
+    pub news_moved: Vec<NewsMoved>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BuiltFrom {
+    pub manifest: Printable,
+    pub binary: Printable,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NewsMoved {
+    pub news: tracker::NewsKind,
+    pub to: tracker::Tier,
+}
+
+pub struct WfTool {
+    pub name: &'static str,
+    pub says: &'static str,
+    pub lanes_sessions: bool,
+    pub owners_sessions: bool,
+}
+
+pub struct OwnersSession {
+    pub takes_units: bool,
+    pub has_checks: bool,
+    pub has_jobs: bool,
+    pub proves_new_tests: bool,
+    pub hands_over: bool,
+}
+
+pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
+    let takes = owners.takes_units;
+    let jobs = takes || owners.has_jobs;
+    [
+        (
+            lane::TAKE_TOOL,
+            "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you.",
+            false,
+            takes,
+        ),
+        (
+            lane::SUBMIT_TOOL,
+            "End this session: record how it ended, then stop.",
+            true,
+            takes,
+        ),
+        (
+            lane::RUN_CHECK_TOOL,
+            "Run a named check for the unit.",
+            true,
+            takes || owners.has_checks,
+        ),
+        (
+            lane::READ_INPUTS_TOOL,
+            "Return every input the harness gathered for this unit before the session started, in one call.",
+            true,
+            takes,
+        ),
+        (
+            lane::ASK_OWNER_TOOL,
+            "Ask the owner a question this work cannot go on without.",
+            true,
+            false,
+        ),
+        (
+            lane::PAST_ANSWERS_TOOL,
+            "Search the questions the owner has already answered or withdrawn, by words in their title, detail and the owner's note.",
+            true,
+            true,
+        ),
+        (
+            lane::START_JOB_TOOL,
+            "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for.",
+            true,
+            jobs,
+        ),
+        (
+            lane::JOB_TOOL,
+            "See how a job this session started is going.",
+            true,
+            jobs,
+        ),
+        (
+            lane::GITHUB_READ_TOOL,
+            "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository.",
+            true,
+            true,
+        ),
+        (
+            lane::NEW_TESTS_TOOL,
+            "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
+            true,
+            owners.proves_new_tests,
+        ),
+        (
+            lane::NEEDED_CHECKS_TOOL,
+            "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
+            false,
+            owners.has_checks,
+        ),
+        (
+            lane::VERIFIED_TOOL,
+            "Say what was and was not verified about this checkout's change, from the harness's record.",
+            false,
+            owners.has_checks,
+        ),
+        (
+            lane::HAND_OVER_TOOL,
+            "Hand an open pull request to the stack lander, instead of merging it.",
+            false,
+            owners.hands_over,
+        ),
+    ]
+    .map(|(name, says, lanes_sessions, owners_sessions)| WfTool {
+        name,
+        says,
+        lanes_sessions,
+        owners_sessions,
+    })
+}
+
+pub fn first_sentence(text: &str) -> String {
+    let text = text.trim();
+    let line = text.lines().next().unwrap_or_default();
+    let ends = line.char_indices().find_map(|(at, c)| {
+        let after = &line[at + c.len_utf8()..];
+        let next = after.trim_start().chars().next();
+        let starts_another =
+            after.starts_with(char::is_whitespace) && next.is_some_and(|next| !next.is_lowercase());
+        (matches!(c, '.' | '?' | '!') && starts_another).then_some(at + c.len_utf8())
+    });
+    line[..ends.unwrap_or(line.len())].to_owned()
+}
+
+fn and_default(chosen_by: ChosenBy) -> String {
+    match chosen_by {
+        ChosenBy::Wf => format!(" ({WFS_DEFAULT})"),
+        ChosenBy::Factory => String::new(),
+    }
+}
+
+fn and_whose(chosen_by: Option<ChosenBy>) -> String {
+    match chosen_by {
+        Some(chosen_by) => and_default(chosen_by),
+        None => format!(" ({SAME_AS_WFS_DEFAULT})"),
+    }
+}
+
+fn listed<T: AsRef<str>>(names: &[T]) -> String {
+    if names.is_empty() {
+        return NONE.to_owned();
+    }
+    names
+        .iter()
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn group(title: &str, rows: &[Vec<String>]) -> String {
+    if rows.is_empty() {
+        return format!("{title}: {NONE}\n");
+    }
+    let lines: String = table(rows)
+        .lines()
+        .map(|line| format!("  {}\n", line.trim_end()))
+        .collect();
+    format!("{title}:\n{lines}")
+}
+
+fn fact(name: &str, says: impl Into<String>) -> Vec<String> {
+    vec![name.to_owned(), says.into()]
+}
+
+impl Group {
+    pub fn leaves_something_to_programs(self) -> bool {
+        matches!(
+            self,
+            Group::Checks | Group::Jobs | Group::Workers | Group::Landing
+        )
+    }
+}
+
+impl KindShown {
+    fn row(&self) -> Vec<String> {
+        let mut says = match (&self.lanes[..], &self.lanes_that_may_take_it[..]) {
+            ([], []) => String::from("no lane takes it"),
+            ([], may) => format!("may be taken by lanes: {}", listed(may)),
+            (sure, []) => format!("lanes: {}", listed(sure)),
+            (sure, may) => format!("lanes: {}; perhaps also {}", listed(sure), listed(may)),
+        };
+        if let Some(expected) = &self.expected_to_take {
+            says.push_str(&format!("; expected to take {expected}"));
+        }
+        if self.undoes_landed_units {
+            says.push_str("; tracker undo adds units of it");
+        }
+        if !self.has_program {
+            says.push_str("; the factory has no program for it");
+        }
+        fact(&self.kind, says)
+    }
+}
+
+impl Kinds {
+    fn human(&self) -> String {
+        let kinds: Vec<_> = self.kinds.iter().map(KindShown::row).collect();
+        let lanes: Vec<_> = self
+            .lanes
+            .iter()
+            .map(|lane| {
+                fact(
+                    &lane.lane,
+                    format!("{}{}", lane.takes, and_default(lane.chosen_by)),
+                )
+            })
+            .collect();
+        group("Kinds of unit", &kinds) + &group("Kinds of lane", &lanes)
+    }
+}
+
+fn checks_human(checks: &[CheckShown]) -> String {
+    let rows: Vec<_> = checks
+        .iter()
+        .map(|check| {
+            let target = check
+                .new_tests_target
+                .as_ref()
+                .map(|target| format!("; new_tests needs a target: {target}"));
+            let covers = check
+                .covers
+                .as_ref()
+                .map(|paths| format!("; covers {}", listed(paths)));
+            vec![
+                check.check.to_string(),
+                format!("limit {}", check.time_limit),
+                check.run_by.to_string(),
+                format!(
+                    "{}{}{}",
+                    check.command,
+                    covers.unwrap_or_default(),
+                    target.unwrap_or_default()
+                ),
+            ]
+        })
+        .collect();
+    group("Checks", &rows)
+}
+
+fn jobs_human(jobs: &[JobShown]) -> String {
+    let rows: Vec<_> = jobs
+        .iter()
+        .map(|job| {
+            let limit = job
+                .time_limit
+                .as_ref()
+                .map(|limit| format!("limit {limit}"));
+            let command = job
+                .command
+                .as_deref()
+                .unwrap_or("started only where a program names it");
+            let target = job
+                .target
+                .as_ref()
+                .map(|target| format!("; target: {target}"));
+            vec![
+                job.job.to_string(),
+                limit.unwrap_or_default(),
+                format!("{command}{}", target.unwrap_or_default()),
+            ]
+        })
+        .collect();
+    group("Jobs an owner's session may start", &rows)
+}
+
+impl ToolShown {
+    fn given_to(&self) -> &'static str {
+        match (self.lanes_sessions, self.owners_sessions) {
+            (true, true) => "lanes and owner",
+            (true, false) => "lanes",
+            (false, true) => "owner",
+            (false, false) => "no session",
+        }
+    }
+}
+
+impl Tools {
+    fn human(&self) -> String {
+        let of = |by: ChosenBy| -> Vec<_> {
+            self.list
+                .iter()
+                .filter(|tool| tool.chosen_by == by)
+                .map(|tool| {
+                    vec![
+                        tool.tool.to_string(),
+                        tool.given_to().to_owned(),
+                        tool.says.to_string(),
+                    ]
+                })
+                .collect()
+        };
+        let served = if self.served_to_lanes {
+            "Lanes' sessions get tools"
+        } else {
+            "Lanes' sessions get no tools, so they end by running submit"
+        };
+        format!(
+            "{}{}  {served}{}.\n",
+            group("Tools of the factory", &of(ChosenBy::Factory)),
+            group(
+                "Tools of wf, each where the session has a use for it",
+                &of(ChosenBy::Wf)
+            ),
+            and_default(self.served_to_lanes_chosen_by)
+        )
+    }
+}
+
+impl Functions {
+    fn human(&self) -> String {
+        let rows = |functions: &[FunctionShown]| -> Vec<_> {
+            functions
+                .iter()
+                .map(|function| {
+                    fact(
+                        &function.name,
+                        format!(
+                            "every {}{}",
+                            function.every,
+                            and_wfs_own(function.chosen_by)
+                        ),
+                    )
+                })
+                .collect()
+        };
+        let mut text = group("Scheduled functions", &rows(&self.functions));
+        if !self.probes.is_empty() {
+            text.push_str(&group("Probes", &rows(&self.probes)));
+        }
+        if self.runs_a_function_when_a_run_ends {
+            text.push_str("  A function of the factory runs when a run ends.\n");
+        }
+        text
+    }
+}
+
+fn and_wfs_own(chosen_by: ChosenBy) -> &'static str {
+    match chosen_by {
+        ChosenBy::Wf => " (wf's own)",
+        ChosenBy::Factory => "",
+    }
+}
+
+fn workers_human(workers: &[WorkerShown]) -> String {
+    let rows: Vec<_> = workers
+        .iter()
+        .map(|worker| {
+            let whose = and_default(worker.chosen_by);
+            let model = match &worker.model {
+                Some(model) => format!("model {model}{whose}"),
+                None => String::from("names no model"),
+            };
+            let effort = worker
+                .effort
+                .as_ref()
+                .map(|effort| format!(", effort {effort}"));
+            let mode = worker.permission_mode.as_ref().map(|mode| {
+                format!(
+                    ", permission mode {mode}{}",
+                    and_whose(worker.permission_mode_chosen_by)
+                )
+            });
+            let unshown = (!worker.sets_without_showing.is_empty()).then(|| {
+                format!(
+                    ", also sets {} (not printed)",
+                    listed(&worker.sets_without_showing)
+                )
+            });
+            vec![
+                worker
+                    .worker
+                    .as_deref()
+                    .unwrap_or("unless a step names one")
+                    .to_owned(),
+                worker.provider.to_string(),
+                [Some(model), effort, mode, unshown]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            ]
+        })
+        .collect();
+    group("Workers", &rows)
+}
+
+impl Amount {
+    fn human(&self) -> String {
+        match self {
+            Amount::Count(count) => count.to_string(),
+            Amount::Percent(percent) => format!("{percent}%"),
+            Amount::Bytes(bytes) => jobs::bytes_in_words(*bytes),
+            Amount::Time(time) => time.to_string(),
+            Amount::Whether(true) => String::from("yes"),
+            Amount::Whether(false) => String::from("no"),
+            Amount::NoLimit => String::from("no limit"),
+        }
+    }
+}
+
+fn limits_human(limits: &[LimitShown]) -> String {
+    let rows: Vec<_> = limits
+        .iter()
+        .map(|limit| {
+            vec![
+                limit.limit.to_owned(),
+                limit.value.human(),
+                match limit.chosen_by {
+                    ChosenBy::Wf => WFS_DEFAULT.to_owned(),
+                    ChosenBy::Factory => String::from("the factory's"),
+                },
+                limit.says.to_owned(),
+            ]
+        })
+        .collect();
+    group("Limits", &rows)
+}
+
+impl Landing {
+    fn human(&self) -> String {
+        let lander = match self.lander_chosen_by {
+            ChosenBy::Wf => format!("one candidate at a time{}", and_default(ChosenBy::Wf)),
+            ChosenBy::Factory => String::from("the factory's own"),
+        };
+        let mut rows = vec![
+            fact(
+                "branch",
+                format!(
+                    "{}/{}{}",
+                    self.remote,
+                    self.branch,
+                    and_default(self.branch_chosen_by)
+                ),
+            ),
+            fact("lander", lander),
+        ];
+        if self.names_each_units_scope {
+            rows.push(fact(
+                "scopes",
+                "a function of the factory names each unit's",
+            ));
+        }
+        rows.extend(self.scopes.iter().map(|scope| {
+            fact(
+                &format!("scope {}", scope.scope),
+                format!(
+                    "may change {}; checks: {}",
+                    listed(&scope.may_change),
+                    listed(&scope.checks)
+                ),
+            )
+        }));
+        rows.push(fact(
+            "stack lander",
+            match &self.stack_lander {
+                None => NONE.to_owned(),
+                Some(stack) => format!(
+                    "lands finished pull requests together: gate {}, commit status {}",
+                    stack.gate, stack.commit_status
+                ),
+            },
+        ));
+        if let Some(check) = &self.stack_lander_quick_check {
+            rows.push(fact(
+                "quick check",
+                format!("the stack lander's gate starts on a stack only once this passes: {check}"),
+            ));
+        }
+        if let Some(command) = &self.stack_lander_settles_conflicts_with {
+            rows.push(fact(
+                "settles conflicts",
+                format!("beside the stack lander's check, for the next stack: {command}"),
+            ));
+        }
+        if !self.stack_lander_takes_passes_of.is_empty() {
+            rows.push(fact(
+                "earlier passes",
+                format!(
+                    "the stack lander takes a unit's pass on the same files as its gate's: {}",
+                    listed(&self.stack_lander_takes_passes_of)
+                ),
+            ));
+        }
+        if let Some(command) = &self.stack_lander_toolchain {
+            rows.push(fact(
+                "toolchain",
+                format!(
+                    "the stack lander counts only passes that started since the output of this last changed: {command}"
+                ),
+            ));
+        }
+        if !self.stack_lander_resolvers.is_empty() {
+            rows.push(fact(
+                "resolvers",
+                format!(
+                    "settle conflicts for the stack lander: {}",
+                    listed(
+                        &self
+                            .stack_lander_resolvers
+                            .iter()
+                            .map(|it| {
+                                let settles: Vec<&str> =
+                                    it.settles.iter().map(|one| &**one).collect();
+                                format!("{} for {}", it.resolver, settles.join(" "))
+                            })
+                            .collect::<Vec<_>>()
+                    )
+                ),
+            ));
+        }
+        group("How work lands", &rows)
+    }
+}
+
+impl Setup {
+    fn human(&self) -> String {
+        let mut rows = Vec::new();
+        if let Some(built) = &self.built_from {
+            rows.push(fact(
+                "built from",
+                format!("{}, binary {}", built.manifest, built.binary),
+            ));
+        }
+        rows.push(fact("requires", listed(&self.requires)));
+        rows.push(fact(
+            "GitHub",
+            format!(
+                "{}; runs {}{}, reads words from {}{}",
+                if self.needs_github_sign_in {
+                    "needs a sign-in"
+                } else {
+                    "needs no sign-in"
+                },
+                self.gh,
+                and_whose(self.gh_chosen_by),
+                self.reads_github_words_from,
+                and_whose(self.reads_github_words_from_chosen_by)
+            ),
+        ));
+        let values = if self.env.is_empty() {
+            ""
+        } else {
+            " (values not printed)"
+        };
+        rows.push(fact(
+            "environment",
+            format!("{}{values}", listed(&self.env)),
+        ));
+        if self.prepares_work_trees {
+            rows.push(fact(
+                "work trees",
+                "a function of the factory prepares each one",
+            ));
+        }
+        rows.extend(
+            self.ground_rules
+                .iter()
+                .map(|rule| fact("ground rules", &**rule)),
+        );
+        if !self.hook_handlers.is_empty() {
+            rows.push(fact(
+                "hook handlers",
+                format!("{}, heard in this order", listed(&self.hook_handlers)),
+            ));
+        }
+        if !self.guards.is_empty() {
+            rows.push(fact("guards", listed(&self.guards)));
+        }
+        if !self.start_lines.is_empty() {
+            rows.push(fact(
+                "start lines",
+                format!(
+                    "{}, the lowest rank left out first",
+                    listed(&self.start_lines)
+                ),
+            ));
+        }
+        if self.tells_of_named_issues {
+            rows.push(fact(
+                "named issues",
+                "a session whose prompt names an issue is told where its unit stands",
+            ));
+        }
+        rows.extend(self.news_moved.iter().map(|moved| {
+            let tier = match moved.to {
+                tracker::Tier::Wake => "wakes",
+                tracker::Tier::Summary => "only in the summary",
+            };
+            fact("news", format!("{}: {tier}", moved.news))
+        }));
+        group("Setup", &rows)
+    }
+}
+
+impl Render for Description {
+    fn human(&self) -> String {
+        let groups = [
+            self.kinds.as_ref().map(Kinds::human),
+            self.checks.as_deref().map(checks_human),
+            self.jobs.as_deref().map(jobs_human),
+            self.tools.as_ref().map(Tools::human),
+            self.functions.as_ref().map(Functions::human),
+            self.workers.as_deref().map(workers_human),
+            self.limits.as_deref().map(limits_human),
+            self.landing.as_ref().map(Landing::human),
+            self.setup.as_ref().map(Setup::human),
+            self.not_listed.map(|says| format!("{says}\n")),
+        ];
+        let groups: Vec<String> = groups.into_iter().flatten().collect();
+        groups.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_sentence;
+
+    #[test]
+    fn a_first_sentence_ends_at_its_stop_and_not_at_a_dot_inside_it() {
+        for (text, first) in [
+            ("Count lines. Then stop.", "Count lines."),
+            ("Read `a.txt` in full", "Read `a.txt` in full"),
+            (
+                "Read a file, e.g. notes. `b` is next.",
+                "Read a file, e.g. notes.",
+            ),
+            ("  Which one? This one.", "Which one?"),
+            ("A line\nand another. More.", "A line"),
+            ("", ""),
+        ] {
+            assert_eq!(first_sentence(text), first);
+        }
+    }
+}

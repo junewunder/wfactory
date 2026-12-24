@@ -3,18 +3,20 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{JobId, Jobs};
+use jobs::{Job, JobId, Jobs};
 use machines::Machine;
 use machines::unit::{State, holds_a_candidate};
 use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
+use crate::claim_hold::{ClaimsHeld, HELD_RELOOK, claims_held};
+use crate::files_copy::FilesCopy;
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::keyed::KEYED_DIR;
-use crate::lander::delete_ref;
 use crate::missing_program::{NamedWorker, pause_of_worker};
+use crate::plan_try::{give_back, longest, pause_unless_it_tries, tries_as};
 use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
 use crate::session::{SESSION_STEP, left_work_message};
@@ -24,10 +26,10 @@ use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{LaneKind, Take, TakeFailed, Took, queued_units};
 use crate::tools::{SESSION_ENDED, session_place_of};
 use crate::usage::{Pause, USAGE_RECHECK};
-use crate::workspace::{hold_trees, holders, is_work_tree_root, remove_work_tree};
+use crate::workspace::{TreesHeld, hold_trees, is_work_tree_root, remove_work_tree};
 use crate::{
-    BASE_DIR, CANDIDATE_REFS, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome,
-    Program, START_REFS, Setup, Stop, WORK_DIR,
+    BASE_DIR, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop,
+    WORK_DIR,
 };
 
 pub const LANES_DIR: &str = "lanes";
@@ -198,12 +200,60 @@ impl std::fmt::Display for SessionJobTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCopyTag {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub effect: i64,
+    pub run: u32,
+}
+
+impl SessionCopyTag {
+    pub fn parse(tag: &str) -> Option<SessionCopyTag> {
+        let (unit, attempt, effect) = SessionCopyTag::session_named_in(tag)?;
+        let run = tag.strip_prefix(&SessionCopyTag::of_session((unit, attempt, effect)))?;
+        Some(SessionCopyTag {
+            unit,
+            attempt,
+            effect,
+            run: run.parse().ok()?,
+        })
+    }
+
+    pub(crate) fn session_named_in(name: &str) -> Option<(UnitId, u32, i64)> {
+        let (unit, rest) = name.strip_prefix('t')?.split_once(".a")?;
+        let (attempt, rest) = rest.split_once(".e")?;
+        let (effect, _) = rest.split_once(".n")?;
+        Some((
+            UnitId(unit.parse().ok()?),
+            attempt.parse().ok()?,
+            effect.parse().ok()?,
+        ))
+    }
+
+    pub fn of_session((unit, attempt, effect): (UnitId, u32, i64)) -> String {
+        format!("t{unit}.a{attempt}.e{effect}.n")
+    }
+}
+
+impl std::fmt::Display for SessionCopyTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{}",
+            SessionCopyTag::of_session((self.unit, self.attempt, self.effect)),
+            self.run
+        )
+    }
+}
+
 pub fn attempt_of_job(tag: &str) -> Option<(UnitId, u32)> {
     StepTag::parse(tag)
         .map(|step| (step.unit, step.attempt))
         .or_else(|| CheckRunTag::parse(tag).map(|run| (run.unit, run.attempt)))
         .or_else(|| SessionJobTag::parse(tag).map(|job| (job.unit, job.attempt)))
         .or_else(|| SessionBuildTag::parse(tag).map(|built| (built.unit, built.attempt)))
+        .or_else(|| SessionCopyTag::parse(tag).map(|copy| (copy.unit, copy.attempt)))
 }
 
 pub fn ended_by_its_silence_limit(store: &Store, tag: &str) -> Result<bool, Error> {
@@ -222,9 +272,9 @@ pub fn ended_by_its_silence_limit(store: &Store, tag: &str) -> Result<bool, Erro
 }
 
 pub fn unit_of_ref(name: &str) -> Option<UnitId> {
-    let digits = if let Some(rest) = name.strip_prefix(CANDIDATE_REFS) {
+    let digits = if let Some(rest) = name.strip_prefix(crate::CANDIDATE_REFS) {
         rest.strip_prefix('t')?.split_once(".a")?.0
-    } else if let Some(rest) = name.strip_prefix(START_REFS) {
+    } else if let Some(rest) = name.strip_prefix(crate::START_REFS) {
         rest.strip_prefix('t')?
     } else {
         name.strip_prefix(crate::PR_REFS)?.strip_prefix('t')?
@@ -302,6 +352,14 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             } else {
                 continue;
             }
+        } else if let Some(copy) = tag.and_then(SessionCopyTag::parse) {
+            if !live(&units, copy.unit, copy.attempt) {
+                (copy.unit, copy.attempt, CLAIM_NOT_LIVE)
+            } else if !open_sessions.contains(&copy.effect) {
+                (copy.unit, copy.attempt, SESSION_ENDED)
+            } else {
+                continue;
+            }
         } else if let Some(started) = tag.and_then(SessionJobTag::parse) {
             if !live(&units, started.unit, started.attempt) {
                 (started.unit, started.attempt, CLAIM_NOT_LIVE)
@@ -338,47 +396,30 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let mut jobs = Jobs::new(setup.store, setup.os);
     jobs.observe_all(now)?;
     jobs.sweep()?;
-    let unfinished: BTreeSet<(UnitId, u32)> = jobs
-        .list(None)?
-        .into_iter()
-        .filter(|job| !job.state.is_final())
-        .filter_map(|job| attempt_of_job(job.tag.as_deref()?))
-        .collect();
-    let running_in_places: BTreeSet<String> = jobs
-        .list(None)?
-        .into_iter()
-        .filter(|job| !job.state.is_final())
-        .filter_map(|job| {
-            let tag = job.tag.as_deref()?;
-            CheckRunTag::parse(tag)
-                .map(|run| CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check))
-                .or_else(|| {
-                    SessionBuildTag::parse(tag).map(|built| {
-                        SessionBuildTag::of_session(built.unit, built.attempt, built.effect)
-                    })
-                })
-        })
-        .collect();
     drop(jobs);
-    for (run, path) in session_places(&setup.state_dir)? {
-        let prefix = match &run {
-            Place::Check(run) => {
-                CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check)
-            }
-            Place::Builds(unit, attempt, effect) => {
-                SessionBuildTag::of_session(*unit, *attempt, *effect)
-            }
-        };
-        let (unit, attempt, effect) = run.session();
-        let run = SessionOf {
-            unit,
+    let mut copies = copies_of_sessions(&setup.state_dir)?;
+    copies.retain(|(session, _)| !is_open(*session, &units, &open_sessions));
+    let mut places = session_places(&setup.state_dir)?;
+    places.retain(|(place, _)| !is_open(place.session(), &units, &open_sessions));
+    if !copies.is_empty() || !places.is_empty() {
+        let look = Look::now(setup)?;
+        copies.retain(|(session, copy)| !look.is_copy_used(*session, copy));
+        places.retain(|(place, _)| !look.is_place_used(place));
+    }
+    for ((unit, attempt, effect), copy) in copies {
+        copy.remove(&setup.repo.root)?;
+        tracing::info!(
+            name: "tidy.removed",
+            unit = unit.0,
             attempt,
             effect,
-        };
-        let open = live(&units, run.unit, run.attempt) && open_sessions.contains(&run.effect);
-        if open || running_in_places.contains(&prefix) {
-            continue;
-        }
+            path = %copy.dir().display(),
+            "tidy.removed"
+        );
+        tidied.removed.push(copy.dir());
+    }
+    for (place, path) in places {
+        let (unit, attempt, effect) = place.session();
         let _alone = crate::keyed::hold_tree(
             &path.join(crate::keyed::KEYED_TREE),
             crate::keyed::TreeLock::Exclusive,
@@ -390,32 +431,126 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         })?;
         tracing::info!(
             name: "tidy.removed",
-            unit = run.unit.0,
-            attempt = run.attempt,
-            effect = run.effect,
+            unit = unit.0,
+            attempt,
+            effect,
             path = %path.display(),
             "tidy.removed"
         );
         tidied.removed.push(path);
     }
     let git = Git::limited_to(setup.settings.git_limit);
+    let last_look = setup.watched.refs.take();
     let trees = hold_trees(&setup.state_dir)?;
-    let mut stale = Vec::new();
+    if !left_trees(&setup.state_dir, &units)?.is_empty() {
+        tidied
+            .removed
+            .extend(remove_left_trees(setup, &git, &trees)?);
+    }
+    if !tidied.removed.is_empty() {
+        git.run(&setup.repo.root, &["worktree", "prune"])?;
+    }
+    let last_look = last_look.filter(|_| tidied.removed.is_empty());
+    tidied.deleted_refs =
+        crate::unit_refs::delete_of_finished(setup, &git, trees, &units, last_look)?;
+    tidied.builds = crate::entries::prune(
+        setup.store,
+        &setup.state_dir,
+        setup.settings.builds_kept_unused,
+        now,
+    )?;
+    crate::pictures::remove_unneeded(setup.store, &setup.state_dir, now)?;
+    tidied.gave_back = crate::give_back::give_back_builds(
+        &Jobs::new(setup.store, setup.os),
+        setup.settings.git_limit,
+    )?;
+    Ok(tidied)
+}
+
+struct Look {
+    units: Vec<Unit>,
+    open_sessions: BTreeSet<i64>,
+    running: Vec<Job>,
+    unfinished: BTreeSet<(UnitId, u32)>,
+    running_in_places: BTreeSet<String>,
+}
+
+impl Look {
+    fn now(setup: &mut Setup<'_>) -> Result<Look, Error> {
+        let units = Tracker::new(setup.store).list(None)?;
+        let open_sessions = open_sessions(setup.store)?;
+        let running: Vec<Job> = Jobs::new(setup.store, setup.os)
+            .list(None)?
+            .into_iter()
+            .filter(|job| !job.state.is_final())
+            .collect();
+        let tags = || running.iter().filter_map(|job| job.tag.as_deref());
+        Ok(Look {
+            units,
+            open_sessions,
+            unfinished: tags().filter_map(attempt_of_job).collect(),
+            running_in_places: tags().filter_map(place_of_job).collect(),
+            running,
+        })
+    }
+
+    fn is_place_used(&self, place: &Place) -> bool {
+        is_open(place.session(), &self.units, &self.open_sessions)
+            || self.running_in_places.contains(&place.prefix())
+    }
+
+    fn is_copy_used(&self, session: (UnitId, u32, i64), copy: &FilesCopy) -> bool {
+        is_open(session, &self.units, &self.open_sessions)
+            || self.running.iter().any(|job| copy.is_worked_by(job))
+    }
+}
+
+fn is_open(
+    (unit, attempt, effect): (UnitId, u32, i64),
+    units: &[Unit],
+    open_sessions: &BTreeSet<i64>,
+) -> bool {
+    live(units, unit, attempt) && open_sessions.contains(&effect)
+}
+
+fn place_of_job(tag: &str) -> Option<String> {
+    let place = CheckRunTag::parse(tag).map(Place::Check).or_else(|| {
+        SessionBuildTag::parse(tag)
+            .map(|built| Place::Builds(built.unit, built.attempt, built.effect))
+    })?;
+    Some(place.prefix())
+}
+
+fn left_trees(
+    state_dir: &Path,
+    units: &[Unit],
+) -> Result<Vec<(UnitId, u32, PathBuf, bool)>, Error> {
+    let mut left = Vec::new();
     for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
-        for (unit, attempt, path) in trees_in(&setup.state_dir.join(dir))? {
+        for (unit, attempt, path) in trees_in(&state_dir.join(dir))? {
             let alive = match dir {
-                WORK_DIR => live(&units, unit, attempt),
-                BASE_DIR => live(&units, unit, attempt) || being_landed(&units, unit, attempt),
-                _ => being_landed(&units, unit, attempt),
+                WORK_DIR => live(units, unit, attempt),
+                BASE_DIR => step_may_come_back(units, unit, attempt),
+                _ => being_landed(units, unit, attempt),
             };
             if !alive {
-                stale.push((unit, attempt, path, in_work_dir));
+                left.push((unit, attempt, path, in_work_dir));
             }
         }
     }
-    stale.sort();
-    for (unit, attempt, path, in_work_dir) in stale {
-        if unfinished.contains(&(unit, attempt)) {
+    left.sort();
+    Ok(left)
+}
+
+fn remove_left_trees(
+    setup: &mut Setup<'_>,
+    git: &Git<'_>,
+    trees: &TreesHeld,
+) -> Result<Vec<PathBuf>, Error> {
+    let look = Look::now(setup)?;
+    let mut removed = Vec::new();
+    for (unit, attempt, path, in_work_dir) in left_trees(&setup.state_dir, &look.units)? {
+        if look.unfinished.contains(&(unit, attempt)) {
             tracing::info!(
                 name: "tidy.left_for_later",
                 unit = unit.0,
@@ -426,7 +561,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             continue;
         }
         let git = git.in_trees_of(setup.store, unit, attempt);
-        let found = units.iter().find(|found| found.id == unit);
+        let found = look.units.iter().find(|found| found.id == unit);
         let unfinished_unit =
             found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
         if in_work_dir
@@ -458,7 +593,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
                 "tidy.kept_left_work"
             );
         }
-        remove_work_tree(&trees, &git, &setup.repo.root, &path)?;
+        remove_work_tree(trees, &git, &setup.repo.root, &path)?;
         tracing::info!(
             name: "tidy.removed",
             unit = unit.0,
@@ -466,95 +601,9 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
             path = %path.display(),
             "tidy.removed"
         );
-        tidied.removed.push(path);
+        removed.push(path);
     }
-    if !tidied.removed.is_empty() {
-        git.run(&setup.repo.root, &["worktree", "prune"])?;
-    }
-    let root = &setup.repo.root;
-    let branches = format!("refs/heads/{}", tracker::BRANCH_PREFIX);
-    let listed = git.run(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            CANDIDATE_REFS,
-            START_REFS,
-            crate::PR_REFS,
-            &branches,
-        ],
-    )?;
-    let owners = tracker::branch_owners(setup.store.sql()?)?;
-    let porcelain = git.run(root, &["worktree", "list", "--porcelain"])?;
-    drop(trees);
-    for name in listed.lines() {
-        let owner = match name.strip_prefix("refs/heads/") {
-            Some(branch) => owners.get(branch).copied(),
-            None => unit_of_ref(name),
-        };
-        let Some(unit) = owner else {
-            continue;
-        };
-        let finished = units
-            .iter()
-            .any(|found| found.id == unit && matches!(found.state, State::Done | State::Dropped));
-        if !finished || !holders(&porcelain, name).is_empty() {
-            continue;
-        }
-        if keeps_finished_work(setup, &git, &units, unit, name)? {
-            continue;
-        }
-        delete_ref(&git, root, name)?;
-        tracing::info!(name: "tidy.deleted_ref", unit = unit.0, git_ref = name, "tidy.deleted_ref");
-        tidied.deleted_refs.push(name.to_owned());
-    }
-    tidied.builds = crate::entries::prune(
-        setup.store,
-        &setup.state_dir,
-        setup.settings.builds_kept_unused,
-        now,
-    )?;
-    tidied.gave_back = crate::give_back::give_back_builds(
-        &Jobs::new(setup.store, setup.os),
-        setup.settings.git_limit,
-    )?;
-    Ok(tidied)
-}
-
-fn keeps_finished_work(
-    setup: &Setup<'_>,
-    git: &Git,
-    units: &[Unit],
-    unit: UnitId,
-    name: &str,
-) -> Result<bool, Error> {
-    let done = units
-        .iter()
-        .any(|found| found.id == unit && found.state == State::Done);
-    if !done || !name.starts_with("refs/heads/") || landed(setup.store, unit)? {
-        return Ok(false);
-    }
-    let tracking = format!("refs/remotes/{}/{}", setup.repo.remote, setup.repo.branch);
-    let on_the_remote = git
-        .ran(
-            &setup.repo.root,
-            &["merge-base", "--is-ancestor", name, &tracking],
-        )?
-        .code
-        == Some(0);
-    if !on_the_remote {
-        tracing::debug!(
-            name: "tidy.kept_finished_branch",
-            unit = unit.0,
-            git_ref = name,
-            "tidy.kept_finished_branch"
-        );
-    }
-    Ok(!on_the_remote)
-}
-
-fn landed(store: &Store, unit: UnitId) -> Result<bool, Error> {
-    Ok(tracker::landed_commit(store.sql()?, unit)?.is_some())
+    Ok(removed)
 }
 
 fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
@@ -577,12 +626,26 @@ impl Place {
             Place::Builds(unit, attempt, effect) => (*unit, *attempt, *effect),
         }
     }
+
+    fn prefix(&self) -> String {
+        match self {
+            Place::Check(run) => {
+                CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check)
+            }
+            Place::Builds(unit, attempt, effect) => {
+                SessionBuildTag::of_session(*unit, *attempt, *effect)
+            }
+        }
+    }
 }
 
-struct SessionOf {
-    unit: UnitId,
-    attempt: u32,
-    effect: i64,
+type SessionCopy = ((UnitId, u32, i64), FilesCopy);
+
+fn copies_of_sessions(state_dir: &Path) -> Result<Vec<SessionCopy>, Error> {
+    Ok(FilesCopy::of_units(state_dir)?
+        .into_iter()
+        .filter_map(|copy| Some((copy.session()?, copy)))
+        .collect())
 }
 
 fn session_places(state_dir: &Path) -> Result<Vec<(Place, PathBuf)>, Error> {
@@ -672,7 +735,10 @@ fn ask_every_due(setup: &mut Setup<'_>) {
 
 pub fn work_one(setup: &mut Setup<'_>, programs: &Programs, claim: &Claim) -> Settled {
     let program = programs.get(&claim.unit.kind).unwrap_or(no_program);
-    run(setup, program, claim)
+    let settled = run(setup, program, claim);
+    setup.watched.refs = None;
+    give_back(setup);
+    settled
 }
 
 #[derive(Debug, Default)]
@@ -682,6 +748,8 @@ pub struct Watched {
     pub(crate) outage: crate::GithubCalls,
     quiet: Option<Quiet>,
     grace: crate::keeper::GraceWatch,
+    pub(crate) no_old_spelling_at_start: bool,
+    pub(crate) refs: Option<crate::unit_refs::NothingToDelete>,
 }
 
 #[derive(Debug)]
@@ -740,6 +808,13 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             );
             return Ok(settled);
         }
+        let awaited = match (only_finishes_waits, claims_held(&setup.state_dir, now)) {
+            (false, Some(held)) => Some(Awaited {
+                units: Tracker::new(setup.store).queued_for_work_in_flight(now)?,
+                held,
+            }),
+            _ => None,
+        };
         let pause = match usage_pause(setup, now) {
             Some(pause)
                 if !only_finishes_waits
@@ -792,7 +867,14 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             continue;
         }
-        if let Some(pause) = pause {
+        if let Some(awaited) = awaited.as_ref().filter(|awaited| awaited.units.is_empty()) {
+            if waits_out_the_hold(setup, &awaited.held, mode) {
+                continue;
+            }
+            return Ok(settled);
+        }
+        let tries = pause.is_some() && tries_the_plan(setup, now);
+        if let Some(pause) = pause.filter(|_| !tries) {
             let wake = pause
                 .until
                 .duration_since(now)
@@ -805,6 +887,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
         }
         if let Some(wait) = crate::outage::wait(setup, now) {
+            give_back(setup);
             poll_after(setup, wait);
             continue;
         }
@@ -817,6 +900,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         let claimed = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now
+                    && awaited.is_none()
                     && quiet.queued == queued
                     && quiet.kind == kind.name()
                     && quiet.labels == setup.settings.labels =>
@@ -830,7 +914,9 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(Wait::Empty)
             }
             _ => {
-                let (claimed, held_elsewhere_until) = take_next(setup, &kind, too_long, now)?;
+                let among = awaited.as_ref().map(|awaited| awaited.units.as_slice());
+                let (claimed, held_elsewhere_until) =
+                    take_next(setup, &kind, (too_long, among), now)?;
                 if let Some(until) = held_elsewhere_until {
                     tracing::info!(
                         name: "lane.every_listed_issue_held_elsewhere",
@@ -848,6 +934,18 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 claimed
             }
         };
+        if tries {
+            match &claimed {
+                Ok(_) => record_pause(setup, None),
+                Err(_) => give_back(setup),
+            }
+        }
+        if let (Err(_), Some(awaited)) = (&claimed, &awaited) {
+            if waits_out_the_hold(setup, &awaited.held, mode) {
+                continue;
+            }
+            return Ok(settled);
+        }
         match (claimed, mode) {
             (Ok(claim), Mode::Once) => {
                 settled.push(work_one(setup, programs, &claim));
@@ -961,10 +1059,32 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     }
 }
 
+struct Awaited {
+    held: ClaimsHeld,
+    units: Vec<UnitId>,
+}
+
+fn waits_out_the_hold(setup: &mut Setup<'_>, held: &ClaimsHeld, mode: Mode) -> bool {
+    tracing::info!(
+        name: "lane.claims_held",
+        holder = setup.settings.holder,
+        why = held.why,
+        until = %held.until,
+        "lane.claims_held"
+    );
+    let wait = match mode {
+        Mode::Once => return false,
+        Mode::UntilEmpty => setup.settings.poll,
+        Mode::Forever { idle } => idle.min(HELD_RELOOK),
+    };
+    poll_after(setup, wait);
+    true
+}
+
 fn take_next(
     setup: &mut Setup<'_>,
     kind: &LaneKind,
-    too_long: Vec<String>,
+    (too_long, among): (Vec<String>, Option<&[UnitId]>),
     now: Timestamp,
 ) -> Result<(Result<Claim, Wait>, Option<Timestamp>), Error> {
     setup.watched.passed_over.retain(|_, until| *until > now);
@@ -978,6 +1098,7 @@ fn take_next(
         max_attempts: setup.settings.max_attempts,
         queue_cap: setup.settings.queue_cap,
         too_long,
+        among,
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
         gh: &gh,
@@ -987,7 +1108,15 @@ fn take_next(
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
-    let took = kind.take(&mut take);
+    let full_before_looking_outside = if kind.takes_only_queued_units() {
+        None
+    } else {
+        take.landing_queue_full()?
+    };
+    let took = match full_before_looking_outside {
+        Some(full) => Ok(Took::Nothing(full)),
+        None => kind.take(&mut take),
+    };
     let held_elsewhere_until = match &took {
         Ok(Took::Nothing(Wait::Empty)) => take.listed().every_one_held_elsewhere_until(),
         _ => None,
@@ -1058,7 +1187,23 @@ pub fn end_waits_left_open(setup: &mut Setup<'_>) -> Result<(), Error> {
 }
 
 pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
-    let missing = std::iter::once((None, setup.worker))
+    let pause = plan_of_every_worker(setup).and_then(|plan| plan.pause(&setup.settings, now));
+    longest(pause, pause_of_every_worker(setup, now))
+}
+
+pub(crate) fn tries_the_plan(setup: &Setup<'_>, now: Timestamp) -> bool {
+    pause_unless_it_tries(
+        plan_of_every_worker(setup),
+        pause_of_every_worker(setup, now),
+        &setup.settings,
+        &tries_as(setup.store, &setup.settings),
+        now,
+    )
+    .is_none()
+}
+
+fn pause_of_every_worker(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
+    std::iter::once((None, setup.worker))
         .chain(
             setup
                 .named_workers
@@ -1067,19 +1212,16 @@ pub fn usage_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
         )
         .map(|(name, worker)| pause_of_worker(&setup.state_dir, NamedWorker::of(name, worker), now))
         .collect::<Option<Vec<Pause>>>()
-        .and_then(|every| every.into_iter().min_by_key(|pause| pause.until));
-    plan_pause(setup, now)
-        .into_iter()
-        .chain(missing)
-        .max_by_key(|pause| pause.until)
+        .and_then(|every| every.into_iter().min_by_key(|pause| pause.until))
 }
 
-fn plan_pause(setup: &Setup<'_>, now: Timestamp) -> Option<Pause> {
+fn plan_of_every_worker(setup: &Setup<'_>) -> Option<crate::Plan> {
     let plan = setup.worker.plan()?;
-    if setup.named_workers.values().any(|w| w.plan() != Some(plan)) {
-        return None;
-    }
-    plan.pause(&setup.settings, now)
+    setup
+        .named_workers
+        .values()
+        .all(|worker| worker.plan() == Some(plan))
+        .then_some(plan)
 }
 
 pub fn stops_claiming(
@@ -1101,10 +1243,18 @@ pub fn finishes_waits(setup: &mut Setup<'_>, run: &tracker::Run) -> Result<bool,
 }
 
 pub fn expected_length(setup: &Setup<'_>, kind: &str) -> Result<SignedDuration, Error> {
-    if let Some(expected) = setup.settings.expects.get(kind) {
+    expected_length_under(&setup.settings.expects, setup.store, kind)
+}
+
+pub fn expected_length_under(
+    expects: &BTreeMap<String, SignedDuration>,
+    store: &Store,
+    kind: &str,
+) -> Result<SignedDuration, Error> {
+    if let Some(expected) = expects.get(kind) {
         return Ok(*expected);
     }
-    Ok(tracker::median_finished_attempt(setup.store.sql()?, kind)?.unwrap_or(DEFAULT_EXPECTED))
+    Ok(tracker::median_finished_attempt(store.sql()?, kind)?.unwrap_or(DEFAULT_EXPECTED))
 }
 
 fn too_long_kinds(
@@ -1210,12 +1360,16 @@ pub fn expire_claims_of_gone_holders(
 }
 
 pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {
-    lock_free(name_lock(state_dir, LANES_DIR, holder))
+    name_free(state_dir, LANES_DIR, holder)
 }
 
 pub fn lander_gone(state_dir: &Path, branch: &str, scope: Option<&str>) -> Result<bool, Error> {
     let (under, name) = lander_lock(branch, scope);
     lock_free(name_lock(state_dir, &under, &name))
+}
+
+pub(crate) fn name_free(state_dir: &Path, under: &str, name: &str) -> Result<bool, Error> {
+    lock_free(name_lock(state_dir, under, name))
 }
 
 fn lock_free(path: PathBuf) -> Result<bool, Error> {
@@ -1248,7 +1402,7 @@ fn unheld(file: File, path: PathBuf) -> Result<bool, Error> {
     }
 }
 
-fn name_lock(state_dir: &Path, under: &str, holder: &str) -> PathBuf {
+pub(crate) fn name_lock(state_dir: &Path, under: &str, holder: &str) -> PathBuf {
     state_dir.join(under).join(format!("{holder}.lock"))
 }
 
@@ -1356,7 +1510,9 @@ mod tests {
     use machines::unit::State;
     use tracker::{Unit, UnitId};
 
-    use super::{CheckRunTag, SessionJobTag, StepTag, being_landed, live, work_tree_of};
+    use super::{
+        CheckRunTag, SessionCopyTag, SessionJobTag, StepTag, being_landed, live, work_tree_of,
+    };
 
     #[test]
     fn dropping_a_name_guard_releases_the_lock_even_with_an_inherited_descriptor() {
@@ -1405,6 +1561,7 @@ mod tests {
             CheckRunTag::of_check(unit, claim.attempt, 9, 0) + "1",
             SessionJobTag::of_offered(unit, claim.attempt, 9, 0) + "1",
             crate::session_build::SessionBuildTag::of_key(unit, claim.attempt, 9, "k") + "1",
+            SessionCopyTag::of_session((unit, claim.attempt, 9)) + "1",
         ];
         let mut id = 0;
         for tag in &tags {

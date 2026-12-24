@@ -10,7 +10,7 @@ use support::git;
 use wf::{Ask, SignedDuration, Value, json};
 
 fn factory(state_dir: &Path, trial: &str) -> Command {
-    let mut command = support::wfactory();
+    let mut command = support::wfactory(state_dir);
     command
         .current_dir(state_dir)
         .env("WF_STATE_DIR", state_dir)
@@ -34,6 +34,7 @@ fn open_a_session(state_dir: &Path, trial: &str) {
         slots: Vec::new(),
         may_run: Vec::new(),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -118,12 +119,13 @@ fn tells_the_owner(trial: &str) {
         &state_dir,
         trial,
         &[
-            json!({"try": "greet", "shows": "It greets.", "scope": "narrower", "left_out_or_added": "the shout"}),
-            json!({"try": "greet", "shows": "It greets.", "scope": "narrower"}),
-            json!({"try": "cd greet\ngreet", "shows": "It greets.", "scope": "as_asked"}),
+            json!({"try": "greet", "shows": "It greets.", "scope": "narrower", "left_out_or_added": "the shout", "picked": []}),
+            json!({"try": "greet", "shows": "It greets.", "scope": "narrower", "picked": []}),
+            json!({"try": "cd greet\ngreet", "shows": "It greets.", "scope": "as_asked", "picked": []}),
+            json!({"try": "greet", "shows": "It greets.", "scope": "as_asked"}),
         ],
     );
-    let [told, nothing_left_out, two_lines] = &answers[..] else {
+    let [told, nothing_left_out, two_lines, no_picks] = &answers[..] else {
         panic!("{answers:?}");
     };
     assert!(!told.0, "{told:?}");
@@ -134,6 +136,10 @@ fn tells_the_owner(trial: &str) {
     assert!(
         two_lines.0 && two_lines.1.starts_with("try "),
         "{two_lines:?}"
+    );
+    assert!(
+        no_picks.0 && no_picks.1.contains("picked is missing"),
+        "{no_picks:?}"
     );
     let status = ["status", "--porcelain", "--ignored"];
     assert_eq!(git(&work_tree, &status), "");

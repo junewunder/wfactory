@@ -174,7 +174,7 @@ fn a_done_session_with_nothing_to_commit_offers_the_branch_as_it_was() {
     );
 }
 
-fn launched_with_tools(worker: &dyn lane::Worker) -> (Vec<String>, String) {
+fn started_with_tools(worker: &dyn lane::Worker) -> (os::JobSpec, String) {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");
     harness.plan(SessionPlan::says(Submitted::Cant, "no"));
@@ -184,10 +184,34 @@ fn launched_with_tools(worker: &dyn lane::Worker) -> (Vec<String>, String) {
     let mut cx = Cx::new(&mut setup, &claim);
     let workspace = cx.workspace().unwrap();
     cx.session(&workspace, &ask("fix it")).unwrap();
-    let command = harness.os.starts()[0].command.clone();
+    let spec = harness.os.starts()[0].clone();
     let prompt =
         std::fs::read_to_string(harness.state_dir.join("prompts").join("t1.a1.s1.txt")).unwrap();
-    (command, prompt)
+    (spec, prompt)
+}
+
+fn launched_with_tools(worker: &dyn lane::Worker) -> (Vec<String>, String) {
+    let (spec, prompt) = started_with_tools(worker);
+    (spec.command, prompt)
+}
+
+#[test]
+fn a_session_with_the_tools_server_gets_wfs_own_variables_and_none_for_claude_code() {
+    let (spec, _) = started_with_tools(&lane::ClaudeCode::new("haiku"));
+    let names: Vec<&str> = spec.env.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "PATH",
+            "WF_ATTEMPT",
+            "WF_EFFECT",
+            "WF_PROMPT_FILE",
+            "WF_STATE_DIR",
+            "WF_SUBMIT",
+            "WF_UNIT"
+        ],
+        "Set how the harness's tools load in its entry in mcp_config: a variable changes the tools of every server"
+    );
 }
 
 #[test]

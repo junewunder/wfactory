@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use experiments::{Adoptions, Closing, DefaultArm, Id, New, NewAdoption, Records, Scope};
+use experiments::{
+    Adoptions, Closing, DefaultArm, Id, New, NewAdoption, NewRetirement, Parent, Pinned, Records,
+    Relation, Retirements, Retires, Scope,
+};
 
 const GUIDANCE: &str = "docs/made-up.md";
 const REMINDER: &str = "- Ask \"whose choice?\"\n  before you plan.";
@@ -56,12 +59,27 @@ impl Checkout {
     }
 
     fn creates(&self, name: &str) -> Id {
+        self.creates_from(name, None)
+    }
+
+    fn creates_related(&self, name: &str, relation: Relation, parent: &str) -> Id {
+        let id = parent.parse().unwrap();
+        self.creates_from(name, Some(Parent { id, relation }))
+    }
+
+    fn reasons(&self) -> Vec<String> {
+        let all = self.adoptions().all().unwrap();
+        assert_eq!(all.len(), 1);
+        all[0].due.iter().map(ToString::to_string).collect()
+    }
+
+    fn creates_from(&self, name: &str, parent: Option<Parent>) -> Id {
         self.records()
             .create(&New {
                 name: String::from(name),
                 question: String::from("Does it help?"),
                 goal: "#12".parse().unwrap(),
-                parent: None,
+                parent,
                 targets: None,
             })
             .unwrap()
@@ -134,6 +152,8 @@ fn adoption() -> NewAdoption {
         replaces: String::from("nothing: no line said it"),
         evidence: vec!["E-001".parse().unwrap(), "E-002".parse().unwrap()],
         reopen_when: String::from("a made-up model asks unprompted"),
+        issue: None,
+        rewords: Vec::new(),
         default_arm: Some(DefaultArm {
             fingerprint_before: String::from("made-up-old"),
             fingerprint_after: String::from("made-up-new"),
@@ -446,4 +466,167 @@ fn problems_of_experiments_and_adoptions_are_reported_together() {
     ] {
         assert!(problems.contains(part), "{part}: {problems}");
     }
+}
+
+fn resting_on_an_issue(paths: &[&str]) -> NewAdoption {
+    NewAdoption {
+        scope: paths
+            .iter()
+            .map(|path| Scope {
+                path: String::from(*path),
+                text: None,
+            })
+            .collect(),
+        evidence: Vec::new(),
+        issue: Some("#12".parse().unwrap()),
+        default_arm: None,
+        ..adoption()
+    }
+}
+
+#[test]
+fn an_issue_alone_is_evidence_for_the_pinned_texts_and_for_nothing_else() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let rules = Pinned::GroundRules.path();
+    let agents = Pinned::AgentsMd.path();
+    std::fs::create_dir_all(checkout.dir.path().join("crates/harness/src")).unwrap();
+    checkout.writes(rules, "made up\n");
+    checkout.writes(agents, "made up\n");
+    for other in [GUIDANCE, "docs", "crates/harness/src"] {
+        let says = [
+            &format!("rests on an issue alone and has {other} in its scope"),
+            "cite an experiment closed as supported or refuted",
+        ];
+        checkout.refuses(&resting_on_an_issue(&[agents, other]), &says);
+    }
+
+    let mut both = resting_on_an_issue(&[rules, agents]);
+    both.rewords = vec!["agents-md=made-up-old..made-up-new".parse().unwrap()];
+    let adopted = checkout.adoptions().adopt(&both).unwrap();
+    let mut with_an_experiment = resting_on_an_issue(&[GUIDANCE]);
+    with_an_experiment.evidence = vec!["E-001".parse().unwrap()];
+    let second = checkout.adoptions().adopt(&with_an_experiment).unwrap();
+    assert_eq!(checkout.adoptions().all().unwrap(), [adopted, second]);
+
+    let path = checkout.adoptions().path("A-001".parse().unwrap());
+    let widened = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("path = \"AGENTS.md\"", "path = \"docs\"");
+    checkout.refuses_file(&widened, &["has docs in its scope"]);
+}
+
+#[test]
+fn a_rewording_names_a_pinned_text_and_two_fingerprints() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let reworded = |text: &str, after: &str| {
+        format!(
+            "{BY_HAND}\n[[rewords]]\ntext = \"{text}\"\nfingerprint_before = \"made-up-old\"\nfingerprint_after = \"{after}\"\n"
+        )
+    };
+    checkout.refuses_file(
+        &reworded("made-up", "made-up-new"),
+        &["ground-rules", "agents-md"],
+    );
+    checkout.refuses_file(
+        &reworded("agents-md", " "),
+        &["does not say its rewords fingerprints"],
+    );
+    checkout.refuses_file(
+        &reworded("agents-md", "made up"),
+        &["2 words in rewords.fingerprint_after, over the 1"],
+    );
+}
+
+#[test]
+fn only_a_contradicting_experiment_closed_as_supported_makes_an_adoption_due() {
+    for outcome in ["supported", "refuted", "inconclusive", "abandoned"] {
+        let checkout = Checkout::with_two_settled_experiments();
+        checkout.adoptions().adopt(&adoption()).unwrap();
+        let file = checkout.adoptions().path("A-001".parse().unwrap());
+        let before = std::fs::read(&file).unwrap();
+        let third = checkout.creates_related("Made-up third", Relation::Contradicts, "E-001");
+        assert_eq!(checkout.reasons(), [""; 0], "open");
+        checkout.closes(&third, outcome);
+        let expected: &[&str] = if outcome == "supported" {
+            &[
+                "Made-up pilot (E-001) is contradicted by Made-up third (E-003), which is closed as supported",
+            ]
+        } else {
+            &[]
+        };
+        assert_eq!(checkout.reasons(), expected, "{outcome}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        checkout.records().reopen(third, "it was misread").unwrap();
+        assert_eq!(checkout.reasons(), [""; 0], "{outcome}, then reopened");
+    }
+}
+
+#[test]
+fn a_supported_experiment_of_another_relation_or_another_parent_makes_nothing_due() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let unrelated = checkout.creates("Made-up third");
+    checkout.closes(&unrelated, "supported");
+    checkout.adoptions().adopt(&adoption()).unwrap();
+    for (name, relation, parent) in [
+        ("Made-up fourth", Relation::Extends, "E-001"),
+        ("Made-up fifth", Relation::Reproduces, "E-001"),
+        ("Made-up sixth", Relation::Contradicts, "E-003"),
+    ] {
+        let id = checkout.creates_related(name, relation, parent);
+        checkout.closes(&id, "supported");
+        assert_eq!(checkout.reasons(), [""; 0], "{name}");
+    }
+}
+
+#[test]
+fn evidence_that_is_open_again_or_replaced_makes_an_adoption_due_with_every_reason() {
+    let checkout = Checkout::with_two_settled_experiments();
+    checkout.adoptions().adopt(&adoption()).unwrap();
+    let first: Id = "E-001".parse().unwrap();
+    checkout.records().reopen(first, "it wore off").unwrap();
+    let reopened = "Made-up pilot (E-001) is no longer closed: it is open";
+    assert_eq!(checkout.reasons(), [reopened]);
+    checkout.creates_related("Made-up third", Relation::Replaces, "E-002");
+    let replaced = "Made-up sign (E-002) is replaced by Made-up third (E-003)";
+    assert_eq!(checkout.reasons(), [reopened, replaced]);
+    checkout.closes(&first, "supported");
+    assert_eq!(checkout.reasons(), [replaced]);
+}
+
+#[test]
+fn a_retired_adoption_is_never_due() {
+    let checkout = Checkout::with_two_settled_experiments();
+    checkout.adoptions().adopt(&adoption()).unwrap();
+    checkout
+        .records()
+        .reopen("E-001".parse().unwrap(), "it wore off")
+        .unwrap();
+    assert_eq!(checkout.reasons().len(), 1);
+    checkout.writes(GUIDANCE, "# Made up\n");
+    Retirements::of_checkout(checkout.dir.path())
+        .retire(&NewRetirement {
+            title: String::from("Made-up reminder is not needed"),
+            retires: Retires::Adoption("A-001".parse().unwrap()),
+            evidence: Vec::new(),
+            rewords: Vec::new(),
+            observed: Some(String::from("it wore off")),
+            return_when: String::from("a made-up session forgets to ask"),
+        })
+        .unwrap();
+    assert_eq!(checkout.reasons(), [""; 0]);
+}
+
+#[test]
+fn what_rests_on_an_experiment_is_found_even_while_its_text_has_left_the_file() {
+    let checkout = Checkout::with_two_settled_experiments();
+    let third = checkout.creates("Made-up third");
+    let adopted = checkout.adoptions().adopt(&adoption()).unwrap();
+    checkout.writes(GUIDANCE, "# Made up\n");
+    assert_eq!(checkout.problems().len(), 1);
+    let resting_on = |id| checkout.adoptions().resting_on(id).unwrap();
+    assert_eq!(resting_on("E-002".parse().unwrap()), [adopted]);
+    assert_eq!(resting_on(third), []);
+    checkout.writes_adoption("A-001", "id = ");
+    let refused = checkout.adoptions().resting_on(third).unwrap_err();
+    assert!(refused.to_string().contains("A-001.toml"), "{refused}");
 }

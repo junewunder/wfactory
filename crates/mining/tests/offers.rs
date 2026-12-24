@@ -57,6 +57,7 @@ fn ask(checks: &[&str], jobs: &[&str], inputs: &[&str]) -> Value {
                 slots: Vec::new(),
             })
             .collect(),
+        may_prove: Vec::new(),
         read_first: inputs.iter().map(|name| gathered(name)).collect(),
         worker: None,
         continues: None,
@@ -71,6 +72,7 @@ fn review_ask(inputs: &[&str]) -> Value {
         read_first: inputs.iter().map(|name| gathered(name)).collect(),
         time_limit: LIMIT,
         worker: None,
+        asks_what_else: false,
     })
     .unwrap();
     asked["commit"] = json!("abc");
@@ -181,6 +183,7 @@ impl Factory {
                 },
                 session: None,
                 diffed_from: None,
+                what_else: None,
                 reviewer: job.map(|job| Reviewer {
                     job: jobs::JobId(job),
                     workspace: Path::new("/w"),

@@ -12,7 +12,6 @@ use crate::git;
 use crate::report::{Report, Unit};
 use crate::{Assigned, GATE, GH_VAR, KIND, Workload};
 
-const FAKE_GH: &str = include_str!("../../../crates/lane/tests/support/gh.sh");
 const EVERY_HEAD_PASSES: &str =
     r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}]"#;
 const LOOK: Duration = Duration::from_millis(100);
@@ -170,6 +169,7 @@ impl Rehearsal {
             .arg(self.state_dir())
             .args(["up", "--lanes", &self.asked.lanes.to_string()])
             .current_dir(&self.repository.clone)
+            .env(os::ADMISSION_DIR_ENV, &self.root)
             .env("WF_SERVICE_DIR", &self.service_dir)
             .env("WF_USAGE_FILE", self.root.join("usage.json"))
             .env("WF_GITHUB_FILE", self.root.join("github.json"))
@@ -228,17 +228,7 @@ fn fake_gh(root: &Path, repository: &Repository) -> anyhow::Result<()> {
     let state = root.join("gh");
     std::fs::create_dir_all(state.join("pr"))?;
     std::fs::write(state.join("checks"), EVERY_HEAD_PASSES)?;
-    let script = root.join("gh.sh");
-    std::fs::write(&script, FAKE_GH)?;
-    os::write_program(
-        gh_program(root),
-        format!(
-            "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-            state.display(),
-            repository.remote.display(),
-            script.display()
-        ),
-    )?;
+    test_github::install(&gh_program(root), &state, &repository.remote)?;
     Ok(())
 }
 

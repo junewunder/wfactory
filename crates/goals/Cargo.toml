@@ -8,8 +8,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cost.workspace = true
+experiments.workspace = true
 lane.workspace = true
 machines.workspace = true
+regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,5 +25,8 @@ uuid.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+jobs.workspace = true
+logdb.workspace = true
 os.workspace = true
 tempfile.workspace = true
+tracing-subscriber.workspace = true

@@ -7,6 +7,7 @@ use serde_json::Value;
 use machines::unit::State;
 
 use crate::divergence::{Divergence, bounded, divergence};
+use crate::kept_input::{Difference, Kept, listed};
 use crate::review::REVIEW_STEP;
 use crate::session::SESSION_STEP;
 use crate::{Cx, Error, Stop};
@@ -77,13 +78,21 @@ pub struct SessionsUsedUp {
     pub ceiling: u32,
 }
 
+const CONTINUES: &str = "continues";
+
 fn sessions_used_up(
     conn: &rusqlite::Connection,
     unit: tracker::UnitId,
     kind: &str,
+    input: &Value,
     ceiling: Option<u32>,
 ) -> Result<Option<SessionsUsedUp>, Error> {
-    let Some(ceiling) = ceiling.filter(|_| matches!(kind, SESSION_STEP | REVIEW_STEP)) else {
+    let counts = match kind {
+        SESSION_STEP => true,
+        REVIEW_STEP => input.get(CONTINUES).is_none(),
+        _ => false,
+    };
+    let Some(ceiling) = ceiling.filter(|_| counts) else {
         return Ok(None);
     };
     let started = tracker::sessions_since_requeue(conn, unit)?;
@@ -276,43 +285,46 @@ impl Cx<'_> {
         Ok(result)
     }
 
-    pub(crate) fn begun_under_another_input<T>(
+    pub(crate) fn as_begun_by_another_build<T>(
         &mut self,
         kind: &'static str,
-        asked: &T,
-        same_work: impl Fn(&T) -> bool,
-    ) -> Result<Option<T>, Stop>
+        asked: T,
+    ) -> Result<T, Stop>
     where
-        T: Serialize + DeserializeOwned,
+        T: Serialize + DeserializeOwned + Kept,
     {
         self.unless_stopped()?;
         let seq = self.next_seq;
         let Some(row) = self.find(seq)? else {
-            return Ok(None);
+            return Ok(asked);
         };
         let build = self.settings.build.build().map_err(Error::from)?;
         if row.kind != kind || row.build.as_deref() == Some(build.hex()) {
-            return Ok(None);
+            return Ok(asked);
         }
         if row.result.is_none() && self.found_by_tag(seq)?.is_none() {
-            return Ok(None);
+            return Ok(asked);
         }
         let written: Value = serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
             effect: row.id,
             column: "input",
             value: row.input.clone(),
         })?;
-        if written == serde_json::to_value(asked).map_err(Error::from)? {
-            return Ok(None);
+        let asks = serde_json::to_value(&asked).map_err(Error::from)?;
+        if written == asks {
+            return Ok(asked);
         }
+        let difference = Difference::between(&written, &asks);
         let Ok(begun) = serde_json::from_value::<T>(written.clone()) else {
-            return Ok(None);
+            return Ok(asked);
         };
         let reread = serde_json::to_value(&begun).map_err(Error::from)?;
-        if reread != written || !same_work(&begun) {
-            return Ok(None);
+        if reread != written || !difference.leaves_the_work_as_it_was::<T>() {
+            return Ok(asked);
         }
-        self.kept_begun_input = Some(seq);
+        if row.result.is_none() {
+            self.kept_begun_input = Some(seq);
+        }
         if !self.previewing {
             tracing::info!(
                 name: "step.kept_begun_input",
@@ -322,10 +334,12 @@ impl Cx<'_> {
                 kind,
                 effect = row.id,
                 began_by = row.began_by(),
+                added = listed(difference.added()),
+                changed = listed(difference.changed()),
                 "step.kept_begun_input"
             );
         }
-        Ok(Some(begun))
+        Ok(begun)
     }
 
     pub(crate) fn legacy_worker_finished(&self) -> Result<Option<bool>, Error> {
@@ -514,7 +528,7 @@ impl Cx<'_> {
         let change = self.store.change().map_err(Error::from)?;
         refuse_unless_live(fence, change.sql(), unit, attempt)?;
         if let Some(used_up) =
-            sessions_used_up(change.sql(), unit, kind, self.settings.max_sessions)?
+            sessions_used_up(change.sql(), unit, kind, input, self.settings.max_sessions)?
         {
             self.sessions_used_up = Some(used_up);
             return Err(Stop::SessionsUsedUp(used_up));
@@ -653,6 +667,7 @@ mod tests {
             slots: Vec::new(),
             may_run: Vec::new(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,
@@ -673,8 +688,10 @@ mod tests {
                 read_first: Vec::new(),
                 time_limit: SignedDuration::from_mins(10),
                 worker: None,
+                asks_what_else: false,
             },
             commit: String::from("abc"),
+            continues: None,
         };
         assert_eq!(
             serde_json::to_string(&crate::session::Selected::new(

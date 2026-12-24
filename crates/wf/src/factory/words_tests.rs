@@ -93,10 +93,19 @@ fn factory(dir: &Path, words_from: WordsFrom) -> Factory {
     let mut gh = Gh {
         program,
         words_from,
-        ..Gh::default()
+        ..Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH))
     };
     gh.backoff.file = Some(dir.join("github.json"));
     Factory::new("f").gh(gh).issue_lane("issues", QUEUE)
+}
+
+fn seen_by(
+    factory: &Factory,
+    state_dir: &Path,
+    now: Timestamp,
+) -> (crate::status::QueueSeen, Vec<crate::status::NotRead>) {
+    let look = factory.looks_outside(os::call_began(), Duration::from_secs(120));
+    factory.queue_seen(look, state_dir, now)
 }
 
 fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
@@ -110,7 +119,10 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             taking: None,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo: lane::Repo::new(dir),
             session_lock: None,
+            opened: None,
+            hands_over_to: None,
         })),
         state_dir: dir.join("state"),
         store: crate::commands::open_store(&dir.join("state"), Timestamp::UNIX_EPOCH).unwrap(),
@@ -127,6 +139,9 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         max_attempts: 1,
         unanswered: lane::Unanswered::new(),
         prepare: None,
+        instructions_unheard: false,
+        copies: lane::FilesCopies::new(),
+        proving: crate::new_tests::Proving::default(),
     };
     let asked = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call});
     let mut answered = Vec::new();
@@ -150,7 +165,8 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
         let now = Timestamp::UNIX_EPOCH;
         let mut store = crate::commands::open_store(&state_dir, now).unwrap();
         let shown = |store: &mut store::Store| {
-            let seen = factory.queue_seen(&state_dir, now);
+            let (seen, not_read) = seen_by(&factory, &state_dir, now);
+            assert_eq!(not_read, []);
             assert!(seen.unknown.is_empty(), "{:?}", seen.unknown);
             let queue = crate::status::queue(store, now, &seen).unwrap();
             let mut text = serde_json::to_string(&queue).unwrap();
@@ -170,7 +186,8 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             root: Some(dir.path().to_path_buf()),
             gh: factory.gh.clone(),
             scopes: None,
-            out: crate::output::Output { json: false },
+            owner_checks: Vec::new(),
+            out: crate::output::Output::of(false),
         }
         .issue_needs(QUEUE)
         .unwrap();
@@ -194,7 +211,7 @@ fn status_shows_no_title_while_the_signed_in_account_is_unknown() {
     let graph = dir.path().join("api graphql");
     let answer = std::fs::read_to_string(&graph).unwrap();
     std::fs::write(&graph, answer.replace("viewer", "nobody")).unwrap();
-    let seen = factory.queue_seen(&dir.path().join("state"), Timestamp::UNIX_EPOCH);
+    let (seen, _) = seen_by(&factory, &dir.path().join("state"), Timestamp::UNIX_EPOCH);
     let titles: Vec<&str> = seen.listed[0]
         .listing
         .issues
@@ -216,7 +233,7 @@ fn a_factory_builds_its_gh_in_one_place_and_hands_that_one_on() {
             } else if !path.to_string_lossy().ends_with("tests.rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let shipped = source.split("#[cfg(test)]").next().unwrap_or_default();
-                let count = shipped.matches("Gh::default()").count();
+                let count = shipped.matches("Gh::on(").count();
                 built.extend(vec![path; count]);
             }
         }

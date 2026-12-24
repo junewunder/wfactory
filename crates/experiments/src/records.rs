@@ -13,8 +13,8 @@ use crate::lineage::{refuse_link, refuse_untold_friction};
 use crate::record::folded;
 use crate::rules::Tree;
 use crate::{
-    Closing, Design, Found, Goal, Id, Lack, Lineage, Outcome, Parent, Problems, Record, Relation,
-    Trial,
+    Closing, Design, Found, Goal, Id, Lack, Lineage, MIGRATIONS_DIRECTORY, Outcome, Parent,
+    Problems, Record, Relation, RouteSide, Slug, Trial,
 };
 
 pub const DIRECTORY: &str = "experiments";
@@ -97,6 +97,48 @@ pub enum Error {
     Unadopted(Problems),
     #[error("wrote no retirement, because the gate would refuse it:\n{0}")]
     Unretired(Problems),
+    #[error(
+        "there is no migration {slug}: {} does not exist. {}", path.display(),
+        if titles.is_empty() { String::from("This checkout has none") } else { format!("There are: {}", titles.join(", ")) }
+    )]
+    NoMigration {
+        slug: Slug,
+        path: PathBuf,
+        titles: Vec<String>,
+    },
+    #[error(
+        "{title} does not list the route {route}, and what was proved for another route says nothing about it: add it on the old side in {MIGRATIONS_DIRECTORY}/{slug}.toml, as a [[route]] with name = \"{route}\", authoritative = \"old\" and what would advance it in advance_when"
+    )]
+    UnlistedRoute {
+        title: String,
+        slug: Slug,
+        route: Slug,
+    },
+    #[error(
+        "{title} has the route {route} on the {side} side already, and one move leads only to the other: {why}"
+    )]
+    RouteStays {
+        title: String,
+        route: Slug,
+        side: RouteSide,
+        why: machines::Illegal,
+    },
+    #[error(
+        "cannot advance the route {route} of {migration} by {evidence}, which is {standing}: only an experiment closed as supported moves a route, so give one that proved this route, or close this one as supported first if that is how it came out"
+    )]
+    Unproved {
+        migration: String,
+        route: Slug,
+        evidence: String,
+        standing: String,
+    },
+    #[error("moved no route, because the gate would refuse it:\n{0}")]
+    Unmoved(Problems),
+    #[error("cannot edit {}: {why}", path.display())]
+    Unedited {
+        path: PathBuf,
+        why: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("cannot write {id} as TOML: {why}")]
     Unwritten { id: String, why: toml::ser::Error },
     #[error("{id}: {why}")]

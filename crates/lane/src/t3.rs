@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 
-use crate::claude::{BASH_COMMAND_CHARS, TOOL_INPUT_CHARS};
+use crate::claude::SHELL_TOOL;
 use crate::owner_calls::CallsWanted;
 use crate::session::ToolCall;
 
@@ -183,14 +183,6 @@ fn read_items(store: &Path, thread: &str, from: Timestamp) -> rusqlite::Result<V
         .collect()
 }
 
-fn cut(text: &str, chars: usize) -> String {
-    text.chars().take(chars).collect()
-}
-
-fn as_input(value: &Value) -> String {
-    cut(&value.to_string(), TOOL_INPUT_CHARS)
-}
-
 fn item_of(item: &Value) -> Item {
     let Some(kind) = item["type"].as_str() else {
         return Item::NotUnderstood(String::from("an item with no type"));
@@ -207,31 +199,35 @@ fn item_of(item: &Value) -> Item {
 fn call_of(kind: &str, item: &Value) -> Option<ToolCall> {
     let (name, input) = match kind {
         "command_execution" => (
-            String::from("Bash"),
+            String::from(SHELL_TOOL),
             match &item["input"] {
-                Value::String(command) => cut(command, BASH_COMMAND_CHARS),
-                other => cut(&other.to_string(), BASH_COMMAND_CHARS),
+                Value::String(command) => command.clone(),
+                other => other.to_string(),
             },
         ),
         "file_change" => (
             String::from("Edit"),
-            as_input(&json!({"file_path": item["fileName"].as_str()?})),
+            json!({"file_path": item["fileName"].as_str()?}).to_string(),
         ),
         "dynamic_tool" => (
             item["toolName"].as_str()?.to_owned(),
-            as_input(&item["input"]),
+            item["input"].to_string(),
         ),
         "web_search" => (
             String::from("WebSearch"),
-            as_input(&json!({"patterns": item["patterns"]})),
+            json!({"patterns": item["patterns"]}).to_string(),
         ),
         "subagent" => (
             String::from("Agent"),
-            as_input(&json!({"description": item["title"], "prompt": item["prompt"]})),
+            json!({"description": item["title"], "prompt": item["prompt"]}).to_string(),
         ),
         _ => return None,
     };
-    Some(ToolCall { name, input })
+    Some(ToolCall {
+        name,
+        input,
+        ..ToolCall::default()
+    })
 }
 
 #[cfg(test)]
@@ -282,6 +278,7 @@ mod tests {
         ToolCall {
             name: name.to_owned(),
             input: input.to_owned(),
+            ..ToolCall::default()
         }
     }
 
@@ -440,7 +437,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            copied.calls[0].input.chars().count(),
+            copied.calls[0].input_shown().chars().count(),
             crate::claude::BASH_COMMAND_CHARS
         );
     }

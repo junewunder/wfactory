@@ -1,13 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use rusqlite::Connection;
 use serde_json::Value;
+use test_services::command_in_world;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -31,7 +32,7 @@ fn strings(conn: &Connection, sql: &str) -> Vec<String> {
 fn state_dir_prints_the_resolved_dir_and_logs_its_cmd_span() {
     let temp = tempfile::tempdir().unwrap();
     let state_dir = temp.path().join("state");
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
         .args(["state-dir", "--state-dir"])
         .arg(&state_dir)
         .output()
@@ -86,7 +87,10 @@ fn the_guard_flushes_every_row_before_the_process_exits() {
         "SELECT command || ':' || ok || ':' || (closed_at IS NOT NULL) FROM command",
     );
     assert_eq!(commands, vec!["tracker add:1:1"]);
-    let names = strings(&conn, "SELECT name FROM event ORDER BY id");
+    let names = strings(
+        &conn,
+        "SELECT name FROM event WHERE name <> 'build.hashed' ORDER BY id",
+    );
     assert_eq!(names, vec!["unit.added", "cmd.end"]);
 }
 

@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
 use lane::{
-    CheckRun, CheckRunner, Clock, Cx, Judged, Keyed, RunAsk, RunCheck, SessionScope, Unanswered,
+    CheckRun, CheckRunner, Clock, Cx, FinishedCheck, Judged, Keyed, RunAsk, RunCheck, SessionScope,
+    Unanswered,
 };
 use os::{JobSpec, Observed};
 use store::Store;
@@ -162,10 +163,10 @@ fn run(
 fn passed(answer: &CheckRun) -> bool {
     matches!(
         answer,
-        CheckRun::Ended {
+        CheckRun::Ended(FinishedCheck {
             judged: Judged::Pass,
             ..
-        }
+        })
     )
 }
 
@@ -710,7 +711,7 @@ fn a_build_run_by_a_sessions_run_check_is_published_and_a_hit_for_the_gate() {
 }
 
 #[test]
-fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_the_next_call_attaches()
+fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_building_and_the_next_call_attaches()
  {
     let harness = Harness::new();
     builds(
@@ -732,7 +733,7 @@ fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_running_and_
         panic!("{answer:?}");
     };
     assert_eq!(build, "out");
-    assert_eq!(answer.verdict(), "running");
+    assert_eq!(answer.verdict(), "building");
     assert!(
         answer
             .in_words()
@@ -1356,9 +1357,7 @@ fn a_waiter_that_is_no_longer_the_builder_once_it_holds_the_key_reads_nothing_of
     let db = harness.db.clone();
     let tree = made.dir.clone();
     let taker = std::thread::spawn(move || {
-        while !tree_held_by_another(&tree) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        test_services::until("the session holds the tree", || tree_held_by_another(&tree));
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute(

@@ -251,9 +251,11 @@ impl Cx<'_> {
             resuming = in_flight.resuming,
             "session.handed"
         );
-        let submission = self
-            .owners_submission(in_flight.effect)
-            .inspect_err(|_| spans.never_copied())?;
+        let submission = self.owners_submission(in_flight.effect).inspect_err(|_| {
+            if !matches!(self.store.moved(), Ok(Some(_))) {
+                spans.never_copied();
+            }
+        })?;
         taken.handover.set(Handing::Running {
             unit: self.unit.id,
             attempt: self.attempt,
@@ -263,10 +265,13 @@ impl Cx<'_> {
         self.stop_runs_of_session(in_flight.effect, crate::tools::SESSION_SUBMITTED, now)?;
         let report = submission.report;
         let said = match submission.outcome {
-            Submitted::Done => SaidRecord::Done {
-                commit: self.git().head(&workspace.path).map_err(Error::from)?,
-                report,
-            },
+            Submitted::Done => {
+                let trees = self.hold_tree_while_claimed()?;
+                self.number_what_a_session_left(&trees, &workspace.path)?;
+                let commit = self.git().head(&workspace.path).map_err(Error::from)?;
+                drop(trees);
+                SaidRecord::Done { commit, report }
+            }
             Submitted::Cant => SaidRecord::Cant { why: report },
             Submitted::HandsBack => SaidRecord::HandsBack { why: report },
             Submitted::Waits => match submission.job {
@@ -307,6 +312,7 @@ impl Cx<'_> {
             kept: None,
             session: taken.ids.session.clone(),
             thread: taken.ids.thread.clone(),
+            lost_tools: false,
         })
     }
 
@@ -371,6 +377,10 @@ impl Cx<'_> {
                     );
                 }
                 let calls = copied.calls;
+                let secrets = crate::secrets_near([
+                    taken.checkout.as_path(),
+                    &work_tree(self.state_dir, self.unit.id, self.attempt),
+                ]);
                 for (n, tool) in calls.iter().enumerate() {
                     tracing::debug!(
                         name: "session.tool",
@@ -380,7 +390,8 @@ impl Cx<'_> {
                         session,
                         n,
                         tool = tool.name,
-                        input = tool.input,
+                        input = tool.input_to_keep(&secrets),
+                        refused = crate::CallRefused::to_log(&tool.refusals),
                         "session.tool"
                     );
                 }

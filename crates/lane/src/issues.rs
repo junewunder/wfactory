@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
@@ -9,15 +9,18 @@ use tracker::{NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
 use crate::fence::{Held, Ours, held_elsewhere};
-use crate::github::{hold_github, now, write_github};
+use crate::github::{hold_github, write_github};
 use crate::take::{Take, TakeFailed, Took};
 use crate::{Error, Gh};
 
 pub const GITHUB_KEY_PREFIX: &str = "github:";
 pub const ISSUE_FIELDS: &str = "number,title,body,state,url,labels,assignees";
+const LISTED_FIELDS: &str = "number,title,body,state,url,labels,assignees,createdAt";
 pub const ISSUE_LIST_LIMIT: u32 = 100;
+pub const ISSUE_PAGES_LIMIT: u32 = 30;
+const SEARCH_RESULTS_LIMIT: usize = 1000;
 pub const FRESH_ISSUES_ENV: &str = "WF_FRESH_ISSUES";
-const KEEP_LISTING: SignedDuration = SignedDuration::from_mins(1);
+pub(crate) const KEEP_LISTING: SignedDuration = SignedDuration::from_mins(1);
 pub const ISSUE_COMMAND_LIMIT: SignedDuration = SignedDuration::from_secs(120);
 pub const HELD_ELSEWHERE_RELOOK: SignedDuration = SignedDuration::from_mins(5);
 pub const HELD_ELSEWHERE_EVENT: &str = "issue.held_elsewhere";
@@ -279,18 +282,149 @@ pub(crate) fn take_queued_issue(
 pub struct Listing {
     pub at: Timestamp,
     pub issues: Vec<Issue>,
+    pub complete: bool,
 }
 
-impl Listing {
-    fn read(path: &Path, now: Timestamp, kept: SignedDuration) -> Option<Listing> {
-        let listing: Listing = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (SignedDuration::ZERO..kept)
-            .contains(&now.duration_since(listing.at))
-            .then_some(listing)
+#[derive(Deserialize)]
+struct ListedIssue {
+    #[serde(flatten)]
+    issue: Issue,
+    #[serde(rename = "createdAt")]
+    created: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LastSecond {
+    created: Timestamp,
+    seen: BTreeSet<u64>,
+}
+
+impl LastSecond {
+    fn of(listed: &[ListedIssue], after: Option<&LastSecond>) -> Option<LastSecond> {
+        let created = listed
+            .iter()
+            .map(|listed| listed.created)
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .max()?;
+        let mut seen: BTreeSet<u64> = after
+            .filter(|after| after.created == created)
+            .map(|after| after.seen.clone())
+            .unwrap_or_default();
+        seen.extend(
+            listed
+                .iter()
+                .filter(|listed| listed.created == Some(created))
+                .map(|listed| listed.issue.number),
+        );
+        Some(LastSecond { created, seen })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Page {
+    at: Timestamp,
+    after: Option<LastSecond>,
+    pub(crate) issues: Vec<Issue>,
+    next_after: Option<LastSecond>,
+}
+
+impl Page {
+    fn limit(after: Option<&LastSecond>) -> usize {
+        let page = ISSUE_LIST_LIMIT as usize;
+        page * (1 + after.map_or(0, |after| after.seen.len()) / page)
     }
 
-    pub fn complete(&self) -> bool {
-        self.issues.len() < ISSUE_LIST_LIMIT as usize
+    fn of(
+        asked: &str,
+        shown: &str,
+        at: Timestamp,
+        after: Option<&LastSecond>,
+    ) -> Result<Page, Error> {
+        let unreadable = |why: String| Error::GhAnswer {
+            asked: asked.to_owned(),
+            answer: shown.to_owned(),
+            why,
+        };
+        let listed: Vec<ListedIssue> =
+            serde_json::from_str(shown).map_err(|error| unreadable(error.to_string()))?;
+        let full = listed.len() >= Page::limit(after).min(SEARCH_RESULTS_LIMIT);
+        let next_after = if full {
+            Some(LastSecond::of(&listed, after).ok_or_else(|| {
+                unreadable(String::from(
+                    "an issue on a full page has no createdAt, so the next page cannot be asked for",
+                ))
+            })?)
+        } else {
+            None
+        };
+        let seen = |number| after.is_some_and(|after| after.seen.contains(&number));
+        Ok(Page {
+            at,
+            after: after.cloned(),
+            issues: listed
+                .into_iter()
+                .map(|listed| listed.issue)
+                .filter(|issue| !seen(issue.number))
+                .collect(),
+            next_after,
+        })
+    }
+
+    fn read(
+        path: &Path,
+        after: Option<&LastSecond>,
+        now: Timestamp,
+        kept: SignedDuration,
+    ) -> Option<Page> {
+        let page: Page = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (page.after.as_ref() == after
+            && (SignedDuration::ZERO..kept).contains(&now.duration_since(page.at)))
+        .then_some(page)
+    }
+}
+
+pub(crate) struct Pages<'a> {
+    issues: &'a Issues,
+    search: String,
+    kept: SignedDuration,
+    read: u32,
+    after: Option<LastSecond>,
+}
+
+impl Pages<'_> {
+    pub(crate) fn next(&mut self) -> Result<Option<Page>, Error> {
+        if self.complete() || self.read == ISSUE_PAGES_LIMIT {
+            return Ok(None);
+        }
+        let page = self
+            .issues
+            .page(&self.search, self.read, self.after.as_ref(), self.kept)?;
+        self.read += 1;
+        self.after.clone_from(&page.next_after);
+        Ok(Some(page))
+    }
+
+    pub(crate) fn on_the_first(&self) -> bool {
+        self.read == 1
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        self.read > 0 && self.after.is_none()
+    }
+
+    pub(crate) fn into_listing(mut self) -> Result<Listing, Error> {
+        let mut at = self.issues.gh.clock.now();
+        let mut issues = Vec::new();
+        while let Some(page) = self.next()? {
+            at = at.min(page.at);
+            issues.extend(page.issues);
+        }
+        Ok(Listing {
+            at,
+            issues,
+            complete: self.complete(),
+        })
     }
 }
 
@@ -315,33 +449,27 @@ impl Issues {
     }
 
     pub fn list(&self, search: &str) -> Result<Vec<Issue>, Error> {
-        Ok(self.listed_within(search, KEEP_LISTING)?.issues)
+        Ok(self.page(search, 0, None, KEEP_LISTING)?.issues)
     }
 
-    pub fn listed_within(&self, search: &str, kept: SignedDuration) -> Result<Listing, Error> {
-        let limit = ISSUE_LIST_LIMIT.to_string();
-        let args = [
-            "issue",
-            "list",
-            "--repo",
-            &self.repo,
-            "--state",
-            "open",
-            "--search",
-            search,
-            "--limit",
-            &limit,
-            "--json",
-            ISSUE_FIELDS,
-        ];
-        let ask = || -> Result<Listing, Error> {
-            let at = now();
-            let shown = self.gh.impatient().run(&self.dir, &args)?;
-            Ok(Listing {
-                at,
-                issues: parse_issues(&format!("issue list --search {search}"), &shown)?,
-            })
-        };
+    pub(crate) fn oldest_first(&self, search: &str, kept: SignedDuration) -> Pages<'_> {
+        Pages {
+            issues: self,
+            search: format!("{search} sort:created-asc"),
+            kept,
+            read: 0,
+            after: None,
+        }
+    }
+
+    fn page(
+        &self,
+        search: &str,
+        index: u32,
+        after: Option<&LastSecond>,
+        kept: SignedDuration,
+    ) -> Result<Page, Error> {
+        let ask = || self.ask_for_page(search, index, after);
         let Some(file) = self.gh.backoff.file() else {
             return ask();
         };
@@ -350,9 +478,9 @@ impl Issues {
         }
         let mut key = Sha256::new();
         key.update(self.gh.program.as_os_str().as_encoded_bytes());
-        for arg in args {
+        for part in [&self.repo, search, LISTED_FIELDS, &index.to_string()] {
             key.update([0]);
-            key.update(arg);
+            key.update(part);
         }
         let path = file.with_added_extension(format!("issues-{:x}.json", key.finalize()));
         let _lock = match hold_github(&path) {
@@ -362,20 +490,61 @@ impl Issues {
                 return ask();
             }
         };
-        if let Some(listing) = Listing::read(&path, now(), kept) {
-            tracing::debug!(name: "issues.reused", repo = self.repo, search, "issues.reused");
-            return Ok(listing);
+        if let Some(page) = Page::read(&path, after, self.gh.clock.now(), kept) {
+            tracing::debug!(name: "issues.reused", repo = self.repo, search, page = index + 1, "issues.reused");
+            return Ok(page);
         }
-        let listing = ask()?;
-        match write_github(&path, &listing) {
+        let page = ask()?;
+        match write_github(&path, &page) {
             Ok(()) => {
-                tracing::debug!(name: "issues.shared", repo = self.repo, search, "issues.shared")
+                tracing::debug!(name: "issues.shared", repo = self.repo, search, page = index + 1, "issues.shared")
             }
             Err(error) => {
                 tracing::warn!(name: "issues.not_shared", path = %path.display(), why = %error, "issues.not_shared")
             }
         }
-        Ok(listing)
+        Ok(page)
+    }
+
+    fn ask_for_page(
+        &self,
+        search: &str,
+        index: u32,
+        after: Option<&LastSecond>,
+    ) -> Result<Page, Error> {
+        let search = match after {
+            Some(after) => format!("{search} created:>={}", after.created),
+            None => search.to_owned(),
+        };
+        let at = self.gh.clock.now();
+        let shown = self.gh.impatient().run(
+            &self.dir,
+            &[
+                "issue",
+                "list",
+                "--repo",
+                &self.repo,
+                "--state",
+                "open",
+                "--search",
+                &search,
+                "--limit",
+                &Page::limit(after).to_string(),
+                "--json",
+                LISTED_FIELDS,
+            ],
+        )?;
+        let page = Page::of(&format!("issue list --search {search}"), &shown, at, after)?;
+        if page.next_after.is_some() && index + 1 == ISSUE_PAGES_LIMIT {
+            tracing::warn!(
+                name: "issues.listing_cut_short",
+                repo = self.repo,
+                search,
+                pages = ISSUE_PAGES_LIMIT,
+                "issues.listing_cut_short: open issues newer than the last page read are not seen"
+            );
+        }
+        Ok(page)
     }
 
     pub fn view(&self, number: u64) -> Result<Issue, Error> {
@@ -403,7 +572,8 @@ impl Issues {
             "issue", "view", &shown, "--repo", &self.repo, "--json", "id", "--jq", ".id",
         ];
         let id = self.gh.run(&self.dir, &args)?;
-        if self.gh.trusted(&self.dir, &[&id])?.text(&id) {
+        let gh = self.gh.asking_about("issue", [number]);
+        if gh.trusted(&self.dir, &[&id])?.text(&id) {
             return Ok(());
         }
         Err(Error::IssueByOthers {
@@ -503,6 +673,9 @@ impl Issues {
             }
             None => None,
         };
+        if !take.may_claim(existing.as_ref().map(|unit| unit.id)) {
+            return Ok(None);
+        }
         if let Some(queue) = queue
             && !take.by_key()
         {
@@ -826,18 +999,10 @@ pub fn issue_in_output(asked: &str, output: &str) -> Result<Issue, Error> {
     parse_issue(asked, line)
 }
 
-fn parse_issues(asked: &str, shown: &str) -> Result<Vec<Issue>, Error> {
-    serde_json::from_str(shown).map_err(|error| Error::GhAnswer {
-        asked: asked.to_owned(),
-        answer: shown.to_owned(),
-        why: error.to_string(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        HELD_ELSEWHERE_RELOOK, KEEP_LISTING, Listing, SignedDuration, Timestamp, write_github,
+        HELD_ELSEWHERE_RELOOK, KEEP_LISTING, Page, SignedDuration, Timestamp, write_github,
     };
     use std::os::unix::fs::PermissionsExt;
 
@@ -846,9 +1011,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("issues.json");
         let at = Timestamp::UNIX_EPOCH;
-        let listing = Listing {
+        let listing = Page {
             at,
+            after: None,
             issues: Vec::new(),
+            next_after: None,
         };
         write_github(&path, &listing).unwrap();
         assert_eq!(
@@ -857,8 +1024,13 @@ mod tests {
             "keep issue bodies private"
         );
         let read = |seconds| {
-            Listing::read(&path, at + SignedDuration::from_secs(seconds), KEEP_LISTING)
-                .map(|listing| listing.issues)
+            Page::read(
+                &path,
+                None,
+                at + SignedDuration::from_secs(seconds),
+                KEEP_LISTING,
+            )
+            .map(|listing| listing.issues)
         };
         assert!(
             read(-1).is_none(),
@@ -868,8 +1040,9 @@ mod tests {
         assert_eq!(read(59), Some(Vec::new()));
         assert!(read(60).is_none(), "list again after one minute");
         assert_eq!(
-            Listing::read(
+            Page::read(
                 &path,
+                None,
                 at + SignedDuration::from_secs(299),
                 HELD_ELSEWHERE_RELOOK
             ),

@@ -10,6 +10,7 @@ mod list;
 mod look_back;
 mod new;
 mod plan;
+mod proposing;
 mod relate;
 mod rename;
 mod reopen;
@@ -66,10 +67,13 @@ pub fn register(factory: Factory) -> Factory {
     factory
         .command(command(), run)
         .program(unit::KIND, unit::work)
-        .queued_lane(unit::LANE, unit::KIND)
+        .queued_lane(unit::LANE, &[unit::KIND])
         .every(admission::FUNCTION, admission::EVERY, admission::admit)
         .every(look_back::FUNCTION, look_back::EVERY, |hand| {
             look_back::record_what_can_be_told(hand).map_err(|error| format!("{error:#}"))
+        })
+        .every(proposing::FUNCTION, proposing::EVERY, |hand| {
+            proposing::propose(hand).map_err(|error| format!("{error:#}"))
         })
 }
 
@@ -150,6 +154,6 @@ fn with_sessions(mut shown: Value, sessions: SessionCount) -> Value {
     shown
 }
 
-fn named(record: &Record) -> Value {
+pub fn named(record: &Record) -> Value {
     json!({ "id": record.id(), "title": record.title() })
 }

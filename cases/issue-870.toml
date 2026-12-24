@@ -1,0 +1,100 @@
+title = "Put a requeued unit back in the queue when its attempt does not count, instead of making it stuck again"
+unit = "github:junewunder/wfactory#870"
+goal = "github:junewunder/wfactory#870"
+attempt = 1
+base = "ef4c5b0321bf8df4924be6f537fa7d22e84e5f7d"
+landed = "dd2bd199cd5f93d57e62e49161695ead502d3b74"
+split = "development"
+
+[sealed_check]
+command = [
+    "cargo",
+    "test",
+    "--locked",
+    "--no-fail-fast",
+    "--test",
+    "tracker",
+    "--test",
+    "usage",
+    "-p",
+    "lane",
+    "-p",
+    "tracker",
+]
+time_limit = "30m"
+files = [
+    "crates/lane/tests/usage.rs",
+    "crates/tracker/tests/tracker.rs",
+]
+
+[sealed_check.results]
+names = [
+    "a_codex_session_leaves_the_reading_its_history_holds_in_the_codex_usage_file",
+    "a_fresher_reading_from_another_process_ends_the_pause_early",
+    "a_hand_corrupted_state_fails_to_load_with_a_typed_error",
+    "a_judged_attempt_between_lapses_starts_the_count_again",
+    "a_lander_paused_by_a_limit_its_session_hit_leaves_the_candidate_waiting",
+    "a_lander_paused_while_it_lands_finishes_that_landing_and_takes_the_next_after_the_reset",
+    "a_lander_session_the_limit_ended_leaves_the_refusal_count_alone",
+    "a_lander_under_the_share_left_takes_nothing_until_the_reset",
+    "a_landing_at_the_ceiling_makes_its_unit_stuck_rather_than_put_back_again",
+    "a_lapsed_lease_still_holds_until_its_claim_is_expired",
+    "a_lease_its_gone_lane_left_to_lapse_does_not_count_and_the_unit_goes_back",
+    "a_limit_that_no_reading_explains_holds_claims_for_the_limit_wait",
+    "a_mixed_lane_launches_the_available_worker_then_waits_with_the_claim_for_the_other",
+    "a_mixed_lane_that_loses_its_claim_during_a_pause_launches_nothing",
+    "a_newer_schema_is_refused",
+    "a_parked_unit_can_be_dropped",
+    "a_pause_before_a_units_review_keeps_its_claim_its_candidate_and_its_gate_pass",
+    "a_pause_that_ends_while_a_resumed_unit_works_is_over_before_its_next_session_starts",
+    "a_paused_lane_finishes_a_unit_whose_wait_ended_and_claims_nothing_until_the_reset",
+    "a_paused_lane_with_nothing_queued_comes_back_at_once_so_its_caller_runs_the_rest",
+    "a_program_reads_a_hold_by_the_rule_the_wait_uses_and_a_replay_answers_the_same",
+    "a_program_that_ignores_the_ceiling_still_leaves_its_unit_stuck",
+    "a_queued_unit_goes_to_one_claim_only",
+    "a_reading_under_the_share_left_pauses_the_claim_until_the_reset",
+    "a_requeue_says_whether_the_factory_or_the_owner_made_it",
+    "a_requeue_starts_the_count_of_lapses_again",
+    "a_review_counts_and_an_attempt_at_the_ceiling_replays_what_its_journal_holds",
+    "a_reviewer_the_limit_ended_costs_no_attempt_and_the_next_one_starts_from_its_candidate",
+    "a_session_the_limit_ended_is_lost_with_its_work_on_the_branch_and_does_not_count",
+    "a_session_the_plan_refused_pauses_the_next_claim_until_its_window_resets",
+    "a_unit_keeps_its_kind_and_needs_one",
+    "a_unit_needs_a_title",
+    "a_unit_requeued_with_its_attempts_used_up_still_goes_stuck_at_the_session_ceiling",
+    "a_unit_resumed_in_a_pause_starts_its_session_only_after_the_reset_on_the_same_attempt",
+    "after_a_requeue_a_lease_its_gone_lane_left_to_lapse_queues_the_unit_until_three_park_it",
+    "after_a_requeue_attempts_that_do_not_count_queue_the_unit_and_one_that_does_makes_it_stuck",
+    "an_attempt_stopped_for_usage_between_lapses_neither_breaks_the_row_nor_adds_to_it",
+    "an_expired_lease_goes_to_the_next_claim_and_fences_out_the_first_holder",
+    "an_unknown_unit_is_no_such_unit",
+    "claims_come_out_first_in_first_out",
+    "codex_quota_only_exempts_a_failed_turn_without_submission",
+    "eight_trackers_on_one_file_claim_every_unit_exactly_once",
+    "expire_ends_only_a_lapsed_claim_whose_holder_is_gone",
+    "held_by_lists_every_claim_a_holder_still_has_however_long_its_lease_lapsed",
+    "illegal_owner_verbs_leave_no_trace",
+    "lanes_racing_on_their_own_connections_never_claim_one_unit_twice",
+    "list_filters_by_state",
+    "park_sets_a_queued_or_stuck_unit_aside_and_claim_skips_it",
+    "parking_a_claimed_or_done_unit_is_illegal_and_leaves_no_trace",
+    "release_requeues_until_the_attempts_are_used_up_then_the_owner_decides",
+    "renew_extends_the_lease_for_the_holder",
+    "requeue_returns_a_stuck_unit_and_drop_works_from_queued_and_stuck",
+    "sessions_the_limit_keeps_ending_make_a_unit_stuck_at_the_ceiling_and_a_requeue_allows_as_many_again",
+    "show_returns_the_transitions_in_order_with_actor_and_note",
+    "the_fence_passes_only_the_live_claim_inside_another_crates_change",
+    "three_lapsed_leases_in_a_row_park_the_unit_with_a_reason_that_names_them",
+    "three_real_failures_still_make_a_unit_stuck",
+    "three_sessions_the_limit_ended_within_a_second_do_not_make_a_unit_stuck",
+    "unpark_queues_the_unit_again_and_claims_go_in_id_order",
+]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:9e2581ea00834af9e6011225228507d4875456cd2f520b549ccd66de788ccf34"
+assignment = "sha256:52dd22eb814e12e875473981cc2db3a09a16f5805575d15c0ac3174422b175c6"
+given = "sha256:ccec43658e97874208805f19fb6ed348e48b359acf489482fe1523451af0e57f"
+base_tree = "sha256:8064a95d5130e079442834b42632afef2119d1235a1717fca9945c2b8715263c"
+sealed_check = "sha256:5a1e9692eb81d374c9fbfbf7b8002082cd8051e3ec240e7096c6cc2147b7b94c"

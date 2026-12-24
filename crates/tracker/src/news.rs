@@ -9,11 +9,15 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use store::Store;
+use strum::EnumCount;
 
 use crate::as_of::as_of;
 use crate::blocked::{Blocker, WaitGraph};
+use crate::conflicts_again::met_conflicts_again;
 use crate::flaky_tests::told_flaky;
+use crate::held_watch::holds_told;
 use crate::incidents::{Incident, IncidentUnit, incidents};
+use crate::landing_watch::stalls_not_over;
 use crate::lane_waits::{
     LaneWait, PROGRAM_MISSING_ENDED, paused_for_the_missing_program, pauses_started,
 };
@@ -24,11 +28,12 @@ use crate::waits::moving_without_the_owner;
 use crate::{Cause, Error, On, QuestionId, QuestionRef, Stands, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
+pub const LONG_FOLDER_WAIT: SignedDuration = SignedDuration::from_mins(5);
 pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
 pub const LANDER_SEAT: u32 = 0;
 pub const SIGN_IN_REFUSED: &str = "the provider refuses the sign-in";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumCount, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewsKind {
     QuestionAsked,
@@ -37,7 +42,10 @@ pub enum NewsKind {
     BranchBroken,
     LaneLeftDown,
     RunEnded,
+    LandingStalled,
     AllWaitOnTheOwner,
+    HeldLong,
+    ConflictsAgain,
     Landed,
     Finished,
     Refused,
@@ -49,6 +57,7 @@ pub enum NewsKind {
     SignInRefused,
     RequeueWorked,
     FlakyTest,
+    FolderWait,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -59,14 +68,17 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 18] = [
+    pub const ALL: [NewsKind; NewsKind::COUNT] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
         NewsKind::BranchBroken,
         NewsKind::LaneLeftDown,
         NewsKind::RunEnded,
+        NewsKind::LandingStalled,
         NewsKind::AllWaitOnTheOwner,
+        NewsKind::HeldLong,
+        NewsKind::ConflictsAgain,
         NewsKind::Landed,
         NewsKind::Finished,
         NewsKind::Refused,
@@ -78,6 +90,7 @@ impl NewsKind {
         NewsKind::SignInRefused,
         NewsKind::RequeueWorked,
         NewsKind::FlakyTest,
+        NewsKind::FolderWait,
     ];
 
     pub fn tier(self) -> Tier {
@@ -88,8 +101,11 @@ impl NewsKind {
             | NewsKind::BranchBroken
             | NewsKind::LaneLeftDown
             | NewsKind::RunEnded
-            | NewsKind::AllWaitOnTheOwner => Tier::Wake,
-            NewsKind::Landed
+            | NewsKind::LandingStalled
+            | NewsKind::AllWaitOnTheOwner
+            | NewsKind::HeldLong => Tier::Wake,
+            NewsKind::ConflictsAgain
+            | NewsKind::Landed
             | NewsKind::Finished
             | NewsKind::Refused
             | NewsKind::HandedBack
@@ -99,7 +115,8 @@ impl NewsKind {
             | NewsKind::UsagePause
             | NewsKind::SignInRefused
             | NewsKind::RequeueWorked
-            | NewsKind::FlakyTest => Tier::Summary,
+            | NewsKind::FlakyTest
+            | NewsKind::FolderWait => Tier::Summary,
         }
     }
 
@@ -111,7 +128,10 @@ impl NewsKind {
             NewsKind::BranchBroken => "branch_broken",
             NewsKind::LaneLeftDown => "lane_left_down",
             NewsKind::RunEnded => "run_ended",
+            NewsKind::LandingStalled => "landing_stalled",
             NewsKind::AllWaitOnTheOwner => "all_wait_on_the_owner",
+            NewsKind::HeldLong => "held_long",
+            NewsKind::ConflictsAgain => "conflicts_again",
             NewsKind::Landed => "landed",
             NewsKind::Finished => "finished",
             NewsKind::Refused => "refused",
@@ -123,6 +143,7 @@ impl NewsKind {
             NewsKind::SignInRefused => "sign_in_refused",
             NewsKind::RequeueWorked => "requeue_worked",
             NewsKind::FlakyTest => "flaky_test",
+            NewsKind::FolderWait => "folder_wait",
         }
     }
 }
@@ -246,6 +267,10 @@ pub struct NewsItem {
     pub test: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<JobId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
     pub says: String,
 }
 
@@ -270,6 +295,8 @@ impl NewsItem {
             requeued: None,
             test: None,
             job: None,
+            pull_request: None,
+            files: None,
             says,
         }
     }
@@ -349,14 +376,17 @@ fn time(table: &'static str, column: &'static str, ms: i64) -> Result<Timestamp,
     })
 }
 
-fn seat_name(seat: u32, scope: Option<&str>) -> String {
-    if seat == LANDER_SEAT || scope.is_some() {
+fn seat_name(conn: &Connection, seat: u32, scope: Option<&str>) -> Result<String, Error> {
+    let name = crate::goal_lanes::name_of_goal_seat(conn, seat)?;
+    Ok(if let Some(name) = name {
+        format!("{name} ({LANE_HOLDER_PREFIX}{seat})")
+    } else if seat == LANDER_SEAT || scope.is_some() {
         crate::lander_holder(scope)
     } else if seat == crate::STACK_LANDER_SEAT {
         String::from(crate::STACK_LANDER_ACTOR)
     } else {
         format!("{LANE_HOLDER_PREFIX}{seat}")
-    }
+    })
 }
 
 struct Moved {
@@ -771,7 +801,7 @@ fn lanes_brought_back(
         .map(|(run, seat, at, why, scope)| {
             Ok(NotAsOf::LaneLeftDown {
                 run: RunId(run),
-                lane: seat_name(seat, scope.as_deref()),
+                lane: seat_name(conn, seat, scope.as_deref())?,
                 at: time("transition", "at", at)?,
                 why,
             })
@@ -978,7 +1008,7 @@ fn read(
         })?
         .collect::<Result<_, _>>()?;
     for (run, seat, why, at, scope) in left_down {
-        let lane = seat_name(seat, scope.as_deref());
+        let lane = seat_name(conn, seat, scope.as_deref())?;
         let mut item = NewsItem::new(
             NewsKind::LaneLeftDown,
             time("lane_left_down", "at", at)?,
@@ -988,8 +1018,29 @@ fn read(
         item.lane = Some(lane);
         items.push(item);
     }
+    for stall in stalls_not_over(conn, after.transition, cursor.transition)? {
+        let mut item = NewsItem::new(
+            NewsKind::LandingStalled,
+            time("transition", "at", stall.at)?,
+            stall.says,
+        );
+        item.run = Some(stall.run);
+        items.push(item);
+    }
+    for told in holds_told(conn, after.transition, cursor.transition)? {
+        items.push(
+            NewsItem::new(
+                NewsKind::HeldLong,
+                time("transition", "at", told.at)?,
+                told.says,
+            )
+            .of_unit(told.unit, told.title),
+        );
+    }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
+    items.extend(folder_waits(conn, after, cursor)?);
+    items.extend(conflicts_again(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
         .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
         .query_map(params![after.at, cursor.at], |row| {
@@ -1151,7 +1202,7 @@ fn usage_pauses(
                         .iter()
                         .any(|back| back.transition <= after.transition && back.missing == missing)
             }
-            None => false,
+            None => paused_the_same_before(conn, &pause, until, after.at)?,
         };
         if told_before {
             continue;
@@ -1189,6 +1240,20 @@ fn sign_in_refusal(why: &str) -> Option<&str> {
         .then(|| why.split_once(" (").map_or(why, |(refusal, _)| refusal))
 }
 
+fn paused_the_same_before(
+    conn: &Connection,
+    pause: &LaneWait,
+    until: Timestamp,
+    upto: i64,
+) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM lane_wait
+         WHERE waits_on = 'usage' AND holder = ?1 AND until = ?2 AND why = ?3 AND started_at <= ?4)",
+        params![pause.holder, until.as_millisecond(), pause.why, upto],
+        |row| row.get(0),
+    )?)
+}
+
 fn paused_before(conn: &Connection, pause: &LaneWait, refusal: &str) -> Result<bool, Error> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM lane_wait
@@ -1216,6 +1281,70 @@ fn flaky_tests(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<N
             }
             item.test = Some(flaky.test);
             item.job = Some(flaky.job);
+            item
+        })
+        .collect())
+}
+
+fn folder_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+    let long = i64::try_from(LONG_FOLDER_WAIT.as_millis()).unwrap_or(i64::MAX);
+    let rows: Vec<(i64, String, i64, String)> = conn
+        .prepare(
+            "SELECT job, folder, started_at,
+               coalesce((SELECT note FROM transition
+                 WHERE machine = ?1 AND subject = waited.job AND event IN (?2, ?3)
+                   AND at <= waited.started_at + ?4
+                 ORDER BY id DESC LIMIT 1), held_by)
+             FROM job_folder_wait AS waited
+             WHERE started_at + ?4 > ?5 AND started_at + ?4 <= ?6
+               AND (ended_at IS NULL OR ended_at >= started_at + ?4)
+             ORDER BY id",
+        )?
+        .query_map(
+            params![
+                machines::folder_wait::State::NAME,
+                machines::folder_wait::Event::Block.to_string(),
+                machines::folder_wait::Event::HandOver.to_string(),
+                long,
+                after.at,
+                cursor.at
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(job, folder, started_at, held_by)| {
+            let since = time("job_folder_wait", "started_at", started_at)?;
+            let job = jobs::load_job(conn, JobId(job))?;
+            let says = format!(
+                "job {} (`{}`) has waited {LONG_FOLDER_WAIT:#} since {since} for the build folder {folder}, which {held_by} holds",
+                job.id,
+                jobs::command_in_brief(&job.spec.command)
+            );
+            let long_at = since.saturating_add(LONG_FOLDER_WAIT).unwrap_or(since);
+            let mut item = NewsItem::new(NewsKind::FolderWait, long_at, says);
+            item.job = Some(job.id);
+            Ok(item)
+        })
+        .collect()
+}
+
+fn conflicts_again(
+    conn: &Connection,
+    after: Cursor,
+    cursor: Cursor,
+) -> Result<Vec<NewsItem>, Error> {
+    Ok(met_conflicts_again(conn)?
+        .into_iter()
+        .filter(|again| {
+            let at = again.at.as_millisecond();
+            at > after.at && at <= cursor.at
+        })
+        .map(|again| {
+            let mut item = NewsItem::new(NewsKind::ConflictsAgain, again.at, again.to_string())
+                .of_unit(again.unit, again.title);
+            item.pull_request = Some(again.pull_request);
+            item.files = Some(again.files);
             item
         })
         .collect())

@@ -204,6 +204,28 @@ fn a_landing_whose_settle_was_not_written_keeps_its_trees_and_refs_for_the_landi
 }
 
 #[test]
+fn what_a_lander_checks_weighs_more_than_a_lanes_session_and_checks_even_when_it_asks_the_branch() {
+    for (exit, outcome, checked) in [(0, "landed", 1), (1, "branch_broken", 2)] {
+        let harness = Harness::new();
+        harness.check_ends("suite", vec![exited(exit)]);
+        hand_off(&harness, SessionPlan::done("hello, world"));
+        let by_the_lane = harness.os.starts();
+        assert!(by_the_lane.len() >= 2, "{by_the_lane:?}");
+        assert!(
+            by_the_lane.iter().all(|spec| spec.cpu_weight.is_none()),
+            "{by_the_lane:?}"
+        );
+        let settled = land(&harness, Mode::Once);
+        assert_eq!(settled[0].outcome_name(), outcome, "{settled:?}");
+        let by_the_lander: Vec<Option<u32>> = harness.os.starts()[by_the_lane.len()..]
+            .iter()
+            .map(|spec| spec.cpu_weight)
+            .collect();
+        assert_eq!(by_the_lander, vec![Some(400); checked]);
+    }
+}
+
+#[test]
 fn a_landing_check_is_told_the_state_dir_unit_and_attempt_it_checks() {
     let harness = Harness::new();
     harness.check_ends("suite", vec![exited(0)]);
@@ -392,7 +414,12 @@ fn a_lanes_tidy_leaves_the_landers_running_check_and_work_tree_alone() {
                 named_workers: Default::default(),
                 repo: lane::Repo::new(&root),
                 state_dir: state_dir.clone(),
-                settings: Settings::new("other-lane", Vec::new(), support::first_build()),
+                settings: Settings::new(
+                    "other-lane",
+                    Vec::new(),
+                    support::first_build(),
+                    lane::Gh::on(clock.clone()),
+                ),
                 passed_env: Default::default(),
                 prepare: None,
                 watched: lane::Watched::default(),
@@ -453,7 +480,12 @@ fn a_lane_facing_a_full_queue_waits_until_the_lander_makes_room() {
                 named_workers: Default::default(),
                 repo: lane::Repo::new(&root),
                 state_dir: state_dir.clone(),
-                settings: Settings::new(lane::LANDER_HOLDER, Vec::new(), support::first_build()),
+                settings: Settings::new(
+                    lane::LANDER_HOLDER,
+                    Vec::new(),
+                    support::first_build(),
+                    lane::Gh::on(clock.clone()),
+                ),
                 passed_env: Default::default(),
                 prepare: None,
                 watched: lane::Watched::default(),
@@ -1055,6 +1087,7 @@ fn review_with(
                     read_first: Vec::new(),
                     time_limit: jiff::SignedDuration::from_mins(10),
                     worker: worker.clone(),
+                    asks_what_else: false,
                 };
                 match cx.review(&workspace, &entry.as_candidate(), &ask)? {
                     lane::Reviewed::Pass { .. } => {

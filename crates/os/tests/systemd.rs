@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use os::{Cores, End, How, JobName, JobSpec, Memory, Observed, Os, Sandbox, Systemd};
+use os::{Cores, End, How, InUse, JobName, JobSpec, Memory, Observed, Os, Sandbox, Systemd};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(100);
@@ -31,15 +31,17 @@ impl Unit {
     }
 
     fn named(name: String) -> Unit {
+        let dir = tempfile::tempdir().unwrap();
         Unit {
-            os: Systemd::new(),
+            os: Systemd::new().admitting_apart_in(dir.path()),
             name: JobName::new(name).unwrap(),
-            dir: tempfile::tempdir().unwrap(),
+            dir,
         }
     }
 
     fn spec(&self, command: &[&str]) -> JobSpec {
         JobSpec {
+            cpu_weight: None,
             sandbox: None,
             name: self.name.clone(),
             command: command.iter().map(|word| (*word).to_owned()).collect(),
@@ -51,6 +53,7 @@ impl Unit {
             memory_earlier_peak: None,
             memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(5),
             time_limit: None,
@@ -180,6 +183,112 @@ fn sleep_runs_with_a_pid_until_stopped() {
     );
 }
 
+const WAITS_FOR_THE_WORD: &str =
+    test_services::wait_in_sh!(until "[ -e go ]", "the test to let the job go on");
+
+fn counts_calls(unit: &mut Unit) -> std::path::PathBuf {
+    let calls = unit.dir.path().join("calls");
+    let counting = unit.dir.path().join("systemctl");
+    let script = format!(
+        "#!/bin/sh\necho \"$2\" >> '{}'\nexec systemctl \"$@\"\n",
+        calls.display()
+    );
+    os::write_program(&counting, script).unwrap();
+    unit.os = unit.os.clone().with_systemctl(counting);
+    calls
+}
+
+#[test]
+fn however_often_a_running_job_is_looked_at_systemd_is_asked_no_more_until_it_ends() {
+    let mut unit = Unit::new("followed");
+    let calls = counts_calls(&mut unit);
+    unit.start(&["sh", "-c", &format!("{WAITS_FOR_THE_WORD}; exit 3")]);
+    let Observed::Running { pid, .. } = unit.until(|seen| matches!(seen, Observed::Running { .. }))
+    else {
+        panic!("not running");
+    };
+    let asked_to_find_it_running = std::fs::read_to_string(&calls).unwrap();
+    for _ in 0..50 {
+        let seen = unit.observe();
+        assert!(
+            matches!(seen, Observed::Running { pid: same, memory_in_use: Some(InUse { with_files: 1.., held: Some(1..) }) } if same == pid),
+            "{seen:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        asked_to_find_it_running,
+        "systemd's user manager answers all jobs of the machine one at a time: look at the main process it named, and ask again once that is gone"
+    );
+    std::fs::write(unit.dir.path().join("go"), "").unwrap();
+    assert_eq!(unit.ended().how, How::Exited { code: 3 });
+}
+
+#[test]
+fn a_followed_job_ends_as_one_who_never_followed_it_sees_it_end() {
+    let kill = |unit: &Unit, pid: u32| {
+        let pid = pid.to_string();
+        std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .current_dir(unit.dir.path())
+            .status()
+            .unwrap()
+    };
+    let word = |unit: &Unit, _: u32| std::fs::write(unit.dir.path().join("go"), "").unwrap();
+    let nothing = |_: &Unit, _: u32| {};
+    let limited = |unit: &Unit| JobSpec {
+        time_limit: Some(Duration::from_secs(1)),
+        ..unit.spec(&["sleep", "60"])
+    };
+    let greedy = |unit: &Unit| JobSpec {
+        memory_max: Some(20 << 20),
+        ..unit.spec(&[
+            "sh",
+            "-c",
+            &format!("{WAITS_FOR_THE_WORD}; exec tail /dev/zero"),
+        ])
+    };
+    let sleeps = |unit: &Unit| unit.spec(&["sleep", "60"]);
+    let ended = |what: &str,
+                 spec: &dyn Fn(&Unit) -> JobSpec,
+                 act: &dyn Fn(&Unit, u32),
+                 is: &dyn Fn(&End) -> bool| {
+        let unit = Unit::new(what);
+        unit.os.start(&spec(&unit)).unwrap();
+        let first_seen =
+            unit.until(|seen| matches!(seen, Observed::Running { .. } | Observed::Ended(_)));
+        if let Observed::Running { pid, .. } = first_seen {
+            act(&unit, pid);
+        }
+        let end = unit.ended();
+        assert!(is(&end), "{what}: {end:?}");
+        assert_eq!(
+            Systemd::new().observe(&unit.name),
+            Observed::Ended(end),
+            "{what}"
+        );
+    };
+    ended(
+        "killed",
+        &sleeps,
+        &|unit, pid| assert!(kill(unit, pid).success()),
+        &|end| end.how == How::Signaled { signal: 9 },
+    );
+    ended("limited", &limited, &nothing, &|end| end.timed_out);
+    ended("greedy", &greedy, &word, &|end| end.how == How::OutOfMemory);
+}
+
+#[test]
+fn a_followed_job_someone_else_stops_is_seen_gone() {
+    let unit = Unit::new("elsewhere");
+    unit.start(&["sleep", "60"]);
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let elsewhere = Systemd::new();
+    elsewhere.stop(&unit.name).unwrap();
+    unit.until(|seen| *seen == Observed::Absent);
+    until(&elsewhere, &unit.name, |seen| *seen == Observed::Absent);
+}
+
 #[test]
 fn a_shell_that_kills_itself_is_signaled_9_so_dollars_reach_it() {
     let unit = Unit::new("kill9");
@@ -293,6 +402,20 @@ fn a_running_job_holds_memory_and_one_never_started_holds_an_unknown_amount() {
         matches!(held, Memory::Known { bytes } if bytes > 0),
         "{held:?}"
     );
+    let seen = unit.observe();
+    assert!(
+        matches!(
+            seen,
+            Observed::Running {
+                memory_in_use: Some(InUse {
+                    held: Some(1..),
+                    ..
+                }),
+                ..
+            }
+        ),
+        "what it holds is read from the memory.stat of its control group: {seen:?}"
+    );
     let never = Unit::new("neverheld");
     assert!(
         matches!(never.os.memory_held(&never.name), Memory::Unknown { .. }),
@@ -352,6 +475,83 @@ fn a_running_job_has_an_oom_score_adjust_of_500_so_the_kernel_kills_it_first() {
                 &unit.name.systemd_unit(),
             ])
             .output()
+    );
+}
+
+struct SliceWithoutTheProcessorController(String);
+
+impl SliceWithoutTheProcessorController {
+    fn new() -> SliceWithoutTheProcessorController {
+        let slice = format!("wftest{}.slice", random_hex());
+        let made = std::process::Command::new("busctl")
+            .args(["--user", "--quiet", "call", "org.freedesktop.systemd1"])
+            .args([
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+            ])
+            .args(["StartTransientUnit", "ssa(sv)a(sa(sv))", &slice, "fail"])
+            .args(["1", "DisableControllers", "as", "1", "cpu", "0"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        SliceWithoutTheProcessorController(slice)
+    }
+}
+
+impl Drop for SliceWithoutTheProcessorController {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", &self.0])
+            .output();
+    }
+}
+
+fn shown_of(unit: &Unit, property: &str) -> String {
+    let shown = std::process::Command::new("systemctl")
+        .args(["--user", "show", "--value", "-p", property])
+        .arg(unit.name.systemd_unit())
+        .output()
+        .unwrap();
+    String::from_utf8(shown.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_weight_is_a_property_of_the_service_and_a_job_without_one_has_none() {
+    for (what, weight, shown) in [("heavy", Some(400), "400"), ("usual", None, "[not set]")] {
+        let unit = Unit::new(what);
+        let spec = JobSpec {
+            cpu_weight: weight,
+            ..unit.spec(&["sleep", "30"])
+        };
+        unit.os.start(&spec).unwrap();
+        assert_eq!(shown_of(&unit, "CPUWeight"), shown);
+    }
+}
+
+#[test]
+fn a_job_with_a_weight_starts_where_the_processor_has_no_cgroup_controller() {
+    let slice = SliceWithoutTheProcessorController::new();
+    let mut unit = Unit::new("nocpu");
+    let starter = unit.dir.path().join("systemd-run");
+    os::write_program(
+        &starter,
+        format!("#!/bin/sh\nexec systemd-run --slice={} \"$@\"\n", slice.0),
+    )
+    .unwrap();
+    unit.os = Systemd::new().with_systemd_run(&starter);
+    let spec = JobSpec {
+        cpu_weight: Some(400),
+        ..unit.spec(&["sleep", "30"])
+    };
+    unit.os.start(&spec).unwrap();
+    unit.until(|seen| matches!(seen, Observed::Running { .. }));
+    let cgroup = shown_of(&unit, "ControlGroup");
+    assert!(cgroup.contains(&slice.0), "{cgroup}");
+    let controllers =
+        std::fs::read_to_string(format!("/sys/fs/cgroup{cgroup}/cgroup.controllers")).unwrap();
+    assert!(
+        !controllers.split_whitespace().any(|name| name == "cpu"),
+        "{controllers}"
     );
 }
 
@@ -418,7 +618,7 @@ fn systemd_run_no_block(unit: &str, properties: &[&str], command: &[&str]) {
 }
 
 #[test]
-fn a_job_whose_start_waits_behind_another_unit_is_not_started_never_unknown_or_ended() {
+fn a_job_whose_start_waits_behind_another_unit_is_not_started_and_already_holds_what_it_promised() {
     let ahead = Unit::new("ahead");
     let queued = Unit::new("queued");
     let ahead_unit = ahead.name.systemd_unit();
@@ -428,13 +628,88 @@ fn a_job_whose_start_waits_behind_another_unit_is_not_started_never_unknown_or_e
         &["sleep", "3"],
     );
     ahead.until(|seen| *seen == Observed::Starting);
+    let admitted_in = queued.os.admits().apart_in().unwrap();
     systemd_run_no_block(
         queued.name.as_str(),
-        &[&format!("After={ahead_unit}"), "RemainAfterExit=yes"],
+        &[
+            &format!("After={ahead_unit}"),
+            "RemainAfterExit=yes",
+            &format!(
+                "Environment={}={admitted_in} WF_MEMORY_NEEDED=123 WF_SLOTS=heavy",
+                os::ADMITTED_IN_ENV
+            ),
+        ],
         &["sleep", "30"],
     );
+    let promised = queued.os.promised().unwrap();
     assert_eq!(queued.observe(), Observed::NotStarted);
+    assert_eq!(promised.len(), 1, "{promised:?}");
+    assert!(!promised[0].started, "{promised:?}");
+    assert_eq!(promised[0].memory_needed, Some(123));
+    assert_eq!(promised[0].slots, ["heavy"]);
     queued.until(|seen| matches!(seen, Observed::Running { .. }));
+    assert!(queued.os.promised().unwrap()[0].started);
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test waiting on the real service manager measures its deadline on the clock"
+)]
+fn until_shown(unit: &Unit, property: &str, wanted: impl Fn(&str) -> bool) {
+    let started = Instant::now();
+    loop {
+        let shown = shown_of(unit, property);
+        if wanted(&shown) {
+            return;
+        }
+        assert!(
+            started.elapsed() < DEADLINE,
+            "{}: {property} is still {shown:?} after {DEADLINE:?}",
+            unit.name
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
+fn a_service_that_runs_waits_as_long_as_its_failed_starts_made_it_until_they_are_forgotten() {
+    let unit = Unit::new("failedstarts");
+    systemd_run_no_block(
+        unit.name.as_str(),
+        &[
+            &format!("WorkingDirectory={}", unit.dir.path().display()),
+            &format!("StandardOutput=append:{}", unit.output().display()),
+            "StartLimitIntervalSec=0",
+            "Restart=on-failure",
+            "RestartSec=100ms",
+            "RestartSteps=2",
+            "RestartMaxDelaySec=2s",
+        ],
+        &[
+            "sh",
+            "-c",
+            "test -e mended && echo runs && exec sleep 60; exit 1",
+        ],
+    );
+    until_shown(&unit, "NRestarts", |restarts| {
+        restarts.parse::<u32>().unwrap() >= 2
+    });
+    std::fs::write(unit.dir.path().join("mended"), "").unwrap();
+    until_output(&unit, "runs");
+    let Observed::Running { pid, .. } = unit.observe() else {
+        panic!("not running");
+    };
+    assert_eq!(shown_of(&unit, "RestartUSecNext"), "2s");
+    unit.os.forget_failed_starts(&unit.name).unwrap();
+    assert_eq!(shown_of(&unit, "RestartUSecNext"), "100ms");
+    assert_eq!(shown_of(&unit, "MainPID"), pid.to_string());
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    until_shown(&unit, "MainPID", |now| now != "0" && now != pid.to_string());
+    assert_eq!(shown_of(&unit, "NRestarts"), "1");
 }
 
 #[test]

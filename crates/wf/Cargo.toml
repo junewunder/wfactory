@@ -10,6 +10,9 @@ workspace = true
 [dependencies]
 cache.workspace = true
 anyhow.workspace = true
+change-notes.workspace = true
+checked-out.workspace = true
+globset.workspace = true
 machines.workspace = true
 clap = { workspace = true, features = ["string"] }
 jiff.workspace = true
@@ -17,8 +20,11 @@ jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
 os.workspace = true
+proof.workspace = true
+secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 signal-hook.workspace = true
 store.workspace = true
 strum.workspace = true
@@ -30,7 +36,14 @@ tracker.workspace = true
 uuid.workspace = true
 wait-timeout.workspace = true
 
+[build-dependencies]
+anyhow.workspace = true
+change-notes.workspace = true
+
 [dev-dependencies]
+public-api.workspace = true
 rusqlite.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 syn.workspace = true
+test-github.workspace = true
+test-services.workspace = true

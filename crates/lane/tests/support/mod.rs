@@ -2,11 +2,14 @@
 
 pub mod crash_points;
 pub mod fake_gh;
-mod seeded;
+pub mod left_behind;
+pub mod owner_session;
+pub mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
@@ -43,6 +46,10 @@ pub fn installed_first_build(_: &Path) -> Result<os::Build, os::BuildUnread> {
 
 pub fn start() -> Timestamp {
     Timestamp::from_second(1_800_000_000).unwrap()
+}
+
+pub fn long_ago_and_far_ahead() -> [Timestamp; 2] {
+    ["2020-01-01T00:00:00Z", "2040-01-01T00:00:00Z"].map(|start| start.parse().unwrap())
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -169,6 +176,10 @@ impl SessionPlan {
         }
     }
 
+    pub fn finds_nothing_more() -> SessionPlan {
+        SessionPlan::says(Submitted::Pass, "nothing more")
+    }
+
     pub fn ends(then: Vec<Observed>) -> SessionPlan {
         SessionPlan {
             greeting: None,
@@ -249,6 +260,12 @@ impl Harness {
         Harness::with_repositories(dir, origin, root)
     }
 
+    pub fn at(now: Timestamp) -> Harness {
+        let harness = Harness::new();
+        harness.clock.suspend(now.duration_since(start()));
+        harness
+    }
+
     pub fn with_repositories(dir: tempfile::TempDir, origin: PathBuf, root: PathBuf) -> Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -274,6 +291,7 @@ impl Harness {
             store_made: Once::new(),
         };
         harness.behave();
+        crash_points::watch(&harness);
         harness
     }
 
@@ -308,11 +326,15 @@ impl Harness {
             named_workers: Default::default(),
             repo: Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
-            settings: Settings::new(
-                "lane",
-                vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
-                first_build(),
-            ),
+            settings: Settings {
+                checks_run_again: 0,
+                ..Settings::new(
+                    "lane",
+                    vec![String::from("/opt/wf/bin/wf"), String::from("submit")],
+                    first_build(),
+                    lane::Gh::on(self.clock.clone()),
+                )
+            },
             passed_env: BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]),
             prepare: None,
             watched: lane::Watched::default(),
@@ -442,6 +464,7 @@ impl Harness {
                 let of_unit = session_of_unit.lock().unwrap().clone();
                 let plan = planned_review
                     .or_else(|| of_unit.map(|plan| plan(unit_of(spec), spec)))
+                    .or_else(|| is_asked_what_else(&db, spec).then(SessionPlan::finds_nothing_more))
                     .or_else(|| sessions.lock().unwrap().pop_front())
                     .unwrap_or_else(|| panic!("no session planned for {:?}", spec.name));
                 let os = os.upgrade().unwrap();
@@ -469,11 +492,23 @@ fn unit_of(spec: &JobSpec) -> tracker::UnitId {
 }
 
 fn is_review(db: &Path, spec: &JobSpec) -> bool {
+    holds_of_its_step(db, spec, "kind = 'review'")
+}
+
+fn is_asked_what_else(db: &Path, spec: &JobSpec) -> bool {
+    holds_of_its_step(
+        db,
+        spec,
+        "kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL",
+    )
+}
+
+fn holds_of_its_step(db: &Path, spec: &JobSpec, condition: &str) -> bool {
     let effect: i64 = spec.env["WF_EFFECT"].parse().unwrap();
     rusqlite::Connection::open(db)
         .unwrap()
         .query_row(
-            "SELECT kind = 'review' FROM effect WHERE id = ?1",
+            &format!("SELECT {condition} FROM effect WHERE id = ?1"),
             [effect],
             |row| row.get(0),
         )
@@ -502,9 +537,8 @@ pub fn prompt_of(spec: &JobSpec) -> String {
 
 fn gathered_files_named_in(prompt: &str) -> impl Iterator<Item = &str> {
     prompt
-        .lines()
-        .filter_map(|line| line.strip_prefix("- `")?.split_once('`'))
-        .map(|(path, _)| path)
+        .split('`')
+        .filter(|words| !words.contains(char::is_whitespace))
         .filter(|path| Path::new(path).starts_with(lane::GATHERED_DIR))
 }
 
@@ -775,6 +809,7 @@ pub fn ask(prompt: &str) -> Ask {
         slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -844,8 +879,16 @@ pub fn fix_and_gate_with(
     unit: &Unit,
     gate: &[Check],
 ) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
+    asked_and_gate_with(cx, &ask(&unit.body), gate)
+}
+
+pub fn asked_and_gate_with(
+    cx: &mut lane::Cx<'_>,
+    asked: &Ask,
+    gate: &[Check],
+) -> Result<Result<(Workspace, Checked), Outcome>, Stop> {
     let workspace = cx.workspace()?;
-    let said = cx.session(&workspace, &ask(&unit.body))?;
+    let said = cx.session(&workspace, asked)?;
     let candidate = match outcome_of(said) {
         Ok(outcome) => return Ok(Err(outcome)),
         Err(Said::Done { candidate, .. }) => candidate,
@@ -904,7 +947,43 @@ pub fn remote_file(harness: &Harness, file: &str) -> String {
     git(&harness.origin, &["show", &format!("main:{file}")])
 }
 
+pub fn commits_straight_to(
+    repository: &Path,
+    branch: &str,
+    from: &str,
+    file: &str,
+    content: &str,
+) -> String {
+    let mut import = Command::new("git")
+        .args(["fast-import", "--quiet", "--force"])
+        .current_dir(repository)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let commit = format!(
+        "commit refs/heads/{branch}\nmark :1\ncommitter test <test@localhost> {} +0000\ndata {}\n{file}\nfrom {from}\nM 100644 inline {file}\ndata {}\n{content}\nget-mark :1\n",
+        start().as_second(),
+        file.len(),
+        content.len(),
+    );
+    let mut stdin = import.stdin.take().unwrap();
+    stdin.write_all(commit.as_bytes()).unwrap();
+    drop(stdin);
+    let output = import.wait_with_output().unwrap();
+    assert!(output.status.success(), "git fast-import: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
 pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
+    push_change_elsewhere(origin, file, |path| std::fs::write(path, content).unwrap());
+}
+
+pub fn push_deletion_elsewhere(origin: &Path, file: &str) {
+    push_change_elsewhere(origin, file, |path| std::fs::remove_file(path).unwrap());
+}
+
+fn push_change_elsewhere(origin: &Path, file: &str, change: impl Fn(&Path)) {
     let other = origin.with_file_name("elsewhere");
     if other.exists() {
         git(&other, &["pull", "-q", "--rebase"]);
@@ -914,7 +993,7 @@ pub fn push_elsewhere(origin: &Path, file: &str, content: &str) {
             &["clone", "-q", origin.to_str().unwrap(), "elsewhere"],
         );
     }
-    std::fs::write(other.join(file), content).unwrap();
+    change(&other.join(file));
     git(&other, &["add", "-A"]);
     git(
         &other,
@@ -934,8 +1013,10 @@ pub const CRASH: &str = "the lane was killed here";
 impl Clock for PanicAt {
     fn now(&self) -> Timestamp {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.at == Some(call) {
-            std::panic::panic_any(CRASH);
+        match self.at {
+            Some(at) if at == call => std::panic::panic_any(CRASH),
+            Some(_) => {}
+            None => crash_points::pass_a_clock_read(&self.inner),
         }
         self.inner.now()
     }
@@ -979,6 +1060,9 @@ impl<W: Worker> Worker for PanicsOnce<W> {
     }
     fn asked_permission_mode(&self, choice: &lane::WorkerChoice) -> Option<lane::PermissionMode> {
         self.inner.asked_permission_mode(choice)
+    }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        self.inner.leaves_permission_mode_to_wf()
     }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         if self.armed.swap(false, Ordering::SeqCst) {
@@ -1145,6 +1229,30 @@ pub fn after_each_command<T>(
     });
     let subscriber = tracing_subscriber::Registry::default().with(never_kills);
     tracing::subscriber::with_default(subscriber, work)
+}
+
+pub fn tidy_with_a_job_to_stop_while(harness: &Harness, meanwhile: impl FnOnce()) -> lane::Tidied {
+    let (looked, has_looked) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let may_go = Mutex::new(may_go);
+    harness.os.on_stop(move |_| {
+        looked.send(()).unwrap();
+        may_go.lock().unwrap().recv().unwrap();
+        Some(Observed::Absent)
+    });
+    std::thread::scope(|scope| {
+        let go = go;
+        let tidying = scope.spawn(|| {
+            let mut store = harness.store();
+            lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap()
+        });
+        has_looked
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("give tidy a job to stop: this runs what happens meanwhile at that stop, once tidy has read the units");
+        meanwhile();
+        go.send(()).unwrap();
+        tidying.join().unwrap()
+    })
 }
 
 pub fn landing_checks() -> Vec<Check> {
@@ -1428,3 +1536,14 @@ pub fn owner_runs_and_requeues(harness: &Harness, id: tracker::UnitId, why: &str
 pub const KEEPS_ITS_OWN: &str = "look over the result:\n";
 pub const ADDS_WHAT_WAS_PUSHED_SINCE: &str = "and finish, run these and requeue the unit:\n";
 pub const LETS_THROUGH: &str = "nothing dropped later:\n";
+
+pub fn open_session(harness: &Harness, claim: &Claim, ask: &Ask) -> i64 {
+    let sql = harness.sql();
+    sql.execute(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         SELECT ?1, ?2, COALESCE(MAX(seq) + 1, 0), 'session', ?3, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
+        rusqlite::params![claim.unit.id.0, claim.attempt, serde_json::to_string(ask).unwrap()],
+    )
+    .unwrap();
+    sql.last_insert_rowid()
+}

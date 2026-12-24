@@ -4,8 +4,13 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::Connection;
 use store::Store;
-use tracker::{FencePullRequest, NewFence, Outside, PULL_REQUEST_LANDED_STEP, Runs, Tracker, Up};
+use test_services::command_in_world;
+use tracker::{
+    AskedBy, FencePullRequest, NewFence, NewQuestion, Outside, PULL_REQUEST_LANDED_STEP,
+    QuestionOption, Runs, StopTime, Tracker, Up,
+};
 use wf::{Value, json};
 
 const FAKE_GH: &str = r#"#!/bin/sh
@@ -30,7 +35,8 @@ fn issue(number: u64, title: &str, body: &str, state: &str, parent: Option<&str>
     let parent = parent.map(
         |title| json!({"id": "I_1", "number": 1, "state": "OPEN", "title": title, "url": url(1)}),
     );
-    json!({"id": format!("I_{number}"), "number": number, "title": title, "body": body, "state": state, "url": url(number), "parent": parent})
+    let closed = (state == "CLOSED").then_some("2026-12-02T08:00:00Z");
+    json!({"id": format!("I_{number}"), "number": number, "title": title, "body": body, "state": state, "url": url(number), "parent": parent, "createdAt": "2026-12-01T08:00:00Z", "closedAt": closed})
 }
 
 impl Checkout {
@@ -80,9 +86,20 @@ impl Checkout {
     }
 
     fn runs(&self, args: &[&str]) -> Output {
+        self.runs_program(env!("CARGO_BIN_EXE_wfactory"), args)
+    }
+
+    fn pastes(&self, line: &str) -> Output {
+        self.runs_program("sh", &["-c", line])
+    }
+
+    fn runs_program(&self, program: &str, args: &[&str]) -> Output {
         let path = std::env::var_os("PATH").unwrap();
-        let path = std::iter::once(self.at().join("bin")).chain(std::env::split_paths(&path));
-        Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let built = Path::new(env!("CARGO_BIN_EXE_wfactory")).parent().unwrap();
+        let path = [self.at().join("bin"), built.to_path_buf()]
+            .into_iter()
+            .chain(std::env::split_paths(&path));
+        command_in_world(program, self.at())
             .args(args)
             .current_dir(self.at())
             .env("PATH", std::env::join_paths(path).unwrap())
@@ -97,6 +114,9 @@ impl Checkout {
             .env_remove("WFACTORY_CLAUDE_EFFORT")
             .env_remove("WFACTORY_CODEX_EFFORT")
             .env_remove("WFACTORY_RED_BASE")
+            .env_remove("WFACTORY_CHOSEN_TESTS")
+            .env_remove("WFACTORY_SECOND_ARM")
+            .env_remove("WFACTORY_SECOND_ARM_SHARE")
             .output()
             .unwrap()
     }
@@ -516,16 +536,28 @@ fn measures_carry_the_same_counts_in_words_and_json_and_take_a_time_or_a_length(
     Tracker::new(&mut store)
         .finish(wf::UnitId(unit), 2, "it landed", now)
         .unwrap();
-    let unseen = checkout.says(&["goals", "measures"]);
-    assert_eq!(unseen.matches(": unknown, with no ").count(), 5, "{unseen}");
-    checkout.says(&["goals", "seen", "4"]);
-
-    let verified = |args: &[&str]| -> Value {
+    let measured = |args: &[&str]| -> Vec<Value> {
         let args = [&["goals", "measures", "--json"][..], args].concat();
         let shown: Value = serde_json::from_str(&checkout.says(&args)).unwrap();
-        let first = &shown["measures"][0];
+        shown["measures"].as_array().unwrap().clone()
+    };
+    let verified = |args: &[&str]| -> Value {
+        let first = &measured(args)[0];
         json!([first["counted"], first["over"]])
     };
+    let unseen = checkout.says(&["goals", "measures"]);
+    let over_nothing = measured(&[])
+        .iter()
+        .filter(|measure| measure["over"] == 0)
+        .count();
+    assert_eq!(
+        unseen.matches(": unknown, with no ").count(),
+        over_nothing,
+        "{unseen}"
+    );
+    assert_eq!(verified(&[]), json!([null, 0]));
+    checkout.says(&["goals", "seen", "4"]);
+
     assert_eq!(verified(&[]), json!([1, 1]));
     let words = checkout.says(&["goals", "measures"]);
     assert!(words.contains("correction: 1 of 1 "), "{words}");
@@ -589,6 +621,46 @@ fn measures_count_the_gates_the_harness_runs_and_read_the_same_without_the_log()
         let _ = std::fs::remove_file(checkout.at().join("state").join(beside));
     }
     assert_eq!(measured(), with_the_log);
+}
+
+#[test]
+fn a_report_ends_with_the_cursor_that_leaves_out_what_it_told_and_keeps_nothing() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let kept = || {
+        let mut names: Vec<_> = std::fs::read_dir(checkout.at().join("state"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let words = checkout.says(&["goals", "report"]);
+    let files = kept();
+    let cursor = words.lines().last().unwrap().strip_prefix("cursor: ");
+    let cursor = cursor.unwrap_or_else(|| panic!("no cursor at the end: {words}"));
+
+    checkout.lands(4);
+    let since = ["goals", "report", "--since", cursor];
+    let told = checkout.says(&since);
+    assert!(
+        told.contains("Tidy up (#4)") && told.contains("1 goal did not change since "),
+        "{told}"
+    );
+    assert!(!told.contains("Release on Fridays"), "{told}");
+    assert_eq!(checkout.says(&since), told);
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&[&since[..], &["--json"]].concat())).unwrap();
+    assert_eq!(shown["unchanged"]["goals"], json!(1));
+    let next = shown["cursor"].as_str().unwrap();
+    assert!(told.ends_with(&format!("cursor: {next}\n")), "{told}");
+    assert_eq!(kept(), files, "A report keeps nothing between readers");
+
+    let refused = checkout.refuses(&["goals", "report", "--since", "yesterday"]);
+    assert!(
+        refused.contains("last line of an earlier goals report"),
+        "{refused}"
+    );
 }
 
 struct Delivered {
@@ -842,4 +914,477 @@ fn a_landing_the_default_branch_here_lacks_is_unknown_until_it_is_fetched() {
         why.contains(&world.merged) && why.contains("git fetch"),
         "{why}"
     );
+}
+
+#[test]
+fn the_report_says_what_works_now_by_what_the_open_run_has() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "report"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    drop(checkout);
+
+    let world = Delivered::with_one_issue_in_each_state();
+    let report = || -> Value {
+        let shown = world.checkout.says(&["goals", "report", "--json"]);
+        serde_json::from_str::<Value>(&shown).unwrap()["goals"].clone()
+    };
+    let goals = report();
+    let states =
+        |goals: &Value| [0, 1].map(|goal| goals[goal]["what_you_can_do_now"][0]["state"].clone());
+    assert_eq!(states(&goals), [json!("landed"), json!("active")]);
+    assert_eq!(
+        goals[1]["how_we_know"]["issues"],
+        json!([{
+            "issue": {"title": "Tidy up", "id": "#4"},
+            "check": {"fact": "known", "check": "xtask_check", "commit": world.checked},
+            "commit": {"fact": "known", "commit": world.built, "branch": "origin/main"},
+            "pull_request": null,
+            "run_has_it": true
+        }])
+    );
+    let words = world.checkout.says(&["goals", "report"]);
+    for line in [
+        "Release on Fridays (#1)",
+        "- Tidy up (#3): landed, the run does not have it yet",
+        "- Tidy up (#4): active, the run has it",
+        "- Sign the archive (#2): demonstrated, not landed, and closed on GitHub",
+    ] {
+        assert!(words.lines().any(|said| said == line), "{line:?}: {words}");
+    }
+
+    std::fs::remove_file(world.copy()).unwrap();
+    let goals = report();
+    assert_eq!(states(&goals), [Value::Null, Value::Null]);
+    let unknown = &goals[1]["what_remains_uncertain"]["unknown"][0];
+    assert_eq!(unknown["about"], json!({"title": "Tidy up", "id": "#4"}));
+    assert_eq!(unknown["what"], json!("whether the run has it"));
+    assert!(unknown["why"].as_str().unwrap().contains("is gone from"));
+}
+
+const SEEDED: &str = "quoted-from-a-transcript";
+
+impl Checkout {
+    fn seeds_what_the_report_may_not_show(&self, unit: i64) {
+        let seen = json!({"commit": null, "input": SEEDED, "prompt": SEEDED});
+        self.records(unit, 7, "session", &seen, &json!({"said": SEEDED}));
+        self.records(
+            unit,
+            8,
+            "review",
+            &seen,
+            &json!({"reviewed": "fix", "findings": SEEDED}),
+        );
+        let store = self.store();
+        store
+            .sql()
+            .unwrap()
+            .execute(
+                "INSERT INTO submission (effect, outcome, report, at) SELECT max(id), 'done', ?1, 0 FROM effect",
+                [SEEDED],
+            )
+            .unwrap();
+        let log = wf::log_path(&self.at().join("state"));
+        drop(logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap());
+        let called = json!({"unit": unit, "attempt": 1, "tool": "Bash", "input": SEEDED});
+        rusqlite::Connection::open(log)
+            .unwrap()
+            .execute(
+                "INSERT INTO event (at, level, target, name, invocation, fields) VALUES (0, 'DEBUG', 'fixture', 'session.tool', 'fixture', ?1)",
+                [called.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn sticks(&self, unit: i64, why: &str) {
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        Tracker::new(&mut self.store())
+            .escalate(wf::UnitId(unit), 1, why, now)
+            .unwrap();
+    }
+
+    fn asks(&self, unit: i64, title: &str, changes: &str) {
+        let options = ["keep", "drop"].map(|key| QuestionOption {
+            key: key.to_owned(),
+            label: format!("The {key} one\nsecond line"),
+            changes: changes.to_owned(),
+        });
+        let question = NewQuestion {
+            title,
+            options: &options,
+            detail: SEEDED,
+            asked_by: Some(AskedBy {
+                unit: wf::UnitId(unit),
+                attempt: 1,
+            }),
+            ..NewQuestion::default()
+        };
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        Tracker::new(&mut self.store())
+            .add_question(&question, now)
+            .unwrap();
+    }
+}
+
+fn names_an_absolute_path(shown: &str) -> bool {
+    shown
+        .split(|c: char| c.is_whitespace() || "\"'`(=:".contains(c))
+        .any(|word| word.starts_with('/') && !word.starts_with("//"))
+}
+
+#[test]
+fn the_report_tells_what_the_experiments_on_record_in_the_checkout_found() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let tries = |name: &str, goal: &str| {
+        let question = format!("Does {name} help?");
+        checkout.says(&[
+            "experiment",
+            "new",
+            "--name",
+            name,
+            "--question",
+            &question,
+            "--goal",
+            goal,
+        ]);
+    };
+    tries("a checklist", "o/r#1");
+    tries("a stray", "#77");
+    checkout.says(&[
+        "experiment",
+        "close",
+        "E-001",
+        "--outcome",
+        "refuted",
+        "--learned",
+        "It slowed the release",
+        "--uncertain",
+        "nothing",
+        "--next",
+        "nothing",
+    ]);
+    let words = checkout.says(&["goals", "report"]);
+    let refuted = "- a checklist (E-001): experiment refuted. It slowed the release";
+    let known = words.split("\nHow we know\n").nth(1).unwrap();
+    assert_eq!(known.lines().next(), Some(refuted), "{words}");
+    assert!(
+        words.contains(
+            "\n--------\n\nExperiments that name no goal in the list\n- a stray (E-002): experiment open. Does a stray help?\n\n--------\n\ncursor: "
+        ),
+        "{words}"
+    );
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+    assert_eq!(
+        shown["goals"][0]["how_we_know"]["experiments"][0]["outcome"],
+        json!("refuted")
+    );
+}
+
+#[test]
+fn no_report_digest_or_list_shows_a_transcript_or_a_path_of_the_machine() {
+    let world = Delivered::with_one_issue_in_each_state();
+    let checkout = &world.checkout;
+    let [stuck, landed, _] = world.units;
+    let state = checkout.at().join("state");
+    let state = state.display();
+    checkout.seeds_what_the_report_may_not_show(stuck);
+    checkout.sticks(
+        stuck,
+        &format!(
+            "The gate failed in /home/ada/hall/a.log and {state}/jobs/7.out at {state}/work/unit-{stuck}-a1/src/a.rs:3\n\
+             second line in /home/ada/hall/b.log\n\
+             third line in {state}/jobs/8.out"
+        ),
+    );
+    checkout.asks(
+        landed,
+        "Keep /home/ada/hall/c.log?\nsecond line",
+        "It moves to /home/ada/hall/e.log\nsecond line",
+    );
+    let main = "refs/remotes/origin/main";
+    checkout.git(&["update-ref", main, &world.built]);
+    std::fs::remove_file(world.copy()).unwrap();
+
+    let outside = "[path outside the checkout]";
+    let why = format!("The gate failed in {outside} and {outside} at src/a.rs:3");
+    let says = |args: &[&str], all: &[&str]| {
+        let shown = checkout.says(args);
+        for said in all {
+            assert!(shown.contains(said), "{args:?} lacks {said:?}: {shown}");
+        }
+        for hidden in [
+            SEEDED,
+            "second line",
+            "third line",
+            "/home/",
+            &checkout.at().display().to_string(),
+        ] {
+            assert!(
+                !shown.contains(hidden),
+                "{args:?} shows {hidden:?}: {shown}"
+            );
+        }
+        assert!(!names_an_absolute_path(&shown), "{args:?}: {shown}");
+    };
+    let asked = format!("Keep {outside}?");
+    let unfetched = "origin/main in the checkout does not hold";
+    let corrected = format!("Read {outside}");
+    let wanted = format!("Write {outside}");
+    let changes = format!("It moves to {outside}");
+    let reported = [why.as_str(), &asked, &changes, unfetched, "is gone from"];
+    says(&["goals", "report"], &reported);
+    says(&["goals", "report", "--json"], &reported);
+    let digested = [why.as_str(), &asked, "keep: The keep one"];
+    says(&["goals", "digest"], &digested);
+    says(&["goals", "digest", "--json"], &digested);
+
+    checkout.says(&[
+        "goals",
+        "correct",
+        "1",
+        "--misunderstood",
+        "Read /home/ada/hall/d.log\nsecond line",
+        "--wanted",
+        "Write /home/ada/hall/f.log\nsecond line",
+    ]);
+    let answered = [corrected.as_str(), &wanted, &why, &asked, &changes];
+    says(&["goals", "report"], &answered);
+    says(&["goals", "report", "--json"], &answered);
+    let listed = [corrected.as_str(), &wanted, unfetched, "is gone from"];
+    says(&["goals", "list"], &listed);
+    says(&["goals", "list", "--json"], &listed);
+}
+
+#[test]
+fn printing_the_report_moves_no_view_and_only_goals_seen_does() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    checkout.says(&["goals", "correct", "4", "--misunderstood", "Not the dust"]);
+    let groups = || -> Vec<Value> {
+        let shown = checkout.says(&["goals", "report", "--json"]);
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        let goals = shown["goals"].as_array().unwrap().iter();
+        goals
+            .map(|goal| {
+                json!([
+                    goal["what_you_asked_for"]["goal"]["id"],
+                    goal["view"],
+                    goal["group"]
+                ])
+            })
+            .collect()
+    };
+    let before = [
+        json!(["#4", "corrected", "corrected"]),
+        json!(["#1", "not_seen", "not_seen"]),
+    ];
+    let words = checkout.says(&["goals", "report"]);
+    assert_eq!(checkout.says(&["goals", "report"]), words);
+    assert_eq!(groups(), before);
+    assert_eq!(groups(), before);
+    assert!(checkout.events(1).is_empty());
+    assert_eq!(checkout.events(4), ["correct"]);
+
+    checkout.says(&["goals", "seen", "1"]);
+    assert_eq!(
+        groups(),
+        [
+            json!(["#4", "corrected", "corrected"]),
+            json!(["#1", "seen", "seen"])
+        ]
+    );
+    let words = checkout.says(&["goals", "report"]);
+    let end = "\n== Goals you have seen ==\n- Release on Fridays (#1): 0 landed, 0 of them active\n\n--------\n\ncursor: ";
+    assert!(words.contains(end), "{words}");
+}
+
+#[test]
+fn the_commands_the_report_prints_settle_what_waits_on_the_owner_as_they_stand() {
+    let checkout = Checkout::new();
+    checkout.says(&["goals", "refresh"]);
+    let mut store = checkout.store();
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    let candidate = Outside::new(&wf::issue_key("o/r", 2), "Sign the archive", "issue");
+    let mut tracker = Tracker::new(&mut store);
+    let claim = tracker
+        .claim_outside("lane", SignedDuration::from_mins(5), now, &[candidate])
+        .unwrap()
+        .unwrap();
+    let options = ["old", "new", "none"].map(|key| QuestionOption {
+        key: key.to_owned(),
+        label: format!("The {key} one"),
+        changes: format!("It is signed with the {key} one"),
+    });
+    let which_key = NewQuestion {
+        title: "Which key?",
+        options: &options,
+        default: Some("new"),
+        asked_by: Some(AskedBy {
+            unit: claim.unit.id,
+            attempt: claim.attempt,
+        }),
+        ..NewQuestion::default()
+    };
+    let in_words = NewQuestion {
+        title: "Who holds it?",
+        ..NewQuestion::default()
+    };
+    let which_key = tracker.add_question(&which_key, now).unwrap();
+    let in_words = tracker.add_question(&in_words, now).unwrap();
+    tracker
+        .escalate(claim.unit.id, claim.attempt, "no key", now)
+        .unwrap();
+    drop(store);
+
+    let needs = || {
+        let report: Value =
+            serde_json::from_str(&checkout.says(&["goals", "report", "--json"])).unwrap();
+        report["needs_the_owner"].clone()
+    };
+    let command = |of: &Value| of["command"].as_str().unwrap().to_owned();
+    let open = needs();
+    let words = checkout.says(&["goals", "report"]);
+    let default = &open["questions"][0]["options"][1];
+    let unanswered = command(&open["questions"][1]);
+    let requeue = command(&open["stuck"][0]);
+    for line in [&command(default), &unanswered, &requeue] {
+        assert!(words.contains(line.as_str()), "{line}: {words}");
+    }
+
+    let blank = checkout.pastes(&unanswered);
+    assert!(!blank.status.success(), "{blank:?}");
+    assert_eq!(needs()["questions"].as_array().unwrap().len(), 2);
+
+    let answered = unanswered.replace("\"\"", "\"The keeper\"");
+    for line in [&command(default), &answered, &requeue] {
+        let ran = checkout.pastes(line);
+        assert!(ran.status.success(), "{line}: {ran:?}");
+    }
+    let mut store = checkout.store();
+    let tracker = Tracker::new(&mut store);
+    for (question, says) in [(which_key.id, "answered new"), (in_words.id, "The keeper")] {
+        let (question, _) = tracker
+            .question(&tracker::QuestionRef::Id(question))
+            .unwrap();
+        let settled = question.resolution_text().unwrap();
+        assert!(settled.contains(says), "{settled}");
+    }
+    assert_eq!(needs(), json!({"questions": [], "stuck": []}));
+    let words = checkout.says(&["goals", "report"]);
+    assert!(words.starts_with("Nothing needs the owner"), "{words}");
+}
+
+#[test]
+fn the_command_the_digest_prints_answers_only_once_an_option_stands_in_it() {
+    let checkout = Checkout::new();
+    let unread = checkout.refuses(&["goals", "digest"]);
+    assert!(unread.contains("goals refresh"), "{unread}");
+    checkout.says(&["goals", "refresh"]);
+    let options = ["old", "new"].map(|key| QuestionOption {
+        key: key.to_owned(),
+        label: format!("The {key} one"),
+        changes: format!("It is signed with the {key} one"),
+    });
+    let which_key = NewQuestion {
+        title: "Which key?",
+        options: &options,
+        ..NewQuestion::default()
+    };
+    let now = Timestamp::from_second(1_800_000_000).unwrap();
+    Tracker::new(&mut checkout.store())
+        .add_question(&which_key, now)
+        .unwrap();
+
+    let words = checkout.says(&["goals", "digest"]);
+    let shown: Value =
+        serde_json::from_str(&checkout.says(&["goals", "digest", "--json"])).unwrap();
+    assert_eq!(shown["text"], json!(words.trim_end()));
+    assert_eq!(shown["goals_left_out"], json!(0));
+    let command = words.split('`').nth(1).unwrap();
+    let as_it_stands = checkout.pastes(command);
+    assert!(!as_it_stands.status.success(), "{as_it_stands:?}");
+    assert!(checkout.says(&["goals", "digest"]).contains("Which key?"));
+    let chosen = checkout.pastes(&command.replace("OPTION", "new"));
+    assert!(chosen.status.success(), "{chosen:?}");
+    let words = checkout.says(&["goals", "digest"]);
+    assert!(words.starts_with("Nothing needs the owner"), "{words}");
+}
+
+#[test]
+fn a_run_that_ends_leaves_its_summary_without_a_gh_call() {
+    let checkout = Checkout::new();
+    let none_yet = checkout.says(&["goals", "run-summary"]);
+    assert!(none_yet.contains("No run has ended yet"), "{none_yet}");
+    assert_eq!(
+        checkout
+            .says(&["goals", "run-summary", "--json"])
+            .trim_end(),
+        "null"
+    );
+    checkout.says(&["goals", "refresh"]);
+    let built = checkout.commits("built");
+    let merged = checkout.commits("merged");
+    checkout.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let lands = |number, commit: &str, second| {
+        let candidate = Outside::new(&wf::issue_key("o/r", number), "Work", "issue");
+        let claim = Tracker::new(&mut checkout.store())
+            .claim_outside(
+                "lane",
+                SignedDuration::from_mins(5),
+                at(second),
+                &[candidate],
+            )
+            .unwrap()
+            .unwrap();
+        checkout.merges(claim.unit.id.0, commit);
+        Tracker::new(&mut checkout.store())
+            .finish(claim.unit.id, 1, "it landed", at(second))
+            .unwrap();
+    };
+    lands(4, &built, 50);
+    let up = Up {
+        lanes: Some(1),
+        until: StopTime::At(at(200)),
+        ..Up::default()
+    };
+    let run = Runs::new(&mut checkout.store()).up(&up, at(100)).unwrap();
+    lands(2, &built, 120);
+    lands(3, &merged, 130);
+    let build = os::Build::of_file(Path::new(env!("CARGO_BIN_EXE_wfactory"))).unwrap();
+    let copy = checkout.at().join("state/run").join(build.hex());
+    let script = format!("#!/bin/sh\necho 'wfactory wfactory {built} (store schema 7)'\n");
+    os::write_program(copy.join("wfactory"), script).unwrap();
+    let calls = checkout.at().join("bin/calls");
+    let before = std::fs::read_to_string(&calls).unwrap();
+
+    let kept = checkout.runs(&["keep"]);
+    let closed = Some(i32::from(os::LOOK_AGAIN_EXIT));
+    assert_eq!(kept.status.code(), closed, "{kept:?}");
+
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), before);
+    let words = checkout.says(&["goals", "run-summary"]);
+    for line in [
+        "Nothing needs the owner: no question is open and no unit is stuck",
+        "Landed during the run: 2",
+        "- Sign the archive (#2): active, the run had it",
+        "- Tidy up (#3): landed, the run did not have it",
+    ] {
+        assert!(words.lines().any(|said| said == line), "{line:?}: {words}");
+    }
+    assert!(!words.contains("(#4)"), "{words}");
+    let id = run.run.id.to_string();
+    let by_id = checkout.says(&["goals", "run-summary", "--run", &id, "--json"]);
+    let shown: Value = serde_json::from_str(&by_id).unwrap();
+    assert_eq!(shown["run"], json!(run.run.id));
+    let log = Connection::open(wf::log_path(&checkout.at().join("state"))).unwrap();
+    let logged: i64 = log
+        .query_row(
+            "SELECT count(*) FROM event WHERE name = 'goals.run_summarized'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(logged, 1);
 }

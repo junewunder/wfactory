@@ -3,27 +3,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use wf::{
-    Cx, Factory, Gh, Outcome, Said, SessionTool, Stop, Submitter, ToolFn, ToolScope, Value,
-    Workspace, json,
+    Cx, Gh, Outcome, Said, SessionTool, Stop, Submitter, ToolFn, ToolScope, Value, Workspace, json,
 };
 
 use crate::intake::Assignment;
 use crate::intake::split::{CheckedSplit, Split};
 use crate::issue_work::ASSIGNMENT;
 
-pub const SPLITTING: Splitting = Splitting { on: false };
-
 const TOOL: &str = "split";
-const OBSERVED: &str = "declared_split";
+pub const OBSERVED: &str = "declared_split";
 const DECLARED: &str = "split.json";
 const FILED: &str = "filed-pieces.json";
-const REHEARSED: &str = "WFACTORY_REHEARSE_SPLITTING";
-const ON: &str = "on";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Splitting {
-    on: bool,
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Declared {
@@ -31,32 +21,10 @@ struct Declared {
     split: Value,
 }
 
-impl Splitting {
-    pub fn in_force() -> Splitting {
-        let rehearsed =
-            cfg!(debug_assertions) && std::env::var_os(REHEARSED).is_some_and(|value| value == ON);
-        Splitting {
-            on: SPLITTING.on || rehearsed,
-        }
-    }
-
-    pub fn register(self, factory: Factory) -> Factory {
-        if self.on {
-            factory.env(REHEARSED, ON).tool(tool())
-        } else {
-            factory
-        }
-    }
-
-    pub fn files_pieces_with(self, gh: &Gh) -> Option<Gh> {
-        self.on.then(|| gh.clone())
-    }
-}
-
-fn tool() -> SessionTool {
+pub fn tool() -> SessionTool {
     SessionTool {
         name: TOOL.into(),
-        description: "Declare that the issue you were given is several changes that should land apart, instead of building it. Call it before you change anything, then submit done. The harness files each piece as a proposed issue under this one, with your order as native blockers, and the unit ends with nothing landed: whatever is in the work tree is left behind. A split that is refused says why and leaves nothing recorded, and you can correct it or work the issue whole. The last call counts, and only if the session that made it is the one that submits done or cant. Do not call it to fix a pull request that is already open, or in a review.".into(),
+        description: "Declare that the issue you were given is several changes that should land apart, instead of building it. You need not ask the owner first. Call it before you change anything, then submit done. The harness files each piece as an issue under this one, with your order as native blockers. A piece with no question for the owner is approved as this issue is, if it still is by then, and starts by itself once the pieces it needs are done; a piece with a question stays proposed until the owner approves it. The unit ends with nothing landed: whatever is in the work tree is left behind. A split that is refused says why and leaves nothing recorded, and you can correct it or work the issue whole. The last call counts, and only if the session that made it is the one that submits done or cant. Do not call it to fix a pull request that is already open, or in a review.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -90,7 +58,7 @@ fn tool() -> SessionTool {
                                 "description": "The keys of the pieces that must land before it",
                                 "items": { "type": "string" }
                             },
-                            "question": { "type": "string", "description": "What the owner must decide before it can start, if anything" }
+                            "question": { "type": "string", "description": "What the owner must decide before it can start, if anything. Ask it here and nowhere else in the piece, since a piece without a question starts without the owner" }
                         },
                         "required": ["key", "title", "reason", "change", "doneWhen"],
                         "additionalProperties": false
@@ -115,7 +83,7 @@ fn declare(scope: &ToolScope<'_>, arguments: &Value) -> Result<String, String> {
     })?;
     std::fs::write(&path, kept)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    Ok("Recorded. Submit done now: the pieces are filed as proposed issues and nothing in this work tree lands. Another call replaces this split.".into())
+    Ok("Recorded. Submit done now: the pieces are filed as issues, those with no question start by themselves if this issue is still approved, and nothing in this work tree lands. Another call replaces this split.".into())
 }
 
 fn accepted(scope: &ToolScope<'_>, arguments: &Value) -> Result<Vec<u8>, String> {
@@ -182,6 +150,9 @@ pub fn finish_as_split(
     let (Said::Done { session, .. } | Said::Cant { session, .. }) = said else {
         return Ok(None);
     };
+    if cx.went_on_without_observing(OBSERVED)? {
+        return Ok(None);
+    }
     let Some(split) = cx.observe(workspace, OBSERVED, |tree| {
         declared(&tree.path, session.id(), assignment)
     })?

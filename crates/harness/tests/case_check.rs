@@ -4,10 +4,10 @@ mod support;
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::{Command, Output};
 
 use serde_json::Value;
+use support::runner::Runner;
 use support::{git, wfactory};
 
 const PASS: i32 = 0;
@@ -21,8 +21,6 @@ const WRONG: &str = "hi\n";
 const RUNNER: &str = "run-tests.sh";
 const RUNS_ITS_SUITE: &str = "for test in $(cat suite); do\n  if sh \"$test\"; then echo \"test $test ... ok\"; else echo \"test $test ... FAILED\"; failed=1; fi\ndone\nexit ${failed:-0}\n";
 const OWN_TEST: &str = "checks/own.sh";
-const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(20);
-const LOOKS: u32 = 1500;
 
 struct Case {
     dir: tempfile::TempDir,
@@ -154,7 +152,7 @@ impl Case {
     }
 
     fn asks_for_no_use(&self, repo: &Path, candidate: &str) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(["--json", "case", "check", "greet", "--candidate", candidate])
             .arg("--repo")
@@ -410,25 +408,9 @@ fn a_check_told_to_stop_gives_no_verdict_and_leaves_nothing() {
     let started = case.dir.path().join("started");
     let script = format!("touch '{}'; sleep 600", started.display());
     case.seals(&["sh", "-c", &script], &[SEALED], "5m", "");
-    let running = case
-        .asks(&case.repo(), &right)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    for _ in 0..LOOKS {
-        if started.exists() {
-            break;
-        }
-        std::thread::sleep(LOOKS_AGAIN_AFTER);
-    }
-    assert!(started.exists(), "the command never started");
-    let told = Command::new("kill")
-        .args(["-TERM", &running.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(told.success());
-    let ran = running.wait_with_output().unwrap();
+    let mut running = Runner::starts(case.asks(&case.repo(), &right));
+    running.wait_until("the command started", || started.exists());
+    let ran = running.ends_when_told_to_stop();
     assert!(why(&ran, NO_VERDICT).contains("interrupted"));
     case.assert_nothing_is_left();
 }

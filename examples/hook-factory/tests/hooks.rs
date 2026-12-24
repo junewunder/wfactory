@@ -5,11 +5,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_hook-factory");
 
 struct Checkout {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     root: PathBuf,
     state_dir: PathBuf,
     interval_secs: i64,
@@ -28,7 +29,7 @@ impl Checkout {
         assert!(init.status.success(), "{init:?}");
         let state_dir = root.join(".wf");
         Checkout {
-            _dir: dir,
+            dir,
             root,
             state_dir,
             interval_secs: 3600,
@@ -47,7 +48,7 @@ impl Checkout {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .args(args)
             .current_dir(&self.root)
@@ -467,5 +468,44 @@ fn a_need_on_a_probe_is_refused_unless_registered_and_its_error_or_detail_shows_
             .1
             .contains("this factory registers registry-has"),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn a_plan_with_a_kind_or_probe_the_factory_lacks_is_refused_whole() {
+    let checkout = Checkout::new();
+    let file = checkout.root.join("plan.jsonl");
+    let add = |second: &str| {
+        std::fs::write(&file, format!("{{\"title\":\"first\"}}\n{second}\n")).unwrap();
+        checkout.run(&["tracker", "add", "--file", file.to_str().unwrap()])
+    };
+    for (second, says) in [
+        (
+            r#"{"title":"second","kind":"wiats"}"#,
+            "line 2: this factory has no program for kind \"wiats\": its kinds are unit, waits",
+        ),
+        (
+            r#"{"title":"second","needs":["probe:registry-had:x"]}"#,
+            "line 2: no probe is registered under the name registry-had",
+        ),
+    ] {
+        let refused = add(second);
+        assert!(!refused.status.success(), "{refused:?}");
+        let refused = String::from_utf8(refused.stderr).unwrap();
+        assert!(refused.contains(says), "{refused}, not {says}");
+        assert_eq!(
+            checkout.json(&["tracker", "list"]),
+            Value::Array(Vec::new())
+        );
+    }
+    let added = add(r#"{"title":"second","kind":"waits","needs":["probe:registry-has:x"]}"#);
+    assert!(added.status.success(), "{added:?}");
+    assert_eq!(
+        checkout
+            .json(&["tracker", "list"])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
 }

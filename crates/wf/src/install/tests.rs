@@ -3,6 +3,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use super::hooks::CLAUDE_SETTINGS;
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
 use crate::output::Render;
 
@@ -98,15 +99,21 @@ fn the_shim_outside_a_checkout_of_the_repo_says_so() {
     assert!(said.contains("has no harness/Cargo.toml"), "{said}");
 }
 
+fn a_path_with_only(dir: &Path, programs: &[&str]) -> std::path::PathBuf {
+    let only = dir.join("only");
+    std::fs::create_dir_all(&only).unwrap();
+    for program in programs {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|entry| entry.join(program))
+            .find(|found| found.is_file())
+            .unwrap();
+        std::os::unix::fs::symlink(found, only.join(program)).unwrap();
+    }
+    only
+}
+
 fn a_path_with_git_and_no_cargo(dir: &Path) -> std::path::PathBuf {
-    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|entry| entry.join("git"))
-        .find(|git| git.is_file())
-        .unwrap();
-    let only_git = dir.join("only-git");
-    std::fs::create_dir_all(&only_git).unwrap();
-    std::os::unix::fs::symlink(git, only_git.join("git")).unwrap();
-    only_git
+    a_path_with_only(dir, &["git"])
 }
 
 #[test]
@@ -462,10 +469,36 @@ impl Launched {
         std::fs::create_dir_all(launched.dir.path().join("bin")).unwrap();
         os::write_program(
             launched.dir.path().join("bin/cargo"),
-            "#!/bin/sh\necho \"cargo $*\" >&2\n[ \"$1\" = build ] || { read -r line; echo \"cargo heard $line\"; }\n",
+            format!(
+                "#!/bin/sh\n\
+                 dir='{}'\n\
+                 echo \"$*\" >>\"$dir/cargo-ran\"\n\
+                 [ \"$1\" = build ] || {{ [ -e \"$dir/cannot-open\" ] || exit 0; echo 'the state is newer' >&2; exit 1; }}\n\
+                 for tenth in $(seq 300); do [ -e \"$dir/may-end\" ] && break; sleep 0.1; done\n\
+                 [ -e \"$dir/fails\" ] && {{ printf 'warning: \"made\" up\\nerror: no \"such\\\\\" crate\\n\\n' >&2; exit 101; }}\n\
+                 mkdir -p target/release && cp \"$dir/server\" {RELEASE}\n",
+                launched.dir.path().display()
+            ),
+        )
+        .unwrap();
+        os::write_program(
+            launched.dir.path().join("server"),
+            "#!/bin/sh\n[ \"$1\" = job ] && exit 0\nwhile read -r line; do echo \"$line\"; done <\"$3\"\nwhile read -r line; do echo \"$line\"; done\n",
         )
         .unwrap();
         launched
+    }
+
+    fn set(&self, name: &str) {
+        std::fs::write(self.dir.path().join(name), "").unwrap();
+    }
+
+    fn cargo_ran(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("cargo-ran"))
+            .unwrap_or_default()
+            .lines()
+            .map(|args| args.split(' ').next().unwrap_or_default().to_owned())
+            .collect()
     }
 
     fn main(&self) -> std::path::PathBuf {
@@ -499,14 +532,18 @@ impl Launched {
             .unwrap();
     }
 
-    fn starts(&self, checkout: &Path) -> (String, String) {
-        let entry = gbaa().mcp_entry();
+    fn launch(&self, checkout: &Path) -> std::process::Child {
         let path = format!(
             "{}:{}",
             self.dir.path().join("bin").display(),
             std::env::var("PATH").unwrap()
         );
-        let mut child = Command::new(entry["command"].as_str().unwrap())
+        self.launch_with(checkout, path.as_ref())
+    }
+
+    fn launch_with(&self, checkout: &Path, path: &std::ffi::OsStr) -> std::process::Child {
+        let entry = gbaa().mcp_entry();
+        Command::new(entry["command"].as_str().unwrap())
             .args(
                 entry["args"]
                     .as_array()
@@ -520,7 +557,11 @@ impl Launched {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn starts(&self, checkout: &Path) -> (String, String) {
+        let mut child = self.launch(checkout);
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
         let ran = child.wait_with_output().unwrap();
         (
@@ -528,6 +569,91 @@ impl Launched {
             String::from_utf8(ran.stderr).unwrap(),
         )
     }
+
+    fn client(&self) -> Client {
+        Client::of(self.launch(&self.main()))
+    }
+
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        let mut folders = vec![self.main()];
+        let mut files = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                }
+                files.push(path);
+            }
+        }
+        files.sort();
+        files
+    }
+}
+
+struct Client {
+    child: std::process::Child,
+    to: Option<std::process::ChildStdin>,
+    from: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Client {
+    fn of(mut child: std::process::Child) -> Client {
+        Client {
+            to: child.stdin.take(),
+            from: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+
+    fn send(&mut self, messages: &[Value]) {
+        let lines: String = messages.iter().map(|sent| format!("{sent}\n")).collect();
+        std::io::Write::write_all(self.to.as_mut().unwrap(), lines.as_bytes()).unwrap();
+    }
+
+    fn hear(&mut self) -> Value {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut self.from, &mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn ask(&mut self, id: i64, method: &str, params: Value) -> Value {
+        self.send(&[request(id, method, params)]);
+        let heard = self.hear();
+        assert_eq!(heard["id"], id, "{heard}");
+        heard["result"].clone()
+    }
+
+    fn initialize(&mut self) -> Value {
+        self.ask(
+            0,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "id", "id": 7}}),
+        )
+    }
+
+    fn hears_that_the_tools_changed(&mut self) {
+        assert_eq!(
+            self.hear(),
+            json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        );
+    }
+
+    fn closes(mut self) {
+        drop(self.to.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn request(id: i64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
 const RUNS_COPY: &str = ".wf/run/0a/gbaa-factory";
@@ -571,6 +697,29 @@ fn the_launcher_passes_over_a_build_that_cannot_open_the_state() {
 }
 
 #[test]
+fn a_server_is_replaced_from_the_same_builds_in_the_same_order_as_the_launcher_starts_one() {
+    let launched = Launched::new();
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    let main = launched.main();
+    let tree = launched.dir.path().join("tree");
+    let older_copy = ".wf/run/0b/gbaa-factory";
+    launched.built("../tree/target/release/gbaa-factory", OPENS, 9);
+    launched.built(RELEASE, OPENS, 5);
+    launched.built(CRATES_RELEASE, OPENS, 4);
+    launched.built(older_copy, OPENS, 3);
+    launched.built(RUNS_COPY, OPENS, 0);
+    let state = main.join(".wf");
+    let of_main = [CRATES_RELEASE, RELEASE, RUNS_COPY, older_copy].map(|at| main.join(at));
+    assert_eq!(
+        gbaa().builds_in_the_launchers_order(Some(&main), Some(&main), &state),
+        of_main
+    );
+    let from_the_tree = gbaa().builds_in_the_launchers_order(Some(&tree), Some(&main), &state);
+    assert_eq!(from_the_tree[0], tree.join(RELEASE));
+    assert_eq!(from_the_tree[1..], of_main);
+}
+
+#[test]
 fn the_launcher_starts_the_main_checkouts_build_from_a_worktree_with_none() {
     let launched = Launched::new();
     launched.built(RELEASE, OPENS, 0);
@@ -581,15 +730,205 @@ fn the_launcher_starts_the_main_checkouts_build_from_a_worktree_with_none() {
 }
 
 #[test]
-fn the_launcher_builds_when_nothing_is_built_and_keeps_the_clients_input_for_the_server() {
+fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every_later_request() {
     let launched = Launched::new();
-    let (said, cargo) = launched.starts(&launched.main());
-    assert_eq!(said, "cargo heard hello\n");
+    let mut client = launched.client();
+    let started = client.initialize();
+    assert_eq!(started["protocolVersion"], "2025-06-18");
+    assert_eq!(started["serverInfo"]["name"], "gbaa");
+    assert_eq!(started["capabilities"]["tools"]["listChanged"], true);
+    let told = started["instructions"].as_str().unwrap();
+    assert!(told.contains("is being built"), "{told}");
+    assert!(!launched.main().join(RELEASE).exists());
+
+    client.send(&[
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({
+            "params": {"arguments": {"id": 9, "method": "a\\\"}{"}, "name": "take"},
+            "method": "tools/call",
+            "id": "a \"quoted\" * id",
+        }),
+        request(2, "tools/list", json!({})),
+        request(3, "resources/list", json!({})),
+    ]);
+    let called = client.hear();
+    assert_eq!(called["id"], "a \"quoted\" * id");
+    assert_eq!(called["result"]["isError"], true, "{called}");
+    assert_eq!(client.hear()["result"], json!({"tools": []}));
+    assert_eq!(client.hear()["error"]["code"], crate::mcp::METHOD_NOT_FOUND);
+    assert_eq!(client.ask(4, "ping", json!({})), json!({}));
+
+    launched.set("may-end");
+    client.hears_that_the_tools_changed();
+    let sent: Vec<Value> = (5..60)
+        .map(|id| request(id, "tools/list", json!({"padding": "\\ ".repeat(200)})))
+        .collect();
+    client.send(&sent);
+    for later in sent {
+        assert_eq!(client.hear(), later);
+    }
+    client.closes();
+    assert_eq!(launched.cargo_ran(), ["build", "run"]);
+}
+
+#[test]
+fn with_no_build_and_no_cargo_a_session_hears_what_is_missing_and_the_next_start_with_a_build_is_the_server()
+ {
+    let launched = Launched::new();
+    let path = a_path_with_only(launched.dir.path(), &["sh", "git", "ls", "awk", "rm"]);
+    let before = launched.files();
+    for version in ["2024-11-05", "2025-06-18", "2099-01-01"] {
+        let mut client = Client::of(launched.launch_with(&launched.main(), path.as_ref()));
+        client.send(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": "first \"one\"",
+                "method": "initialize",
+                "params": {"protocolVersion": version, "capabilities": {}},
+            }),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            request(7, "tools/list", json!({})),
+            request(8, "resources/list", json!({})),
+        ]);
+        let started = client.hear();
+        assert_eq!(started["id"], "first \"one\"");
+        assert_eq!(started["result"]["protocolVersion"], version);
+        let told = started["result"]["instructions"].as_str().unwrap();
+        for part in [
+            "This repository has a harness, gbaa,",
+            "checks, jobs, guides and guards",
+            "no cargo on the PATH",
+            "Ask the person first",
+            "install a Rust toolchain with `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`",
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        assert!(told.split(". ").count() <= 3, "{told}");
+        assert_eq!(
+            client.hear(),
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"tools": []}})
+        );
+        let refused = client.hear();
+        assert_eq!(refused["id"], 8);
+        assert_eq!(refused["error"]["code"], crate::mcp::METHOD_NOT_FOUND);
+        client.closes();
+    }
+    assert_eq!(launched.files(), before);
+    assert_eq!(launched.cargo_ran(), Vec::<String>::new());
+
+    launched.built(RELEASE, OPENS, 0);
+    let mut child = launched.launch_with(&launched.main(), path.as_ref());
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
+    let ran = child.wait_with_output().unwrap();
     assert_eq!(
-        cargo,
-        "cargo build -q --release --manifest-path harness/Cargo.toml --bin gbaa-factory\n\
-         cargo run -q --release --manifest-path harness/Cargo.toml --bin gbaa-factory -- mcp\n"
+        String::from_utf8(ran.stdout).unwrap(),
+        format!("{RELEASE} mcp heard hello\n")
     );
+}
+
+#[test]
+fn a_failed_build_leaves_a_server_that_says_why_and_builds_again_when_asked() {
+    let launched = Launched::new();
+    launched.set("fails");
+    launched.set("may-end");
+    let mut client = launched.client();
+    client.initialize();
+    client.hears_that_the_tools_changed();
+    let tools = client.ask(1, "tools/list", json!({}))["tools"].clone();
+    assert_eq!(tools.as_array().unwrap().len(), 1, "{tools}");
+    let told = tools[0]["description"].as_str().unwrap();
+    for part in [
+        "The last line of the error is: error: no \"such\\\" crate.",
+        "Run `cargo build --release --manifest-path harness/Cargo.toml --bin gbaa-factory`",
+        "wf-build/log",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    let other = client.ask(2, "tools/call", json!({"name": "take"}));
+    assert_eq!(other["isError"], true);
+    assert!(
+        other["content"][0]["text"].as_str().unwrap().contains(told),
+        "{other}"
+    );
+
+    std::fs::remove_file(launched.dir.path().join("fails")).unwrap();
+    let again = client.ask(3, "tools/call", json!({"name": tools[0]["name"]}));
+    assert_eq!(again["isError"], false, "{again}");
+    client.hears_that_the_tools_changed();
+    let listed = request(4, "tools/list", json!({}));
+    client.send(std::slice::from_ref(&listed));
+    assert_eq!(client.hear(), listed);
+}
+
+#[test]
+fn a_build_that_cannot_open_the_state_is_a_failed_one_that_says_why() {
+    let launched = Launched::new();
+    launched.set("cannot-open");
+    launched.set("may-end");
+    let mut client = launched.client();
+    client.initialize();
+    client.hears_that_the_tools_changed();
+    let listed = client.ask(1, "tools/list", json!({}));
+    let told = listed["tools"][0]["description"].as_str().unwrap();
+    assert!(told.contains("the state is newer"), "{told}");
+}
+
+#[test]
+fn two_sessions_opened_together_run_one_build_and_both_hear_how_it_ended() {
+    for fails in [false, true] {
+        let launched = Launched::new();
+        if fails {
+            launched.set("fails");
+        }
+        let mut clients = [launched.client(), launched.client()];
+        for client in &mut clients {
+            client.initialize();
+        }
+        launched.set("may-end");
+        for client in &mut clients {
+            client.hears_that_the_tools_changed();
+            let listed = request(1, "tools/list", json!({}));
+            client.send(std::slice::from_ref(&listed));
+            let heard = client.hear();
+            assert_eq!(heard != listed, fails, "{heard}");
+        }
+        let builds = launched
+            .cargo_ran()
+            .iter()
+            .filter(|ran| *ran == "build")
+            .count();
+        assert_eq!(builds, 1, "fails: {fails}");
+    }
+}
+
+#[test]
+fn the_build_goes_on_when_the_client_closes() {
+    let launched = Launched::new();
+    let mut client = launched.client();
+    client.initialize();
+    client.closes();
+    launched.set("may-end");
+    let release = launched.main().join(RELEASE);
+    for _ in 0..300 {
+        if release.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the build stopped with its client");
+}
+
+#[test]
+fn the_launcher_has_no_blank_left_and_holds_every_transition_of_its_machine() {
+    use machines::Machine;
+    let launcher = gbaa().launcher();
+    let blank = launcher.split('@').skip(1).step_by(2).find(|between| {
+        !between.is_empty() && between.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+    });
+    assert_eq!(blank, None, "fill it in Install::launcher");
+    for (from, event, to) in machines::stand_in::State::TABLE {
+        assert!(launcher.contains(&format!("'{from} {event}') state={to} ;;")));
+    }
 }
 
 #[test]
@@ -620,6 +959,17 @@ fn this_repos_own_mcp_json_and_launcher_are_the_ones_install_writes() {
         None,
         "run cargo run --bin wfactory -- mcp --install and commit what it writes"
     );
+    for planned in [
+        own.plan_hook_settings(&top).unwrap(),
+        own.plan_launcher(&top, super::Which::Hook).unwrap(),
+    ] {
+        assert_eq!(
+            planned.done,
+            Written::Unchanged,
+            "{}: run cargo run --bin wfactory -- mcp --install and commit what it writes",
+            planned.path.display()
+        );
+    }
 }
 
 #[test]
@@ -686,4 +1036,183 @@ fn a_server_of_another_repo_goes_by_where_and_when_it_was_built() {
     let own = "../tree/target/release/gbaa-factory";
     launched.built(own, OPENS, 0);
     assert_eq!(said(&tree, &tree.join(RELEASE)), None);
+}
+
+const FROM_BEFORE_HOOKS: &str = "[ \"$1\" = hook ] && { echo unknown command >&2; exit 2; }";
+const HAS_HOOKS: &str = "";
+
+impl Launched {
+    fn hooked(&self, checkout: &Path, from: &Path, submit: Option<&str>) -> String {
+        let cargo_ran = self.dir.path().join("cargo-ran");
+        os::write_program(
+            self.dir.path().join("bin/cargo"),
+            format!("#!/bin/sh\ntouch '{}'\n", cargo_ran.display()),
+        )
+        .unwrap();
+        let hook = gbaa().claude_hook();
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", hook["command"].as_str().unwrap()])
+            .current_dir(from)
+            .env("CLAUDE_PROJECT_DIR", checkout)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.dir.path().join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env_remove("WF_SUBMIT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(submit) = submit {
+            command.env("WF_SUBMIT", submit);
+        }
+        let mut child = command.spawn().unwrap();
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n");
+        let ran = child.wait_with_output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        assert!(!cargo_ran.exists(), "a hook started cargo");
+        String::from_utf8(ran.stdout).unwrap()
+    }
+}
+
+#[test]
+fn a_hook_finds_its_checkouts_build_from_any_folder_and_builds_none() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let outside = launched.dir.path().join("bin");
+    let tree = launched.dir.path().join("tree");
+    launched.git(&["worktree", "add", "-q", "../tree"]);
+    let heard = |at: &str| format!("{at} hook claude-code heard hello\n");
+    let from_everywhere = |checkout: &Path| {
+        let said = [&main, &main.join("harness"), &outside, &tree]
+            .map(|from| launched.hooked(checkout, from, None));
+        assert!(said.iter().all(|one| *one == said[0]), "{said:?}");
+        said[0].clone()
+    };
+    assert_eq!(from_everywhere(&main), "");
+    launched.built(RELEASE, FROM_BEFORE_HOOKS, 0);
+    assert_eq!(from_everywhere(&main), "");
+    launched.built(RUNS_COPY, HAS_HOOKS, 5);
+    assert_eq!(from_everywhere(&main), heard(RUNS_COPY));
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    assert_eq!(from_everywhere(&tree), heard(RELEASE));
+    let own = "../tree/target/release/gbaa-factory";
+    launched.built(own, HAS_HOOKS, 9);
+    assert_eq!(from_everywhere(&tree), heard(own));
+    assert_eq!(from_everywhere(&main), heard(RELEASE));
+}
+
+#[test]
+fn a_hook_in_a_lanes_session_asks_only_the_runs_own_program() {
+    let launched = Launched::new();
+    let main = launched.main();
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    let submit =
+        |at: &str| lane::shell_join(&[main.join(at).display().to_string(), String::from("submit")]);
+    launched.built("the run's/factory", HAS_HOOKS, 9);
+    assert_eq!(
+        launched.hooked(&main, &main, Some(&submit("the run's/factory"))),
+        "the run's/factory hook claude-code heard hello\n"
+    );
+    launched.built("old/factory", FROM_BEFORE_HOOKS, 9);
+    for submit in [submit("old/factory"), submit("gone"), String::from("'")] {
+        assert_eq!(launched.hooked(&main, &main, Some(&submit)), "", "{submit}");
+    }
+}
+
+#[test]
+fn a_hook_launcher_that_is_gone_or_in_conflict_refuses_no_call() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let launcher = main.join("harness/hook.sh");
+    std::fs::write(&launcher, "<<<<<<< HEAD\nif then\n").unwrap();
+    assert_eq!(launched.hooked(&main, &main, None), "");
+    std::fs::remove_file(&launcher).unwrap();
+    assert_eq!(launched.hooked(&main, &main, None), "");
+}
+
+#[test]
+fn installing_hooks_keeps_everyone_elses_and_a_second_time_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    let settings = dir.path().join(CLAUDE_SETTINGS);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let theirs = json!({"type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR\"/mine/hook.sh"});
+    let own = gbaa().claude_hook();
+    let older =
+        json!({"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/harness/hook.sh old"});
+    let given = json!({
+        "model": "opus",
+        "hooks": {
+            "Notification": [{"hooks": [theirs]}],
+            "Stop": [{"hooks": [older, theirs]}, {"hooks": [older]}],
+            "PreToolUse": [{"matcher": "Bash", "hooks": [theirs]}],
+        }
+    });
+    std::fs::write(&settings, given.to_string()).unwrap();
+    let installed = gbaa().write_mcp_json(dir.path()).unwrap();
+    assert_eq!(installed.hooks.done, Written::Updated);
+    let said = installed.human();
+    for carried in ["on_hook", "guard", "start_line"] {
+        assert!(
+            said.contains(carried),
+            "Name each thing the hooks carry, {carried} too: {said}"
+        );
+    }
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(!text.contains(&dir.path().display().to_string()));
+    let ours = json!({"hooks": [own]});
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({
+            "model": "opus",
+            "hooks": {
+                "Notification": [{"hooks": [theirs]}],
+                "Stop": [{"hooks": [theirs]}, ours],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [theirs]}, ours],
+                "SessionStart": [ours],
+                "UserPromptSubmit": [ours],
+                "PostToolUse": [ours],
+                "PostToolUseFailure": [ours],
+                "SessionEnd": [ours],
+            }
+        })
+    );
+    let again = gbaa().write_mcp_json(dir.path()).unwrap();
+    assert_eq!(
+        (again.done, again.hooks.done),
+        (Written::Unchanged, Written::Unchanged)
+    );
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+}
+
+#[test]
+fn settings_that_cannot_take_hooks_or_a_hook_sh_of_someone_elses_leave_every_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    let settings = dir.path().join(CLAUDE_SETTINGS);
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let refused = || {
+        let why = gbaa().write_mcp_json(dir.path()).unwrap_err().to_string();
+        assert!(why.contains("mcp --install leaves it"), "{why}");
+        assert!(!dir.path().join(MCP_JSON).exists());
+    };
+    for held in [
+        "{ nope",
+        "[]",
+        r#"{"hooks": []}"#,
+        r#"{"hooks": {"Stop": {}}}"#,
+    ] {
+        std::fs::write(&settings, held).unwrap();
+        refused();
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), held);
+    }
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::write(dir.path().join("harness/hook.sh"), "echo mine\n").unwrap();
+    refused();
+    assert!(!settings.exists());
 }

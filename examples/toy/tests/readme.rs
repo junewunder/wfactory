@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const README: &str = include_str!("../../../README.md");
 const SHELLS: [&str; 4] = ["bash", "sh", "shell", "console"];
@@ -29,7 +30,7 @@ const ENTRIES: &[Entry] = &[
     },
     Entry {
         command: "myfactory mcp --install",
-        readme_says: "writes .mcp.json and the launcher it starts; commit both",
+        readme_says: "writes .mcp.json, .claude/settings.json and their launchers; commit all four",
         offline: a_factory_writes_its_mcp_files,
     },
     Entry {
@@ -40,6 +41,11 @@ const ENTRIES: &[Entry] = &[
     Entry {
         command: "cargo xtask check",
         readme_says: "the gate: fmt, the repo's own lints, clippy and the tests",
+        offline: xtask_has_the_verb,
+    },
+    Entry {
+        command: "cargo xtask lint",
+        readme_says: "only its steps that read files, in seconds",
         offline: xtask_has_the_verb,
     },
     Entry {
@@ -187,7 +193,7 @@ impl Stranger {
     fn run(&self, program: &Path, args: &[&str], dir: &Path) -> Result<String, String> {
         let mut path = vec![self.bin()];
         path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-        let mut command = Command::new("timeout");
+        let mut command = command_in_world("timeout", &self.root);
         command
             .args(["--kill-after=10", "240"])
             .arg(program)
@@ -199,6 +205,7 @@ impl Stranger {
                     .iter()
                     .filter_map(|name| Some((name, std::env::var_os(name)?))),
             )
+            .env(os::ADMISSION_DIR_ENV, &self.root)
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("HOME", &self.home)
             .env(toy::POLL_MS_ENV, "100")
@@ -326,9 +333,19 @@ fn a_factory_writes_its_mcp_files(stranger: &mut Stranger, words: &[&str]) -> Re
     let launcher = written["mcpServers"]["wf"]["args"][0]
         .as_str()
         .ok_or_else(|| format!(".mcp.json starts no launcher: {written}"))?;
-    ensure(stranger.factory_repo.join(launcher).is_file(), || {
-        format!("it wrote no launcher at {launcher}")
-    })
+    let settings = std::fs::read_to_string(stranger.factory_repo.join(".claude/settings.json"))
+        .map_err(|error| format!(".claude/settings.json: {error}"))?;
+    let hook_launcher = Path::new(launcher).with_file_name("hook.sh");
+    let hook_launcher = hook_launcher.display().to_string();
+    ensure(settings.contains(&hook_launcher), || {
+        format!(".claude/settings.json starts no {hook_launcher}: {settings}")
+    })?;
+    for launcher in [launcher, &hook_launcher] {
+        ensure(stranger.factory_repo.join(launcher).is_file(), || {
+            format!("it wrote no launcher at {launcher}")
+        })?;
+    }
+    Ok(())
 }
 
 fn xtask_has_the_verb(_: &mut Stranger, words: &[&str]) -> Result<(), String> {

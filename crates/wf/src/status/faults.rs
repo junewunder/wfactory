@@ -11,17 +11,31 @@ use super::{NeedsTheOwner, RoomLine, Status};
 
 const IDLE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const ROOM_LIMIT: SignedDuration = SignedDuration::from_mins(10);
-const LANDING_LIMIT: SignedDuration = SignedDuration::from_mins(45);
 const SHORT_QUEUE_LIMIT: SignedDuration = SignedDuration::from_mins(10);
 const GITHUB_LIMIT: SignedDuration = SignedDuration::from_hours(1);
 const RUNS_THAT_SHOW_A_LENGTH: usize = 3;
 const TIMES_THE_LONGEST: i32 = 2;
+const NEXT_TO_NO_WORK: std::time::Duration = std::time::Duration::from_secs(1);
+const LOW_DISK: &str = "low_disk";
+const IDLE_WITH_WORK: &str = "idle_with_work";
+const QUEUE_SHORT: &str = "queue_short";
+const LANDING_STOPPED: &str = "landing_stopped";
+const STRANDED: &str = "stranded:";
+const SIGN_IN_REFUSED: &str = "sign_in:";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Fault {
     pub key: String,
     pub since: Timestamp,
     pub reason: String,
+}
+
+impl Fault {
+    pub(super) fn waits_on_the_owner(&self) -> bool {
+        self.key == LOW_DISK
+            || self.key.starts_with(STRANDED)
+            || self.key.starts_with(SIGN_IN_REFUSED)
+    }
 }
 
 #[derive(Debug)]
@@ -35,8 +49,12 @@ pub(super) struct Evidence {
     stranded_since: Option<Timestamp>,
     left_down: Vec<(lane::Member, tracker::LeftDown)>,
     unlanded: Vec<lane::Unlanded>,
+    late_and_not_over: Vec<lane::NotOver>,
+    last_landing: Option<Timestamp>,
     left_the_queue: Vec<Timestamp>,
     outlasting: Vec<Fault>,
+    stack_check: Option<lane::CannotRun>,
+    settle_command: Option<lane::CannotRun>,
     pub(super) lane_claims: Option<LaneClaims>,
 }
 
@@ -47,6 +65,7 @@ impl Evidence {
         now: Timestamp,
         run: Option<&Run>,
         owner: &NeedsTheOwner,
+        disk: &jobs::DiskSpace,
     ) -> anyhow::Result<Self> {
         let mut left_down = Vec::new();
         let mut quiet_since = None;
@@ -64,15 +83,24 @@ impl Evidence {
                 [],
                 |row| row.get(0),
             )?;
-            quiet_since =
-                Some(run.upped_at).max(latest.map(Timestamp::from_millisecond).transpose()?);
+            quiet_since = Some(run.upped_at)
+                .max(latest.map(Timestamp::from_millisecond).transpose()?)
+                .max(claims_last_held_at(store));
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
             lane_claims = Some(LaneClaims::in_run(store, run, now)?);
         }
+        let mut late_and_not_over = lane::not_over(store)?;
+        late_and_not_over
+            .retain(|passed| now.duration_since(passed.passed_at) >= lane::LANDING_LIMIT);
+        let last_landing = match late_and_not_over.as_slice() {
+            [] => None,
+            _ => lane::last_landing_of_any(store)?,
+        };
         let stranded = owner.stranded_run.as_ref().map(|s| s.run.0);
-        let previous = if owner.low_disk || stranded.is_some() {
+        let disk_unread = matches!(disk, jobs::DiskSpace::Unknown { .. });
+        let previous = if owner.low_disk || disk_unread || stranded.is_some() {
             last_observation(store).unwrap_or_else(|error| {
                 tracing::warn!(name: "status.observation_unread", why = %error, "status.observation_unread");
                 Observation::default()
@@ -87,9 +115,14 @@ impl Evidence {
                 .filter(|_| previous.stranded == Some(id))
                 .unwrap_or(now)
         });
+        let last_low_since = if disk_unread {
+            previous.low_since
+        } else {
+            low_since
+        };
         tracing::info!(
             name: "status.observed",
-            low_since = low_since.map(|at| at.to_string()),
+            low_since = last_low_since.map(|at| at.to_string()),
             stranded,
             stranded_since = stranded_since.map(|at| at.to_string()),
             "status.observed"
@@ -104,10 +137,26 @@ impl Evidence {
             stranded_since,
             left_down,
             unlanded,
+            late_and_not_over,
+            last_landing,
             left_the_queue,
             outlasting: outlasting(store, os, now)?,
+            stack_check: lane::stack_check(store.state_dir()).cannot_run().cloned(),
+            settle_command: lane::settle_command(store.state_dir())
+                .cannot_run()
+                .cloned(),
             lane_claims,
         })
+    }
+}
+
+fn claims_last_held_at(store: &Store) -> Option<Timestamp> {
+    match lane::last_claim_hold(store.state_dir()) {
+        Ok(last) => last.map(|held| held.last_held_at),
+        Err(error) => {
+            tracing::warn!(name: "status.claim_hold_unread", why = %error, "status.claim_hold_unread");
+            None
+        }
     }
 }
 
@@ -133,21 +182,47 @@ fn outlasting(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<
         let (Some(&shortest), Some(&longest)) = (earlier.iter().min(), earlier.iter().max()) else {
             continue;
         };
-        let since = job.launched_at + longest * TIMES_THE_LONGEST;
+        let limit = longest * TIMES_THE_LONGEST;
         if earlier.len() < RUNS_THAT_SHOW_A_LENGTH
-            || now <= since
+            || now <= job.launched_at + limit
             || jobs.observe(job.id, now)?.state.is_final()
+            || jobs.folder_wait(job.id)?.is_some()
         {
             continue;
         }
+        let waited = jobs.waited_for_folders(job.id, now)?;
+        let since = job.launched_at + waited + limit;
+        if now <= since {
+            continue;
+        }
+        let waited_first = if whole_seconds(waited).is_zero() {
+            String::new()
+        } else {
+            format!(
+                ", not counting {:#} it waited for a build folder",
+                whole_seconds(waited)
+            )
+        };
+        let did_nothing = os
+            .cpu_used(&job.name)
+            .ok()
+            .flatten()
+            .filter(|used| *used < NEXT_TO_NO_WORK)
+            .map(|used| {
+                format!(
+                    " It has done nothing: it used {:.2} seconds of processor time and waits for no build folder, which is what a hang looks like.",
+                    used.as_secs_f64()
+                )
+            })
+            .unwrap_or_default();
         let title = Tracker::new(store).show(unit)?.0.title;
         faults.push(Fault {
             key: format!("outlasting:{}", job.name),
             since,
             reason: format!(
-                "{title:?} (unit {unit}) has run `{}` for {:#}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.",
+                "{title:?} (unit {unit}) has run `{}` for {:#}{waited_first}, more than twice the longest of its last {} good runs, which took {:#} to {:#}.{did_nothing}",
                 job.spec.command.join(" "),
-                whole_seconds(now.duration_since(job.launched_at)),
+                whole_seconds(now.duration_since(job.launched_at) - waited),
                 earlier.len(),
                 whole_seconds(shortest),
                 whole_seconds(longest)
@@ -225,18 +300,54 @@ pub(super) fn standing(status: &Status) -> Vec<Fault> {
     faults.extend(evidence.low_since.map(low_disk));
     faults.extend(evidence.left_down.iter().map(left_down));
     faults.extend(stranded(status));
+    faults.extend(evidence.stack_check.as_ref().map(stack_check));
+    faults.extend(evidence.settle_command.as_ref().map(settle_command));
     faults.extend(finished_not_landing(status));
+    faults.extend(landing_stopped(status));
     faults.extend(queue_short(status));
     faults.extend(evidence.outlasting.iter().cloned());
     faults
 }
 
-fn idle_with_work(status: &Status) -> Option<Fault> {
+pub(super) fn not_judged(status: &Status) -> Vec<&'static str> {
+    let work_unread = status.queue.not_all_read;
+    let mut keys = Vec::new();
+    if matches!(status.disk, jobs::DiskSpace::Unknown { .. }) {
+        keys.push(LOW_DISK);
+    }
+    if work_unread && idle_since(status).is_some() && idle_with_work(status).is_none() {
+        keys.push(IDLE_WITH_WORK);
+    }
+    if work_unread
+        && run_that_needs_a_queue(status).is_some_and(|run| status.lanes_that_claim(run) > 0)
+    {
+        keys.push(QUEUE_SHORT);
+    }
+    keys
+}
+
+pub(super) fn not_over(status: &Status) -> Vec<String> {
+    let evidence = &status.evidence;
+    let landing_may_still_be_stopped = !evidence.late_and_not_over.is_empty()
+        && evidence
+            .last_landing
+            .is_none_or(|at| evidence.now.duration_since(at) >= lane::LANDING_LIMIT);
+    evidence
+        .late_and_not_over
+        .iter()
+        .map(|passed| not_landing_key(passed.pull_request))
+        .chain(landing_may_still_be_stopped.then(|| LANDING_STOPPED.to_owned()))
+        .filter(|key| status.faults.iter().all(|fault| fault.key != *key))
+        .collect()
+}
+
+fn idle_since(status: &Status) -> Option<(&Run, Timestamp)> {
     let now = status.evidence.now;
     let since = status.evidence.quiet_since?;
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
+        || status.claims_held.is_some()
         || now.duration_since(since) < IDLE_LIMIT
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
@@ -260,6 +371,11 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
     {
         return None;
     }
+    Some((run, since))
+}
+
+fn idle_with_work(status: &Status) -> Option<Fault> {
+    let (run, since) = idle_since(status)?;
     let filter = tracker::LabelFilter::only(&run.only);
     let work = if let Some(unit) = status
         .queue
@@ -273,51 +389,105 @@ fn idle_with_work(status: &Status) -> Option<Fault> {
             .queue
             .new
             .iter()
+            .filter(|_| !status.queue.from_earlier)
             .find(|issue| filter.takes(std::slice::from_ref(&issue.label)))?;
         format!("{:?} ({}) has no unit yet", issue.title, issue.key)
     };
     Some(Fault {
-        key: "idle_with_work".into(),
+        key: IDLE_WITH_WORK.into(),
         since,
         reason: format!("A running lane is idle while {work}."),
     })
 }
 
-fn finished_not_landing(status: &Status) -> Option<Fault> {
-    let late: Vec<&lane::Unlanded> = status
-        .evidence
+fn not_landing_key(pull_request: u32) -> String {
+    format!("finished_not_landing:{pull_request}")
+}
+
+fn late(evidence: &Evidence) -> impl Iterator<Item = &lane::Unlanded> {
+    evidence
         .unlanded
         .iter()
-        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= LANDING_LIMIT)
-        .collect();
-    let oldest = late.first()?;
-    let how_many = match late.len() {
-        1 => String::from("1 finished pull request has"),
-        n => format!("{n} finished pull requests have"),
-    };
-    let lands = if status.run.as_ref().is_some_and(|run| run.stack_lander) {
+        .filter(|unit| unit.seen_unlanded_at.duration_since(unit.passed_at) >= lane::LANDING_LIMIT)
+}
+
+fn landed_since_it_passed(evidence: &Evidence, unit: &lane::Unlanded) -> bool {
+    evidence
+        .last_landing
+        .is_some_and(|landed| landed > unit.passed_at)
+}
+
+fn check_the_lander(status: &Status) -> &'static str {
+    if status.run.as_ref().is_some_and(|run| run.stack_lander) {
         "This run keeps the stack lander that lands them: check that it is up and not stuck."
     } else if status.no_stack_lander {
         "This run keeps no stack lander: check that one runs on another machine or was started by hand, and is not stuck."
     } else {
         "Check that what lands them, the stack lander or else the lanes, runs and is not stuck."
-    };
+    }
+}
+
+fn finished_not_landing(status: &Status) -> Vec<Fault> {
+    late(&status.evidence)
+        .map(|unit| {
+            let others = if landed_since_it_passed(&status.evidence, unit) {
+                String::from("Other work has landed since.")
+            } else {
+                format!("This factory has seen nothing else land since. {}", check_the_lander(status))
+            };
+            Fault {
+                key: not_landing_key(unit.pull_request),
+                since: unit.passed_at,
+                reason: format!(
+                    "#{} {:?} (unit {}) has not landed {} minutes after first passing the gate. {} {others}",
+                    unit.pull_request,
+                    unit.title,
+                    unit.unit,
+                    lane::LANDING_LIMIT.as_mins(),
+                    unit.sent_back,
+                ),
+            }
+        })
+        .collect()
+}
+
+fn landing_stopped(status: &Status) -> Option<Fault> {
+    let evidence = &status.evidence;
+    let run = status.run.as_ref()?;
+    let landed = evidence.last_landing?;
+    if status.landing_stalled.is_some()
+        || late(evidence).any(|unit| !landed_since_it_passed(evidence, unit))
+    {
+        return None;
+    }
+    let (since, unit) = late(evidence)
+        .map(|unit| (landed.max(unit.waits_since).max(run.started_at), unit))
+        .filter(|(since, unit)| unit.seen_unlanded_at.duration_since(*since) >= lane::LANDING_LIMIT)
+        .min_by_key(|(since, _)| *since)?;
     Some(Fault {
-        key: "finished_not_landing".into(),
-        since: oldest.passed_at,
+        key: LANDING_STOPPED.into(),
+        since,
         reason: format!(
-            "{how_many} not landed {} minutes after first passing the gate; the oldest is #{} {:?} (unit {}). {lands}",
-            LANDING_LIMIT.as_mins(),
-            oldest.pull_request,
-            oldest.title,
-            oldest.unit
+            "Work landed after #{} {:?} (unit {}) first passed the gate, but for {} minutes now nothing has landed while it waits. {}",
+            unit.pull_request,
+            unit.title,
+            unit.unit,
+            lane::LANDING_LIMIT.as_mins(),
+            check_the_lander(status)
         ),
     })
 }
 
+fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
+    status
+        .run
+        .as_ref()
+        .filter(|run| run.only.is_empty() && status.claims_held.is_none())
+}
+
 fn queue_short(status: &Status) -> Option<Fault> {
     let evidence = &status.evidence;
-    let run = status.run.as_ref().filter(|run| run.only.is_empty())?;
+    let run = run_that_needs_a_queue(status)?;
     let work = status.work_for_lanes()?;
     let missing = work.lanes.checked_sub(work.dry.takeable + 1)?;
     if run.until.is_some_and(|stop| !work.dry.before(stop)) {
@@ -328,7 +498,7 @@ fn queue_short(status: &Status) -> Option<Fault> {
         .get(missing)
         .unwrap_or(&run.upped_at);
     (evidence.now.duration_since(since) >= SHORT_QUEUE_LIMIT).then(|| Fault {
-        key: "queue_short".into(),
+        key: QUEUE_SHORT.into(),
         since,
         reason: format!(
             "The queue holds {} for {}: approve or add work, or run fewer lanes.",
@@ -372,7 +542,7 @@ fn github_outage(evidence: &Evidence) -> Option<Fault> {
 
 fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault {
     Fault {
-        key: format!("sign_in:{}", plan.name()),
+        key: format!("{SIGN_IN_REFUSED}{}", plan.name()),
         since: refused.since,
         reason: format!(
             "{} refuses the sign-in its sessions use ({}): {}. Its lanes try again at least every {} minutes.",
@@ -386,7 +556,7 @@ fn sign_in_refused((plan, refused): &(lane::Plan, lane::SignInRefused)) -> Fault
 
 fn low_disk(since: Timestamp) -> Fault {
     Fault {
-        key: "low_disk".into(),
+        key: LOW_DISK.into(),
         since,
         reason: "Free space is below the disk warning floor. status --disk measures what the factory keeps.".into(),
     }
@@ -400,10 +570,35 @@ fn left_down((member, down): &(lane::Member, tracker::LeftDown)) -> Fault {
     }
 }
 
+fn stack_check(last: &lane::CannotRun) -> Fault {
+    Fault {
+        key: "stack_check".into(),
+        since: last.since,
+        reason: format!(
+            "The stack lander's check cannot run on this machine: it gave no verdict on the branch by itself either ({}). Nothing lands here until it does. The wait before each try grows to {} minutes; a stack lander stopped and started again tries at once.",
+            last.why,
+            lane::LONGEST_STACK_CHECK_WAIT.as_mins()
+        ),
+    }
+}
+
+fn settle_command(last: &lane::CannotRun) -> Fault {
+    Fault {
+        key: "settle_command".into(),
+        since: last.since,
+        reason: format!(
+            "The command that settles conflicts for the stack lander could not run when it was last tried ({}). Conflicts wait for it for {} minutes, and then go to their lanes until it settles one. The wait before each try grows to {} minutes; a stack lander stopped and started again tries at once.",
+            last.why,
+            lane::CONFLICTS_WAIT_FOR_THE_COMMAND.as_mins(),
+            lane::LONGEST_SETTLE_COMMAND_WAIT.as_mins()
+        ),
+    }
+}
+
 fn stranded(status: &Status) -> Option<Fault> {
     let run = status.needs_the_owner.stranded_run.as_ref()?;
     Some(Fault {
-        key: format!("stranded:{}", run.run),
+        key: format!("{STRANDED}{}", run.run),
         since: status.evidence.stranded_since?,
         reason: format!(
             "Run {} is stranded because its build cannot read schema {}.",

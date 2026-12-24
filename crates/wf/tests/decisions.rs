@@ -1,15 +1,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use store::Store;
+use test_services::command_in_world;
 use tracing_subscriber::layer::SubscriberExt;
 use tracker::{
-    Acting, Grantable, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef, Runs, Tracker, Up,
+    Acting, Grantable, NewGoal, NewGoalLane, NewQuestion, OWNER_ACTOR, QuestionId, QuestionRef,
+    Runs, Tracker, Up,
 };
 
 const FIRST: &str = "overseer-1";
@@ -148,7 +150,7 @@ impl Fixture {
 }
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -202,6 +204,49 @@ fn a_run_an_actor_and_the_owners_own_can_be_asked_for() {
 }
 
 #[test]
+fn a_goal_lanes_first_goal_and_the_one_that_replaced_it_are_listed_with_their_reasons() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    fixture.act(10, FIRST, "landings wait on them", |store, acting| {
+        let new = NewGoalLane {
+            name: "trim-tests",
+            label: "slow",
+            kind: None,
+            goal: "under 1475",
+            reading: None,
+        };
+        let mut runs = Runs::new(store).acting(acting);
+        runs.start_goal_lane(&new, at(10)).unwrap();
+    });
+    fixture.act(20, SECOND, "three are half the time", |store, acting| {
+        let new = NewGoal {
+            text: "none over 10",
+            same_number: false,
+            reading: None,
+        };
+        let mut runs = Runs::new(store).acting(acting);
+        runs.set_lane_goal("trim-tests", &new, at(20)).unwrap();
+    });
+    let listed = fixture.said(&["report", "decisions"]);
+    for (on, why) in [
+        (
+            r#"goal lane trim-tests: "under 1475" (run 1)"#,
+            "landings wait on them",
+        ),
+        (
+            r#"goal lane trim-tests: "under 1475" to "none over 10" (run 1)"#,
+            "three are half the time",
+        ),
+    ] {
+        let line = listed.lines().find(|line| line.contains(on));
+        assert!(
+            line.is_some_and(|line| line.contains(why)),
+            "{on}: {listed}"
+        );
+    }
+}
+
+#[test]
 fn a_run_with_nothing_decided_for_the_owner_says_so() {
     let mut fixture = Fixture::new();
     let decisions = ["report", "decisions"];
@@ -238,5 +283,26 @@ fn decisions_json_keeps_its_documented_shape() {
         held == shown,
         "the --json shape of report decisions changed from {}; the report at the end of a run reads it, so change it on purpose: rerun with WF_UPDATE_SNAPSHOTS=1 to write the new shape and review the diff\n{shown}",
         path.display()
+    );
+}
+
+#[test]
+fn an_exemption_is_listed_by_its_issue_until_that_has_a_unit() {
+    let mut fixture = Fixture::new();
+    fixture.up(0, OWNER_ACTOR, "");
+    fixture.act(10, FIRST, "it ends the conflicts", |store, acting| {
+        Tracker::new(store)
+            .acting(acting)
+            .exempt("github:o/r#7", at(10))
+            .unwrap();
+    });
+    let said = fixture.said(&["report", "decisions"]);
+    let line = said.lines().last().unwrap();
+    assert_eq!(
+        line.split_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join(" "),
+        "overseer-1 exempt github:o/r#7 it ends the conflicts"
     );
 }

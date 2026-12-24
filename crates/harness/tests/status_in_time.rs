@@ -1,0 +1,278 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::Value;
+use support::github::GitHub;
+use support::{answers, logged};
+
+const STAND_IN_TAKES: Duration = Duration::from_secs(90);
+const IN_TIME: Duration = Duration::from_secs(20);
+const LAST_LISTED: &str = "status-listings.json";
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a run is told apart from one of long ago by the real clock"
+)]
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
+}
+
+fn answers_in_time(command: Command) -> Value {
+    let began = os::call_began();
+    let shown = answers(command);
+    let took = began.elapsed();
+    assert!(
+        took < IN_TIME,
+        "status waited {took:?} for a stand-in that takes {STAND_IN_TAKES:?}: {shown:#}"
+    );
+    shown
+}
+
+fn is_slow(github: &GitHub, program: &str) {
+    github.world.installs(
+        program,
+        &format!(
+            "echo asked >> '{}'\nexec sleep {}",
+            asked(github, program).display(),
+            STAND_IN_TAKES.as_secs()
+        ),
+    );
+}
+
+fn asked(github: &GitHub, program: &str) -> std::path::PathBuf {
+    github.world.at(&format!("asked-{program}"))
+}
+
+fn status(github: &GitHub) -> Command {
+    github.runs(&["--json", "status"])
+}
+
+fn with_nothing_kept_from_github(github: &GitHub) -> Command {
+    let mut command = status(github);
+    command.env("WF_GITHUB_FILE", github.world.at("other-github.json"));
+    command
+}
+
+fn parts_not_read(shown: &Value) -> Vec<&str> {
+    shown["not_read"]
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|not_read| not_read["part"].as_str().unwrap())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn shows_the_last_listing(shown: &Value, first: &Value) {
+    let not_read = &shown["not_read"][0];
+    assert!(
+        not_read["shown_from"].is_string() && not_read["age_seconds"].as_i64().unwrap() >= 0,
+        "{not_read:#}"
+    );
+    assert!(
+        not_read["why"]
+            .as_str()
+            .unwrap()
+            .contains("no answer within"),
+        "{not_read:#}"
+    );
+    assert_eq!(shown["queue"]["new"], first["queue"]["new"]);
+}
+
+fn with_an_answer_from_before() -> (GitHub, Value) {
+    let github = GitHub::with_a_ready_issue();
+    let first = answers(status(&github));
+    assert_eq!(parts_not_read(&first), [""; 0], "{first:#}");
+    assert_eq!(first["queue"]["new"][0]["title"], "Say hello", "{first:#}");
+    (github, first)
+}
+
+fn has_a_standing_fault(state: &Path) {
+    let since = now() - jiff::SignedDuration::from_mins(30);
+    let cannot_run = serde_json::json!({
+        "unsure": false,
+        "cannot_run": {
+            "since": since,
+            "until": now(),
+            "in_a_row": 2,
+            "why": "killed for memory",
+        },
+    });
+    std::fs::write(state.join(lane::STACK_CHECK_FILE), cannot_run.to_string()).unwrap();
+}
+
+fn names_the_standing_fault(shown: &Value) {
+    let faults: Vec<&Value> = shown["faults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fault| &fault["key"])
+        .collect();
+    assert_eq!(faults, ["stack_check"], "{shown:#}");
+}
+
+fn has_a_running_lane(state: &Path) {
+    let mut store =
+        store::Store::open(&state.join(wf::DATABASE_FILE), uuid::Uuid::from_u128(1)).unwrap();
+    let up = tracker::Up {
+        lanes: Some(1),
+        ..tracker::Up::default()
+    };
+    let run = tracker::Runs::new(&mut store).up(&up, now()).unwrap().run;
+    let lane = jobs::Request {
+        merge_check: false,
+        command: vec!["toy".into(), "lane".into()],
+        dir: state.to_path_buf(),
+        env: std::collections::BTreeMap::new(),
+        output_dir: state.join("jobs"),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: Duration::from_secs(10),
+        time_limit: None,
+        tag: Some(
+            lane::MemberTag {
+                run: run.id,
+                seat: 1,
+                start: 1,
+            }
+            .to_string(),
+        ),
+        sandbox: None,
+    };
+    jobs::Jobs::new(&mut store, &os::Scripted::new())
+        .launch(&lane, "keeper", now())
+        .unwrap();
+}
+
+#[test]
+fn with_a_slow_github_status_names_the_faults_and_shows_the_last_listing_and_its_age() {
+    let (github, first) = with_an_answer_from_before();
+    has_a_standing_fault(&github.world.at("state"));
+    is_slow(&github, "gh");
+    let shown = answers_in_time(with_nothing_kept_from_github(&github));
+    assert!(asked(&github, "gh").exists());
+    names_the_standing_fault(&shown);
+    assert_eq!(parts_not_read(&shown), ["github"], "{shown:#}");
+    shows_the_last_listing(&shown, &first);
+    let told = logged(&github.world.at("state"), "status.not_read");
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert_eq!(told[0]["part"], "Github", "{told:#?}");
+
+    std::fs::remove_file(github.world.at("state").join(LAST_LISTED)).unwrap();
+    let shown = answers_in_time(with_nothing_kept_from_github(&github));
+    assert_eq!(parts_not_read(&shown), ["github"], "{shown:#}");
+    names_the_standing_fault(&shown);
+    assert!(shown["not_read"][0]["shown_from"].is_null(), "{shown:#}");
+    assert_eq!(
+        shown["not_read"][0]["instead"], "its issues are left out, as no earlier listing is kept",
+        "{shown:#}"
+    );
+}
+
+#[test]
+fn with_a_slow_git_status_finds_the_state_and_shows_the_last_listing() {
+    let github = GitHub::with_a_ready_issue();
+    let in_the_checkout = |mut command: Command| {
+        command.env("WF_STATE_DIR", github.world.repo().join(".wf"));
+        command
+    };
+    let first = answers(in_the_checkout(status(&github)));
+    is_slow(&github, "git");
+    let mut late = status(&github);
+    late.env_remove("WF_STATE_DIR");
+    let shown = answers_in_time(late);
+    assert!(asked(&github, "git").exists());
+    assert_eq!(parts_not_read(&shown), ["git"], "{shown:#}");
+    shows_the_last_listing(&shown, &first);
+}
+
+#[test]
+fn with_a_slow_service_manager_status_shows_lanes_as_last_recorded() {
+    let (github, _) = with_an_answer_from_before();
+    has_a_running_lane(&github.world.at("state"));
+    is_slow(&github, "systemctl");
+    let shown = answers_in_time(status(&github));
+    assert!(asked(&github, "systemctl").exists());
+    assert_eq!(parts_not_read(&shown), ["service_manager"], "{shown:#}");
+    assert_eq!(shown["lanes"][0]["running"], true, "{shown:#}");
+    assert_eq!(
+        shown["not_read"][0]["instead"], "jobs are shown as last recorded",
+        "{shown:#}"
+    );
+    assert!(shown["faults_not_judged"].is_null(), "{shown:#}");
+}
+
+#[test]
+fn with_every_outside_command_slow_status_answers_and_never_waits_for_disk_usage() {
+    let (github, first) = with_an_answer_from_before();
+    has_a_running_lane(&github.world.at("state"));
+    for program in ["git", "gh", "systemctl", "du", "df"] {
+        is_slow(&github, program);
+    }
+    let shown = answers_in_time(with_nothing_kept_from_github(&github));
+    assert_eq!(
+        parts_not_read(&shown),
+        ["git", "service_manager"],
+        "{shown:#}"
+    );
+    shows_the_last_listing(&shown, &first);
+    assert_eq!(
+        shown["faults_not_judged"],
+        serde_json::json!(["queue_short"]),
+        "{shown:#}"
+    );
+    assert_eq!(shown["disk_usage"]["reading"], "not_measured", "{shown:#}");
+    for unused in ["du", "df"] {
+        assert!(!asked(&github, unused).exists(), "status ran {unused}");
+    }
+}
+
+#[test]
+fn the_next_status_asks_github_nothing_again_and_the_log_says_what_each_part_took() {
+    let (github, first) = with_an_answer_from_before();
+    let asked = github.world.gh_calls().len();
+    let again = answers(status(&github));
+    assert_eq!(again["queue"]["new"], first["queue"]["new"]);
+    assert_eq!(
+        github.world.gh_calls().len(),
+        asked,
+        "{:#?}",
+        github.world.gh_calls()
+    );
+
+    let log = wf::log_path(&github.world.at("state"));
+    let log = rusqlite::Connection::open(log).unwrap();
+    let timed: Vec<String> = log
+        .prepare(
+            "SELECT DISTINCT json_extract(fields, '$.part') FROM span
+             WHERE name = 'status.part' AND closed_at IS NOT NULL",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for part in [
+        "git",
+        "github",
+        "held_in_the_log",
+        "disk",
+        "may_sleep",
+        "wait_for_git_and_github",
+        "show",
+        "close_the_store",
+    ] {
+        assert!(
+            timed.iter().any(|name| name == part),
+            "{part} is not in {timed:?}"
+        );
+    }
+}

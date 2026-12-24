@@ -1,12 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::call_refused::CallRefused;
 use crate::effort::Effort;
 use crate::git::ran_with_limit;
+use crate::lost_tools;
 use crate::session::{
     SessionEnv, SessionStart, ToolCall, Transcript, Worker, WorkerChoice, shell_join,
 };
@@ -14,6 +16,7 @@ use crate::sign_in::WorkerSignIn;
 use crate::tools::{TOOLS_SERVER, all_served_tools};
 use crate::usage::{RateLimits, Window, WindowName, used_percent};
 
+pub(crate) const SHELL_TOOL: &str = "Bash";
 pub const TOOL_INPUT_CHARS: usize = 300;
 pub const BASH_COMMAND_CHARS: usize = 2000;
 pub const ALLOWED_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Glob", "Grep"];
@@ -114,7 +117,7 @@ pub(crate) fn projects_dir(vars: impl Fn(&str) -> Option<PathBuf>) -> Option<Pat
 pub struct ClaudeCode {
     pub model: String,
     pub effort: Option<Effort>,
-    pub permission_mode: PermissionMode,
+    pub permission_mode: Option<PermissionMode>,
     pub settings: Option<String>,
     pub extra_args: Vec<String>,
     pub projects_dir: Option<PathBuf>,
@@ -125,7 +128,7 @@ impl ClaudeCode {
         ClaudeCode {
             model: model.to_owned(),
             effort: None,
-            permission_mode: PermissionMode::default(),
+            permission_mode: None,
             settings: None,
             extra_args: Vec::new(),
             projects_dir: default_projects_dir(),
@@ -138,7 +141,7 @@ impl ClaudeCode {
     }
 
     pub fn permission_mode(mut self, mode: PermissionMode) -> ClaudeCode {
-        self.permission_mode = mode;
+        self.permission_mode = Some(mode);
         self
     }
 
@@ -152,7 +155,10 @@ impl ClaudeCode {
     }
 
     fn mode_for(&self, choice: &WorkerChoice) -> PermissionMode {
-        choice.permission_mode.unwrap_or(self.permission_mode)
+        choice
+            .permission_mode
+            .or(self.permission_mode)
+            .unwrap_or_default()
     }
 
     pub fn transcript(&self, id: &str, workspace: &Path) -> Option<PathBuf> {
@@ -227,6 +233,18 @@ impl Worker for ClaudeCode {
     }
     fn asked_permission_mode(&self, choice: &WorkerChoice) -> Option<PermissionMode> {
         Some(self.mode_for(choice))
+    }
+    fn leaves_permission_mode_to_wf(&self) -> bool {
+        self.permission_mode.is_none()
+    }
+    fn sets_without_showing(&self) -> Vec<&'static str> {
+        [
+            (self.settings.is_some(), "settings"),
+            (!self.extra_args.is_empty(), "extra arguments"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
     }
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         let model = self.model_for(&env.choice);
@@ -493,6 +511,7 @@ pub fn mcp_config(tools_command: &[String]) -> Value {
                 "type": "stdio",
                 "command": command,
                 "args": args,
+                "alwaysLoad": true,
             }
         }
     })
@@ -539,15 +558,54 @@ fn tool_calls_on(line: &Value) -> impl Iterator<Item = ToolCall> {
         .map(|block| {
             let name = block["name"].as_str().unwrap_or_default().to_owned();
             let input = match (name.as_str(), block["input"]["command"].as_str()) {
-                ("Bash", Some(command)) => command.chars().take(BASH_COMMAND_CHARS).collect(),
-                _ => block["input"]
-                    .to_string()
-                    .chars()
-                    .take(TOOL_INPUT_CHARS)
-                    .collect(),
+                (SHELL_TOOL, Some(command)) => command.to_owned(),
+                _ => block["input"].to_string(),
             };
-            ToolCall { name, input }
+            ToolCall {
+                name,
+                input,
+                ..ToolCall::default()
+            }
         })
+}
+
+#[derive(Default)]
+struct CallsById(HashMap<String, usize>);
+
+impl CallsById {
+    fn made_on(&mut self, line: &Value, calls_before: usize) {
+        let blocks = line["message"]["content"].as_array().into_iter().flatten();
+        let calls = blocks.filter(|block| block["type"] == "tool_use");
+        for (at, call) in (calls_before..).zip(calls) {
+            if let Some(id) = call["id"].as_str() {
+                self.0.insert(id.to_owned(), at);
+            }
+        }
+    }
+
+    fn answered_on<'a>(&self, line: &'a Value) -> impl Iterator<Item = (usize, &'a Value)> {
+        let blocks = line["message"]["content"].as_array().into_iter().flatten();
+        blocks
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| Some((*self.0.get(block["tool_use_id"].as_str()?)?, block)))
+    }
+}
+
+fn note_refusals(call: &mut ToolCall, answer: &Value) {
+    let failed = answer["is_error"] == true;
+    let text = text_of(&answer["content"]);
+    call.refusals = CallRefused::told_by_claude_code(&call.name, failed, &text);
+}
+
+pub(crate) fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        content => {
+            let blocks = content.as_array().into_iter().flatten();
+            let texts: Vec<&str> = blocks.filter_map(|block| block["text"].as_str()).collect();
+            texts.join("\n")
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -566,16 +624,23 @@ pub struct KeptTranscript {
 pub fn parse_kept_transcript(text: &str) -> KeptTranscript {
     let mut kept = KeptTranscript::default();
     let mut by_the_session_itself = false;
+    let mut calls_by_id = CallsById::default();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if value["type"] == "user" {
+            for (at, answer) in calls_by_id.answered_on(&value) {
+                note_refusals(&mut kept.calls[at].call, answer);
+            }
+        }
         if value["type"] != "assistant" {
             continue;
         }
         let at = value["timestamp"].as_str().and_then(|at| at.parse().ok());
         let cwd = value["cwd"].as_str().map(PathBuf::from);
         let calls_before = kept.calls.len();
+        calls_by_id.made_on(&value, calls_before);
         kept.calls
             .extend(tool_calls_on(&value).map(|call| KeptCall {
                 call,
@@ -636,6 +701,7 @@ pub fn parse_stream_json(text: &str) -> Transcript {
     let mut session_total = None;
     let mut last_error: Option<String> = None;
     let mut by_message = BTreeMap::new();
+    let mut calls_by_id = CallsById::default();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -672,7 +738,19 @@ pub fn parse_stream_json(text: &str) -> Transcript {
                 {
                     by_message.insert(id.to_owned(), tokens);
                 }
+                calls_by_id.made_on(&value, transcript.tools.len());
                 transcript.tools.extend(tool_calls_on(&value));
+            }
+            Some("user") => {
+                for (at, answer) in calls_by_id.answered_on(&value) {
+                    if lost_tools::is_served(&transcript.tools[at].name) {
+                        transcript.lost_tools = lost_tools::told_by_claude_code(
+                            answer["is_error"] == true,
+                            &text_of(&answer["content"]),
+                        );
+                    }
+                    note_refusals(&mut transcript.tools[at], answer);
+                }
             }
             Some("result") => {
                 transcript.cost_micro_usd = value["total_cost_usd"]
@@ -748,7 +826,43 @@ mod tests {
             vec![ToolCall {
                 name: String::from("Bash"),
                 input: String::from("echo hi"),
+                ..ToolCall::default()
             }]
+        );
+    }
+
+    #[test]
+    fn a_refusal_is_kept_with_the_call_it_answers_and_no_other() {
+        let gh = crate::GH_REFUSED_IN_A_TRIAL;
+        let call = |id: &str| serde_json::json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}});
+        let answer = |id: &str, content: serde_json::Value| {
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": content}
+            ]}})
+        };
+        let printed = [
+            serde_json::json!({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "both"}, call("a"), call("b")
+            ]}}),
+            serde_json::json!({"type": "assistant", "message": {"content": [call("c"), call("d")]}}),
+            answer("c", format!("Exit code 1\n{gh}").into()),
+            answer("b", serde_json::json!([{"type": "text", "text": gh}])),
+            answer("a", "Exit code 1\nno such file".into()),
+            answer("unknown", gh.into()),
+        ]
+        .map(|line| line.to_string())
+        .join("\n");
+        let refused = |calls: Vec<ToolCall>| -> Vec<String> {
+            let refused = calls
+                .into_iter()
+                .filter(|call| call.refusals == BTreeSet::from([crate::CallRefused::GhInATrial]));
+            refused.map(|call| call.input).collect()
+        };
+        assert_eq!(refused(parse_stream_json(&printed).tools), ["b", "c"]);
+        let kept = parse_kept_transcript(&printed).calls;
+        assert_eq!(
+            refused(kept.into_iter().map(|kept| kept.call).collect()),
+            ["b", "c"]
         );
     }
 
@@ -860,12 +974,9 @@ mod tests {
         assert_eq!(transcript.cost_micro_usd, None);
         assert_eq!(transcript.tools.len(), 1);
         assert_eq!(transcript.tools[0].name, "Edit");
-        assert_eq!(transcript.tools[0].input.chars().count(), 300);
-        assert!(
-            transcript.tools[0]
-                .input
-                .starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#)
-        );
+        let shown = transcript.tools[0].input_shown();
+        assert_eq!(shown.chars().count(), 300);
+        assert!(shown.starts_with(r#"{"file_path":"a.rs","new_string":"xxx"#));
     }
 
     #[test]
@@ -912,12 +1023,9 @@ mod tests {
             ]}})
         );
         let transcript = parse_stream_json(&text);
-        assert_eq!(transcript.tools[0].input.chars().count(), 2000);
-        assert!(
-            transcript.tools[0]
-                .input
-                .starts_with("python3 - <<'EOF'\nprint(1)")
-        );
+        let shown = transcript.tools[0].input_shown();
+        assert_eq!(shown.chars().count(), 2000);
+        assert!(shown.starts_with("python3 - <<'EOF'\nprint(1)"));
     }
 
     #[test]
@@ -990,7 +1098,7 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
         assert_eq!(
             config,
-            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"]}}})
+            serde_json::json!({"mcpServers": {"wf": {"type": "stdio", "command": "/bin/toy", "args": ["mcp"], "alwaysLoad": true}}})
         );
         let allowed_at = argv.iter().position(|arg| arg == "--allowedTools").unwrap();
         assert!(config_at < allowed_at);
@@ -1091,6 +1199,32 @@ mod tests {
         let at = argv.iter().position(|arg| arg == "--resume").unwrap();
         assert_eq!(argv[at + 1], "earlier");
         assert!(!argv.iter().any(|arg| arg == "--session-id"), "{argv:?}");
+    }
+
+    #[test]
+    fn every_session_has_the_harnesss_tools_in_its_prompt_from_the_first_turn() {
+        for choice in [WorkerChoice::default(), WorkerChoice::default().read_only()] {
+            for session in [
+                SessionStart::Fresh { id: "s1".into() },
+                SessionStart::Continues { id: "s1".into() },
+            ] {
+                let env = SessionEnv {
+                    submit_command: vec![String::from("wf"), String::from("submit")],
+                    may_run: Vec::new(),
+                    workspace: PathBuf::from("/work"),
+                    tools_command: Some(vec![String::from("wf"), String::from("mcp")]),
+                    choice: choice.clone(),
+                    session,
+                };
+                let argv = ClaudeCode::new("haiku").command("Fix it.", &env);
+                let config_at = argv.iter().position(|arg| arg == "--mcp-config").unwrap();
+                let config: serde_json::Value = serde_json::from_str(&argv[config_at + 1]).unwrap();
+                assert_eq!(
+                    config["mcpServers"]["wf"]["alwaysLoad"], true,
+                    "Mark the harness's server alwaysLoad in mcp_config, or the session looks its tools up before it can read its issue: {argv:?}"
+                );
+            }
+        }
     }
 
     #[test]

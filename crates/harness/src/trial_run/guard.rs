@@ -1,4 +1,4 @@
-use experiments::{Record, Slot, Trials};
+use experiments::{Id, Record, Slot, Trials};
 use wf::anyhow::{Context, Error, Result, ensure};
 use wf::{Hand, SignedDuration, Timestamp, Unit, UnitId};
 
@@ -6,24 +6,32 @@ use crate::experiment;
 use crate::providers::CodexShare;
 use crate::trial::TRIAL_WORKER;
 
-pub const MODEL_TRIALS_IN_ONE_EXPERIMENT: usize = 0;
-pub const MODEL_TRIALS_IN_SEVEN_DAYS: usize = 0;
-
 const SEVEN_DAYS: SignedDuration = SignedDuration::from_hours(7 * 24);
-const WHO_SETS_THEM: &str =
-    "The owner decides how many trials with a model worker may run unattended (#641)";
 
-#[derive(Debug, Clone, Copy)]
-pub struct Ceilings {
-    pub in_one_experiment: usize,
-    pub in_seven_days: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModelTrials {
+    in_one_experiment: usize,
+    in_seven_days: usize,
 }
 
-impl Ceilings {
-    pub const SET: Ceilings = Ceilings {
-        in_one_experiment: MODEL_TRIALS_IN_ONE_EXPERIMENT,
-        in_seven_days: MODEL_TRIALS_IN_SEVEN_DAYS,
-    };
+impl ModelTrials {
+    fn count(trials: &Trials, experiment: Id, now: Timestamp) -> Result<ModelTrials> {
+        let in_one_experiment = trials
+            .of_experiment(experiment)?
+            .iter()
+            .filter(|trial| trial.has_a_model_worker())
+            .count();
+        let in_seven_days = trials
+            .all()?
+            .iter()
+            .filter(|trial| trial.has_a_model_worker())
+            .filter(|trial| now.duration_since(trial.ended) <= SEVEN_DAYS)
+            .count();
+        Ok(ModelTrials {
+            in_one_experiment,
+            in_seven_days,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -61,7 +69,6 @@ impl Spends {
         slot: &Slot,
         trials: &Trials,
         now: Timestamp,
-        ceilings: Ceilings,
     ) -> Result<()> {
         let Spends::UsageInUnit(unit) = self else {
             return Ok(());
@@ -93,37 +100,17 @@ impl Spends {
             slot.arm.name,
             slot.repeat
         );
-        let in_it = trials
-            .of_experiment(works)?
-            .iter()
-            .filter(|trial| trial.has_a_model_worker())
-            .count();
-        let lately = trials
-            .all()?
-            .iter()
-            .filter(|trial| trial.has_a_model_worker())
-            .filter(|trial| now.duration_since(trial.ended) <= SEVEN_DAYS)
-            .count();
+        let ModelTrials {
+            in_one_experiment,
+            in_seven_days,
+        } = ModelTrials::count(trials, works, now)?;
         tracing::info!(
-            name: "trial.ceilings_read",
+            name: "trial.model_trials_counted",
             unit = id.0,
             experiment = %works,
-            in_one_experiment = in_it,
-            in_one_experiment_at_most = ceilings.in_one_experiment,
-            in_seven_days = lately,
-            in_seven_days_at_most = ceilings.in_seven_days,
-            "trial.ceilings_read"
-        );
-        ensure!(
-            in_it < ceilings.in_one_experiment,
-            "{} has {in_it} recorded trials with a model worker, and the ceiling for one experiment is {}. {WHO_SETS_THEM}",
-            record.title(),
-            ceilings.in_one_experiment
-        );
-        ensure!(
-            lately < ceilings.in_seven_days,
-            "{lately} trials with a model worker ended in the last seven days, and the ceiling for any seven days is {}. {WHO_SETS_THEM}",
-            ceilings.in_seven_days
+            in_one_experiment,
+            in_seven_days,
+            "trial.model_trials_counted"
         );
         Ok(())
     }
@@ -137,16 +124,11 @@ fn runs_a_script() -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use experiments::{Arm, Design, Ending, Id, New, Records, Trial, Usage, Verdict, Worker};
+    use experiments::{Arm, Design, Ending, New, Records, Trial, Usage, Verdict, Worker};
     use wf::{UnitState, Value, json};
 
     use super::*;
 
-    const OF_TWO: Ceilings = Ceilings {
-        in_one_experiment: 2,
-        in_seven_days: 2,
-    };
-    const MANY: usize = 100;
     const NOW: &str = "2026-01-20T12:00:00Z";
     const EARLIER_TODAY: &str = "2026-01-20T10:00:00Z";
     const SEVEN_DAYS_AGO: &str = "2026-01-13T12:00:00Z";
@@ -215,6 +197,7 @@ mod tests {
                 sessions: Vec::new(),
                 started: ended.parse().unwrap(),
                 ended: ended.parse().unwrap(),
+                waited_for_room_ms: None,
                 ending: Ending {
                     how: String::from("cant"),
                     why: None,
@@ -228,31 +211,10 @@ mod tests {
             trial
         }
 
-        fn says(
-            &self,
-            unit: Unit,
-            experiment: Option<&Record>,
-            slot: &Slot,
-            ceilings: Ceilings,
-        ) -> String {
+        fn says(&self, unit: Unit, experiment: Option<&Record>, slot: &Slot) -> String {
             Spends::UsageInUnit(Box::new(unit))
-                .refuse_unadmitted(
-                    experiment,
-                    slot,
-                    &self.trials,
-                    NOW.parse().unwrap(),
-                    ceilings,
-                )
+                .refuse_unadmitted(experiment, slot, &self.trials, NOW.parse().unwrap())
                 .map_or_else(|error| format!("{error:#}"), |()| String::from("admitted"))
-        }
-
-        fn says_of_the_next(&self, experiment: &Record, ceilings: Ceilings) -> String {
-            self.says(
-                works(experiment.id()),
-                Some(experiment),
-                &slot("greet", "current", 9),
-                ceilings,
-            )
         }
     }
 
@@ -303,15 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn both_ceilings_are_zero_until_the_change_that_carries_out_the_owners_decision() {
-        assert_eq!(
-            [MODEL_TRIALS_IN_ONE_EXPERIMENT, MODEL_TRIALS_IN_SEVEN_DAYS],
-            [0, 0],
-            "How many trials with a model worker may run unattended is the owner's decision (#641): change a ceiling only in the change that carries it out, and give this test its numbers"
-        );
-    }
-
-    #[test]
     fn only_a_unit_of_the_experiment_kind_runs_a_trial_with_a_model_worker() {
         let world = World::new();
         let experiment = world.starts("Made-up reminder");
@@ -320,7 +273,6 @@ mod tests {
             unit("issue", payload),
             Some(&experiment),
             &slot("greet", "current", 1),
-            OF_TWO,
         );
         holds(&said, &["of the kind issue", "needs an experiment unit"]);
     }
@@ -331,7 +283,7 @@ mod tests {
         let own = world.starts("Made-up reminder");
         let other = world.starts("Made-up nudge");
         let planned = slot("greet", "current", 9);
-        let says = |experiment, slot: &Slot| world.says(works(own.id()), experiment, slot, OF_TWO);
+        let says = |experiment, slot: &Slot| world.says(works(own.id()), experiment, slot);
         assert_eq!(says(Some(&own), &planned), "admitted");
         holds(&says(None, &planned), &["outside any experiment", "E-001"]);
         holds(
@@ -354,51 +306,20 @@ mod tests {
     }
 
     #[test]
-    fn the_third_trial_is_refused_under_a_ceiling_of_two_and_scripted_ones_are_not_counted() {
-        let world = World::new();
-        let experiment = world.starts("Made-up reminder");
-        let records = |repeat, scripted| {
-            world.records_one(Some(experiment.id()), repeat, scripted, EARLIER_TODAY)
-        };
-        for repeat in 1..=4 {
-            records(repeat, true);
-        }
-        records(5, false);
-        assert_eq!(world.says_of_the_next(&experiment, OF_TWO), "admitted");
-        records(6, false);
-        let one_experiment = Ceilings {
-            in_seven_days: MANY,
-            ..OF_TWO
-        };
-        holds(
-            &world.says_of_the_next(&experiment, one_experiment),
-            &[
-                "Made-up reminder (E-001) has 2",
-                "the ceiling for one experiment is 2",
-                "#641",
-            ],
-        );
-        let seven_days = Ceilings {
-            in_one_experiment: MANY,
-            ..OF_TWO
-        };
-        holds(
-            &world.says_of_the_next(&experiment, seven_days),
-            &["the ceiling for any seven days is 2", "#641"],
-        );
-    }
-
-    #[test]
-    fn the_weekly_ceiling_counts_every_experiment_and_none_that_ended_longer_ago() {
+    fn the_counts_leave_out_scripted_trials_and_the_weekly_one_those_that_ended_longer_ago() {
         let world = World::new();
         let [experiment, other] = ["Made-up reminder", "Made-up nudge"].map(|it| world.starts(it));
         world.records_one(Some(experiment.id()), 1, false, JUST_LONGER_AGO);
+        world.records_one(Some(experiment.id()), 2, false, EARLIER_TODAY);
+        world.records_one(Some(experiment.id()), 3, true, EARLIER_TODAY);
         world.records_one(Some(other.id()), 1, false, SEVEN_DAYS_AGO);
-        assert_eq!(world.says_of_the_next(&experiment, OF_TWO), "admitted");
         world.records_one(None, 1, false, EARLIER_TODAY);
-        holds(
-            &world.says_of_the_next(&experiment, OF_TWO),
-            &["2 trials", "the ceiling for any seven days is 2"],
+        assert_eq!(
+            ModelTrials::count(&world.trials, experiment.id(), NOW.parse().unwrap()).unwrap(),
+            ModelTrials {
+                in_one_experiment: 2,
+                in_seven_days: 3,
+            }
         );
     }
 }

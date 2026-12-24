@@ -1,0 +1,23 @@
+pub mod compare;
+pub mod draft;
+pub mod list;
+pub mod news;
+pub mod offered;
+pub mod sample;
+pub mod sent_back;
+pub mod shared;
+pub mod show;
+
+use crate::command::Subcommand;
+
+pub const SUBCOMMANDS: &[Subcommand] = &[
+    list::SUBCOMMAND,
+    shared::SUBCOMMAND,
+    news::SUBCOMMAND,
+    offered::SUBCOMMAND,
+    sent_back::SUBCOMMAND,
+    show::SUBCOMMAND,
+    sample::SUBCOMMAND,
+    draft::SUBCOMMAND,
+    compare::SUBCOMMAND,
+];

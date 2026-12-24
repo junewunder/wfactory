@@ -8,6 +8,7 @@ use machines::unit::{Event, State};
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
+use crate::landings::LANDED;
 use crate::needs::{IN_FLIGHT, NEEDS_MET, WAITING_ON_BROKEN_BASE};
 use crate::probes::OWNER_PROBE;
 use crate::questions::load_question;
@@ -349,18 +350,34 @@ fn last_note(conn: &Connection, id: UnitId) -> Result<String, Error> {
         .unwrap_or_default())
 }
 
-pub fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastLanding {
+    pub effect: i64,
+    pub attempt: u32,
+    pub commit: Option<String>,
+}
+
+pub fn last_landing(conn: &Connection, id: UnitId) -> Result<Option<LastLanding>, Error> {
     Ok(conn
         .query_row(
-            "SELECT json_extract(input, '$.commit') FROM effect
-             WHERE unit = ?1 AND result IS NOT NULL
-               AND ((kind = 'push' AND json_extract(result, '$.push') = 'landed') OR kind = ?2)
-             ORDER BY id DESC LIMIT 1",
-            params![id.0, crate::PULL_REQUEST_LANDED_STEP],
-            |row| row.get(0),
+            &format!(
+                "SELECT id, attempt, json_extract(input, '$.commit') FROM effect
+                 WHERE unit = ?1 AND {LANDED} ORDER BY id DESC LIMIT 1"
+            ),
+            params![id.0],
+            |row| {
+                Ok(LastLanding {
+                    effect: row.get(0)?,
+                    attempt: row.get(1)?,
+                    commit: row.get(2)?,
+                })
+            },
         )
-        .optional()?
-        .flatten())
+        .optional()?)
+}
+
+pub fn landed_commit(conn: &Connection, id: UnitId) -> Result<Option<String>, Error> {
+    Ok(last_landing(conn, id)?.and_then(|landing| landing.commit))
 }
 
 fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Error> {
@@ -425,6 +442,7 @@ fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Erro
                             why: String::from("its row holds no ending"),
                         },
                         memory_peak: None,
+                        memory_held_peak: None,
                         cpu_ns: None,
                     }),
                     output: job.spec.output.clone(),
@@ -508,18 +526,26 @@ fn waits_of_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Er
     Ok(waits)
 }
 
+fn needs_on_units(conn: &Connection) -> Result<BTreeMap<UnitId, Vec<UnitId>>, Error> {
+    let mut needs: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+    let rows: Vec<(i64, i64)> = conn
+        .prepare("SELECT unit, on_unit FROM need WHERE on_unit IS NOT NULL")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (unit, on) in rows {
+        needs.entry(UnitId(unit)).or_default().push(UnitId(on));
+    }
+    Ok(needs)
+}
+
 pub(crate) fn path_between(
     conn: &Connection,
     from: UnitId,
     to: UnitId,
 ) -> Result<Option<Vec<UnitId>>, Error> {
-    let needs: Vec<(i64, i64)> = conn
-        .prepare("SELECT unit, on_unit FROM need WHERE on_unit IS NOT NULL")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<Result<_, _>>()?;
     let mut edges: BTreeMap<UnitId, Vec<UnitId>> = waits_of_units(conn)?;
-    for (unit, on) in needs {
-        edges.entry(UnitId(unit)).or_default().push(UnitId(on));
+    for (unit, on) in needs_on_units(conn)? {
+        edges.entry(unit).or_default().extend(on);
     }
     let filed: Vec<(i64, i64)> = conn
         .prepare("SELECT parent, unit FROM child")?
@@ -769,6 +795,20 @@ impl Tracker<'_> {
             return Ok(None);
         }
         wait_of(self.store.sql()?, id, now)
+    }
+
+    pub fn queued_for_work_in_flight(&self, now: Timestamp) -> Result<Vec<UnitId>, Error> {
+        let conn = self.store.sql()?;
+        let mut left: Vec<UnitId> = waits_of_units(conn)?.into_values().flatten().collect();
+        let needs = needs_on_units(conn)?;
+        let mut awaited = BTreeSet::new();
+        while let Some(unit) = left.pop() {
+            if awaited.insert(unit) {
+                left.extend(needs.get(&unit).into_iter().flatten());
+            }
+        }
+        let claimable = self.claimable(now)?;
+        Ok(awaited.intersection(&claimable).copied().collect())
     }
 
     pub fn any_waiting(&self) -> Result<bool, Error> {

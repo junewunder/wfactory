@@ -3,16 +3,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use jiff::SignedDuration;
-use jobs::Ended;
-use rusqlite::{OptionalExtension, params};
+use jiff::{SignedDuration, Timestamp};
+use jobs::{Ended, Job};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::already_passed::VerdictsOnFiles;
 use crate::build::{Build, Built};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
 use crate::name_pattern::{BadNamePattern, NamePattern};
+use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
 use crate::wait::{Launch, Waited, run_ms};
 use crate::workspace::Workspace;
@@ -279,6 +281,16 @@ pub struct Findings {
     pub output_tail: String,
 }
 
+impl std::fmt::Display for Findings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the check {} failed ({})", self.check, self.why)?;
+        match self.output_tail.trim_end() {
+            "" => write!(f, "."),
+            printed => write!(f, ":\n{printed}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Pass(Checked),
@@ -321,6 +333,12 @@ pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
     }
 }
 
+pub(crate) fn was_stopped(job: &Job) -> bool {
+    job.ending
+        .as_ref()
+        .is_some_and(|ending| ending.ended == Ended::Stopped)
+}
+
 pub fn verdict_of(ended: &Ended, timed_out: bool, limit: SignedDuration) -> Judged {
     match ended {
         Ended::Exited { code: 0 } => Judged::Pass,
@@ -348,7 +366,11 @@ enum PassedBefore {
 
 enum NotBuilt {
     Failed(Findings),
-    NoVerdict { build: String, why: String },
+    NoVerdict {
+        build: String,
+        why: String,
+        stopped: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -419,6 +441,8 @@ pub(crate) struct CheckRecord {
     pub(crate) outside: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failures: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stopped: bool,
 }
 
 impl CheckRecord {
@@ -440,6 +464,7 @@ impl CheckRecord {
             key,
             outside: Vec::new(),
             failures: None,
+            stopped: false,
         }
     }
 }
@@ -477,7 +502,7 @@ impl Cx<'_> {
         let mut red_at_base = Vec::new();
         for check in checks {
             let record = match check {
-                Check::Run(run) => self.check_by_running(workspace, candidate, run)?,
+                Check::Run(run) => self.check_until_it_runs(workspace, candidate, run)?,
                 Check::MayChange(may_change) => {
                     self.check_what_changed(workspace, candidate, may_change)?
                 }
@@ -575,19 +600,23 @@ impl Cx<'_> {
         build: &Build,
     ) -> Result<Option<(NotBuilt, Option<String>)>, Stop> {
         let record = self.build_with_uses(candidate, build)?;
-        let ran_with = match record.job() {
-            Some(job) => {
-                jobs::load_job(self.store.sql()?, jobs::JobId(job))
-                    .map_err(Error::from)?
-                    .spec
-                    .env_sha256
-            }
-            None => None,
-        };
+        let job = record
+            .job()
+            .map(|job| jobs::load_job(self.store.sql()?, jobs::JobId(job)).map_err(Error::from))
+            .transpose()?;
+        let stopped = job.as_ref().is_some_and(was_stopped);
+        let ran_with = job.and_then(|job| job.spec.env_sha256);
         Ok(match Built::from(record) {
             Built::There(_) => None,
             Built::Failed(findings) => Some((NotBuilt::Failed(findings), ran_with)),
-            Built::NoVerdict { build, why } => Some((NotBuilt::NoVerdict { build, why }, ran_with)),
+            Built::NoVerdict { build, why } => Some((
+                NotBuilt::NoVerdict {
+                    build,
+                    why,
+                    stopped,
+                },
+                ran_with,
+            )),
         })
     }
 
@@ -626,14 +655,21 @@ impl Cx<'_> {
                     Some(key),
                 )
             },
-            NotBuilt::NoVerdict { build, why } => CheckRecord::of(
-                check,
-                tree,
-                Judged::NoVerdict {
-                    why: format!("the build {build} it uses gave no verdict: {why}"),
-                },
-                Some(key),
-            ),
+            NotBuilt::NoVerdict {
+                build,
+                why,
+                stopped,
+            } => CheckRecord {
+                stopped,
+                ..CheckRecord::of(
+                    check,
+                    tree,
+                    Judged::NoVerdict {
+                        why: format!("the build {build} it uses gave no verdict: {why}"),
+                    },
+                    Some(key),
+                )
+            },
         };
         self.log_check(&check.name, &record, 0);
         Ok(record)
@@ -652,25 +688,8 @@ impl Cx<'_> {
         };
         self.step(CHECK_STEP, &input, |cx, _| {
             let diffed_from = cx.own_changes_start(&workspace.base, candidate.commit())?;
-            let listed = cx
-                .git()
-                .run(
-                    &cx.repo.root,
-                    &[
-                        "diff",
-                        "--name-only",
-                        "--no-renames",
-                        "-z",
-                        &diffed_from,
-                        candidate.commit(),
-                    ],
-                )
-                .map_err(Error::from)?;
-            let changed: Vec<String> = listed
-                .split('\0')
-                .filter(|path| !path.is_empty())
-                .map(String::from)
-                .collect();
+            let changed =
+                changed_files(&cx.git(), &cx.repo.root, &diffed_from, candidate.commit())?;
             let record = CheckRecord {
                 check: String::from(MAY_CHANGE_CHECK),
                 tree: Some(cx.tree_of(candidate.commit())?),
@@ -728,6 +747,7 @@ impl Cx<'_> {
                         memory_max: check.memory_max,
                         memory_needed: check.memory_needed,
                         slots: check.slots.clone(),
+                        merge_check: self.lands_for_every_lane(),
                     },
                 )?
             }
@@ -755,7 +775,7 @@ impl Cx<'_> {
             },
             |ending| ending.ended.clone(),
         );
-        let judged = verdict_of(&ended, waited.timed_out, check.time_limit);
+        let judged = verdict_of(&ended, waited.timed_out(), check.time_limit);
         let judged = if key.is_some() {
             fenced_verdict(&ended, judged)
         } else {
@@ -775,6 +795,7 @@ impl Cx<'_> {
             job: Some(waited.job.id.0),
             output_tail,
             failures,
+            stopped: !waited.timed_out() && was_stopped(&waited.job),
             ..CheckRecord::of(check, tree, judged, key)
         };
         self.log_check(&check.name, &record, run_ms(&waited.job));
@@ -829,53 +850,47 @@ impl Cx<'_> {
     }
 
     fn passed_before(
-        &self,
+        &mut self,
         check: &RunCheck,
         candidate: &Candidate,
         tree: &str,
     ) -> Result<Option<PassedBefore>, Error> {
-        if let Some(effect) = self.passed_on_commit(check, candidate)? {
+        let on_these_files = VerdictsOnFiles::of(self.store, check, tree)?;
+        let last_failed_at = on_these_files.last_failed_at();
+        if let Some(effect) = self.passed_on_commit(check, candidate, last_failed_at)? {
             return Ok(Some(PassedBefore::Step(effect)));
         }
-        let command = serde_json::to_string(&check.command)?;
-        Ok(self
-            .store
-            .sql()?
-            .query_row(
-                "SELECT job FROM session_check_tree
-                 WHERE unit = ?1 AND check_name = ?2 AND command = ?3 AND passed_on = ?4
-                   AND time_limit_ms <= ?5
-                   AND (?6 IS NULL OR memory_max <= ?6)
-                 ORDER BY job LIMIT 1",
-                params![
-                    self.unit.id.0,
-                    check.name,
-                    command,
-                    tree,
-                    limit_ms(check.time_limit),
-                    memory_cap(check.memory_max)
-                ],
-                |row| row.get(0),
-            )
-            .optional()?
-            .map(PassedBefore::SessionRun))
+        Ok(on_these_files
+            .session_pass_for_gate(self.unit.id, check)
+            .map(|job| PassedBefore::SessionRun(job.0)))
     }
 
     fn passed_on_commit(
         &self,
         check: &RunCheck,
         candidate: &Candidate,
+        last_failed_at: Option<Timestamp>,
     ) -> Result<Option<i64>, Error> {
         let rows: Vec<(i64, String, String)> = self
             .store
             .sql()?
             .prepare(
-                "SELECT id, input, result FROM effect
-                 WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",
+                "SELECT effect.id, effect.input, effect.result
+                 FROM check_run JOIN effect ON effect.id = check_run.effect
+                   LEFT JOIN job ON job.id = json_extract(effect.result, '$.job')
+                 WHERE check_run.unit = ?1
+                   AND (?2 IS NULL
+                     OR (check_run.reused_from IS NULL AND check_run.reused_session_run IS NULL
+                       AND COALESCE(job.ended_at, effect.ended_at) > ?2))
+                 ORDER BY effect.id",
             )?
-            .query_map(params![self.unit.id.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?
+            .query_map(
+                params![
+                    self.unit.id.0,
+                    last_failed_at.map(Timestamp::as_millisecond)
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?
             .collect::<Result<_, _>>()?;
         let command = serde_json::to_value(&check.command)?;
         for (id, input, result) in rows {
@@ -940,6 +955,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             outside: Vec::new(),
             key: None,
             failures: None,
+            stopped: false,
         };
     }
     let mut listed = String::from("Changed outside what this unit may change:\n");
@@ -965,6 +981,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         key: None,
         outside: outside.iter().map(|path| String::from(*path)).collect(),
         failures: None,
+        stopped: false,
     }
 }
 
@@ -1005,7 +1022,27 @@ mod tests {
     use jiff::SignedDuration;
     use jobs::Ended;
 
-    use super::{CheckInput, Judged, MayChange, RunCheck, verdict_of};
+    use super::{CheckInput, Findings, Judged, MayChange, RunCheck, verdict_of};
+
+    #[test]
+    fn findings_read_as_the_check_why_it_failed_and_the_end_of_its_output_if_it_printed_any() {
+        let findings = |output_tail: &str| Findings {
+            check: String::from("suite"),
+            exit: Some(1),
+            why: String::from("exit 1"),
+            output_tail: output_tail.to_owned(),
+        };
+        for (output_tail, said) in [
+            (
+                "  a.txt: no title\nb.txt: no title\n\n",
+                "the check suite failed (exit 1):\n  a.txt: no title\nb.txt: no title",
+            ),
+            ("", "the check suite failed (exit 1)."),
+            ("\n \n", "the check suite failed (exit 1)."),
+        ] {
+            assert_eq!(findings(output_tail).to_string(), said, "{output_tail:?}");
+        }
+    }
 
     #[test]
     fn a_single_star_stays_in_its_directory_and_a_double_star_goes_deeper() {
@@ -1058,8 +1095,13 @@ mod tests {
     fn only_a_passing_check_or_the_lander_reading_one_back_makes_a_checked() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut makers = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(&src).unwrap() {
-            let path = entry.unwrap().path();
+        let mut left = vec![src.clone()];
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                let inside = std::fs::read_dir(&path).unwrap();
+                left.extend(inside.map(|entry| entry.unwrap().path()));
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             let makes = text.lines().any(|line| {
                 let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
@@ -1070,7 +1112,8 @@ mod tests {
                         && !line.contains("Checked{..}"))
             });
             if makes {
-                makers.insert(path.file_name().unwrap().to_string_lossy().into_owned());
+                let from_src = path.strip_prefix(&src).unwrap();
+                makers.insert(from_src.to_string_lossy().into_owned());
             }
         }
         assert_eq!(

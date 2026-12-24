@@ -1,68 +1,108 @@
+mod api_notes;
 mod branch_lint;
+mod bridge;
 #[cfg(test)]
 mod build_profile;
 mod citation_lint;
 mod code_words;
 mod comment_lint;
+mod counted_lists;
 mod docs_lint;
+mod endless_wait_lint;
+mod experiment_records;
 mod files;
 mod ledger;
 mod machine_diagrams;
 mod machine_first;
 mod machine_list;
 mod migration_lint;
+mod pinned_texts;
 mod program_lint;
+mod query_lint;
+mod quick_pass;
+mod revision_lint;
+mod sentence_lines;
 mod state_lint;
 mod test_items;
 mod test_run;
 #[cfg(test)]
 mod workspace_members;
+mod world_lint;
+mod worth;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
+use clap::Parser;
+use quick_pass::ReliedOn;
+
+const CHECK: &str = "check";
+const LINT: &str = "lint";
+const QUICK: &str = "quick";
+const TEST: &str = "test";
+const BRIDGE_TEST: &str = "wf-t3 bridge test";
+const TESTS: &str = "tests";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
     Verb::new("machines", write_machines),
     Verb::new("soak", soak),
     Verb::new("ledger", print_ledger),
+    Verb::new("lint", lint),
+    Verb::new(TEST, test),
+    Verb::new("api", api_notes::write),
+    Verb::new("api-listing", api_notes::write_listing),
+    Verb::new(QUICK, quick),
+    Verb::new("worth", worth::run),
 ];
 
 const STEPS: &[Step] = &[
     Step::reads("cargo fmt", check_format),
     Step::reads("machine files format", machine_list::check_format),
     Step::reads("machines list", machine_list::check),
-    Step::reads("comment lint", check_comments),
-    Step::reads("branch name lint", check_branch_names),
+    Step::reads("comment lint", comment_lint::check),
+    Step::reads("branch name lint", branch_lint::check),
     Step::reads("state enum lint", state_lint::check),
-    Step::reads("fake program lint", check_programs),
-    Step::reads("store migration lint", check_migrations),
-    Step::reads("docs lint", check_docs),
-    Step::reads("experiment records", check_experiments),
+    Step::reads("fake program lint", program_lint::check),
+    Step::reads("test world lint", world_lint::check),
+    Step::reads("endless wait lint", endless_wait_lint::check),
+    Step::reads("query name lint", query_lint::check),
+    Step::reads("checked-out commit lint", revision_lint::check),
+    Step::reads_commits_too("store migration lint", migration_lint::check),
+    Step::reads_commits_too("counted list lint", counted_lists::check),
+    Step::reads("docs lint", docs_lint::check),
+    Step::reads("experiment records", experiment_records::check),
     Step::reads("guidance citations", citation_lint::check),
+    Step::reads_commits_too("pinned texts", pinned_texts::check),
+    Step::reads("test budgets", test_run::budgets::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
     Step::reads("machines diagrams", machine_diagrams::check),
-    Step::reads("machine first", machine_first::check),
-    Step::reads("wf-t3 bridge test", |root| {
-        check_bridge(root, &mut Command::new("python3"))
-    }),
+    Step::reads_commits_too("machine first", machine_first::check),
+    Step::reads_commits_too("wf API notes", api_notes::check),
+    Step::tests_without_a_build(BRIDGE_TEST, bridge::test_what_changed),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds("tests", test_run::run),
+    Step::builds_and_reads_commits(TESTS, test_run::run_what_changed),
+];
+
+const EVERY_TEST: &[Step] = &[
+    Step::tests_without_a_build(BRIDGE_TEST, bridge::test_again),
+    Step::builds_and_reads_commits(TESTS, test_run::run_every_test),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Needs {
-    Nothing,
-    Build,
+enum Does {
+    OnlyReads,
+    TestsWithoutABuild,
+    Builds,
 }
 
 struct Step {
     name: &'static str,
-    needs: Needs,
+    does: Does,
+    reads_commits: bool,
     run: fn(&Path) -> anyhow::Result<()>,
 }
 
@@ -70,7 +110,27 @@ impl Step {
     const fn reads(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
         Step {
             name,
-            needs: Needs::Nothing,
+            does: Does::OnlyReads,
+            reads_commits: false,
+            run,
+        }
+    }
+
+    const fn reads_commits_too(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
+        Step {
+            reads_commits: true,
+            ..Step::reads(name, run)
+        }
+    }
+
+    const fn tests_without_a_build(
+        name: &'static str,
+        run: fn(&Path) -> anyhow::Result<()>,
+    ) -> Step {
+        Step {
+            name,
+            does: Does::TestsWithoutABuild,
+            reads_commits: false,
             run,
         }
     }
@@ -78,9 +138,31 @@ impl Step {
     const fn builds(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
         Step {
             name,
-            needs: Needs::Build,
+            does: Does::Builds,
+            reads_commits: false,
             run,
         }
+    }
+
+    const fn builds_and_reads_commits(
+        name: &'static str,
+        run: fn(&Path) -> anyhow::Result<()>,
+    ) -> Step {
+        Step {
+            reads_commits: true,
+            ..Step::builds(name, run)
+        }
+    }
+
+    fn run(&self, root: &Path) -> anyhow::Result<()> {
+        let (ran, read_commits) = files::and_whether_it_read_commits(|| (self.run)(root));
+        ran?;
+        if read_commits && !self.reads_commits {
+            bail!(
+                "this step reads commits and its line in STEPS does not say so, so a full check would leave it out after a quick pass on the same files at another commit, where it may find something else: write the line in xtask/src/main.rs with Step::reads_commits_too"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -107,6 +189,20 @@ impl std::fmt::Display for CouldNotStart {
     }
 }
 
+#[derive(Debug)]
+struct Failed {
+    a_lint: bool,
+    every_message: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.every_message)
+    }
+}
+
+impl std::error::Error for Failed {}
+
 fn start(command: &mut Command, remedy: &'static str) -> anyhow::Result<Child> {
     command.spawn().with_context(|| CouldNotStart {
         program: command.get_program().to_owned(),
@@ -122,11 +218,21 @@ fn error_exit(error: &anyhow::Error) -> ExitCode {
     }
 }
 
+fn told(error: &anyhow::Error) -> String {
+    let told = format!("Error: {error:?}");
+    match error.downcast_ref::<Failed>() {
+        Some(failed) if failed.a_lint => format!(
+            "{told}\n\nTo look again in seconds, run cargo xtask {LINT}: it runs every step that only reads files, and no build or test"
+        ),
+        _ => told,
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            eprintln!("{}", told(&error));
             error_exit(&error)
         }
     }
@@ -186,38 +292,130 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
         .context("xtask must sit one directory below the workspace root")
 }
 
+#[derive(Debug, Parser)]
+#[command(
+    bin_name = "cargo xtask check",
+    about = "The gate: every lint, clippy and the tests",
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nThe bridge's test runs beside Clippy and the tests, and its failure is told with theirs at the end.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The bridge's test is kept the same way, by the files of tools/wf-t3, its guide and the version of python3. The output lists each one, and each that runs every time because it may read files outside its package.\n\nA test program still running after 10 minutes is ended, and the check fails: it names the tests that had not finished and goes on with the other programs.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+)]
+struct AskedToCheck {
+    #[arg(long, help = "Run every test program, also those that passed before")]
+    every_test: bool,
+}
+
 fn check(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, STEPS)?;
-    println!("xtask check: all passed");
+    let asked = AskedToCheck::parse_from(std::env::args_os().skip(1));
+    let passed_quickly = quick_pass::told_of(root);
+    run_steps(
+        root,
+        CHECK,
+        steps_of_a_check(asked.every_test),
+        passed_quickly.as_ref(),
+    )
+}
+
+fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
+    STEPS.iter().map(move |step| {
+        EVERY_TEST
+            .iter()
+            .find(|every| every_test && every.name == step.name)
+            .unwrap_or(step)
+    })
+}
+
+fn lint(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, LINT, only_reading(STEPS), None)
+}
+
+fn quick(root: &Path) -> anyhow::Result<()> {
+    quick_pass::run(root, before_the_tests())?;
+    println!("xtask {QUICK}: the tests did not run");
     Ok(())
 }
 
-fn run_steps(root: &Path, steps: &[Step]) -> anyhow::Result<()> {
-    let mut failed = Vec::new();
-    for step in steps {
-        if step.needs == Needs::Build && !failed.is_empty() {
-            break;
-        }
-        println!("xtask check: {}", step.name);
-        if let Err(error) = (step.run)(root) {
-            failed.push((step.name, error));
-        }
-    }
-    reported_together(failed)
+fn before_the_tests() -> &'static [Step] {
+    STEPS.split_last().map_or(&[], |(_, before)| before)
 }
 
-fn reported_together(failed: Vec<(&str, anyhow::Error)>) -> anyhow::Result<()> {
-    let every_message = failed
-        .iter()
-        .map(|(step, error)| format!("{step}: {error:#}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if failed.iter().any(|(_, error)| !error.is::<CouldNotStart>()) {
-        bail!(every_message);
+fn test(root: &Path) -> anyhow::Result<()> {
+    let words: Vec<String> = std::env::args().skip(2).collect();
+    println!("xtask {TEST}: {}", words.join(" "));
+    test_run::run_target(root, &words)?;
+    println!("xtask {TEST}: all passed");
+    Ok(())
+}
+
+fn only_reading(steps: &[Step]) -> impl Iterator<Item = &Step> {
+    steps.iter().filter(|step| step.does == Does::OnlyReads)
+}
+
+fn run_steps<'a>(
+    root: &Path,
+    verb: &str,
+    steps: impl IntoIterator<Item = &'a Step>,
+    passed_quickly: Option<&ReliedOn>,
+) -> anyhow::Result<()> {
+    let failed = std::thread::scope(|scope| {
+        let mut failed = Vec::new();
+        let mut beside_the_builds = Vec::new();
+        for step in steps {
+            if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
+                println!(
+                    "xtask {verb}: {}: not run again, it passed in {}",
+                    step.name,
+                    relied_on.told()
+                );
+                continue;
+            }
+            if step.does == Does::Builds && !failed.is_empty() {
+                break;
+            }
+            println!("xtask {verb}: {}", step.name);
+            if step.does == Does::TestsWithoutABuild {
+                beside_the_builds.push((step, scope.spawn(|| step.run(root))));
+            } else if let Err(error) = step.run(root) {
+                failed.push((step, error));
+            }
+        }
+        for (step, running) in beside_the_builds {
+            match running.join() {
+                Ok(Ok(())) => println!("xtask {verb}: {}: passed", step.name),
+                Ok(Err(error)) => failed.push((step, error)),
+                Err(panicked) => std::panic::resume_unwind(panicked),
+            }
+        }
+        failed
+    });
+    reported_together(failed)?;
+    println!("xtask {verb}: all passed");
+    Ok(())
+}
+
+fn reported_together(failed: Vec<(&Step, anyhow::Error)>) -> anyhow::Result<()> {
+    if failed.is_empty() {
+        return Ok(());
     }
-    match failed.into_iter().next() {
-        Some((_, could_not_start)) => Err(could_not_start.context(every_message)),
-        None => Ok(()),
+    let together = Failed {
+        a_lint: failed.iter().any(|(step, _)| step.does == Does::OnlyReads),
+        every_message: failed
+            .iter()
+            .map(|(step, error)| {
+                let told = format!("{}: {error:#}", step.name);
+                if failed.len() > 1 {
+                    test_run::set_apart_from_the_list(&told)
+                } else {
+                    told
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let mut errors = failed.into_iter().map(|(_, error)| error);
+    match errors.next() {
+        Some(first) if first.is::<CouldNotStart>() && errors.all(|e| e.is::<CouldNotStart>()) => {
+            Err(first.context(together))
+        }
+        _ => Err(together.into()),
     }
 }
 
@@ -249,7 +447,16 @@ const CARGO_REMEDY: &str = "install cargo or set CARGO to its executable";
 fn cargo(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.args(args).current_dir(root);
+    #[cfg(test)]
+    build_in_a_folder_of_its_own(&mut command, root);
     command
+}
+
+#[cfg(test)]
+fn build_in_a_folder_of_its_own(command: &mut Command, root: &Path) {
+    for folder in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+        command.env(folder, root.join("target"));
+    }
 }
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
@@ -257,106 +464,6 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     if !status.success() {
         bail!("{failure}");
     }
-    Ok(())
-}
-
-fn check_comments(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = comment_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for comment in &found {
-        eprintln!("{}:{}", comment.path.display(), comment.line);
-    }
-    bail!(comment_lint::MESSAGE)
-}
-
-fn check_branch_names(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = branch_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for built in &found {
-        eprintln!("{}:{}: {}", built.path.display(), built.line, built.found);
-    }
-    bail!(branch_lint::MESSAGE)
-}
-
-fn check_programs(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = program_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for written in &found {
-        eprintln!("{}:{}", written.path.display(), written.line);
-    }
-    bail!(program_lint::MESSAGE)
-}
-
-fn check_migrations(root: &Path) -> anyhow::Result<()> {
-    let found = migration_lint::scan(root)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for problem in &found {
-        eprintln!(
-            "{}:{}: {}",
-            migration_lint::LISTED_IN,
-            problem.line,
-            problem.why
-        );
-    }
-    bail!(
-        "{} problem(s) in the store's list of migrations",
-        found.len()
-    )
-}
-
-fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
-    let status = start(
-        python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
-        "install python3",
-    )?
-    .wait()?;
-    if !status.success() {
-        bail!(
-            "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
-        );
-    }
-    Ok(())
-}
-
-fn check_docs(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "md")?;
-    let disallowed = docs_lint::disallowed(root, &files);
-    for path in &disallowed {
-        eprintln!("{}", docs_lint::message(path));
-    }
-    if !disallowed.is_empty() {
-        bail!(
-            "{} markdown file(s) are not allowed in this repo",
-            disallowed.len()
-        )
-    }
-    let read = |relative: &str| {
-        std::fs::read_to_string(root.join(relative))
-            .with_context(|| format!("cannot read {relative}"))
-    };
-    let mut too_long: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
-        .into_iter()
-        .collect();
-    too_long.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
-    if too_long.is_empty() {
-        return Ok(());
-    }
-    bail!("{}", too_long.join("\n"))
-}
-
-fn check_experiments(root: &Path) -> anyhow::Result<()> {
-    experiments::Adoptions::of_checkout(root).all()?;
     Ok(())
 }
 
@@ -397,7 +504,7 @@ mod tests {
 
     fn ran(steps: &[Step]) -> (Option<anyhow::Error>, bool) {
         let root = tempfile::tempdir().unwrap();
-        let error = run_steps(root.path(), steps).err();
+        let error = run_steps(root.path(), CHECK, steps, None).err();
         (error, root.path().join(LEFT_BY_A_BUILD).exists())
     }
 
@@ -405,11 +512,11 @@ mod tests {
     fn no_step_that_only_reads_waits_for_a_build() {
         let first_build = STEPS
             .iter()
-            .position(|step| step.needs == Needs::Build)
+            .position(|step| step.does == Does::Builds)
             .unwrap();
         let late: Vec<&str> = STEPS[first_build..]
             .iter()
-            .filter(|step| step.needs == Needs::Nothing)
+            .filter(|step| step.does != Does::Builds)
             .map(|step| step.name)
             .collect();
         assert!(
@@ -424,8 +531,34 @@ mod tests {
         assert_eq!(
             STEPS.last().map(|step| step.name),
             Some("tests"),
-            "Keep the tests last in STEPS: a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
+            "Keep the tests last in STEPS: cargo xtask quick leaves out the last step alone, and a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
         );
+    }
+
+    #[test]
+    fn the_flag_changes_only_how_the_tests_run_and_a_misspelled_one_is_refused() {
+        let steps = |every_test| steps_of_a_check(every_test).collect::<Vec<_>>();
+        let changed: Vec<&str> = steps(false)
+            .into_iter()
+            .zip(steps(true))
+            .filter(|(usual, every)| !std::ptr::fn_addr_eq(usual.run, every.run))
+            .map(|(usual, _)| usual.name)
+            .collect();
+        assert_eq!(changed, [BRIDGE_TEST, TESTS]);
+        let asked = |flags: &[&str]| {
+            AskedToCheck::try_parse_from(["check"].iter().chain(flags))
+                .map(|asked| asked.every_test)
+        };
+        assert!(!asked(&[]).unwrap() && asked(&["--every-test"]).unwrap());
+        assert!(asked(&["--every-tests"]).is_err());
+    }
+
+    #[test]
+    fn the_quick_check_runs_clippy_and_every_other_step_but_the_tests() {
+        let names = |steps: &[Step]| steps.iter().map(|step| step.name).collect::<Vec<_>>();
+        let quick = names(before_the_tests());
+        assert!(quick.contains(&"cargo clippy"), "{quick:?}");
+        assert_eq!([quick, vec!["tests"]].concat(), names(STEPS));
     }
 
     #[test]
@@ -458,6 +591,184 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_reads_commits_is_refused_until_its_line_says_so() {
+        type Reads = fn(&Path) -> anyhow::Result<()>;
+        let reads_commits: [Reads; 3] = [
+            |root| machine_first::default_branch_refs(root).map(drop),
+            |root| machine_first::asked(root, &["show", "main:AGENTS.md"]).map(drop),
+            |root| files::read_git(root, &["status", "--porcelain"]).map(drop),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        files::tests::git(root.path(), &["init", "-q"]).unwrap();
+        let ran = |step: Step| run_steps(root.path(), QUICK, &[step], None);
+        for reads in reads_commits {
+            let refused = ran(Step::reads("made-up lint", reads)).unwrap_err();
+            assert!(
+                refused.to_string().contains("Step::reads_commits_too"),
+                "{refused}"
+            );
+            ran(Step::reads_commits_too("made-up lint", reads)).unwrap();
+        }
+        ran(Step::reads("made-up lint", |root| {
+            files::with_extension(root, "rs").map(drop)
+        }))
+        .unwrap();
+    }
+
+    const SAMPLE: &[Step] = &[
+        Step::reads("docs lint", passes),
+        Step::reads("comment lint", passes),
+        Step::tests_without_a_build("bridge test", leaves_a_build),
+        Step::builds("cargo clippy", leaves_a_build),
+        Step::builds("tests", leaves_a_build),
+    ];
+
+    #[test]
+    fn the_lint_verb_runs_every_step_that_only_reads_and_starts_no_build_or_test() {
+        let names: Vec<&str> = only_reading(SAMPLE).map(|step| step.name).collect();
+        assert_eq!(names, ["docs lint", "comment lint"]);
+        let root = tempfile::tempdir().unwrap();
+        let built = || root.path().join(LEFT_BY_A_BUILD).exists();
+        run_steps(root.path(), LINT, only_reading(SAMPLE), None).unwrap();
+        assert!(!built(), "{LINT} must start no build or test");
+        run_steps(root.path(), CHECK, SAMPLE, None).unwrap();
+        assert!(built(), "{CHECK} must go on to the builds");
+    }
+
+    #[test]
+    fn clippy_and_every_test_are_no_part_of_the_lint_verb() {
+        let left_out: Vec<&str> = STEPS
+            .iter()
+            .map(|step| step.name)
+            .filter(|name| !only_reading(STEPS).any(|step| step.name == *name))
+            .collect();
+        assert_eq!(
+            left_out,
+            ["wf-t3 bridge test", "cargo clippy", "tests"],
+            "mark a step with Step::reads only when it does nothing but read files: cargo xtask {LINT} runs each of those and must end in seconds"
+        );
+    }
+
+    #[test]
+    fn only_a_failed_lint_ends_by_naming_the_lint_verb() {
+        let lint_verb = format!("cargo xtask {LINT}");
+        assert!(
+            usage(VERBS)
+                .split(" | ")
+                .any(|verb| verb.ends_with(&lint_verb))
+        );
+        for (lint, said) in [
+            (fails_a_lint as fn(&Path) -> _, "docs lint: line 3"),
+            (cannot_start, "docs lint: cannot run"),
+        ] {
+            let steps = [
+                Step::reads("docs lint", lint),
+                Step::builds("tests", leaves_a_build),
+            ];
+            let root = tempfile::tempdir().unwrap();
+            for error in [
+                run_steps(root.path(), CHECK, &steps, None).unwrap_err(),
+                run_steps(root.path(), LINT, only_reading(&steps), None).unwrap_err(),
+            ] {
+                let told = told(&error);
+                assert!(told.contains(said), "{told}");
+                assert!(
+                    told.lines()
+                        .last()
+                        .is_some_and(|last| last.contains(&lint_verb)),
+                    "{told}"
+                );
+            }
+        }
+        for test in [
+            Step::builds("tests", fails_to_build),
+            Step::tests_without_a_build("tests", fails_to_build),
+        ] {
+            let (error, _) = ran(&[Step::reads("docs lint", passes), test]);
+            let told = told(&error.unwrap());
+            assert!(
+                told.starts_with("Error: tests: the build is broken"),
+                "{told}"
+            );
+            assert!(!told.contains(&lint_verb), "{told}");
+        }
+    }
+
+    const FAILED_LINT: &str = "src/failed_lint.txt";
+
+    #[test]
+    fn a_failed_lint_still_prints_the_sample_the_failure_report_is_tried_on() {
+        fn finds_a_long_guide(_: &Path) -> anyhow::Result<()> {
+            let agents = "word ".repeat(docs_lint::AGENTS_MAX_WORDS + 1);
+            bail!("{}", docs_lint::agents_over_limit(&agents).unwrap())
+        }
+        let (error, _) = ran(&[Step::reads("docs lint", finds_a_long_guide)]);
+        let written = format!("xtask {CHECK}: docs lint\n{}\n", told(&error.unwrap()));
+        let sample =
+            std::fs::read_to_string(workspace_root().unwrap().join("xtask").join(FAILED_LINT))
+                .unwrap_or_default();
+        assert!(
+            written == sample,
+            "a failed lint no longer prints what xtask/{FAILED_LINT} holds, and the report of what sends work back is tried on that file: write this to it, then run cargo test -p mining --test sent_back\n{written}"
+        );
+    }
+
+    #[test]
+    fn a_test_that_needs_no_build_runs_beside_a_failed_lint() {
+        let (error, ran_the_test) = ran(&[
+            Step::reads("docs lint", fails_a_lint),
+            Step::tests_without_a_build("bridge test", leaves_a_build),
+        ]);
+        assert!(error.is_some() && ran_the_test, "{error:?}");
+    }
+
+    fn meets(root: &Path, mine: &str, other: &str) -> anyhow::Result<()> {
+        std::fs::write(root.join(mine), "")?;
+        for _ in 0..600 {
+            if root.join(other).exists() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        bail!("{mine} never ran at the same time as {other}")
+    }
+
+    #[test]
+    fn a_test_that_needs_no_build_runs_beside_the_builds() {
+        let (error, _) = ran(&[
+            Step::tests_without_a_build("bridge test", |root| meets(root, "bridge", "clippy")),
+            Step::builds("cargo clippy", |root| meets(root, "clippy", "bridge")),
+        ]);
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    #[test]
+    fn a_failure_beside_the_builds_is_named_with_theirs_and_hides_behind_no_listed_test() {
+        fn lists_a_failed_test(_: &Path) -> anyhow::Result<()> {
+            bail!("1 failed:\nfailed test: one/tests/one.rs: a")
+        }
+        let alone = [Step::builds(TESTS, lists_a_failed_test)];
+        let listed = |steps: &[Step]| {
+            let told = told(&ran(steps).0.unwrap());
+            let listed = told.lines().any(|line| line.starts_with("failed test: "));
+            (told, listed)
+        };
+        assert!(listed(&alone).1);
+        let (told, listed) = listed(&[
+            Step::tests_without_a_build("bridge test", fails_to_build),
+            Step::builds("cargo clippy", passes),
+            Step::builds(TESTS, lists_a_failed_test),
+        ]);
+        for named in ["bridge test: the build is broken", "one/tests/one.rs: a"] {
+            assert!(told.contains(named), "{told}");
+        }
+        assert!(
+            !listed,
+            "WFACTORY_RED_BASE=compare lands a change whose listed tests all fail at its base too, so a failed bridge beside them must leave no list: {told}"
+        );
+    }
+
+    #[test]
     fn failures_together_give_no_verdict_only_when_none_of_them_is_a_finding() {
         let missing = Step::reads("wf-t3 bridge test", cannot_start);
         let (error, _) = ran(&[missing, Step::reads("machines list", cannot_start)]);
@@ -480,40 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_python_gives_no_verdict_but_a_failed_bridge_does() -> anyhow::Result<()> {
-        let bin = tempfile::tempdir()?;
-        let bridge = || {
-            check_bridge(bin.path(), Command::new("python3").env("PATH", bin.path()))
-                .err()
-                .context("the synthetic bridge must not pass")
-        };
-        let missing = bridge()?;
-        assert!(
-            missing.is::<CouldNotStart>(),
-            "classify a missing interpreter at spawn"
-        );
-        assert_eq!(error_exit(&missing), ExitCode::from(75));
-        assert!(missing.to_string().contains("install python3"));
-
-        os::write_program(
-            bin.path().join("python3"),
-            "#!/bin/sh\necho 'cannot run python3' >&2\nexit 1\n",
-        )?;
-        let failed = bridge()?;
-        assert_eq!(
-            error_exit(&failed),
-            ExitCode::FAILURE,
-            "a started interpreter can report a failed test"
-        );
-        assert_eq!(
-            error_exit(&failed.context("cannot run python3")),
-            ExitCode::FAILURE,
-            "classify errors by type even when the diagnostic says cannot run"
-        );
-        Ok(())
-    }
-
-    #[test]
     fn a_lint_finding_fails_the_gate() -> anyhow::Result<()> {
         let repo = tempfile::tempdir()?;
         let root = repo.path();
@@ -526,7 +803,7 @@ mod tests {
             "initialize the lint fixture"
         );
         std::fs::write(root.join("example.rs"), "// cannot run\n")?;
-        let error = check_comments(root)
+        let error = comment_lint::check(root)
             .err()
             .context("reject the fixture comment")?;
         assert_eq!(error.to_string(), comment_lint::MESSAGE);
@@ -536,190 +813,5 @@ mod tests {
             "report lint findings as failures"
         );
         Ok(())
-    }
-
-    #[test]
-    fn the_experiment_step_passes_without_records_and_reports_every_problem_at_once() {
-        let root = tempfile::tempdir().unwrap();
-        let step = || {
-            STEPS
-                .iter()
-                .filter(|step| step.name == "experiment records")
-                .map(|step| Step::reads(step.name, step.run))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(step().len(), 1);
-        run_steps(root.path(), &step()).unwrap();
-        let directory = root.path().join(experiments::DIRECTORY);
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::write(directory.join("E-001.toml"), "id = ").unwrap();
-        std::fs::write(
-            directory.join("E-003.toml"),
-            "id = \"E-004\"\nname = \"Made-up\"\nstatus = \"open\"\ngoal = \"#12\"\nquestion = \"Does it help?\"\n",
-        )
-        .unwrap();
-        let error = run_steps(root.path(), &step()).unwrap_err();
-        assert_eq!(error_exit(&error), ExitCode::FAILURE);
-        let refused = error.to_string();
-        for part in [
-            "E-001.toml is not an experiment record",
-            "E-002.toml is missing",
-            "E-003.toml says its id is E-004",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_names_the_arm_whose_verdicts_do_not_add_up() {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join(experiments::DIRECTORY);
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("E-001.toml");
-        let closed = r##"id = "E-001"
-name = "Made-up"
-status = "closed"
-goal = "#12"
-question = "Does it help?"
-outcome = "inconclusive"
-learned = ["results varied"]
-uncertain = "why"
-next = "repeat"
-sessions_used = 13
-
-[usage]
-trials = 10
-trials_without_usage = 10
-
-[[trial_counts]]
-arm = "plain"
-trials = 4
-passes = 4
-fails = 0
-no_verdict = 0
-sessions = 5
-
-[[trial_counts]]
-arm = "reminded"
-trials = 6
-passes = 3
-fails = 2
-no_verdict = 1
-sessions = 8
-"##;
-        std::fs::write(&path, closed).unwrap();
-        check_experiments(root.path()).unwrap();
-        std::fs::write(&path, closed.replace("trials = 6", "trials = 5")).unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in [
-            "E-001.toml",
-            "reminded",
-            "add up",
-            "5 trials",
-            "Correct trials",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_a_hand_edit_to_a_running_design() {
-        let root = tempfile::tempdir().unwrap();
-        let records = experiments::Records::of_checkout(root.path());
-        let id = records
-            .create(&experiments::New {
-                name: String::from("Made-up"),
-                question: String::from("Does it help?"),
-                goal: "#12".parse().unwrap(),
-                parent: None,
-                targets: None,
-            })
-            .unwrap()
-            .id();
-        let design = experiments::Design {
-            baseline: Some(String::from("no reminder")),
-            change: Some(String::from("one sentence")),
-            session_budget: Some(12),
-            stop_rule: Some(String::from("after two failures")),
-            ..experiments::Design::default()
-        };
-        records.start(id, design).unwrap();
-        check_experiments(root.path()).unwrap();
-        let text = std::fs::read_to_string(records.path(id)).unwrap();
-        let raised = text.replace("session_budget = 12", "session_budget = 99");
-        assert_ne!(raised, text);
-        std::fs::write(records.path(id), raised).unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in ["Made-up (E-001)", "Reopen it", "replaces it"] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_an_adoption_whose_text_has_left_its_file() {
-        let root = tempfile::tempdir().unwrap();
-        let guidance = root.path().join("made-up.md");
-        std::fs::write(&guidance, "Ask whose choice it is.").unwrap();
-        let records = experiments::Records::of_checkout(root.path());
-        let id = records
-            .create(&experiments::New {
-                name: String::from("Made-up"),
-                question: String::from("Does it help?"),
-                goal: "#12".parse().unwrap(),
-                parent: None,
-                targets: None,
-            })
-            .unwrap()
-            .id();
-        let closing = experiments::Closing {
-            outcome: String::from("supported"),
-            learned: vec![String::from("it helped")],
-            uncertain: String::from("nothing"),
-            next: String::from("nothing"),
-        };
-        records.close(id, &closing, &[]).unwrap();
-        experiments::Adoptions::of_checkout(root.path())
-            .adopt(&experiments::NewAdoption {
-                title: String::from("Made-up reminder"),
-                scope: vec![experiments::Scope {
-                    path: String::from("made-up.md"),
-                    text: Some(String::from("whose choice")),
-                }],
-                replaces: String::from("nothing"),
-                evidence: vec![id],
-                reopen_when: String::from("a made-up model needs no reminder"),
-                default_arm: None,
-            })
-            .unwrap();
-        check_experiments(root.path()).unwrap();
-        std::fs::write(&guidance, "Ask.").unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in ["A-001.toml", "made-up.md does not contain", "whose choice"] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_a_retirement_until_what_it_retires_is_deleted() {
-        let root = tempfile::tempdir().unwrap();
-        let tool = root.path().join("made-up.sh");
-        let retirements = root.path().join(experiments::RETIREMENTS_DIRECTORY);
-        std::fs::write(&tool, "made up").unwrap();
-        std::fs::create_dir_all(&retirements).unwrap();
-        std::fs::write(
-            retirements.join("R-001.toml"),
-            "id = \"R-001\"\ntitle = \"Made-up tool\"\nobserved = \"nobody ran it\"\nreturn_when = \"it is missed\"\n[retires]\npath = \"made-up.sh\"\n",
-        )
-        .unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in [
-            "Made-up tool (R-001) retires made-up.sh",
-            "delete it, or drop the retirement",
-            "R-001.toml",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-        std::fs::remove_file(&tool).unwrap();
-        check_experiments(root.path()).unwrap();
     }
 }

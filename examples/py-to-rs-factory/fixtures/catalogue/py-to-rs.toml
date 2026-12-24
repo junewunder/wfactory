@@ -1,0 +1,10 @@
+package = "src/catalogue"
+ports = "ports"
+
+[limits]
+seconds_for_an_answer = 10
+inputs_drawn = 300
+rounds = 3
+session_minutes = 30
+
+[inputs]

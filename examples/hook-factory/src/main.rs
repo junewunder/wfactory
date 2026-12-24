@@ -2,10 +2,15 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use wf::clap::{Arg, ArgMatches, Command};
+use wf::first_look::{self, changed_before};
+use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
+use wf::hook::{Answer, App, Event, Handler, Limits, Moment};
+use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json};
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
+const NEEDS_THE_KEPT_COMMAND: &str = "uncommitted";
 
 fn main() -> ExitCode {
     let interval = std::env::var("HOOK_INTERVAL_SECS")
@@ -22,21 +27,257 @@ fn main() -> ExitCode {
                 .arg(Arg::new("kind").long("kind").default_value("unit")),
             count,
         )
+        .command(
+            Command::new("changed-before")
+                .about("Say whether files were already changed when a session began")
+                .arg(Arg::new("session").required(true))
+                .arg(Arg::new("path").required(true).num_args(1..)),
+            tell_changed_before,
+        )
         .every("fails", SignedDuration::from_hours(1), fails)
         .every("traced", SignedDuration::from_secs(interval), traced)
         .probe("registry-has", SignedDuration::from_mins(1), registry_has);
+    let factory = match std::env::var("HOOK_HANDLERS") {
+        Ok(names) => with_handlers(factory, &names),
+        Err(_) => factory,
+    };
+    let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
+        START_LINES.into_iter().fold(factory, Factory::start_line)
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_ISSUE_NEWS").is_some() {
+        factory.tells_of_named_issues()
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
+        declared_guards().into_iter().fold(factory, Factory::guard)
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_READY_GUARDS").is_some() {
+        ::guards::all()
+            .into_iter()
+            .filter(|guard| guard.name != NEEDS_THE_KEPT_COMMAND)
+            .fold(factory, Factory::guard)
+    } else {
+        factory
+    };
+    let factory = match std::env::var("HOOK_LIMIT_MS").map(|text| text.parse()) {
+        Ok(Ok(millis)) => {
+            let limit = SignedDuration::from_millis(millis);
+            factory.hook_limits(Limits {
+                session_starts: limit,
+                prompt_sent: limit,
+                before_tool: limit,
+                after_tool: limit,
+                stops: limit,
+                session_ends: limit,
+            })
+        }
+        _ => factory,
+    };
     if std::env::var_os("HOOK_CLASH").is_some() {
         factory
             .command(Command::new("land").alias("lander"), count)
-            .main()
+            .main(wf::revision!())
     } else if std::env::var_os("HOOK_NO_ABOUT").is_some() {
         let tally = Command::new("tally")
             .about("Count units")
             .subcommand(Command::new("open"));
-        factory.command(tally, count).main()
+        factory.command(tally, count).main(wf::revision!())
     } else {
-        factory.main()
+        factory.main(wf::revision!())
     }
+}
+
+const START_LINES: [StartLine; 2] = [
+    StartLine {
+        name: "ready",
+        rank: 2,
+        says: ready,
+    },
+    StartLine {
+        name: "stuck",
+        rank: 1,
+        says: stuck,
+    },
+];
+
+fn ready(_: &Start) -> wf::anyhow::Result<Says> {
+    Ok(Says::InTheFirstLine(String::from("Ready.")))
+}
+
+fn stuck(_: &Start) -> wf::anyhow::Result<Says> {
+    std::thread::sleep(std::time::Duration::from_mins(1));
+    Ok(Says::Nothing)
+}
+
+const HANDLERS: [(&str, Handler); 12] = [
+    ("looks-first", first_look::HANDLER),
+    ("greets", Handler::WithoutStore(greets)),
+    ("breaks", Handler::WithoutStore(breaks)),
+    ("guards", Handler::WithoutStore(guards)),
+    ("counts", Handler::WithStore(counts)),
+    ("tells", Handler::WithoutStore(tells)),
+    ("sleeps", Handler::WithoutStore(sleeps)),
+    ("dawdles", Handler::WithoutStore(dawdles)),
+    ("panics", Handler::WithoutStore(panics)),
+    ("starts", Handler::WithoutStore(starts)),
+    ("leaves", Handler::WithoutStore(leaves)),
+    (
+        "leaves-and-panics",
+        Handler::WithoutStore(leaves_and_panics),
+    ),
+];
+
+fn with_handlers(factory: Factory, names: &str) -> Factory {
+    names.split(',').fold(factory, |factory, name| {
+        match HANDLERS.iter().find(|(known, _)| *known == name) {
+            Some((_, handler)) => factory.on_hook(name, *handler),
+            None => factory,
+        }
+    })
+}
+
+fn sleeps(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    if matches!(event.moment, Moment::BeforeTool(_)) {
+        std::thread::sleep(std::time::Duration::from_mins(1));
+    }
+    Ok(Answer::Nothing)
+}
+
+fn dawdles(_: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    Ok(Answer::Nothing)
+}
+
+fn panics(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match &event.moment {
+        Moment::BeforeTool(call) => {
+            let command = call.input["command"].as_str().unwrap_or_default();
+            Answer::ForAgent(command[..INSIDE_THE_FIRST_LETTER].to_owned())
+        }
+        _ => Answer::Nothing,
+    })
+}
+
+const INSIDE_THE_FIRST_LETTER: usize = 1;
+
+fn starts(_: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    loop {
+        std::process::Command::new("sh")
+            .args(["-c", STARTS_ONE_IN_A_SESSION_OF_ITS_OWN])
+            .current_dir(hand.state_dir())
+            .status()?;
+    }
+}
+
+const STARTS_ONE_IN_A_SESSION_OF_ITS_OWN: &str =
+    "echo $$ >> started; setsid sh -c 'echo $$ >> started; exec sleep 60' & exec sleep 60";
+
+fn leaves(_: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    std::process::Command::new("sh")
+        .args(["-c", LEAVES_ONE_HOLDING_THE_HOOKS_OUTPUT])
+        .current_dir(hand.state_dir())
+        .status()?;
+    Ok(Answer::ForAgent(String::from("leaves one running")))
+}
+
+const LEAVES_ONE_HOLDING_THE_HOOKS_OUTPUT: &str = "sleep 60 & echo $! >> started";
+
+fn leaves_and_panics(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    leaves(event, hand)?;
+    panics(event, hand)
+}
+
+fn declared_guards() -> [Guard; 3] {
+    [
+        Guard {
+            name: String::from("no-shred"),
+            stops: Pattern::Runs(vec![CommandLine::new("shred", &["--all"])]),
+            answer: guard::Answer::Refuse,
+            advice: Advice {
+                reason: String::from("Shredded paper cannot be put back."),
+                instead: String::from("Name the sheets, as in shred SHEET."),
+            },
+            examples: Examples {
+                stopped: vec![Example::runs("cd office && shred --all")],
+                let_through: vec![Example::runs("shred draft")],
+            },
+            looks_again: None,
+        },
+        Guard {
+            name: String::from("generated"),
+            stops: Pattern::Edits(vec![String::from("generated/**")]),
+            answer: guard::Answer::Warn,
+            advice: Advice {
+                reason: String::from("The next build writes this file again."),
+                instead: String::from("Edit what it is generated from."),
+            },
+            examples: Examples {
+                stopped: vec![Example::edits("generated/a/b.rs")],
+                let_through: vec![Example::edits("src/generated.rs")],
+            },
+            looks_again: None,
+        },
+        Guard {
+            name: String::from("jams"),
+            stops: Pattern::Where(|asked| match asked.command() {
+                Some("jam") => unreachable!("the printer is jammed"),
+                Some("shred --all; stick") => {
+                    std::thread::sleep(std::time::Duration::from_mins(1));
+                    false
+                }
+                _ => asked.ran().iter().any(|ran| ran.program == "print"),
+            }),
+            answer: guard::Answer::Warn,
+            advice: Advice {
+                reason: String::from("The printer is slow."),
+                instead: String::from("Read it on the screen."),
+            },
+            examples: Examples {
+                stopped: vec![Example::runs("print draft")],
+                let_through: vec![Example::runs("ls")],
+            },
+            looks_again: None,
+        },
+    ]
+}
+
+fn greets(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    hand.say("a handler's own words are no answer")?;
+    let unit = event.step.map(|step| step.unit.0);
+    Ok(Answer::ForAgent(format!(
+        "greets {} of unit {unit:?}",
+        event.session
+    )))
+}
+
+fn breaks(_: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    wf::anyhow::bail!(MISSING)
+}
+
+fn guards(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match &event.moment {
+        Moment::BeforeTool(call) if call.input["command"] == "forbidden" => {
+            Answer::Refusal(format!("{} may not run that", call.tool))
+        }
+        _ => Answer::Nothing,
+    })
+}
+
+fn counts(_: &Event, hand: &mut Hand<'_>) -> wf::anyhow::Result<Answer> {
+    let units = hand.tracker().list(None)?.len();
+    Ok(Answer::ForAgent(format!("counts {units} units")))
+}
+
+fn tells(event: &Event, _: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    Ok(match event.moment {
+        Moment::Stops { .. } => Answer::ForPerson(String::from("the session stops")),
+        _ => Answer::Nothing,
+    })
 }
 
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
@@ -69,6 +310,18 @@ fn count(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
         &format!("{counted} units of kind {kind}"),
         &json!({ "kind": kind, "count": counted }),
     )
+}
+
+fn tell_changed_before(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
+    let session = matches
+        .get_one::<String>("session")
+        .map_or("", String::as_str);
+    let mut told = Vec::new();
+    for path in matches.get_many::<String>("path").into_iter().flatten() {
+        let answer = changed_before(hand, App::ClaudeCode, session, path.as_ref())?;
+        told.push(answer.to_string());
+    }
+    hand.say(&told.join("\n"))
 }
 
 pub const UNREACHABLE: &str = "the registry is unreachable";
@@ -108,4 +361,12 @@ fn traced(hand: &mut Hand<'_>) -> Result<(), String> {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(millis));
     line("end")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_guard_is_whole_and_right_about_its_own_examples() {
+        assert_eq!(wf::guard::faults(&super::declared_guards()), [""; 0]);
+    }
 }

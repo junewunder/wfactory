@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use store::Store;
-use tracker::{LabelFilter, Tracker, UnitId};
+use tracker::{Exemption, LabelFilter, Tracker, UnitId};
 
 use super::clock_time;
 use crate::logging::log_path;
@@ -16,12 +17,18 @@ pub const HELD_SEEN_WITHIN: SignedDuration = SignedDuration::from_hours(1);
 pub const CLAIMS_COUNTED_OVER: SignedDuration = SignedDuration::from_hours(6);
 pub const LISTING_KEPT_FOR_STATUS: SignedDuration = lane::HELD_ELSEWHERE_RELOOK;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub repo: String,
     pub label: String,
     pub kind: String,
     pub listing: lane::Listing,
+}
+
+impl Listed {
+    pub(super) fn is_of(&self, queue: &lane::IssueQueue) -> bool {
+        self.label == queue.label && self.kind == queue.kind
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +49,7 @@ pub struct QueueSeen {
     pub unknown: Vec<String>,
     pub held: Vec<HeldSeen>,
     pub issue_kinds: Vec<String>,
+    pub from_earlier: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
@@ -199,6 +207,66 @@ impl IssuesInOrder {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ExemptLine {
+    #[serde(flatten)]
+    pub exemption: Exemption,
+    pub not_listed: bool,
+}
+
+impl ExemptLine {
+    fn of(exemption: Exemption, seen: &QueueSeen) -> ExemptLine {
+        let mut line = ExemptLine {
+            exemption,
+            not_listed: false,
+        };
+        let Some(at) = lane::issue_of_key(&line.exemption.key) else {
+            return line;
+        };
+        let of_its_repo = || seen.listed.iter().filter(|listed| listed.repo == at.repo);
+        let issue = of_its_repo()
+            .flat_map(|listed| &listed.listing.issues)
+            .find(|issue| issue.number == at.number);
+        line.not_listed = issue.is_none()
+            && of_its_repo().next().is_some()
+            && of_its_repo()
+                .all(|listed| listed.listing.complete && listed.listing.at > line.exemption.at);
+        if line.exemption.title.is_none() {
+            line.exemption.title = issue.map(|issue| issue.title.clone());
+        }
+        line
+    }
+
+    pub(super) fn said(&self) -> String {
+        let not_listed = if self.not_listed {
+            ". GitHub no longer lists it for the lanes: `tracker unexempt` clears this"
+        } else {
+            ""
+        };
+        format!(
+            "by {} since {}: {}{not_listed}",
+            self.exemption.by,
+            self.exemption
+                .at
+                .to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M"),
+            self.exemption.why
+        )
+    }
+
+    fn line(&self) -> String {
+        let Exemption {
+            key, unit, title, ..
+        } = &self.exemption;
+        let who = match (unit, title) {
+            (Some(unit), Some(title)) => format!("unit {unit} {title:?}"),
+            (_, Some(title)) => format!("{key} {title:?}"),
+            (_, None) => key.clone(),
+        };
+        format!("  {who}, {}\n", self.said())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Queue {
     pub queued: QueuedCounts,
@@ -209,12 +277,18 @@ pub struct Queue {
     pub stale: Vec<StaleLine>,
     pub new: Vec<NewLine>,
     pub held_back: Vec<HeldBackLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exempt: Vec<ExemptLine>,
     pub listed: Vec<ListedLine>,
     pub unknown: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs_dry: Option<RunsDry>,
     #[serde(skip)]
     pub(super) lists_all_work: bool,
+    #[serde(skip)]
+    pub(super) from_earlier: bool,
+    #[serde(skip)]
+    pub(super) not_all_read: bool,
 }
 
 fn counted(count: usize, one: &str, many: &str) -> String {
@@ -330,6 +404,16 @@ impl Queue {
     }
 
     pub fn human(&self, text: &mut String) {
+        self.units_and_issues(text);
+        if !self.exempt.is_empty() {
+            text.push_str("exempt from the factory's hold:\n");
+        }
+        for line in &self.exempt {
+            text.push_str(&line.line());
+        }
+    }
+
+    fn units_and_issues(&self, text: &mut String) {
         let queued = self.queued;
         let total = queued.takeable + queued.waiting + queued.held_elsewhere + queued.stale;
         if total == 0
@@ -459,7 +543,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
         if let Some((at, listed)) = listing_of(unit)
-            && listed.listing.complete()
+            && listed.listing.complete
             && unit.created_at < listed.listing.at
             && !listed
                 .listing
@@ -499,14 +583,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             label: listed.label.clone(),
             at: listed.listing.at,
             open: listed.listing.issues.len(),
-            complete: listed.listing.complete(),
+            complete: listed.listing.complete,
         });
-        if !listed.listing.complete() {
+        if !listed.listing.complete {
             shown.unknown.push(format!(
-                "GitHub listed {} open issues labelled {} in {}, as many as one listing holds, so an issue missing from it may still be open",
+                "wf read the oldest {} open issues labelled {} in {} and stopped at its limit of {} pages, so lanes do not see newer ones and an issue missing from the list may still be open",
                 listed.listing.issues.len(),
                 listed.label,
-                listed.repo
+                listed.repo,
+                lane::ISSUE_PAGES_LIMIT
             ));
         }
         let mut next: Vec<NextIssue> = takeable_issues
@@ -567,8 +652,15 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
             });
         }
     }
+    shown.exempt = Tracker::new(store)
+        .exemptions()?
+        .into_iter()
+        .map(|exemption| ExemptLine::of(exemption, seen))
+        .collect();
     shown.stale.sort_by_key(|stale| stale.unit);
     shown.unknown.extend(seen.unknown.iter().cloned());
+    shown.from_earlier = seen.from_earlier;
+    shown.not_all_read = !seen.unknown.is_empty();
     shown.lists_all_work = seen.lists_all_work && shown.unknown.is_empty();
     Ok(shown)
 }

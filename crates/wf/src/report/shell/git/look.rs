@@ -1,0 +1,516 @@
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, bail};
+
+use super::{Checkout, GIT, KnownCommit};
+
+const CHANGES_NOTHING_AND_PRINTS_PLAINLY: [&str; 9] = [
+    "--no-pager",
+    "--no-optional-locks",
+    "--no-advice",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+];
+const NO_LAZY_FETCH_ENV: &str = "GIT_NO_LAZY_FETCH";
+const NO_PROTOCOL: &str = "none";
+const IN_ENGLISH: (&str, &str) = ("LC_ALL", "C");
+const WOULD_REMOVE: &str = "Would remove ";
+pub(super) const BRANCHES: &str = "refs/heads/";
+pub(super) const REMOTE_BRANCHES: &str = "refs/remotes/";
+pub(super) const TAGS: &str = "refs/tags/";
+
+#[derive(Debug, thiserror::Error)]
+#[error("git {asked} in {} exits with {code}: {said}", folder.display())]
+pub(super) struct Refused {
+    asked: String,
+    folder: PathBuf,
+    code: i32,
+    said: String,
+}
+
+pub(super) struct Look {
+    folder: PathBuf,
+    for_git: Vec<String>,
+    paths_start_at: PathBuf,
+    pub(super) checkout: Checkout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Untracked {
+    Listed,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Submodules {
+    LeftOut,
+    WhenTheirCommitMoved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilesNotInTheTree {
+    Stay,
+    Go,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Restores {
+    WorkTree,
+    WorkTreeAndIndex,
+}
+
+#[derive(Debug)]
+pub(super) struct Changed {
+    pub(super) path: PathBuf,
+    pub(super) staged: bool,
+    pub(super) added: bool,
+    pub(super) unstaged: bool,
+    pub(super) untracked: bool,
+    pub(super) deleted: bool,
+}
+
+fn ask(folder: &Path, for_git: &[String], args: &[&str], paths: &[String]) -> Asked {
+    let mut command = Command::new(GIT);
+    for variable in proof::POINTS_GIT_ELSEWHERE {
+        command.env_remove(variable);
+    }
+    command
+        .args(for_git)
+        .args(CHANGES_NOTHING_AND_PRINTS_PLAINLY)
+        .args(args)
+        .current_dir(folder)
+        .env(lane::GIT_PROTOCOLS_ENV, NO_PROTOCOL)
+        .env(NO_LAZY_FETCH_ENV, "1")
+        .env(IN_ENGLISH.0, IN_ENGLISH.1)
+        .stdin(Stdio::null());
+    if !paths.is_empty() {
+        command.arg("--").args(paths);
+    }
+    let asked = args.join(" ");
+    let output = command
+        .output()
+        .with_context(|| format!("cannot run git {asked} in {}", folder.display()))?;
+    let code = output.status.code();
+    tracing::debug!(name: "git.run", args = asked, dir = %folder.display(), code, "git.run");
+    match code {
+        Some(0) => Ok(Ok(output.stdout)),
+        Some(code) => Ok(Err(Refused {
+            asked,
+            folder: folder.to_owned(),
+            code,
+            said: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        })),
+        None => bail!(
+            "git {asked} in {} was ended by {}",
+            folder.display(),
+            output.status
+        ),
+    }
+}
+
+type Asked = anyhow::Result<Result<Vec<u8>, Refused>>;
+
+fn one_path(answer: &[u8]) -> PathBuf {
+    let line = answer.strip_suffix(b"\n").unwrap_or(answer);
+    PathBuf::from(OsStr::from_bytes(line))
+}
+
+fn text(answer: &[u8]) -> String {
+    String::from_utf8_lossy(answer).trim_end().to_owned()
+}
+
+fn paths_in(answer: &[u8]) -> impl Iterator<Item = PathBuf> {
+    answer
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+impl Look {
+    pub(super) fn at(folder: &Path, for_git: Vec<String>) -> anyhow::Result<Option<Look>> {
+        if !folder.is_dir() {
+            return Ok(None);
+        }
+        let place = |what: &str| -> anyhow::Result<Option<PathBuf>> {
+            let args = ["rev-parse", "--path-format=absolute", what];
+            Ok(ask(folder, &for_git, &args, &[])?
+                .ok()
+                .map(|answer| one_path(&answer)))
+        };
+        let Some(git_dir) = place("--git-dir")? else {
+            return Ok(None);
+        };
+        let work_tree = place("--show-toplevel")?;
+        let inside = place("--show-prefix")?.unwrap_or_default();
+        Ok(Some(Look {
+            folder: folder.to_owned(),
+            paths_start_at: work_tree.as_deref().unwrap_or(folder).join(inside),
+            for_git,
+            checkout: Checkout { git_dir, work_tree },
+        }))
+    }
+
+    fn bytes(&self, args: &[&str], paths: &[String]) -> anyhow::Result<Vec<u8>> {
+        Ok(ask(&self.folder, &self.for_git, args, paths)??)
+    }
+
+    fn answer(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
+        Ok(ask(&self.folder, &self.for_git, args, &[])?
+            .ok()
+            .map(|answer| text(&answer))
+            .filter(|answer| !answer.is_empty()))
+    }
+
+    fn lines(&self, args: &[&str]) -> anyhow::Result<Vec<String>> {
+        let answer = self.bytes(args, &[])?;
+        Ok(text(&answer).lines().map(str::to_owned).collect())
+    }
+
+    fn work_tree(&self) -> anyhow::Result<&Path> {
+        self.checkout.work_tree.as_deref().ok_or_else(|| {
+            Refused {
+                asked: String::from("rev-parse --show-toplevel"),
+                folder: self.folder.clone(),
+                code: 128,
+                said: String::from("this operation must be run in a work tree"),
+            }
+            .into()
+        })
+    }
+
+    pub(super) fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.answer(&["config", "--get", key])
+    }
+
+    pub(super) fn settings(&self, key: &str) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .answer(&["config", "--get-all", key])?
+            .map(|values| values.lines().map(str::to_owned).collect())
+            .unwrap_or_default())
+    }
+
+    fn switched(&self, key: &str) -> anyhow::Result<Option<String>> {
+        self.answer(&["config", "--type=bool", "--get", key])
+    }
+
+    pub(super) fn is_turned_off(&self, key: &str) -> anyhow::Result<bool> {
+        Ok(self.switched(key)?.as_deref() == Some("false"))
+    }
+
+    pub(super) fn is_turned_on(&self, key: &str) -> anyhow::Result<bool> {
+        Ok(self.switched(key)?.as_deref() == Some("true"))
+    }
+
+    fn object(&self, revision: &str, kind: &str) -> anyhow::Result<Option<String>> {
+        let revision = if revision == "-" { "@{-1}" } else { revision };
+        self.answer(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{revision}^{{{kind}}}"),
+        ])
+    }
+
+    pub(super) fn commit(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        self.object(revision, "commit")
+    }
+
+    pub(super) fn tree(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        self.object(revision, "tree")
+    }
+
+    pub(super) fn tree_of_head(&self) -> anyhow::Result<String> {
+        if let Some(tree) = self.tree("HEAD")? {
+            return Ok(tree);
+        }
+        let empty = self.bytes(&["hash-object", "-t", "tree", "/dev/null"], &[])?;
+        Ok(text(&empty))
+    }
+
+    pub(super) fn full_name(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        let revision = match revision {
+            "-" => "@{-1}",
+            option if option.starts_with('-') => return Ok(None),
+            named => named,
+        };
+        let name = self.answer(&["rev-parse", "--symbolic-full-name", revision])?;
+        Ok(name.filter(|name| name.starts_with("refs/")))
+    }
+
+    pub(super) fn branch(&self) -> anyhow::Result<Option<String>> {
+        let head = self.answer(&["symbolic-ref", "--quiet", "HEAD"])?;
+        Ok(head.and_then(|name| name.strip_prefix(BRANCHES).map(str::to_owned)))
+    }
+
+    pub(super) fn refs(&self, pattern: &str) -> anyhow::Result<Vec<String>> {
+        self.lines(&["for-each-ref", "--format=%(refname)", pattern])
+    }
+
+    pub(super) fn remotes(&self) -> anyhow::Result<Vec<String>> {
+        self.lines(&["remote"])
+    }
+
+    pub(super) fn holds(&self, commit: &str, ancestor: &str) -> anyhow::Result<bool> {
+        let asked = ["merge-base", "--is-ancestor", ancestor, commit];
+        match ask(&self.folder, &self.for_git, &asked, &[])? {
+            Ok(_) => Ok(true),
+            Err(Refused { code: 1, .. }) => Ok(false),
+            Err(refused) => Err(refused.into()),
+        }
+    }
+
+    pub(super) fn has_a_merge(&self, range: &str) -> anyhow::Result<bool> {
+        let merges = self.lines(&["rev-list", "--max-count=1", "--merges", range])?;
+        Ok(!merges.is_empty())
+    }
+
+    pub(super) fn commits(&self, which: &[&str]) -> anyhow::Result<Vec<KnownCommit>> {
+        let only_here: BTreeSet<String> = self
+            .lines(&[&["rev-list"], which, &["--not", "--remotes"]].concat())?
+            .into_iter()
+            .collect();
+        let every = self.lines(&[&["rev-list"], which].concat())?;
+        Ok(every
+            .into_iter()
+            .map(|id| KnownCommit {
+                on_a_remote: !only_here.contains(&id),
+                id,
+            })
+            .collect())
+    }
+
+    pub(super) fn is_a_file(&self, named: &str) -> bool {
+        self.paths_start_at.join(named).symlink_metadata().is_ok()
+    }
+
+    pub(super) fn tracked(&self, paths: &[String]) -> anyhow::Result<Vec<PathBuf>> {
+        self.work_tree()?;
+        let answer = self.bytes(&["ls-files", "--full-name", "-z"], paths)?;
+        Ok(paths_in(&answer).collect())
+    }
+
+    pub(super) fn ignored(&self, paths: &[String]) -> anyhow::Result<Vec<PathBuf>> {
+        let everywhere = [self.work_tree()?.to_string_lossy().into_owned()];
+        let paths = if paths.is_empty() { &everywhere } else { paths };
+        let asked = [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+        ];
+        Ok(paths_in(&self.bytes(&asked, paths)?).collect())
+    }
+
+    pub(super) fn changes(
+        &self,
+        paths: &[String],
+        untracked: Untracked,
+        submodules: Submodules,
+    ) -> anyhow::Result<Vec<Changed>> {
+        let asked = [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            match untracked {
+                Untracked::Listed => "--untracked-files=all",
+                Untracked::LeftOut => "--untracked-files=no",
+            },
+            match submodules {
+                Submodules::LeftOut => "--ignore-submodules=all",
+                Submodules::WhenTheirCommitMoved => "--ignore-submodules=dirty",
+            },
+        ];
+        self.bytes(&asked, paths)?
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| match entry {
+                [index, work_tree, b' ', path @ ..] => Ok(Changed {
+                    path: PathBuf::from(OsStr::from_bytes(path)),
+                    staged: !matches!(index, b' ' | b'?'),
+                    added: *index == b'A',
+                    unstaged: !matches!(work_tree, b' ' | b'?'),
+                    untracked: *index == b'?',
+                    deleted: *work_tree == b'D',
+                }),
+                _ => bail!(
+                    "cannot read git status's entry {:?}",
+                    String::from_utf8_lossy(entry)
+                ),
+            })
+            .collect()
+    }
+
+    pub(super) fn index_differs_from(
+        &self,
+        tree: &str,
+        paths: &[String],
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        self.index_against(tree, &[], paths)
+    }
+
+    fn index_against(
+        &self,
+        tree: &str,
+        only: &[&str],
+        paths: &[String],
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        let asked = [
+            "diff-index",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "--no-relative",
+            "-z",
+        ];
+        let answer = self.bytes(&[&asked, only, &[tree]].concat(), paths)?;
+        Ok(paths_in(&answer).collect())
+    }
+
+    pub(super) fn lost_to(
+        &self,
+        tree: &str,
+        paths: &[String],
+        restores: Restores,
+        files_not_in_the_tree: FilesNotInTheTree,
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        let work_tree = self.work_tree()?;
+        let mut lost: BTreeSet<PathBuf> = self
+            .changes(paths, Untracked::LeftOut, Submodules::LeftOut)?
+            .into_iter()
+            .filter(|changed| changed.unstaged || restores == Restores::WorkTreeAndIndex)
+            .map(|changed| changed.path)
+            .collect();
+        if files_not_in_the_tree == FilesNotInTheTree::Stay && !lost.is_empty() {
+            let asked = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree];
+            let in_the_tree: BTreeSet<PathBuf> = paths_in(&self.bytes(&asked, &[])?).collect();
+            lost.retain(|path| in_the_tree.contains(path));
+        }
+        for path in self.index_against(tree, &["--diff-filter=D"], paths)? {
+            files_at(work_tree, path, &mut lost)?;
+        }
+        Ok(lost.into_iter().collect())
+    }
+
+    pub(super) fn would_clean(
+        &self,
+        options: &[&str],
+        paths: &[String],
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        let work_tree = self.work_tree()?;
+        let answer = self.bytes(&[&["clean", "--dry-run"], options].concat(), paths)?;
+        let mut files = BTreeSet::new();
+        for line in answer.split(|byte| *byte == b'\n') {
+            if let Some(named) = line.strip_prefix(WOULD_REMOVE.as_bytes()) {
+                let named = self.paths_start_at.join(unquoted(named));
+                let named = without_dots(&named);
+                let inside = named.strip_prefix(work_tree).with_context(|| {
+                    format!("git clean names {}, outside its work tree", named.display())
+                })?;
+                files_at(work_tree, inside.to_owned(), &mut files)?;
+            }
+        }
+        Ok(files.into_iter().collect())
+    }
+}
+
+fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                plain.pop();
+            }
+            std::path::Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+fn files_at(work_tree: &Path, path: PathBuf, found: &mut BTreeSet<PathBuf>) -> anyhow::Result<()> {
+    let mut left = vec![path];
+    while let Some(path) = left.pop() {
+        let whole = work_tree.join(&path);
+        let Ok(at) = whole.symlink_metadata() else {
+            continue;
+        };
+        if !at.is_dir() {
+            found.insert(path);
+            continue;
+        }
+        let cannot_list = || format!("cannot list {}", whole.display());
+        for entry in whole.read_dir().with_context(cannot_list)? {
+            left.push(path.join(entry.with_context(cannot_list)?.file_name()));
+        }
+    }
+    Ok(())
+}
+
+fn unquoted(name: &[u8]) -> PathBuf {
+    let Some(quoted) = name
+        .strip_prefix(b"\"")
+        .and_then(|name| name.strip_suffix(b"\""))
+    else {
+        return PathBuf::from(OsStr::from_bytes(name));
+    };
+    let mut plain = Vec::new();
+    let mut rest = quoted;
+    while let Some((byte, after)) = rest.split_first() {
+        rest = after;
+        if *byte != b'\\' {
+            plain.push(*byte);
+            continue;
+        }
+        if let [
+            high @ b'0'..=b'3',
+            middle @ b'0'..=b'7',
+            low @ b'0'..=b'7',
+            after @ ..,
+        ] = rest
+        {
+            plain.push((high - b'0') * 64 + (middle - b'0') * 8 + (low - b'0'));
+            rest = after;
+        } else if let Some((escaped, after)) = rest.split_first() {
+            plain.push(match escaped {
+                b'a' => 0x07,
+                b'b' => 0x08,
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'v' => 0x0b,
+                b'f' => 0x0c,
+                b'r' => b'\r',
+                other => *other,
+            });
+            rest = after;
+        }
+    }
+    PathBuf::from(OsStr::from_bytes(&plain))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_git_quoted_is_read_back() {
+        for (quoted, plain) in [
+            ("sp ace", "sp ace"),
+            (r#""a\tb\n\"c\"\\""#, "a\tb\n\"c\"\\"),
+            (r#""\303\251\001""#, "\u{e9}\u{1}"),
+        ] {
+            assert_eq!(unquoted(quoted.as_bytes()), PathBuf::from(plain));
+        }
+    }
+}

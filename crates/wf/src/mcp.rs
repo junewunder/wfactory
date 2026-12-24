@@ -1,27 +1,32 @@
-use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context;
 use jiff::SignedDuration;
 use lane::{
-    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, GithubRead, JOB_TOOL,
-    MAX_CHECK_WAIT, OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare,
-    READ_INPUTS_TOOL, RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted,
-    Submitter, TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    ASK_OWNER_TOOL, CheckRunner, Clock, DEFAULT_CHECK_WAIT, FilesCopies, GITHUB_READ_TOOL,
+    GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
+    OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
+    RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
+    TAKE_TOOL, TOOL_SERVER_ENDS, TOOLS_SERVER, Unanswered, VERIFIED_TOOL,
 };
 use os::Os;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Question, QuestionOption, Resolution, Tracker, Unit, UnitId};
+use tracker::{Question, QuestionOption, Resolution, ServerWas, Tracker, Unit, UnitId};
 
+use crate::new_tests::Proving;
+use crate::opened::Opened;
 use crate::output::Render;
 use crate::owner_take::{Taking, owners_submit_tool, take_tool};
 use crate::tool_answer::Answer;
 
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const GITHUB_READ_RULE: &str = "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
+const HAND_OVER_RULE: &str = "Never merge a pull request yourself, with `gh pr merge`, a push or on GitHub: call hand_over with its number once it is ready. The stack lander checks it with the others and lands it, so it needs no full check first, while a merge by hand throws away the check the stack lander is running.";
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
@@ -31,12 +36,22 @@ pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 #[derive(Debug, Clone, Copy)]
 pub enum ToolFn {
     OnUnit(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
+    OnWork(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     Anywhere(fn(&Checkout<'_>, &Value) -> Result<String, String>),
 }
 
 impl ToolFn {
     pub fn needs_a_unit(self) -> bool {
-        matches!(self, ToolFn::OnUnit(_))
+        matches!(self, ToolFn::OnUnit(_) | ToolFn::OnWork(_))
+    }
+
+    fn is_offered_to(self, session: &Served) -> bool {
+        match session {
+            Served::Lane(scope) => {
+                scope.submitter == Submitter::Session || !matches!(self, ToolFn::OnWork(_))
+            }
+            Served::Owner(owner) => owner.taking.is_some() || !self.needs_a_unit(),
+        }
     }
 }
 
@@ -58,6 +73,8 @@ pub struct JobTarget {
 #[derive(Debug, Clone, Copy)]
 pub struct Checkout<'a> {
     pub root: &'a Path,
+    pub gh: &'a lane::Gh,
+    pub state_dir: &'a Path,
 }
 
 pub enum Served {
@@ -71,7 +88,10 @@ pub struct OwnerSession {
     pub taking: Option<Taking>,
     pub started: Vec<StartedHere>,
     pub checks: OwnerChecks,
+    pub repo: lane::Repo,
     pub session_lock: Option<Result<lane::NameGuard, String>>,
+    pub opened: Option<Opened>,
+    pub hands_over_to: Option<lane::Repo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +175,9 @@ pub struct Server<'a> {
     pub max_attempts: u32,
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
+    pub instructions_unheard: bool,
+    pub copies: FilesCopies,
+    pub proving: Proving,
 }
 
 struct RpcError {
@@ -166,6 +189,12 @@ struct RpcError {
 #[serde(deny_unknown_fields)]
 struct GithubReadArgs {
     kind: GithubRead,
+    number: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandOverArgs {
     number: u64,
 }
 
@@ -225,10 +254,35 @@ struct PastAnswersArgs {
 
 pub const PAST_ANSWERS_SHOWN: usize = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     InputClosed,
-    StoreMoved(store::Moved),
+    StoreMoved(CallAfterTheMove),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallAfterTheMove {
+    pub moved: store::Moved,
+    pub line: String,
+    pub refusal: Value,
+}
+
+impl CallAfterTheMove {
+    pub fn unanswered_before(&self, read_ahead: Vec<u8>) -> Vec<u8> {
+        let mut unanswered = self.line.clone().into_bytes();
+        unanswered.push(b'\n');
+        unanswered.extend(read_ahead);
+        unanswered
+    }
+}
+
+pub fn send(output: &mut impl Write, message: &Value) -> std::io::Result<()> {
+    writeln!(output, "{message}")?;
+    output.flush()
+}
+
+pub fn tools_changed() -> Value {
+    json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
 }
 
 pub fn store_moved_answer(
@@ -257,12 +311,47 @@ pub fn store_moved_answer(
     answer
 }
 
+pub fn lanes_store_moved_answer(moved: store::Moved) -> String {
+    format!(
+        "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}), and no copy of that build could answer in its place. {TOOL_SERVER_ENDS}. Leave your work as it is and end your turn without submitting: the lane then goes on with this session once more, with its tools back."
+    )
+}
+
+pub fn unheard(instructions: &str) -> String {
+    format!(
+        "This session began before its harness was built, so it has not heard what the harness tells a session at its start:\n{instructions}"
+    )
+}
+
+pub fn take_held_request(file: &Path) -> anyhow::Result<String> {
+    let held = std::fs::read_to_string(file).with_context(|| {
+        format!(
+            "cannot read {}, the request the launcher held for this server: start the session again",
+            file.display()
+        )
+    })?;
+    std::fs::remove_file(file).with_context(|| format!("cannot remove {}", file.display()))?;
+    Ok(held.trim_end_matches('\n').to_owned())
+}
+
 fn is_tool_call(message: &Value) -> bool {
     message.get("method").and_then(Value::as_str) == Some("tools/call")
         && message.get("id").is_some()
 }
 
 impl Server<'_> {
+    pub fn serves(&self) -> String {
+        match &self.session {
+            Served::Lane(scope) => format!(
+                "the {} of unit {} at attempt {}",
+                scope.submitter.kind(),
+                scope.unit.id,
+                scope.attempt
+            ),
+            Served::Owner(owner) => format!("the owner's session {}", owner.scope.server),
+        }
+    }
+
     pub fn serve(
         &mut self,
         input: impl Iterator<Item = std::io::Result<String>>,
@@ -277,7 +366,7 @@ impl Server<'_> {
                 Ok(message) if is_tool_call(&message) => match self.store.moved() {
                     Ok(Some(moved)) => {
                         let id = message.get("id").cloned().unwrap_or(Value::Null);
-                        let refused = json!({
+                        let refusal = json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": {
@@ -285,11 +374,15 @@ impl Server<'_> {
                                 "isError": true,
                             },
                         });
-                        writeln!(output, "{refused}")?;
-                        output.flush()?;
-                        return Ok(Ended::StoreMoved(moved));
+                        return Ok(Ended::StoreMoved(CallAfterTheMove {
+                            moved,
+                            line,
+                            refusal,
+                        }));
                     }
-                    Ok(None) | Err(_) => self.handle(&message),
+                    Ok(None) | Err(_) => self
+                        .handle(&message)
+                        .map(|reply| self.or_moved_meanwhile(reply)),
                 },
                 Ok(message) => self.handle(&message),
                 Err(error) => Some(error_reply(
@@ -301,11 +394,24 @@ impl Server<'_> {
                 )),
             };
             if let Some(reply) = reply {
-                writeln!(output, "{reply}")?;
-                output.flush()?;
+                send(&mut output, &reply)?;
             }
         }
         Ok(Ended::InputClosed)
+    }
+
+    fn or_moved_meanwhile(&self, mut reply: Value) -> Value {
+        let refused = reply.pointer("/result/isError") == Some(&Value::Bool(true));
+        if refused
+            && let Ok(Some(moved)) = self.store.moved()
+            && let Some(text) = reply.pointer_mut("/result/content/0/text")
+        {
+            let said = text.as_str().unwrap_or_default();
+            *text = Value::from(format!(
+                "This factory moved to a newer wf build while this call ran ({moved}), so the call may be partly done. Make the same call again; the newer wf build answers it. This call ended with: {said}"
+            ));
+        }
+        reply
     }
 
     fn store_moved_answer(&self, moved: store::Moved) -> String {
@@ -318,9 +424,19 @@ impl Server<'_> {
                     .collect(),
                 owner.scope.holder.is_some(),
             ),
-            Served::Lane(_) => (Vec::new(), false),
+            Served::Lane(_) => return lanes_store_moved_answer(moved),
         };
         store_moved_answer(moved, &left_running, reached_by_the_next)
+    }
+
+    pub fn remove_copies_left(&mut self) {
+        if let Served::Owner(owner) = &self.session {
+            self.copies = FilesCopies::new();
+            let scope = owner.scope.clone();
+            if let Err(error) = scope.remove_copies_left(&mut self.runner()) {
+                tracing::warn!(name: "mcp.copies_not_removed", error = %error, "mcp.copies_not_removed");
+            }
+        }
     }
 
     pub fn stop_jobs_left_by_owner_sessions(&mut self) {
@@ -332,6 +448,28 @@ impl Server<'_> {
                 error = %error,
                 "mcp.left_jobs_not_stopped"
             );
+        }
+    }
+
+    pub fn opened_session_was(&mut self, was: ServerWas) -> Option<tracker::OpenedSessionId> {
+        let now = self.clock.now();
+        let Served::Owner(owner) = &mut self.session else {
+            return None;
+        };
+        let opened = owner.opened.as_mut()?;
+        if was == ServerWas::Called
+            && let Some(mark) = opened.fresh_mark(&self.state_dir, now)
+        {
+            return Some(mark.id);
+        }
+        opened.server_was(was, &mut self.store, &self.state_dir, now)
+    }
+
+    pub fn leave_the_opened_session(&mut self) {
+        if let Served::Owner(owner) = &self.session
+            && let Some(opened) = &owner.opened
+        {
+            opened.server_left(&mut self.store, &self.state_dir, self.clock.now());
         }
     }
 
@@ -359,7 +497,10 @@ impl Server<'_> {
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
-            "initialize" => Ok(self.initialize(&params)),
+            "initialize" => {
+                self.instructions_unheard = false;
+                Ok(self.initialize(&params))
+            }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(self.offer_tools()),
             "tools/call" => self.call(&params),
@@ -383,7 +524,7 @@ impl Server<'_> {
             .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
             "protocolVersion": version,
-            "capabilities": { "tools": { "listChanged": false } },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": self.instructions(),
         })
@@ -446,6 +587,30 @@ impl Server<'_> {
             Served::Lane(scope) => self.lane_tools(scope),
             Served::Owner(owner) => self.owner_tools(owner),
         };
+        tools.extend(self.factory_tools().map(factory_tool_json));
+        if let Some(copied_for) = self.proves_new_tests_for() {
+            tools.push(crate::new_tests::tool(&copied_for, self.job_targets));
+        }
+        if self.offers(NEEDED_CHECKS_TOOL) {
+            tools.push(crate::needed_checks::tool());
+        }
+        if self.offers(VERIFIED_TOOL) {
+            tools.push(crate::verified::tool());
+        }
+        if self.offers(HAND_OVER_TOOL) {
+            tools.push(json!({
+                "name": HAND_OVER_TOOL,
+                "description": "Hand an open pull request to the stack lander, instead of merging it. It merges the pull request with the others that wait, checks them together and lands them, so run no full check first. Push every commit before the call: a later push does not land until it is handed over again. The answer says when no stack lander runs. If the pull request conflicts or fails the check, a comment on it says why, and no unit fixes it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "number": {"type": "integer", "minimum": 1, "description": "The pull request's number"}
+                    },
+                    "required": ["number"],
+                    "additionalProperties": false
+                }
+            }));
+        }
         tools.push(json!({
             "name": GITHUB_READ_TOOL,
             "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",
@@ -460,6 +625,12 @@ impl Server<'_> {
             }
         }));
         tools
+    }
+
+    fn factory_tools(&self) -> impl Iterator<Item = &SessionTool> {
+        self.tools
+            .iter()
+            .filter(|tool| tool.call.is_offered_to(&self.session))
     }
 
     fn owner_tools(&self, owner: &OwnerSession) -> Vec<Value> {
@@ -489,12 +660,6 @@ impl Server<'_> {
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ));
         }
-        tools.extend(
-            self.tools
-                .iter()
-                .filter(|tool| !tool.call.needs_a_unit())
-                .map(factory_tool_json),
-        );
         tools
     }
 
@@ -510,7 +675,7 @@ impl Server<'_> {
                 owner_checks_words(&owner.scope)
             ),
         };
-        let mut tools = vec![
+        vec![
             take_tool(),
             owners_submit_tool(),
             run_check_tool(
@@ -536,9 +701,7 @@ impl Server<'_> {
             job_tool(
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
             ),
-        ];
-        tools.extend(self.tools.iter().map(factory_tool_json));
-        tools
+        ]
     }
 
     fn lane_tools(&self, scope: &SessionScope) -> Vec<Value> {
@@ -643,7 +806,6 @@ impl Server<'_> {
                 "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
             ));
         }
-        tools.extend(self.tools.iter().map(factory_tool_json));
         tools
     }
 
@@ -721,11 +883,16 @@ impl Server<'_> {
         if name == GITHUB_READ_TOOL {
             return true;
         }
-        let factory_tool = |anywhere_only: bool| {
-            self.tools
-                .iter()
-                .any(|tool| tool.name == name && !(anywhere_only && tool.call.needs_a_unit()))
-        };
+        if name == NEW_TESTS_TOOL {
+            return self.proves_new_tests_for().is_some();
+        }
+        if name == NEEDED_CHECKS_TOOL || name == VERIFIED_TOOL {
+            return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
+        }
+        if name == HAND_OVER_TOOL {
+            return matches!(&self.session, Served::Owner(owner) if owner.hands_over_to.is_some());
+        }
+        let factory_tool = || self.factory_tools().any(|tool| tool.name == name);
         match &self.session {
             Served::Lane(scope) => match name {
                 SUBMIT_TOOL => true,
@@ -733,20 +900,20 @@ impl Server<'_> {
                 READ_INPUTS_TOOL => !scope.ask.read_first.is_empty(),
                 ASK_OWNER_TOOL | PAST_ANSWERS_TOOL => scope.submitter == Submitter::Session,
                 START_JOB_TOOL | JOB_TOOL => offers_jobs(scope),
-                _ => factory_tool(false),
+                _ => factory_tool(),
             },
             Served::Owner(owner) if owner.taking.is_some() => match name {
                 TAKE_TOOL | SUBMIT_TOOL | RUN_CHECK_TOOL | READ_INPUTS_TOOL | PAST_ANSWERS_TOOL
                 | START_JOB_TOOL | JOB_TOOL => true,
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(false),
+                _ => factory_tool(),
             },
             Served::Owner(owner) => match name {
                 PAST_ANSWERS_TOOL => true,
                 RUN_CHECK_TOOL => !owner.scope.may_run.is_empty(),
                 START_JOB_TOOL | JOB_TOOL => !owner.scope.may_start.is_empty(),
                 _ if lane::HARNESS_TOOLS.contains(&name) => false,
-                _ => factory_tool(true),
+                _ => factory_tool(),
             },
         }
     }
@@ -788,9 +955,11 @@ impl Server<'_> {
             }
         };
         let _entered = span.enter();
+        self.opened_session_was(ServerWas::Called);
         let owners = matches!(self.session, Served::Owner(_));
         let answer = match name.as_str() {
             GITHUB_READ_TOOL => self.github_read(arguments),
+            HAND_OVER_TOOL => self.hand_over(arguments),
             TAKE_TOOL => self.take(arguments),
             SUBMIT_TOOL if owners => self.owners_submit(arguments),
             SUBMIT_TOOL => self.submit(arguments),
@@ -800,6 +969,9 @@ impl Server<'_> {
             PAST_ANSWERS_TOOL => self.past_answers(arguments),
             START_JOB_TOOL => self.start_job(arguments),
             JOB_TOOL => self.job(arguments),
+            NEW_TESTS_TOOL => self.new_tests(arguments),
+            NEEDED_CHECKS_TOOL => self.needed_checks(),
+            VERIFIED_TOOL => self.verified(arguments),
             _ => self.factory_tool(&name, &arguments),
         }
         .within_limit();
@@ -825,10 +997,11 @@ impl Server<'_> {
                 "tool.called"
             ),
         }
-        Ok(json!({
-            "content": [{ "type": "text", "text": answer.text }],
-            "isError": answer.refused,
-        }))
+        let mut content = vec![json!({ "type": "text", "text": answer.text })];
+        if std::mem::take(&mut self.instructions_unheard) {
+            content.push(json!({ "type": "text", "text": unheard(&self.instructions()) }));
+        }
+        Ok(json!({ "content": content, "isError": answer.refused }))
     }
 
     fn submit(&mut self, arguments: Value) -> Answer {
@@ -1027,20 +1200,29 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => return Answer::refused(format!("{shape}: {error}")),
         };
+        let holding = held.clone();
         let held = held.filter(|held| held.job_names().contains(&args.name.as_str()));
         let dir = match (&held, &self.session) {
             (Some(scope), _) => &scope.workspace,
             (None, Served::Lane(scope)) => &scope.workspace,
             (None, Served::Owner(owner)) => &owner.scope.checkout,
         };
-        let more = match target_args(self.job_targets, &args, dir) {
+        let asked = TargetOf {
+            tool: START_JOB_TOOL,
+            what: "job",
+            name: &args.name,
+            target: args.target.as_deref(),
+        };
+        let more = match target_args(self.job_targets, &asked, dir) {
             Ok(more) => more,
             Err(why) => return Answer::refused(why),
         };
         let (name, wait) = (&args.name, DEFAULT_CHECK_WAIT);
         if let Some(held) = held {
             return match held.start_job_with(&mut self.runner(), name, &more, wait) {
-                Ok(started) => Answer::ok(started.in_taken_unit_words()),
+                Ok(started) => Answer::ok(
+                    started.in_taken_unit_words(&self.background_wait(&started, holding.as_ref())),
+                ),
                 Err(error) => Answer::refused(error.to_string()),
             };
         }
@@ -1057,7 +1239,9 @@ impl Server<'_> {
                 if let Ok(lane::JobStart::Started { name, job, .. }) = &started {
                     self.remember_started(name, *job);
                 }
-                started.map(|started| started.in_owner_words())
+                started.map(|started| {
+                    started.in_owner_words(&self.background_wait(&started, holding.as_ref()))
+                })
             }
         };
         match answer {
@@ -1066,7 +1250,48 @@ impl Server<'_> {
         }
     }
 
-    fn remember_started(&mut self, run: &str, job: jobs::JobId) {
+    fn background_wait(
+        &mut self,
+        started: &lane::JobStart,
+        holding: Option<&SessionScope>,
+    ) -> String {
+        let own = match &self.session {
+            Served::Owner(owner) => Some(owner.scope.clone()),
+            Served::Lane(_) => None,
+        };
+        let state_dir =
+            std::path::absolute(&self.state_dir).unwrap_or_else(|_| self.state_dir.clone());
+        let wf = [
+            os::executable().map_or_else(
+                |_| self.factory.to_owned(),
+                |exe| exe.to_string_lossy().into_owned(),
+            ),
+            String::from("--quiet"),
+            String::from("--state-dir"),
+            state_dir.to_string_lossy().into_owned(),
+        ];
+        let runner = &mut self.runner();
+        let mut running: BTreeSet<jobs::JobId> = started.job().into_iter().collect();
+        for found in [
+            own.map(|scope| scope.running(runner)),
+            holding.map(|scope| scope.running(runner)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            match found {
+                Ok(found) => running.extend(found),
+                Err(error) => tracing::warn!(
+                    name: "mcp.running_jobs_not_listed",
+                    why = %error,
+                    "mcp.running_jobs_not_listed"
+                ),
+            }
+        }
+        lane::background_wait(&wf, &running)
+    }
+
+    pub(crate) fn remember_started(&mut self, run: &str, job: jobs::JobId) {
         let loaded = self
             .store
             .sql()
@@ -1192,6 +1417,15 @@ impl Server<'_> {
         if args.number == 0 {
             return Answer::refused(String::from("give github_read a positive number"));
         }
+        match lane::KeptTexts::in_state_dir(&self.state_dir) {
+            Ok(None) => {}
+            Ok(Some(kept)) => {
+                return kept
+                    .answer(args.kind, args.number)
+                    .map_or_else(Answer::refused, Answer::ok);
+            }
+            Err(why) => return Answer::refused(why),
+        }
         let dir = match &self.session {
             Served::Lane(scope) => &scope.workspace,
             Served::Owner(owner) => &owner.scope.checkout,
@@ -1199,6 +1433,28 @@ impl Server<'_> {
         match lane::github_read(&self.gh, dir, args.kind, args.number) {
             Ok(log) if args.kind == GithubRead::Job => Answer::log(log),
             Ok(text) => Answer::ok(text),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn hand_over(&self, arguments: Value) -> Answer {
+        let args: HandOverArgs = match serde_json::from_value(arguments) {
+            Ok(args) => args,
+            Err(error) => {
+                return Answer::refused(format!(
+                    "hand_over takes number, the pull request's: {error}"
+                ));
+            }
+        };
+        let Served::Owner(owner) = &self.session else {
+            return Answer::refused(String::from("only a session outside any unit hands over"));
+        };
+        let Some(repo) = &owner.hands_over_to else {
+            return Answer::refused(crate::stack_lander::NOT_SET_UP.to_owned());
+        };
+        match lane::hand_over(&self.gh, repo, args.number, self.clock.now()) {
+            Ok(Ok(handed)) => Answer::ok(handed.human()),
+            Ok(Err(why)) => Answer::refused(why),
             Err(error) => Answer::refused(error.to_string()),
         }
     }
@@ -1309,6 +1565,14 @@ impl Server<'_> {
         for gathered in &scope.ask.read_first {
             let relative = gathered.relative_path();
             let path = scope.workspace.join(&relative);
+            if gathered.is_picture() {
+                let told = format!(
+                    "A picture, which this tool cannot show: open {} with the tool that reads files, and look at it.\n",
+                    path.display()
+                );
+                answer.push_input(&relative.display().to_string(), &told, path);
+                continue;
+            }
             match std::fs::read_to_string(&path) {
                 Ok(content) => {
                     answer.push_input(&relative.display().to_string(), &content, path);
@@ -1330,7 +1594,7 @@ impl Server<'_> {
             return Answer::refused(format!("no tool named {name:?}"));
         };
         let answered = match (tool.call, &self.session) {
-            (ToolFn::OnUnit(call), _) => self.unit_scope().map_or_else(
+            (ToolFn::OnUnit(call) | ToolFn::OnWork(call), _) => self.unit_scope().map_or_else(
                 |text| Err(format!("{name} {text}")),
                 |scope| {
                     let answers = self
@@ -1349,15 +1613,14 @@ impl Server<'_> {
                     )
                 },
             ),
-            (ToolFn::Anywhere(call), Served::Lane(scope)) => call(
+            (ToolFn::Anywhere(call), session) => call(
                 &Checkout {
-                    root: &scope.workspace,
-                },
-                arguments,
-            ),
-            (ToolFn::Anywhere(call), Served::Owner(owner)) => call(
-                &Checkout {
-                    root: &owner.scope.checkout,
+                    root: match session {
+                        Served::Lane(scope) => &scope.workspace,
+                        Served::Owner(owner) => &owner.scope.checkout,
+                    },
+                    gh: &self.gh,
+                    state_dir: &self.state_dir,
                 },
                 arguments,
             ),
@@ -1369,45 +1632,16 @@ impl Server<'_> {
     }
 }
 
-pub enum Incoming {
-    Line(std::io::Result<String>),
-    Ended,
-    Signal(i32),
-}
-
-pub fn stdin_or_signal() -> anyhow::Result<std::sync::mpsc::Receiver<Incoming>> {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    let mut signals =
-        signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|error| {
-            anyhow::anyhow!("cannot watch for the signals that end an owner's session: {error}")
-        })?;
-    let (sent, incoming) = std::sync::mpsc::channel();
-    let by_signal = sent.clone();
-    std::thread::spawn(move || {
-        if let Some(signal) = signals.forever().next() {
-            let _ = by_signal.send(Incoming::Signal(signal));
-        }
-    });
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            if sent.send(Incoming::Line(line)).is_err() {
-                return;
-            }
-        }
-        let _ = sent.send(Incoming::Ended);
-    });
-    Ok(incoming)
-}
-
 pub struct OwnerRules<'a> {
     pub factory: &'a str,
     pub state_dir: &'a Path,
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
-    pub checks: &'a [lane::RunCheck],
+    pub checks: &'a [lane::OwnerCheck],
     pub ground_rules: &'a [String],
     pub takes: Takes,
     pub other_code: Option<String>,
+    pub hands_over: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1466,14 +1700,17 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     }
     if !rules.checks.is_empty() {
         lines.push(format!(
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Its checks: {}.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: {}.",
             rules
                 .checks
                 .iter()
-                .map(|check| check.name.as_str())
+                .map(|check| check.run.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if rules.hands_over {
+        lines.push(String::from(HAND_OVER_RULE));
     }
     match rules.takes {
         Takes::NoPrograms => {}
@@ -1589,14 +1826,18 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
 
 fn unit_checks_words(checks: &str) -> String {
     format!(
-        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
     )
 }
 
 fn owner_checks_words(scope: &OwnerScope) -> String {
-    let runs: Vec<lane::Run> = scope.may_run.iter().map(lane::Run::from).collect();
+    let runs: Vec<lane::Run> = scope
+        .may_run
+        .iter()
+        .map(|check| lane::Run::from(&check.run))
+        .collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check passed in this session on the files as they stand, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -1669,21 +1910,33 @@ fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Va
     tool
 }
 
-fn target_args(
+pub(crate) struct TargetOf<'a> {
+    pub(crate) tool: &'a str,
+    pub(crate) what: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) target: Option<&'a str>,
+}
+
+pub(crate) fn target_args(
     targets: &[JobTarget],
-    args: &StartJobArgs,
+    asked: &TargetOf<'_>,
     dir: &Path,
 ) -> Result<Vec<String>, String> {
-    let takes = targets.iter().find(|takes| takes.job == args.name);
-    match (takes, &args.target) {
+    let TargetOf {
+        tool,
+        what,
+        name,
+        target,
+    } = asked;
+    let takes = targets.iter().find(|takes| takes.job == *name);
+    match (takes, target) {
         (None, None) => Ok(Vec::new()),
         (None, Some(_)) => Err(format!(
-            "the job {} takes no target: call start_job with its name alone",
-            args.name
+            "the {what} {name} takes no target: call {tool} with its name alone"
         )),
         (Some(takes), None) => Err(format!(
-            "the job {} needs a target: {}",
-            args.name, takes.description
+            "the {what} {name} needs a target: {}",
+            takes.description
         )),
         (Some(takes), Some(target)) => (takes.args)(dir, target),
     }
@@ -1747,9 +2000,11 @@ mod tests {
     use tracker::{Unit, UnitId};
 
     use super::{
-        MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn, ToolScope,
-        check_tools, owner_instructions, some_variables_missing,
+        Checkout, MAX_TOOL_NAME, OwnerRules, OwnerSession, Served, Server, SessionTool, ToolFn,
+        ToolScope, check_tools, owner_instructions, some_variables_missing,
     };
+    use crate::describe::{OwnersSession, wf_tools};
+    use crate::new_tests::Proving;
     use crate::owner_take::Taking;
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
@@ -1833,6 +2088,7 @@ mod tests {
                 memory_needed: None,
                 slots: Vec::new(),
                 may_run,
+                may_prove: may_start.clone(),
                 may_start,
                 read_first,
                 worker: None,
@@ -1858,12 +2114,15 @@ mod tests {
                 kinds: Vec::new(),
                 repo: Repo::new("/repo"),
                 git_limit: Duration::from_secs(1),
-                gh: Gh::default(),
+                gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
                 held_while_paused: None,
             }),
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            repo: Repo::new("/repo"),
             session_lock: None,
+            opened: None,
+            hands_over_to: takes.then(|| Repo::new("/repo")),
         }))
     }
 
@@ -1891,11 +2150,124 @@ mod tests {
         }
     }
 
+    fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
+        Server {
+            gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
+            factory: "f",
+            session,
+            state_dir: state_dir.to_path_buf(),
+            store: crate::commands::open_store(state_dir, Timestamp::UNIX_EPOCH).unwrap(),
+            os,
+            clock: &crate::SystemClock,
+            tools: &[],
+            job_targets: &[],
+            passed_env: BTreeMap::new(),
+            memory_reserve: 0,
+            machine_file: None,
+            stop_timeout: Duration::from_secs(1),
+            poll: SignedDuration::from_secs(1),
+            room_poll: SignedDuration::from_secs(1),
+            max_attempts: 1,
+            unanswered: Unanswered::new(),
+            prepare: None,
+            instructions_unheard: false,
+            copies: lane::FilesCopies::new(),
+            proving: Proving {
+                in_owners_sessions: true,
+                ..Proving::default()
+            },
+        }
+    }
+
+    fn every_job_runs() -> os::Scripted {
+        let os = os::Scripted::new();
+        os.on_start(|_| {
+            vec![os::Observed::Running {
+                pid: 9,
+                memory_in_use: None,
+            }]
+        });
+        os
+    }
+
+    fn waits_on(answer: &str) -> (Vec<i64>, Option<SignedDuration>) {
+        use clap::Parser;
+
+        let command = answer
+            .split('`')
+            .find(|quoted| quoted.contains(" job wait "))
+            .unwrap_or_else(|| panic!("no command to run in the background: {answer}"));
+        let words: Vec<&str> = command.split(' ').collect();
+        assert!(Path::new(words[0]).is_absolute(), "{command}");
+        let crate::cli::Command::Job(crate::cli::JobCommand::Wait { ids, timeout, .. }) =
+            crate::cli::Cli::try_parse_from(words).unwrap().command
+        else {
+            panic!("{command}");
+        };
+        (ids, timeout)
+    }
+
+    #[test]
+    fn each_start_in_an_owners_session_gives_one_command_that_waits_for_all_its_running_jobs() {
+        for takes in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            let mut session = owner_session(takes);
+            if let Served::Owner(owner) = &mut session {
+                owner.scope.may_start = ["build", "lint", "docs"]
+                    .map(|name| Run {
+                        name: String::from(name),
+                        command: vec![String::from(name)],
+                        ..job()
+                    })
+                    .to_vec();
+            }
+            let mut server = serving(session, state.path(), &os);
+            let mut start = |name: &str| {
+                let answer = server.start_job(json!({"name": name})).within_limit();
+                assert!(!answer.refused, "{}", answer.text);
+                waits_on(&answer.text)
+            };
+            let before_an_app_stops_it = Some(SignedDuration::from_mins(25));
+            assert_eq!(start("build"), (vec![1], before_an_app_stops_it));
+            assert_eq!(start("lint"), (vec![1, 2], before_an_app_stops_it));
+            assert_eq!(start("build"), (vec![1, 2], before_an_app_stops_it));
+            let build = &os.starts()[0].name;
+            os.set(build, os::Observed::Absent);
+            assert_eq!(start("docs"), (vec![2, 3], before_an_app_stops_it));
+        }
+    }
+
+    #[test]
+    fn a_start_in_a_lanes_session_is_told_of_waits_and_of_no_command_for_the_background() {
+        let state = tempfile::tempdir().unwrap();
+        let os = every_job_runs();
+        let session = lane_session(Submitter::Session, vec![job()]);
+        let mut server = serving(session, state.path(), &os);
+        let conn = server.store.sql().unwrap();
+        conn.execute(
+            "INSERT INTO unit (title, state, attempt, holder, lease_until, created_at) VALUES ('a unit', 'claimed', 1, 'lane-1', 9000000000000, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0)",
+            [],
+        )
+        .unwrap();
+        let answer = server.start_job(json!({"name": "build"})).within_limit();
+        assert_eq!(
+            answer.text,
+            "started the job build as job 1. It runs on its own, under its time limit. Call `job` with id 1 to see how it is going, or, when there is nothing else to do until it ends, submit waits with job 1: the session ends and the next one continues it with how the job ended."
+        );
+    }
+
     #[test]
     fn every_harness_tool_is_described_in_each_kind_of_session_that_offers_it() {
         let state = tempfile::tempdir().unwrap();
         let os = os::Scripted::new();
         let mut never_offered = HARNESS_TOOLS.to_vec();
+        let mut served: Vec<(&str, String)> = Vec::new();
         for (kind, session) in [
             (
                 "a lane's session with jobs",
@@ -1909,28 +2281,31 @@ mod tests {
             ("an owner's session", owner_session(false)),
             ("an owner's session that can take", owner_session(true)),
         ] {
-            let server = Server {
-                gh: Gh::default(),
-                factory: "f",
-                session,
-                state_dir: state.path().to_path_buf(),
-                store: crate::commands::open_store(state.path(), Timestamp::UNIX_EPOCH).unwrap(),
-                os: &os,
-                clock: &crate::SystemClock,
-                tools: &[],
-                job_targets: &[],
-                passed_env: BTreeMap::new(),
-                memory_reserve: 0,
-                machine_file: None,
-                stop_timeout: Duration::from_secs(1),
-                poll: SignedDuration::from_secs(1),
-                room_poll: SignedDuration::from_secs(1),
-                max_attempts: 1,
-                unanswered: Unanswered::new(),
-                prepare: None,
-            };
+            let server = serving(session, state.path(), &os);
             let listed = server.tool_list();
-            for name in HARNESS_TOOLS {
+            let described = wf_tools(&OwnersSession {
+                takes_units: kind == "an owner's session that can take",
+                has_checks: true,
+                has_jobs: true,
+                proves_new_tests: true,
+                hands_over: kind == "an owner's session that can take",
+            });
+            for tool in &described {
+                let said = match kind {
+                    "a lane's session with jobs" => tool.lanes_sessions,
+                    "an owner's session" | "an owner's session that can take" => {
+                        tool.owners_sessions
+                    }
+                    _ => continue,
+                };
+                assert_eq!(
+                    said,
+                    server.offers(tool.name),
+                    "describe must give {} to {kind} exactly when it is offered there: correct wf_tools in describe.rs",
+                    tool.name
+                );
+            }
+            for name in HARNESS_TOOLS.iter().copied() {
                 let tool = listed.iter().find(|tool| tool["name"] == name);
                 assert_eq!(
                     tool.is_some(),
@@ -1939,6 +2314,10 @@ mod tests {
                 );
                 if let Some(tool) = tool {
                     never_offered.retain(|left| *left != name);
+                    served.push((
+                        name,
+                        tool["description"].as_str().unwrap_or_default().to_owned(),
+                    ));
                     assert!(
                         tool["description"]
                             .as_str()
@@ -1952,6 +2331,43 @@ mod tests {
             never_offered.is_empty(),
             "no session here offers {never_offered:?}: add the kind that does"
         );
+        for tool in wf_tools(&OwnersSession {
+            takes_units: true,
+            has_checks: true,
+            has_jobs: true,
+            proves_new_tests: true,
+            hands_over: true,
+        }) {
+            let opening = tool.says.trim_end_matches('.');
+            assert!(
+                served
+                    .iter()
+                    .any(|(name, says)| *name == tool.name && says.starts_with(opening)),
+                "describe says of {} what no session is told: give wf_tools in describe.rs the first sentence of its description",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_for_work_is_offered_to_every_session_one_on_a_unit_is_but_a_review() {
+        let anywhere = |_: &Checkout<'_>, _: &Value| Ok(String::new());
+        let kinds = [
+            ToolFn::OnUnit(nothing),
+            ToolFn::OnWork(nothing),
+            ToolFn::Anywhere(anywhere),
+        ];
+        for (session, offered) in [
+            (lane_session(Submitter::Session, Vec::new()), [true; 3]),
+            (
+                lane_session(Submitter::Review, Vec::new()),
+                [true, false, true],
+            ),
+            (owner_session(true), [true; 3]),
+            (owner_session(false), [false, false, true]),
+        ] {
+            assert_eq!(kinds.map(|kind| kind.is_offered_to(&session)), offered);
+        }
     }
 
     #[test]
@@ -1965,6 +2381,7 @@ mod tests {
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: None,
+            hands_over: false,
         });
         assert_eq!(
             said.lines().collect::<Vec<_>>(),
@@ -1991,8 +2408,29 @@ mod tests {
             ground_rules: &[],
             takes: super::Takes::NoPrograms,
             other_code: Some(String::from("This server is of other code.")),
+            hands_over: false,
         });
         assert_eq!(said.lines().nth(1), Some("This server is of other code."));
+    }
+
+    #[test]
+    fn an_owners_session_hands_over_instead_of_merging_only_where_a_stack_lander_lands() {
+        for hands_over in [true, false] {
+            let said = owner_instructions(&OwnerRules {
+                factory: "plain",
+                state_dir: Path::new("/repo/.wf"),
+                command: "plain",
+                jobs: &[],
+                checks: &[],
+                ground_rules: &[],
+                takes: super::Takes::NoPrograms,
+                other_code: None,
+                hands_over,
+            });
+            let told = said.contains("Never merge a pull request yourself")
+                && said.contains("call hand_over");
+            assert_eq!(told, hands_over, "{said}");
+        }
     }
 
     #[test]

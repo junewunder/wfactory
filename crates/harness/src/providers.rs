@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::{Codex, Cx, Effort, Factory, Gathered, Pause, Stop, WorkerChoice, Workspace};
@@ -13,6 +11,7 @@ pub const DEFAULT_SHARE: u8 = 50;
 
 const ON: &str = "on";
 const OFF: &str = "off";
+const WRITER: &str = "writer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,8 +141,7 @@ impl CodexShare {
     }
 }
 
-fn labelled(issue: &Path) -> Result<Option<Provider>, String> {
-    let Assignment { labels, .. } = Assignment::read(issue)?;
+fn labelled(labels: &[String]) -> Result<Option<Provider>, String> {
     let named: Vec<Provider> = Provider::ALL
         .into_iter()
         .filter(|provider| labels.contains(&provider.label()))
@@ -173,6 +171,18 @@ fn codex_reviewed_before_it_was_a_choice() -> bool {
     true
 }
 
+impl Pick {
+    fn of(labels: &[String], issue_key: &str, share: &CodexShare) -> Result<Pick, String> {
+        let label = labelled(labels)?;
+        Ok(Pick {
+            provider: label.unwrap_or_else(|| share.picks(issue_key)),
+            labelled: label.is_some(),
+            never_codex: label.is_none() && share.percent == 0 && !share.reviews,
+            codex_reviews: share.reviews,
+        })
+    }
+}
+
 pub struct Attempt {
     writer: Option<Provider>,
     codex_reviews: bool,
@@ -189,11 +199,11 @@ impl Attempt {
         share: Option<&CodexShare>,
     ) -> Result<Attempt, Stop> {
         let (writer, codex_reviews) = match share {
-            None => (None, false),
-            Some(share) => {
+            Some(share) if !cx.went_on_without_observing(WRITER)? => {
                 let (writer, codex_reviews) = writer(cx, workspace, issue, issue_key, share)?;
                 (Some(writer), codex_reviews)
             }
+            Some(_) | None => (None, false),
         };
         Ok(Attempt {
             writer,
@@ -247,13 +257,9 @@ fn writer(
     issue_key: &str,
     share: &CodexShare,
 ) -> Result<(Provider, bool), Stop> {
-    let pick = cx.observe(workspace, "writer", |tree| {
-        labelled(&tree.path.join(issue.relative_path())).map(|label| Pick {
-            provider: label.unwrap_or_else(|| share.picks(issue_key)),
-            labelled: label.is_some(),
-            never_codex: label.is_none() && share.percent == 0 && !share.reviews,
-            codex_reviews: share.reviews,
-        })
+    let pick = cx.observe(workspace, WRITER, |tree| {
+        let Assignment { labels, .. } = Assignment::read(&tree.path.join(issue.relative_path()))?;
+        Pick::of(&labels, issue_key, share)
     })?;
     let picked = pick.provider;
     let moves = !pick.labelled

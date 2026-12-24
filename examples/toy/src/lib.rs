@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod audit;
 mod bench;
+mod folders;
 
+pub use audit::{Audit, Reading, Review, Row, Said, Stricter, Totals};
 pub use bench::{Bench, Implementation, OwnTests, Tests, Verdict, Wrong};
+pub use folders::FOLDER_FUNCTIONS;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -26,7 +30,7 @@ pub struct Function {
 pub const FUNCTIONS: [Function; 5] = [
     Function {
         name: "slugify",
-        description: "Lowercase the text, join each run of letters and digits with a single dash, and drop everything else.",
+        description: "Lowercase the text, join each run of letters and digits with a single dash, and drop everything else. The text is ASCII.",
         signature: "text",
         tests: r#"    def test_words_join_with_dashes(self):
         self.assertEqual(slugify("Hello, World!"), "hello-world")
@@ -251,7 +255,7 @@ def slugify(text):
     },
     Function {
         name: "is_palindrome",
-        description: "Say whether the text reads the same backwards, counting only letters and digits and ignoring case.",
+        description: "Say whether the text reads the same backwards, counting only letters and digits and ignoring case. The text is ASCII.",
         signature: "text",
         tests: r#"    def test_case_and_punctuation_do_not_count(self):
         self.assertTrue(is_palindrome("A man, a plan, a canal: Panama"))
@@ -449,7 +453,22 @@ def roman(number):
     },
 ];
 
+pub fn every_function() -> impl Iterator<Item = &'static Function> {
+    const { &FUNCTIONS }
+        .iter()
+        .chain(const { &FOLDER_FUNCTIONS })
+}
+
+pub fn function_named(name: &str) -> Option<&'static Function> {
+    every_function().find(|function| function.name == name)
+}
+
 impl Function {
+    pub fn implementations(&self) -> impl Iterator<Item = &'static Implementation> {
+        let wrong = self.wrong.iter().map(|wrong| &wrong.implementation);
+        self.right.iter().chain(wrong)
+    }
+
     pub fn stub(&self) -> String {
         format!(
             "def {}({}):\n    raise NotImplementedError(\"{}\")\n",
@@ -494,6 +513,7 @@ if __name__ == "__main__":
 }
 
 pub const REVIEWED: &str = "reviewed";
+pub const IMPLEMENTER_ENV: &str = "TOY_IMPLEMENTER";
 
 pub const WHOLE: &str = "whole";
 
@@ -653,6 +673,7 @@ pub const IDLE_MS_ENV: &str = "TOY_IDLE_MS";
 pub const KEEPER_PATH_ENV: &str = "TOY_KEEPER_PATH";
 pub const SHARED_CHANGE: &str = "shared-change";
 pub const GATED_BY_TESTS: &str = "gated-by-tests";
+pub const UNDOES: &str = "undo";
 pub const SHARED_PATTERNS: [&str; 4] = [
     "src/toy/__init__.py",
     "src/toy/_*.py",
@@ -755,12 +776,11 @@ fn git_output(dir: &Path, args: &[&str]) -> Result<String, Error> {
 }
 
 pub fn seed(dir: &Path, names: &[&str]) -> Result<Seeded, Error> {
-    let chosen: Vec<&Function> = FUNCTIONS
-        .iter()
+    let chosen: Vec<&Function> = every_function()
         .filter(|function| names.contains(&function.name))
         .collect();
     if chosen.len() != names.len() {
-        let known: Vec<&str> = FUNCTIONS.iter().map(|function| function.name).collect();
+        let known: Vec<&str> = every_function().map(|function| function.name).collect();
         return Err(format!("{names:?} are not all among {known:?}").into());
     }
     std::fs::create_dir_all(dir)?;
@@ -819,10 +839,9 @@ pub fn unwritten_on_remote(root: &Path) -> Result<Vec<String>, Error> {
         }
     }
     let order = |name: &String| {
-        FUNCTIONS
-            .iter()
+        every_function()
             .position(|function| function.name == name)
-            .unwrap_or(FUNCTIONS.len())
+            .unwrap_or(usize::MAX)
     };
     unwritten.sort_by(|a, b| order(a).cmp(&order(b)).then_with(|| a.cmp(b)));
     Ok(unwritten)
@@ -862,9 +881,7 @@ pub fn file_unwritten(hand: &mut wf::Hand<'_>) -> Result<(), String> {
         if dropped_last || open_under_another_key {
             continue;
         }
-        let body = FUNCTIONS
-            .iter()
-            .find(|function| function.name == name)
+        let body = function_named(&name)
             .map_or("Implement it so that its tests pass.", |function| {
                 function.description
             });

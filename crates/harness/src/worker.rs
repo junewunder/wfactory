@@ -1,7 +1,11 @@
-use wf::{ClaudeCode, Factory, Script, Worker, json};
+use std::path::Path;
+
+use wf::{ClaudeCode, Factory, Script, SessionEnv, Transcript, Worker, json};
 
 use crate::effort::Efforts;
-use crate::{CLAUDE_MODEL, offered, on_edit};
+use crate::{CLAUDE_MODEL, on_edit};
+
+const ALLOWED_AS_A_WHOLE: [&str; 4] = ["Bash", "WebFetch", "WebSearch", "Workflow"];
 
 const PUSHES: [&str; 3] = [
     "Bash(git push:*)",
@@ -40,11 +44,18 @@ const WHOLE_SUITE_IN_THE_SHELL: [&str; 7] = [
     "Bash(cargo test *--all *)",
 ];
 
-const NEVER_HIDDEN: [&str; 2] = [lane::SUBMIT_TOOL, lane::TAKE_TOOL];
+const NEVER_HIDDEN: &[&str] = &[
+    lane::SUBMIT_TOOL,
+    lane::TAKE_TOOL,
+    lane::NEEDED_CHECKS_TOOL,
+    lane::VERIFIED_TOOL,
+    lane::HAND_OVER_TOOL,
+];
 
 pub fn hideable_tools() -> impl Iterator<Item = &'static str> {
     lane::HARNESS_TOOLS
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|tool| !NEVER_HIDDEN.contains(tool))
 }
 
@@ -64,10 +75,35 @@ pub fn register(factory: Factory) -> Factory {
 }
 
 pub fn register_stand_in(factory: Factory, program: String) -> Factory {
-    let stand_in = Script {
+    let stand_in = StandIn(Script {
         command: vec![program],
-    };
+    });
     register_each(factory, stand_in, |_, stand_in| stand_in)
+}
+
+#[derive(Debug, Clone)]
+struct StandIn(Script);
+
+impl Worker for StandIn {
+    fn accepts_legacy_step(&self, command: Option<&[String]>, finished: bool) -> bool {
+        self.0.accepts_legacy_step(command, finished)
+    }
+
+    fn provider(&self) -> &str {
+        self.0.provider()
+    }
+
+    fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
+        self.0.command(prompt, env)
+    }
+
+    fn read(&self, output: &Path) -> Transcript {
+        let printed = std::fs::read(output).unwrap_or_default();
+        Transcript {
+            tools: lane::parse_stream_json(&String::from_utf8_lossy(&printed)).tools,
+            ..self.0.read(output)
+        }
+    }
 }
 
 fn register_each<W: Worker + Clone + Send + Sync + 'static>(
@@ -84,24 +120,33 @@ pub fn claude() -> ClaudeCode {
     claude_with(Efforts::from_env().unwrap_or_default())
 }
 
-pub fn claude_with(efforts: Efforts) -> ClaudeCode {
-    let denied: Vec<String> = PUSHES
-        .into_iter()
-        .chain(WHOLE_SUITE_IN_THE_SHELL)
+fn writes_to_github() -> impl Iterator<Item = String> {
+    let pull_requests = PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)"));
+    let issues = ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)"));
+    PUSHES
         .map(String::from)
-        .chain(PULL_REQUEST_WRITES.map(|write| format!("Bash(gh pr {write}:*)")))
-        .chain(ISSUE_WRITES.map(|write| format!("Bash(gh issue {write}:*)")))
+        .into_iter()
+        .chain(pull_requests)
+        .chain(issues)
+}
+
+pub fn settings_without_cargo() -> serde_json::Value {
+    let denied: Vec<String> = writes_to_github()
+        .chain([String::from("Bash(cargo:*)")])
+        .collect();
+    json!({ "permissions": { "allow": ["Bash"], "deny": denied } })
+}
+
+pub fn claude_with(efforts: Efforts) -> ClaudeCode {
+    let denied: Vec<String> = writes_to_github()
+        .chain(WHOLE_SUITE_IN_THE_SHELL.map(String::from))
         .collect();
     let settings = json!({
-        "permissions": { "allow": ["Bash"], "deny": denied },
+        "permissions": { "allow": ALLOWED_AS_A_WHOLE, "deny": denied },
         "hooks": {
-            "PreToolUse": [{
-                "matcher": "Bash",
-                "hooks": [{ "type": "command", "command": offered::hook() }],
-            }],
             "PostToolUse": [{
                 "matcher": on_edit::TOOLS.join("|"),
-                "hooks": [{ "type": "command", "command": offered::hook() }],
+                "hooks": [{ "type": "command", "command": on_edit::hook() }],
             }],
         },
     });
@@ -112,7 +157,7 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
 
 #[cfg(test)]
 mod tests {
-    use wf::{SessionEnv, SessionStart, Worker, WorkerChoice};
+    use wf::{SessionStart, WorkerChoice};
 
     use super::*;
     use crate::effort::PINNED_FOR_CLAUDE;
@@ -174,24 +219,36 @@ mod tests {
     }
 
     #[test]
-    fn a_work_session_may_run_any_shell_command_it_is_not_denied() -> wf::anyhow::Result<()> {
-        assert_eq!(
-            rules("allow")?,
-            ["Bash"],
-            "Allow Bash as a whole: a list of prefixes refuses every edit script, and the gate then runs on files without the edit"
-        );
+    fn a_work_session_is_asked_about_no_tool_it_has() -> wf::anyhow::Result<()> {
+        let allowed = rules("allow")?;
+        for (tool, why) in [
+            (
+                "Bash",
+                "a list of prefixes refuses every edit script, and the gate then runs on files without the edit",
+            ),
+            ("WebFetch", "the session may run curl anyway"),
+            ("WebSearch", "the session may run curl anyway"),
+            ("Workflow", "the session may start subagents anyway"),
+        ] {
+            assert!(
+                allowed.iter().any(|rule| rule == tool),
+                "Allow {tool} as a whole in ALLOWED_AS_A_WHOLE: nobody is there to answer, so the question is a refusal, and {why}: {allowed:?}"
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn shell_calls_and_edits_are_shown_to_the_factory_binary_wf_submit_names()
+    fn edits_are_shown_to_the_factory_binary_wf_submit_names_and_calls_are_left_to_the_guards()
     -> wf::anyhow::Result<()> {
         let hooks = &settings()?["hooks"];
-        let [before, after] = [&hooks["PreToolUse"][0], &hooks["PostToolUse"][0]];
-        assert_eq!(before["matcher"], "Bash");
+        assert!(
+            hooks["PreToolUse"].is_null(),
+            "Refuse a call with a guard (Factory::guard): the repository's .claude/settings.json asks the guards in a lane's session too, so a hook here refuses and logs a call twice"
+        );
+        let after = &hooks["PostToolUse"][0];
         assert_eq!(after["matcher"], "Edit|Write");
-        assert_eq!(before["hooks"], after["hooks"]);
-        let command = before["hooks"][0]["command"].as_str().unwrap_or_default();
+        let command = after["hooks"][0]["command"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir()?;
         let factory = dir.path().join("the owner's build");
         os::write_program(&factory, "#!/bin/sh\necho \"$@\"\nexit 2\n")?;
@@ -203,7 +260,7 @@ mod tests {
         assert_eq!(ran.status.code(), Some(2), "{ran:?}");
         assert_eq!(
             String::from_utf8(ran.stdout)?.trim(),
-            format!("{} --quiet", offered::COMMAND)
+            format!("{} --quiet", on_edit::COMMAND)
         );
         Ok(())
     }
@@ -261,7 +318,8 @@ mod tests {
                 "ask_owner",
                 "past_answers",
                 "start_job",
-                "job"
+                "job",
+                "new_tests"
             ],
             "Add a tool no lane's session is offered to NEVER_HIDDEN, or an arm that hides it changes nothing"
         );
@@ -271,6 +329,45 @@ mod tests {
     fn a_reviewer_carries_no_settings() {
         let argv = command_line(WorkerChoice::default().read_only());
         assert!(!argv.iter().any(|arg| arg == "--settings"), "{argv:?}");
+    }
+
+    #[test]
+    fn a_reviewer_is_started_with_the_read_tools_and_wfs_alone() {
+        let served = json!({
+            "mcpServers": { "wf": { "type": "stdio", "command": "wf", "args": ["mcp"], "alwaysLoad": true } }
+        })
+        .to_string();
+        assert_eq!(
+            command_line(WorkerChoice::default().read_only()),
+            [
+                "claude",
+                "-p",
+                "--model",
+                CLAUDE_MODEL,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "dontAsk",
+                "--effort",
+                PINNED_FOR_CLAUDE.name(),
+                "--session-id",
+                "s1",
+                "--tools",
+                "Read,Glob,Grep",
+                "--strict-mcp-config",
+                "--mcp-config",
+                served.as_str(),
+                "--allowedTools",
+                "Read",
+                "Glob",
+                "Grep",
+                "mcp__wf",
+                "--",
+                "Fix it.",
+            ],
+            "Keep what a work session is allowed out of the reviewer's command: it stays read-only"
+        );
     }
 
     #[test]

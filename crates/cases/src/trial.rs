@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
+use lane::KeptTexts;
+use os::Os;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracker::{Cause, On, QuestionRef, Standing, UnitId, Waiting};
@@ -16,6 +18,7 @@ use crate::asked::{Answered, Asked, NO_LONGER_WAITING, Question, Recorded, Recor
 use crate::git;
 use crate::journal::{self, DATABASE};
 use crate::leaks::{self, Bounds, Reached};
+use crate::left_running::{ItsLane, NotStopped, stop_left_running};
 use crate::materialize::REPO_DIR;
 
 const ORIGIN_DIR: &str = "origin.git";
@@ -25,6 +28,7 @@ pub(crate) const ASSIGNMENT: &str = "assignment.json";
 const BEGUN_FILE: &str = "begun.json";
 const ANSWERED_FILE: &str = "answered.json";
 const GH: &str = "gh";
+const SSH: &str = "ssh";
 
 const TRIAL_FACTORY: (&str, &str) = ("WFACTORY_TRIAL", "on");
 pub const TRIAL_ARM: &str = "WFACTORY_TRIAL_ARM";
@@ -34,11 +38,9 @@ const LANE: &str = "trial";
 const ONLY_ATTEMPT: u32 = 1;
 const LEFT_LANE_POLL: Duration = Duration::from_millis(200);
 
-const ONLY_LOCAL_PATHS: &str = "file";
-const REFUSING_GH: &str = "#!/bin/sh
-echo 'gh is refused in a trial: work from the assignment you were given' >&2
-exit 1
-";
+const WHAT_THE_TESTS_OWN_SERVERS_SPEAK: &str = "file:ssh:http";
+const GH_REFUSED: u8 = 1;
+const SSH_REFUSED: u8 = 255;
 
 #[derive(Debug)]
 pub struct Trial<'a> {
@@ -50,6 +52,7 @@ pub struct Trial<'a> {
     pub gate: Option<&'a [String]>,
     pub world: &'a Path,
     pub recorded_answer: Option<&'a RecordedAnswer>,
+    pub kept: Option<&'a KeptTexts>,
     pub caller_env: BTreeMap<OsString, OsString>,
 }
 
@@ -73,7 +76,11 @@ pub struct Begun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resumed {
     Ended(TrialEnded),
-    CannotResume { why: String, state_dir: PathBuf },
+    CannotResume {
+        why: String,
+        state_dir: PathBuf,
+        not_stopped: Vec<NotStopped>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -170,6 +177,10 @@ pub fn reached_in_trial(world: &Path, bounds: Bounds) -> anyhow::Result<Reached>
     )
 }
 
+fn refusing(words: &str, exit_code: u8) -> String {
+    format!("#!/bin/sh\necho '{words}' >&2\nexit {exit_code}\n")
+}
+
 fn noted<T: DeserializeOwned>(path: &Path, what: &str) -> anyhow::Result<Option<T>> {
     let text = match std::fs::read(path) {
         Ok(text) => text,
@@ -219,17 +230,31 @@ impl Trial<'_> {
         self.work(&world, begun.unit)
     }
 
-    pub fn resume(&self, begun: &Begun) -> anyhow::Result<Resumed> {
+    pub fn resume(&self, begun: &Begun, os: &dyn Os) -> anyhow::Result<Resumed> {
         let span = tracing::info_span!("trial", world = %self.world.display());
         let _entered = span.enter();
         let world = self.world_at(&self.world.canonicalize()?)?;
-        wait_out_a_lane_left_running(&world.state_dir)?;
-        if let Err(error) = self.refuse_a_broken(&world, begun.unit) {
+        let undamaged = self.refuse_a_damaged(&world);
+        let beside_its_lane =
+            wait_out_a_lane_left_running(&world.state_dir, || match &undamaged {
+                Ok(()) => Vec::new(),
+                Err(_) => stop_left_running(&world.state_dir, os, ItsLane::Lives),
+            })?;
+        if let Err(error) = undamaged.and_then(|()| self.refuse_a_broken(&world, begun.unit)) {
             let why = format!("its world cannot be resumed: {error:#}");
             tracing::warn!(name: "trial.cannot_resume", unit = begun.unit, why, "trial.cannot_resume");
+            let not_stopped = if beside_its_lane.is_empty() {
+                stop_left_running(&world.state_dir, os, ItsLane::IsGone)
+            } else {
+                beside_its_lane
+            };
+            for NotStopped { services, why } in &not_stopped {
+                tracing::warn!(name: "trial.service_not_stopped", ?services, why, "trial.service_not_stopped");
+            }
             return Ok(Resumed::CannotResume {
                 why,
                 state_dir: world.state_dir,
+                not_stopped,
             });
         }
         tracing::info!(name: "trial.resumed", unit = begun.unit, "trial.resumed");
@@ -253,17 +278,22 @@ impl Trial<'_> {
     }
 
     fn refuse_a_broken(&self, world: &World, unit: i64) -> anyhow::Result<()> {
+        self.refuse_a_damaged(world)?;
+        self.stands(world, unit).map(drop)
+    }
+
+    fn refuse_a_damaged(&self, world: &World) -> anyhow::Result<()> {
         for (what, path) in [
             ("state file", world.state_dir.join(DATABASE)),
             ("repository", world.repo.clone()),
             ("program that refuses gh", world.programs.join(GH)),
+            ("program that refuses ssh", world.programs.join(SSH)),
         ] {
             ensure!(path.exists(), "its {what} {} is missing", path.display());
         }
-        git::commit_named(&world.repo, "HEAD")?;
+        git::commit_named_in_its_own(&world.repo, "HEAD")?;
         self.base()?;
-        self.answered()?;
-        self.stands(world, unit).map(drop)
+        self.answered().map(drop)
     }
 
     fn make_world(&self, base: &str, started: Timestamp) -> anyhow::Result<(World, Begun)> {
@@ -285,9 +315,20 @@ impl Trial<'_> {
         git::make_repository_of_its_own(self.repository, &world.repo, base)?;
         git::publish_to_an_origin_of_its_own(&world.repo, &at.join(ORIGIN_DIR))?;
         std::fs::create_dir(&world.state_dir)?;
+        if let Some(kept) = self.kept {
+            kept.write_in(&world.state_dir)
+                .context("cannot write the texts the case keeps")?;
+        }
         let assignment = at.join(ASSIGNMENT);
         std::fs::write(&assignment, given)?;
-        os::write_program(world.programs.join(GH), REFUSING_GH)?;
+        os::write_program(
+            world.programs.join(GH),
+            refusing(lane::GH_REFUSED_IN_A_TRIAL, GH_REFUSED),
+        )?;
+        os::write_program(
+            world.programs.join(SSH),
+            refusing(lane::SSH_REFUSED_IN_A_TRIAL, SSH_REFUSED),
+        )?;
         let mut payload = json!({"assignment": assignment, "arm": self.arm});
         if let Some(gate) = self.gate {
             payload["gate"] = json!(gate);
@@ -394,7 +435,7 @@ impl Trial<'_> {
     }
 
     fn base(&self) -> anyhow::Result<String> {
-        git::commit_named(self.repository, self.base)
+        git::commit_named_in_its_own(self.repository, self.base)
     }
 
     fn answered(&self) -> anyhow::Result<Option<Answered>> {
@@ -492,16 +533,23 @@ impl Trial<'_> {
     }
 }
 
-fn wait_out_a_lane_left_running(state_dir: &Path) -> anyhow::Result<()> {
+fn wait_out_a_lane_left_running(
+    state_dir: &Path,
+    stop_what_it_waits_for: impl Fn() -> Vec<NotStopped>,
+) -> anyhow::Result<Vec<NotStopped>> {
     let mut told = false;
     while !lane::holder_gone(state_dir, LANE)? {
         if !told {
             tracing::info!(name: "trial.waits_for_its_lane", "trial.waits_for_its_lane");
             told = true;
         }
+        let not_stopped = stop_what_it_waits_for();
+        if !not_stopped.is_empty() {
+            return Ok(not_stopped);
+        }
         std::thread::sleep(LEFT_LANE_POLL);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 fn a_lane_moves_it_on(state: UnitState, attempt: u32, waiting: Option<&Waiting>) -> bool {
@@ -540,10 +588,16 @@ fn handed_in(state: UnitState, note: &str, repo: &Path) -> anyhow::Result<Option
     Ok(Some(commit.to_owned()))
 }
 
+pub fn state_dir_in(world: &Path) -> PathBuf {
+    world.join(STATE_DIR)
+}
+
 fn points_at_the_caller(name: &OsStr) -> bool {
+    let names_what_the_trial_shares = [lane::USAGE_FILE_ENV, os::ADMISSION_DIR_ENV]
+        .iter()
+        .any(|shared| name == *shared);
     let name = name.as_encoded_bytes();
-    let names_the_shared_usage = name == lane::USAGE_FILE_ENV.as_bytes();
-    (name.starts_with(b"WF_") && !names_the_shared_usage) || name.starts_with(b"GIT_")
+    (name.starts_with(b"WF_") && !names_what_the_trial_shares) || name.starts_with(b"GIT_")
 }
 
 fn env_within(
@@ -563,7 +617,14 @@ fn env_within(
     .with_context(|| format!("cannot put {} on PATH", programs.display()))?;
     env.insert("PATH".into(), path);
     env.insert(lane::WF_STATE_DIR.into(), state_dir.into());
-    env.insert(lane::GIT_PROTOCOLS_ENV.into(), ONLY_LOCAL_PATHS.into());
+    env.insert(
+        lane::GIT_PROTOCOLS_ENV.into(),
+        WHAT_THE_TESTS_OWN_SERVERS_SPEAK.into(),
+    );
     env.insert(TRIAL_FACTORY.0.into(), TRIAL_FACTORY.1.into());
+    env.insert(
+        os::OTHER_FACTORIES_ENV.into(),
+        os::OTHER_FACTORIES_UNNAMED.into(),
+    );
     Ok(env)
 }

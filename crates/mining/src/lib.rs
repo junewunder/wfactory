@@ -8,24 +8,33 @@ mod command;
 mod comparison;
 mod count;
 mod detectors;
+mod draft;
 mod empty_inputs;
 mod events;
+mod finding_text;
 mod friction;
 mod given;
 mod jobs_directory;
 mod judged;
+mod lanes_spent;
 mod looks;
 mod measured;
 mod offered;
 mod offered_commands;
 mod offers;
 mod owners;
+mod queued;
+mod review_findings;
+mod sample;
 mod sent_back;
 mod shared_fixes;
 mod sightings;
 mod sleep_poll;
 mod spent;
 mod spent_command;
+mod spent_jobs;
+mod spent_trend;
+mod subcommands;
 mod telling;
 mod unit_work;
 
@@ -42,6 +51,7 @@ pub use crate::comparison::{
 };
 pub use crate::count::{Counted, FrictionName, NoFrictionName};
 pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
+pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::friction::{
@@ -49,15 +59,31 @@ pub use crate::friction::{
 };
 pub use crate::given::{ArmsGiven, SessionsGiven};
 pub use crate::judged::{Coverage, NotJudged, Reason, UnjudgedSession};
+pub use crate::lanes_spent::{
+    IDLE_FLOOR_MS, Idle, IdleBesideWork, LaneParts, LaneSpent, LanesSpent, QueuedUnit, lanes_spent,
+};
 pub use crate::looks::{LookedInOn, LookedWith};
 pub use crate::measured::Measured;
 pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
+pub use crate::review_findings::{
+    MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
+    review_findings,
+};
+pub use crate::sample::{MAX_SAMPLED_SESSIONS, Sample};
 pub use crate::sent_back::{GateFailure, SentBack, SentBackExample, sent_back};
 pub use crate::shared_fixes::{
     Carried, LINES_IN_WORDS, MIN_SHARED_LINES, SharedFix, SharedFixes, shared_by, shared_fixes,
 };
 pub use crate::spent::{AttemptSpent, Part, Parts, StillRunning, UnitSpent, unit_spent};
+pub use crate::spent_jobs::{
+    JobRun, JobsSpent, RankedBy, UnitJobsSpent, UnitsSpent, Used, Work, WorkSpent, job_runs,
+    jobs_spent, units_spent,
+};
+pub use crate::spent_trend::{
+    Both, CheckOfAChange, CheckRuns, CheckTrend, FullCheck, MIN_WHOLE_RUNS, PeriodTrend,
+    RunsPerChange, Trend, trend,
+};
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};

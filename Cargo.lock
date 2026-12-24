@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -168,6 +169,22 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "change-notes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "checked-out"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "clap"
@@ -296,10 +313,31 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "uuid",
 ]
+
+[[package]]
+name = "facts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "logdb",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
+name = "failures"
+version = "0.1.0"
 
 [[package]]
 name = "fallible-iterator"
@@ -337,9 +375,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
  "jiff",
  "lane",
  "logdb",
+ "secrets",
  "serde",
  "serde_json",
  "tempfile",
@@ -409,9 +449,14 @@ dependencies = [
 name = "goals"
 version = "0.1.0"
 dependencies = [
+ "cost",
+ "experiments",
+ "jobs",
  "lane",
+ "logdb",
  "machines",
  "os",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -420,8 +465,25 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "tracker",
  "uuid",
+ "wf",
+]
+
+[[package]]
+name = "guards"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "proof",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
  "wf",
 ]
 
@@ -453,9 +515,11 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "hook-factory"
 version = "0.1.0"
 dependencies = [
+ "guards",
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -570,13 +634,16 @@ name = "lane"
 version = "0.1.0"
 dependencies = [
  "cache",
+ "failures",
  "globset",
  "jiff",
  "jobs",
  "machines",
  "os",
+ "pulldown-cmark",
  "regex",
  "rusqlite",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",
@@ -584,6 +651,8 @@ dependencies = [
  "strum",
  "synthetic",
  "tempfile",
+ "test-github",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -710,29 +779,13 @@ dependencies = [
  "jiff",
  "rustix",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
- "wait-timeout",
-]
-
-[[package]]
-name = "overseer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "jiff",
- "machines",
- "os",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "uuid",
  "wait-timeout",
 ]
 
@@ -791,6 +844,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "public-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "quote",
+ "syn 3.0.10",
+ "tempfile",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -799,6 +862,48 @@ dependencies = [
  "bitflags",
  "memchr",
  "unicase",
+]
+
+[[package]]
+name = "pulls"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "lane",
+ "os",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
+name = "py-to-rs-factory"
+version = "0.1.0"
+dependencies = [
+ "os",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "test-services",
+ "toml",
+ "wf",
+]
+
+[[package]]
+name = "question-factory"
+version = "0.1.0"
+dependencies = [
+ "os",
+ "serde",
+ "serde_json",
+ "strum",
+ "tempfile",
+ "test-services",
+ "toml",
+ "wf",
 ]
 
 [[package]]
@@ -911,6 +1016,14 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "secrets"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
 
 [[package]]
 name = "serde"
@@ -1077,6 +1190,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1169,6 +1283,8 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-github",
+ "test-services",
  "wf",
 ]
 
@@ -1186,8 +1302,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-github"
+version = "0.1.0"
+dependencies = [
+ "os",
+ "tempfile",
+]
+
+[[package]]
 name = "test-services"
 version = "0.1.0"
+dependencies = [
+ "jiff",
+ "os",
+ "tempfile",
+]
 
 [[package]]
 name = "thiserror"
@@ -1249,6 +1378,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_edit"
+version = "0.23.10+spec-1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84c8b9f757e028cee9fa244aea147aab2a9ec09d5325a9b01e0a49730c2b5269"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow 0.7.15",
+]
+
+[[package]]
 name = "toml_parser"
 version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1268,10 +1412,13 @@ name = "tool-factory"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "lane",
  "os",
+ "pulls",
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1484,6 +1631,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wait4"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2d6eb47d02e051093f3c8106983ed385e5c07700370f14dde91d14864cf12f"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wasm-bindgen"
 version = "0.2.130"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1533,21 +1690,30 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cache",
+ "change-notes",
+ "checked-out",
  "clap",
+ "globset",
  "jiff",
  "jobs",
  "lane",
  "logdb",
  "machines",
  "os",
+ "proof",
+ "public-api",
  "rusqlite",
+ "secrets",
  "serde",
  "serde_json",
+ "sha2",
  "signal-hook",
  "store",
  "strum",
  "syn 3.0.10",
  "tempfile",
+ "test-github",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1561,10 +1727,13 @@ name = "wfactory"
 version = "0.1.0"
 dependencies = [
  "cases",
+ "change-notes",
  "cost",
  "experiments",
+ "facts",
  "follow-ups",
  "goals",
+ "guards",
  "jiff",
  "jobs",
  "lane",
@@ -1573,6 +1742,7 @@ dependencies = [
  "os",
  "proof",
  "pulldown-cmark",
+ "ra-ap-rustc_lexer",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1581,6 +1751,8 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-github",
+ "test-services",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -1609,6 +1781,9 @@ name = "winnow"
 version = "0.7.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "winnow"
@@ -1621,15 +1796,22 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "change-notes",
+ "clap",
  "experiments",
  "jiff",
  "machines",
  "os",
+ "public-api",
+ "pulldown-cmark",
  "ra-ap-rustc_lexer",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml",
+ "wait4",
 ]
 
 [[package]]

@@ -1,12 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, NoRoom, Request};
 use machines::Machine;
 use machines::job::State;
 
-use crate::check::RunCheck;
 use crate::command::Run;
+use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job};
 use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
@@ -96,10 +96,11 @@ fn holder_from_hex(hex: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerScope {
     pub server: String,
+    pub took_over_from: Vec<String>,
     pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
-    pub may_run: Vec<RunCheck>,
+    pub may_run: Vec<OwnerCheck>,
 }
 
 pub(crate) struct EarlierRuns {
@@ -115,6 +116,7 @@ impl OwnerScope {
     pub fn new(checkout: PathBuf, may_start: Vec<Run>, holder: Option<String>) -> OwnerScope {
         OwnerScope {
             server: fresh_server_id(),
+            took_over_from: Vec::new(),
             holder,
             checkout,
             may_start,
@@ -122,15 +124,28 @@ impl OwnerScope {
         }
     }
 
-    pub fn with_checks(self, may_run: Vec<RunCheck>) -> OwnerScope {
-        OwnerScope { may_run, ..self }
+    pub fn with_checks(
+        self,
+        checks: impl IntoIterator<Item = impl Into<OwnerCheck>>,
+    ) -> OwnerScope {
+        OwnerScope {
+            may_run: checks.into_iter().map(Into::into).collect(),
+            ..self
+        }
+    }
+
+    pub fn taking_over_from(self, servers: Vec<String>) -> OwnerScope {
+        OwnerScope {
+            took_over_from: servers,
+            ..self
+        }
     }
 
     fn offers(&self) -> Vec<Run> {
         self.may_start
             .iter()
             .cloned()
-            .chain(self.may_run.iter().map(Run::from))
+            .chain(self.may_run.iter().map(|check| Run::from(&check.run)))
             .collect()
     }
 
@@ -138,11 +153,15 @@ impl OwnerScope {
         self.may_start.len() + index
     }
 
+    pub(crate) fn offer_of_copies(&self) -> usize {
+        self.may_start.len() + self.may_run.len()
+    }
+
     pub fn job_names(&self) -> Vec<&str> {
         self.may_start.iter().map(|run| run.name.as_str()).collect()
     }
 
-    fn live(job: &Job) -> bool {
+    pub(crate) fn live(job: &Job) -> bool {
         !job.state.is_final() && job.state != State::Stopping
     }
 
@@ -200,7 +219,8 @@ impl OwnerScope {
             job_name = run.name
         );
         let _entered = span.enter();
-        let earlier = self.earlier_runs(runner, offered, &run)?;
+        let now = runner.clock.now();
+        let earlier = self.earlier_runs(&mut runner.jobs(), now, offered, &run)?;
         if let Some(job) = earlier.live {
             return Ok(JobStart::Started {
                 name: run.name,
@@ -226,7 +246,8 @@ impl OwnerScope {
 
     pub(crate) fn earlier_runs(
         &self,
-        runner: &mut CheckRunner<'_>,
+        jobs: &mut Jobs<'_>,
+        now: Timestamp,
         offered: usize,
         run: &Run,
     ) -> Result<EarlierRuns, Error> {
@@ -234,7 +255,7 @@ impl OwnerScope {
             live: None,
             last_run: 0,
         };
-        for (tag, job) in self.started(runner)? {
+        for (tag, job) in self.started(jobs)? {
             if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
             }
@@ -244,7 +265,7 @@ impl OwnerScope {
             if earlier.live.is_some() || job.spec.command != run.command {
                 continue;
             }
-            let job = Jobs::new(runner.store, runner.os).observe(job.id, runner.clock.now())?;
+            let job = jobs.observe(job.id, now)?;
             if OwnerScope::live(&job) {
                 earlier.live = Some(job.id);
             }
@@ -260,6 +281,17 @@ impl OwnerScope {
         nth: u32,
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        self.begin_in(runner, &self.checkout, (offered, nth), run, budget)
+    }
+
+    pub(crate) fn begin_in(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        dir: &Path,
+        (offered, nth): (usize, u32),
+        run: &Run,
+        budget: Budget,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
@@ -267,7 +299,7 @@ impl OwnerScope {
             run: nth,
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
-        let launched = self.launch(runner, run, tag.to_string(), budget)?;
+        let launched = launch(runner, dir, run, tag.to_string(), budget)?;
         if let Ok(job) = &launched {
             tracing::info!(
                 name: "job.started_by_owner_session",
@@ -280,51 +312,17 @@ impl OwnerScope {
         Ok(launched)
     }
 
-    fn launch(
-        &self,
-        runner: &mut CheckRunner<'_>,
-        run: &Run,
-        tag: String,
-        budget: Budget,
-    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        let output_dir = runner.state_dir.join(JOBS_DIR);
-        std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
-            what: "create",
-            path: output_dir.clone(),
-            source,
-        })?;
-        let mut env = runner.passed_env.clone();
-        env.insert(
-            String::from(WF_STATE_DIR),
-            runner.state_dir.to_string_lossy().into_owned(),
-        );
-        let request = Request {
-            sandbox: None,
-            command: run.command.clone(),
-            dir: self.checkout.clone(),
-            env,
-            output_dir,
-            memory_max: run.memory_max,
-            memory_needed: run.memory_needed,
-            slots: run.slots.clone(),
-            stop_timeout: runner.stop_timeout,
-            time_limit: Some(run.time_limit),
-            tag: Some(tag),
-        };
-        runner.launch_within(&request, budget, |_| Ok(()))
-    }
-
-    fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
+    pub(crate) fn started(&self, jobs: &Jobs<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
         let mut started = Vec::new();
         let prefix = match &self.holder {
-            Some(_) => String::from(OwnerJobTag::PREFIX),
-            None => OwnerJobTag::of_server(&self.server),
+            None if self.took_over_from.is_empty() => OwnerJobTag::of_server(&self.server),
+            None | Some(_) => String::from(OwnerJobTag::PREFIX),
         };
-        for job in Jobs::new(runner.store, runner.os).tagged_from(&prefix)? {
+        for job in jobs.tagged_from(&prefix)? {
             let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
                 continue;
             };
-            let ours = tag.server == self.server;
+            let ours = tag.server == self.server || self.took_over_from.contains(&tag.server);
             let taken_over = !ours
                 && self.holder.is_some()
                 && tag.holder == self.holder
@@ -352,7 +350,7 @@ impl OwnerScope {
         wait: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobNow, Error> {
-        let started = self.started(runner)?;
+        let started = self.started(&runner.jobs())?;
         let not_ours = || Error::NotStartedBySession {
             job: id.0,
             started: crate::session_jobs::job_list(
@@ -390,9 +388,24 @@ impl OwnerScope {
         Ok(answer)
     }
 
+    pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
+        let mut running = Vec::new();
+        for (_, job) in self.started(&runner.jobs())? {
+            if job.state.is_final() {
+                continue;
+            }
+            let now = runner.clock.now();
+            let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
+            if OwnerScope::live(&job) {
+                running.push(job.id);
+            }
+        }
+        Ok(running)
+    }
+
     pub fn stop_started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut stopped = Vec::new();
-        for (_, job) in self.started(runner)? {
+        for (_, job) in self.started(&runner.jobs())? {
             if job.state.is_final() {
                 continue;
             }
@@ -448,10 +461,45 @@ impl OwnerScope {
     }
 }
 
+fn launch(
+    runner: &mut CheckRunner<'_>,
+    dir: &Path,
+    run: &Run,
+    tag: String,
+    budget: Budget,
+) -> Result<Result<Job, Box<NoRoom>>, Error> {
+    let output_dir = runner.state_dir.join(JOBS_DIR);
+    std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
+        what: "create",
+        path: output_dir.clone(),
+        source,
+    })?;
+    let mut env = runner.passed_env.clone();
+    env.insert(
+        String::from(WF_STATE_DIR),
+        runner.state_dir.to_string_lossy().into_owned(),
+    );
+    let request = Request {
+        merge_check: false,
+        sandbox: None,
+        command: run.command.clone(),
+        dir: dir.to_path_buf(),
+        env,
+        output_dir,
+        memory_max: run.memory_max,
+        memory_needed: run.memory_needed,
+        slots: run.slots.clone(),
+        stop_timeout: runner.stop_timeout,
+        time_limit: Some(run.time_limit),
+        tag: Some(tag),
+    };
+    runner.launch_within(&request, budget, |_| Ok(()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::OwnerJobTag;
-    use crate::work::{CheckRunTag, SessionJobTag, StepTag};
+    use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 
     #[test]
     fn an_owner_job_tag_reads_back_and_is_never_taken_for_a_units() {
@@ -468,7 +516,13 @@ mod tests {
         assert!(StepTag::parse(&shown).is_none());
         assert!(CheckRunTag::parse(&shown).is_none());
         assert!(SessionJobTag::parse(&shown).is_none());
-        for unit_tag in ["t1.a1.s2", "t1.a1.e3.c0.r1", "t1.a1.e3.j0.r1"] {
+        assert!(SessionCopyTag::parse(&shown).is_none());
+        for unit_tag in [
+            "t1.a1.s2",
+            "t1.a1.e3.c0.r1",
+            "t1.a1.e3.j0.r1",
+            "t1.a1.e3.n1",
+        ] {
             assert!(OwnerJobTag::parse(unit_tag).is_none(), "{unit_tag}");
         }
         let held = OwnerJobTag {

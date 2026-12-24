@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use jobs::Ended;
 use serde::{Deserialize, Serialize};
 
@@ -114,14 +114,23 @@ impl Ran {
 
 impl Cx<'_> {
     pub fn run(&mut self, workspace: &Workspace, run: Run) -> Result<Ran, Stop> {
+        self.run_leaving_out(workspace, run, &|_, _| SignedDuration::ZERO)
+    }
+
+    pub fn run_leaving_out(
+        &mut self,
+        workspace: &Workspace,
+        run: Run,
+        no_working_time: &dyn Fn(Timestamp, Timestamp) -> SignedDuration,
+    ) -> Result<Ran, Stop> {
         self.step("run", &run, |cx, in_flight| {
             let github = cx.settings.gh.for_job(&run);
             let job = cx.run_job(in_flight.seq, workspace, &run, None, github.as_ref())?;
-            let waited = cx.wait(job.id, run.time_limit, None)?;
+            let waited = cx.wait_leaving_out(job.id, run.time_limit, None, no_working_time)?;
             let ran = ran_of(&run, &waited);
             cx.log_ran(&ran);
             if let Some(gh) = github {
-                gh.job_ended(&waited.job, waited.timed_out.then_some(run.time_limit))?;
+                gh.job_ended(&waited.job, waited.timed_out().then_some(run.time_limit))?;
             }
             Ok(ran)
         })
@@ -148,6 +157,7 @@ impl Cx<'_> {
                 memory_max: run.memory_max,
                 memory_needed: run.memory_needed,
                 slots: run.slots.clone(),
+                merge_check: false,
             },
             time_limit,
             github,
@@ -179,7 +189,7 @@ fn ran_of(run: &Run, waited: &Waited) -> Ran {
     );
     Ran {
         name: run.name.clone(),
-        how: HowItRan::of(&ended, waited.timed_out, run.time_limit),
+        how: HowItRan::of(&ended, waited.timed_out(), run.time_limit),
         output: waited.job.spec.output.clone(),
         ms: run_ms(&waited.job),
         job: waited.job.id.0,

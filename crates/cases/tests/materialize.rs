@@ -40,6 +40,7 @@ fn ask(prompt: &str) -> Ask {
         slots: Vec::new(),
         may_run: Vec::new(),
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -186,7 +187,12 @@ impl Fixture {
             named_workers: Default::default(),
             repo: Repo::new(&self.root),
             state_dir: self.state_dir.clone(),
-            settings: Settings::new("lane", Vec::new(), os::Build::of(BUILD)),
+            settings: Settings::new(
+                "lane",
+                Vec::new(),
+                os::Build::of(BUILD),
+                lane::Gh::on(lane::VirtualClock::new(now())),
+            ),
             passed_env: BTreeMap::new(),
             prepare: None,
             watched: lane::Watched::default(),
@@ -439,6 +445,55 @@ fn a_case_holds_the_files_as_journaled_and_a_repository_at_the_base_without_the_
         .filter(|name| name.starts_with(".case-"))
         .collect();
     assert_eq!(leftovers, Vec::<String>::new());
+}
+
+#[test]
+fn what_a_case_also_tells_ends_the_issues_body_and_changes_the_assignment_of_its_fingerprint() {
+    let fixture = Fixture::new();
+    let issue = json!({"number": 7, "title": "Greet", "body": "Greet the world.\n"}).to_string();
+    let gathered = [("assignment.json", issue.as_str()), ("rules.md", RULES)];
+    fixture.works(&fixture.claims(None), &gathered);
+    let landed = fixture.lands();
+    fixture.describes(1, &fixture.base, &landed);
+    let untold = fixture.records();
+    fixture.rewrites_manifest(|text| format!("also_told = \"The file is `hail.txt`.\"\n{text}"));
+    let refused = fixture.refused();
+    assert!(refused.contains("differs in its assignment"), "{refused}");
+    assert_ne!(fixture.records(), untold);
+
+    let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+    let files = content_of(&made.at.join(ASSIGNMENT_DIR));
+    assert_eq!(files["rules.md"], RULES.as_bytes());
+    let told: Value = serde_json::from_slice(&files["assignment.json"]).unwrap();
+    assert_eq!(told["number"], 7);
+    let body = told["body"].as_str().unwrap();
+    assert!(body.starts_with("Greet the world.\n\n## "), "{body}");
+    assert!(body.ends_with("\n\nThe file is `hail.txt`.\n"), "{body}");
+
+    let (from, elsewhere) = (fixture.packs(), fixture.empty_state());
+    materialize_from(&fixture.root, &elsewhere, ID, &from, Use::Development).unwrap();
+    fixture.rewrites_manifest(|text| text.replace("hail.txt", "ahoy.txt"));
+    let stale = fixture.refuses_carried(&elsewhere, &from);
+    assert!(stale.contains("does not end with that text"), "{stale}");
+    fixture.rewrites_manifest(|text| text.replace("also_told", "# also_told"));
+    let stale = fixture.refuses_carried(&elsewhere, &from);
+    assert!(stale.contains("no longer has"), "{stale}");
+}
+
+#[test]
+fn a_case_that_also_tells_nothing_or_has_no_issue_to_add_it_to_is_refused() {
+    for (gathered, told, why) in [
+        ("assignment.json", " ", "its also_told is empty"),
+        ("issue.json", "Call it hail.", "gathered no assignment.json"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.works(&fixture.claims(None), &[(gathered, "{}")]);
+        let landed = fixture.lands();
+        fixture.describes(1, &fixture.base, &landed);
+        fixture.rewrites_manifest(|text| format!("also_told = \"{told}\"\n{text}"));
+        let refused = fixture.refused();
+        assert!(refused.contains(why), "{refused}");
+    }
 }
 
 #[test]
@@ -1199,4 +1254,66 @@ fn packing_refuses_a_drifted_or_held_out_case_and_a_directory_with_something_in_
     fixture.holds_out_the_case();
     assert!(refused().contains("is held out"));
     assert!(!out.exists());
+}
+
+#[test]
+fn an_attempt_whose_worker_was_given_pictures_is_refused_since_a_case_holds_text_only() {
+    let fixture = Fixture::new();
+    fixture.works(&fixture.claims(None), &[("issue.json", "{}")]);
+    fixture.describes(1, &fixture.base, &fixture.lands());
+    fixture.sql(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES (1, 1, 90, 'gather_pictures', '{\"pictures\":[]}', 0)",
+    );
+    let said = fixture.refused();
+    assert!(said.contains("was given pictures"), "{said}");
+}
+
+#[test]
+fn a_recorded_case_keeps_the_later_gathers_its_fingerprint_covers_and_an_unrecorded_one_has_none() {
+    let fixture = Fixture::sealed(&CONTENT);
+    let unrecorded = fixture.manifest();
+    fixture
+        .sql("UPDATE effect SET input = json_remove(input, '$.read_first') WHERE kind = 'session'");
+    record(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+    fixture.sql(
+        "UPDATE effect SET seq = seq + 100 WHERE kind = 'gather' AND json_extract(input, '$.name') = 'rules.md'",
+    );
+    let held = || {
+        let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Development).unwrap();
+        let names: Vec<String> = content_of(&made.at.join(ASSIGNMENT_DIR))
+            .into_keys()
+            .collect();
+        std::fs::remove_dir_all(made.at).unwrap();
+        names
+    };
+    assert_eq!(held(), ["issue.json", "rules.md"]);
+
+    fixture.rewrites_manifest(|_| unrecorded);
+    assert_eq!(held(), ["issue.json"]);
+}
+
+#[test]
+fn recording_a_case_again_takes_out_the_later_gathers_its_old_fingerprint_covers() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture
+        .sql("UPDATE effect SET input = json_remove(input, '$.read_first') WHERE kind = 'session'");
+    let with_the_later_file = fixture.records();
+    fixture.sql(
+        "UPDATE effect SET seq = seq + 100 WHERE kind = 'gather' AND json_extract(input, '$.name') = 'rules.md'",
+    );
+    let held = || -> Vec<String> {
+        content_of(&fixture.case().join(ASSIGNMENT_DIR))
+            .into_keys()
+            .collect()
+    };
+    assert_eq!(fixture.compares(), with_the_later_file);
+    assert_eq!(held(), ["issue.json", "rules.md"]);
+
+    let without = fixture.records();
+    assert_ne!(without, with_the_later_file);
+    assert_eq!(held(), ["issue.json"]);
+    assert!(!fixture.manifest().contains(&with_the_later_file));
+    assert_eq!(fixture.compares(), without);
+    assert_eq!(held(), ["issue.json"]);
 }

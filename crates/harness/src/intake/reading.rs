@@ -1,3 +1,5 @@
+mod grade;
+
 use serde::{Deserialize, Serialize};
 
 use super::Assignment;
@@ -5,7 +7,13 @@ use super::assignment::{Comment, LinkedIssue, LinkedIssues, Reason, parse};
 use super::voice::Voice;
 use crate::NO_NEW_FAILURES;
 use crate::arm::{Arm, fill};
+use crate::chosen_tests;
 use crate::red_base::RedBase;
+
+pub use grade::{GRADE_FORMAT, Grade, Verdict};
+
+pub const PARTS: [&str; 5] = ["outcome", "scope.in", "scope.out", "decisions", "proof"];
+const TITLE: &str = "The issue's title";
 
 pub const ANSWER_FORMAT: &str = r#"Answer with one JSON object and nothing else. Give every key. `proof` and `scope.in` name at least one thing each. `scope.out` and `decisions` may be [], which says that nothing is ruled out and that no decision is open. `whose` is "owner" for a decision the owner must make and "worker" for one left to whoever does the work.
 {
@@ -20,7 +28,7 @@ pub const ANSWER_FORMAT: &str = r#"Answer with one JSON object and nothing else.
   "proof": ["something that would show the work is done"]
 }"#;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reading {
     pub outcome: String,
     pub scope: Scope,
@@ -28,7 +36,7 @@ pub struct Reading {
     pub proof: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     #[serde(rename = "in")]
     pub inside: Vec<String>,
@@ -48,6 +56,15 @@ pub struct Decision {
 pub enum Decider {
     Owner,
     Worker,
+}
+
+impl Decider {
+    fn name(self) -> &'static str {
+        match self {
+            Decider::Owner => "owner",
+            Decider::Worker => "worker",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,6 +111,19 @@ impl Reading {
         }
     }
 
+    fn parts(&self) -> impl Iterator<Item = (&'static str, Vec<&str>)> {
+        let decisions = self.decisions.iter();
+        PARTS.into_iter().zip([
+            vec![self.outcome.as_str()],
+            borrowed(&self.scope.inside),
+            borrowed(&self.scope.outside),
+            decisions
+                .flat_map(|decision| [decision.question.as_str(), decision.whose.name()])
+                .collect(),
+            borrowed(&self.proof),
+        ])
+    }
+
     fn says_too_little(&self) -> Vec<String> {
         let mut refusals = Vec::new();
         for (part, items) in [("scope.in", &self.scope.inside), ("proof", &self.proof)] {
@@ -103,14 +133,8 @@ impl Reading {
                 ));
             }
         }
-        let questions = self.decisions.iter().map(|decision| &decision.question);
-        let texts = std::iter::once(("outcome", &self.outcome))
-            .chain(self.scope.inside.iter().map(|text| ("scope.in", text)))
-            .chain(self.scope.outside.iter().map(|text| ("scope.out", text)))
-            .chain(questions.map(|text| ("decisions", text)))
-            .chain(self.proof.iter().map(|text| ("proof", text)));
-        for (part, text) in texts {
-            if text.trim().is_empty() {
+        for (part, texts) in self.parts() {
+            for _ in texts.iter().filter(|text| text.trim().is_empty()) {
                 refusals.push(format!(
                     "the answer's `{part}` holds a blank text: write it, or drop it from its list"
                 ));
@@ -118,6 +142,10 @@ impl Reading {
         }
         refusals
     }
+}
+
+fn borrowed(texts: &[String]) -> Vec<&str> {
+    texts.iter().map(String::as_str).collect()
 }
 
 fn given<T: Default>(part: Option<T>, name: &str, refusals: &mut Vec<String>) -> T {
@@ -167,6 +195,7 @@ impl Reference {
             comments_left_out,
             linked_issues_left_out,
             red_base,
+            checked_by,
         } = assignment;
         let task = fill(arm.wording.work, &[("issue", &at), ("feedback", "")]);
         let frame = fill(arm.wording.prompt, &[("rules", ""), ("task", &task)]);
@@ -179,7 +208,7 @@ impl Reference {
                     or_none(labels.join(", "))
                 ),
             ),
-            part("The issue's title", title),
+            part(TITLE, title),
             part(format!("The issue's body, by {}", who(*body_voice)), body),
         ];
         parts.extend(comments.iter().map(Part::of_comment));
@@ -206,6 +235,12 @@ impl Reference {
             ),
         ]);
         parts.extend(Part::of_red_base(red_base));
+        parts.extend((!checked_by.is_whole()).then(|| {
+            part(
+                "How this unit is checked before it is handed over",
+                chosen_tests::HOW,
+            )
+        }));
         parts.extend([
             part("The ground rules every session is given", arm.rules.text()),
             part("The task every session is given", frame.trim()),
@@ -219,6 +254,12 @@ impl Reference {
             .map(|part| format!("## {}\n\n{}\n", part.source, quoted(&part.text)))
             .collect::<Vec<String>>()
             .join("\n")
+    }
+
+    pub fn title_in(rendered: &str) -> Option<&str> {
+        rendered
+            .split_once(&format!("## {TITLE}\n\n> "))
+            .and_then(|(_, rest)| rest.lines().next())
     }
 }
 

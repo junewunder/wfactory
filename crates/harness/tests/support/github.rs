@@ -7,9 +7,9 @@ use super::{EDITED, World, answers, git, issue, succeeds};
 
 const REPO: &str = "o/r";
 const READY: &str = "wf-ready";
+const ISSUE: u64 = 42;
+const ASKED_AT: &str = "2026-02-03T04:05:06Z";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
-const GH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../lane/tests/support/gh.sh");
-const PIECES_GH: &str = include_str!("pieces_gh.py");
 
 pub struct GitHub {
     pub world: World,
@@ -20,12 +20,18 @@ impl GitHub {
         Self::with_issue(issue())
     }
 
+    pub fn with_a_ready_issue_on_real_systemd() -> GitHub {
+        Self::with_issue_in(World::on_real_systemd(), issue())
+    }
+
     pub fn with_issue(asked: Value) -> GitHub {
-        let github = GitHub {
-            world: World::new(),
-        };
+        Self::with_issue_in(World::new(), asked)
+    }
+
+    fn with_issue_in(world: World, asked: Value) -> GitHub {
+        let github = GitHub { world };
         github.remembers_a_small_stack_gate();
-        github.sees_no_other_factorys_jobs();
+        github.keeps_no_memory_back();
         github.answers_ssh();
         github.answers_gh(asked);
         github.world.installs("claude", &github.world.worker());
@@ -35,14 +41,22 @@ impl GitHub {
     fn remembers_a_small_stack_gate(&self) {
         let world = &self.world;
         world.installs("cargo", "exit 0");
-        succeeds(world.usual(&["job", "start", "--", "cargo", "--locked", "xtask", "check"]));
-        succeeds(world.usual(&["job", "wait", "1"]));
-        let job = answers(world.usual(&["--json", "job", "show", "1"]));
+        for verb in ["check", "quick"] {
+            self.remembers_the_memory_of(&["cargo", "--locked", "xtask", verb]);
+        }
+        world.installs("cargo", &world.gate());
+    }
+
+    fn remembers_the_memory_of(&self, argv: &[&str]) {
+        let world = &self.world;
+        let start = [&["--json", "job", "start", "--"], argv].concat();
+        let id = answers(world.usual(&start))["id"].to_string();
+        let waited = world.usual(&["job", "wait", &id]).output().unwrap();
+        let job = answers(world.usual(&["--json", "job", "show", &id]));
         assert!(
             job.to_string().contains(r#""memory_peak":"#),
-            "with no peak on record the stack gate waits for the 8 GiB it declares: {job:#}"
+            "with no peak on record the next {argv:?} waits for the 8 GiB it declares: {waited:?}: {job:#}"
         );
-        world.installs("cargo", &world.gate());
     }
 
     pub fn main_holds_a_test(&self, name: &str, wants: &str) {
@@ -89,14 +103,11 @@ exit $status"#
         let world = &self.world;
         let base = git(&world.repo(), &["rev-parse", "main"]);
         let tables_in = lane::gathered_dir(&self.work_tree()).display().to_string();
-        for (job, proof) in [("2", "new-tests"), ("3", "base-tests")] {
-            let mut start = world.usual(&["job", "start", "--"]);
-            start
-                .args([env!("CARGO_BIN_EXE_wfactory"), "proof", proof])
-                .args(["--base", &base, "--table-in", &tables_in, "--"])
-                .args(["cargo", "test", "--workspace", "--no-fail-fast"]);
-            succeeds(start);
-            world.usual(&["job", "wait", job]).output().unwrap();
+        for proof in ["new-tests", "base-tests"] {
+            let proves = [env!("CARGO_BIN_EXE_wfactory"), "proof", proof];
+            let on = ["--base", &base, "--table-in", &tables_in, "--"];
+            let tests = ["cargo", "test", "--workspace", "--no-fail-fast"];
+            self.remembers_the_memory_of(&[&proves[..], &on, &tests].concat());
         }
         world.once_a_review_finds_something(&format!(
             r#"reviewed=$(git rev-parse HEAD)
@@ -129,19 +140,8 @@ exit $status"#
         );
     }
 
-    fn sees_no_other_factorys_jobs(&self) {
+    fn keeps_no_memory_back(&self) {
         let world = &self.world;
-        let systemctl = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join("systemctl"))
-            .find(|program| program.is_file())
-            .expect("systemctl is on the PATH");
-        world.installs(
-            "systemctl",
-            &format!(
-                "for asked; do :; done\nif [ \"$asked\" = 'wf-*.service' ]; then exit 0; fi\nexec '{}' \"$@\"",
-                systemctl.display()
-            ),
-        );
         std::fs::create_dir_all(world.at("config/wf")).unwrap();
         std::fs::write(world.at("config/wf/machine.toml"), "memory_reserve = 0\n").unwrap();
     }
@@ -192,7 +192,9 @@ exit 1"#,
         std::fs::create_dir_all(state.join("pr")).unwrap();
         let pieces = world.at("pieces");
         std::fs::create_dir_all(&pieces).unwrap();
-        os::write_program(pieces.join("gh"), PIECES_GH).unwrap();
+        test_github::install_issue_api(&pieces.join("gh"), &pieces).unwrap();
+        let fake = world.at("fake-gh");
+        test_github::install(&fake, &state, &world.at("origin.git")).unwrap();
         world.installs(
             "gh",
             &format!(
@@ -202,16 +204,17 @@ case "$*" in *" repos/{REPO}/issues"*)
   case "$*" in *POST*/blocked_by*)
     if [ -f '{pieces}/holds' ]; then
       touch '{pieces}/filed'
-      while [ -f '{pieces}/holds' ]; do sleep 0.1; done
+      holds='{pieces}/holds'
+      {let_go}
     fi ;;
   esac
   exit 0 ;;
 esac
-FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
+exec '{fake}' "$@""#,
                 world.records("gh $*"),
-                state.display(),
-                world.at("origin.git").display(),
+                fake = fake.display(),
                 pieces = pieces.display(),
+                let_go = test_services::wait_in_sh!(until r#"[ ! -f "$holds" ]"#, "the test to let the filing go on"),
             ),
         );
         std::fs::write(state.join("viewer"), OWNER).unwrap();
@@ -231,15 +234,30 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
         record["author"] = owner.clone();
         record["editor"] = Value::Null;
         record["lastEditedAt"] = Value::Null;
+        let mut listed = asked.clone();
+        listed["createdAt"] = json!(ASKED_AT);
         let graph = json!({"data": {"viewer": owner, "repository": {"i42": record}}}).to_string();
         for (file, text) in [
-            ("issues", &json!([asked]).to_string()),
+            ("issues", &json!([listed]).to_string()),
             ("issue_text", &asked.to_string()),
             ("listing", &graph),
             ("fresh", &graph),
         ] {
             std::fs::write(state.join(file), text).unwrap();
         }
+    }
+
+    pub fn renders_the_issue(&self, html: &str) {
+        let rendered = json!([{
+            "id": 42,
+            "node_id": "I_wf_42",
+            "number": 42,
+            "title": "Say hello",
+            "body": "",
+            "by": "keeper",
+            "body_html": html,
+        }]);
+        std::fs::write(self.world.at("pieces/issues"), rendered.to_string()).unwrap();
     }
 
     pub fn runs(&self, args: &[&str]) -> Command {
@@ -290,10 +308,75 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
         succeeds(self.runs(&["lane", "--name", "t", "--once"]));
     }
 
+    pub fn the_stack_lander_finds_nothing_to_land(&self) {
+        succeeds(self.runs(&["stack-lander", "--once"]));
+    }
+
     pub fn lands_what_is_finished(&self) {
         succeeds(self.runs(&["stack-lander", "--once"]));
         succeeds(self.runs(&["schedule", "run", "probes"]));
         succeeds(self.runs(&["lane", "--name", "t", "--until-empty"]));
+    }
+
+    pub fn sessions_ask_their_server(&self, messages: &[Value], then: &str) {
+        let asks = self.asks_a_server(messages, "messages", "answers");
+        self.world.workers_edit_by(&format!("{asks}\n{then}"));
+    }
+
+    pub fn reviews_ask_their_server(&self, messages: &[Value]) {
+        let asks = self.asks_a_server(messages, "review-messages", "review-answers");
+        self.world.reviews_first(&asks);
+    }
+
+    fn asks_a_server(&self, messages: &[Value], asked: &str, answered: &str) -> String {
+        let world = &self.world;
+        let lines: String = messages
+            .iter()
+            .map(|message| format!("{message}\n"))
+            .collect();
+        std::fs::write(world.at(asked), lines).unwrap();
+        format!(
+            r#"wf=$(eval "set -- $WF_SUBMIT"; echo "$1")
+"$wf" mcp < '{}' > '{}'"#,
+            world.at(asked).display(),
+            world.at(answered).display(),
+        )
+    }
+
+    pub fn answers_of_their_server(&self) -> Vec<Value> {
+        self.answers_in("answers")
+    }
+
+    pub fn answers_of_the_reviews_server(&self) -> Vec<Value> {
+        self.answers_in("review-answers")
+    }
+
+    fn answers_in(&self, name: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.world.at(name))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    pub fn issues_filed_by_command(&self) -> Vec<Value> {
+        let held = std::fs::read(self.world.at("gh/issues")).unwrap();
+        let mut issues: Vec<Value> = serde_json::from_slice(&held).unwrap();
+        issues.retain(|issue| issue["number"] != ISSUE);
+        issues
+    }
+
+    pub fn writes_to_issues(&self) -> Vec<String> {
+        self.world
+            .gh_calls()
+            .into_iter()
+            .filter(|call| {
+                call.starts_with("issue ")
+                    && !call.starts_with("issue view ")
+                    && !call.starts_with("issue list ")
+                    || call.contains("POST repos/o/r/issues")
+            })
+            .collect()
     }
 
     pub fn pieces(&self, name: &str) -> Value {
@@ -312,6 +395,25 @@ FAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{GH}' "$@""#,
 
     pub fn tip_of_main(&self) -> String {
         git(&self.world.at("origin.git"), &["rev-parse", "main"])
+    }
+
+    pub fn another_change_lands(&self) {
+        let elsewhere = self.world.at("elsewhere");
+        let origin = self.world.at("origin.git");
+        git(
+            &self.world.at(""),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(elsewhere.join("another.txt"), "x").unwrap();
+        git(&elsewhere, &["add", "-A"]);
+        git(&elsewhere, &["commit", "-q", "-m", "another change"]);
+        let elsewhere = elsewhere.to_str().unwrap();
+        git(&origin, &["fetch", "-q", elsewhere, "HEAD:main"]);
     }
 
     pub fn greeting_on_main(&self) -> Option<String> {
@@ -347,6 +449,15 @@ pub fn greeting_test(name: &str, wants: &str) -> String {
         wants => format!("assert!(greeting().contains(\"{wants}\"));"),
     };
     format!("#[test]\nfn {name}() {{ {asserts} }}\n")
+}
+
+pub fn tools_in(listed: &Value) -> Vec<String> {
+    listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn step_of(call: &str) -> Option<&'static str> {

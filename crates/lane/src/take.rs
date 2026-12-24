@@ -60,6 +60,7 @@ pub struct LaneKind {
     take: TakeFn,
     issues: Option<crate::IssueQueue>,
     takes_only_queued_units: bool,
+    unit_kinds: Option<Vec<String>>,
 }
 
 impl LaneKind {
@@ -72,12 +73,14 @@ impl LaneKind {
             take: Arc::new(take),
             issues: None,
             takes_only_queued_units: false,
+            unit_kinds: None,
         }
     }
 
     pub fn issues(name: &str, queue: crate::IssueQueue) -> LaneKind {
         let mut lane = Self::new(name, move |take| queue.take(take));
         lane.issues = Some(queue);
+        lane.unit_kinds = Some(vec![queue.kind.to_owned()]);
         lane
     }
 
@@ -124,11 +127,12 @@ impl LaneKind {
         }
     }
 
-    pub fn queued(name: &str, kind: &str) -> LaneKind {
-        let kind = kind.to_owned();
+    pub fn queued(name: &str, kinds: &[&str]) -> LaneKind {
+        let kinds: Vec<String> = kinds.iter().map(|&kind| kind.to_owned()).collect();
         LaneKind {
             takes_only_queued_units: true,
-            ..LaneKind::new(name, move |take| take.queued_of_kind(&kind))
+            unit_kinds: Some(kinds.clone()),
+            ..LaneKind::new(name, move |take| take.queued_of_kinds(&kinds))
         }
     }
 
@@ -136,8 +140,16 @@ impl LaneKind {
         self.takes_only_queued_units || self.issues.is_some()
     }
 
+    pub(crate) fn takes_only_queued_units(&self) -> bool {
+        self.takes_only_queued_units
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn unit_kinds(&self) -> Option<&[String]> {
+        self.unit_kinds.as_deref()
     }
 
     pub fn issue_queue(&self) -> Option<crate::IssueQueue> {
@@ -181,6 +193,7 @@ pub struct Take<'a> {
     pub(crate) max_attempts: u32,
     pub(crate) queue_cap: u32,
     pub(crate) too_long: Vec<String>,
+    pub(crate) among: Option<&'a [tracker::UnitId]>,
     pub(crate) repo: &'a Repo,
     pub(crate) git_limit: Duration,
     pub(crate) gh: &'a Gh,
@@ -198,14 +211,14 @@ impl<'a> Take<'a> {
         self.queued_under(kind, None)
     }
 
-    pub fn queued_of_kind(&mut self, kind: &str) -> Result<Took, TakeFailed> {
-        self.queued_under(&LabelFilter::default(), Some(kind))
+    pub fn queued_of_kinds(&mut self, kinds: &[String]) -> Result<Took, TakeFailed> {
+        self.queued_under(&LabelFilter::default(), Some(kinds))
     }
 
     fn queued_under(
         &mut self,
         labels: &LabelFilter,
-        kind: Option<&str>,
+        kinds: Option<&[String]>,
     ) -> Result<Took, TakeFailed> {
         if self.only_key.is_some() {
             return Ok(Took::Nothing(Wait::Empty));
@@ -218,8 +231,14 @@ impl<'a> Take<'a> {
         let unfenced = Tracker::new(self.store)
             .with_labels(labels.clone())
             .with_too_long(self.too_long.clone())
-            .with_only_kind(kind)
+            .with_only_units(self.among)
+            .with_only_kinds(kinds)
             .queued_unfenced(GITHUB_KEY_PREFIX, self.now)?;
+        if !unfenced.is_empty()
+            && let Some(full) = self.landing_queue_full()?
+        {
+            return Ok(Took::Nothing(full));
+        }
         for unit in &unfenced {
             match take_queued_issue(self, unit) {
                 Ok(Some(took)) => return Ok(took),
@@ -250,8 +269,9 @@ impl<'a> Take<'a> {
             .with_queue_cap(self.queue_cap)
             .with_labels(labels)
             .with_too_long(self.too_long.clone())
+            .with_only_units(self.among)
             .with_fenced_keys(GITHUB_KEY_PREFIX)
-            .with_only_kind(kind)
+            .with_only_kinds(kinds)
             .claim(self.holder, self.ttl, self.now)
             .map(Took::from)
             .map_err(TakeFailed::from)
@@ -273,12 +293,23 @@ impl<'a> Take<'a> {
             .map_err(TakeFailed::from)
     }
 
+    pub(crate) fn landing_queue_full(&mut self) -> Result<Option<Wait>, tracker::Error> {
+        let now = self.now;
+        self.tracker().landing_queue_full(now)
+    }
+
     pub(crate) fn tracker(&mut self) -> Tracker<'_> {
         Tracker::new(self.store)
             .with_max_attempts(self.max_attempts)
             .with_queue_cap(self.queue_cap)
             .with_labels(self.labels.clone())
             .with_too_long(self.too_long.clone())
+            .with_only_units(self.among)
+    }
+
+    pub(crate) fn may_claim(&self, unit: Option<tracker::UnitId>) -> bool {
+        self.among
+            .is_none_or(|among| unit.is_some_and(|unit| among.contains(&unit)))
     }
 
     pub(crate) fn site(&self) -> Site<'a> {
@@ -374,6 +405,7 @@ pub fn take_by_key(
             max_attempts: by_key.max_attempts,
             queue_cap: u32::MAX,
             too_long: Vec::new(),
+            among: None,
             repo: by_key.repo,
             git_limit: by_key.git_limit,
             gh: by_key.gh,

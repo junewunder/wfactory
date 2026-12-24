@@ -293,7 +293,7 @@ fn a_gates_message_groups_whatever_paths_numbers_and_quoted_text_it_holds() {
         )
     };
     let mut journal = Journal::of_units(2);
-    journal.fails(1, &long("docs/decisions.md", "An issue's end", 164));
+    journal.fails(1, &long("docs/harness.md", "An issue's end", 164));
     journal.fails(2, &long("AGENTS.md", "It's \\\"one\\\"", 121));
     assert_eq!(
         journal.rows(),
@@ -315,6 +315,18 @@ fn a_gates_message_groups_whatever_paths_numbers_and_quoted_text_it_holds() {
     assert_eq!(
         titles("error: v2 of 'a b' took 2.36s at abc1234, see https://a.test/x/1 and it's x86\n"),
         ["gate: error: v2 of <text> took <n> at <n>, see <path> and it's x86"]
+    );
+}
+
+#[test]
+fn a_failed_lint_counts_under_its_own_message_and_not_under_the_hint_after_it() {
+    let sample = include_str!("../../../xtask/src/failed_lint.txt");
+    assert_eq!(
+        titles(sample),
+        [
+            "gate: docs lint: <path> is <n> words, over the <n> it may hold: it is read on every turn. Turn a rule into a check to make room."
+        ],
+        "the gate must end its error with a blank line before it says anything else: see told in xtask/src/main.rs"
     );
 }
 

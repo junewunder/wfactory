@@ -2,16 +2,43 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
-use wf::{Hand, UnitId, Value, json};
+use wf::{Factory, Hand, UnitId, Value, clap, json};
 
 use crate::guide::Guide;
-use crate::{arm, offered};
+use crate::{offered, second_arm};
 
 pub const TOOLS: [&str; 2] = ["Edit", "Write"];
+pub const COMMAND: &str = "guide-on-edit";
 pub const DELIVERED: &str = "guide.delivered";
 
+pub fn register(factory: Factory) -> Factory {
+    factory.command(
+        clap::Command::new(COMMAND)
+            .about("Answer Claude Code's PostToolUse hook in a lane's session: print the guide its arm gives at the first edit under the guide's paths")
+            .hide(true),
+        |_, hand| match hook_input(std::io::stdin()) {
+            Some(HookInput::PostToolUse(edited)) => deliver(hand, &edited),
+            None => Ok(()),
+        },
+    )
+}
+
+pub fn hook() -> String {
+    format!(r#"eval "set -- $WF_SUBMIT"; exec "$1" {COMMAND} --quiet"#)
+}
+
+fn hook_input(input: impl std::io::Read) -> Option<HookInput> {
+    serde_json::from_reader(input).ok()
+}
+
 #[derive(Deserialize)]
-pub struct Edited {
+#[serde(tag = "hook_event_name")]
+enum HookInput {
+    PostToolUse(Edited),
+}
+
+#[derive(Deserialize)]
+struct Edited {
     session_id: String,
     tool_name: String,
     tool_input: File,
@@ -22,11 +49,14 @@ struct File {
     file_path: PathBuf,
 }
 
-pub fn deliver(hand: &mut Hand<'_>, edited: &Edited) -> anyhow::Result<()> {
+fn deliver(hand: &mut Hand<'_>, edited: &Edited) -> anyhow::Result<()> {
     if !TOOLS.contains(&edited.tool_name.as_str()) {
         return Ok(());
     }
-    let Some(session) = offered::session(hand.state_dir())? else {
+    let Some(effect) = effect_of_this_process() else {
+        return Ok(());
+    };
+    let Some(session) = offered::session(hand.state_dir(), effect)? else {
         return Ok(());
     };
     let Some(path) = hand
@@ -37,7 +67,8 @@ pub fn deliver(hand: &mut Hand<'_>, edited: &Edited) -> anyhow::Result<()> {
         return Ok(());
     };
     let (unit, _) = hand.tracker().show(UnitId(session.unit))?;
-    let arm = arm::named_by(&unit)?.map_err(|unknown| anyhow::anyhow!(unknown.in_a_payload()))?;
+    let arm = second_arm::arm_of(hand.state_dir(), &unit)?
+        .map_err(|unknown| anyhow::anyhow!(unknown.in_a_payload()))?;
     let called_for: Vec<&Guide> = arm.guides.on_edit_of(&path).collect();
     if called_for.is_empty() {
         return Ok(());
@@ -65,6 +96,10 @@ pub fn deliver(hand: &mut Hand<'_>, edited: &Edited) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+fn effect_of_this_process() -> Option<i64> {
+    std::env::var(lane::WF_EFFECT).ok()?.parse().ok()
 }
 
 fn answer(guides: &[&Guide]) -> Value {
@@ -102,6 +137,20 @@ fn delivered_to(state_dir: &Path, session: &str) -> anyhow::Result<Vec<String>> 
 mod tests {
     use super::*;
     use crate::guide::{Guides, Moment};
+
+    #[test]
+    fn input_that_is_no_finished_edit_is_not_read() {
+        for input in [
+            "",
+            "{",
+            "[]",
+            r#"{"hook_event_name":"PreToolUse","tool_input":{"file_path":"a"}}"#,
+            r#"{"hook_event_name":"PostToolUse","session_id":"s","tool_name":"Bash","tool_input":{"command":"a"}}"#,
+            r#"{"hook_event_name":"Stop","session_id":"s"}"#,
+        ] {
+            assert!(hook_input(input.as_bytes()).is_none(), "{input:?}");
+        }
+    }
 
     #[test]
     fn a_guide_reads_the_same_on_edit_as_up_front() {

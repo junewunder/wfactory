@@ -1,0 +1,201 @@
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+
+use super::Factory;
+use crate::cli::{Global, StatusArgs};
+use crate::commands::open_store;
+use crate::output::Output;
+use crate::status::{AsksBriefly, Look, OUTSIDE_LIMIT, part};
+
+impl Factory {
+    pub(super) fn answers_status(
+        &self,
+        args: &StatusArgs,
+        global: &Global,
+    ) -> anyhow::Result<ExitCode> {
+        let began = os::call_began();
+        let state_dir = crate::logging::state_dir_in_time(global.state_dir.as_deref())?;
+        let found_in = began.elapsed();
+        crate::run_in(&state_dir, global, "status", |state_dir, clock, out| {
+            tracing::debug!(
+                name: "status.state_dir_found",
+                took_ms = u64::try_from(found_in.as_millis()).unwrap_or(u64::MAX),
+                "status.state_dir_found"
+            );
+            self.status(args, began, state_dir, clock, out)
+        })
+    }
+
+    fn status(
+        &self,
+        args: &StatusArgs,
+        began: Instant,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        std::fs::create_dir_all(state_dir)?;
+        let now = clock();
+        let mut look = self.looks_outside(began, OUTSIDE_LIMIT);
+        let mut store = part("open_the_store", || open_store(state_dir, now))?;
+        let systemd = crate::up::systemd().with_read_limits(crate::status::SERVICE_READS);
+        let os = AsksBriefly::of(&systemd);
+        let since = args
+            .since
+            .map(|since| since.at(now, &jiff::tz::TimeZone::system()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?
+            .or_else(|| {
+                args.page
+                    .as_ref()
+                    .map(|_| now - crate::status::LANDED_ON_THE_PAGE)
+            });
+        let build = part("build", || os::Build::running().ok());
+        let mut shown = crate::status::status(
+            &mut store,
+            &os,
+            now,
+            since,
+            &crate::status::Landers {
+                branch: &self.branch,
+                scopes: self.scoped.as_ref(),
+            },
+            build.as_ref(),
+        )?;
+        shown.disk_usage = Some(part("disk_usage", || {
+            if args.disk {
+                crate::disk_usage::DiskUsage::measured_now(&mut store, now)
+            } else {
+                Ok(crate::disk_usage::DiskUsage::last(state_dir, now))
+            }
+        })?);
+        shown.waits.keys = part("keys", || {
+            crate::status::keys_written(&mut store, &os, state_dir, now)
+        })?;
+        shown.no_stack_lander = shown
+            .run
+            .as_ref()
+            .is_some_and(|run| self.lacks_a_stack_lander(run));
+        shown.with_github(lane::github_file().as_deref());
+        shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
+        shown.with_plans(
+            self.plans(),
+            lane::usage_file().as_deref(),
+            *self.pause_below,
+        );
+        let sleep_is_masked = || {
+            os.has_time_left()
+                && crate::status::within(crate::status::SERVICE_READS.first_try, || {
+                    os::sleep_is_masked().unwrap_or(false)
+                })
+                .unwrap_or(false)
+        };
+        match part("may_sleep", || {
+            crate::awake::may_sleep(state_dir, shown.members(), sleep_is_masked)
+        }) {
+            Ok(affected) => shown.may_sleep = affected,
+            Err(why) => tracing::warn!(
+                name: "status.may_sleep_unknown",
+                why,
+                "status.may_sleep_unknown"
+            ),
+        }
+        shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
+        let (seen, not_read) = self.queue_seen(look, state_dir, now);
+        shown.not_read = not_read;
+        shown.not_read.extend(os.not_read());
+        for not_read in &shown.not_read {
+            tracing::warn!(
+                name: "status.not_read",
+                part = ?not_read.part,
+                why = not_read.why,
+                shown_from = not_read.shown_from.map(|at| at.to_string()),
+                "status.not_read"
+            );
+        }
+        let queue = part("queue", || crate::status::queue(&mut store, now, &seen))?;
+        shown.with_queue(queue);
+        part("show", || -> anyhow::Result<()> {
+            match &args.page {
+                Some(to) => {
+                    let shows = if args.titles_only {
+                        crate::status::Shows::TitlesOnly
+                    } else {
+                        crate::status::Shows::Everything
+                    };
+                    let zone = jiff::tz::TimeZone::system();
+                    let page =
+                        crate::status::Page::of(&self.name, &shown, &mut store, shows, zone)?;
+                    out.show(&crate::status::write_page(&page, to)?)?;
+                }
+                None => out.show(&shown)?,
+            }
+            Ok(())
+        })?;
+        part("close_the_store", || drop(store));
+        Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn looks_outside(&self, began: Instant, limit: Duration) -> Look {
+        let queues = self.kinds.iter().filter_map(lane::LaneKind::issue_queue);
+        Look::begin(queues, self.gh.clone(), began, limit)
+    }
+
+    pub(super) fn queue_seen(
+        &self,
+        look: Look,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> (crate::status::QueueSeen, Vec<crate::status::NotRead>) {
+        let mut seen = crate::status::QueueSeen {
+            lists_all_work: self.lane_kinds().iter().all(lane::LaneKind::work_is_listed),
+            issue_kinds: self.issue_kinds(),
+            ..crate::status::QueueSeen::default()
+        };
+        match part("held_in_the_log", || {
+            crate::status::held_in_log(state_dir, now)
+        }) {
+            Ok(held) => seen.held = held,
+            Err(why) => seen.unknown.push(why),
+        }
+        let not_read = part("wait_for_git_and_github", || {
+            look.listings(state_dir, now, &mut seen)
+        });
+        (seen, not_read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Factory;
+
+    const PATIENT: std::time::Duration = std::time::Duration::from_secs(120);
+
+    #[test]
+    fn status_knows_all_work_only_when_no_lane_takes_from_a_tracker_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = lane::IssueQueue {
+            repository: |_| Err(String::from("no repository")),
+            label: "ready",
+            kind: "issue",
+            prerequisites: None,
+            holds: None,
+        };
+        let knows = |factory: &Factory| {
+            let look = factory.looks_outside(os::call_began(), PATIENT);
+            let (seen, _) = factory.queue_seen(look, dir.path(), jiff::Timestamp::UNIX_EPOCH);
+            seen.lists_all_work
+        };
+        assert!(knows(&Factory::new("f")));
+        let issues = Factory::new("f").issue_lane("issues", queue);
+        assert!(knows(&issues));
+        let issues = issues.queued_lane("measurements", &["measuring"]);
+        assert!(knows(&issues));
+        assert!(!knows(&issues.lane("board", |_| {
+            Ok(lane::Took::Nothing(tracker::Wait::Empty))
+        })));
+    }
+}

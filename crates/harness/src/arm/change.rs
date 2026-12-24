@@ -1,10 +1,13 @@
-use crate::arm::{Arm, FirstInputs};
+use crate::arm::{Arm, FIX_WITHOUT_FIRST_INPUTS, FirstInputs, PROMPT_WITHOUT_FIRST_INPUTS};
+use crate::chosen_tests::CheckedBy;
 use crate::guide::Moment;
 use crate::plan_first::PlanFirst;
 use crate::retired::{Kind, Retired, refuse};
+use crate::three_plans::ThreePlans;
 use crate::{CLAUDE_MODEL, worker};
 
 const NO_RULE: &str = "no-rule-";
+const NO_RULES: &str = "no-rules";
 const NO_JOB: &str = "no-job-";
 const NO_TOOL: &str = "no-tool-";
 const NO_FIRST_INPUTS: &str = "no-first-inputs";
@@ -13,6 +16,9 @@ const CUE: &str = "cue-";
 const EDIT: &str = "edit-";
 const MODEL: &str = "model-";
 const PLAN_FIRST: &str = "plan-first";
+const THREE_PLANS: &str = "three-plans";
+const CHOSEN_TESTS: &str = "chosen-tests";
+const WHOLE_CHECK: &str = "whole-check";
 
 const GUIDE_FORMS: [(&str, Moment); 3] = [
     (UP_FRONT, Moment::UpFront),
@@ -20,17 +26,20 @@ const GUIDE_FORMS: [(&str, Moment); 3] = [
     (EDIT, Moment::Edit),
 ];
 
-pub const FORMS: &str = "no-rule-RULE, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first";
+pub const FORMS: &str = "no-rule-RULE, no-rules, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first, three-plans, chosen-tests, whole-check";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
     WithoutRule(&'a str),
+    WithoutRules,
     WithoutJob(&'a str),
     WithoutTool(&'a str),
     WithoutFirstInputs,
     Guide { name: &'a str, moment: Moment },
     Model(&'a str),
     PlanFirst,
+    ThreePlans,
+    CheckedBy(CheckedBy),
 }
 
 impl<'a> Change<'a> {
@@ -38,8 +47,20 @@ impl<'a> Change<'a> {
         if written == NO_FIRST_INPUTS {
             return Ok(Change::WithoutFirstInputs);
         }
+        if written == NO_RULES {
+            return Ok(Change::WithoutRules);
+        }
         if written == PLAN_FIRST {
             return Ok(Change::PlanFirst);
+        }
+        if written == THREE_PLANS {
+            return Ok(Change::ThreePlans);
+        }
+        if written == CHOSEN_TESTS {
+            return Ok(Change::CheckedBy(CheckedBy::ChosenTests));
+        }
+        if written == WHOLE_CHECK {
+            return Ok(Change::CheckedBy(CheckedBy::WholeCheck));
         }
         let after = |form: &str| written.strip_prefix(form);
         after(NO_RULE)
@@ -64,6 +85,12 @@ impl<'a> Change<'a> {
                     return Err(format!("it has no rule {id:?}; its rules: {has}"));
                 }
             }
+            Change::WithoutRules => {
+                if arm.rules.are_none() {
+                    return Err("it has no ground rules left to take away".to_owned());
+                }
+                arm.rules.take_all_away();
+            }
             Change::WithoutJob(name) => {
                 refuse(retired, Kind::Job, name)?;
                 let Some(at) = arm.jobs.iter().position(|job| job.name == name) else {
@@ -85,6 +112,9 @@ impl<'a> Change<'a> {
                 let missing = match tool {
                     lane::READ_INPUTS_TOOL if arm.first_inputs.are_none() => Some("first inputs"),
                     lane::START_JOB_TOOL | lane::JOB_TOOL if arm.jobs.is_empty() => Some("jobs"),
+                    lane::NEW_TESTS_TOOL if arm.proves.is_empty() => {
+                        Some("command that runs new tests")
+                    }
                     _ => None,
                 };
                 if let Some(missing) = missing {
@@ -101,6 +131,8 @@ impl<'a> Change<'a> {
                 let FirstInputs { work, fix } = &mut arm.first_inputs;
                 work.clear();
                 fix.clear();
+                arm.wording.prompt = PROMPT_WITHOUT_FIRST_INPUTS;
+                arm.wording.fix = FIX_WITHOUT_FIRST_INPUTS;
             }
             Change::Guide { name, moment } => {
                 refuse(retired, Kind::Guide, name)?;
@@ -128,6 +160,21 @@ impl<'a> Change<'a> {
                 }
                 arm.plan_first = Some(PlanFirst::offered());
             }
+            Change::ThreePlans => {
+                if arm.three_plans.is_some() {
+                    return Err("it already has three agents plan".to_owned());
+                }
+                arm.three_plans = Some(ThreePlans::offered());
+            }
+            Change::CheckedBy(by) => {
+                if arm.names_its_checks.is_some() {
+                    return Err(format!(
+                        "it already says what its work is checked with: name one of {CHOSEN_TESTS} and {WHOLE_CHECK}"
+                    ));
+                }
+                *arm = arm.checked_by(by);
+                arm.names_its_checks = Some(by);
+            }
         }
         Ok(())
     }
@@ -145,16 +192,33 @@ pub fn all_but_models(arm: &Arm) -> Vec<String> {
         .chain(jobs)
         .chain(tools)
         .chain(guides)
-        .chain([NO_FIRST_INPUTS, PLAN_FIRST].map(String::from))
+        .chain(
+            [
+                NO_RULES,
+                NO_FIRST_INPUTS,
+                PLAN_FIRST,
+                THREE_PLANS,
+                CHOSEN_TESTS,
+            ]
+            .map(String::from),
+        )
         .collect()
 }
 
 pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
+    let chooses_its_tests = from.checked_by.is_whole() && to.checked_by == CheckedBy::ChosenTests;
+    let from = &if chooses_its_tests {
+        from.checked_by(CheckedBy::ChosenTests)
+    } else {
+        from.clone()
+    };
+    let takes_all_rules = to.rules.are_none() && !from.rules.are_none();
     let rules = from
         .rules
         .iter()
-        .filter(|rule| to.rules.iter().all(|kept| kept.id != rule.id))
-        .map(|rule| format!("{NO_RULE}{}", rule.id));
+        .filter(|rule| !takes_all_rules && to.rules.iter().all(|kept| kept.id != rule.id))
+        .map(|rule| format!("{NO_RULE}{}", rule.id))
+        .chain(takes_all_rules.then(|| NO_RULES.to_owned()));
     let jobs = from
         .jobs
         .iter()
@@ -178,6 +242,8 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         .then(|| NO_FIRST_INPUTS.to_owned());
     let plan =
         (to.plan_first.is_some() && from.plan_first.is_none()).then(|| PLAN_FIRST.to_owned());
+    let three_plans =
+        (to.three_plans.is_some() && from.three_plans.is_none()).then(|| THREE_PLANS.to_owned());
     let mut written: Vec<String> = rules
         .chain(jobs)
         .chain(tool)
@@ -185,6 +251,8 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         .chain(model)
         .chain(inputs)
         .chain(plan)
+        .chain(three_plans)
+        .chain(chooses_its_tests.then(|| CHOSEN_TESTS.to_owned()))
         .collect();
     written.sort_unstable();
     written

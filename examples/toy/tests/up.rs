@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use test_services::command_in_world;
 use test_services::{OwnedServices, own_services};
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -66,12 +67,14 @@ impl Kept {
 set -eu
 name=$(grep -o 'Implement the function `[a-z_]*`' "$WF_PROMPT_FILE" | head -1 | cut -d'`' -f2)
 touch "{root}/started-$name"
-while [ -e "{root}/hold" ] && [ ! -e "{root}/release-$name" ]; do sleep 0.2; done
+root="{root}"
+{waits}
 cp "{impls}/$name.py" "src/toy/$name.py"
 eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
 "#,
                 root = root.display(),
                 impls = impls.display(),
+                waits = test_services::wait_in_sh!(until r#"[ ! -e "$root/hold" ] || [ -e "$root/release-$name" ]"#, "the test to release the worker"),
             ),
         )
         .unwrap();
@@ -219,7 +222,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 
     fn toy(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.exe);
+        let mut command = command_in_world(&self.exe, &self.root);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -285,6 +288,16 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
             .find(|line| line["lane"] == lane)
             .cloned()
             .unwrap_or(Value::Null)
+    }
+
+    fn goal_lane(&self) -> Value {
+        self.status()["goal_lanes"][0].clone()
+    }
+
+    fn id_of(&self, function: &str) -> i64 {
+        self.sql(&format!(
+            "SELECT id FROM unit WHERE key LIKE '%/{function}'"
+        ))
     }
 
     fn unit(&self, id: i64) -> Value {
@@ -737,7 +750,7 @@ fn only_up_migrates_a_store_whose_run_is_open_on_another_build() {
     std::fs::create_dir_all(runs_copy.parent().unwrap()).unwrap();
     os::write_program(&runs_copy, "#!/bin/sh\necho \"the run's copy: $*\"\n").unwrap();
     let launched = || {
-        let started = Command::new("sh")
+        let started = command_in_world("sh", &kept.root)
             .arg("examples/toy/mcp.sh")
             .current_dir(&kept.repo)
             .env_remove("WF_STATE_DIR")
@@ -838,7 +851,7 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         "the old wf build is removed after the session ends",
         || !old.exists(),
     );
-    let listed = Command::new(way_back.join("toy"))
+    let listed = command_in_world(way_back.join("toy"), &kept.root)
         .args(["--json", "tracker", "list"])
         .current_dir(&kept.repo)
         .env("WF_STATE_DIR", &way_back)
@@ -862,6 +875,138 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         0,
         "nothing was handed back"
     );
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+fn environment_of(job: &str) -> String {
+    let shown = Command::new("systemctl")
+        .args(["--user", "show", "-p", "Environment"])
+        .arg(format!("{job}.service"))
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{shown:?}");
+    String::from_utf8(shown.stdout).unwrap()
+}
+
+#[test]
+fn up_with_a_changed_setting_or_path_on_the_same_build_starts_the_lane_again_with_it_and_its_session_runs_on()
+ {
+    let kept = Kept::new(&["slugify"]);
+    let first = kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "the session starts", || kept.started("slugify"));
+    until(&kept, "the keeper names its wf build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    let session = kept.session_job();
+    let bin = kept.root.join("another-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let inherited = std::env::var("PATH").unwrap();
+    let path = format!("{}:{inherited}", bin.display());
+    let up = |poll: &str, path: &str, more: &[&str]| -> Value {
+        let output = kept
+            .toy(&[&["--json", "up"], more].concat())
+            .env(toy::POLL_MS_ENV, poll)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let named = ["--change-setting", toy::POLL_MS_ENV];
+    let new_poll = format!("{}=150", toy::POLL_MS_ENV);
+    let new_path = format!("PATH={path}");
+    for (upped_path, more, passed) in [(&inherited, &named[..], &new_poll), (&path, &[], &new_path)]
+    {
+        let before = job_of(&kept.lane("lane-1"));
+        assert!(!environment_of(&before).contains(passed.as_str()));
+        let changed = up("150", upped_path, more);
+        assert_eq!(
+            (&changed["moves"], &changed["restarts"]),
+            (&false.into(), &true.into()),
+            "{changed}"
+        );
+        until(&kept, "lane-1 is started again", || {
+            let line = kept.lane("lane-1");
+            running(&line) && job_of(&line) != before
+        });
+        let line = kept.lane("lane-1");
+        assert!(environment_of(&job_of(&line)).contains(passed.as_str()));
+        assert_eq!(line["unit"], 1, "it resumes its claim: {line}");
+        assert_eq!(kept.session_job(), session, "the same session runs on");
+    }
+    let last = job_of(&kept.lane("lane-1"));
+    let same = up("150", &path, &[]);
+    assert_eq!(
+        (&same["restarts"], &same["installed"]),
+        (&false.into(), &"unchanged".into()),
+        "{same}"
+    );
+    kept.release();
+    until(&kept, "the unit lands", || kept.unit(1)["state"] == "done");
+    assert_eq!(
+        job_of(&kept.lane("lane-1")),
+        last,
+        "an up that changes nothing restarts no lane"
+    );
+    assert_eq!(kept.unit(1)["attempt"], 1);
+    assert_eq!(kept.sql("SELECT count(*) FROM attempt_not_counted"), 0);
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn an_up_killed_before_systemd_read_the_changed_setting_is_finished_by_the_next_up() {
+    let kept = Kept::new(&["slugify"]);
+    let bin = kept.root.join("systemctl-that-kills");
+    std::fs::create_dir_all(&bin).unwrap();
+    let kills = kept.root.join("kills-up");
+    let inherited = std::env::var("PATH").unwrap();
+    os::write_program(
+        bin.join("systemctl"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *daemon-reload*) if [ -e '{kills}' ]; then rm '{kills}'; kill -9 $PPID; exit 1; fi;; esac\nPATH='{inherited}' exec systemctl \"$@\"\n",
+            kills = kills.display()
+        ),
+    )
+    .unwrap();
+    let path = format!("{}:{inherited}", bin.display());
+    let up = |poll: &str, more: &[&str]| {
+        kept.toy(&[&["--json", "up"], more].concat())
+            .env(toy::POLL_MS_ENV, poll)
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let read = |output: std::process::Output| -> Value {
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    read(up("100", &["--lanes", "1"]));
+    until(&kept, "the session starts", || kept.started("slugify"));
+    let before = job_of(&kept.lane("lane-1"));
+    let new_poll = format!("{}=150", toy::POLL_MS_ENV);
+    assert!(!environment_of(&before).contains(&new_poll));
+
+    std::fs::write(&kills, "").unwrap();
+    let killed = up("150", &["--change-setting", toy::POLL_MS_ENV]);
+    assert!(!killed.status.success() && !kills.exists(), "{killed:?}");
+    assert_eq!(job_of(&kept.lane("lane-1")), before);
+
+    let finished = read(up("150", &[]));
+    assert_eq!(
+        (&finished["installed"], &finished["restarts"]),
+        (&"unchanged".into(), &true.into()),
+        "{finished}"
+    );
+    until(&kept, "lane-1 is started again", || {
+        let line = kept.lane("lane-1");
+        running(&line) && job_of(&line) != before
+    });
+    let environment = environment_of(&job_of(&kept.lane("lane-1")));
+    assert!(environment.contains(&new_poll), "{environment}");
+    let same = read(up("150", &[]));
+    assert_eq!(same["restarts"], false, "{same}");
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }
@@ -1171,10 +1316,13 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
         id_of("toy/clamp"),
     );
     let up = kept.json(&["up", "--lanes", "2"]);
+    let seedable: Vec<&str> = toy::every_function()
+        .map(|function| function.name)
+        .collect();
     assert_eq!(
         up["unit_scopes"],
-        serde_json::json!(["slugify", "clamp", "chunks", "is_palindrome", "roman"]),
-        "{up}"
+        serde_json::json!(seedable),
+        "every function toy::seed accepts needs a scope, or its unit goes to the owner: declare them from toy::every_function() in with_scopes: {up}"
     );
     until(&kept, "every function lands", || {
         [chunks, slugify, clamp]
@@ -1237,14 +1385,12 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
         .unwrap();
     assert!(suite.status.success(), "{suite:?}");
 
-    let every_scope = [
-        "chunks tests if written",
-        "clamp tests if written",
-        "compiles",
-        "is_palindrome tests if written",
-        "roman tests if written",
-        "slugify tests if written",
-    ];
+    let mut every_scope: Vec<String> = seedable
+        .iter()
+        .map(|name| format!("{name} tests if written"))
+        .chain([String::from(toy::COMPILES_CHECK)])
+        .collect();
+    every_scope.sort();
     assert_eq!(
         kept.landing_checks(shared),
         every_scope,
@@ -1288,6 +1434,214 @@ fn with_scopes_each_unit_lands_through_its_scopes_lander_and_a_shared_change_is_
     assert!(kept.scope_lander_jobs("is_palindrome").is_empty());
     let status = kept.status();
     assert_eq!(status["lander"]["running"], true, "{status}");
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+fn waits_with_claims_held(kept: &Kept) -> std::process::Child {
+    let waiting = kept
+        .toy(&["--json", "up", "--when-quiet", "10m", "--hold-claims"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(kept, "status says that claims are held", || {
+        kept.status()["claims_held"]["until"].is_string()
+    });
+    waiting
+}
+
+fn a_session_the_next_build_hands_back(functions: &[&str], lanes: &str) -> (Kept, Value) {
+    let kept = Kept::installed(functions);
+    if functions.len() > 1 {
+        kept.json(&["tracker", "park", "2"]);
+    }
+    let first = kept.json(&["up", "--lanes", lanes]);
+    until(&kept, "the session starts", || kept.started(functions[0]));
+    until(&kept, "the keeper names its wf build on the run", || {
+        kept.run_build() == first["build"]
+    });
+    kept.install(b"another build");
+    kept.journal(
+        "UPDATE effect SET input = json_set(input, '$.time_limit', 'PT1M') WHERE unit = 1 AND kind = 'session'",
+    );
+    (kept, first)
+}
+
+#[test]
+fn up_holding_claims_moves_a_busy_run_once_its_session_is_through_and_the_new_build_works_the_rest()
+{
+    let (kept, first) = a_session_the_next_build_hands_back(&["slugify", "clamp"], "2");
+    let waiting = waits_with_claims_held(&kept);
+    kept.json(&["tracker", "unpark", "2"]);
+    kept.release_only("slugify");
+    until(
+        &kept,
+        "the session in flight lands on the old build",
+        || kept.unit(1)["state"] == "done",
+    );
+    let ended = waiting.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{ended:?}\n{}", kept.outputs());
+    let moved: Value = serde_json::from_slice(&ended.stdout).unwrap();
+    assert_eq!(moved["moves"], true, "{moved}");
+    assert_ne!(moved["build"], first["build"]);
+    kept.release();
+    until(&kept, "the queued unit lands", || {
+        kept.unit(2)["state"] == "done"
+    });
+    let steps_of_another_build = |steps: &str, build: &Value| {
+        kept.sql(&format!(
+            "SELECT count(*) FROM effect WHERE {steps} AND build IS NOT '{}'",
+            build.as_str().unwrap()
+        ))
+    };
+    let until_its_session_is_through =
+        "unit = 1 AND seq <= (SELECT max(seq) FROM effect WHERE unit = 1 AND kind = 'session')";
+    assert_eq!(
+        steps_of_another_build(until_its_session_is_through, &first["build"]),
+        0,
+        "the old build works unit 1 until its session is through; either build may land it"
+    );
+    assert_eq!(steps_of_another_build("unit = 2", &moved["build"]), 0);
+    assert_eq!(kept.sql("SELECT count(*) FROM attempt_not_counted"), 0);
+    assert!(kept.status()["claims_held"].is_null());
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "how soon lanes claim again is measured on the clock"
+)]
+fn killing_an_up_that_holds_claims_lets_the_old_lanes_claim_again_within_a_minute() {
+    let (kept, first) = a_session_the_next_build_hands_back(&["slugify", "clamp"], "2");
+    let mut waiting = waits_with_claims_held(&kept);
+    kept.json(&["tracker", "unpark", "2"]);
+    until(&kept, "the free lane finds claims held", || {
+        kept.lane("lane-2")["idle"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("new claims are held until"))
+    });
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(kept.unit(2)["state"], "queued", "{}", kept.outputs());
+    waiting.kill().unwrap();
+    waiting.wait().unwrap();
+    let killed = Instant::now();
+    until(&kept, "a lane claims the queued unit", || {
+        kept.started("clamp")
+    });
+    assert!(killed.elapsed() < Duration::from_secs(60));
+    assert_eq!(kept.run_build(), first["build"]);
+    assert!(kept.status()["claims_held"].is_null());
+    kept.json(&["down", "--now"]);
+    until(&kept, "the run closes", || kept.closed());
+}
+
+#[test]
+fn a_lane_for_one_goal_takes_only_its_label_outlives_a_kill_and_a_move_and_leaves_the_rest_to_others()
+ {
+    let kept = Kept::installed(&["slugify", "clamp", "chunks"]);
+    let (name, code) = SCOPED_RIGHT[0];
+    std::fs::write(kept.root.join("impls").join(format!("{name}.py")), code).unwrap();
+    let [other, unlabelled, labelled] = ["slugify", "clamp", "chunks"].map(|f| kept.id_of(f));
+    let label = |unit: i64| {
+        kept.json(&["tracker", "label", &unit.to_string(), "+slow"]);
+    };
+    kept.json(&["up", "--lanes", "1"]);
+    until(&kept, "lane-1 works a unit of its own", || {
+        kept.lane("lane-1")["unit"] == other && kept.started("slugify")
+    });
+    label(labelled);
+    let goal_lane = |words: &[&str], why: &str| {
+        let mut said = vec!["goal-lane"];
+        said.extend(words);
+        said.extend(["--by", "overseer-1", "--note", why]);
+        kept.json(&said)
+    };
+    goal_lane(
+        &[
+            "start",
+            "trim-tests",
+            "--label",
+            "slow",
+            "--goal",
+            "under 1475",
+        ],
+        "every landing waits on the tests",
+    );
+    until(&kept, "the goal lane works the labelled unit", || {
+        kept.goal_lane()["unit"] == labelled && kept.started("chunks")
+    });
+    assert_eq!(
+        kept.unit(unlabelled)["state"],
+        "queued",
+        "the unit without the label, first in the queue, is left"
+    );
+    label(unlabelled);
+    let first = kept.goal_lane();
+    kill(&kept, &job_of(&first));
+    let started_again = |before: &Value| {
+        let line = kept.goal_lane();
+        running(&line) && job_of(&line) != job_of(before)
+    };
+    until(&kept, "the killed goal lane is started again", || {
+        started_again(&first)
+    });
+    let second = kept.goal_lane();
+    kept.install(b"another build");
+    let moved = kept.json(&["up"]);
+    assert_eq!(moved["moves"], true, "{moved}");
+    until(
+        &kept,
+        "the goal lane is started again after the move",
+        || started_again(&second),
+    );
+    let build = moved["build"].as_str().unwrap();
+    let job = job_of(&kept.goal_lane());
+    assert_eq!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM job WHERE name = '{job}' AND spec LIKE '%/run/{build}/%'"
+        )),
+        1,
+        "it runs the program the run moved to"
+    );
+    goal_lane(
+        &["goal", "trim-tests", "no test over 10 seconds"],
+        "three tests are half the time",
+    );
+    let held = kept.goal_lane();
+    assert_eq!(held["goal"]["text"], "no test over 10 seconds", "{held}");
+    goal_lane(&["end", "trim-tests"], "the goal is met");
+    kept.release_only("chunks");
+    until(&kept, "the goal lane is gone with its unit through", || {
+        kept.goal_lane().is_null() && kept.unit(labelled)["state"] == "done"
+    });
+    assert_eq!(kept.unit(labelled)["attempt"], 1);
+    assert_eq!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM effect WHERE unit = {labelled} AND kind = 'session'"
+        )),
+        1,
+        "one session did the unit through the kill, the move and the new goal"
+    );
+    assert_eq!(kept.unit(unlabelled)["state"], "queued");
+    kept.release();
+    until(
+        &kept,
+        "another lane lands the unit left under the label",
+        || kept.unit(unlabelled)["state"] == "done",
+    );
+    assert_eq!(
+        kept.sql(&format!(
+            "SELECT count(*) FROM transition WHERE machine = 'unit' AND subject = {unlabelled} AND event = 'claim' AND actor = 'lane-1'"
+        )),
+        1
+    );
+    assert_eq!(
+        kept.sql("SELECT count(*) FROM transition WHERE machine = 'goal_lane' AND json_extract(detail, '$.goal') IN ('under 1475', 'no test over 10 seconds') AND note != ''"),
+        2,
+        "both goals are kept with their reasons"
+    );
     kept.json(&["down", "--now"]);
     until(&kept, "the run closes", || kept.closed());
 }

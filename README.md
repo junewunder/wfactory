@@ -23,8 +23,8 @@ Rust function in the repo's factory. Asking an agent is one call in it,
 beside running a check, waiting on a build, asking you a question and
 landing the result. This one, cut down from
 [`examples/tool-factory`](examples/tool-factory/src/main.rs), asks a
-session, checks what it handed in, and asks again with the failure until
-the check passes:
+session, checks what it handed in, and asks again with what the failed
+check printed until the check passes:
 
 ```rust
 fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -46,16 +46,20 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             Verdict::Pass(checked) => {
                 return Ok(match cx.land(&workspace, checked, &[])? {
                     Ok(landed) => Outcome::Landed(landed),
-                    Err(refusal) => Outcome::HandedBack { why: format!("{refusal:?}") },
+                    Err(refusal) => Outcome::HandedBack {
+                        why: format!("the landing refused it: {refusal:?}"),
+                    },
                 });
             }
             Verdict::Fail(findings) => {
-                feedback = format!("\n\nThe check {} failed ({}).", findings.check, findings.why);
+                feedback = format!("\n\nThe last try did not pass: {findings}");
             }
             // a check that gave no verdict hands the unit back
         }
     }
-    Ok(Outcome::Cant { why: format!("{NOTES_ROUNDS} rounds did not pass") })
+    Ok(Outcome::Cant {
+        why: format!("{NOTES_ROUNDS} rounds did not write done into notes.txt"),
+    })
 }
 ```
 
@@ -111,13 +115,17 @@ Then, once, from a checkout of the repo:
 
 ```bash
 cargo run --release --manifest-path harness/Cargo.toml -- install
-myfactory mcp --install   # writes .mcp.json and the launcher it starts; commit both
+myfactory mcp --install   # writes .mcp.json, .claude/settings.json and their launchers; commit all four
 ```
 
 `install` puts a shim at `~/.local/bin/myfactory` that builds and runs
 the factory from whichever checkout you stand in, main or a worktree, so
 it is never stale. `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
+It also sets the Claude Code hooks that call what the factory registers
+with `on_hook` and `guard`, tell each session the lines it adds with
+`start_line`, and with `tells_of_named_issues` say where an issue stands
+when a prompt names it.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 
@@ -145,9 +153,12 @@ per-server tool approval settings.
 ```bash
 cargo build
 cargo xtask check   # the gate: fmt, the repo's own lints, clippy and the tests
+cargo xtask lint    # only its steps that read files, in seconds
 ```
 
-The gate passes at every commit. It takes two to three minutes.
+The gate passes at every commit. It takes two to three minutes. Run again in the
+same checkout, it skips test programs that passed within the last six hours and
+can see no change since. `cargo xtask check --every-test` skips none.
 
 ## Try the toy factory
 
@@ -171,13 +182,18 @@ implements it, Claude reviews it, and Codex resumes for fixes. Set
 With the model set, `cargo test -p toy --test toy live_mixed_review -- --ignored`
 runs a live rehearsal in a temporary repository.
 
+A reviewer can be wrong. `cargo test -p toy --test reviewer_audit live -- --ignored --nocapture`
+has Claude review right and wrong implementations of each function, written by
+a script, and prints where its first verdict and a stricter check disagree.
+Set `TOY_AUDIT_JSON` to the absolute path that gets the table as JSON.
+
 The lane's scheduled function files a unit for each unwritten function,
 and in a few minutes all five have landed on the origin's `main`. Lane and
 lander run until stopped (Ctrl-C); `toy up --lanes 1` runs them as a
 service instead. With `TOY_SCOPES=1` set, each function is a scope of
 its own beside a shared one, and `toy up` starts a function's lander
-only while it has something to land. Every command has `--help`. Why each part is built the
-way it is lives in [`docs/decisions.md`](docs/decisions.md).
+only while it has something to land. Every command has `--help`. The reason for
+each change is in its commit message.
 
 ## License
 

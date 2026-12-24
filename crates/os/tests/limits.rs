@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use os::{
-    ForgetError, Installed, JobName, JobSpec, Memory, Observed, Os, Service, StartError, Systemd,
+    ForgetError, HeldPeak, InUse, Installed, JobName, JobSpec, Memory, Observed, Os, ReadLimits,
+    Service, StartError, Systemd,
 };
 
 const LIMIT: Duration = Duration::from_millis(300);
@@ -71,6 +72,138 @@ fn a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
+fn calls_to(systemctl: &str, call: impl FnOnce(&Systemd)) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let program = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "cd '{}'\necho \"$*\" >> calls\n{systemctl}",
+            dir.path().display()
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&program)
+        .with_limit(LIMIT)
+        .with_read_limits(ReadLimits {
+            first_try: LIMIT,
+            second_try: Duration::from_secs(60),
+        });
+    call(&os);
+    std::fs::read_to_string(calls).unwrap().lines().count()
+}
+
+#[test]
+fn every_read_is_asked_once_more_after_no_answer_and_waits_longer_the_second_time() {
+    type Reads = fn(&Systemd) -> bool;
+    let reads: [(&str, &str, Reads); 7] = [
+        ("observe", "LoadState=not-found", |os| {
+            os.observe(&name()) == Observed::Absent
+        }),
+        ("names", "", |os| os.names("wf-").is_ok()),
+        ("memory_held", "MemoryCurrent=4", |os| {
+            os.memory_held(&name()) == Memory::Known { bytes: 4 }
+        }),
+        ("cpu_used", "CPUUsageNSec=4", |os| {
+            os.cpu_used(&name()) == Ok(Some(Duration::from_nanos(4)))
+        }),
+        ("promised", "", |os| os.promised().is_ok()),
+        ("manager_answers", "Version=259", |os| {
+            os.manager_answers().is_ok()
+        }),
+        ("environment", "A=b", |os| {
+            os.environment().is_ok_and(|env| env["A"] == "b")
+        }),
+    ];
+    for (read, answer, answered) in reads {
+        let calls = calls_to(
+            &format!("[ $(wc -l < calls) -gt 1 ] || exec sleep 60\nsleep 0.5\necho '{answer}'"),
+            |os| assert!(answered(os), "{read} outlasts a stall"),
+        );
+        assert_eq!(calls, 2, "{read}");
+    }
+}
+
+#[test]
+fn a_running_job_is_read_from_its_control_group_and_its_kept_peak_goes_when_it_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = dir.path().join("app.slice/wf-1.service");
+    std::fs::create_dir_all(&group).unwrap();
+    let stat = "anon 5\nfile 104\nkernel 3\nsock 1\ninactive_file 90\nactive_file 12\nslab_reclaimable 2\n";
+    std::fs::write(group.join("memory.stat"), stat).unwrap();
+    let shown = "Id=wf-1.service\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=7\nMemoryCurrent=113\nMemoryPeak=200\nControlGroup=/app.slice/wf-1.service\nEnvironment=WF_MEMORY_NEEDED=9";
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "case \"$*\" in *\"LoadState,ActiveState wf-\"*) echo LoadState=not-found;; *) echo '{shown}';; esac"
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_cgroups(dir.path())
+        .admitting_apart_in(dir.path());
+    let name = JobName::new("wf-1").unwrap();
+    assert_eq!(
+        os.observe(&name),
+        Observed::Running {
+            pid: 7,
+            memory_in_use: Some(InUse {
+                with_files: 113,
+                held: Some(9),
+            }),
+        }
+    );
+    assert_eq!(os.memory_held(&name), Memory::Known { bytes: 9 });
+
+    let peak = HeldPeak {
+        bytes: 77,
+        read_at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        had_gap: false,
+    };
+    assert_eq!(os.held_peak(&name), None);
+    let another_factorys = Systemd::new().admitting_apart_in(dir.path());
+    for had_gap in [false, true] {
+        let peak = HeldPeak { had_gap, ..peak };
+        os.keep_held_peak(&name, Some(peak)).unwrap();
+        assert_eq!(another_factorys.held_peak(&name), Some(peak));
+    }
+    os.forget(&name, Some(LIMIT)).unwrap();
+    assert_eq!(os.held_peak(&name), None);
+    os.keep_held_peak(&name, None).unwrap();
+}
+
+#[test]
+fn a_read_the_manager_refused_and_a_stop_with_no_answer_are_not_asked_again() {
+    let refused = calls_to("echo 'Failed to connect to bus' >&2; exit 1", |os| {
+        assert!(os.promised().is_err());
+    });
+    assert_eq!(refused, 1);
+    let stopped = calls_to("exec sleep 60", |os| assert!(os.stop(&name()).is_err()));
+    assert_eq!(stopped, 1);
+}
+
+#[test]
+fn forgetting_a_failed_job_says_there_was_no_answer_whichever_of_its_calls_got_none() {
+    for silent in ["stop", "show", "reset-failed"] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(
+            dir.path(),
+            "systemctl",
+            &format!(
+                "[ \"$2\" != {silent} ] || exec sleep 60\n[ \"$2\" != show ] || printf 'LoadState=loaded\\nActiveState=failed\\n'"
+            ),
+        );
+        let os = Systemd::new().with_systemctl(&program).with_limit(LIMIT);
+        let forgot = os.forget(&name(), Some(Duration::ZERO));
+        assert!(
+            matches!(forgot, Err(ForgetError::NoAnswer { .. })),
+            "no answer to {silent}: {forgot:?}"
+        );
+    }
+}
+
 fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("meminfo");
@@ -88,26 +221,42 @@ fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {
     assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
-fn a_hanging_systemd_run_is_an_unreachable_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let hang = script(dir.path(), "systemd-run", "exec sleep 60");
-    let os = Systemd::new().with_systemd_run(&hang).with_limit(LIMIT);
-    let spec = JobSpec {
+fn never_started_in(dir: &Path) -> JobSpec {
+    JobSpec {
+        cpu_weight: None,
         sandbox: None,
         name: name(),
         command: vec![String::from("true")],
-        dir: dir.path().to_path_buf(),
+        dir: dir.to_path_buf(),
         env: BTreeMap::new(),
-        output: dir.path().join("out"),
+        output: dir.join("out"),
         memory_max: None,
         memory_needed: None,
         memory_earlier_peak: None,
         memory_earlier_curve: None,
         launched_at: jiff::Timestamp::UNIX_EPOCH,
+        until_stopped: false,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,
-    };
+    }
+}
+
+fn a_missing_systemd_run_is_a_start_nobody_was_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let os = Systemd::new().with_systemd_run("/nonexistent/systemd-run");
+    let refused = os.start(&never_started_in(dir.path()));
+    assert!(
+        matches!(refused, Err(StartError::NotAsked { .. })),
+        "{refused:?}"
+    );
+}
+
+fn a_hanging_systemd_run_is_an_unreachable_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let hang = script(dir.path(), "systemd-run", "exec sleep 60");
+    let os = Systemd::new().with_systemd_run(&hang).with_limit(LIMIT);
+    let spec = never_started_in(dir.path());
     let (refused, took) = timed(|| os.start(&spec));
     assert!(
         matches!(refused, Err(StartError::Unreachable(_))),
@@ -142,6 +291,7 @@ fn a_missing_systemctl_is_unknown() {
 fn every_call_has_a_time_limit_and_a_bad_answer_is_never_absent() {
     a_hanging_systemctl_is_unknown_within_the_limit_and_never_absent();
     a_hanging_systemd_run_is_an_unreachable_start();
+    a_missing_systemd_run_is_a_start_nobody_was_asked_for();
     garbage_or_a_failing_systemctl_is_unknown();
     a_missing_systemctl_is_unknown();
     a_meminfo_that_never_answers_is_unknown_within_the_limit();
@@ -230,4 +380,43 @@ fn a_changed_unit_whose_reload_failed_is_reloaded_on_the_next_install() {
         reloads, 2,
         "the second install of the changed unit reloads again"
     );
+}
+
+#[test]
+fn an_unchanged_unit_is_reloaded_only_while_systemd_still_has_an_earlier_file_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = dir.path().join("calls");
+    let stale = dir.path().join("stale");
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "echo \"$*\" >> {calls}\ncase \"$*\" in *NeedDaemonReload*) if [ -e {stale} ]; then echo NeedDaemonReload=yes; else echo NeedDaemonReload=no; fi;; *daemon-reload*) rm -f {stale};; esac\nexit 0",
+            calls = calls.display(),
+            stale = stale.display()
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_runtime_systemd_unit_dir(dir.path().join("units"));
+    let keeper = service("/bin/keeper", dir.path());
+    let reloads = || {
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("daemon-reload"))
+            .count()
+    };
+    assert_eq!(os.install_service(&keeper).unwrap(), Installed::New);
+    assert_eq!(os.install_service(&keeper).unwrap(), Installed::Unchanged);
+    assert_eq!(reloads(), 0, "systemd has the unit as it stands");
+    std::fs::write(&stale, "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(os.install_service(&keeper).unwrap(), Installed::Unchanged);
+        assert_eq!(
+            reloads(),
+            1,
+            "an install cut off before its reload is finished by the next one"
+        );
+    }
 }

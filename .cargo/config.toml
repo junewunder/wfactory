@@ -1,2 +1,5 @@
 [alias]
-xtask = "run --quiet --package xtask --"
+xtask = "run --locked --quiet --package xtask --"
+
+[env]
+WFACTORY_CHECKOUT = { value = "", relative = true, force = true }

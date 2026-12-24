@@ -58,6 +58,7 @@ fn lane_setup<'a>(
 fn launch_for(harness: &Harness) -> impl Fn(Member, &Run) -> Request + use<> {
     let (dir, output_dir) = (harness.root.clone(), harness.state_dir.join(lane::JOBS_DIR));
     move |member, _run| Request {
+        merge_check: false,
         sandbox: None,
         command: vec![String::from("member"), member.to_string()],
         dir: dir.clone(),
@@ -126,6 +127,22 @@ fn keep_on(harness: &Harness, build: &os::Build, installed: &os::Build) -> Kept 
         build.clone(),
         &file_build,
     )
+    .keep(&mut || Ok(()))
+    .unwrap()
+}
+
+fn keep_passing_on(harness: &Harness, environment: &str) -> Kept {
+    let mut store = harness.store();
+    let launch = launch_for(harness);
+    Keeper::new(
+        &mut store,
+        &*harness.os,
+        &*harness.clock,
+        &launch,
+        support::first_build(),
+        &support::installed_first_build,
+    )
+    .passing_on(Some(environment.repeat(64)))
     .keep(&mut || Ok(()))
     .unwrap()
 }
@@ -858,6 +875,101 @@ fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_membe
 }
 
 #[test]
+fn a_keeper_given_another_environment_starts_every_member_again_once_and_its_successor_finishes_that()
+ {
+    let harness = Harness::new();
+    harness.os.on_stop(|_| None);
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(2),
+            ..Up::default()
+        },
+    );
+    for _ in 0..3 {
+        assert_eq!(keep_passing_on(&harness, "a"), Kept::Keeping(run.id));
+        harness.clock.advance(SignedDuration::from_mins(1));
+    }
+    assert_eq!(
+        (started(&harness), stopped(&harness)),
+        (vec![1, 1, 1], 0),
+        "the same environment restarts nothing"
+    );
+    let on_first = Runs::new(&mut harness.store()).get(run.id).unwrap();
+
+    Runs::new(&mut harness.store())
+        .pass_on(&on_first, &"b".repeat(64), || harness.clock.now())
+        .unwrap();
+    harness.clock.advance(SignedDuration::from_mins(1));
+    let left = |run: &Run| {
+        lane::lanes_left_from_before_the_move(&mut harness.store(), &*harness.os, run).unwrap()
+    };
+    let changed = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert_eq!((left(&on_first), left(&changed)), (0, 2));
+    keep_passing_on(&harness, "b");
+    assert_eq!(
+        stopped(&harness),
+        3,
+        "a keeper that died once it had recorded the change leaves the restarts to the next one"
+    );
+    assert_eq!(left(&changed), 0);
+    let lane = member_jobs(&harness, "lane-1").pop().unwrap();
+    let store = harness.store();
+    let why: String = store
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT note FROM transition WHERE machine = 'job' AND event = 'stop' AND subject = ?1",
+            [lane.id.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        why.contains("changed the environment") && why.contains("sessions keep running"),
+        "{why}"
+    );
+    for member in MEMBERS {
+        let stopping = member_jobs(&harness, member).pop().unwrap();
+        assert_eq!(stopping.state, machines::job::State::Stopping, "{member}");
+        harness
+            .os
+            .set(&stopping.name, ended(How::Signaled { signal: 15 }));
+    }
+    for _ in 0..3 {
+        harness.clock.advance(SignedDuration::from_secs(2));
+        keep_passing_on(&harness, "b");
+        assert_eq!(
+            (started(&harness), stopped(&harness)),
+            (vec![2, 2, 2], 3),
+            "each member is started again once"
+        );
+    }
+    let run = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert_eq!(run.build, on_first.build, "the run is on the same wf build");
+    assert!(run.left_down.is_empty(), "{:?}", run.left_down);
+}
+
+#[test]
+fn a_run_that_passes_on_another_environment_leaves_the_stack_lander_to_end_itself() {
+    let harness = Harness::new();
+    let run = a_run_with_a_stack_lander(&harness);
+    keep_passing_on(&harness, "a");
+    harness.clock.advance(SignedDuration::from_mins(1));
+    keep_passing_on(&harness, "b");
+    assert_eq!(latest_state(&harness, STACK), machines::job::State::Running);
+    let started_at = lane::member_started_at(
+        &mut harness.store(),
+        &*harness.os,
+        run.id,
+        &Member::StackLander,
+    )
+    .unwrap();
+    let changed = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    assert!(started_at.unwrap() < changed.environment.unwrap().since);
+}
+
+#[test]
 fn a_keeper_about_to_start_a_member_from_a_file_of_another_build_starts_nothing_and_says_so() {
     let harness = Harness::new();
     members_run(&harness);
@@ -1448,4 +1560,115 @@ fn a_stack_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_kee
         assert_eq!(job_state(&harness, first), machines::job::State::Stopping);
         assert_eq!(job_state(&harness, second), recorded);
     }
+}
+
+fn start_goal_lane(harness: &Harness, label: &str) -> tracker::GoalLane {
+    let lane = Runs::new(&mut harness.store())
+        .acting(&tracker::Acting::new("overseer-1", "slow checks").unwrap())
+        .start_goal_lane(
+            &tracker::NewGoalLane {
+                name: "trim-tests",
+                label,
+                kind: None,
+                goal: "tests under 1475 seconds",
+                reading: None,
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+    harness.check_ends(
+        &format!("member {}", lane.holder),
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
+    lane
+}
+
+fn goal_lane_state(harness: &Harness, run: RunId) -> machines::goal_lane::State {
+    Runs::new(&mut harness.store()).goal_lanes(run).unwrap()[0].state
+}
+
+#[test]
+fn a_goal_lane_is_started_again_when_killed_and_from_the_new_build_when_the_run_moves() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let (first, next) = (support::first_build(), support::next_build());
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    keep_on(&harness, &first, &first);
+    let lane = start_goal_lane(&harness, "slow");
+    harness.clock.advance(SignedDuration::from_mins(11));
+    keep_on(&harness, &first, &first);
+    assert_eq!(starts(&harness, &["lane-1", &lane.holder]), [1, 1]);
+    kill(&harness, &lane.holder);
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_on(&harness, &first, &first);
+    assert_eq!(starts(&harness, &["lane-1", &lane.holder]), [1, 2]);
+    harness.clock.advance(SignedDuration::from_mins(1));
+    keep_on(&harness, &next, &next);
+    let old = member_jobs(&harness, &lane.holder).pop().unwrap();
+    assert_eq!(old.state, machines::job::State::Stopping);
+    let moved = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    harness
+        .os
+        .set(&old.name, ended(How::Signaled { signal: 15 }));
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_on(&harness, &next, &next);
+    let new = member_jobs(&harness, &lane.holder).pop().unwrap();
+    assert_ne!(new.id, old.id);
+    assert!(new.launched_at > moved.build.unwrap().since);
+}
+
+#[test]
+fn an_ended_goal_lane_is_kept_up_while_it_holds_a_unit_and_is_gone_once_it_holds_none() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let unit = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let lane = start_goal_lane(&harness, "slow");
+    keep_once(&harness, &mut || Ok(()));
+    let claim = Tracker::new(&mut harness.store())
+        .claim(
+            &lane.holder,
+            SignedDuration::from_hours(1),
+            harness.clock.now(),
+        )
+        .unwrap()
+        .unwrap();
+    Runs::new(&mut harness.store())
+        .end_goal_lane("trim-tests", harness.clock.now())
+        .unwrap();
+    kill(&harness, &lane.holder);
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &[&lane.holder]), [2]);
+    assert_eq!(
+        goal_lane_state(&harness, run.id),
+        machines::goal_lane::State::Ending
+    );
+    Tracker::new(&mut harness.store())
+        .finish(unit, claim.attempt, "through", harness.clock.now())
+        .unwrap();
+    let job = member_jobs(&harness, &lane.holder).pop().unwrap();
+    harness.os.set(&job.name, exited(0));
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &[&lane.holder]), [2]);
+    assert_eq!(
+        goal_lane_state(&harness, run.id),
+        machines::goal_lane::State::Ended
+    );
 }

@@ -11,13 +11,14 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Unit, UnitId};
 
-use crate::already_passed::already_passed;
+use crate::already_passed::{EarlierPass, already_passed};
 use crate::check::{
     Judged, RunCheck, fenced_verdict, limit_ms, memory_cap, output_tail, verdict_of,
 };
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::entries::take_entries;
+use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::keyed::{
     Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of, writes_into,
@@ -25,9 +26,11 @@ use crate::keyed::{
 use crate::review::ReviewStep;
 use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh_session_id};
 use crate::session_build::Ready;
+use crate::session_time::CheckCall;
 use crate::submit::Submitter;
+use crate::what_failed::what_failed;
 use crate::work::CheckRunTag;
-use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, work_tree};
+use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
 
 pub const TOOLS_SERVER: &str = "wf";
 pub const SUBMIT_TOOL: &str = "submit";
@@ -38,7 +41,11 @@ pub const PAST_ANSWERS_TOOL: &str = "past_answers";
 pub const START_JOB_TOOL: &str = "start_job";
 pub const JOB_TOOL: &str = "job";
 pub const GITHUB_READ_TOOL: &str = "github_read";
-pub const HARNESS_TOOLS: [&str; 9] = [
+pub const NEW_TESTS_TOOL: &str = "new_tests";
+pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
+pub const VERIFIED_TOOL: &str = "verified";
+pub const HAND_OVER_TOOL: &str = "hand_over";
+pub const HARNESS_TOOLS: &[&str] = &[
     GITHUB_READ_TOOL,
     crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,
@@ -48,6 +55,10 @@ pub const HARNESS_TOOLS: [&str; 9] = [
     PAST_ANSWERS_TOOL,
     START_JOB_TOOL,
     JOB_TOOL,
+    NEW_TESTS_TOOL,
+    NEEDED_CHECKS_TOOL,
+    VERIFIED_TOOL,
+    HAND_OVER_TOOL,
 ];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
@@ -55,7 +66,6 @@ pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
 pub const RESTARTED: &str = "the session asked for a fresh run";
 pub const SESSION_ENDED: &str = "the session that started it has ended";
 pub const SESSION_SUBMITTED: &str = "the session that started it submitted";
-pub const GATE_TAKES_THIS_PASS: &str = "The gate can reuse this pass for the same check and command on this tree if its limits are no stricter.";
 
 pub fn served_name(tool: &str) -> String {
     format!("mcp__{TOOLS_SERVER}__{tool}")
@@ -72,6 +82,12 @@ pub fn past_its_limit(time_limit: SignedDuration) -> String {
 pub(crate) struct OwnTree {
     pub(crate) tree: PathBuf,
     pub(crate) sandbox: os::Sandbox,
+}
+
+pub(crate) enum RunIn {
+    WorkTree,
+    Copy(PathBuf),
+    Fenced(OwnTree),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,11 +295,14 @@ impl CheckRunner<'_> {
                     }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
-                        wait.leave(&no_room_within(budget.of), self.clock.now());
+                        wait.leave_until_its_caller_asks_again(
+                            &no_room_within(budget.of),
+                            self.clock.now(),
+                        );
                         return Ok(Err(no_room));
                     }
-                    self.clock
-                        .sleep(self.room_poll.min(MAX_ROOM_POLL).min(left));
+                    let poll = wait.asks_again_in(self.room_poll.min(MAX_ROOM_POLL));
+                    self.clock.sleep(poll.min(left));
                 }
                 Err(other) => return Err(other.into()),
             }
@@ -339,19 +358,9 @@ pub struct RunAsk {
 pub enum CheckRun {
     AlreadyPassed {
         check: String,
-        unit: UnitId,
-        job: Option<JobId>,
-        at: Timestamp,
+        earlier: EarlierPass,
     },
-    Ended {
-        check: String,
-        job: JobId,
-        judged: Judged,
-        ran: SignedDuration,
-        output: PathBuf,
-        output_tail: String,
-        gate_takes_it: bool,
-    },
+    Ended(FinishedCheck),
     Running {
         check: String,
         job: JobId,
@@ -398,42 +407,11 @@ fn whole_seconds(duration: SignedDuration) -> SignedDuration {
 impl CheckRun {
     pub fn in_words(&self) -> String {
         match self {
-            CheckRun::AlreadyPassed {
-                check,
-                unit,
-                job,
-                at,
-            } => {
-                let job = job.map_or_else(String::new, |job| format!(", as job {job}"));
-                format!(
-                    "the check {check} was not run: it already passed on exactly these files, for unit {unit} at {at}{job}. To check a change, edit first, then call run_check again. To run it on these files anyway, call run_check with restart. The gate may still run it after you submit."
-                )
-            }
-            CheckRun::Ended {
-                check,
-                judged,
-                ran,
-                job,
-                output,
-                output_tail,
-                gate_takes_it,
-            } => {
-                let verdict = match judged {
-                    Judged::Pass => String::from("passed"),
-                    Judged::Fail { why, .. } => format!("failed: {why}"),
-                    Judged::NoVerdict { why } => format!("gave no verdict: {why}"),
-                };
-                let after = if *gate_takes_it {
-                    GATE_TAKES_THIS_PASS
-                } else {
-                    "This run is advisory. If this check needs a fresh pass, the gate runs it again after you submit."
-                };
-                format!(
-                    "the check {check} {verdict}. It ran {:#}. {after} Full output for job {job} is in {}.\n{output_tail}",
-                    whole_seconds(*ran),
-                    output.display()
-                )
-            }
+            CheckRun::AlreadyPassed { check, earlier } => format!(
+                "the check {check} was not run: {}. To check a change, edit first, then call run_check again. To run it on these files anyway, call run_check with restart. The gate may still run it after you submit.",
+                earlier.in_words()
+            ),
+            CheckRun::Ended(finished) => finished.in_words(),
             CheckRun::Running {
                 check,
                 since,
@@ -448,7 +426,7 @@ impl CheckRun {
                 output.display()
             ),
             CheckRun::WaitingForRoom { check, no_room } => format!(
-                "the check {check} has not started: it waits for memory, {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
+                "the check {check} has not started: {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
             ),
             CheckRun::WaitingForKept { check, job, kept } => format!(
                 "the check {check} has not started: job {job} still writes its kept folder {}, and files are dated against that folder only once no run is writing it. Call run_check with the same check to keep waiting.",
@@ -480,12 +458,9 @@ impl CheckRun {
     pub fn verdict(&self) -> &'static str {
         match self {
             CheckRun::AlreadyPassed { .. } => "already_passed",
-            CheckRun::Ended { judged, .. } => match judged {
-                Judged::Pass => "pass",
-                Judged::Fail { .. } => "fail",
-                Judged::NoVerdict { .. } => "no_verdict",
-            },
-            CheckRun::Running { .. } | CheckRun::Building { .. } => "running",
+            CheckRun::Ended(finished) => finished.judged.name(),
+            CheckRun::Running { .. } => "running",
+            CheckRun::Building { .. } => "building",
             CheckRun::WaitingForRoom { .. } => "waiting_for_room",
             CheckRun::WaitingForKept { .. } => "waiting_for_kept",
             CheckRun::WaitingForBuild { .. } => "waiting_for_build",
@@ -501,6 +476,17 @@ impl SessionScope {
             .iter()
             .map(|check| check.name.as_str())
             .collect()
+    }
+
+    pub fn own_changes_start(&self, remote: &str, branch: &str) -> Result<String, Error> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let head = git.head(&self.workspace)?;
+        let repo = Repo {
+            root: self.workspace.clone(),
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        };
+        Ok(repo.own_changes_start_with(&git, &head, &head)?)
     }
 
     pub fn run_check(
@@ -529,6 +515,19 @@ impl SessionScope {
             check = check.name
         );
         let _entered = span.enter();
+        let call = CheckCall::begin(runner.store, self.effect, ask.wait, runner.clock.now())?;
+        let answer = self.run_or_follow(runner, (index, check), ask, unanswered);
+        call.end(runner.store, runner.clock.now());
+        answer
+    }
+
+    fn run_or_follow(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        (index, check): (usize, &RunCheck),
+        ask: &RunAsk,
+        unanswered: &mut Unanswered,
+    ) -> Result<CheckRun, Error> {
         let budget = Budget::start(runner.clock, ask.wait);
         let prefix = CheckRunTag::of_check(self.unit.id, self.attempt, self.effect, index);
         let mut last_run = 0;
@@ -596,9 +595,7 @@ impl SessionScope {
                     return Ok(self.answered(
                         CheckRun::AlreadyPassed {
                             check: check.name.clone(),
-                            unit: earlier.unit,
-                            job: earlier.job,
-                            at: earlier.at,
+                            earlier,
                         },
                         unanswered,
                     ));
@@ -607,7 +604,7 @@ impl SessionScope {
                     Ready::Placed(placed) => placed,
                     Ready::Answer(answer) => return Ok(self.answered(answer, unanswered)),
                 };
-                let own_tree = match &check.keyed {
+                let run_in = match &check.keyed {
                     Some(keyed) => {
                         let place = self.keyed_place(runner, &tag);
                         let tree = resolve(place.tree())?;
@@ -634,7 +631,7 @@ impl SessionScope {
                             return Ok(answer);
                         }
                         match self.keyed_tree(runner, &place, keyed, &placed, &tag.to_string())? {
-                            Ok(own) => Some(own),
+                            Ok(own) => RunIn::Fenced(own),
                             Err(why) => {
                                 return Ok(self.answered(
                                     CheckRun::NotRun {
@@ -646,15 +643,9 @@ impl SessionScope {
                             }
                         }
                     }
-                    None => None,
+                    None => RunIn::WorkTree,
                 };
-                match self.start_run(
-                    runner,
-                    &Run::from(check),
-                    tag.to_string(),
-                    budget,
-                    own_tree,
-                )? {
+                match self.start_run(runner, &Run::from(check), tag.to_string(), budget, run_in)? {
                     Ok(job) => {
                         if let Some(started_on) = started_on {
                             runner.store.sql()?.execute(
@@ -742,40 +733,25 @@ impl SessionScope {
         check: &RunCheck,
         answer: CheckRun,
     ) -> Result<CheckRun, Error> {
-        let CheckRun::Ended {
-            check: name,
-            job,
-            judged: Judged::Pass,
-            ran,
-            output,
-            output_tail,
-            gate_takes_it: false,
-        } = answer
-        else {
-            return Ok(answer);
+        let mut finished = match answer {
+            CheckRun::Ended(finished) if finished.judged == Judged::Pass => finished,
+            other => return Ok(other),
         };
         let started_on: Option<String> = runner
             .store
             .sql()?
             .query_row(
                 "SELECT started_on FROM session_check_tree WHERE job = ?1",
-                params![job.0],
+                params![finished.job.0],
                 |row| row.get(0),
             )
             .optional()?;
-        let gate_takes_it = match (started_on, &check.keyed) {
-            (Some(started_on), None) => self.record_pass_on(runner, &name, job, &started_on)?,
-            _ => false,
-        };
-        Ok(CheckRun::Ended {
-            check: name,
-            job,
-            judged: Judged::Pass,
-            ran,
-            output,
-            output_tail,
-            gate_takes_it,
-        })
+        if let (Some(started_on), None) = (started_on, &check.keyed)
+            && self.record_pass_on(runner, &finished.check, finished.job, &started_on)?
+        {
+            finished.reuse = Some(Reuse::ByTheGate);
+        }
+        Ok(CheckRun::Ended(finished))
     }
 
     fn answered(&self, answer: CheckRun, unanswered: &mut Unanswered) -> CheckRun {
@@ -783,9 +759,9 @@ impl SessionScope {
             CheckRun::Running { job, .. } => {
                 unanswered.open.insert(*job);
             }
-            CheckRun::Ended { job, .. } => {
-                unanswered.open.remove(job);
-                unanswered.ran.remove(job);
+            CheckRun::Ended(finished) => {
+                unanswered.open.remove(&finished.job);
+                unanswered.ran.remove(&finished.job);
             }
             CheckRun::AlreadyPassed { .. }
             | CheckRun::WaitingForRoom { .. }
@@ -795,18 +771,17 @@ impl SessionScope {
             | CheckRun::NotRun { .. } => {}
         }
         let job = match &answer {
-            CheckRun::Ended { job, .. }
-            | CheckRun::Running { job, .. }
-            | CheckRun::Building { job, .. } => Some(job.0),
-            CheckRun::AlreadyPassed { job, .. } => job.map(|job| job.0),
+            CheckRun::Ended(finished) => Some(finished.job.0),
+            CheckRun::Running { job, .. } | CheckRun::Building { job, .. } => Some(job.0),
+            CheckRun::AlreadyPassed { earlier, .. } => earlier.job.map(|job| job.0),
             CheckRun::WaitingForBuild { by, .. } => by.job().map(|job| job.0),
             CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
             | CheckRun::NotRun { .. } => None,
         };
         let check = match &answer {
+            CheckRun::Ended(finished) => finished.check.clone(),
             CheckRun::AlreadyPassed { check, .. }
-            | CheckRun::Ended { check, .. }
             | CheckRun::Running { check, .. }
             | CheckRun::WaitingForRoom { check, .. }
             | CheckRun::WaitingForKept { check, .. }
@@ -902,7 +877,7 @@ impl SessionScope {
         run: &Run,
         tag: String,
         budget: Budget,
-        own_tree: Option<OwnTree>,
+        run_in: RunIn,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
@@ -911,7 +886,7 @@ impl SessionScope {
             source,
         })?;
         let mut env = runner.passed_env.clone();
-        if own_tree.is_none() {
+        if !matches!(run_in, RunIn::Fenced(_)) {
             env.extend([
                 (
                     String::from(WF_STATE_DIR),
@@ -921,11 +896,13 @@ impl SessionScope {
                 (String::from(WF_ATTEMPT), self.attempt.to_string()),
             ]);
         }
-        let (dir, sandbox) = match own_tree {
-            Some(own) => (own.tree, Some(own.sandbox)),
-            None => (self.workspace.clone(), None),
+        let (dir, sandbox) = match run_in {
+            RunIn::WorkTree => (self.workspace.clone(), None),
+            RunIn::Copy(tree) => (tree, None),
+            RunIn::Fenced(own) => (own.tree, Some(own.sandbox)),
         };
         let request = Request {
+            merge_check: false,
             sandbox,
             command: run.command.clone(),
             dir,
@@ -1064,20 +1041,22 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         tracing::warn!(name: "check.tree_kept", unit = tag.unit.0, attempt = tag.attempt, effect = tag.effect, why = %error, "check.tree_kept");
     }
     let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
-    Ok(CheckRun::Ended {
+    let judged = match check.keyed {
+        Some(_) => fenced_verdict(&ending, judged),
+        None => judged,
+    };
+    Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         job: job.id,
-        judged: match check.keyed {
-            Some(_) => fenced_verdict(&ending, judged),
-            None => judged,
-        },
+        what_failed: what_failed(&judged, &job.spec.output)?,
+        judged,
         ran: job.ended_at.map_or(SignedDuration::ZERO, |at| {
             at.duration_since(job.launched_at)
         }),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
-        gate_takes_it: false,
-    })
+        reuse: Some(Reuse::AdvisoryOnly),
+    }))
 }
 
 pub(crate) fn tree_as_it_stands(work_tree: &Path, run: &str) -> Result<String, Error> {

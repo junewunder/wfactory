@@ -16,6 +16,7 @@ const EXAMPLE: &str = r#"{
   "sessions": ["made-up-session"],
   "started": "2026-01-01T10:00:00Z",
   "ended": "2026-01-01T10:30:00Z",
+  "waited_for_room_ms": 240000,
   "ending": {"how": "cant", "why": "made-up reason"},
   "verdict": {"is": "no_verdict", "reason": "the sealed check could not start"},
   "usage": {"input_tokens": 1200, "cached_input_tokens": 800, "output_tokens": 90},
@@ -32,7 +33,7 @@ pub enum Trial {
 #[derive(Args)]
 #[command(
     about = "Append one trial record, read as JSON from standard input",
-    after_help = format!("A record looks like this:\n\n{EXAMPLE}\n\nLeave out experiment for a trial outside any experiment, and case_fingerprint, model, settings, why and facts when there are none. Give the worker scripted = true when a script stood in for the model. Without it the trial counts toward the ceilings on trials with a model worker, which trial run --help tells of. Leave out usage, or a count in it, that was not reported: 0 says that 0 was reported. A verdict is pass, fail or no_verdict, and only no_verdict takes a reason, which it needs.")
+    after_help = format!("A record looks like this:\n\n{EXAMPLE}\n\nLeave out experiment for a trial outside any experiment, and case_fingerprint, model, settings, why and facts when there are none. Give the worker scripted = true when a script stood in for the model. Without it the trial counts as one with a model worker, which trial run --help tells of. Leave out usage, a count in it, or waited_for_room_ms, that was not reported: 0 says that 0 was reported. That time, in which a job of the trial waited for a place or memory on this machine, is no part of what the trial worked. A verdict is pass, fail or no_verdict, and only no_verdict takes a reason, which it needs.")
 )]
 pub struct Add {}
 

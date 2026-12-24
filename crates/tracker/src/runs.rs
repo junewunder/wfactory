@@ -7,7 +7,7 @@ use store::Store;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::grants::{grants, grants_used, needed_to_change};
-use crate::{Acting, Error, Grantable, LabelFilter, OwnerAction, Retrying, UnitId};
+use crate::{Acting, Error, GoalSeat, Grantable, LabelFilter, OwnerAction, Retrying, UnitId};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
@@ -37,6 +37,12 @@ pub struct RunBuild {
     pub schema: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEnvironment {
+    pub sha256: String,
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {
     pub id: RunId,
@@ -54,6 +60,10 @@ pub struct Run {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retrying: BTreeMap<u32, Retrying>,
     pub build: Option<RunBuild>,
+    #[serde(skip)]
+    pub environment: Option<RunEnvironment>,
+    #[serde(skip)]
+    pub goal_lanes: Vec<GoalSeat>,
 }
 
 mod grace_ms {
@@ -71,6 +81,7 @@ pub enum StopsClaiming {
     RunClosed,
     StopTime,
     LaneRemoved,
+    GoalLaneEnded,
 }
 
 impl std::fmt::Display for StopsClaiming {
@@ -79,6 +90,7 @@ impl std::fmt::Display for StopsClaiming {
             StopsClaiming::RunClosed => "its run is closed",
             StopsClaiming::StopTime => "its run reached its stop time",
             StopsClaiming::LaneRemoved => "its run no longer has this many lanes",
+            StopsClaiming::GoalLaneEnded => "it worked for one goal and was ended",
         })
     }
 }
@@ -91,8 +103,34 @@ impl Run {
         }
     }
 
+    pub fn labels_of(&self, lane: u32) -> LabelFilter {
+        self.goal_lane(lane)
+            .map_or_else(|| self.labels(), GoalSeat::labels)
+    }
+
+    pub fn goal_lane(&self, lane: u32) -> Option<&GoalSeat> {
+        self.goal_lanes.iter().find(|goal| goal.seat == lane)
+    }
+
+    pub fn wanted_lanes(&self) -> impl Iterator<Item = u32> + '_ {
+        let working = |goal: &&GoalSeat| goal.state == machines::goal_lane::State::Working;
+        (1..=self.lanes).chain(self.goal_lanes.iter().filter(working).map(|goal| goal.seat))
+    }
+
     pub fn on_build(&self, build: &os::Build) -> bool {
         self.build.as_ref().is_some_and(|run| run.build == *build)
+    }
+
+    pub fn passes_on(&self, environment_sha256: &str) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|run| run.sha256 == environment_sha256)
+    }
+
+    pub fn members_start_since(&self) -> Option<Timestamp> {
+        let moved = self.build.as_ref().map(|build| build.since);
+        let changed = self.environment.as_ref().map(|passed| passed.since);
+        moved.max(changed)
     }
 
     pub fn stranded_below(&self, schema: i64) -> Option<&RunBuild> {
@@ -108,8 +146,12 @@ impl Run {
     pub fn stops_claiming(&self, lane: u32, now: Timestamp) -> Option<StopsClaiming> {
         if self.ended_at.is_some() {
             Some(StopsClaiming::RunClosed)
-        } else if lane > self.lanes {
-            Some(StopsClaiming::LaneRemoved)
+        } else if !self.wanted_lanes().any(|wanted| wanted == lane) {
+            Some(if crate::is_goal_seat(lane) {
+                StopsClaiming::GoalLaneEnded
+            } else {
+                StopsClaiming::LaneRemoved
+            })
         } else if self.past_until(now) {
             Some(StopsClaiming::StopTime)
         } else {
@@ -125,6 +167,9 @@ impl Run {
 
 impl Run {
     pub fn kind_of(&self, lane: u32) -> Option<&str> {
+        if let Some(goal) = self.goal_lane(lane) {
+            return goal.kind.as_deref();
+        }
         let seat = usize::try_from(lane.checked_sub(1)?).ok()?;
         self.kinds.get(seat).map(String::as_str)
     }
@@ -515,7 +560,7 @@ impl<'store> Runs<'store> {
     }
 
     pub fn close(&mut self, seen: &Run, stamp: impl FnOnce() -> Timestamp) -> Result<bool, Error> {
-        let change = self.store.change()?;
+        let mut change = self.store.change()?;
         let now = stamp();
         let closed = change.sql().execute(
             "UPDATE run SET ended_at = max(?2, started_at)
@@ -532,6 +577,7 @@ impl<'store> Runs<'store> {
         )? == 1;
         if closed {
             crate::left::record(change.sql(), seen.id, now)?;
+            crate::goal_lanes::end_with_their_run(&mut change, seen.id, now)?;
         }
         change.commit()?;
         if closed {
@@ -569,6 +615,33 @@ impl<'store> Runs<'store> {
                 build = %build,
                 from = seen.build.as_ref().map(|from| from.build.to_string()),
                 "run.moved_to_build"
+            );
+        }
+        Ok(run)
+    }
+
+    pub fn pass_on(
+        &mut self,
+        seen: &Run,
+        environment_sha256: &str,
+        stamp: impl FnOnce() -> Timestamp,
+    ) -> Result<Run, Error> {
+        let change = self.store.change()?;
+        let now = stamp();
+        let changed = change.sql().execute(
+            "UPDATE run SET environment = ?2, environment_at = max(?3, started_at)
+             WHERE id = ?1 AND ended_at IS NULL AND environment IS NOT ?2",
+            params![seen.id.0, environment_sha256, now.as_millisecond()],
+        )? == 1;
+        let run = load(change.sql(), seen.id)?.ok_or(Error::NoSuchRun(seen.id))?;
+        change.commit()?;
+        if changed {
+            tracing::info!(
+                name: "run.environment_changed",
+                run = run.id.0,
+                environment = environment_sha256,
+                from = seen.environment.as_ref().map(|from| from.sha256.as_str()),
+                "run.environment_changed"
             );
         }
         Ok(run)
@@ -721,11 +794,19 @@ pub fn counted_attempts(conn: &Connection, unit: UnitId, attempt: u32) -> Result
 
 pub fn sessions_since_requeue(conn: &Connection, unit: UnitId) -> Result<u32, Error> {
     let started: i64 = conn.query_row(
-        "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review') AND attempt > (
+        "SELECT count(*) FROM effect WHERE unit = ?1 AND kind IN ('session', 'review')
+         AND NOT (kind = 'review' AND json_extract(input, '$.continues') IS NOT NULL) AND attempt > (
            SELECT coalesce(max(json_extract(detail, '$.attempt')), 0) FROM transition
            WHERE machine = 'unit' AND subject = ?1 AND event = 'requeue'
-         ) AND substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(?2)) != ?2",
-        params![unit.0, crate::PROGRAM_MISSING_ENDED],
+         ) AND NOT (kind = 'session' AND coalesce(json_extract(result, '$.lost_tools'), 0)) AND NOT EXISTS (
+           SELECT 1 FROM (SELECT ?2 AS ended UNION ALL SELECT ?3)
+           WHERE substr(coalesce(json_extract(result, '$.how'), json_extract(result, '$.why'), ''), 1, length(ended)) = ended
+         )",
+        params![
+            unit.0,
+            crate::PROGRAM_MISSING_ENDED,
+            format!("{}: {}", crate::USAGE_LIMIT_ENDED, crate::STILL_REFUSED)
+        ],
         |row| row.get(0),
     )?;
     Ok(u32::try_from(started).unwrap_or(u32::MAX))
@@ -793,7 +874,7 @@ pub fn queued_kinds(conn: &Connection) -> Result<Vec<String>, Error> {
         .collect::<Result<_, _>>()?)
 }
 
-const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander";
+const RUN_COLUMNS: &str = "id, started_at, lanes, only_labels, until, grace_ms, ended_at, upped_at, lane_kinds, build, build_at, build_schema, stack_lander, environment, environment_at";
 
 pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
     let id: Option<i64> = conn
@@ -805,6 +886,16 @@ pub fn open_run(conn: &Connection) -> Result<Option<Run>, Error> {
         None => Ok(None),
         Some(id) => load(conn, RunId(id)),
     }
+}
+
+pub fn last_ended_run(conn: &Connection) -> Result<Option<RunId>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM run WHERE ended_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0).map(RunId),
+        )
+        .optional()?)
 }
 
 pub(crate) fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
@@ -820,6 +911,7 @@ pub(crate) fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
     };
     let mut run = found?;
     crate::seats::read_into(conn, &mut run)?;
+    crate::goal_lanes::read_into(conn, &mut run)?;
     Ok(Some(run))
 }
 
@@ -837,6 +929,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
     let build_at: Option<i64> = row.get(10)?;
     let build_schema: Option<i64> = row.get(11)?;
     let stack_lander: bool = row.get(12)?;
+    let environment: Option<String> = row.get(13)?;
+    let environment_at: Option<i64> = row.get(14)?;
     Ok((|| {
         Ok(Run {
             id,
@@ -863,6 +957,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 .transpose()?,
             left_down: BTreeMap::new(),
             retrying: BTreeMap::new(),
+            goal_lanes: Vec::new(),
             build: match (build, build_at) {
                 (Some(build), Some(since)) => Some(RunBuild {
                     build: os::Build::parse(&build).ok_or_else(|| Error::CorruptRun {
@@ -872,6 +967,13 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                     })?,
                     since: corrupt_time(id, "build_at", since)?,
                     schema: build_schema,
+                }),
+                _ => None,
+            },
+            environment: match (environment, environment_at) {
+                (Some(sha256), Some(since)) => Some(RunEnvironment {
+                    sha256,
+                    since: corrupt_time(id, "environment_at", since)?,
                 }),
                 _ => None,
             },

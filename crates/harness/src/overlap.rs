@@ -3,15 +3,18 @@ mod hold;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::path::PathBuf;
 
-use mining::{Checkout, NamedUnit, Unread, is_in_flight};
+use lane::IssueListing;
+use mining::{Checkout, NamedUnit, is_in_flight};
 use serde::Serialize;
 use store::Store;
+use tracker::Exemption;
 use wf::anyhow;
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{
-    DATABASE_FILE, Factory, Hand, Issue, Issues, NOT_THE_FACTORYS_WORDS, Unit, UnitState,
-    issue_key, json,
+    DATABASE_FILE, Factory, Hand, Issue, IssueQueue, Issues, NOT_THE_FACTORYS_WORDS,
+    OpenPullRequest, SignedDuration, Unit, UnitState, issue_key, json,
 };
 
 pub use hold::holds;
@@ -21,10 +24,12 @@ const BETWEEN_WORDS: &str = "`'\"“”‘’()[],;:|#—–";
 const HOLD: &str = "hold";
 const ON: &str = "on";
 const OFF: &str = "off";
+const HELD_WATCH: &str = "held-watch";
+const WATCH_EVERY: SignedDuration = SignedDuration::from_mins(5);
 const NONE_SHARED: &str = "No waiting issue names a file that a unit in flight has changed.";
 
 pub fn register(factory: Factory) -> Factory {
-    factory.command(
+    factory.every(HELD_WATCH, WATCH_EVERY, hold::watch).command(
         Command::new("overlap")
             .about("List the waiting issues that name files a unit in flight has changed, or switch holding them back on or off")
             .arg(
@@ -34,7 +39,7 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser([ON, OFF])
                     .help("Switch whether lanes hold such issues back, and list nothing. It is off until switched on, and stays as set for every lane of this state directory"),
             )
-            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting, ready or landing unit, uncommitted work included. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. The list alone holds nothing back.\n\nWith --hold on, lanes pass over an issue while at least half of the existing files it names are being changed in flight, and status says which units and files it waits on. The hold lifts when those units land or stop. When it would leave a lane nothing to take, the issue with the smallest share of such files is let through. A take by key passes the hold."),
+            .after_help("Compares each listed issue that no unit has taken with every claimed, waiting, ready or landing unit, uncommitted work included. A unit another machine works counts through its open pull request, by the branch as last fetched here, and is named by that pull request. An issue names a file by its whole path from the top of the repo, as it stands at the last fetched tip of the default branch. A directory stands for the files under it: write it with a slash, as in docs/ or crates/lane, or alone in backquotes. The list alone holds nothing back.\n\nWith --hold on, lanes pass over an issue while at least half of the existing files it names are being changed in flight, and status says which units or pull requests and which files it waits on. The hold lifts when those units land or stop, or their pull requests are merged or closed. When it would leave a lane nothing to take, the issue with the smallest share of such files is let through. A take by key passes the hold, and so does an issue exempted with tracker exempt, which lanes then take by its priority while the rest stay held; those are listed here last, with who exempted them and why. Once the unit first in line has been held for more than an hour, news says so."),
         run,
     )
 }
@@ -43,26 +48,32 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     if let Some(asked) = matches.get_one::<String>(HOLD) {
         return hold::switch(hand, asked == ON);
     }
-    let root = hand.root()?.to_path_buf();
-    let repo = (crate::QUEUE.repository)(&root).map_err(anyhow::Error::msg)?;
-    let store = Store::open(&hand.state_dir().join(DATABASE_FILE), uuid::Uuid::nil())?;
-    let listing = crate::QUEUE.listing(
-        &Issues::new(&crate::github(), &root, &repo),
-        &store,
-        hand.now(),
-    )?;
+    let Listed {
+        root,
+        repo,
+        store,
+        listing,
+    } = Listed::under(&crate::QUEUE, hand)?;
     let units = hand.tracker().list(None)?;
 
-    let listing_cut = listing.open.len() >= lane::ISSUE_LIST_LIMIT as usize;
+    let exempt = tracker::exemptions(store.sql()?)?
+        .into_iter()
+        .map(|exemption| titled(exemption, &repo, &listing))
+        .collect();
+    let listing_cut = !listing.complete;
     let taken: BTreeSet<&str> = units
         .iter()
         .filter(|unit| unit.state != UnitState::Queued)
         .filter_map(|unit| unit.key.as_deref())
         .collect();
+    let elsewhere = on_another_machine(&store, &repo, &units, &listing.pull_requests)?;
     let (left_out, waiting): (Vec<Issue>, Vec<Issue>) = listing
         .open
         .into_iter()
-        .filter(|issue| !taken.contains(issue_key(&repo, issue.number).as_str()))
+        .filter(|issue| {
+            !taken.contains(issue_key(&repo, issue.number).as_str())
+                && !elsewhere.iter().any(|taken| taken.issue == issue.number)
+        })
         .partition(|issue| {
             listing
                 .factory_holds
@@ -71,46 +82,194 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         });
 
     let checkout = Checkout::at(&root, hand.state_dir())?;
-    let in_flight = InFlight::read(&checkout, &store, &units);
+    let in_flight = InFlight::read(&checkout, &store, &units, &elsewhere);
     let report = Report {
         left_out: left_out.len(),
         listing_cut,
         unread: in_flight.unread,
         holding: hold::is_on(hand.state_dir()),
+        exempt,
         ..Report::of(&waiting, &in_flight.changed, &checkout.files_at_tip()?)
     };
     hand.show(&report.words(), &json!(report))
 }
 
+struct Listed {
+    root: PathBuf,
+    repo: String,
+    store: Store,
+    listing: IssueListing,
+}
+
+impl Listed {
+    fn under(queue: &IssueQueue, hand: &Hand<'_>) -> anyhow::Result<Listed> {
+        let root = hand.root()?.to_path_buf();
+        let repo = (queue.repository)(&root).map_err(anyhow::Error::msg)?;
+        let store = Store::open(&hand.state_dir().join(DATABASE_FILE), uuid::Uuid::nil())?;
+        let listing = queue.listing(
+            &Issues::new(&crate::github(), &root, &repo),
+            &store,
+            hand.now(),
+        )?;
+        Ok(Listed {
+            root,
+            repo,
+            store,
+            listing,
+        })
+    }
+}
+
+fn by_another_account(listing: &IssueListing, issue: &Issue) -> bool {
+    listing
+        .factory_holds
+        .get(&issue.number)
+        .is_some_and(|why| why == NOT_THE_FACTORYS_WORDS)
+}
+
+fn titled(exemption: Exemption, repo: &str, listing: &IssueListing) -> Exemption {
+    let of_the_issue = || {
+        let issue = listing
+            .open
+            .iter()
+            .find(|issue| issue_key(repo, issue.number) == exemption.key)?;
+        (!by_another_account(listing, issue)).then(|| issue.title.clone())
+    };
+    Exemption {
+        title: exemption.title.clone().or_else(of_the_issue),
+        ..exemption
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct NamedPullRequest {
+    title: Option<String>,
+    issue: u64,
+    pull_request: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+enum UnitSeen {
+    Here(NamedUnit),
+    Elsewhere(NamedPullRequest),
+}
+
+impl UnitSeen {
+    fn human(&self) -> String {
+        match self {
+            UnitSeen::Here(unit) => unit.human(),
+            UnitSeen::Elsewhere(NamedPullRequest {
+                title: Some(title),
+                issue,
+                pull_request,
+            }) => format!("pull request #{pull_request} for {title} (#{issue})"),
+            UnitSeen::Elsewhere(NamedPullRequest {
+                title: None,
+                issue,
+                pull_request,
+            }) => format!("pull request #{pull_request} for issue #{issue}"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Unread {
+    #[serde(flatten)]
+    unit: UnitSeen,
+    why: String,
+}
+
+impl Unread {
+    fn human(&self) -> String {
+        format!(
+            "Not compared: {}, since its changes could not be read: {}",
+            self.unit.human(),
+            self.why
+        )
+    }
+}
+
+fn on_another_machine<'p>(
+    store: &Store,
+    repo: &str,
+    units: &[Unit],
+    pull_requests: &'p [OpenPullRequest],
+) -> anyhow::Result<Vec<&'p OpenPullRequest>> {
+    let mut of_this_machine = BTreeSet::new();
+    for pull_request in pull_requests {
+        let key = issue_key(repo, pull_request.issue);
+        for unit in units
+            .iter()
+            .filter(|unit| unit.key.as_deref() == Some(&key))
+        {
+            if is_in_flight(unit)
+                || tracker::recorded_pull_requests(store.sql()?, unit.id)?
+                    .contains(&pull_request.number)
+            {
+                of_this_machine.insert(pull_request.number);
+            }
+        }
+    }
+    Ok(pull_requests
+        .iter()
+        .filter(|pull_request| !of_this_machine.contains(&pull_request.number))
+        .collect())
+}
+
 struct InFlight {
-    changed: Vec<(NamedUnit, BTreeSet<String>)>,
+    changed: Vec<(UnitSeen, BTreeSet<String>)>,
     unread: Vec<Unread>,
 }
 
 impl InFlight {
-    fn read(checkout: &Checkout, store: &Store, units: &[Unit]) -> InFlight {
+    fn read(
+        checkout: &Checkout,
+        store: &Store,
+        units: &[Unit],
+        elsewhere: &[&OpenPullRequest],
+    ) -> InFlight {
         let mut in_flight = InFlight {
             changed: Vec::new(),
             unread: Vec::new(),
         };
         for unit in units.iter().filter(|unit| is_in_flight(unit)) {
-            let named = NamedUnit::of(unit);
-            match checkout.changed_by(store, unit) {
-                Ok(files) => in_flight.changed.push((named, files)),
-                Err(why) => in_flight.unread.push(Unread {
-                    unit: named,
-                    why: format!("{why:#}"),
-                }),
+            in_flight.add(
+                UnitSeen::Here(NamedUnit::of(unit)),
+                checkout.changed_by(store, unit),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for pull_request in elsewhere {
+            if seen.insert(pull_request.number) {
+                in_flight.add(
+                    UnitSeen::Elsewhere(NamedPullRequest {
+                        title: pull_request.issue_title.clone(),
+                        issue: pull_request.issue,
+                        pull_request: pull_request.number,
+                    }),
+                    checkout.changed_on_fetched(&pull_request.branch),
+                );
             }
         }
         in_flight
+    }
+
+    fn add(&mut self, unit: UnitSeen, changed: anyhow::Result<BTreeSet<String>>) {
+        match changed {
+            Ok(files) => self.changed.push((unit, files)),
+            Err(why) => self.unread.push(Unread {
+                unit,
+                why: format!("{why:#}"),
+            }),
+        }
     }
 }
 
 #[derive(Debug, Serialize)]
 struct SharedFile {
     path: String,
-    units: Vec<NamedUnit>,
+    units: Vec<UnitSeen>,
 }
 
 #[derive(Debug, Serialize)]
@@ -135,15 +294,16 @@ struct Report {
     unread: Vec<Unread>,
     most_in_demand: Vec<Demand>,
     holding: bool,
+    exempt: Vec<Exemption>,
 }
 
 impl Report {
     fn of(
         waiting: &[Issue],
-        in_flight: &[(NamedUnit, BTreeSet<String>)],
+        in_flight: &[(UnitSeen, BTreeSet<String>)],
         at_tip: &BTreeSet<String>,
     ) -> Report {
-        let mut changed_by = BTreeMap::<&str, Vec<NamedUnit>>::new();
+        let mut changed_by = BTreeMap::<&str, Vec<UnitSeen>>::new();
         for (unit, files) in in_flight {
             for file in files {
                 changed_by.entry(file).or_default().push(unit.clone());
@@ -198,7 +358,7 @@ impl Report {
         for issue in &self.issues {
             lines.push(format!("{} (#{})", issue.title, issue.number));
             for file in &issue.files {
-                let units: Vec<String> = file.units.iter().map(NamedUnit::human).collect();
+                let units: Vec<String> = file.units.iter().map(UnitSeen::human).collect();
                 lines.push(format!("  - {}: {}", file.path, units.join(", ")));
             }
         }
@@ -210,7 +370,8 @@ impl Report {
         }
         if self.listing_cut {
             lines.push(format!(
-                "Only the {} oldest issues were listed",
+                "Not compared: the newest issues, since the listing stopped at its limit of {} pages of {}",
+                lane::ISSUE_PAGES_LIMIT,
                 lane::ISSUE_LIST_LIMIT
             ));
         }
@@ -229,8 +390,29 @@ impl Report {
         if self.holding {
             lines.push(hold::SWITCHED_ON.to_owned());
         }
+        if !self.exempt.is_empty() {
+            lines.push(String::from("Exempt from holding"));
+        }
+        lines.extend(self.exempt.iter().map(exempt_line));
         lines.join("\n")
     }
+}
+
+fn exempt_line(exemption: &Exemption) -> String {
+    let Exemption {
+        key,
+        unit,
+        title,
+        by,
+        at,
+        why,
+    } = exemption;
+    let unit = unit.map_or_else(
+        || String::from("no unit yet"),
+        |unit| format!("unit {unit}"),
+    );
+    let title = title.as_deref().unwrap_or("Title not known");
+    format!("  - {title} ({key}, {unit}): by {by} at {at}: {why}")
 }
 
 fn counted(count: usize, what: &str) -> String {

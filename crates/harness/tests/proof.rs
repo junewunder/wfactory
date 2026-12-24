@@ -3,15 +3,14 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
+use support::runner::Runner;
 use support::{git, wfactory};
 
 const NO_VERDICT: i32 = 75;
-const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(20);
 const AFTER_THE_LATE_WRITE: Duration = Duration::from_millis(1500);
-const LOOKS: u32 = 1500;
 
 struct Candidate {
     dir: tempfile::TempDir,
@@ -47,7 +46,7 @@ impl Candidate {
     }
 
     fn with_base(&self, base: &str, script: &str) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(["proof", "with-base", "--base", base])
             .args(["--path", "named", "--path", "added", "--"])
@@ -151,7 +150,7 @@ fn an_unknown_revision_a_dirty_tree_and_a_state_that_cannot_open_give_no_verdict
 #[test]
 fn a_run_told_who_acts_for_the_owner_is_refused_with_no_verdict() {
     let candidate = Candidate::new();
-    let refused = wfactory()
+    let refused = wfactory(candidate.dir.path())
         .args(["--by", "overseer", "proof", "with-base", "--base", "base"])
         .args(["--path", "named", "--", "echo", "ran"])
         .current_dir(candidate.repo())
@@ -172,25 +171,11 @@ fn a_run_told_to_stop_ends_its_command_and_puts_the_tree_back() {
         "(trap '' TERM; touch '{}'; sleep 1; echo late > named) >/dev/null 2>&1 & sleep 600",
         started.display()
     );
-    let mut running = candidate
-        .with_base("base", &script)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    for _ in 0..LOOKS {
-        if started.exists() {
-            break;
-        }
-        std::thread::sleep(LOOKS_AGAIN_AFTER);
-    }
-    assert!(started.exists(), "the command never started");
+    let mut running = Runner::starts(candidate.with_base("base", &script));
+    running.wait_until("the command started", || started.exists());
     assert_eq!(read(&candidate.repo().join("named")), "base\n");
-    let told = Command::new("kill")
-        .args(["-TERM", &running.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(told.success());
-    assert_eq!(running.wait().unwrap().code(), Some(NO_VERDICT));
+    let ran = running.ends_when_told_to_stop();
+    assert_eq!(ran.status.code(), Some(NO_VERDICT), "{ran:?}");
     candidate.assert_put_back();
     std::thread::sleep(AFTER_THE_LATE_WRITE);
     candidate.assert_put_back();
@@ -225,7 +210,7 @@ fn old_tests_are_reported_on_stdout_with_the_answer_as_the_status() {
         ("HEAD", "exit 9", 0, "the command was not run"),
         ("absent", "exit 0", NO_VERDICT, ""),
     ] {
-        let ran = wfactory()
+        let ran = wfactory(dir.path())
             .args([
                 "proof",
                 "base-tests",
@@ -278,7 +263,7 @@ fn new_tests_are_listed_apart_from_the_commands_output_and_the_verdict_is_the_st
         ),
         ("HEAD", tied, 1, "the candidate added no tests\n"),
     ] {
-        let ran = wfactory()
+        let ran = wfactory(candidate.dir.path())
             .args(["proof", "new-tests", "--base", base, "--"])
             .args(["sh", "-c", script])
             .current_dir(&repo)
@@ -316,7 +301,7 @@ fn a_goal_check_says_what_the_command_tells_and_the_verdict_is_the_status() {
             "could not tell: without the change the command exited with 127, which says it did not run or gave no verdict\n",
         ),
     ] {
-        let ran = wfactory()
+        let ran = wfactory(candidate.dir.path())
             .args(["proof", "goal-check", "--base", "base", "--"])
             .args(["sh", "-c", script])
             .current_dir(candidate.repo())
@@ -344,7 +329,7 @@ fn a_kept_table_is_what_the_proof_printed_and_is_gone_when_there_is_no_answer() 
     for proof in ["new-tests", "base-tests"] {
         let kept = tables.join(format!("{proof}-{commit}.txt"));
         let runs = |base: &str| {
-            wfactory()
+            wfactory(candidate.dir.path())
                 .args(["proof", proof, "--base", base, "--table-in", "../tables"])
                 .args(["--", "sh", "-c", "echo 'test holds ... ok'"])
                 .current_dir(&repo)

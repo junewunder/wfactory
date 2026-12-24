@@ -101,12 +101,24 @@ impl Decision {
 }
 
 impl Acted {
+    fn said(&self, field: &str) -> Option<&str> {
+        self.stood.get(field).and_then(Value::as_str)
+    }
+
     fn subject(&self) -> String {
         let title = self.title.as_deref().unwrap_or_default();
         if let Some(unit) = self.unit {
             format!("{title:?} (unit {unit})")
         } else if let Some(question) = self.question {
             format!("{title:?} ({})", QuestionRef::Id(QuestionId(question)))
+        } else if let (Some(lane), Some(run)) = (self.said("goal_lane"), self.run) {
+            match (self.said("goal_before"), self.said("goal_after")) {
+                (Some(before), Some(after)) if before != after => {
+                    format!("goal lane {lane}: {before:?} to {after:?} (run {run})")
+                }
+                (None, Some(goal)) => format!("goal lane {lane}: {goal:?} (run {run})"),
+                _ => format!("goal lane {lane} (run {run})"),
+            }
         } else if let Some(run) = self.run {
             let lanes = |when: &str| self.stood.get(when).and_then(Value::as_i64);
             match (lanes("lanes_before"), lanes("lanes_after")) {
@@ -115,6 +127,8 @@ impl Acted {
                 }
                 _ => format!("run {run}"),
             }
+        } else if let Some(key) = self.said("key") {
+            key.to_owned()
         } else {
             title.to_owned()
         }

@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use jobs::Jobs;
+use jobs::{JobId, Jobs};
+use os::Os;
 use serde::{Deserialize, Serialize};
+use store::Store;
 use tracker::{CheckVerdict, CommitTree, verdict_at_commit};
 
 use crate::check::{Judged, RunCheck, verdict_of};
@@ -95,26 +97,53 @@ impl Cx<'_> {
         gate: &RunCheck,
     ) -> Result<HashMap<String, (Timestamp, CheckVerdict)>, Error> {
         let mut latest: HashMap<String, (Timestamp, CheckVerdict)> = HashMap::new();
-        for job in Jobs::new(self.store, self.os).tagged_from(STACK_GATE_TAG)? {
-            let Some(commit) = job.tag.as_deref().and_then(commit_a_stack_gate_ran_at) else {
-                continue;
-            };
-            let Some(at) = job.ended_at else {
-                continue;
-            };
-            if job.spec.command != gate.command {
-                continue;
-            }
-            let (ending, stopped_past_limit) = ended_job(&job, self.store)?;
-            let verdict = match verdict_of(&ending, stopped_past_limit, gate.time_limit) {
-                Judged::Pass => CheckVerdict::Pass,
-                Judged::Fail { .. } => CheckVerdict::Fail,
-                Judged::NoVerdict { .. } => continue,
-            };
-            if latest.get(commit).is_none_or(|(before, _)| *before <= at) {
-                latest.insert(commit.to_owned(), (at, verdict));
+        for run in stack_gate_runs(self.store, self.os, gate)? {
+            if latest
+                .get(&run.commit)
+                .is_none_or(|(before, _)| *before <= run.at)
+            {
+                latest.insert(run.commit, (run.at, run.verdict));
             }
         }
         Ok(latest)
     }
+}
+
+pub(crate) struct StackGateRun {
+    pub(crate) job: JobId,
+    pub(crate) commit: String,
+    pub(crate) at: Timestamp,
+    pub(crate) verdict: CheckVerdict,
+}
+
+pub(crate) fn stack_gate_runs(
+    store: &mut Store,
+    os: &dyn Os,
+    gate: &RunCheck,
+) -> Result<Vec<StackGateRun>, Error> {
+    let mut runs = Vec::new();
+    for job in Jobs::new(store, os).tagged_from(STACK_GATE_TAG)? {
+        let Some(commit) = job.tag.as_deref().and_then(commit_a_stack_gate_ran_at) else {
+            continue;
+        };
+        let Some(at) = job.ended_at else {
+            continue;
+        };
+        if job.spec.command != gate.command {
+            continue;
+        }
+        let (ending, stopped_past_limit) = ended_job(&job, store)?;
+        let verdict = match verdict_of(&ending, stopped_past_limit, gate.time_limit) {
+            Judged::Pass => CheckVerdict::Pass,
+            Judged::Fail { .. } => CheckVerdict::Fail,
+            Judged::NoVerdict { .. } => continue,
+        };
+        runs.push(StackGateRun {
+            job: job.id,
+            commit: commit.to_owned(),
+            at,
+            verdict,
+        });
+    }
+    Ok(runs)
 }

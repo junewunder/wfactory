@@ -18,12 +18,22 @@ pub struct Regions {
     pub tests: Vec<Range<usize>>,
 }
 
-struct Word<'source> {
-    text: &'source str,
+pub struct Word<'source> {
+    pub text: &'source str,
     at: Range<usize>,
 }
 
-fn words(source: &str) -> Vec<Word<'_>> {
+impl Word<'_> {
+    pub fn starts_in(&self, region: &Range<usize>) -> bool {
+        region.contains(&self.at.start)
+    }
+
+    pub fn line_in(&self, source: &str) -> usize {
+        source[..self.at.start].matches('\n').count() + 1
+    }
+}
+
+pub fn words(source: &str) -> Vec<Word<'_>> {
     let mut offset = strip_shebang(source).unwrap_or(0);
     let mut words = Vec::new();
     for token in tokenize(&source[offset..], FrontmatterAllowed::Yes) {

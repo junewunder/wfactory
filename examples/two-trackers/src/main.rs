@@ -30,13 +30,13 @@ fn main() -> ExitCode {
             factory = factory.env(var, &value);
         }
     }
-    factory.main()
+    factory.main(wf::revision!())
 }
 
 fn gh() -> Gh {
     Gh {
         program: std::env::var_os(GH_VAR).map_or_else(|| PathBuf::from("gh"), PathBuf::from),
-        ..Gh::default()
+        ..Gh::on(wf::SystemClock)
     }
 }
 

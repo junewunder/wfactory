@@ -6,7 +6,7 @@ use wf::{Hand, json};
 #[derive(Args)]
 #[command(
     about = "Draft a finding from the experiment's case-by-case comparison",
-    long_about = "Draft a finding from the experiment's case-by-case comparison. Write or replace findings/<ID>.txt under the state directory. The draft gives the counts and recommends whether to keep, revise or discard the change. A comparison of whole arms gets the counts alone. The experiment record and defaults stay as they are."
+    long_about = "Draft a finding from the experiment's case-by-case comparison. Write or replace findings/<ID>.txt under the state directory. The draft gives the counts, with the calls that matched the friction the experiment names under each arm, and recommends whether to keep, revise or discard the change. A comparison of whole arms gets the counts alone. The experiment record and defaults stay as they are."
 )]
 pub struct Finding {
     #[arg(help = "The experiment's id, such as E-001")]

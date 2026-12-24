@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use lane::{Clock, Gh, WordsFrom};
+use lane::{Clock, Gh, VirtualClock, WordsFrom};
 
 use super::Harness;
 
@@ -13,6 +14,7 @@ pub struct FakeGh {
     pub program: PathBuf,
     pub patience: Duration,
     pub words_from: WordsFrom,
+    pub clock: Arc<VirtualClock>,
 }
 
 pub fn fork_opens_from(gh_state: &Path, branch: &str, body: &str, checks: &str) -> u64 {
@@ -41,23 +43,14 @@ impl FakeGh {
         std::fs::create_dir_all(state.join("pr")).unwrap();
         std::fs::write(state.join("calls"), "").unwrap();
         let program = harness.dir.path().join("fake-gh");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lane/tests/support/gh.sh");
-        os::write_program(
-            &program,
-            format!(
-                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-                state.display(),
-                harness.origin.display(),
-                script.display()
-            ),
-        )
-        .unwrap();
+        test_github::install(&program, &state, &harness.origin).unwrap();
         let gh = FakeGh {
             state,
             origin: harness.origin.clone(),
             program,
             patience: Duration::from_secs(30),
             words_from: WordsFrom::Everyone,
+            clock: harness.clock.clone(),
         };
         gh.now(harness.clock.now());
         gh
@@ -78,14 +71,14 @@ impl FakeGh {
                 spread: Duration::ZERO,
             },
             words_from: self.words_from,
-            ..Gh::default()
+            ..Gh::on(self.clock.clone())
         }
     }
 
     pub fn gh(&self) -> Gh {
         Gh {
             program: self.program.clone(),
-            ..Gh::default()
+            ..Gh::on(self.clock.clone())
         }
     }
 
@@ -217,8 +210,43 @@ impl FakeGh {
     }
 
     pub fn state_of(&self, number: u64) -> String {
-        self.run(&["api", "rate_limit"]);
+        self.notices_what_was_pushed();
         self.pr_file(number, "state")
+    }
+
+    pub fn notices_what_was_pushed(&self) {
+        self.run(&["api", "rate_limit"]);
+    }
+
+    pub fn opened(&self, branch: &str, title: &str) -> u64 {
+        let number = std::fs::read_dir(self.state.join("pr")).unwrap().count() as u64 + 1;
+        let at = self.pr(number);
+        std::fs::create_dir_all(&at).unwrap();
+        let created = std::fs::read_to_string(self.state.join("now")).unwrap();
+        for (file, text) in [
+            ("branch", branch),
+            ("state", "OPEN"),
+            ("merge_commit", ""),
+            ("title", title),
+            ("body", ""),
+            ("created", &created),
+        ] {
+            std::fs::write(at.join(file), text).unwrap();
+        }
+        number
+    }
+
+    pub fn has_status(&self, head: &str, context: &str, state: &str) {
+        let at = self.state.join("statuses").join(head);
+        std::fs::create_dir_all(&at).unwrap();
+        let state = state.to_uppercase();
+        std::fs::write(
+            at.join(context.replace('/', "-")),
+            format!(
+                r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":""}}"#
+            ),
+        )
+        .unwrap();
     }
 
     pub fn status(&self, head: &str, context: &str, state: &str) {

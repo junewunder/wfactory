@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -14,12 +14,13 @@ use store::Transition;
 
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
+use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::output::{Output, Render};
-use crate::room::{RoomShown, process_runs, queue_in_log};
+use crate::room::{NamesFactoriesWithin, RoomShown, named_elsewhere, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 7] = [
+pub const PASSED_THROUGH: &[&str] = &[
     "CODEX_HOME",
     "PATH",
     "HOME",
@@ -27,6 +28,8 @@ pub const PASSED_THROUGH: [&str; 7] = [
     lane::GITHUB_FILE_ENV,
     lane::FRESH_ISSUES_ENV,
     lane::GIT_PROTOCOLS_ENV,
+    os::ADMISSION_DIR_ENV,
+    os::OTHER_FACTORIES_ENV,
 ];
 
 const WAIT_SUCCEEDED: u8 = 0;
@@ -38,6 +41,29 @@ pub fn execute(
     state_dir: &Path,
     clock: &dyn Fn() -> Timestamp,
     memory_reserve: u64,
+    names_within: Option<NamesFactoriesWithin>,
+    out: Output,
+) -> anyhow::Result<ExitCode> {
+    let ended = executed(command, state_dir, clock, memory_reserve, names_within, out);
+    match command {
+        JobCommand::Run { .. } => ended.context(NotRun),
+        _ => ended,
+    }
+}
+
+fn jobs_dir_in(state_dir: &Path) -> anyhow::Result<PathBuf> {
+    let output_dir = state_dir.join(JOBS_DIR);
+    std::fs::create_dir_all(&output_dir)
+        .with_context(|| format!("cannot create {}", output_dir.display()))?;
+    Ok(output_dir)
+}
+
+fn executed(
+    command: &JobCommand,
+    state_dir: &Path,
+    clock: &dyn Fn() -> Timestamp,
+    memory_reserve: u64,
+    names_within: Option<NamesFactoriesWithin>,
     out: Output,
 ) -> anyhow::Result<ExitCode> {
     let now = clock();
@@ -61,15 +87,14 @@ pub fn execute(
             poll,
             command,
         } => {
-            let output_dir = state_dir.join(JOBS_DIR);
-            std::fs::create_dir_all(&output_dir)
-                .with_context(|| format!("cannot create {}", output_dir.display()))?;
+            let output_dir = jobs_dir_in(state_dir)?;
             let dir = match dir {
                 Some(dir) => std::path::absolute(dir)
                     .with_context(|| format!("cannot resolve {}", dir.display()))?,
                 None => std::env::current_dir().context("cannot read the current directory")?,
             };
             let request = Request {
+                merge_check: false,
                 sandbox: None,
                 command: command.clone(),
                 dir,
@@ -105,6 +130,20 @@ pub fn execute(
             })?;
             Ok(ExitCode::SUCCESS)
         }
+        JobCommand::Run { command } => {
+            let asked = Asked {
+                command,
+                dir: std::env::current_dir().context("cannot read the current directory")?,
+                env: job_env_naming_the_unit(&[]),
+                output_dir: jobs_dir_in(state_dir)?,
+                first_run_need: first_run_need(&os.memory_total()),
+                room_poll: jobs::DEFAULT_ROOM_POLL,
+                poll: job_run::POLL,
+                ended_by: &ending_signals()?,
+                clock,
+            };
+            asked.run(&mut jobs, out)
+        }
         JobCommand::List { state } => {
             out.show(&JobTable(jobs.list(*state)?))?;
             Ok(ExitCode::SUCCESS)
@@ -131,8 +170,22 @@ pub fn execute(
             out.show(&JobTable(jobs.observe_all(now)?))?;
             Ok(ExitCode::SUCCESS)
         }
-        JobCommand::Wait { id, timeout, poll } => {
-            wait(&mut jobs, JobId(*id), *timeout, *poll, clock, out)
+        JobCommand::Wait { ids, timeout, poll } => {
+            let ids: BTreeSet<JobId> = ids.iter().copied().map(JobId).collect();
+            let waited = wait_for_the_first(&mut jobs, &ids, *timeout, *poll, clock)?;
+            let code = waited.exit_code();
+            match ids.len() {
+                1 => {
+                    for job in waited.ended.into_iter().chain(waited.running) {
+                        out.show(&Waited {
+                            job,
+                            still_running_after: waited.gave_up_after,
+                        })?;
+                    }
+                }
+                _ => out.show(&WaitedForTheFirst::read(&store, waited)?)?,
+            }
+            Ok(code)
         }
         JobCommand::Sweep => {
             out.show(&Swept(jobs.sweep()?))?;
@@ -140,12 +193,18 @@ pub fn execute(
         }
         JobCommand::Room => {
             let room = jobs.room(now)?;
-            out.show(&RoomShown::new(
-                room,
-                os.cores(),
-                queue_in_log(state_dir, &process_runs, now),
-                now,
-            ))?;
+            let within = names_within.map(|names| move || names(state_dir));
+            let elsewhere = named_elsewhere(&room, jobs.prefix(), within);
+            out.show(
+                &RoomShown::new(
+                    room,
+                    os.cores(),
+                    os.admits(),
+                    queue_in_log(state_dir, &process_runs, now),
+                    now,
+                )
+                .naming(elsewhere),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -247,7 +306,7 @@ pub fn start_when_room(
         }
         let ended = asking
             .ended_by
-            .recv_timeout(asking.poll.min(left).unsigned_abs());
+            .recv_timeout(wait.asks_again_in(asking.poll).min(left).unsigned_abs());
         now = clock();
         match ended {
             Ok(signal) => {
@@ -265,11 +324,11 @@ pub fn start_when_room(
 }
 
 pub fn job_env(given: &[(String, String)]) -> BTreeMap<String, String> {
-    from_this_shell(&PASSED_THROUGH, given)
+    from_this_shell(PASSED_THROUGH, given)
 }
 
 fn job_env_naming_the_unit(given: &[(String, String)]) -> BTreeMap<String, String> {
-    from_this_shell(&[&PASSED_THROUGH[..], &[lane::WF_UNIT]].concat(), given)
+    from_this_shell(&[PASSED_THROUGH, &[lane::WF_UNIT]].concat(), given)
 }
 
 fn from_this_shell(names: &[&str], given: &[(String, String)]) -> BTreeMap<String, String> {
@@ -285,39 +344,54 @@ fn from_this_shell(names: &[&str], given: &[(String, String)]) -> BTreeMap<Strin
     env
 }
 
-fn wait(
+struct FirstEnded {
+    ended: Vec<Job>,
+    running: Vec<Job>,
+    gave_up_after: Option<SignedDuration>,
+}
+
+impl FirstEnded {
+    fn exit_code(&self) -> ExitCode {
+        ExitCode::from(match self.ended.first() {
+            None => WAIT_TIMED_OUT,
+            Some(job) => match &job.ending {
+                Some(ending) if ending.succeeded() => WAIT_SUCCEEDED,
+                _ => WAIT_ENDED_OTHERWISE,
+            },
+        })
+    }
+}
+
+fn wait_for_the_first(
     jobs: &mut Jobs<'_>,
-    id: JobId,
+    ids: &BTreeSet<JobId>,
     timeout: Option<SignedDuration>,
     poll: SignedDuration,
     clock: &dyn Fn() -> Timestamp,
-    out: Output,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<FirstEnded> {
     let started = clock();
     loop {
-        let job = jobs.observe(id, clock())?;
-        if job.state.is_final() {
-            let code = match &job.ending {
-                Some(ending) if ending.succeeded() => WAIT_SUCCEEDED,
-                _ => WAIT_ENDED_OTHERWISE,
-            };
-            out.show(&Waited {
-                job,
-                still_running_after: None,
-            })?;
-            return Ok(ExitCode::from(code));
+        let mut seen = Vec::new();
+        for id in ids {
+            seen.push(jobs.observe(*id, clock())?);
         }
-        if let Some(timeout) = timeout
-            && clock().duration_since(started) >= timeout
-        {
-            jobs.stop_following(id);
-            out.show(&Waited {
-                job,
-                still_running_after: Some(timeout),
-            })?;
-            return Ok(ExitCode::from(WAIT_TIMED_OUT));
+        let (mut ended, running): (Vec<Job>, Vec<Job>) =
+            seen.into_iter().partition(|job| job.state.is_final());
+        let gave_up_after = timeout
+            .filter(|timeout| ended.is_empty() && clock().duration_since(started) >= *timeout);
+        if ended.is_empty() && gave_up_after.is_none() {
+            std::thread::sleep(poll.unsigned_abs());
+            continue;
         }
-        std::thread::sleep(poll.unsigned_abs());
+        for job in &running {
+            jobs.stop_following(job.id);
+        }
+        ended.sort_by_key(|job| job.ended_at);
+        return Ok(FirstEnded {
+            ended,
+            running,
+            gave_up_after,
+        });
     }
 }
 
@@ -378,6 +452,75 @@ impl Render for Waited {
 }
 
 #[derive(Debug, Serialize)]
+pub struct EndedJob {
+    pub job: Job,
+    pub output_tail: String,
+    #[serde(skip)]
+    pub in_words: String,
+}
+
+impl EndedJob {
+    pub fn read(store: &store::Store, job: Job) -> Result<EndedJob, lane::Error> {
+        let how = lane::how_it_ended(store, &job)?;
+        let in_words = how.in_words();
+        let (lane::JobNow::Ended { output_tail, .. } | lane::JobNow::Running { output_tail, .. }) =
+            how;
+        Ok(EndedJob {
+            job,
+            output_tail,
+            in_words,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct WaitedForTheFirst {
+    ended: Vec<EndedJob>,
+    still_running: Vec<Job>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    still_running_after: Option<SignedDuration>,
+}
+
+impl WaitedForTheFirst {
+    fn read(store: &store::Store, waited: FirstEnded) -> anyhow::Result<WaitedForTheFirst> {
+        let ended = waited
+            .ended
+            .into_iter()
+            .map(|job| EndedJob::read(store, job))
+            .collect::<Result<_, lane::Error>>()?;
+        Ok(WaitedForTheFirst {
+            ended,
+            still_running: waited.running,
+            still_running_after: waited.gave_up_after,
+        })
+    }
+}
+
+impl Render for WaitedForTheFirst {
+    fn human(&self) -> String {
+        let running = match self.still_running.as_slice() {
+            [] => String::from("none"),
+            running => running
+                .iter()
+                .map(|job| format!("job {} ({})", job.id, job.name))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        let mut parts: Vec<String> = self
+            .ended
+            .iter()
+            .map(|ended| ended.in_words.trim_end().to_owned())
+            .collect();
+        parts.extend(
+            self.still_running_after
+                .map(|after| format!("no job ended within {after:#}")),
+        );
+        parts.push(format!("still running: {running}"));
+        parts.join("\n\n")
+    }
+}
+
+#[derive(Debug, Serialize)]
 #[serde(transparent)]
 struct JobTable(Vec<Job>);
 
@@ -421,13 +564,24 @@ impl Render for Shown {
             format!("output: {}", job.spec.output.display()),
             format!("launched: {}", job.launched_at),
         ];
+        if let Some(weight) = job.spec.cpu_weight {
+            lines.push(format!(
+                "processor weight: {weight}, where other jobs have {}",
+                jobs::USUAL_CPU_WEIGHT
+            ));
+        }
         if let Some(ended_at) = job.ended_at {
             lines.push(format!("ended: {ended_at}"));
         }
         if let Some(ending) = &job.ending {
             let mut usage = Vec::new();
             if let Some(peak) = ending.memory_peak {
-                usage.push(format!("memory peak {peak} bytes"));
+                usage.push(format!(
+                    "memory peak {peak} bytes with the files the system kept in memory for it"
+                ));
+            }
+            if let Some(held) = ending.memory_held_peak {
+                usage.push(format!("held at most {held} bytes without them"));
             }
             if let Some(cpu) = ending.cpu_ns {
                 usage.push(format!(
@@ -488,7 +642,8 @@ impl Render for Swept {
 mod tests {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-    use super::{not_ignored, signals_ignored};
+    use super::{Shown, not_ignored, signals_ignored};
+    use crate::output::Render;
 
     const UNDER_NOHUP: &str = "Name:\twf\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000001\nSigCgt:\t0000000000004002\n";
 
@@ -498,6 +653,43 @@ mod tests {
         assert_eq!(signals_ignored("SigIgn:\t0000000000004003\n"), 0x4003);
         assert_eq!(signals_ignored("Name:\twf\n"), 0);
         assert_eq!(signals_ignored("SigIgn:\tnot hex\n"), 0);
+    }
+
+    #[test]
+    fn job_show_names_the_weight_only_of_a_job_that_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = os::Scripted::new();
+        let mut store =
+            store::Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let mut jobs = jobs::Jobs::new(&mut store, &os);
+        let mut shown = |merge_check: bool| {
+            let request = jobs::Request {
+                sandbox: None,
+                command: vec![String::from("run-suite")],
+                dir: dir.path().to_path_buf(),
+                env: std::collections::BTreeMap::new(),
+                output_dir: dir.path().to_path_buf(),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                merge_check,
+                stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+                time_limit: None,
+                tag: None,
+            };
+            let job = jobs
+                .launch(&request, "test", jiff::Timestamp::UNIX_EPOCH)
+                .unwrap();
+            let (job, transitions) = jobs.show(job.id).unwrap();
+            Shown { job, transitions }.human()
+        };
+        let merges = shown(true);
+        assert!(
+            merges.contains("\nprocessor weight: 400, where other jobs have 100\n"),
+            "{merges}"
+        );
+        let other = shown(false);
+        assert!(!other.contains("weight"), "{other}");
     }
 
     #[test]

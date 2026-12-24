@@ -11,6 +11,7 @@ use crate::progress::{Demonstrated, Fact};
 use crate::work::opened;
 
 const NO_VERDICT: &str = "the review of the gate pass gave no verdict";
+const NOT_QUOTED: &str = "a step result of another shape";
 const NEVER_REVIEWED: &str = "no review of the gate pass has ended";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +62,7 @@ fn result_of<T: serde::de::DeserializeOwned>(step: &Step) -> Result<Option<T>, s
                 table: "effect",
                 id: step.effect,
                 column: "result",
-                value: result.to_owned(),
+                value: NOT_QUOTED.to_owned(),
             })
         })
         .transpose()
@@ -110,6 +111,7 @@ impl GateRun {
             Some(Reviewed::Pass { .. }) => Ok(false),
             Some(Reviewed::Fix { .. }) => Ok(true),
             Some(Reviewed::NoVerdict { .. }) => Err(NO_VERDICT),
+            None if self.sent_back == Ok(true) => Ok(true),
             None => Err(NEVER_REVIEWED),
         };
         Ok(())
@@ -206,7 +208,7 @@ impl GatePasses {
         }
     }
 
-    pub fn demonstrated(&self, unit: UnitId) -> Fact<Demonstrated> {
+    pub fn demonstrated(&self, unit: UnitId) -> Fact<Demonstrated, String> {
         match self.last_passed.as_ref().map(|passed| passed.get(&unit)) {
             Err(why) => Fact::Unknown { why: why.clone() },
             Ok(None) => Fact::None,

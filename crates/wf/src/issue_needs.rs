@@ -51,9 +51,12 @@ impl Hand<'_> {
     ) -> anyhow::Result<()> {
         let lane::IssueListing {
             open,
+            pull_requests: _,
             graph,
             mut holds,
             factory_holds,
+            holds_failed: _,
+            complete: _,
         } = listing;
         let now = self.now();
         let mut tracker = self.tracker();
@@ -238,9 +241,10 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
-            out: crate::output::Output { json: false },
+            owner_checks: Vec::new(),
+            out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
             repository: |_| Ok("o/r".into()),
@@ -249,7 +253,7 @@ mod tests {
             prerequisites: None,
             holds: None,
         };
-        let issues = Issues::new(&Gh::default(), dir.path(), "o/r");
+        let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), dir.path(), "o/r");
         let listing = |parents: &[u64]| lane::IssueListing {
             open: (1..=2)
                 .map(|n| {
@@ -260,9 +264,12 @@ mod tests {
                     .unwrap()
                 })
                 .collect(),
+            pull_requests: Vec::new(),
             graph: BTreeMap::from([(1, parents.iter().copied().collect()), (2, BTreeSet::new())]),
             holds: BTreeMap::new(),
             factory_holds: BTreeMap::new(),
+            holds_failed: false,
+            complete: true,
         };
         hand.reconcile(queue, &issues, listing(&[3]))?;
         assert!(
@@ -342,7 +349,7 @@ mod tests {
         )?;
         let gh = Gh {
             program,
-            ..Gh::default()
+            ..Gh::on(lane::VirtualClock::new(now))
         };
         let issues = Issues::new(&gh, dir.path(), "o/r");
         let queue = IssueQueue {
@@ -360,9 +367,10 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
-            out: crate::output::Output { json: false },
+            owner_checks: Vec::new(),
+            out: crate::output::Output::of(false),
         };
         let seen = crate::status::QueueSeen {
             listed: vec![crate::status::Listed {
@@ -372,6 +380,7 @@ mod tests {
                 listing: lane::Listing {
                     at: now,
                     issues: queue.listing(&issues, hand.store, now)?.open,
+                    complete: true,
                 },
             }],
             ..Default::default()
@@ -443,9 +452,10 @@ mod tests {
             state_dir: dir.path(),
             clock: &|| now,
             root: None,
-            gh: Gh::default(),
+            gh: Gh::on(lane::VirtualClock::new(now)),
             scopes: None,
-            out: crate::output::Output { json: false },
+            owner_checks: Vec::new(),
+            out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
             repository: |_| Ok("o/r".into()),
@@ -477,7 +487,7 @@ mod tests {
             .map_err(|not| anyhow::anyhow!("{not:?}"))?;
         tracker.release(claimed, claim.attempt, "saved work", now)?;
         let saved_under = tracker::branch_of(hand.store.sql()?, claimed)?;
-        let issues = Issues::new(&Gh::default(), dir.path(), "o/r");
+        let issues = Issues::new(&Gh::on(lane::VirtualClock::new(now)), dir.path(), "o/r");
         let open = (1..=3)
             .map(|n| {
                 crate::parse_issue(
@@ -492,6 +502,7 @@ mod tests {
             &issues,
             lane::IssueListing {
                 open,
+                pull_requests: Vec::new(),
                 graph: BTreeMap::from([
                     (1, BTreeSet::from([2, 3])),
                     (2, BTreeSet::new()),
@@ -499,6 +510,8 @@ mod tests {
                 ]),
                 holds: BTreeMap::new(),
                 factory_holds: BTreeMap::new(),
+                holds_failed: false,
+                complete: true,
             },
         )?;
         assert_eq!(

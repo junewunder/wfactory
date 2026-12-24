@@ -1,0 +1,179 @@
+mod claude_code;
+pub(crate) mod hearing;
+pub(crate) mod issue_news;
+mod kept;
+mod limits;
+pub(crate) mod standing;
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use tracker::UnitId;
+
+use crate::hand::Hand;
+
+pub use self::limits::Limits;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, strum::Display)]
+#[strum(serialize_all = "kebab-case")]
+#[non_exhaustive]
+pub enum App {
+    ClaudeCode,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub app: App,
+    pub session: String,
+    pub subagent: Option<String>,
+    pub folder: PathBuf,
+    pub step: Option<Step>,
+    pub moment: Moment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub unit: UnitId,
+    pub attempt: u32,
+    pub effect: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum Moment {
+    SessionStarts(StartedBy),
+    PromptSent { prompt: String },
+    BeforeTool(Call),
+    AfterTool { call: Call, ended: Ended },
+    Stops { held_before: bool },
+    SessionEnds,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartedBy {
+    New,
+    Resumed,
+    Compacted,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub id: Option<String>,
+    pub tool: String,
+    pub input: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ended {
+    Answered(Value),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum Answer {
+    Nothing,
+    ForAgent(String),
+    ForPerson(String),
+    Refusal(String),
+}
+
+#[derive(Clone, Copy)]
+pub enum Handler {
+    WithStore(fn(&Event, &mut Hand<'_>) -> anyhow::Result<Answer>),
+    WithoutStore(fn(&Event, &Hand<'_, ()>) -> anyhow::Result<Answer>),
+}
+
+impl Handler {
+    pub(crate) fn call(self, event: &Event, hand: Hand<'_, ()>) -> anyhow::Result<Answer> {
+        match self {
+            Handler::WithStore(run) => {
+                hand.with_a_store_whose_move_is_an_error(|hand| run(event, hand))
+            }
+            Handler::WithoutStore(run) => run(event, &hand),
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn call_that_runs(self, command: &str) -> Call {
+        match self {
+            App::ClaudeCode => claude_code::call_that_runs(command),
+        }
+    }
+
+    pub(crate) fn call_that_edits(self, file: &Path) -> Call {
+        match self {
+            App::ClaudeCode => claude_code::call_that_edits(file),
+        }
+    }
+
+    pub(crate) fn shell_command(self, call: &Call) -> Option<&str> {
+        match self {
+            App::ClaudeCode => claude_code::shell_command(call),
+        }
+    }
+
+    pub(crate) fn edited_file(self, call: &Call) -> Option<&Path> {
+        match self {
+            App::ClaudeCode => claude_code::edited_file(call),
+        }
+    }
+}
+
+impl Step {
+    pub(crate) fn of_this_process() -> Option<Step> {
+        fn number<N: std::str::FromStr>(name: &str) -> Option<N> {
+            std::env::var(name).ok()?.parse().ok()
+        }
+        Some(Step {
+            unit: UnitId(number(lane::WF_UNIT)?),
+            attempt: number(lane::WF_ATTEMPT)?,
+            effect: number(lane::WF_EFFECT)?,
+        })
+    }
+}
+
+impl Event {
+    pub(crate) fn read(app: App, input: &[u8], step: Option<Step>) -> Option<Event> {
+        match app {
+            App::ClaudeCode => claude_code::event(input, step),
+        }
+    }
+
+    pub(crate) fn reply(&self, answers: &[Answer]) -> Option<Value> {
+        let heard = Heard::of(answers, &self.moment);
+        match self.app {
+            App::ClaudeCode => claude_code::reply(&self.moment, &heard),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Heard {
+    for_agent: Vec<String>,
+    for_person: Vec<String>,
+    refusals: Vec<String>,
+}
+
+impl Heard {
+    fn of(answers: &[Answer], moment: &Moment) -> Heard {
+        let mut heard = Heard::default();
+        for answer in answers {
+            match (answer, moment) {
+                (Answer::Nothing, _) | (_, Moment::SessionEnds) => {}
+                (Answer::ForAgent(blank) | Answer::ForPerson(blank), _)
+                    if blank.trim().is_empty() => {}
+                (Answer::ForPerson(line), _) => heard.for_person.push(line.clone()),
+                (_, Moment::Stops { held_before: true }) => {}
+                (Answer::ForAgent(text), Moment::Stops { .. }) => heard.refusals.push(text.clone()),
+                (Answer::Refusal(why), Moment::SessionStarts(_)) => {
+                    heard.for_agent.push(why.clone());
+                }
+                (Answer::ForAgent(text), _) => heard.for_agent.push(text.clone()),
+                (Answer::Refusal(why), _) => heard.refusals.push(why.clone()),
+            }
+        }
+        heard
+    }
+}
