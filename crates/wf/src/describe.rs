@@ -334,6 +334,12 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
             owners.has_checks,
         ),
         (
+            lane::VERIFIED_TOOL,
+            "Say what was and was not verified about this checkout's change, from the harness's record.",
+            false,
+            owners.has_checks,
+        ),
+        (
             lane::HAND_OVER_TOOL,
             "Hand an open pull request to the stack lander, instead of merging it.",
             false,

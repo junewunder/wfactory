@@ -185,6 +185,17 @@ impl OwnerScope {
         repo: &Repo,
         known: &OwnerChecks,
     ) -> Result<NeededChecks, Error> {
+        Ok(self.needed_on_tree(store, os, now, repo, known)?.0)
+    }
+
+    pub(crate) fn needed_on_tree(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+        known: &OwnerChecks,
+    ) -> Result<(NeededChecks, String), Error> {
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let here = Repo {
             root: self.checkout.clone(),
@@ -234,12 +245,13 @@ impl OwnerScope {
             })
             .cloned()
             .collect();
-        Ok(NeededChecks {
+        let needed = NeededChecks {
             since,
             changed: changed.len(),
             checks,
             covered_by_no_check,
-        })
+        };
+        Ok((needed, tree))
     }
 }
 

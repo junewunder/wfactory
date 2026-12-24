@@ -51,8 +51,15 @@ struct Unreported {
     started_on: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EndedOn {
+    pub(crate) tree: String,
+    pub(crate) files_stayed: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
+    ended: BTreeMap<JobId, EndedOn>,
     unreported: BTreeMap<JobId, Unreported>,
     verdicts: BTreeMap<RanOn, EarlierVerdict>,
     set_aside: BTreeMap<RanOn, JobId>,
@@ -108,6 +115,22 @@ impl OwnerChecks {
             Some(started_on) if started_on == tree => FilesOfRun::AsTheyStand,
             Some(_) => FilesOfRun::ChangedSince,
             None => FilesOfRun::Unknown,
+        }
+    }
+
+    pub(crate) fn ended_on(&self, job: JobId) -> Option<&EndedOn> {
+        self.ended.get(&job)
+    }
+
+    fn stopped_before_its_end(&mut self, job: JobId) {
+        if let Some(tree) = self.unreported.remove(&job).and_then(|run| run.started_on) {
+            self.ended.insert(
+                job,
+                EndedOn {
+                    tree,
+                    files_stayed: false,
+                },
+            );
         }
     }
 
@@ -370,7 +393,7 @@ impl OwnerScope {
                 .into_iter()
                 .flatten()
             {
-                checks.unreported.remove(&job);
+                checks.stopped_before_its_end(job);
                 unanswered.ran.remove(&job);
             }
         } else if let Some(job) = so_far.to_hear() {
@@ -461,6 +484,7 @@ impl OwnerScope {
                 output: ran.output.clone(),
             },
         };
+        let ended_on = started_on.as_ref().map(|on| on.tree.clone());
         let reuse = match (&judged, started_on) {
             (Judged::Pass, Some(on)) => Some(match self.checkout_tree(asked.offered) {
                 Some(tree) if on.tree == tree => {
@@ -477,6 +501,15 @@ impl OwnerScope {
             }
             (Judged::Fail { .. }, None) | (Judged::NoVerdict { .. }, _) => None,
         };
+        if let Some(tree) = ended_on {
+            checks.ended.insert(
+                id,
+                EndedOn {
+                    tree,
+                    files_stayed: reuse == Some(PassReuse::WhileFilesStay),
+                },
+            );
+        }
         Ok(OwnerCheckRun::Ended {
             check: check.name.clone(),
             job: id,

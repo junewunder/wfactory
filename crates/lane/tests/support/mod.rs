@@ -3,6 +3,7 @@
 pub mod crash_points;
 pub mod fake_gh;
 pub mod left_behind;
+pub mod owner_session;
 pub mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};

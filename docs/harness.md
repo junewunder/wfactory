@@ -509,10 +509,13 @@ Today it does not, in these ways:
 - **Only the checks named for it, and runs only it remembers.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
   `needed_checks`, and the command `needed-checks`, say which of them the change calls for by the paths given to `OwnerCheck::covers`, and whether each passed or failed on these files.
+  `verified`, a tool and a command too, says what that leaves verified: what passed on exactly these files, what failed, and what was not checked and why.
+  A new kind of line in it, such as a review's findings, is a `VerifiedPart` in a file of its own, named in `VERIFIED_PARTS`.
   A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
   A unit's pass of the same check on the same files counts here too.
   `restart` sets such a pass aside, whoever ran it, until a run gives a new verdict.
-  The session's server keeps its own runs in memory: a restarted or replaced server, another session, the command and a unit's gate do not see them.
+  The session's server keeps its own runs in memory: a restarted or replaced server, another session, the commands and a unit's gate do not see them.
+  `verified` still finds such a run by its job, and lists it as not checked, since which files it ran on is not on record.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**

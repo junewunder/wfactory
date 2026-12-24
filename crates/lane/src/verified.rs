@@ -1,0 +1,178 @@
+mod checks;
+mod in_words;
+mod runs;
+mod uncovered;
+
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use jobs::JobId;
+use os::Os;
+use serde::Serialize;
+use store::Store;
+
+use crate::needed_checks::{FilesOfRun, NeededChecks};
+use crate::owner::OwnerScope;
+use crate::owner_check::OwnerChecks;
+use crate::{Error, Repo};
+
+pub const VERIFIED_PARTS: [VerifiedPart; 2] = [checks::lines, uncovered::lines];
+
+pub type VerifiedPart = fn(&mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error>;
+
+pub struct AskedAbout<'a> {
+    pub store: &'a mut Store,
+    pub checkout: &'a Path,
+    pub tree: &'a str,
+    pub needed: &'a NeededChecks,
+    pub(crate) scope: &'a OwnerScope,
+    pub(crate) known: &'a OwnerChecks,
+    pub(crate) os: &'a dyn Os,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifiedLine {
+    Checked(CheckedLine),
+    Failed(FailedLine),
+    NotChecked(NotCheckedLine),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeptRun {
+    pub job: JobId,
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckedLine {
+    pub what: String,
+    pub at: Timestamp,
+    pub took: Option<SignedDuration>,
+    pub run: Option<KeptRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FailedLine {
+    pub what: String,
+    pub at: Timestamp,
+    pub took: Option<SignedDuration>,
+    pub why: String,
+    pub failures: Vec<String>,
+    pub run: Option<KeptRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NotCheckedLine {
+    pub what: String,
+    #[serde(flatten)]
+    pub reason: NotCheckedSince,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum RanTo {
+    Passed,
+    Failed { why: String },
+    NoVerdict { why: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum NotCheckedSince {
+    NeverRan,
+    RanOnEarlierFiles {
+        ran: RanTo,
+        at: Timestamp,
+        files_changed_since: Option<usize>,
+        run: Option<KeptRun>,
+    },
+    RanOnUnknownFiles {
+        ran: RanTo,
+        at: Timestamp,
+        run: Option<KeptRun>,
+    },
+    PassedWhileFilesChanged {
+        at: Timestamp,
+        run: Option<KeptRun>,
+    },
+    NoVerdict {
+        why: String,
+        at: Timestamp,
+        run: Option<KeptRun>,
+    },
+    PassSetAside {
+        at: Timestamp,
+        run: Option<KeptRun>,
+    },
+    NotHeardYet {
+        job: JobId,
+        started_on: FilesOfRun,
+    },
+    NoCheckCovers {
+        files: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verified {
+    pub headline: String,
+    pub since: String,
+    pub tree: String,
+    pub changed: usize,
+    pub checked: Vec<CheckedLine>,
+    pub failed: Vec<FailedLine>,
+    pub not_checked: Vec<NotCheckedLine>,
+}
+
+impl OwnerScope {
+    pub fn verified(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+        known: &OwnerChecks,
+        parts: &[VerifiedPart],
+    ) -> Result<Verified, Error> {
+        let (needed, tree) = self.needed_on_tree(store, os, now, repo, known)?;
+        let mut lines = Vec::new();
+        if needed.changed > 0 {
+            let mut about = AskedAbout {
+                store,
+                checkout: &self.checkout,
+                tree: &tree,
+                needed: &needed,
+                scope: self,
+                known,
+                os,
+            };
+            for part in parts {
+                lines.extend(part(&mut about)?);
+            }
+        }
+        Ok(Verified::of(needed, tree, lines))
+    }
+}
+
+impl Verified {
+    fn of(needed: NeededChecks, tree: String, lines: Vec<VerifiedLine>) -> Verified {
+        let mut verified = Verified {
+            headline: String::new(),
+            since: needed.since,
+            tree,
+            changed: needed.changed,
+            checked: Vec::new(),
+            failed: Vec::new(),
+            not_checked: Vec::new(),
+        };
+        for line in lines {
+            match line {
+                VerifiedLine::Checked(line) => verified.checked.push(line),
+                VerifiedLine::Failed(line) => verified.failed.push(line),
+                VerifiedLine::NotChecked(line) => verified.not_checked.push(line),
+            }
+        }
+        verified.headline = verified.in_one_line();
+        verified
+    }
+}

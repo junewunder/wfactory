@@ -241,6 +241,17 @@ pub enum FactoryCommand {
         after_help = "The change is every file that differs from where the branch you stand on left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. A check is called for by the paths the factory says it covers, or by every change if it says none. Changed files that no check covers are named. It runs nothing: a session with no unit runs a check with its tool run_check, and gets this same answer from its tool needed_checks.\n\nA verdict counts when the check ran as the same command on exactly these files. This command reads the runs in the state directory, which are those of units. A session with no unit keeps the runs it made itself in its own server's memory, so only its tool counts those.\n\nWith --json it prints one object: since, the commit the change is counted from; changed, the number of files; checks, each with check, covers (null if every change calls for it), called_for_by, verdict (passed, failed or never_ran), and for a pass or a failure job, at and output; and covered_by_no_check."
     )]
     NeededChecks,
+    #[command(
+        about = "Say what was and was not verified about the change in this checkout, from wf's record: what passed on exactly these files, what failed, and what was not checked",
+        after_help = "The change and the checks it calls for are those needed-checks names. The first line says whether nothing, a part or all of it passed, and three lists follow.\n\nChecked: each check that passed on exactly these files, when, and how long it took.\nFailed: each that failed on them, with the names of the failures when the record has them.\nNot checked: each check that never ran, ran on earlier files (with how many files changed since), gave no verdict (with why), or passed while the files changed, and the changed files no check covers.\n\nOnly a run of the check's whole command counts: a run of one of its targets is no run of the check. A session with no unit keeps which files its own runs were on in its server's memory. This command finds such a run made in this checkout, and lists it under Not checked as on files that are not on record. The session's tool verified knows them.\n\nIt runs no check. With --json it prints one object: headline, since, tree (the git tree of the files as they stand), changed, and the lists checked, failed and not_checked. Each line has what, and run with its job and output. A line in checked has at and took, one in failed also why and failures, and one in not_checked has reason (never_ran, ran_on_earlier_files, ran_on_unknown_files, passed_while_files_changed, no_verdict, pass_set_aside, not_heard_yet or no_check_covers) with what that reason needs."
+    )]
+    Verified {
+        #[arg(
+            long,
+            help = "Print it in Markdown for a pull request's description, with no path outside the repository, no job and no output file. With --json it is the field markdown"
+        )]
+        pull_request: bool,
+    },
     #[command(hide = true)]
     Keep,
     #[command(

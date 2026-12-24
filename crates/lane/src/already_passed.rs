@@ -101,36 +101,63 @@ fn latest_session_verdict(
     check: &RunCheck,
     tree: &str,
 ) -> Result<Option<LatestVerdict>, Error> {
-    let runs: Vec<(i64, i64, bool)> = store
+    let runs = session_runs(store, check, |started_on| started_on == tree)?;
+    Ok(latest_of(runs.into_iter().filter_map(|run| {
+        let failed = matches!(run.judged, Judged::Fail { .. });
+        (run.passed_on_its_files || failed).then_some(LatestVerdict {
+            passed: run.passed_on_its_files,
+            run: EarlierPass {
+                unit: run.unit,
+                job: Some(run.job),
+                at: run.at,
+            },
+        })
+    })))
+}
+
+pub(crate) struct SessionRun {
+    pub(crate) unit: UnitId,
+    pub(crate) job: JobId,
+    pub(crate) started_on: String,
+    pub(crate) passed_on_its_files: bool,
+    pub(crate) judged: Judged,
+    pub(crate) at: Timestamp,
+}
+
+pub(crate) fn session_runs(
+    store: &Store,
+    check: &RunCheck,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<SessionRun>, Error> {
+    let rows: Vec<(i64, i64, String, bool)> = store
         .sql()?
         .prepare(
-            "SELECT job, unit, passed_on IS NOT NULL FROM session_check_tree
-             WHERE check_name = ?1 AND command = ?2 AND started_on = ?3",
+            "SELECT job, unit, started_on, passed_on IS NOT NULL FROM session_check_tree
+             WHERE check_name = ?1 AND command = ?2",
         )?
         .query_map(
-            params![check.name, serde_json::to_string(&check.command)?, tree],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            params![check.name, serde_json::to_string(&check.command)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?
         .collect::<Result<_, _>>()?;
-    let mut verdicts = Vec::new();
-    for (job, unit, passed) in runs {
+    let mut runs = Vec::new();
+    for (job, unit, started_on, passed_on_its_files) in rows {
+        if !wanted(&started_on) {
+            continue;
+        }
         let job = load_job(store.sql()?, JobId(job))?;
         let Some(at) = job.ended_at else {
             continue;
         };
         let (ending, stopped_past_limit) = ended_job(&job, store)?;
-        let failed = matches!(
-            verdict_of(&ending, stopped_past_limit, check.time_limit),
-            Judged::Fail { .. }
-        );
-        if passed || failed {
-            let run = EarlierPass {
-                unit: UnitId(unit),
-                job: Some(job.id),
-                at,
-            };
-            verdicts.push(LatestVerdict { passed, run });
-        }
+        runs.push(SessionRun {
+            unit: UnitId(unit),
+            job: job.id,
+            started_on,
+            passed_on_its_files,
+            judged: verdict_of(&ending, stopped_past_limit, check.time_limit),
+            at,
+        });
     }
-    Ok(latest_of(verdicts))
+    Ok(runs)
 }

@@ -10,7 +10,7 @@ use lane::{
     GithubRead, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
     OwnerChecks, OwnerQuestion, OwnerScope, PAST_ANSWERS_TOOL, Prepare, READ_INPUTS_TOOL,
     RUN_CHECK_TOOL, RunAsk, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, Submitted, Submitter,
-    TAKE_TOOL, TOOLS_SERVER, Unanswered,
+    TAKE_TOOL, TOOLS_SERVER, Unanswered, VERIFIED_TOOL,
 };
 use os::Os;
 use serde::Deserialize;
@@ -565,6 +565,9 @@ impl Server<'_> {
         if self.offers(NEEDED_CHECKS_TOOL) {
             tools.push(crate::needed_checks::tool());
         }
+        if self.offers(VERIFIED_TOOL) {
+            tools.push(crate::verified::tool());
+        }
         if self.offers(HAND_OVER_TOOL) {
             tools.push(json!({
                 "name": HAND_OVER_TOOL,
@@ -854,7 +857,7 @@ impl Server<'_> {
         if name == NEW_TESTS_TOOL {
             return self.proves_new_tests_for().is_some();
         }
-        if name == NEEDED_CHECKS_TOOL {
+        if name == NEEDED_CHECKS_TOOL || name == VERIFIED_TOOL {
             return matches!(&self.session, Served::Owner(owner) if !owner.scope.may_run.is_empty());
         }
         if name == HAND_OVER_TOOL {
@@ -939,6 +942,7 @@ impl Server<'_> {
             JOB_TOOL => self.job(arguments),
             NEW_TESTS_TOOL => self.new_tests(arguments),
             NEEDED_CHECKS_TOOL => self.needed_checks(),
+            VERIFIED_TOOL => self.verified(arguments),
             _ => self.factory_tool(&name, &arguments),
         }
         .within_limit();
@@ -1668,7 +1672,7 @@ pub fn owner_instructions(rules: &OwnerRules<'_>) -> String {
     }
     if !rules.checks.is_empty() {
         lines.push(format!(
-            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for. The checks: {}.",
+            "To judge a change made outside any unit, call run_check: it runs a check on this checkout as it stands and answers pass or fail. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked. The checks: {}.",
             rules
                 .checks
                 .iter()
