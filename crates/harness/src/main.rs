@@ -36,7 +36,6 @@ mod readiness_command;
 mod readings;
 mod red_base;
 mod red_tip;
-mod rehearsal;
 mod request;
 mod retired;
 mod rules;
@@ -58,7 +57,6 @@ use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED};
 use wf::{Factory, Gh, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom};
 
 use crate::chosen_tests::ChosenTests;
-use crate::defect_reports::DefectReports;
 use crate::effort::Efforts;
 #[cfg(test)]
 use crate::intake::RAW_FIELDS;
@@ -171,7 +169,9 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
     let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
-    Ok(DefectReports::in_force().register(parts(factory).tool(splitting::tool())))
+    Ok(parts(factory)
+        .tool(defect_reports::tool())
+        .tool(splitting::tool()))
 }
 
 fn parts(mut factory: Factory) -> Factory {
