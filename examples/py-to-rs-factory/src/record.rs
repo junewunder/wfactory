@@ -11,9 +11,9 @@ use wf::clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
 
 use crate::compare::module_and_function;
-use crate::port;
+use crate::{port, port_library};
 
-const NOT_ALL_RECORDED: u8 = 75;
+pub const NOT_ALL_RECORDED: u8 = 75;
 pub const RECORDED: &str = "recorded";
 
 pub fn register(factory: Factory) -> Factory {
@@ -21,7 +21,7 @@ pub fn register(factory: Factory) -> Factory {
         Command::new("record")
             .about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function: exits 0 if every function has its file, 75 if one was not recorded")
             .long_about("Write down what each Python function answers, and what the answers depend on, in one file to commit per function. Inputs are drawn from the seed by the types the function's arguments are annotated with. The original is asked twice, in new processes with different hash seeds, the second with its clock more than a year ahead. An input that gets two answers is left out and counted as unstable. If only exceptions are the same both times, no case is kept. The header names each file of the library that the function's file imports, directly or through another, with a digest of its bytes. It does not cover data files the library reads, installed packages or environment variables. Exits 0 if every function has its file, 75 if one was not recorded.")
-            .after_long_help(format!("To have a function ported, commit its recording to the branch that ports land on, add a unit of kind {} and start a lane and a lander. The payload names the function: {}", port::KIND, port::PAYLOAD_EXAMPLE))
+            .after_long_help(format!("To have the whole library in src ported, add a unit of kind {} and start a lane and a lander: it records what has no current recording and files a port for each function that can be ported. To have one function ported, commit its recording to the branch that ports land on, add a unit of kind {}. The payload names the function: {}", port_library::KIND, port::KIND, port::PAYLOAD_EXAMPLE))
             .arg(
                 Arg::new("originals")
                     .value_name("MODULE:FUNCTION")

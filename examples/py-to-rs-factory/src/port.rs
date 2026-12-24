@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 
 use py_to_rs_factory::{Recording, SOURCES};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context, bail};
 use wf::{
     Ask, Check, Cx, Gathered, Outcome, PreviousRefusal, Rebase, Refusal, Run, RunCheck, Said,
@@ -22,10 +22,10 @@ const GATHERED_SOURCE: &str = "original.md";
 const GATHERED_RECORDING: &str = "recording.txt";
 const GATHERED_LAST_TRY: &str = "last_try.rs";
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Payload {
-    function: String,
+pub struct Payload {
+    pub function: String,
 }
 
 struct Wanted {
@@ -33,20 +33,20 @@ struct Wanted {
     function: String,
 }
 
-struct Committed<'a> {
+pub struct Committed<'a> {
     tree: &'a Path,
     commit: &'a str,
 }
 
 impl Committed<'_> {
-    fn landed(workspace: &Workspace) -> Committed<'_> {
+    pub fn landed(workspace: &Workspace) -> Committed<'_> {
         Committed {
             tree: &workspace.path,
             commit: &workspace.base,
         }
     }
 
-    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+    pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
         let output = Command::new("git")
             .args(args)
             .current_dir(self.tree)
@@ -85,11 +85,11 @@ impl Wanted {
     }
 
     fn port(&self) -> String {
-        format!("ports/{}.rs", file_name(&self.original()))
+        port_path(&self.original())
     }
 
     fn recording(&self) -> String {
-        format!("{RECORDED}/{}", file_name(&self.original()))
+        recording_path(&self.original())
     }
 
     fn read_recording(&self, landed: &Committed<'_>) -> anyhow::Result<(String, Recording)> {
@@ -141,11 +141,7 @@ impl Wanted {
     }
 
     fn checks(&self) -> Result<[RunCheck; 2], Stop> {
-        let this = wf::executable().map_err(|error| Stop::ObserveFailed {
-            name: String::from("the factory's own path"),
-            why: error.to_string(),
-        })?;
-        let this = this.to_string_lossy();
+        let this = this_factory()?;
         let port = self.port();
         let written = [
             "sh",
@@ -154,7 +150,7 @@ impl Wanted {
             &port,
         ];
         let compare = [
-            &*this,
+            &this,
             "compare",
             &self.original(),
             "--library",
@@ -180,6 +176,23 @@ impl Wanted {
             self.port(),
         )
     }
+}
+
+pub fn port_path(original: &str) -> String {
+    format!("ports/{}.rs", file_name(original))
+}
+
+pub fn recording_path(original: &str) -> String {
+    format!("{RECORDED}/{}", file_name(original))
+}
+
+pub fn this_factory() -> Result<String, Stop> {
+    wf::executable()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| Stop::ObserveFailed {
+            name: String::from("the factory's own path"),
+            why: error.to_string(),
+        })
 }
 
 fn check(name: &str, command: &[&str]) -> RunCheck {
@@ -298,7 +311,7 @@ pub fn port(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     })
 }
 
-fn start_again_at(tip: &str) -> Run {
+pub fn start_again_at(tip: &str) -> Run {
     Run {
         name: String::from("start again at the tip"),
         command: ["git", "reset", "-q", "--hard", tip]
@@ -311,7 +324,7 @@ fn start_again_at(tip: &str) -> Run {
     }
 }
 
-fn shown(error: anyhow::Error) -> String {
+pub fn shown(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 

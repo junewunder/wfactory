@@ -1,6 +1,8 @@
 mod compare;
+mod land_recordings;
 mod list_functions;
 mod port;
+mod port_library;
 mod record;
 mod stale;
 
@@ -21,6 +23,7 @@ fn main() -> ExitCode {
         .program(port::KIND, port::port);
     let factory = list_functions::register(compare::register(factory));
     let factory = stale::register(record::register(factory));
+    let factory = port_library::register(land_recordings::register(factory));
     let factory = match std::env::var(WORKER_ENV) {
         Ok(command) => factory.env(WORKER_ENV, &command).worker(Script {
             command: vec![command],
