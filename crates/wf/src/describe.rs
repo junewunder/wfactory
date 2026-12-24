@@ -229,6 +229,7 @@ pub struct Setup {
     pub prepares_work_trees: bool,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
+    pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
     pub news_moved: Vec<NewsMoved>,
 }
@@ -768,6 +769,9 @@ impl Setup {
                 "hook handlers",
                 format!("{}, heard in this order", listed(&self.hook_handlers)),
             ));
+        }
+        if !self.guards.is_empty() {
+            rows.push(fact("guards", listed(&self.guards)));
         }
         if !self.start_lines.is_empty() {
             rows.push(fact(

@@ -46,6 +46,7 @@ pub struct Gh {
     pub limit: Duration,
     pub backoff: Backoff,
     pub words_from: WordsFrom,
+    pub about: Option<String>,
 }
 
 impl Default for Gh {
@@ -55,6 +56,7 @@ impl Default for Gh {
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
+            about: None,
         }
     }
 }
@@ -66,6 +68,20 @@ impl Gh {
                 patience: Duration::ZERO,
                 ..self.backoff.clone()
             },
+            ..self.clone()
+        }
+    }
+
+    pub fn asking_about(
+        &self,
+        noun: &str,
+        numbers: impl IntoIterator<Item = impl std::fmt::Display>,
+    ) -> Gh {
+        let words: Vec<String> = std::iter::once(noun.to_owned())
+            .chain(numbers.into_iter().map(|number| number.to_string()))
+            .collect();
+        Gh {
+            about: Some(words.join(" ")),
             ..self.clone()
         }
     }
@@ -82,7 +98,7 @@ impl Gh {
             self.limit,
             &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")],
         )?;
-        tracing::debug!(name: "gh.run", args = args.join(" "), dir = %dir.display(), code = ran.code, "gh.run");
+        crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
         Ok(ran)
     }
 
@@ -101,6 +117,7 @@ impl Gh {
     }
 
     pub fn view(&self, dir: &Path, number: u64) -> Result<Viewed, Error> {
+        let asking = self.asking_about("pr", [number]);
         let number = number.to_string();
         let shown = self.run(dir, &["pr", "view", &number, "--json", PR_FIELDS])?;
         let mut viewed: Viewed = serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
@@ -110,7 +127,7 @@ impl Gh {
         })?;
         let reviews = viewed.reviews.iter().map(|review| review.id.as_str());
         let comments = viewed.comments.iter().map(|comment| comment.id.as_str());
-        let trusted = self.trusted(dir, &reviews.chain(comments).collect::<Vec<_>>())?;
+        let trusted = asking.trusted(dir, &reviews.chain(comments).collect::<Vec<_>>())?;
         viewed.reviews.retain(|review| trusted.comment(&review.id));
         viewed
             .comments
@@ -2109,7 +2126,7 @@ impl Cx<'_> {
                     let read = if let Some(job) = link.and_then(job_of_link) {
                         gh.job_log(dir, job).map(|log| tail(&log, LOG_TAIL_CHARS))
                     } else if let Some(comment) = link.and_then(comment_of_link) {
-                        linked_comment(gh, dir, comment)
+                        linked_comment(gh, dir, opened.number, comment)
                     } else {
                         Ok(String::from("no log GitHub Actions can show"))
                     };
@@ -2167,10 +2184,11 @@ struct Remark {
     text: String,
 }
 
-fn linked_comment(gh: &Gh, dir: &Path, comment: &str) -> Result<String, Error> {
+fn linked_comment(gh: &Gh, dir: &Path, number: u64, comment: &str) -> Result<String, Error> {
     let path = format!("repos/{{owner}}/{{repo}}/issues/comments/{comment}");
     let shown = gh.run(dir, &["api", &path, "--jq", "{id: .node_id, text: .body}"])?;
     let said: Remark = serde_json::from_str(&shown)?;
+    let gh = gh.asking_about("pr", [number]);
     if !gh.trusted(dir, &[&said.id])?.text(&said.id) {
         return Ok(String::from(
             "the comment it links to is left out: another account wrote or edited it",
@@ -2189,7 +2207,7 @@ fn comments_on_lines(gh: &Gh, dir: &Path, number: u64, head: &str) -> Result<Str
         .into_iter()
         .collect::<Result<_, _>>()?;
     let ids: Vec<&str> = remarks.iter().map(|remark| remark.id.as_str()).collect();
-    let trusted = gh.trusted(dir, &ids)?;
+    let trusted = gh.asking_about("pr", [number]).trusted(dir, &ids)?;
     Ok(remarks
         .iter()
         .filter(|remark| trusted.comment(&remark.id))

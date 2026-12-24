@@ -96,6 +96,7 @@ pub fn hand_over(
 }
 
 fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {
+    let asking = gh.asking_about("pr", [number]);
     let number = number.to_string();
     let shown = gh.run(&repo.root, &["pr", "view", &number, "--json", ASKED_FIELDS])?;
     let mut asked: Asked = serde_json::from_str(&shown).map_err(|error| Error::GhAnswer {
@@ -105,7 +106,7 @@ fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {
     })?;
     let reviews = &mut asked.viewed.reviews;
     let ids: Vec<&str> = reviews.iter().map(|review| review.id.as_str()).collect();
-    let trusted = gh.trusted(&repo.root, &ids)?;
+    let trusted = asking.trusted(&repo.root, &ids)?;
     reviews.retain(|review| trusted.comment(&review.id));
     Ok(asked)
 }

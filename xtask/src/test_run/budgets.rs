@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -7,9 +7,13 @@ use anyhow::{Context, bail};
 use super::build::Executable;
 use super::in_the_workspace;
 use super::pool::{Ended, Ran};
+use crate::machine_first::changed_since_the_default_branch;
 
 pub const LISTED_IN: &str = "xtask/test_budgets.toml";
+const SET_IN_A_UNITS_CHECK: &str = "WF_UNIT";
 const WITH_NO_LINE: Duration = Duration::from_secs(15);
+const OVER_ITS_BUDGET: &str = "     Over its budget: ";
+const UNDER_ITS_BUDGET: &str = "     Under half its budget: ";
 const TIMES_ITS_NUMBER_ON_A_BUSY_MACHINE: u32 = 2;
 const SMALLEST_PART_OF_ITS_NUMBER: u32 = 2;
 
@@ -17,6 +21,40 @@ const SMALLEST_PART_OF_ITS_NUMBER: u32 = 2;
 pub struct Budgets {
     pub with_no_line: Duration,
     pub listed: BTreeMap<String, u32>,
+    pub refused_in: RefusedIn,
+}
+
+#[derive(Debug)]
+pub enum RefusedIn {
+    NoPackage,
+    PackagesOf(BTreeSet<String>),
+}
+
+impl RefusedIn {
+    pub fn this_check(root: &Path) -> anyhow::Result<RefusedIn> {
+        RefusedIn::a_check_of(std::env::var_os(SET_IN_A_UNITS_CHECK).is_some(), root)
+    }
+
+    fn a_check_of(a_unit: bool, root: &Path) -> anyhow::Result<RefusedIn> {
+        Ok(if a_unit {
+            RefusedIn::PackagesOf(changed_since_the_default_branch(root)?)
+        } else {
+            RefusedIn::NoPackage
+        })
+    }
+
+    fn holds(&self, root: &Path, executable: &Executable) -> bool {
+        let RefusedIn::PackagesOf(changed) = self else {
+            return false;
+        };
+        let Some(package) = executable.manifest.parent() else {
+            return false;
+        };
+        let package = package.strip_prefix(root).unwrap_or(package);
+        changed
+            .iter()
+            .any(|path| path != LISTED_IN && Path::new(path).starts_with(package))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,7 +64,7 @@ enum Breach {
 }
 
 pub fn check(root: &Path) -> anyhow::Result<()> {
-    let budgets = Budgets::of(root)?;
+    let budgets = Budgets::of(root, RefusedIn::NoPackage)?;
     let refused: Vec<String> = budgets
         .listed
         .iter()
@@ -49,7 +87,7 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
 }
 
 impl Budgets {
-    pub fn of(root: &Path) -> anyhow::Result<Budgets> {
+    pub fn of(root: &Path, refused_in: RefusedIn) -> anyhow::Result<Budgets> {
         let listed = match std::fs::read_to_string(root.join(LISTED_IN)) {
             Ok(text) => toml::from_str(&text).with_context(|| {
                 format!("{LISTED_IN} does not give one whole number of seconds for each test file")
@@ -62,11 +100,14 @@ impl Budgets {
         Ok(Budgets {
             with_no_line: WITH_NO_LINE,
             listed,
+            refused_in,
         })
     }
 
-    pub fn holds(&self, test: &str, used: Duration) -> bool {
-        self.breach(test, used).is_none()
+    pub fn keep_a_pass_of(&self, root: &Path, ran: &Ran<'_>) -> bool {
+        let test = in_the_workspace(root, ran.executable);
+        !matches!(self.breach(&test, ran.used), Some(Breach::Over(_)))
+            || !self.refused_in.holds(root, ran.executable)
     }
 
     pub fn refused<'a>(
@@ -82,7 +123,14 @@ impl Budgets {
             match self.breach(&test, ran.used) {
                 None => {}
                 Some(Breach::Under(number)) => {
-                    refused.push(self.told_of_a_saving(&test, number, ran.used));
+                    say(&self.told_of_a_saving(&test, number, ran.used));
+                }
+                Some(Breach::Over(budget)) if !self.refused_in.holds(root, ran.executable) => {
+                    say(&format!(
+                        "{OVER_ITS_BUDGET}{test}: took {} of processor time, and its budget is {}. This fails no check: only a unit that changes its package is refused over it\n",
+                        in_seconds(ran.used),
+                        in_seconds(budget)
+                    ));
                 }
                 Some(Breach::Over(budget)) => {
                     say(&format!(
@@ -132,7 +180,7 @@ impl Budgets {
             format!("write \"{test}\" = {fitting} there")
         };
         format!(
-            "{test}: took {} of processor time, less than half the {number}s that {LISTED_IN} lets it take. To keep the saving, {remedy}",
+            "{UNDER_ITS_BUDGET}{test}: took {} of processor time, less than half the {number}s that {LISTED_IN} lets it take. This fails no check. To keep the saving, {remedy}\n",
             in_seconds(used)
         )
     }
@@ -179,6 +227,7 @@ mod tests {
         Budgets {
             with_no_line: WITH_NO_LINE,
             listed: BTreeMap::from([(LISTED.into(), 40)]),
+            refused_in: RefusedIn::PackagesOf([String::from("a/src/lib.rs")].into()),
         }
     }
 
@@ -211,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_file_may_take_up_to_twice_its_number_and_a_listed_one_no_less_than_half() {
-        for (test, seconds, holds) in [
+        for (test, seconds, within) in [
             (UNLISTED, 0, true),
             (UNLISTED, 30, true),
             (UNLISTED, 31, false),
@@ -221,7 +270,11 @@ mod tests {
             (LISTED, 81, false),
         ] {
             let used = Duration::from_secs(seconds);
-            assert_eq!(budgets().holds(test, used), holds, "{test} {seconds}");
+            assert_eq!(
+                budgets().breach(test, used).is_none(),
+                within,
+                "{test} {seconds}"
+            );
         }
     }
 
@@ -255,20 +308,76 @@ mod tests {
     }
 
     #[test]
-    fn a_saving_is_refused_with_the_number_to_write_or_the_line_to_take_out() {
+    fn a_saving_is_told_with_the_number_to_write_or_the_line_to_take_out() {
         for (seconds, remedy) in [
             (18, format!("write \"{LISTED}\" = 18 there")),
             (15, format!("take its line out of {LISTED_IN}")),
         ] {
             let used = Duration::from_secs(seconds);
-            let budgets = budgets();
-            assert!(!budgets.holds(LISTED, used));
-            let why = budgets.told_of_a_saving(LISTED, 40, used);
-            assert!(why.contains(&remedy), "{why}");
+            let told = budgets().told_of_a_saving(LISTED, 40, used);
+            assert!(told.contains(&remedy), "{told}");
         }
-        let (refused, said) = refused(LISTED, 5, (Ended::Passed, 5));
-        assert_eq!(refused.len(), 1);
-        assert_eq!(said, "", "a low reading needs no second run");
+        let (refused, said) = refused(LISTED, 5, (Ended::Crashed("not run again".into()), 5));
+        assert!(refused.is_empty(), "{refused:?}");
+        assert!(said.contains("took 5.0s of processor time"), "{said}");
+        assert!(!said.contains("not run again"), "{said}");
+    }
+
+    #[test]
+    fn a_units_check_refuses_in_the_packages_it_changed_since_the_default_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| crate::files::tests::git(root.path(), args).unwrap();
+        let commit = |path: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "changed").unwrap();
+            git(&["add", "-A"]);
+            git(&[
+                "-c",
+                "user.name=a",
+                "-c",
+                "user.email=a@b",
+                "commit",
+                "-qm",
+                "a",
+            ]);
+        };
+        git(&["init", "-q", "-b", "main"]);
+        commit("landed-before/src/lib.rs");
+        git(&["switch", "-q", "-c", "unit"]);
+        commit("committed/src/lib.rs");
+        commit(LISTED_IN);
+        git(&["switch", "-q", "main"]);
+        commit("landed-since/src/lib.rs");
+        git(&["switch", "-q", "unit"]);
+        let user = ["-c", "user.name=a", "-c", "user.email=a@b"];
+        git(&[&user[..], &["merge", "-q", "--no-edit", "main"]].concat());
+        std::fs::create_dir_all(root.path().join("uncommitted")).unwrap();
+        std::fs::write(root.path().join("uncommitted/new.rs"), "").unwrap();
+
+        let of_the_package = |name: &str| Executable {
+            path: name.into(),
+            source: name.into(),
+            manifest: root.path().join(name).join("Cargo.toml"),
+            title: name.into(),
+            programs: Vec::new(),
+        };
+        let refused_by = |a_unit| {
+            let refused_in = RefusedIn::a_check_of(a_unit, root.path()).unwrap();
+            [
+                "landed-before",
+                "landed-since",
+                "committed",
+                "commit",
+                "uncommitted",
+                "xtask",
+            ]
+            .into_iter()
+            .filter(|name| refused_in.holds(root.path(), &of_the_package(name)))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(refused_by(true), ["committed", "uncommitted"]);
+        assert!(refused_by(false).is_empty());
     }
 
     #[test]

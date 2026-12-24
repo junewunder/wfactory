@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -165,7 +165,7 @@ impl Gh {
         let asked: Vec<&str> = asked.into_iter().collect();
         for batch in asked.chunks(ASKED_AT_ONCE) {
             let query = format!(
-                "query=query($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{WRITTEN_FIELDS}}}}}}}"
+                "query=query Writers($ids:[ID!]!){{{VIEWER_FIELD} nodes(ids:$ids){{id ... on Comment{{{WRITTEN_FIELDS}}}}}}}"
             );
             let ids: Vec<String> = batch.iter().map(|id| format!("ids[]={id}")).collect();
             let mut args = vec!["api", "graphql", "-f", &query];
@@ -183,6 +183,30 @@ impl Gh {
         Ok(trusted)
     }
 
+    pub fn trusted_among<'t>(
+        &self,
+        dir: &Path,
+        noun: &str,
+        texts: impl IntoIterator<Item = (u64, &'t str)>,
+    ) -> Result<Trusted, Error> {
+        let of: BTreeMap<&str, u64> = texts
+            .into_iter()
+            .filter(|(_, id)| !id.is_empty())
+            .map(|(number, id)| (id, number))
+            .collect();
+        let ids: Vec<&str> = of.keys().copied().collect();
+        let mut trusted = Trusted {
+            from: self.words_from,
+            ids: BTreeSet::new(),
+        };
+        for batch in ids.chunks(ASKED_AT_ONCE) {
+            let numbers: BTreeSet<u64> = batch.iter().map(|id| of[id]).collect();
+            let asking = self.asking_about(noun, numbers);
+            trusted.ids.extend(asking.trusted(dir, batch)?.ids);
+        }
+        Ok(trusted)
+    }
+
     pub(crate) fn job_log(&self, dir: &Path, job: &str) -> Result<String, Error> {
         if self.words_from != WordsFrom::Everyone && !self.trusts_the_run_of(dir, job)? {
             return Err(Error::LogLeftOut {
@@ -193,6 +217,7 @@ impl Gh {
     }
 
     fn trusts_the_run_of(&self, dir: &Path, job: &str) -> Result<bool, Error> {
+        let asking = self.asking_about("job", [job]);
         let job = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
         let run = self.run(dir, &["api", &job, "--jq", ".run_id"])?;
         let run = format!("repos/{{owner}}/{{repo}}/actions/runs/{run}");
@@ -200,9 +225,9 @@ impl Gh {
         if run.head_repository.as_ref() != Some(&run.repository) {
             return Ok(false);
         }
-        let query = format!("query={{{VIEWER_FIELD}}}");
+        let query = format!("query=query SignedInAccount{{{VIEWER_FIELD}}}");
         let answer: Value =
-            serde_json::from_str(&self.run(dir, &["api", "graphql", "-f", &query])?)?;
+            serde_json::from_str(&asking.run(dir, &["api", "graphql", "-f", &query])?)?;
         let judge = self.words_from.judge(&answer["data"]["viewer"])?;
         Ok([run.actor, run.triggering_actor]
             .iter()
@@ -258,6 +283,7 @@ pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result
         .map(|item| id(&item))
         .chain([id(&shown)])
         .collect();
+    let gh = gh.asking_about(noun, [&number]);
     let trusted = gh.trusted(dir, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut left_out = serde_json::Map::new();
     let mut kept = shown.as_object().cloned().unwrap_or_default();

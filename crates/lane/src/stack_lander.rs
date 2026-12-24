@@ -867,9 +867,11 @@ impl StackLander {
                 answer: self.gh.answer_in_an_error(&shown),
                 why: error.to_string(),
             })?;
-        let reviews = open.iter().flat_map(|one| &one.viewed.reviews);
-        let ids: Vec<&str> = reviews.map(|review| review.id.as_str()).collect();
-        let trusted = self.gh.trusted(&self.repo.root, &ids)?;
+        let reviews = open.iter().flat_map(|one| {
+            let reviews = one.viewed.reviews.iter();
+            reviews.map(|review| (one.number(), review.id.as_str()))
+        });
+        let trusted = self.gh.trusted_among(&self.repo.root, "pr", reviews)?;
         for one in &mut open {
             if one.is_handed_over() {
                 one.a_merge_tells_whether_it_conflicts();

@@ -3,55 +3,58 @@
 mod support;
 
 use serde_json::{Value, json};
+use support::EDITED;
 use support::github::{GitHub, tools_in};
-use support::{EDITED, succeeds};
 
-const DEFECT_REPORTS: &str = "WFACTORY_REHEARSE_DEFECT_REPORTS";
 const TITLE: &str = "`greet --all`: greet: no names";
 
-fn a_session_reports_and_finishes_its_issue(switched_on: bool) -> (GitHub, Vec<Value>) {
-    let github = GitHub::with_a_ready_issue();
-    let defect = json!({
+fn defect() -> Value {
+    json!({
         "observed": {"command": "greet --all", "output": "greet: no names"},
         "reproduce": {"command": "greet --all"},
         "expected": "It greets everyone."
-    });
-    let mut blank = defect.clone();
-    blank["expected"] = json!("");
-    let reports = |id: u32, defect: &Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "report_defect", "arguments": defect}});
-    github.sessions_ask_their_server(
-        &[
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            reports(2, &blank),
-            reports(3, &defect),
-        ],
-        &format!("echo hello > {EDITED}"),
-    );
-    let mut lane = github.runs(&["lane", "--name", "t", "--once"]);
-    if switched_on {
-        lane.env(DEFECT_REPORTS, "on");
-    }
-    succeeds(lane);
+    })
+}
+
+fn lists_its_tools() -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+}
+
+fn reports(id: u32, defect: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "report_defect", "arguments": defect}})
+}
+
+fn works_its_issue_to_a_pull_request(github: &GitHub) {
+    github.works_the_issue();
     assert_eq!(
         github.steps(),
         ["claim", "work", "gate", "review", "status", "pull request"],
         "{:#?}",
         github.unit()
     );
-    let answers = github.answers_of_their_server();
-    assert_eq!(answers.len(), 3, "{answers:#?}");
-    (github, answers)
 }
 
 #[test]
 fn a_session_files_the_defect_it_met_and_goes_on_with_its_own_issue() {
-    let (github, answers) = a_session_reports_and_finishes_its_issue(true);
-    let tools = tools_in(&answers[0]);
+    let github = GitHub::with_a_ready_issue();
+    let mut blank = defect();
+    blank["expected"] = json!("");
+    github.sessions_ask_their_server(
+        &[lists_its_tools(), reports(2, &blank), reports(3, &defect())],
+        &format!("echo hello > {EDITED}"),
+    );
+    works_its_issue_to_a_pull_request(&github);
+
+    let answers = github.answers_of_their_server();
+    let [listed, refused, filed] = &answers[..] else {
+        panic!("{answers:#?}");
+    };
+    let tools = tools_in(listed);
     assert!(
         tools.iter().any(|tool| tool == "report_defect"),
         "{tools:?}"
     );
-    let [refused, filed] = [&answers[1]["result"], &answers[2]["result"]];
+    let [refused, filed] = [refused, filed].map(|answer| &answer["result"]);
     assert_eq!(refused["isError"], true, "{refused:#}");
     assert!(refused.to_string().contains("`expected`"), "{refused:#}");
     assert_eq!(filed["isError"], false, "{filed:#}");
@@ -63,23 +66,29 @@ fn a_session_files_the_defect_it_met_and_goes_on_with_its_own_issue() {
     assert_eq!(issue["title"], TITLE);
     assert_eq!(
         issue["labels"],
-        json!([{"name": "proposed"}, {"name": "bug"}])
+        json!([{"name": "proposed"}, {"name": "bug"}]),
+        "Only the owner admits work, so a report puts no wf-ready or wf-experiment on its issue"
     );
     assert_eq!(github.writes_to_issues().len(), 1);
 }
 
 #[test]
-fn switched_off_no_session_is_offered_the_tool_and_a_report_makes_no_call() {
-    let (github, answers) = a_session_reports_and_finishes_its_issue(false);
-    let tools = tools_in(&answers[0]);
-    assert!(tools.iter().any(|tool| tool == "tell_owner"), "{tools:?}");
+fn a_review_is_not_offered_the_tool_and_a_report_from_one_makes_no_call() {
+    let github = GitHub::with_a_ready_issue();
+    github.reviews_ask_their_server(&[lists_its_tools(), reports(2, &defect())]);
+    works_its_issue_to_a_pull_request(&github);
+
+    let answers = github.answers_of_the_reviews_server();
+    let [listed, called] = &answers[..] else {
+        panic!("{answers:#?}");
+    };
+    let tools = tools_in(listed);
+    assert!(tools.iter().any(|tool| tool == "submit"), "{tools:?}");
     assert!(
         !tools.iter().any(|tool| tool == "report_defect"),
         "{tools:?}"
     );
-    for called in &answers[1..] {
-        assert!(called["error"].is_object(), "{called:#}");
-    }
+    assert!(called["error"].is_object(), "{called:#}");
     assert_eq!(github.pieces("calls"), Value::Null);
     assert_eq!(github.writes_to_issues(), Vec::<String>::new());
 }
