@@ -345,6 +345,7 @@ field Outside::labels: Vec<String>
 field Outside::payload: Option<serde_json::Value>
 field Outside::priority: i64
 field Outside::title: String
+field OwnerCheck::run: RunCheck
 field Parent::key: String
 field Parent::unit: Unit
 field Pause::next_try: Option<jiff::Timestamp>
@@ -804,6 +805,9 @@ field lane::Setup::store: &'a mut store::Store
 field lane::Setup::taken_by: Option<lane::taken_by::TakenBy>
 field lane::Setup::watched: lane::work::Watched
 field lane::Setup::worker: &'a dyn Worker
+field lane::error::Error::BadCoveredPattern::check: String
+field lane::error::Error::BadCoveredPattern::pattern: String
+field lane::error::Error::BadCoveredPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
@@ -1654,7 +1658,7 @@ fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
-fn Factory::owner_check(self, RunCheck) -> Factory, in impl Factory
+fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
@@ -1805,6 +1809,8 @@ fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
+fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
+fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -2256,6 +2262,7 @@ impl Clone for On
 impl Clone for OpenPullRequest
 impl Clone for Outcome
 impl Clone for Outside
+impl Clone for OwnerCheck
 impl Clone for Parent
 impl Clone for Pause
 impl Clone for PayloadMisfit
@@ -2621,6 +2628,7 @@ impl Eq for NoVerdictRun
 impl Eq for On
 impl Eq for OpenPullRequest
 impl Eq for Outcome
+impl Eq for OwnerCheck
 impl Eq for Parent
 impl Eq for Pause
 impl Eq for PayloadMisfit
@@ -2811,6 +2819,7 @@ impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
+impl From<RunCheck> for OwnerCheck
 impl From<String> for TakeFailed
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
@@ -2924,6 +2933,7 @@ impl PartialEq for On
 impl PartialEq for OpenPullRequest
 impl PartialEq for Outcome
 impl PartialEq for Outside
+impl PartialEq for OwnerCheck
 impl PartialEq for Parent
 impl PartialEq for Pause
 impl PartialEq for PayloadMisfit
@@ -3449,6 +3459,7 @@ impl std::fmt::Debug for On
 impl std::fmt::Debug for OpenPullRequest
 impl std::fmt::Debug for Outcome
 impl std::fmt::Debug for Outside
+impl std::fmt::Debug for OwnerCheck
 impl std::fmt::Debug for Parent
 impl std::fmt::Debug for Pause
 impl std::fmt::Debug for PayloadMisfit
@@ -3836,6 +3847,7 @@ struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OpenPullRequest, open
 struct Outside, open
+struct OwnerCheck
 struct Parent, open
 struct Pause, open
 struct PayloadMisfit, open
@@ -4341,6 +4353,7 @@ variant jobs::types::Ended::Signaled {}
 variant jobs::types::Ended::Stopped
 variant lane::Between::NothingDue
 variant lane::Between::Ran()
+variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}

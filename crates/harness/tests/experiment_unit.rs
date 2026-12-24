@@ -521,7 +521,9 @@ fn a_wait_on_a_started_factory_outlasts_a_minute_and_ends_with_the_commands_own_
 fn a_factory_that_ends_early_fails_the_wait_with_its_exit_status_and_what_it_said() {
     let dir = tempfile::tempdir().unwrap();
     let mut ends_early = test_services::command_in_world("sh", dir.path());
-    ends_early.args(["-c", "echo 'no room' >&2; exit 3"]);
+    ends_early
+        .args(["-c", "echo 'no room' >&2; exit 3"])
+        .current_dir(dir.path());
     Runner::starts(ends_early).wait_until("a trial started", || false);
 }
 

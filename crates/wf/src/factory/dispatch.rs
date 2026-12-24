@@ -151,6 +151,11 @@ impl Factory {
                     self.land_stacks(args, state_dir, clock, out)
                 })
             }
+            FactoryCommand::HandOver { pull_request } => {
+                crate::run(&cli.global, "hand-over", |_, clock, out| {
+                    self.hand_over(*pull_request, clock(), out)
+                })
+            }
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, _, out| {
                 self.up(args, &acting, state_dir, out)
             }),
@@ -187,6 +192,11 @@ impl Factory {
             }
             FactoryCommand::Usage => {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
+            }
+            FactoryCommand::NeededChecks => {
+                crate::run(&cli.global, "needed-checks", |state_dir, clock, out| {
+                    self.needed_checks(state_dir, clock, out)
+                })
             }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
             FactoryCommand::NewTestsInACopy { base, command } => crate::run(

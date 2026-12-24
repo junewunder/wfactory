@@ -33,6 +33,7 @@ mod git;
 mod github;
 mod give_back;
 mod hand_off;
+mod hand_over;
 mod ignored_files;
 mod issue_queue;
 mod issue_titles;
@@ -49,6 +50,7 @@ mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod needed_checks;
 mod numbered;
 mod observe;
 mod old_spelling;
@@ -71,6 +73,7 @@ mod reviewed_before;
 mod run;
 mod scope;
 mod script;
+mod sent_back;
 mod session;
 mod session_build;
 mod session_jobs;
@@ -117,7 +120,9 @@ pub use crate::ask_owner::{
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
-pub use crate::being_checked::{BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY};
+pub use crate::being_checked::{
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
+};
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
@@ -170,6 +175,7 @@ pub use crate::github::{
 };
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_off::HandedOff;
+pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
 pub use crate::issue_queue::{
     HoldsFn, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, in_lane_order, issue_order,
@@ -184,8 +190,8 @@ pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
     LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, stack_gate_job_tag,
-    stack_gate_tag, unit_scopes_to_land,
+    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, member_started_at,
+    stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -197,16 +203,20 @@ pub use crate::lander::{
     nothing_to_land, serial,
 };
 pub use crate::lander_of::LanderOf;
+pub use crate::landing_watch::last_landing_of_any;
 pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
+pub use crate::needed_checks::{
+    FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
+};
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
-pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
+pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks, PassReuse};
 pub use crate::owner_copy::{CopyAsk, CopyRun, OWNER_COPIES_DIR, OwnerCopies, OwnerCopy};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
@@ -221,11 +231,11 @@ pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FIX_HEADING, FailedCheck, FixGate,
     GateOrWhyNone, Gh, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE,
-    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_PUSH_STEP,
-    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
-    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
-    ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head,
+    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_FINDINGS_STEP,
+    PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
+    REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
+    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
+    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
@@ -241,6 +251,7 @@ pub use crate::run::{
 };
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
+pub use crate::sent_back::{SentBack, SentBackFor};
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
@@ -277,13 +288,14 @@ pub use crate::taken_by::{
 };
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
-    GITHUB_READ_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
-    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    GITHUB_READ_TOOL, HAND_OVER_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL,
+    NEW_TESTS_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
+    SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
+    TOOLS_SERVER, Unanswered, all_served_tools, no_room_within, past_its_limit, served_name,
+    session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
-pub use crate::unlanded::{LANDING_LIMIT, Unlanded, unlanded};
+pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
     Pause, Plan, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan, SignInRefused, USAGE_FILE,

@@ -17,7 +17,7 @@ impl Committed<'_> {
         }
     }
 
-    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+    pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
         let output = Command::new("git")
             .args(args)
             .current_dir(self.tree)
