@@ -163,6 +163,7 @@ impl GateJobs<'_> {
         let began = clock();
         let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let request = Request {
+            merge_check: true,
             sandbox: None,
             command: check.command.clone(),
             dir: asked.tree.to_path_buf(),

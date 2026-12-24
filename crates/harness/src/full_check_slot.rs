@@ -34,6 +34,7 @@ impl Machine {
     fn starts(&mut self, check: &RunCheck) -> Result<Job, jobs::Error> {
         let at: &Path = self.dir.path();
         let request = Request {
+            merge_check: false,
             sandbox: None,
             command: check.command.clone(),
             dir: at.to_path_buf(),

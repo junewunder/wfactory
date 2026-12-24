@@ -98,6 +98,7 @@ fn sleeper(harness: &Harness, store: &mut store::Store, tag: &str, dir: &Path) -
         }],
     );
     let request = Request {
+        merge_check: false,
         sandbox: None,
         command: vec![String::from("sleeper")],
         dir: dir.to_path_buf(),

@@ -162,6 +162,7 @@ fn another_factory_takes_the_one_heavy_slot_until(
         })
         .launch(
             &jobs::Request {
+                merge_check: false,
                 sandbox: None,
                 command: vec![String::from("cargo"), String::from("build")],
                 dir: harness.dir.path().to_path_buf(),

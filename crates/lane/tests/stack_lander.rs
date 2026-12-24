@@ -2205,6 +2205,7 @@ impl Stacks {
             dir: harness.root.clone(),
             env: Default::default(),
             output_dir: harness.state_dir.join(lane::JOBS_DIR),
+            merge_check: true,
             memory_max: None,
             memory_needed: None,
             slots: Vec::new(),
