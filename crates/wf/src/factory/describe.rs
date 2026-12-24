@@ -451,6 +451,11 @@ impl Factory {
                 .iter()
                 .map(|hooked| unprinted.prose(&hooked.name))
                 .collect(),
+            guards: self
+                .guards
+                .iter()
+                .map(|guard| unprinted.prose(&format!("{} ({})", guard.name, guard.answer)))
+                .collect(),
             news_moved: self
                 .news_tiers
                 .iter()

@@ -152,3 +152,15 @@ fn an_edit_elsewhere_and_an_arm_that_places_no_guide_on_edit_print_and_log_nothi
         assert_eq!(worked.deliveries(), Vec::<Value>::new(), "{arm:?}");
     }
 }
+
+#[test]
+fn the_command_is_left_out_of_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let help = support::succeeds({
+        let mut command = support::wfactory(dir.path());
+        command.arg("--help");
+        command
+    });
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("friction") && !help.contains("guide-on-edit"));
+}

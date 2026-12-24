@@ -6,6 +6,7 @@ use jiff::Timestamp;
 
 use super::Factory;
 use crate::cli::{Global, HookArgs};
+use crate::guard::{Guard, Judged, judge};
 use crate::hook::{Answer, Event, Handler, Step};
 use crate::output::{self, Output};
 
@@ -23,8 +24,17 @@ impl Factory {
         self
     }
 
+    pub fn guard(mut self, guard: Guard) -> Factory {
+        self.guards.push(guard);
+        self
+    }
+
+    pub fn guards(&self) -> &[Guard] {
+        &self.guards
+    }
+
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
-        if self.hooks.is_empty() {
+        if self.hooks.is_empty() && self.guards.is_empty() {
             return ExitCode::SUCCESS;
         }
         self.hear(args, global).unwrap_or_else(|error| {
@@ -40,12 +50,16 @@ impl Factory {
         let event = Event::read(args.app, &input, Step::of_this_process()).with_context(|| {
             format!("the hook's input is not JSON of a moment {} has", args.app)
         })?;
+        let judged = self.judge(&event, global);
+        if self.hooks.is_empty() && judged.has_nothing_to_log() {
+            return Ok(ExitCode::SUCCESS);
+        }
         let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
         }
         crate::run_in(&state_dir, global, "hook", |state_dir, clock, _| {
-            let answers = self.answers(&event, state_dir, clock);
+            let answers = self.answers(&event, &judged, state_dir, clock);
             if let Some(reply) = event.reply(&answers) {
                 output::hook_reply(&reply);
             }
@@ -53,9 +67,18 @@ impl Factory {
         })
     }
 
+    fn judge(&self, event: &Event, global: &Global) -> Judged<'_> {
+        judge(&self.guards, event, |looks, asked| {
+            let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
+            let clock = crate::clock_after(crate::now());
+            looks(asked, &self.hand(&state_dir, &clock, Output::ASIDE))
+        })
+    }
+
     fn answers(
         &self,
         event: &Event,
+        judged: &Judged<'_>,
         state_dir: &Path,
         clock: &dyn Fn() -> Timestamp,
     ) -> Vec<Answer> {
@@ -70,7 +93,9 @@ impl Factory {
             effect = event.step.map(|step| step.effect),
         );
         let _entered = span.enter();
-        self.hooks
+        judged.log(event);
+        let of_handlers = self
+            .hooks
             .iter()
             .map(|Hooked { name, handler }| {
                 let hand = self.hand(state_dir, clock, Output::ASIDE);
@@ -87,7 +112,9 @@ impl Factory {
                         Answer::Nothing
                     }
                 }
-            })
+            });
+        std::iter::once(judged.answer())
+            .chain(of_handlers)
             .collect()
     }
 }

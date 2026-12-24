@@ -88,6 +88,7 @@ pub struct Factory {
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     hooks: Vec<hook::Hooked>,
+    guards: Vec<crate::guard::Guard>,
     undoes_with: Option<String>,
 }
 
@@ -144,6 +145,7 @@ impl Factory {
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             hooks: Vec::new(),
+            guards: Vec::new(),
             undoes_with: None,
         }
     }

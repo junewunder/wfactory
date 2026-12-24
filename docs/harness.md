@@ -311,10 +311,19 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `examples/hook-factory` shows each answer.
      All handlers are heard, in the order registered.
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
-     A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
+     A `Handler::WithoutStore` is still heard when the state cannot be opened.
      A handler that fails refuses nothing and logs `hook.failed`.
-     `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
+     `crates/guards` holds ready-made ones.
+     What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
+     In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that every other call opens neither store nor log.
+     A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
+     A guard that fails or panics lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
+     Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
+
+   `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+   A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

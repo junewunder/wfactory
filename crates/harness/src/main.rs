@@ -99,7 +99,7 @@ fn settings() -> Result<(Option<CodexShare>, RedBase), String> {
 
 fn main() -> ExitCode {
     match factory_asked_for() {
-        Ok(factory) => offered::exit_code(factory.main(wf::revision!())),
+        Ok(factory) => factory.main(wf::revision!()),
         Err(why) => {
             eprintln!("error: {why}");
             ExitCode::FAILURE
@@ -120,9 +120,14 @@ fn factory_asked_for() -> Result<Factory, String> {
         Some(share) => share.register(factory, efforts.codex),
         None => factory,
     };
-    Ok(offered::register(
-        chosen_tests.register(red_base.register(efforts.register(factory))),
-    ))
+    let factory = chosen_tests.register(red_base.register(efforts.register(factory)));
+    Ok(guarded(on_edit::register(factory)))
+}
+
+fn guarded(factory: Factory) -> Factory {
+    std::iter::once(offered::guard())
+        .chain(guards::all())
+        .fold(factory, Factory::guard)
 }
 
 fn usual_factory() -> Result<Factory, String> {
@@ -328,6 +333,14 @@ fn check() -> RunCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_registered_guard_is_whole_and_right_about_its_own_examples() -> Result<(), String> {
+        let factory = factory_asked_for()?;
+        assert!(!factory.guards().is_empty());
+        assert_eq!(wf::guard::faults(factory.guards()), [""; 0]);
+        Ok(())
+    }
 
     #[test]
     fn claims_follow_the_checkout_even_in_a_fork() {

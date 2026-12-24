@@ -1,52 +1,92 @@
 use std::path::Path;
-use std::process::ExitCode;
-use std::sync::OnceLock;
 
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
-use wf::{Factory, Hand, JobTarget, clap};
+use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
+use wf::{Hand, JobTarget};
 
-use crate::on_edit::{self, Edited};
-use crate::{check, chosen_tests, test_target};
+use crate::{cargo_jobs, check, chosen_tests, test_target};
 
-pub const COMMAND: &str = "refuse-offered";
-const CLAUDE_CODE_BLOCKS_ON: u8 = 2;
+const CANNOT_WAIT: &str = "Not run in the shell, where it cannot wait for memory.";
 
-static REFUSED: OnceLock<String> = OnceLock::new();
-
-pub fn register(factory: Factory) -> Factory {
-    factory.command(
-        clap::Command::new(COMMAND)
-            .about("Answer Claude Code's hooks in a session: as PreToolUse, refuse a shell command that a job or check the session was offered runs; as PostToolUse, print the guide its arm gives at the first edit under the guide's paths")
-            .hide(true),
-        |_, hand| run(hand),
-    )
-}
-
-pub fn hook() -> String {
-    format!(r#"eval "set -- $WF_SUBMIT"; exec "$1" {COMMAND} --quiet"#)
-}
-
-pub fn exit_code(ran: ExitCode) -> ExitCode {
-    match REFUSED.get() {
-        Some(instead) => {
-            eprintln!("{instead}");
-            ExitCode::from(CLAUDE_CODE_BLOCKS_ON)
-        }
-        None => ran,
+pub fn guard() -> Guard {
+    Guard {
+        name: String::from("offered"),
+        stops: Pattern::Where(may_be_offered),
+        answer: Answer::Refuse,
+        advice: Advice {
+            reason: String::from(CANNOT_WAIT),
+            instead: format!(
+                "Call {} or {} with the check or job that runs this same command.",
+                lane::RUN_CHECK_TOOL,
+                lane::START_JOB_TOOL
+            ),
+        },
+        examples: Examples {
+            stopped: [
+                "cargo xtask check",
+                "cargo xtask quick",
+                " cargo build  --workspace --all-targets\n",
+                "cargo test",
+                "cargo test  -p lane --test   pull_request_lands",
+                "cargo test -p lane --lib",
+            ]
+            .map(Example::runs)
+            .into(),
+            let_through: [
+                "",
+                "cargo",
+                "cargo build",
+                "cargo fmt --all",
+                "cargo test -p lane",
+                "cargo test -p lane one_test",
+                "cargo test -p lane --test pull_request_lands one_test",
+                "cargo test -p lane --test pull_request_lands -- one_test",
+                "cargo test -p lane --test pull_request_lands | tail",
+                "cargo test\n-p lane --test pull_request_lands",
+                "git commit -m 'Run cargo xtask check'",
+            ]
+            .map(Example::runs)
+            .into(),
+        },
+        looks_again: Some(what_the_session_was_offered),
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "hook_event_name")]
-enum HookInput {
-    PreToolUse { tool_input: ShellCall },
-    PostToolUse(Edited),
+fn may_be_offered(asked: &Asked<'_>) -> bool {
+    let Some(typed) = asked.command().map(words) else {
+        return false;
+    };
+    let jobs = cargo_jobs();
+    let whole = [check().command, chosen_tests::but_tests().command]
+        .into_iter()
+        .chain(jobs.iter().map(|job| job.command.clone()))
+        .any(|command| words(&lane::shell_join(&command)) == typed);
+    let takes = test_target::job_target();
+    whole
+        || jobs.iter().filter(|job| job.name == takes.job).any(|job| {
+            typed
+                .strip_prefix(words(&lane::shell_join(&job.command)).as_slice())
+                .is_some_and(test_target::has_the_form_of_one)
+        })
 }
 
-#[derive(Deserialize)]
-struct ShellCall {
-    command: String,
+fn what_the_session_was_offered(
+    asked: &Asked<'_>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<Option<Advice>> {
+    let (Some(command), Some(step)) = (asked.command(), asked.event().step) else {
+        return Ok(None);
+    };
+    let Some(session) = session(hand.state_dir(), step.effect)? else {
+        return Ok(None);
+    };
+    let takes = test_target::job_target();
+    Ok(
+        instead(&session.offered, command, &takes, hand.root().ok())
+            .map(|instead| instead.advice()),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,7 +125,7 @@ enum Runs {
 }
 
 impl Instead {
-    fn in_words(&self) -> String {
+    fn advice(&self) -> Advice {
         let Instead {
             tool,
             name,
@@ -103,74 +143,49 @@ impl Instead {
             .map(|target| format!(" and target {target}"))
             .unwrap_or_default();
         match runs {
-            Runs::TheSame => format!(
-                "Not run in the shell, where it cannot wait for memory: call {tool} ({served}) with {field} {name}{target}, which runs this same command."
-            ),
-            Runs::AllButTheTests => format!(
-                "Not run: this unit is handed over after the tests you choose, and the whole check runs only at the merge. For the lints and Clippy, call {tool} ({served}) with {field} {name}{target}. Run the tests your change can break with start_job, and name them with {}.",
-                chosen_tests::TOOL
-            ),
+            Runs::TheSame => Advice {
+                reason: String::from(CANNOT_WAIT),
+                instead: format!(
+                    "Call {tool} ({served}) with {field} {name}{target}, which runs this same command."
+                ),
+            },
+            Runs::AllButTheTests => Advice {
+                reason: String::from(
+                    "Not run: this unit is handed over after the tests you choose, and the whole check runs only at the merge.",
+                ),
+                instead: format!(
+                    "For the lints and Clippy, call {tool} ({served}) with {field} {name}{target}. Run the tests your change can break with start_job, and name them with {}.",
+                    chosen_tests::TOOL
+                ),
+            },
         }
     }
 }
 
-fn run(hand: &mut Hand<'_>) -> anyhow::Result<()> {
-    match hook_input(std::io::stdin()) {
-        Some(HookInput::PreToolUse { tool_input }) => refuse_offered(hand, &tool_input.command),
-        Some(HookInput::PostToolUse(edited)) => on_edit::deliver(hand, &edited),
-        None => Ok(()),
-    }
-}
-
-fn refuse_offered(hand: &Hand<'_>, command: &str) -> anyhow::Result<()> {
-    let Some(session) = session(hand.state_dir())? else {
-        return Ok(());
-    };
-    let takes = test_target::job_target();
-    let Some(instead) = instead(&session.offered, command, &takes, hand.root().ok()) else {
-        return Ok(());
-    };
-    tracing::info!(
-        name: "shell.refused",
-        unit = session.unit,
-        attempt = session.attempt,
-        effect = session.effect,
-        tool = instead.tool,
-        run = instead.name,
-        target = instead.target,
-        command,
-        "shell.refused"
-    );
-    REFUSED.get_or_init(|| instead.in_words());
-    Ok(())
-}
-
-fn hook_input(input: impl std::io::Read) -> Option<HookInput> {
-    serde_json::from_reader(input).ok()
-}
-
-pub fn session(state_dir: &Path) -> anyhow::Result<Option<Session>> {
-    let Some(effect) = std::env::var(lane::WF_EFFECT)
-        .ok()
-        .and_then(|effect| effect.parse::<i64>().ok())
-    else {
-        return Ok(None);
-    };
-    let reader = logdb::Reader::open(
-        &wf::log_path(state_dir),
-        Some(&state_dir.join(wf::DATABASE_FILE)),
+pub fn session(state_dir: &Path, effect: i64) -> anyhow::Result<Option<Session>> {
+    let mut state = Connection::open_with_flags(
+        state_dir.join(wf::DATABASE_FILE),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let found = reader.query(&format!(
-        "SELECT unit, attempt, input FROM state.effect WHERE id = {effect} AND kind = 'session'"
-    ))?;
-    let Some([unit, attempt, input]) = found.rows.first().map(Vec::as_slice) else {
+    state.busy_handler(Some(os::retry_while_busy))?;
+    let found = state
+        .query_row(
+            "SELECT unit, attempt, input FROM effect WHERE id = ?1 AND kind = 'session'",
+            [effect],
+            |row| {
+                let input: String = row.get(2)?;
+                Ok((row.get(0)?, row.get(1)?, input))
+            },
+        )
+        .optional()?;
+    let Some((unit, attempt, input)) = found else {
         return Ok(None);
     };
     Ok(Some(Session {
-        unit: unit.as_i64().context("an effect row names no unit")?,
-        attempt: attempt.as_i64().context("an effect row names no attempt")?,
+        unit,
+        attempt,
         effect,
-        offered: serde_json::from_str(input.as_str().unwrap_or_default())
+        offered: serde_json::from_str(&input)
             .with_context(|| format!("cannot read what effect {effect} offered its session"))?,
     }))
 }
@@ -234,13 +249,11 @@ mod tests {
     use wf::json;
 
     use super::*;
-    use crate::cargo_jobs;
-
     fn refused(offered: wf::Value, command: &str) -> Option<String> {
         let offered: Offered = serde_json::from_value(offered).unwrap();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         instead(&offered, command, &test_target::job_target(), Some(here))
-            .map(|instead| instead.in_words())
+            .map(|instead| instead.advice().instead)
     }
 
     #[test]
@@ -292,20 +305,5 @@ mod tests {
         );
         let same = refused(offered, "cargo xtask quick").unwrap_or_default();
         assert!(same.contains("runs this same command"), "{same:?}");
-    }
-
-    #[test]
-    fn input_that_is_neither_a_shell_call_nor_a_finished_edit_is_not_read() {
-        for input in [
-            "",
-            "{",
-            "[]",
-            r#"{"tool_input":{"command":"a"}}"#,
-            r#"{"hook_event_name":"PreToolUse","tool_input":{"file_path":"a"}}"#,
-            r#"{"hook_event_name":"PostToolUse","session_id":"s","tool_name":"Bash","tool_input":{"command":"a"}}"#,
-            r#"{"hook_event_name":"Stop","session_id":"s"}"#,
-        ] {
-            assert!(hook_input(input.as_bytes()).is_none(), "{input:?}");
-        }
     }
 }
