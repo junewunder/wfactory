@@ -718,6 +718,12 @@ field jobs::error::Error::TagTaken::job: JobId
 field jobs::error::Error::TagTaken::tag: String
 field jobs::error::Error::Unreachable::0: os::Unreachable
 field jobs::error::Error::Withdrawn::0: String
+field jobs::line::PlaceFor::of: usize
+field jobs::line::PlaceFor::place: usize
+field jobs::line::PlaceFor::slot: String
+field jobs::line::Standing::goes_first: Vec<os::name::JobName>
+field jobs::line::Standing::is_next: bool
+field jobs::line::Standing::places: Vec<jobs::line::PlaceFor>
 field jobs::machine::BadMachineFile::path: std::path::PathBuf
 field jobs::machine::BadMachineFile::why: String
 field jobs::types::Basis::EarlierRuns::peak: u64
@@ -744,6 +750,7 @@ field jobs::types::NoRoom::lock_busy: Option<String>
 field jobs::types::NoRoom::needed: Option<u64>
 field jobs::types::NoRoom::room: jobs::types::Room
 field jobs::types::NoRoom::slots: Vec<String>
+field jobs::types::NoRoom::standing: jobs::line::Standing
 field jobs::types::Promise::expected: jobs::types::Expected
 field jobs::types::Promise::held: os::memory::Memory
 field jobs::types::Promise::held_back: u64
@@ -756,6 +763,7 @@ field jobs::types::Promise::settled: bool
 field jobs::types::Promise::tag: Option<String>
 field jobs::types::Room::available: os::memory::Memory
 field jobs::types::Room::disk: jobs::disk::DiskSpace
+field jobs::types::Room::line: Vec<os::line::Ticket>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
 field jobs::types::Room::slots: Vec<jobs::types::Slot>
@@ -1104,6 +1112,19 @@ field os::cores::Cores::Known::load_one_minute: f64
 field os::cores::Cores::Unknown::why: String
 field os::disk::Disk::free: u64
 field os::disk::Disk::total: u64
+field os::line::InLine::process_gone: bool
+field os::line::InLine::ticket: os::line::Ticket
+field os::line::Ticket::asked_at: jiff::Timestamp
+field os::line::Ticket::asker: Option<String>
+field os::line::Ticket::disk_refuses: bool
+field os::line::Ticket::heard_at: jiff::Timestamp
+field os::line::Ticket::memory_earlier_peak: Option<u64>
+field os::line::Ticket::memory_needed: Option<u64>
+field os::line::Ticket::memory_reserve: u64
+field os::line::Ticket::merge_check: bool
+field os::line::Ticket::resting: bool
+field os::line::Ticket::slots: Vec<String>
+field os::line::Ticket::wait: os::name::JobName
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
@@ -2097,8 +2118,10 @@ fn jobs::types::Room::left(&self) -> Option<u64>, in impl jobs::types::Room
 fn jobs::types::Room::left_with(&self, u64) -> Option<u64>, in impl jobs::types::Room
 fn jobs::types::Room::margin(&self) -> u64, in impl jobs::types::Room
 fn jobs::types::Room::margin_asked_by(&self) -> Option<&jobs::types::Promise>, in impl jobs::types::Room
+fn jobs::types::Room::places_of(&self, &str) -> Vec<jobs::line::PlaceFor>, in impl jobs::types::Room
 fn jobs::types::Room::refuses(&self, Option<&jobs::types::Expected>, &[String]) -> bool, in impl jobs::types::Room
 fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot, in impl jobs::types::Room
+fn jobs::types::Room::waiting_for(&self, &str) -> Vec<&os::line::Ticket>, in impl jobs::types::Room
 fn jobs::types::Slot::has_room(&self) -> bool, in impl jobs::types::Slot
 fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>, in impl lane::Repo
 fn lane::clock::Clock::awake(&self) -> jiff::SignedDuration
@@ -2141,6 +2164,7 @@ fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
 fn os::Os::install_service(&self, &os::service::Service) -> Result<os::service::Installed, os::service::InstallError>
+fn os::Os::line(&self) -> Result<Vec<os::line::InLine>, os::Unreachable>
 fn os::Os::lingering(&self) -> os::service::Lingering
 fn os::Os::manager_answers(&self) -> Result<(), os::Unreachable>
 fn os::Os::memory_available(&self) -> os::memory::Memory
@@ -2155,10 +2179,14 @@ fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unre
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
+fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
 fn os::promised::Admission::clear(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
+fn os::promised::Admission::end_place(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
+fn os::promised::Admission::hear_place(&self, &mut os::line::Place, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::promised::Admission
+fn os::promised::Admission::join_line(&self, &os::line::Ticket) -> Result<os::line::Place, os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Admission::reserve(&self, &os::JobSpec) -> Result<os::reservation::Reservation, os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Curve::most_from(&self, u32) -> u64, in impl os::promised::Curve
 fn os::promised::Curve::peak(&self) -> u64, in impl os::promised::Curve
@@ -2397,6 +2425,8 @@ impl Clone for hook::Moment
 impl Clone for hook::StartedBy
 impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
+impl Clone for jobs::line::PlaceFor
+impl Clone for jobs::line::Standing
 impl Clone for jobs::types::Basis
 impl Clone for jobs::types::Ended
 impl Clone for jobs::types::Ending
@@ -2454,6 +2484,8 @@ impl Clone for os::build::BuildUnread
 impl Clone for os::build::ThisBuild
 impl Clone for os::cores::Cores
 impl Clone for os::disk::Disk
+impl Clone for os::line::InLine
+impl Clone for os::line::Ticket
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
@@ -2610,6 +2642,7 @@ impl Default for WordsFrom
 impl Default for WorkerChoice
 impl Default for guard::Examples
 impl Default for hook::Limits
+impl Default for jobs::line::Standing
 impl Default for lane::github::Backoff
 impl Default for lane::issue_queue::IssueListing
 impl Default for lane::owner_calls::UnitsSpans
@@ -2632,6 +2665,7 @@ impl Default for tracker::acting::Acting
 impl Default for tracker::types::NewQuestion
 impl Default for tracker::when::ClaimRules
 impl Drop for Writer
+impl Drop for os::line::Place
 impl Drop for os::reservation::Reservation
 impl Eq for Answer
 impl Eq for Ask
@@ -2760,6 +2794,8 @@ impl Eq for hook::Limits
 impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
+impl Eq for jobs::line::PlaceFor
+impl Eq for jobs::line::Standing
 impl Eq for jobs::types::Basis
 impl Eq for jobs::types::Ended
 impl Eq for jobs::types::Ending
@@ -2812,6 +2848,8 @@ impl Eq for os::Unreachable
 impl Eq for os::build::Build
 impl Eq for os::build::ThisBuild
 impl Eq for os::disk::Disk
+impl Eq for os::line::InLine
+impl Eq for os::line::Ticket
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
@@ -2908,6 +2946,7 @@ impl From<os::build::Build> for os::build::ThisBuild
 impl From<os::build::BuildUnread> for lane::error::Error
 impl From<os::disk::Disk> for jobs::disk::DiskSpace
 impl From<os::name::BadName> for jobs::error::Error
+impl From<os::name::JobName> for String
 impl From<rusqlite::Error> for CacheError
 impl From<rusqlite::Error> for jobs::error::Error
 impl From<rusqlite::Error> for lane::error::Error
@@ -3077,6 +3116,8 @@ impl PartialEq for hook::Moment
 impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
+impl PartialEq for jobs::line::PlaceFor
+impl PartialEq for jobs::line::Standing
 impl PartialEq for jobs::types::Basis
 impl PartialEq for jobs::types::Ended
 impl PartialEq for jobs::types::Ending
@@ -3132,6 +3173,8 @@ impl PartialEq for os::build::Build
 impl PartialEq for os::build::ThisBuild
 impl PartialEq for os::cores::Cores
 impl PartialEq for os::disk::Disk
+impl PartialEq for os::line::InLine
+impl PartialEq for os::line::Ticket
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
@@ -3228,6 +3271,7 @@ impl PartialOrd for tracker::branch_turns::TurnId
 impl PartialOrd for tracker::grants::Grantable
 impl PartialOrd for tracker::runs::RunId
 impl TryFrom<String> for FailureNames
+impl TryFrom<String> for os::name::JobName
 impl TryFrom<Vec<String>> for Keeps
 impl Worker for ClaudeCode
 impl Worker for Codex
@@ -3300,6 +3344,8 @@ impl serde::Deserialize for lane::pull_request::Viewed
 impl serde::Deserialize for lane::usage::Window
 impl serde::Deserialize for lane::usage::WindowName
 impl serde::Deserialize for os::Sandbox
+impl serde::Deserialize for os::line::Ticket
+impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
 impl serde::Deserialize for tracker::runs::RunId
@@ -3381,6 +3427,8 @@ impl serde::Serialize for Woke
 impl serde::Serialize for WorkerChoice
 impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
+impl serde::Serialize for jobs::line::PlaceFor
+impl serde::Serialize for jobs::line::Standing
 impl serde::Serialize for jobs::types::Basis
 impl serde::Serialize for jobs::types::Ended
 impl serde::Serialize for jobs::types::Ending
@@ -3399,6 +3447,7 @@ impl serde::Serialize for os::How
 impl serde::Serialize for os::Sandbox
 impl serde::Serialize for os::build::Build
 impl serde::Serialize for os::cores::Cores
+impl serde::Serialize for os::line::Ticket
 impl serde::Serialize for os::memory::Memory
 impl serde::Serialize for os::name::JobName
 impl serde::Serialize for os::promised::Curve
@@ -3622,6 +3671,8 @@ impl std::fmt::Debug for hook::StartedBy
 impl std::fmt::Debug for hook::Step
 impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
+impl std::fmt::Debug for jobs::line::PlaceFor
+impl std::fmt::Debug for jobs::line::Standing
 impl std::fmt::Debug for jobs::machine::BadMachineFile
 impl std::fmt::Debug for jobs::types::Basis
 impl std::fmt::Debug for jobs::types::Ended
@@ -3685,6 +3736,9 @@ impl std::fmt::Debug for os::build::BuildUnread
 impl std::fmt::Debug for os::build::ThisBuild
 impl std::fmt::Debug for os::cores::Cores
 impl std::fmt::Debug for os::disk::Disk
+impl std::fmt::Debug for os::line::InLine
+impl std::fmt::Debug for os::line::Place
+impl std::fmt::Debug for os::line::Ticket
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
@@ -3988,6 +4042,8 @@ struct hook::Call, open
 struct hook::Event, open
 struct hook::Limits, open
 struct hook::Step, open
+struct jobs::line::PlaceFor, unnamed
+struct jobs::line::Standing, unnamed
 struct jobs::machine::BadMachineFile, unnamed
 struct jobs::types::Ending, unnamed
 struct jobs::types::Expected, unnamed
@@ -4040,6 +4096,9 @@ struct os::Unreachable, unnamed
 struct os::build::Build, unnamed
 struct os::build::BuildUnread, unnamed
 struct os::disk::Disk, unnamed
+struct os::line::InLine, unnamed
+struct os::line::Place, unnamed
+struct os::line::Ticket, unnamed
 struct os::name::BadName, unnamed
 struct os::name::JobName, unnamed
 struct os::promised::Admission, unnamed
@@ -4119,6 +4178,7 @@ type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
+type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>

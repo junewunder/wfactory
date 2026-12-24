@@ -679,12 +679,11 @@ fn real_jobs_come_and_go_unseen_by_a_test_whose_own_jobs_wait_for_each_other() {
         .unwrap();
     let room = |mut command: Command| json(&command.output().unwrap());
     let seen = || room(machine.command(world.path(), &second, &["--json", "job", "room"]));
-    let taken_by =
-        |name: &str| serde_json::json!([{"name": machine.slot, "capacity": 1, "held_by": [name]}]);
+    let taken_by = |name: &str, in_line: u32| serde_json::json!([{"name": machine.slot, "capacity": 1, "held_by": [name], "in_line": in_line}]);
     let before = until("the second start to wait for the first", || {
         Some(seen()).filter(|room| room["waiting"].as_array().unwrap().len() == 1)
     });
-    assert_eq!(before["slots"], taken_by(&first_name), "{before}");
+    assert_eq!(before["slots"], taken_by(&first_name, 1), "{before}");
     let real_room = room(machine.real_command(&real, &["--json", "job", "room"]));
     let own_slot = |room: &Value| -> Vec<Value> {
         let slots = room["slots"].as_array().unwrap().iter();
@@ -695,7 +694,7 @@ fn real_jobs_come_and_go_unseen_by_a_test_whose_own_jobs_wait_for_each_other() {
     };
     assert_eq!(
         Value::Array(own_slot(&real_room)),
-        taken_by(&real_name),
+        taken_by(&real_name, 0),
         "{real_room}"
     );
     assert!(real_room.get("admits_apart_in").is_none(), "{real_room}");

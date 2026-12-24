@@ -292,11 +292,14 @@ impl CheckRunner<'_> {
                     }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
-                        wait.leave(&no_room_within(budget.of), self.clock.now());
+                        wait.leave_until_its_caller_asks_again(
+                            &no_room_within(budget.of),
+                            self.clock.now(),
+                        );
                         return Ok(Err(no_room));
                     }
-                    self.clock
-                        .sleep(self.room_poll.min(MAX_ROOM_POLL).min(left));
+                    let poll = wait.asks_again_in(self.room_poll.min(MAX_ROOM_POLL));
+                    self.clock.sleep(poll.min(left));
                 }
                 Err(other) => return Err(other.into()),
             }

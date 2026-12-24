@@ -7,6 +7,7 @@ use crate::cores::{Cores, LOADAVG, ONLINE, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::followed::Followed;
 use crate::launch::{LAUNCH_LIMITS, Launch, LaunchLimits};
+use crate::line::{line_beside, read_line};
 use crate::memory::{MEMINFO, read_meminfo};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -19,8 +20,8 @@ use crate::show::{
     parse_stop_timeout,
 };
 use crate::{
-    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InLine, InstallError, Installed, JobName,
+    JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
     Unreachable, systemd_unit_env, systemd_unit_text,
 };
 
@@ -532,6 +533,10 @@ impl Os for Systemd {
 
     fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
         read_reservations(&reservations_beside(&self.admits.lock()?))
+    }
+
+    fn line(&self) -> Result<Vec<InLine>, Unreachable> {
+        read_line(&line_beside(&self.admits.lock()?))
     }
 
     fn admission(&self) -> Result<Admission, NotAdmitted> {

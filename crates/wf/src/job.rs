@@ -264,7 +264,7 @@ pub fn start_when_room(
         }
         let ended = asking
             .ended_by
-            .recv_timeout(asking.poll.min(left).unsigned_abs());
+            .recv_timeout(wait.asks_again_in(asking.poll).min(left).unsigned_abs());
         now = clock();
         match ended {
             Ok(signal) => {
