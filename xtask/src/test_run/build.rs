@@ -80,6 +80,25 @@ pub fn executables(root: &Path) -> anyhow::Result<Vec<Executable>> {
     listed
 }
 
+pub fn target_folder(root: &Path) -> anyhow::Result<PathBuf> {
+    let output = crate::start(
+        crate::cargo(root, &["metadata", "--no-deps", "--format-version", "1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped()),
+        crate::CARGO_REMEDY,
+    )?
+    .wait_with_output()?;
+    if !output.status.success() {
+        bail!("cargo metadata cannot say where the build folder is");
+    }
+    let metadata: Value =
+        serde_json::from_slice(&output.stdout).context("cargo metadata printed no JSON")?;
+    metadata["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .context("cargo metadata names no target_directory, so its format may have changed")
+}
+
 fn listed_in(messages: impl BufRead) -> anyhow::Result<Vec<Executable>> {
     let mut tests = Vec::new();
     let mut programs = Vec::new();
