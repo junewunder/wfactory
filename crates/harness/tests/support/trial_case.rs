@@ -19,7 +19,7 @@ exit 0"#;
 pub const SPENDS_USAGE: &str = "has a model worker, so it spends usage";
 
 pub const ANSWER: &str = "the whole world, not one reader";
-pub const ASKS_FIRST: &str = r#"at="$WF_STATE_DIR/../.."
+pub const ASKS_FIRST: &str = r#"at=$(dirname "$(dirname "$WF_STATE_DIR")")
 if { grep -raqF "$answer" "$at" || git cat-file --batch-all-objects --batch | grep -aqF "$answer" || env | grep -v '^answer=' | grep -qF "$answer"; }; then
   echo readable >> "$saw"
 else

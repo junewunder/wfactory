@@ -917,6 +917,34 @@ mod tests {
     }
 
     #[test]
+    fn a_made_up_workspace_is_built_in_its_own_folder_where_cargo_is_told_to_share_one() {
+        let root = workspace();
+        let shared = tempfile::tempdir().unwrap();
+        let config = root.path().join(".cargo/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let folder = shared.path().display();
+        std::fs::write(
+            config,
+            format!("[build]\ntarget-dir = \"{folder}\"\nbuild-dir = \"{folder}\"\n"),
+        )
+        .unwrap();
+        let metadata = crate::cargo(
+            root.path(),
+            &["metadata", "--no-deps", "--format-version", "1"],
+        )
+        .output()
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        for kept_in in ["target_directory", "build_directory"] {
+            assert_eq!(
+                metadata[kept_in].as_str().map(Path::new),
+                Some(root.path().join("target").as_path()),
+                "{kept_in}: in a shared folder the tests that build overwrite each other's times and programs, so crate::cargo must set it under test"
+            );
+        }
+    }
+
+    #[test]
     fn the_tests_run_are_those_cargo_test_runs_and_a_real_one_that_fails_once_is_flaky() {
         let root = workspace();
         let mut said = String::new();
@@ -1480,6 +1508,78 @@ fn grepped() { assert_eq!(git(Path::new(env!("CARGO_MANIFEST_DIR")), &["grep", "
             let why = judged.map_or_else(|error| error.to_string(), |()| String::from("passed"));
             assert!(why.contains(listed), "{only}: {why}\n{said}");
             checkout.write(only, "one\n");
+            checkout.checked().0.unwrap();
+        }
+    }
+
+    #[test]
+    fn a_script_that_reads_outside_its_package_runs_again_only_the_tests_that_reach_it() {
+        let checkout = Checkout::of_packages_that_depend_on_each_other();
+        let runs = |test: &str, script: &str| {
+            format!(
+                "#[test]\nfn {test}() {{ assert!(std::process::Command::new(\"sh\").arg(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{script}\")).current_dir(\"/\").status().unwrap().success()) }}\n"
+            )
+        };
+        const LEADS: &str = "! grep -q broken \"$(dirname \"$0\")/../README.md\"\n";
+        for (path, contents) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver = \"3\"\nmembers = [\"apart\", \"kit\"]\n",
+            ),
+            ("kit/Cargo.toml", &manifest_of_a_package("kit", "")),
+            (
+                "kit/src/lib.rs",
+                "pub fn leads() -> bool { std::process::Command::new(\"sh\").arg(\"leads.sh\").status().unwrap().success() }\n",
+            ),
+            (
+                "apart/Cargo.toml",
+                &manifest_of_a_package("apart", "kit = { path = \"../kit\" }\n"),
+            ),
+            ("apart/leads.sh", LEADS),
+            ("apart/first.sh", "sh \"$(dirname \"$0\")/leads.sh\"\n"),
+            ("apart/tests/reads.rs", &runs("named", "leads.sh")),
+            ("apart/tests/by_a_script.rs", &runs("relayed", "first.sh")),
+            (
+                "apart/tests/by_a_library.rs",
+                "#[test]\nfn helped() { assert!(kit::leads()) }\n",
+            ),
+            (
+                "apart/tests/by_its_folder.rs",
+                "#[test]\nfn listed() { for found in std::fs::read_dir(\".\").unwrap() { let found = found.unwrap().path(); if found.extension().is_some_and(|of| of == \"sh\") { assert!(std::process::Command::new(\"sh\").arg(found).status().unwrap().success()) } } }\n",
+            ),
+            (
+                "apart/tests/by_nobody.rs",
+                "#[test]\nfn unnamed() { assert!(!std::fs::read_to_string(\"src/lib.rs\").unwrap().is_empty()) }\n",
+            ),
+        ] {
+            checkout.write(path, contents);
+        }
+        let reach_it = [
+            "by_a_library.rs: helped",
+            "by_a_script.rs: relayed",
+            "by_its_folder.rs: listed",
+            "reads.rs: named",
+        ];
+        checkout.checked().0.unwrap();
+        let (judged, ran, said) = checkout.checked();
+        judged.unwrap();
+        assert_eq!(
+            ran,
+            reach_it.map(|test| format!("tests/{}", test.split_once(':').unwrap().0)),
+            "{said}"
+        );
+        for (changed, broken, mended) in [
+            ("README.md", "broken\n", "one\n"),
+            ("apart/leads.sh", "exit 1\n", LEADS),
+        ] {
+            checkout.write(changed, broken);
+            let (judged, _, said) = checkout.checked();
+            let why = judged.unwrap_err().to_string();
+            assert_eq!(why.lines().count(), 1 + reach_it.len(), "{why}\n{said}");
+            for test in reach_it {
+                assert!(why.contains(test), "{changed}: {why}");
+            }
+            checkout.write(changed, mended);
             checkout.checked().0.unwrap();
         }
     }

@@ -372,7 +372,16 @@ const CARGO_REMEDY: &str = "install cargo or set CARGO to its executable";
 fn cargo(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.args(args).current_dir(root);
+    #[cfg(test)]
+    build_in_a_folder_of_its_own(&mut command, root);
     command
+}
+
+#[cfg(test)]
+fn build_in_a_folder_of_its_own(command: &mut Command, root: &Path) {
+    for folder in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+        command.env(folder, root.join("target"));
+    }
 }
 
 fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {

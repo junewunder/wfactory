@@ -5,6 +5,7 @@ use jiff::SignedDuration;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
+use crate::call_refused::CallRefused;
 use crate::check::RunCheck;
 use crate::claude::PermissionMode;
 use crate::command::Run;
@@ -482,6 +483,7 @@ impl SessionStart {
 pub struct ToolCall {
     pub name: String,
     pub input: String,
+    pub refusals: BTreeSet<CallRefused>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -560,6 +562,7 @@ pub fn log_session_ended(ended: &SessionEnded<'_>) {
             n,
             tool = tool.name,
             input = tool.input,
+            refused = CallRefused::to_log(&tool.refusals),
             "session.tool"
         );
     }
