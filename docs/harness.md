@@ -465,3 +465,44 @@ Every wait leaves one line in a record of what the overseer was shown and when.
 `bridge.py replay FACTORY STATE-COPY --from TIME --to TIME` prints, in the same format, the wakes that news read from a copy of the state would have given between two past times, to try a change to the tiers or the waits against a recorded run.
 
 `python3 tools/wf-t3/test_bridge.py` runs it against fake factories; `cargo xtask check` runs it too.
+
+### An outside check
+
+The overseer's waits, its backstop, the daily report and often the stack lander run on one machine.
+If it sleeps, is switched off or loses its network, they all stop together.
+The other machines see that landing has stalled, but the overseer is the one who reads their news.
+Only something off that machine can tell the owner.
+
+That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes.
+A timer on the overseer's machine pings it while a wait of the attending overseer is running, or while no run is open.
+So a sleeping machine, a lost network, a run nobody attends and a chain of waits that ended all reach the owner the same way.
+Setting it up is the owner's choice: an agent signs up for no service and sends no pings unless they ask.
+
+1. Make a check at a service such as Healthchecks.io, or host one on another machine that is always on.
+   Let it expect a ping every 10 minutes and alert after 90 minutes without.
+   Any shorter, and a failed turn that the hourly backstop mends would raise an alert.
+2. Send its alert somewhere the owner sees away from the desk, such as a push message to their phone.
+3. Put the check's ping URL in a file only the owner can read, such as `~/.config/wf/outside-check-url`, since whoever has it can keep the check quiet.
+   A ping says nothing about the run, but the service sees the machine's address and when it pinged.
+4. Save this script, with ROOT, FACTORY and BRIDGE as they stand in the wait command.
+   It needs `jq` and `curl`.
+
+   ```sh
+   #!/bin/sh
+   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+   cd ROOT || exit 1
+   status=$(FACTORY status --json) || exit 1
+   if [ "$(printf '%s' "$status" | jq -r '.run == null')" != true ]; then
+     name=$(printf '%s' "$status" | jq -r '.attended.by // empty')
+     [ -n "$name" ] || exit 1
+     python3 BRIDGE waiting ROOT FACTORY --attended-by "$name" | grep -q '^waiting:' || exit 1
+   fi
+   curl -fsS -m 20 -o /dev/null "$(cat ~/.config/wf/outside-check-url)"
+   ```
+5. Run it every 10 minutes from a timer, such as the crontab line `*/10 * * * * /bin/sh PATH-TO-SCRIPT`.
+6. Try it once: stop the timer until the alert arrives, then start it again.
+7. Say in the project's `docs/overseeing-a-run.md` that the check exists and on which machine its timer runs.
+   The timer moves with the overseer when another machine takes over.
+
+When the alert comes, the owner wakes the machine or asks a thread on another one to take over.
+If the stack lander went down with the machine, that run needs `up --stack-lander` too.

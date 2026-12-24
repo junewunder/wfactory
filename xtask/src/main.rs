@@ -441,9 +441,11 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     };
     let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
+        .chain(docs_lint::overseer_over_limit(&read("docs/overseer.md")?))
         .collect();
-    let guide = sentence_lines::ONE_SENTENCE_A_LINE;
-    faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
+    for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+        faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
+    }
     if faults.is_empty() {
         return Ok(());
     }
@@ -1060,25 +1062,34 @@ sessions = 8
         let root = tempfile::tempdir().unwrap();
         files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
         std::fs::create_dir(root.path().join("docs")).unwrap();
-        for path in ["AGENTS.md", "docs/harness.md"] {
+        for path in ["AGENTS.md", "docs/harness.md", "docs/overseer.md"] {
             std::fs::write(root.path().join(path), text).unwrap();
         }
         root
     }
 
     #[test]
-    fn the_docs_step_refuses_two_sentences_on_a_line_in_the_guide_only() {
+    fn the_docs_step_refuses_a_second_sentence_on_a_line_of_a_guide_and_a_long_overseers_guide() {
         let shared = "- One stands. Two stands.\n";
         let root = with_docs(shared);
         let refused = check_docs(root.path()).unwrap_err().to_string();
-        assert_eq!(refused.lines().count(), 1, "{refused}");
-        assert!(refused.contains("docs/harness.md:1: "), "{refused}");
-        std::fs::write(
-            root.path().join("docs/harness.md"),
-            shared.replace("stands. ", "stands.\n  "),
-        )
-        .unwrap();
+        assert_eq!(refused.lines().count(), 2, "{refused}");
+        for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+            assert!(refused.contains(&format!("{guide}:1: ")), "{refused}");
+            std::fs::write(
+                root.path().join(guide),
+                shared.replace("stands. ", "stands.\n  "),
+            )
+            .unwrap();
+        }
         check_docs(root.path()).unwrap();
+        let too_long = "word ".repeat(docs_lint::OVERSEER_MAX_WORDS + 1);
+        std::fs::write(root.path().join("docs/overseer.md"), too_long).unwrap();
+        let refused = check_docs(root.path()).unwrap_err().to_string();
+        assert!(
+            refused.contains("docs/overseer.md is 1601 words"),
+            "{refused}"
+        );
     }
 
     #[test]
