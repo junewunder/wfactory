@@ -1,8 +1,10 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZero;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 
 use jiff::{SignedDuration, Timestamp};
@@ -11,7 +13,7 @@ use os::Scripted;
 use rusqlite::OptionalExtension;
 
 use super::left_behind::LeftBehind;
-use super::{CRASH, Harness, PanicAt};
+use super::{Harness, PanicAt};
 
 static THREADS: LazyLock<usize> = LazyLock::new(|| {
     std::env::var("RUST_TEST_THREADS")
@@ -49,6 +51,7 @@ pub struct Points {
     pub differing: Vec<u32>,
     pub for_their_step: Vec<u32>,
     pub last_begun: Vec<String>,
+    pub named: Vec<&'static str>,
 }
 
 impl Points {
@@ -71,6 +74,22 @@ impl Points {
         points
     }
 
+    pub fn and_the_first_in_each(mut self, steps: &[&str]) -> Points {
+        let named = &self.named;
+        let first_in = |step: &str| (0..).zip(named).find(|(_, at)| **at == step);
+        self.for_their_step = steps
+            .iter()
+            .filter(|step| {
+                !self
+                    .differing
+                    .iter()
+                    .any(|point| named[*point as usize] == **step)
+            })
+            .filter_map(|step| first_in(step).map(|(point, _)| point))
+            .collect();
+        self
+    }
+
     fn kept(&self) -> Vec<u32> {
         let mut kept = [self.differing.as_slice(), &self.for_their_step].concat();
         kept.sort_unstable();
@@ -84,13 +103,57 @@ impl std::fmt::Display for Points {
     }
 }
 
+type PutsBack = Box<dyn Fn()>;
+type Remembers = Box<dyn Fn() -> PutsBack>;
+
+struct Saved {
+    left: LeftBehind,
+    remembered: Vec<PutsBack>,
+}
+
 struct Watched {
     dir: PathBuf,
     db: PathBuf,
     os: Weak<Scripted>,
     clock: Weak<VirtualClock>,
+    remembers: Vec<Remembers>,
+    saves_only: Option<Vec<u32>>,
     points: Points,
-    last: Option<LeftBehind>,
+    saved: BTreeMap<u32, Saved>,
+}
+
+impl Watched {
+    fn left_now(&self, before: Option<&LeftBehind>) -> LeftBehind {
+        LeftBehind::by_a_crash_now(
+            &self.dir,
+            &self.os.upgrade().unwrap(),
+            &self.clock.upgrade().unwrap(),
+            before,
+        )
+    }
+
+    fn saved_now(&self, before: Option<&LeftBehind>) -> Saved {
+        Saved {
+            left: self.left_now(before),
+            remembered: self.remembers.iter().map(|remembers| remembers()).collect(),
+        }
+    }
+
+    fn save(&mut self) {
+        let before = self.saved.last_key_value().map(|(_, saved)| &saved.left);
+        let saved = self.saved_now(before);
+        if before.is_none_or(|before| !saved.left.differences(before).is_empty()) {
+            self.points.differing.push(self.points.passed);
+        }
+        self.saved.insert(self.points.passed, saved);
+    }
+
+    fn put_back(&self, saved: &Saved) {
+        saved.left.put_back(&self.dir);
+        for puts_back in &saved.remembered {
+            puts_back();
+        }
+    }
 }
 
 thread_local! {
@@ -103,9 +166,50 @@ pub fn watch(harness: &Harness) {
         db: harness.db.clone(),
         os: Arc::downgrade(&harness.os),
         clock: Arc::downgrade(&harness.clock),
+        remembers: Vec::new(),
+        saves_only: None,
         points: Points::default(),
-        last: None,
+        saved: BTreeMap::new(),
     }));
+    let (os, put_back_os) = (Arc::downgrade(&harness.os), Arc::downgrade(&harness.os));
+    remember(
+        move || os.upgrade().unwrap().saved(),
+        move |saved| put_back_os.upgrade().unwrap().put_back(saved),
+    );
+    let clock = Arc::downgrade(&harness.clock);
+    let put_back_clock = clock.clone();
+    remember(
+        move || clock.upgrade().unwrap().saved(),
+        move |saved| put_back_clock.upgrade().unwrap().put_back(saved),
+    );
+    remember_what_is_in(&harness.sessions);
+    remember_what_is_in(&harness.session_of_unit);
+    remember_what_is_in(&harness.reviews);
+    remember_what_is_in(&harness.checks);
+    remember_what_is_in(&harness.check_answers);
+}
+
+pub fn remember<T: 'static>(read: impl Fn() -> T + 'static, write: impl Fn(&T) + 'static) {
+    let write = Rc::new(write);
+    let remembers: Remembers = Box::new(move || {
+        let (seen, write) = (read(), write.clone());
+        Box::new(move || write(&seen))
+    });
+    WATCHED.with_borrow_mut(|watched| {
+        watched
+            .as_mut()
+            .expect("make the harness before what a crash point is to remember with it")
+            .remembers
+            .push(remembers);
+    });
+}
+
+pub fn remember_what_is_in<T: Clone + 'static>(cell: &Arc<Mutex<T>>) {
+    let (read, write) = (cell.clone(), cell.clone());
+    remember(
+        move || read.lock().unwrap().clone(),
+        move |seen| write.lock().unwrap().clone_from(seen),
+    );
 }
 
 pub fn pass_a_point() {
@@ -113,14 +217,12 @@ pub fn pass_a_point() {
         let watched = watched
             .as_mut()
             .expect("make the harness on the thread that passes its crash points");
-        let left = LeftBehind::by_a_crash_now(
-            &watched.dir,
-            &watched.os.upgrade().unwrap(),
-            &watched.clock.upgrade().unwrap(),
-        );
-        if watched.last.as_ref() != Some(&left) {
-            watched.points.differing.push(watched.points.passed);
-            watched.last = Some(left);
+        if watched
+            .saves_only
+            .as_ref()
+            .is_none_or(|only| only.contains(&watched.points.passed))
+        {
+            watched.save();
         }
         watched.points.last_begun.push(last_begun(&watched.db));
         watched.points.passed += 1;
@@ -145,20 +247,6 @@ fn last_begun(db: &Path) -> String {
         .optional()
         .unwrap()
         .unwrap_or_else(|| String::from(BEFORE_ANY_STEP))
-}
-
-thread_local! {
-    static CRASHED_IN: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub fn crash_at_a_clock_read(clock: &Arc<VirtualClock>) -> ! {
-    CRASHED_IN.set(WATCHED.with_borrow(|watched| {
-        watched
-            .as_ref()
-            .filter(|watched| watched.clock.ptr_eq(&Arc::downgrade(clock)))
-            .map(|watched| last_begun(&watched.db))
-    }));
-    std::panic::panic_any(CRASH)
 }
 
 pub fn pass_a_clock_read(clock: &Arc<VirtualClock>) {
@@ -194,41 +282,18 @@ pub fn points_of(uninterrupted: &PanicAt) -> Points {
 }
 
 pub struct NamesSteps<'a> {
-    clock: &'a PanicAt,
-    step: &'a dyn Fn() -> &'static str,
-    steps: RefCell<Vec<&'static str>>,
-}
-
-impl<'a> NamesSteps<'a> {
-    pub fn on(clock: &'a PanicAt, step: &'a dyn Fn() -> &'static str) -> NamesSteps<'a> {
-        NamesSteps {
-            clock,
-            step,
-            steps: RefCell::default(),
-        }
-    }
-
-    pub fn points_in_each(&self, inside: &[&str]) -> Points {
-        let mut points = points_of(self.clock);
-        let steps = self.steps.borrow();
-        let first_in = |step: &str| (0..).zip(steps.iter()).find(|(_, at)| **at == step);
-        points.for_their_step = inside
-            .iter()
-            .filter(|step| {
-                !points
-                    .differing
-                    .iter()
-                    .any(|point| steps[*point as usize] == **step)
-            })
-            .filter_map(|step| first_in(step).map(|(point, _)| point))
-            .collect();
-        points
-    }
+    pub clock: &'a dyn Clock,
+    pub step: &'a dyn Fn() -> &'static str,
 }
 
 impl Clock for NamesSteps<'_> {
     fn now(&self) -> Timestamp {
-        self.steps.borrow_mut().push((self.step)());
+        let step = (self.step)();
+        WATCHED.with_borrow_mut(|watched| {
+            if let Some(watched) = watched {
+                watched.points.named.push(step);
+            }
+        });
         self.clock.now()
     }
 
@@ -241,38 +306,119 @@ impl Clock for NamesSteps<'_> {
     }
 }
 
-pub fn at_every_point<T: Send>(points: &Points, at: impl Fn(u32) -> T + Sync) -> Vec<(u32, T)> {
-    let kept = points.kept();
-    let next = AtomicUsize::new(0);
-    let some_of_them = || {
-        let mut seen = Vec::new();
-        while let Some(&point) = kept.get(next.fetch_add(1, Ordering::SeqCst)) {
-            let _turn = Turn::taken();
-            seen.push((point, at(point)));
-        }
-        seen
-    };
-    let mut seen: Vec<(u32, T)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..(*THREADS).min(kept.len()))
-            .map(|_| scope.spawn(some_of_them))
-            .collect();
-        threads
-            .into_iter()
-            .flat_map(|thread| {
-                thread
-                    .join()
-                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
-            })
-            .collect()
+const CRASHES_IN_ONE_WORLD: usize = 48;
+
+fn shared_out(kept: &[u32]) -> Vec<Vec<u32>> {
+    let worlds = kept.len().div_ceil(CRASHES_IN_ONE_WORLD).clamp(1, *THREADS);
+    (0..worlds)
+        .map(|world| kept.iter().copied().skip(world).step_by(worlds).collect())
+        .collect()
+}
+
+fn played<W>(world: &W, work: impl Fn(&W, &dyn Clock)) -> Watched {
+    let clock = WATCHED.with_borrow(|watched| {
+        let watched = watched.as_ref().expect("a sweep's world makes a harness");
+        watched.clock.upgrade().unwrap()
     });
-    seen.sort_by_key(|(point, _)| *point);
+    work(
+        world,
+        &PanicAt {
+            inner: clock,
+            calls: AtomicU32::new(0),
+            at: None,
+        },
+    );
+    WATCHED
+        .take()
+        .expect("make no other harness on this thread before the uninterrupted run ends")
+}
+
+struct Crash<T> {
+    at: u32,
+    in_step: String,
+    found: T,
+}
+
+fn crashed_at<W, T>(
+    share: &[u32],
+    world: &W,
+    passed: &Watched,
+    then: impl Fn(&W, Option<u32>) -> T,
+) -> Vec<Crash<T>> {
+    let crash = |&at: &u32| {
+        let _turn = Turn::taken();
+        passed.put_back(&passed.saved[&at]);
+        Crash {
+            at,
+            in_step: last_begun(&passed.db),
+            found: then(world, Some(at)),
+        }
+    };
+    share.iter().map(crash).collect()
+}
+
+fn swept<W, T: Send>(
+    chosen: impl FnOnce(Points) -> Points,
+    world: impl Fn() -> W + Sync,
+    work: impl Fn(&W, &dyn Clock) + Sync,
+    then: impl Fn(&W, Option<u32>) -> T + Sync,
+) -> Vec<Crash<T>> {
+    super::keep_every_callsite_interesting();
+    let whole = world();
+    let passed = played(&whole, &work);
+    then(&whole, None);
+    let points = chosen(passed.points.clone());
+    let kept = points.kept();
     assert!(
-        seen.iter().map(|(point, _)| point).eq(&kept),
+        !kept.is_empty(),
+        "the uninterrupted run passed no crash point"
+    );
+    let shares = shared_out(&kept);
+    let in_a_world_of_its_own = |share: &[u32]| {
+        let turn = Turn::taken();
+        let world = world();
+        WATCHED.with_borrow_mut(|watched| {
+            watched.as_mut().unwrap().saves_only = Some(share.to_vec());
+        });
+        let passed = played(&world, &work);
+        drop(turn);
+        for &point in share {
+            assert_eq!(
+                passed.points.last_begun.get(point as usize),
+                points.last_begun.get(point as usize),
+                "crash point {point} is in another step when the uninterrupted run is made again"
+            );
+        }
+        crashed_at(share, &world, &passed, &then)
+    };
+    let mut crashes: Vec<Crash<T>> = std::thread::scope(|scope| {
+        let others: Vec<_> = shares[1..]
+            .iter()
+            .map(|share| scope.spawn(|| in_a_world_of_its_own(share)))
+            .collect();
+        let mut crashes = crashed_at(&shares[0], &whole, &passed, &then);
+        for other in others {
+            crashes.extend(
+                other
+                    .join()
+                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)),
+            );
+        }
+        crashes
+    });
+    crashes.sort_by_key(|crash| crash.at);
+    assert!(
+        crashes.iter().map(|crash| crash.at).eq(kept),
         "a crash point was not visited"
     );
+    let places: Vec<String> = crashes
+        .iter()
+        .map(|crash| format!("{} {}", crash.at, crash.in_step))
+        .collect();
     println!(
-        "crash points: {points}; crashed at {}, each of which leaves another world than the one before",
-        points.differing.len()
+        "crash points: {points}; crashed at {}, each of which leaves another world than the one before: {}",
+        points.differing.len(),
+        places.join(", ")
     );
     if !points.for_their_step.is_empty() {
         println!(
@@ -280,59 +426,95 @@ pub fn at_every_point<T: Send>(points: &Points, at: impl Fn(u32) -> T + Sync) ->
             points.for_their_step
         );
     }
-    seen
+    crashes
 }
 
-pub struct Swept<T> {
-    pub crashed: bool,
-    pub clock_reads: u32,
-    pub found: T,
+pub struct BothWays<S> {
+    pub place: String,
+    pub crashed: S,
+    pub put_back: S,
 }
 
-pub fn at_no_point_and_then_every_point<T: Send>(
-    run: impl Fn(Option<u32>) -> Swept<T> + Sync,
+pub fn crashed_and_put_back_at_every_point<W, S>(
+    world: impl Fn() -> W,
+    work: impl Fn(&W, &dyn Clock),
+    sees: impl Fn(&W) -> S,
+) -> Vec<BothWays<S>> {
+    super::quiet_crashes();
+    let world = world();
+    let start = WATCHED.with_borrow(|watched| watched.as_ref().unwrap().saved_now(None));
+    let passed = played(&world, &work);
+    let both_ways = |&at: &u32| {
+        passed.put_back(&start);
+        let crashing = PanicAt {
+            inner: passed.clock.upgrade().unwrap(),
+            calls: AtomicU32::new(0),
+            at: Some(at),
+        };
+        let crashed = catch_unwind(AssertUnwindSafe(|| work(&world, &crashing)));
+        assert!(crashed.is_err(), "clock read {at} did not crash");
+        let crashed = sees(&world);
+        passed.put_back(&passed.saved[&at]);
+        BothWays {
+            place: format!("{at} {}", passed.points.last_begun[at as usize]),
+            crashed,
+            put_back: sees(&world),
+        }
+    };
+    passed.points.differing.iter().map(both_ways).collect()
+}
+
+pub fn at_every_chosen_point<W, T: Send>(
+    chosen: impl FnOnce(Points) -> Points,
+    world: impl Fn() -> W + Sync,
+    work: impl Fn(&W, &dyn Clock) + Sync,
+    then: impl Fn(&W, Option<u32>) -> T + Sync,
+) -> Vec<(u32, T)> {
+    swept(chosen, world, work, then)
+        .into_iter()
+        .map(|crash| (crash.at, crash.found))
+        .collect()
+}
+
+pub fn at_no_point_and_then_every_point<W, T: Send>(
+    world: impl Fn() -> W + Sync,
+    work: impl Fn(&W, &dyn Clock) + Sync,
+    then: impl Fn(&W, Option<u32>) -> T + Sync,
 ) -> Vec<T> {
-    swept(&[], |points| points, run)
+    in_its_own_steps(&[], swept(|points| points, world, work, then))
 }
 
-pub fn at_no_point_and_then_every_point_in<T: Send>(
+pub fn at_no_point_and_then_every_point_in<W, T: Send>(
     own: &[&str],
-    run: impl Fn(Option<u32>) -> Swept<T> + Sync,
+    world: impl Fn() -> W + Sync,
+    work: impl Fn(&W, &dyn Clock) + Sync,
+    then: impl Fn(&W, Option<u32>) -> T + Sync,
 ) -> Vec<T> {
-    swept(own, |points| points.only_in(own), run)
+    in_its_own_steps(own, swept(|points| points.only_in(own), world, work, then))
 }
 
-pub fn at_no_point_and_then_once_in_each<T: Send>(
+pub fn at_no_point_and_then_once_in_each<W, T: Send>(
     own: &[&str],
-    run: impl Fn(Option<u32>) -> Swept<T> + Sync,
+    world: impl Fn() -> W + Sync,
+    work: impl Fn(&W, &dyn Clock) + Sync,
+    then: impl Fn(&W, Option<u32>) -> T + Sync,
 ) -> Vec<T> {
-    swept(own, |points| points.only_the_first_in_each(own), run)
+    in_its_own_steps(
+        own,
+        swept(
+            |points| points.only_the_first_in_each(own),
+            world,
+            work,
+            then,
+        ),
+    )
 }
 
-fn swept<T: Send>(
-    own: &[&str],
-    kept: impl FnOnce(Points) -> Points,
-    run: impl Fn(Option<u32>) -> Swept<T> + Sync,
-) -> Vec<T> {
-    let whole = run(None);
-    assert!(!whole.crashed, "the run told to crash nowhere crashed");
-    let points = passed_points();
-    assert_eq!(
-        points.passed, whole.clock_reads,
-        "a clock read of the uninterrupted run was not looked at"
-    );
-    let points = kept(points);
-    let (crashed_in, found): (BTreeSet<String>, Vec<T>) = at_every_point(&points, |at| {
-        let swept = run(Some(at));
-        assert!(swept.crashed, "clock read {at} of {points} did not crash");
-        let step = CRASHED_IN
-            .take()
-            .expect("make no other harness between a crash point's harness and its crash: its step is read from the harness made last");
-        (step, swept.found)
-    })
-    .into_iter()
-    .map(|(_, crashed)| crashed)
-    .unzip();
+fn in_its_own_steps<T>(own: &[&str], crashes: Vec<Crash<T>>) -> Vec<T> {
+    let (crashed_in, found): (BTreeSet<String>, Vec<T>) = crashes
+        .into_iter()
+        .map(|crash| (crash.in_step, crash.found))
+        .unzip();
     for step in own {
         assert!(
             crashed_in.contains(*step),
@@ -366,6 +548,21 @@ pub fn interrupted(harness: &Harness) -> String {
             Some((kind, _)) => format!("after {kind}"),
             None => String::from("before any step"),
         },
+    }
+}
+
+pub fn resumed<T>(
+    at: Option<u32>,
+    resume: impl FnOnce() -> Result<T, lane::Error>,
+    laws: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if at.is_none() {
+        laws().expect("the uninterrupted run breaks a law");
+        return Ok(());
+    }
+    match resume() {
+        Ok(_) => laws(),
+        Err(error) => Err(format!("the resumed run failed: {error}")),
     }
 }
 

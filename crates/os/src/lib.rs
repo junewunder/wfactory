@@ -68,7 +68,7 @@ pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{call_began, run, version_of, version_on_path};
 pub use crate::scripted::{
-    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, Scripted,
+    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
 };
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS, Service,
