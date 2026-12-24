@@ -13,7 +13,7 @@ use wf::{Factory, Hand, Value, anyhow, json};
 use crate::compare::module_and_function;
 
 const NOT_ALL_RECORDED: u8 = 75;
-const RECORDED: &str = "recorded";
+pub const RECORDED: &str = "recorded";
 
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
