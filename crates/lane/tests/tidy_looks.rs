@@ -11,7 +11,7 @@ use jobs::{Jobs, Request};
 use lane::{Clock, Cx, LanderOf, Mode, Programs, Setup, candidate_ref};
 use os::{JobName, Observed};
 use support::{Capture, Harness, captured, git, ref_of};
-use tracker::{Tracker, UnitId};
+use tracker::{Ensured, NewUnit, Tracker, UnitId};
 
 const LOOKS: usize = 100;
 const BETWEEN_LOOKS: SignedDuration = SignedDuration::from_secs(5);
@@ -177,6 +177,37 @@ fn a_finished_units_branch_someone_had_checked_out_goes_at_the_look_after_they_l
     git(&harness.root, &["switch", "-q", "main"]);
     lander_looks(&harness, &mut setup);
     assert_eq!(ref_of(&harness, &branch_ref(&harness, unit)), None);
+}
+
+#[test]
+fn the_ref_of_a_revert_goes_at_the_look_after_the_unit_that_took_it_is_dropped() {
+    let harness = Harness::new();
+    let undone = harness.claim("undone");
+    finish(&harness, &undone);
+    let revert = lane::undo_ref(undone.unit.id);
+    git(&harness.root, &["update-ref", &revert, "HEAD"]);
+    let takes_it = NewUnit {
+        title: "takes the revert",
+        kind: "code",
+        ..NewUnit::default()
+    };
+    let Ensured::Added(undo) = Tracker::new(&mut harness.store())
+        .add_undo(undone.unit.id, &takes_it, harness.clock.now())
+        .unwrap()
+    else {
+        panic!("nothing undid it yet");
+    };
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    lander_looks(&harness, &mut setup);
+    let ((), second) = captured(|| lander_looks(&harness, &mut setup));
+    assert_eq!(git_commands(&second), Vec::<String>::new());
+    assert!(ref_of(&harness, &revert).is_some());
+    Tracker::new(&mut harness.store())
+        .drop_unit(undo, "", harness.clock.now())
+        .unwrap();
+    lander_looks(&harness, &mut setup);
+    assert_eq!(ref_of(&harness, &revert), None);
 }
 
 #[test]

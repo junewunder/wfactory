@@ -25,6 +25,8 @@ fn main() -> ExitCode {
         .program(toy::MEASURING, measure_the_tip)
         .program(toy::WHOLE, write_every_function)
         .program(toy::BUILT, check_with_a_build)
+        .program(toy::UNDOES, take_a_change_out)
+        .undoes_with(toy::UNDOES)
         .every(
             toy::FILE_UNWRITTEN,
             SignedDuration::from_secs(30),
@@ -512,6 +514,49 @@ fn solve_behind(
     }
     Ok(Outcome::Needs {
         question: format!("{rounds} rounds did not pass the checks and the review"),
+    })
+}
+
+fn take_a_change_out(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let gate = [Check::Run(RunCheck {
+        command: vec![landing_tests_bin()],
+        ..check("written tests", "")
+    })];
+    let workspace = cx.workspace()?;
+    let ask = Ask {
+        prompt: format!("Take a landed change out again.\n\n{}", unit.body),
+        time_limit: SignedDuration::from_mins(15),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        may_run: Vec::new(),
+        may_start: Vec::new(),
+        read_first: Vec::new(),
+        worker: None,
+        continues: None,
+        silent_after: None,
+    };
+    let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
+        Said::Done { candidate, .. } => candidate,
+        Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
+        Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
+        Said::HandsBack { why, .. } | Said::Waits { report: why, .. } | Said::Lost { how: why } => {
+            return Ok(Outcome::HandedBack { why });
+        }
+        Said::Silent => {
+            return Ok(Outcome::HandedBack {
+                why: String::from("the session ended without submitting"),
+            });
+        }
+    };
+    Ok(match cx.check(&workspace, &candidate, &gate)? {
+        Verdict::Pass(checked) => Outcome::HandedOff(cx.hand_off(&workspace, checked, &gate)?),
+        Verdict::Fail(findings) => Outcome::HandedBack {
+            why: failed(&findings),
+        },
+        Verdict::NoVerdict { check, why } => Outcome::HandedBack {
+            why: format!("{check} gave no verdict: {why}"),
+        },
     })
 }
 
