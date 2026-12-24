@@ -437,13 +437,10 @@ fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Standing, Erro
             let job = jobs::load_job(conn, *id)?;
             let stands = if job.state.is_final() {
                 Stands::JobEnded {
-                    ending: job.ending.clone().unwrap_or(jobs::Ending {
-                        ended: jobs::Ended::Lost {
+                    ending: job.ending.clone().unwrap_or_else(|| {
+                        jobs::Ending::from(jobs::Ended::Lost {
                             why: String::from("its row holds no ending"),
-                        },
-                        memory_peak: None,
-                        memory_held_peak: None,
-                        cpu_ns: None,
+                        })
                     }),
                     output: job.spec.output.clone(),
                     past_its_limit: jobs::stopped_past_limit(conn, *id)?,

@@ -1,7 +1,7 @@
 use std::fmt::{self, Display};
 
 use os::{Disk, Os};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use store::Store;
 
 use crate::bytes_in_words;
@@ -11,7 +11,7 @@ const REFUSE_PERCENT: u64 = 5;
 const WARN_AT_MOST: u64 = 20 << 30;
 const REFUSE_AT_MOST: u64 = 10 << 30;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reading", rename_all = "snake_case")]
 pub enum DiskSpace {
     Known {

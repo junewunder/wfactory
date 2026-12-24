@@ -348,12 +348,7 @@ impl<'a> Jobs<'a> {
             Err(error) => {
                 let why = format!("launch_failed: {error}");
                 let outcome = Outcome {
-                    ending: Ending {
-                        ended: Ended::Lost { why },
-                        memory_peak: None,
-                        memory_held_peak: None,
-                        cpu_ns: None,
-                    },
+                    ending: Ending::from(Ended::Lost { why }),
                     ended_at: launched_at,
                     launch_failed_on: LaunchFailedOn::of(&spec, &error),
                 };
@@ -715,7 +710,12 @@ impl<'a> Jobs<'a> {
                 };
                 let held_peak =
                     |ended_at| follow::held_peak_of_the_whole_run(self.os, job, ended_at);
-                let outcome = outcome(event, observed, now, held_peak);
+                let mut outcome = outcome(event, observed, now, held_peak);
+                if let Some(outcome) = &mut outcome
+                    && !outcome.ending.succeeded()
+                {
+                    outcome.ending.full_disk = Some(self.disk()).filter(DiskSpace::refuses);
+                }
                 self.apply(job, event, JOBS_ACTOR, &note, outcome, now)
             }
         }
@@ -991,14 +991,9 @@ impl<'a> Jobs<'a> {
         let to = step(job.state, event)?;
         let outcome = to.is_final().then(|| {
             outcome.unwrap_or(Outcome {
-                ending: Ending {
-                    ended: Ended::Lost {
-                        why: format!("{event} gave no ending"),
-                    },
-                    memory_peak: None,
-                    memory_held_peak: None,
-                    cpu_ns: None,
-                },
+                ending: Ending::from(Ended::Lost {
+                    why: format!("{event} gave no ending"),
+                }),
                 ended_at: now,
                 launch_failed_on: None,
             })
@@ -1140,6 +1135,7 @@ fn outcome(
             memory_peak: end.and_then(|end| end.memory_peak),
             memory_held_peak: held_peak(ended_at),
             cpu_ns: end.and_then(|end| end.cpu_ns),
+            full_disk: None,
         },
         ended_at,
         launch_failed_on: None,
@@ -1169,6 +1165,7 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         memory_peak = outcome.ending.memory_peak,
         memory_held_peak = outcome.ending.memory_held_peak,
         cpu_ns = outcome.ending.cpu_ns,
+        full_disk = outcome.ending.full_disk.as_ref().map(tracing::field::display),
         "job.ended"
     );
 }

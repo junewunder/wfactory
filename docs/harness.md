@@ -141,6 +141,7 @@ Everything it promises nothing about is the factory's own Rust.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
   With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
   This repo's quick check is `cargo xtask quick`.
+  When the check fails with the disk below the floor for starting jobs, it runs again on the same commit once there is room, up to 3 more times, and only then gives no verdict.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
   A stack is split at once when the branch by itself already got a verdict in that round.
@@ -221,6 +222,7 @@ Everything it promises nothing about is the factory's own Rust.
   `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
   Only then does the program get no verdict, and the reason names the tries and the last cause.
   This covers the checks given to `cx.check` and to a landing, and the builds they use.
+  A check that fails gives no verdict when free disk space was below the floor for starting jobs as it ended: the reason says so, and the next run starts once there is room.
   A check someone or the run's stop time stopped is not run again, nor is one that failed.
   A run at the base branch, a `cx.measure` and a session's `run_check` run once.
   The lander pauses too, so a landing check that never can run holds the units behind it for those minutes.

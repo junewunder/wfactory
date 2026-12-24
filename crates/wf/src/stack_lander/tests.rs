@@ -280,6 +280,42 @@ fn a_gate_killed_for_memory_gives_no_verdict() {
 }
 
 #[test]
+fn a_gate_that_fails_gives_no_verdict_only_below_the_disk_floor() {
+    let total = 1000 << 30;
+    let floor = 10 << 30;
+    for (free, no_verdict) in [(floor - 1, true), (floor, false)] {
+        let fixture = Fixture::new();
+        let ended_red = Arc::new(Mutex::new(false));
+        fixture.os.on_start({
+            let ended_red = ended_red.clone();
+            move |_| {
+                *ended_red.lock().unwrap() = true;
+                vec![ended(How::Exited { code: 101 })]
+            }
+        });
+        fixture.os.on_disk(move || {
+            let free = if *ended_red.lock().unwrap() {
+                free
+            } else {
+                total
+            };
+            Ok(os::Disk { free, total })
+        });
+        match fixture.gate(&now) {
+            Gated::DiskFull { why } => {
+                assert!(no_verdict, "{why}");
+                assert!(
+                    why.starts_with("exit 101") && why.contains("the disk was full"),
+                    "{why}"
+                );
+            }
+            Gated::Failed { why, .. } => assert!(!no_verdict, "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_gate_gets_more_of_the_processor_than_other_jobs() {
     let fixture = Fixture::new();
     fixture

@@ -134,6 +134,20 @@ pub struct Ending {
     pub memory_held_peak: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_disk: Option<crate::DiskSpace>,
+}
+
+impl From<Ended> for Ending {
+    fn from(ended: Ended) -> Ending {
+        Ending {
+            ended,
+            memory_peak: None,
+            memory_held_peak: None,
+            cpu_ns: None,
+            full_disk: None,
+        }
+    }
 }
 
 impl Ending {
