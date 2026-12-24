@@ -12,7 +12,7 @@ use serde_json::Value;
 use tracker::{On, PULL_REQUEST_LANDED_STEP, QuestionRef};
 use wf::UnitId;
 
-use crate::fingerprint::digest_of_files;
+use crate::fingerprint::{Fingerprint, digest_of_files};
 use crate::given::{Began, Given};
 use crate::manifest::Past;
 use crate::trial::ASSIGNMENT;
@@ -137,7 +137,11 @@ pub(crate) fn holds_unit(state_dir: &Path, key: &str) -> anyhow::Result<bool> {
         })
 }
 
-pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journaled> {
+pub(crate) fn assignment(
+    state_dir: &Path,
+    past: &Past,
+    recorded: Option<&Fingerprint>,
+) -> anyhow::Result<Journaled> {
     let conn = open(&state_dir.join(DATABASE))?;
     let (key, attempt) = (&past.unit, past.attempt);
     let Attempt {
@@ -152,7 +156,7 @@ pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journa
             },
     } = the_attempt(&conn, key, attempt, Some(&past.base))?;
     let given = given(state_dir, UnitId(unit), attempt, &steps)?;
-    let files = match recorded_with_later_gathers(past, &gathers)? {
+    let files = match recorded_with_later_gathers(past, recorded, &gathers)? {
         Some(recorded) => recorded,
         None => also_told(past, files)?,
     };
@@ -164,13 +168,14 @@ pub(crate) fn assignment(state_dir: &Path, past: &Past) -> anyhow::Result<Journa
 
 fn recorded_with_later_gathers(
     past: &Past,
+    recorded: Option<&Fingerprint>,
     gathers: &Gathers,
 ) -> anyhow::Result<Option<BTreeMap<String, String>>> {
-    let (Some(recorded), Some(files)) = (&past.recorded_files, gathers.whole_attempt()) else {
+    let (Some(recorded), Some(files)) = (recorded, gathers.whole_attempt()) else {
         return Ok(None);
     };
     let files = also_told(past, files)?;
-    Ok((digest_of_files(&files) == *recorded).then_some(files))
+    Ok((digest_of_files(&files) == recorded.of_its_files()).then_some(files))
 }
 
 fn also_told(

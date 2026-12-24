@@ -58,7 +58,9 @@ impl Fingerprint {
     ) -> anyhow::Result<Fingerprint> {
         manifest.refuse_short_revisions()?;
         let assignment = match &manifest.origin {
-            Origin::Past(past) => journal::assignment(state_dir, past)?.assignment,
+            Origin::Past(past) => {
+                journal::assignment(state_dir, past, manifest.fingerprint.as_ref())?.assignment
+            }
             Origin::Synthetic(synthetic) => synthetic.assignment(root)?,
         };
         Fingerprint::of(root, manifest, &assignment)

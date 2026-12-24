@@ -1286,3 +1286,28 @@ fn a_recorded_case_keeps_the_later_gathers_its_fingerprint_covers_and_an_unrecor
     fixture.rewrites_manifest(|_| unrecorded);
     assert_eq!(held(), ["issue.json"]);
 }
+
+#[test]
+fn recording_a_case_again_takes_out_the_later_gathers_its_old_fingerprint_covers() {
+    let fixture = Fixture::sealed(&CONTENT);
+    fixture
+        .sql("UPDATE effect SET input = json_remove(input, '$.read_first') WHERE kind = 'session'");
+    let with_the_later_file = fixture.records();
+    fixture.sql(
+        "UPDATE effect SET seq = seq + 100 WHERE kind = 'gather' AND json_extract(input, '$.name') = 'rules.md'",
+    );
+    let held = || -> Vec<String> {
+        content_of(&fixture.case().join(ASSIGNMENT_DIR))
+            .into_keys()
+            .collect()
+    };
+    assert_eq!(fixture.compares(), with_the_later_file);
+    assert_eq!(held(), ["issue.json", "rules.md"]);
+
+    let without = fixture.records();
+    assert_ne!(without, with_the_later_file);
+    assert_eq!(held(), ["issue.json"]);
+    assert!(!fixture.manifest().contains(&with_the_later_file));
+    assert_eq!(fixture.compares(), without);
+    assert_eq!(held(), ["issue.json"]);
+}

@@ -45,7 +45,6 @@ pub(crate) struct Past {
     pub(crate) landed: Option<String>,
     pub(crate) test_paths: Option<TestPaths>,
     pub(crate) also_told: Option<AlsoTold>,
-    pub(crate) recorded_files: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -221,10 +220,6 @@ impl AsWritten {
             landed: self.landed.take(),
             test_paths: self.test_paths.take(),
             also_told: self.also_told.take(),
-            recorded_files: self
-                .fingerprint
-                .as_ref()
-                .map(|recorded| recorded.of_its_files().to_owned()),
         };
         ensure!(
             self.gate.is_none(),
