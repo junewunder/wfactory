@@ -295,7 +295,7 @@ impl Judge<'_> {
             ));
         }
         match unit.state {
-            State::Claimed => self.claimed(unit),
+            State::Claimed | State::Parking | State::Dropping => self.claimed(unit),
             State::Waiting => self.waiting(unit),
             State::Queued => self.queued(unit),
             State::ReadyToLand | State::Landing | State::Recalling => self.landing(unit),
