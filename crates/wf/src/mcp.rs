@@ -1988,6 +1988,7 @@ mod tests {
                 takes_units: kind == "an owner's session that can take",
                 has_checks: true,
                 has_jobs: true,
+                proves_new_tests: true,
             });
             for tool in &described {
                 let said = match kind {
@@ -2034,6 +2035,7 @@ mod tests {
             takes_units: true,
             has_checks: true,
             has_jobs: true,
+            proves_new_tests: true,
         }) {
             let opening = tool.says.trim_end_matches('.');
             assert!(

@@ -10,7 +10,7 @@ use crate::output::Render;
 
 type Sets = fn(Factory) -> Factory;
 
-const EXAMPLES: [(&str, Sets); 46] = [
+const EXAMPLES: [(&str, Sets); 47] = [
     ("name", |f| Factory {
         name: String::from("other"),
         ..f
@@ -39,6 +39,7 @@ const EXAMPLES: [(&str, Sets); 46] = [
         f.owner_job(lane::Run::from(&check("fold")))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("proves_new_tests", Factory::proves_new_tests),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("env", |f| f.env("FOLD_MODE", "tight")),
     ("prepare", |f| f.prepare(|_| Ok(()))),
@@ -412,6 +413,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "command": "run-folded",
             "time_limit": "7m",
             "run_by": "an owner's session",
+            "new_tests_target": null,
         }])
     );
     assert_eq!(
@@ -426,6 +428,20 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
         said["functions"],
         json!([{"name": "sweep", "every": "5m", "chosen_by": "factory"}])
     );
+}
+
+#[test]
+fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
+    let factory = Factory::new("f")
+        .owner_check(check("folded"))
+        .job_target(target("folded"))
+        .proves_new_tests();
+    let said = json_of(&factory);
+    assert_eq!(said["checks"][0]["new_tests_target"], "a map.");
+    assert_eq!(said["jobs"], json!([]));
+    let human = human_of(&factory);
+    let line = "run-folded; new_tests needs a target: a map.\n";
+    assert!(human.contains(line), "{human}");
 }
 
 #[test]

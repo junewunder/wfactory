@@ -111,6 +111,7 @@ pub struct CheckShown {
     pub command: Printable,
     pub time_limit: Time,
     pub run_by: Printable,
+    pub new_tests_target: Option<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -252,6 +253,7 @@ pub struct OwnersSession {
     pub takes_units: bool,
     pub has_checks: bool,
     pub has_jobs: bool,
+    pub proves_new_tests: bool,
 }
 
 pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
@@ -311,6 +313,12 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
             "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository.",
             true,
             true,
+        ),
+        (
+            lane::NEW_TESTS_TOOL,
+            "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
+            false,
+            owners.proves_new_tests,
         ),
     ]
     .map(|(name, says, lanes_sessions, owners_sessions)| WfTool {
@@ -425,11 +433,15 @@ fn checks_human(checks: &[CheckShown]) -> String {
     let rows: Vec<_> = checks
         .iter()
         .map(|check| {
+            let target = check
+                .new_tests_target
+                .as_ref()
+                .map(|target| format!("; new_tests needs a target: {target}"));
             vec![
                 check.check.to_string(),
                 format!("limit {}", check.time_limit),
                 check.run_by.to_string(),
-                check.command.to_string(),
+                format!("{}{}", check.command, target.unwrap_or_default()),
             ]
         })
         .collect();

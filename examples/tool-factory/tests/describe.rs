@@ -12,6 +12,7 @@ fn describe(group: &str) -> Value {
         .current_dir(dir.path())
         .env_remove("WF_STATE_DIR")
         .env_remove("TOOL_NO_DESCRIPTION")
+        .env("TOOL_FACTORY_PROVES_NEW_TESTS", "1")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -29,17 +30,36 @@ fn describe_lists_each_job_check_and_tool_of_a_factory_that_offers_them() {
     assert_eq!(checks.len(), calls_in_the_source("owner_check"));
     assert_eq!(checks[0]["check"], "has_notes");
     assert_eq!(checks[0]["time_limit"], "1m");
+    let with_target: Vec<&Value> = checks
+        .iter()
+        .filter(|check| !check["new_tests_target"].is_null())
+        .collect();
+    assert_eq!(with_target.len(), 1);
+    assert_eq!(with_target[0]["check"], "run_tests");
+    assert_eq!(
+        with_target[0]["new_tests_target"],
+        "the script that runs the tests"
+    );
 
     let jobs = describe("jobs")["jobs"].take();
     let jobs = jobs.as_array().unwrap();
     assert_eq!(
         jobs.len(),
-        calls_in_the_source("owner_job") + calls_in_the_source("job_target")
+        calls_in_the_source("owner_job") + calls_in_the_source("job_target") - with_target.len()
     );
     assert_eq!(jobs[0]["command"], "sh -c 'wc -l < notes.txt'");
     assert_eq!(jobs[3]["target"], "a file in the work tree");
 
     let tools = describe("tools")["tools"]["list"].take();
+    let new_tests = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["tool"] == "new_tests")
+        .unwrap();
+    assert_eq!(new_tests["chosen_by"], "wf");
+    assert_eq!(new_tests["owners_sessions"], true);
+    assert_eq!(new_tests["lanes_sessions"], false);
     let own: Vec<&Value> = tools
         .as_array()
         .unwrap()

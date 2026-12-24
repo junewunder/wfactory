@@ -103,11 +103,15 @@ impl Factory {
             command: unprinted.command(&check.command),
             time_limit: Time::from(check.time_limit),
             run_by: unprinted.prose(run_by),
+            new_tests_target: None,
         };
-        let owners = self
-            .owner_checks
-            .iter()
-            .map(|check| shown(check, "an owner's session"));
+        let owners = self.owner_checks.iter().map(|check| CheckShown {
+            new_tests_target: self
+                .proves_new_tests
+                .then(|| self.target_shown(&check.name, unprinted))
+                .flatten(),
+            ..shown(check, "an owner's session")
+        });
         let of_scopes = self.scopes.iter().flat_map(|scope| {
             scope
                 .checks()
@@ -129,28 +133,33 @@ impl Factory {
             .collect()
     }
 
+    fn target_shown(&self, name: &str, unprinted: &Unprinted) -> Option<Printable> {
+        self.job_targets
+            .iter()
+            .find(|target| target.job == name)
+            .map(|target| unprinted.first_sentence(&target.description))
+    }
+
     fn jobs_shown(&self, unprinted: &Unprinted) -> Vec<JobShown> {
-        let target_of = |job: &str| {
-            self.job_targets
-                .iter()
-                .find(|target| target.job == job)
-                .map(|target| unprinted.first_sentence(&target.description))
+        let is_for_new_tests = |name: &str| {
+            self.proves_new_tests && self.owner_checks.iter().any(|check| check.name == name)
         };
         let owners = self.owner_jobs.iter().map(|run| JobShown {
             job: unprinted.prose(&run.name),
             command: Some(unprinted.command(&run.command)),
             time_limit: Some(Time::from(run.time_limit)),
-            target: target_of(&run.name),
+            target: self.target_shown(&run.name, unprinted),
         });
         let only_in_programs = self
             .job_targets
             .iter()
             .filter(|target| !self.owner_jobs.iter().any(|run| run.name == target.job))
+            .filter(|target| !is_for_new_tests(&target.job))
             .map(|target| JobShown {
                 job: unprinted.prose(&target.job),
                 command: None,
                 time_limit: None,
-                target: target_of(&target.job),
+                target: self.target_shown(&target.job, unprinted),
             });
         owners.chain(only_in_programs).collect()
     }
@@ -169,6 +178,7 @@ impl Factory {
             takes_units,
             has_checks: !self.owner_checks.is_empty(),
             has_jobs: !self.owner_jobs.is_empty(),
+            proves_new_tests: self.proves_new_tests,
         })
         .into_iter()
         .map(|tool| ToolShown {
