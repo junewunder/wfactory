@@ -15,7 +15,7 @@ use crate::materialize::{
     FROM, ID, RECORD, id, keep_the_sent_prompt, refuse_drift, started_at_its_base, write_inputs,
 };
 use crate::split::Use;
-use crate::{ASSIGNMENT_DIR, CASES_DIR, GIVEN_FILE};
+use crate::{ASSIGNMENT_DIR, CASES_DIR, GIVEN_FILE, also_told};
 
 pub const GIVEN_CHECKSUM_FILE: &str = "given.sha256";
 
@@ -181,6 +181,7 @@ pub(crate) fn carried(
         from.display(),
         differs.join(", ")
     );
+    also_told::refuse_told_otherwise(past.also_told.as_ref(), &assignment.files)?;
     refuse_given_not_as_packed(from)?;
     if journal::holds_unit(state_dir, &past.unit)? {
         let journaled = journal::assignment(state_dir, past)
