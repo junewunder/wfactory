@@ -17,6 +17,7 @@ use crate::clock::{Clock, SharedClock};
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
+use crate::latest_checks::{holding_a_landing, latest_of};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
@@ -284,11 +285,17 @@ pub struct CheckState {
     pub details_url: Option<String>,
     #[serde(default)]
     pub target_url: Option<String>,
+    #[serde(default)]
+    pub workflow_name: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Standing {
     Pending,
+    Cancelled,
+    NeedsApproval,
     Passed,
     Skipped,
     Failed,
@@ -310,7 +317,9 @@ impl CheckState {
         match word(&self.conclusion).as_str() {
             "SUCCESS" => Standing::Passed,
             "NEUTRAL" | "SKIPPED" => Standing::Skipped,
-            "CANCELLED" | "STALE" => Standing::Pending,
+            "CANCELLED" => Standing::Cancelled,
+            "ACTION_REQUIRED" => Standing::NeedsApproval,
+            "STALE" => Standing::Pending,
             _ => Standing::Failed,
         }
     }
@@ -455,12 +464,15 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
             failed: failed_checks_of(viewed),
         });
     }
-    let standings: Vec<Standing> = viewed
-        .status_check_rollup
-        .iter()
-        .map(CheckState::standing)
-        .collect();
-    if !standings.contains(&Standing::Pending) && standings.contains(&Standing::Failed) {
+    let checks = latest_of(&viewed.status_check_rollup);
+    let standings: Vec<Standing> = checks.iter().map(|check| check.standing()).collect();
+    let all_ended = standings.iter().all(|standing| {
+        matches!(
+            standing,
+            Standing::Passed | Standing::Skipped | Standing::Failed
+        )
+    });
+    if all_ended && standings.contains(&Standing::Failed) {
         return Some(PrSaid::ChecksFailed {
             checks: failed_checks_of(viewed),
             moved_base: None,
@@ -481,9 +493,8 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
 }
 
 fn failed_checks_of(viewed: &Viewed) -> Vec<FailedCheck> {
-    viewed
-        .status_check_rollup
-        .iter()
+    latest_of(&viewed.status_check_rollup)
+        .into_iter()
         .filter(|check| check.standing() == Standing::Failed)
         .map(|check| FailedCheck {
             name: check.named(),
@@ -652,41 +663,63 @@ pub fn still_reports_earlier_head(number: u64, reported: &str, pushed: &str) -> 
     )
 }
 
-fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
+pub(crate) fn not_yet(viewed: &Viewed, number: u64, merges: Merges) -> String {
+    let checks = latest_of(&viewed.status_check_rollup);
     let (once_one_passes, once_all_pass) = match merges {
-        Merges::Owner => return format!("pull request #{number} is open and not merged yet"),
+        Merges::Owner => {
+            let need_a_person: Vec<String> = checks
+                .iter()
+                .filter(|check| {
+                    matches!(
+                        check.standing(),
+                        Standing::Cancelled | Standing::NeedsApproval
+                    )
+                })
+                .map(|check| check.named_with_what_it_waits_for())
+                .collect();
+            let open = format!("pull request #{number} is open and not merged yet");
+            return match need_a_person.is_empty() {
+                true => open,
+                false => format!(
+                    "{open}; these checks have not passed: {}",
+                    need_a_person.join(", ")
+                ),
+            };
+        }
         Merges::Factory => (
             "the factory merges once one passes",
             "the factory merges once all pass",
         ),
         Merges::StackLander => (
             "the stack lander takes it once the gate's status passes",
-            "the stack lander takes it once the gate's status passes",
+            match holding_a_landing(&viewed.status_check_rollup).is_empty() {
+                true => "the stack lander takes it once the gate's status passes",
+                false => "the stack lander takes it once these and the gate's status pass",
+            },
         ),
     };
-    if viewed.status_check_rollup.is_empty() {
+    if checks.is_empty() {
         return format!("no check has reported on pull request #{number}; {once_one_passes}");
     }
-    if viewed
-        .status_check_rollup
+    if checks
         .iter()
         .all(|check| check.standing() == Standing::Skipped)
     {
-        let skipped: Vec<_> = viewed
-            .status_check_rollup
-            .iter()
-            .map(CheckState::named)
-            .collect();
+        let skipped: Vec<_> = checks.iter().map(|check| check.named()).collect();
         return format!(
             "all checks on pull request #{number} were skipped or neutral: {}; the factory needs at least one passing check",
             skipped.join(", ")
         );
     }
-    let not_passed: Vec<String> = viewed
-        .status_check_rollup
+    let not_passed: Vec<String> = checks
         .iter()
-        .filter(|check| check.standing() == Standing::Pending)
-        .map(CheckState::named)
+        .filter(|check| {
+            matches!(
+                check.standing(),
+                Standing::Pending | Standing::Cancelled | Standing::NeedsApproval
+            )
+        })
+        .map(|check| check.named_with_what_it_waits_for())
         .collect();
     if !not_passed.is_empty() {
         return format!(
@@ -1834,6 +1867,7 @@ impl Cx<'_> {
             number = opened.number,
             commit,
             files = files.name(),
+            further_findings = self.further_findings_filed()?,
             "pull_request.merged"
         );
         Ok(Outcome::Landed(Landed {

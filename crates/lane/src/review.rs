@@ -4,6 +4,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::env_files::secrets_near;
+use crate::findings::{KINDS_FOR_COMMANDS, KINDS_FOR_TOOLS};
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
 use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
@@ -98,6 +99,10 @@ pub(crate) struct ReviewRecord {
     pub(crate) what_else: Option<WhatElse>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) lost_tools: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) set_aside: Vec<String>,
 }
 
 impl ReviewRecord {
@@ -110,6 +115,8 @@ impl ReviewRecord {
             owner: None,
             what_else: None,
             lost_tools: false,
+            round: None,
+            set_aside: Vec::new(),
         }
     }
 
@@ -136,7 +143,7 @@ pub const REVIEW_FOOTER: &str = "
 Avoid running `gh` in the shell. It bypasses the wait every factory shares when GitHub limits calls.
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by running exactly one of these commands, then stop:
 - `{submit} --outcome pass --report \"<what you checked>\"` if the work is right as it is.
-- `{submit} --outcome fix --report \"<each finding: where, what is wrong, and why>\"` if it needs changes before it lands.
+- `{submit} --outcome fix --finding \"<kind>: <where, what is wrong, and why>\"` if it needs changes before it lands, with a --finding of its own for each finding. {kinds}
 Submitting ends the review: once you have submitted, do nothing more and stop.";
 
 pub const REVIEW_TOOLS_FOOTER: &str = "
@@ -144,13 +151,17 @@ pub const REVIEW_TOOLS_FOOTER: &str = "
 ---
 You are reviewing this work, not changing it: you cannot edit files, and a change you make anyway is undone and the review counts for nothing. When you have read the change, end the review by calling the `submit` tool ({submit_tool}) once, then stop. Its `outcome` is one of:
 - `pass` if the work is right as it is; `report` says what you checked.
-- `fix` if it needs changes before it lands; `report` gives each finding: where, what is wrong, and why.
+- `fix` if it needs changes before it lands; `findings` gives each finding by itself, with where, what is wrong, and why. {kinds}
 Submitting ends the review: once you have submitted, do nothing more and stop.";
 
 pub(crate) fn review_footer(tools: bool, submit_command: &[String]) -> String {
     match tools {
-        true => REVIEW_TOOLS_FOOTER.replace("{submit_tool}", &served_name(SUBMIT_TOOL)),
-        false => REVIEW_FOOTER.replace("{submit}", &shell_join(submit_command)),
+        true => REVIEW_TOOLS_FOOTER
+            .replace("{submit_tool}", &served_name(SUBMIT_TOOL))
+            .replace("{kinds}", KINDS_FOR_TOOLS),
+        false => REVIEW_FOOTER
+            .replace("{submit}", &shell_join(submit_command))
+            .replace("{kinds}", KINDS_FOR_COMMANDS),
     }
 }
 
@@ -200,6 +211,10 @@ impl Cx<'_> {
         match record.reviewed {
             Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {
                 self.ask_what_else(workspace, &selected.input, worker, &record, findings)
+            }
+            Reviewed::Pass { report } => {
+                self.file_what_was_set_aside(workspace)?;
+                Ok(Reviewed::Pass { report })
             }
             reviewed => Ok(reviewed),
         }
@@ -256,6 +271,7 @@ impl Cx<'_> {
             None => whole_change()?,
             Some(earlier) => earlier.section(
                 &git,
+                self.files_further.is_some(),
                 &UnderReview {
                     root: &self.repo.root,
                     work_tree: dir,
@@ -296,7 +312,7 @@ impl Cx<'_> {
         let record = ReviewRecord {
             diffed_from: Some(diffed_from),
             lost_tools,
-            ..ReviewRecord::of_a_reviewer(reviewed, &worked)
+            ..self.sorted_review(reviewed, &worked, None, in_flight)?
         };
         self.log_review(&record, in_flight.effect, Some(&worked));
         Ok(record)
@@ -498,7 +514,7 @@ mod tests {
         let words = vec![String::from("wf"), String::from("submit")];
         let command = review_prompt("Review it.", &change, false, &words);
         assert!(
-            command.contains("`wf submit --outcome fix --report"),
+            command.contains("`wf submit --outcome fix --finding"),
             "{command}"
         );
         assert!(command.contains("not changing it"), "{command}");

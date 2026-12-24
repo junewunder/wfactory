@@ -181,6 +181,7 @@ fi"#,
     outcome=fix
     report=$(cat '{findings}')
     rm '{findings}'
+    if [ -f '{then_finds}' ]; then mv '{then_finds}' '{findings}'; fi
     if [ -f '{once_found}' ]; then . '{once_found}'; fi
   fi
 else
@@ -194,13 +195,16 @@ count=$(ls '{prompts}' | wc -l)
 cp "$WF_PROMPT_FILE" "{prompts}/$((count + 1))-$role"
 {records}
 echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"'"$tool"'","input":{{}}}}]}}}}'
-eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
+says=--report
+if [ "$outcome" = fix ]; then says=--finding; fi
+eval "$WF_SUBMIT --outcome $outcome $says \"\$report\"""#,
             edit = self.at("edit").display(),
             findings = self.at("findings").display(),
             once_found = self.at("once-found").display(),
             prompts = self.at("prompts").display(),
             records = self.records("session $role"),
             reviewing = self.at("reviewing").display(),
+            then_finds = self.at("then-finds").display(),
         )
     }
 
@@ -221,7 +225,11 @@ eval "$WF_SUBMIT --outcome $outcome --report \"\$report\"""#,
     }
 
     pub fn next_review_finds(&self, findings: &str) {
-        std::fs::write(self.at("findings"), findings).unwrap();
+        std::fs::write(self.at("findings"), format!("new: {findings}")).unwrap();
+    }
+
+    pub fn the_review_after_it_finds(&self, kind: &str, finding: &str) {
+        std::fs::write(self.at("then-finds"), format!("{kind}: {finding}")).unwrap();
     }
 
     pub fn once_a_review_finds_something(&self, script: &str) {
