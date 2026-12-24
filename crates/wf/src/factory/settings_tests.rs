@@ -137,12 +137,17 @@ impl World {
         self.up_sleeping(factory, words, &|_| panic!("up waited unasked"))
     }
 
-    fn up_sleeping(&self, factory: &Factory, words: &[&str], on_sleep: &dyn Fn(Timestamp)) -> Said {
+    fn upped(
+        &self,
+        factory: &Factory,
+        words: &[&str],
+        on_sleep: &dyn Fn(Timestamp),
+    ) -> anyhow::Result<Upped> {
         let cli = FactoryCli::try_parse_from(["toy", "up"].iter().chain(words)).unwrap();
         let FactoryCommand::Up(args) = cli.command else {
             panic!("up parses as up");
         };
-        let upped = factory.up_on(
+        factory.up_on(
             &self.os,
             (self.dir.path(), Path::new("/bin/toy")),
             &args,
@@ -152,8 +157,11 @@ impl World {
                 now: std::cell::Cell::new(now()),
                 on_sleep,
             },
-        );
-        match upped {
+        )
+    }
+
+    fn up_sleeping(&self, factory: &Factory, words: &[&str], on_sleep: &dyn Fn(Timestamp)) -> Said {
+        match self.upped(factory, words, on_sleep) {
             Ok(Upped::Opened(line)) => Said::Opened(line.human()),
             Ok(Upped::Previewed(line)) => Said::Previewed(line.human()),
             Ok(Upped::HeldUp(line)) => Said::HeldUp(line.human()),
@@ -469,11 +477,102 @@ fn a_store_from_before_runs_were_kept_has_no_open_run_and_an_older_open_run_is_f
     assert_eq!(found, Some(crate::up::keeper_name(&current).unwrap()));
 }
 
-fn variables(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+type Variables = std::collections::BTreeMap<String, String>;
+
+fn variables(pairs: &[(&str, &str)]) -> Variables {
     pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
+}
+
+fn starts_again_with(
+    (by_the_run, by_this_up, in_this_shell): (&Variables, &Variables, &Variables),
+    named: &[&str],
+    ignored_before: Option<&[crate::up::SettingChange]>,
+) -> Option<crate::up::KeptSettings> {
+    let named: Vec<String> = named.iter().map(|name| (*name).to_owned()).collect();
+    let passed = crate::up::Passed {
+        by_the_run,
+        by_this_up,
+        in_this_shell,
+    };
+    crate::up::KeptSettings::to_start_again_with(&passed, &named, ignored_before)
+}
+
+#[test]
+fn a_variable_another_one_hid_is_taken_out_too_and_up_starts_again_once_for_it() {
+    let run = variables(&[(MODEL, "one")]);
+    let hiding = variables(&[("TOY_FIRST", "f")]);
+    let both = variables(&[("TOY_FIRST", "f"), ("TOY_SECOND", "s"), (MODEL, "two")]);
+    let first = starts_again_with((&run, &hiding, &both), &[], None).unwrap();
+    assert_eq!(first.not_in_the_run, ["TOY_FIRST"]);
+    let ignored = |kept: &crate::up::KeptSettings| -> Vec<(String, Option<String>)> {
+        let ignored = kept.ignored.iter();
+        ignored
+            .map(|one| (one.name.clone(), one.now.clone()))
+            .collect()
+    };
+    let held = |name: &str, value: &str| (name.to_owned(), Some(value.to_owned()));
+    assert_eq!(
+        ignored(&first),
+        [held("TOY_FIRST", "f"), held(MODEL, "two")],
+        "a value of this shell that the factory did not read is ignored too"
+    );
+
+    let shown = variables(&[("TOY_SECOND", "s"), (MODEL, "one")]);
+    let again = |named: &[&str], before: &crate::up::KeptSettings| {
+        starts_again_with((&run, &shown, &shown), named, Some(&before.ignored))
+    };
+    assert_eq!(again(&["TOY_SECOND"], &first), None, "it was asked for");
+    let second = again(&[], &first).unwrap();
+    assert_eq!(second.not_in_the_run, ["TOY_SECOND"]);
+    assert_eq!(
+        ignored(&second),
+        [
+            held("TOY_FIRST", "f"),
+            held(MODEL, "two"),
+            held("TOY_SECOND", "s")
+        ]
+    );
+    assert_eq!(
+        again(&[], &second),
+        None,
+        "what the factory's code puts back does not start up again for ever"
+    );
+}
+
+#[test]
+fn a_setting_the_factorys_code_adds_to_the_run_is_told_as_changed_and_not_as_ignored() {
+    let world = World::with_a_run_on_this_build();
+    let adds = with_model("one").env("TOY_NEW", "x");
+    let run = variables(&[(MODEL, "one")]);
+    let coded = variables(&[(MODEL, "one"), ("TOY_NEW", "x")]);
+    let from_elsewhere = starts_again_with((&run, &coded, &run), &[], None).unwrap();
+    assert_eq!(from_elsewhere.ignored, [], "this shell held no TOY_NEW");
+
+    let shell = variables(&[(MODEL, "two"), ("TOY_NEW", "y")]);
+    let passed = variables(&[(MODEL, "two"), ("TOY_NEW", "x")]);
+    let kept = starts_again_with((&run, &passed, &shell), &[], None).unwrap();
+    assert_eq!(kept.ignored.len(), 2);
+    assert_eq!(
+        starts_again_with((&run, &coded, &run), &[], Some(&kept.ignored)),
+        None
+    );
+    for words in [&["--keep-settings", "--dry-run"][..], &["--keep-settings"]] {
+        let upped = world.upped(&adds, words, &|_| panic!("up waited unasked"));
+        let said = match upped.unwrap().having_ignored(kept.ignored.clone()) {
+            Upped::Opened(line) => line.human(),
+            Upped::Previewed(line) | Upped::HeldUp(line) => line.human(),
+        };
+        assert!(
+            said.contains("TOY_NEW: unset in the run, \"x\" now")
+                && said.contains("TOY_MODEL: \"one\" in the run, \"two\" in this shell")
+                && !said.contains("\"y\" in this shell")
+                && !said.contains("\"x\" in this shell"),
+            "{said}"
+        );
+    }
 }
 
 #[test]
@@ -493,10 +592,7 @@ fn kept_settings_are_all_the_runs_but_the_named_and_what_this_shell_held_is_igno
         ("TOY_NEW", "n"),
         ("TOY_SAME", "s"),
     ]);
-    let keep = |now: &std::collections::BTreeMap<String, String>, named: &[&str]| {
-        let named: Vec<String> = named.iter().map(|name| (*name).to_owned()).collect();
-        crate::up::KeptSettings::unless_the_same(&run, now, &named)
-    };
+    let keep = |now: &Variables, named: &[&str]| starts_again_with((&run, now, now), named, None);
     let kept = keep(&shell, &[MODEL]).unwrap();
     assert_eq!(
         kept.from_the_run,

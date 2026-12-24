@@ -36,13 +36,12 @@ impl Factory {
         let os = crate::up::systemd();
         let ignored = if args.keep_settings {
             let before = std::env::var(crate::up::KEPT_SETTINGS_ENV).ok();
-            match crate::up::ignored_before_up_started_again(before)? {
-                Some(ignored) => ignored,
-                None => match self.settings_kept(&os, state_dir, &args.change_setting)? {
-                    Some(kept) => return Err(kept.start_up_again_with_them()),
-                    None => Vec::new(),
-                },
+            let before = crate::up::ignored_before_up_started_again(before)?;
+            let named = &args.change_setting;
+            if let Some(kept) = self.settings_kept(&os, state_dir, named, before.as_deref())? {
+                return Err(kept.start_up_again_with_them());
             }
+            before.unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -80,12 +79,17 @@ impl Factory {
         os: &dyn Os,
         state_dir: &Path,
         named: &[String],
+        ignored_before: Option<&[crate::up::SettingChange]>,
     ) -> anyhow::Result<Option<crate::up::KeptSettings>> {
         let was = crate::up::settings_to_keep(os, state_dir)?;
-        Ok(crate::up::KeptSettings::unless_the_same(
-            &was,
-            &self.passed_env(),
+        Ok(crate::up::KeptSettings::to_start_again_with(
+            &crate::up::Passed {
+                by_the_run: &was,
+                by_this_up: &self.passed_env(),
+                in_this_shell: &crate::up::variables_of_this_shell(),
+            },
             named,
+            ignored_before,
         ))
     }
 

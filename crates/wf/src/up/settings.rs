@@ -208,32 +208,58 @@ pub struct KeptSettings {
     pub ignored: Vec<SettingChange>,
 }
 
+pub struct Passed<'a> {
+    pub by_the_run: &'a BTreeMap<String, String>,
+    pub by_this_up: &'a BTreeMap<String, String>,
+    pub in_this_shell: &'a BTreeMap<String, String>,
+}
+
 impl KeptSettings {
-    pub fn unless_the_same(
-        was: &BTreeMap<String, String>,
-        now: &BTreeMap<String, String>,
+    pub fn to_start_again_with(
+        passed: &Passed<'_>,
         named: &[String],
+        ignored_before: Option<&[SettingChange]>,
     ) -> Option<KeptSettings> {
-        let mut differs = setting_changes(was, now);
+        let mut differs = setting_changes(passed.by_the_run, passed.by_this_up);
         differs.retain(|change| !named.contains(&change.name));
+        if let Some(before) = ignored_before {
+            differs.retain(|change| {
+                change.was.is_none()
+                    && passed.in_this_shell.contains_key(&change.name)
+                    && !before.iter().any(|ignored| ignored.name == change.name)
+            });
+        }
         if differs.is_empty() {
             return None;
         }
+        let of_what_differs = |values: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+            differs
+                .iter()
+                .filter_map(|change| values.get_key_value(&change.name))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        };
+        let mut ignored = setting_changes(
+            &of_what_differs(passed.by_the_run),
+            &of_what_differs(passed.in_this_shell),
+        );
+        ignored.retain(|change| change.now.is_some());
+        let not_in_the_run = ignored
+            .iter()
+            .filter(|change| change.was.is_none())
+            .map(|change| change.name.clone())
+            .collect();
+        ignored.extend_from_slice(ignored_before.unwrap_or_default());
+        ignored.sort_by(|one, other| one.name.cmp(&other.name));
         Some(KeptSettings {
-            from_the_run: was
+            from_the_run: passed
+                .by_the_run
                 .iter()
                 .filter(|(name, _)| is_setting(name) && !named.contains(name))
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-            not_in_the_run: differs
-                .iter()
-                .filter(|change| change.was.is_none())
-                .map(|change| change.name.clone())
-                .collect(),
-            ignored: differs
-                .into_iter()
-                .filter(|change| change.now.is_some())
-                .collect(),
+            not_in_the_run,
+            ignored,
         })
     }
 
@@ -252,6 +278,13 @@ impl KeptSettings {
         let Err(why) = again();
         why.context("up changed nothing: it could not start itself again with the run's settings")
     }
+}
+
+pub fn variables_of_this_shell() -> BTreeMap<String, String> {
+    let shown = |part: std::ffi::OsString| part.to_string_lossy().into_owned();
+    std::env::vars_os()
+        .map(|(name, value)| (shown(name), shown(value)))
+        .collect()
 }
 
 pub fn ignored_before_up_started_again(

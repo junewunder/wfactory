@@ -47,11 +47,15 @@ pub enum Upped {
 }
 
 impl Upped {
-    pub fn having_ignored(mut self, ignored: Vec<SettingChange>) -> Upped {
-        match &mut self {
-            Upped::Opened(line) => line.ignored_settings = ignored,
-            Upped::Previewed(line) | Upped::HeldUp(line) => line.ignored_settings = ignored,
-        }
+    pub fn having_ignored(mut self, mut ignored: Vec<SettingChange>) -> Upped {
+        let (settings, ignored_settings) = match &mut self {
+            Upped::Opened(line) => (&line.settings, &mut line.ignored_settings),
+            Upped::Previewed(line) | Upped::HeldUp(line) => {
+                (&line.settings, &mut line.ignored_settings)
+            }
+        };
+        ignored.retain(|one| settings.iter().all(|changed| changed.name != one.name));
+        *ignored_settings = ignored;
         self
     }
 }

@@ -304,6 +304,7 @@ Everything it promises nothing about is the factory's own Rust.
   It does the same on the run's own build when a setting changes, that is, a variable the factory passes to its lanes, and it refuses to change or drop one unless `--change-setting` names it.
   With `--keep-settings` those variables come from the open run, not from the shell, except the ones `--change-setting` names, so `up --keep-settings --until 07:30` from any shell changes only the stop time.
   It lists the shell's values it ignored, and refuses when the run's cannot be read.
+  A variable the run lacks and the factory's own code sets goes through, and is listed as changed.
   Once it goes ahead, the keeper starts each lane and lander again with the new value, and their sessions keep running.
   A changed `PATH` does the same without being named.
   It lists landings too, replayed through the factory's lander; one that would be put back stops the move only if its landing began a session or review, or if that put-back is counted and the last it may have, so it would go stuck.
