@@ -969,7 +969,7 @@ impl Clock for PanicAt {
     fn now(&self) -> Timestamp {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         match self.at {
-            Some(at) if at == call => std::panic::panic_any(CRASH),
+            Some(at) if at == call => crash_points::crash_at_a_clock_read(&self.inner),
             Some(_) => {}
             None => crash_points::pass_a_clock_read(&self.inner),
         }

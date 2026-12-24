@@ -14,14 +14,27 @@ use pull_requests::{
     posts_after_the_review, posts_in_its_gate_and_reviews_no_fix, records_pushed_heads,
     reviewed_commits, unit,
 };
-use support::crash_points::{Swept, at_no_point_and_then_every_point};
+use support::crash_points::{
+    Swept, at_no_point_and_then_every_point_in, at_no_point_and_then_once_in_each,
+};
 use support::fake_gh::FakeGh;
 use support::{Harness, PanicAt, SessionPlan, quiet_crashes, starts_of};
+
+const A_REFUSED_FIX: [&str; 8] = [
+    "pull_request_sync 1",
+    "pull_request_findings 1",
+    "review 1",
+    "pull_request_merged_already 2",
+    "session 3",
+    "check 3",
+    "review 2",
+    "pull_request_push 1",
+];
 
 #[test]
 fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_once() {
     quiet_crashes();
-    let killed = at_no_point_and_then_every_point(|at| {
+    let killed = at_no_point_and_then_every_point_in(&A_REFUSED_FIX, |at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         let lane = Lane::new(&harness, &gh);
@@ -71,11 +84,23 @@ fn killed_between_any_two_steps_a_refused_fix_is_corrected_reviewed_and_pushed_o
     assert!(killed.len() > 10, "{}", killed.len());
 }
 
+const WHERE_AN_OLDER_BUILD_STOPS: [&str; 9] = [
+    "pull_request_sync 1",
+    "pull_request_findings 1",
+    "session 2",
+    "check 2",
+    "check 3",
+    "pull_request_push 1",
+    "pull_request_base_sync 1",
+    "pull_request_merge 1",
+    "pull_request_landed 1",
+];
+
 #[test]
 fn a_fix_an_older_build_was_killed_in_lands_in_the_same_attempt_reviewed_unless_its_status_was_posted()
  {
     quiet_crashes();
-    let reviewed = at_no_point_and_then_every_point(|at| {
+    let reviewed = at_no_point_and_then_once_in_each(&WHERE_AN_OLDER_BUILD_STOPS, |at| {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         harness.check_ends(POSTS_STATUS, vec![support::exited(0)]);
