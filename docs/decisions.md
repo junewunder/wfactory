@@ -334,6 +334,21 @@ Regular expressions are left out: a dialect git does not read, such as `\d`, fin
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
 
+### A record cites another by claim, and says how that record holds it
+
+A parent that quotes its child's file would turn what the child inferred into something observed.
+So a record is no evidence for an observed claim, and a citation copies the claim's words and names it observed, absent or inferred, which the check compares.
+It names the commit the record landed at, since a later answer to the same question may differ.
+Searches leave records out: each holds the text it looked for, so one answer would make the next claim of absence fail.
+
+### Whether a record leaves out a smaller question is checked apart from whether it holds
+
+A record cannot show what its question was split into, nor that one part got stuck: no file landed for that part.
+The program knows both from its wait and hands them to a second check, so a valid record that hides a gap does not land.
+That two claims contradict each other no program can tell.
+The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
+Whoever asks the question splits it, in the payload, so a replay files the same units.
+
 ## Storage and logging
 
 ### One SQLite file holds the state
@@ -1315,6 +1330,17 @@ A copy of the running image survives both a rebuild during `up` and deletion of 
 A session that outlives its lane can still call that copy to submit or start its tools.
 The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room.
 The keeper service still needs its copy after `down` for the next login.
+
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought, so additions need none.
+A new enum variant does, since a factory may match them all.
+A type wf hands out unexported counts too, but may move or gain members.
+Types are told apart by origin: several share a last name, and `?` needs a conversion from exactly one.
+The comparison is with the merge base, because a listing regenerated in the same change would hide a break.
+A note names each broken item, or it would excuse a second.
+No gate sees a rule changed behind the same signature: its author adds a note unasked.
+The number ends the version line: builds in use read what precedes it.
 
 ### Installing an older wf build does not take a migration back
 

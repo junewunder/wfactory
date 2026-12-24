@@ -9,6 +9,7 @@ use crate::machine_first::{asked, default_branch_refs};
 
 pub const LIST: &str = "xtask/decisions_without_wrong_if.txt";
 
+const DECISIONS: &str = "docs/decisions.md";
 const OPENS: &str = "Wrong if:";
 const FEWEST_TELLING_WORDS: usize = 2;
 const TELLS_NOTHING: &[&str] = &[
@@ -178,31 +179,68 @@ fn headings(list: &str) -> Vec<&str> {
         .collect()
 }
 
-fn added_to_the_list(root: &Path, listed: &[&str]) -> anyhow::Result<BTreeSet<String>> {
-    let mut added = BTreeSet::new();
-    for default in default_branch_refs(root)? {
-        let Some(base) = asked(root, &["merge-base", "HEAD", &default])? else {
-            continue;
-        };
-        let Some(before) = asked(root, &["show", &format!("{base}:{LIST}")])? else {
-            continue;
-        };
-        let before = headings(&before);
-        added.extend(
-            listed
-                .iter()
-                .filter(|heading| !before.contains(heading))
-                .map(|heading| String::from(*heading)),
-        );
+#[derive(Default)]
+struct DefaultBranch {
+    lists: Vec<BTreeSet<String>>,
+    already_lacks_unlisted: BTreeSet<String>,
+}
+
+impl DefaultBranch {
+    fn where_this_branch_left(root: &Path) -> anyhow::Result<DefaultBranch> {
+        let mut left = DefaultBranch::default();
+        for base in newest_bases(root)? {
+            let list = asked(root, &["show", &format!("{base}:{LIST}")])?;
+            let listed: BTreeSet<String> = headings(list.as_deref().unwrap_or_default())
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let decisions =
+                asked(root, &["show", &format!("{base}:{DECISIONS}")])?.unwrap_or_default();
+            left.already_lacks_unlisted.extend(
+                entries(&decisions)
+                    .iter()
+                    .filter(|entry| wrong_if(entry) == WrongIf::Missing)
+                    .map(|entry| entry.heading)
+                    .filter(|heading| experiment_named(heading).is_none())
+                    .filter(|heading| !listed.contains(*heading))
+                    .map(String::from),
+            );
+            if list.is_some() {
+                left.lists.push(listed);
+            }
+        }
+        Ok(left)
     }
-    Ok(added)
+
+    fn did_not_list(&self, heading: &str) -> bool {
+        self.lists.iter().any(|listed| !listed.contains(heading))
+    }
+}
+
+fn newest_bases(root: &Path) -> anyhow::Result<Vec<String>> {
+    let mut bases = Vec::new();
+    for default in default_branch_refs(root)? {
+        bases.extend(asked(root, &["merge-base", "HEAD", &default])?);
+    }
+    if bases.is_empty() {
+        return Ok(bases);
+    }
+    let mut args = vec!["merge-base", "--independent"];
+    args.extend(bases.iter().map(String::as_str));
+    let newest = asked(root, &args)?.with_context(|| {
+        format!(
+            "git cannot tell which is the newest of {}",
+            bases.join(", ")
+        )
+    })?;
+    Ok(newest.lines().map(String::from).collect())
 }
 
 pub fn faults(root: &Path, decisions: &str) -> anyhow::Result<Vec<String>> {
     let list =
         std::fs::read_to_string(root.join(LIST)).with_context(|| format!("cannot read {LIST}"))?;
     let listed = headings(&list);
-    let added = added_to_the_list(root, &listed)?;
+    let default_branch = DefaultBranch::where_this_branch_left(root)?;
     let entries = entries(decisions);
     let mut faults = Vec::new();
     let mut lacking = BTreeSet::new();
@@ -219,7 +257,9 @@ pub fn faults(root: &Path, decisions: &str) -> anyhow::Result<Vec<String>> {
             WrongIf::Missing if is_finding(root, entry)? => {}
             WrongIf::Missing => {
                 let first_of_its_heading = lacking.insert(heading);
-                if first_of_its_heading && listed.contains(&heading) {
+                let from_before = listed.contains(&heading)
+                    || default_branch.already_lacks_unlisted.contains(heading);
+                if first_of_its_heading && from_before {
                     continue;
                 }
                 let finding = experiment_named(heading).map_or_else(String::new, |id| {
@@ -235,7 +275,7 @@ pub fn faults(root: &Path, decisions: &str) -> anyhow::Result<Vec<String>> {
     for heading in listed {
         let why = if !seen.insert(heading) {
             "twice"
-        } else if added.contains(heading) {
+        } else if default_branch.did_not_list(heading) {
             "and did not when this branch left the default branch. An entry with a new heading is a new entry, which needs its \"Wrong if: \" line or goes in the commit message"
         } else if lacking.contains(heading) {
             continue;
@@ -258,7 +298,7 @@ mod tests {
     use experiments::{Closing, New, Records};
     use tempfile::TempDir;
 
-    use super::{LIST, faults};
+    use super::{DECISIONS, LIST, faults};
     use crate::files::tests::git;
 
     const OLD: &str =
@@ -299,9 +339,13 @@ mod tests {
         }
 
         fn lists(&self, headings: &str) {
-            let path = self.root().join(LIST);
+            self.writes(LIST, headings);
+        }
+
+        fn writes(&self, file: &str, text: &str) {
+            let path = self.root().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, headings).unwrap();
+            std::fs::write(path, text).unwrap();
         }
 
         #[track_caller]
@@ -430,6 +474,49 @@ mod tests {
         repo.git(&["merge", "-q", "main"]);
         repo.lists(BOTH);
         repo.refuses(OLD, &["lists \"Older\"", "only gets shorter"]);
+    }
+
+    #[test]
+    fn an_entry_the_default_branch_gained_while_the_rule_was_landing_fails_no_branch() {
+        let repo = Repo::on_a_branch();
+        let gained = with_new("");
+        repo.refuses(&gained, &["\"New\" has no \"Wrong if: \" line"]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.writes(DECISIONS, &gained);
+        repo.commits();
+        repo.git(&["switch", "-q", "work"]);
+        repo.refuses(&gained, &["\"New\" has no \"Wrong if: \" line"]);
+        repo.git(&["merge", "-q", "main"]);
+        repo.passes(&gained);
+
+        repo.refuses(
+            &format!("{gained}\n### Newer\n\nWe bet again.\n"),
+            &["\"Newer\" has no \"Wrong if: \" line"],
+        );
+        repo.refuses(
+            &format!("{gained}\n### New\n\nWe bet again.\n"),
+            &["\"New\" has no \"Wrong if: \" line"],
+        );
+        repo.lists("Old\nOlder\nNew\n");
+        repo.refuses(&gained, &["lists \"New\"", "only gets shorter"]);
+        repo.lists("Old\n");
+        repo.refuses(&gained, &["\"Older\" has no \"Wrong if: \" line"]);
+    }
+
+    #[test]
+    fn a_default_branch_left_behind_excuses_no_entry_its_newer_copy_lists() {
+        let repo = Repo::on_a_branch();
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["rm", "-q", LIST]);
+        repo.writes(DECISIONS, OLD);
+        repo.commits();
+        repo.git(&["switch", "-q", "-c", "newer"]);
+        repo.lists(BOTH);
+        repo.commits();
+        repo.git(&["update-ref", "refs/remotes/origin/main", "newer"]);
+        repo.passes(OLD);
+        repo.lists("Old\n");
+        repo.refuses(OLD, &["\"Older\" has no \"Wrong if: \" line"]);
     }
 
     #[test]

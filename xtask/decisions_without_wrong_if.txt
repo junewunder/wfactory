@@ -38,6 +38,8 @@ A sealed check runs in a throwaway checkout, over the candidate's files
 A sealed check does not trust exit 0 alone
 Tests that landed seal a case only when they fail on its base
 An investigation's claim of absence is its own kind, and cites a search a program can run again
+A record cites another by claim, and says how that record holds it
+Whether a record leaves out a smaller question is checked apart from whether it holds
 One SQLite file holds the state
 A writer waiting on a busy SQLite database retries every millisecond for 30 s
 An attempt the store ended is not counted
@@ -86,6 +88,7 @@ A failed gate counts under each thing it failed on
 Review findings match by the sentence that states them, and join the group whose first finding is closest
 A unit started after a fix was seen only if its first claim came later
 A unit's time is split by moment, never summed by row
+A lane runs while its process does, and silence is a fault only beside work
 A job's memory is the sum of its kept minutes, inside the period asked about
 Logging is `tracing`, stored in SQLite
 The log keeps what each session called, and a report ranks what recurs
@@ -96,9 +99,11 @@ A program is ordinary Rust, replayed from its journal
 What a program reads from the work tree is journaled, and replay compares every field
 Work with no session is a unit whose program runs commands
 A factory's planner is plain code on two hooks, with no planner trait
+An estimate plays the queue many times, and a unit's lane is free before the unit is done
 Work nests by child unit, never by helpers inside a session
 A plan file is JSON Lines, and a preview is an add taken back
 Nothing cascades from a parent to its children
+Work is done again as a new unit, and an earlier unit is the template
 A lane stops only by being killed
 A claim ends only by a transition, and never while its lane is alive
 A label is the one way to narrow what a lane takes
@@ -159,6 +164,7 @@ A key hashes a file's content and whether it may run, not its path or other mode
 status reads who holds a key from the kernel and takes no lock
 The folder a hit is copied to is the cache's
 A run keeps the factory that ran `up`
+A change note is asked for only when a factory that compiled may stop compiling
 Installing an older wf build does not take a migration back
 `up` copies the store while it holds the store's write lock
 A failed `up` keeps its copy of the store once the new keeper may be installed
@@ -214,6 +220,7 @@ Finished work is late by its age, not by a silence in landings
 A stop in landing is recorded by the keeper of a run that cannot land
 A factory's resolver is not taken at its word
 The stack lander settles a conflict the way a lane would
+A stack says which heads it checks in refs that run out
 An entry in a list is known by its name, not by its place
 A gh call GitHub refuses for its rate limit waits, and the machine waits with it
 An outage of GitHub stops claims, not calls

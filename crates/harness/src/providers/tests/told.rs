@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use goals::{Scope, Told};
+use goals::{Pick, Scope, Told};
 use tracker::{Tracker, UnitId};
 use wf::{Outcome, json};
 
@@ -8,7 +8,7 @@ use super::support::{self, exited};
 use super::{Factory, GATE, passes, wrote};
 use crate::intake::marked;
 use crate::tell_owner::tests::call;
-use crate::tell_owner::{HEADING, NOTHING_RECORDED};
+use crate::tell_owner::{HEADING, NOTHING_RECORDED, PICKED_HEADING, PICKS_NOT_RECORDED};
 
 fn told_by_the_attempt_that_landed(factory: &Factory) -> Option<Told> {
     let sql = factory.harness.sql();
@@ -31,7 +31,7 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
             return vec![exited(0)];
         }
         for command in ["greet", "greet --loud"] {
-            let arguments = json!({"try": command, "shows": "It greets.", "scope": "as_asked"});
+            let arguments = json!({"try": command, "shows": "It greets.", "scope": "as_asked", "picked": [{"what": "it says hello", "other_choice": "it waves"}]});
             call(&unit, &spec.dir, &arguments).unwrap();
         }
         call(&unit, &spec.dir, &json!({"try": "refused"})).unwrap_err();
@@ -47,7 +47,7 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
     let body = factory.body();
     assert!(
         body.starts_with(&marked(&format!(
-            "wrote hello, world\n\n{HEADING}\n\n    greet --loud\n\nShows: It greets.\n\nScope: as asked\n\n---"
+            "wrote hello, world\n\n{HEADING}\n\n    greet --loud\n\nShows: It greets.\n\nScope: as asked\n\n{PICKED_HEADING}\n\n- it says hello (the other choice: it waves)\n\n---"
         ), UnitId(1))),
         "{body}"
     );
@@ -57,6 +57,10 @@ fn the_last_thing_told_stands_directly_below_the_report_and_no_commit_holds_it()
             to_try: String::from("greet --loud"),
             shows: String::from("It greets."),
             scope: Scope::AsAsked,
+            picked: Some(vec![Pick {
+                what: String::from("it says hello"),
+                other_choice: String::from("it waves"),
+            }]),
         })
     );
 }
@@ -70,7 +74,7 @@ fn a_session_that_told_nothing_costs_no_round_and_the_body_says_so() {
     let body = factory.body();
     assert!(
         body.starts_with(&marked(
-            &format!("wrote hello, world\n\n{HEADING}\n\n{NOTHING_RECORDED}\n\n---"),
+            &format!("wrote hello, world\n\n{HEADING}\n\n{NOTHING_RECORDED}\n\n{PICKED_HEADING}\n\n{PICKS_NOT_RECORDED}\n\n---"),
             UnitId(1)
         )),
         "{body}"
