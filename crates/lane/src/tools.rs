@@ -39,7 +39,8 @@ pub const PAST_ANSWERS_TOOL: &str = "past_answers";
 pub const START_JOB_TOOL: &str = "start_job";
 pub const JOB_TOOL: &str = "job";
 pub const GITHUB_READ_TOOL: &str = "github_read";
-pub const HARNESS_TOOLS: [&str; 9] = [
+pub const NEW_TESTS_TOOL: &str = "new_tests";
+pub const HARNESS_TOOLS: [&str; 10] = [
     GITHUB_READ_TOOL,
     crate::taken_by::TAKE_TOOL,
     SUBMIT_TOOL,
@@ -49,6 +50,7 @@ pub const HARNESS_TOOLS: [&str; 9] = [
     PAST_ANSWERS_TOOL,
     START_JOB_TOOL,
     JOB_TOOL,
+    NEW_TESTS_TOOL,
 ];
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);

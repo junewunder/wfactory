@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use jobs::{Job, JobId, Jobs, NoRoom, Request};
@@ -147,11 +147,15 @@ impl OwnerScope {
         self.may_start.len() + index
     }
 
+    pub(crate) fn offer_of_copies(&self) -> usize {
+        self.may_start.len() + self.may_run.len()
+    }
+
     pub fn job_names(&self) -> Vec<&str> {
         self.may_start.iter().map(|run| run.name.as_str()).collect()
     }
 
-    fn live(job: &Job) -> bool {
+    pub(crate) fn live(job: &Job) -> bool {
         !job.state.is_final() && job.state != State::Stopping
     }
 
@@ -269,6 +273,17 @@ impl OwnerScope {
         nth: u32,
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        self.begin_in(runner, &self.checkout, (offered, nth), run, budget)
+    }
+
+    pub(crate) fn begin_in(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        dir: &Path,
+        (offered, nth): (usize, u32),
+        run: &Run,
+        budget: Budget,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
@@ -276,7 +291,7 @@ impl OwnerScope {
             run: nth,
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
-        let launched = self.launch(runner, run, tag.to_string(), budget)?;
+        let launched = launch(runner, dir, run, tag.to_string(), budget)?;
         if let Ok(job) = &launched {
             tracing::info!(
                 name: "job.started_by_owner_session",
@@ -289,42 +304,10 @@ impl OwnerScope {
         Ok(launched)
     }
 
-    fn launch(
+    pub(crate) fn started(
         &self,
         runner: &mut CheckRunner<'_>,
-        run: &Run,
-        tag: String,
-        budget: Budget,
-    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        let output_dir = runner.state_dir.join(JOBS_DIR);
-        std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
-            what: "create",
-            path: output_dir.clone(),
-            source,
-        })?;
-        let mut env = runner.passed_env.clone();
-        env.insert(
-            String::from(WF_STATE_DIR),
-            runner.state_dir.to_string_lossy().into_owned(),
-        );
-        let request = Request {
-            merge_check: false,
-            sandbox: None,
-            command: run.command.clone(),
-            dir: self.checkout.clone(),
-            env,
-            output_dir,
-            memory_max: run.memory_max,
-            memory_needed: run.memory_needed,
-            slots: run.slots.clone(),
-            stop_timeout: runner.stop_timeout,
-            time_limit: Some(run.time_limit),
-            tag: Some(tag),
-        };
-        runner.launch_within(&request, budget, |_| Ok(()))
-    }
-
-    fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
+    ) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
         let mut started = Vec::new();
         let prefix = match &self.holder {
             None if self.took_over_from.is_empty() => OwnerJobTag::of_server(&self.server),
@@ -456,6 +439,41 @@ impl OwnerScope {
         }
         Ok(stopped)
     }
+}
+
+fn launch(
+    runner: &mut CheckRunner<'_>,
+    dir: &Path,
+    run: &Run,
+    tag: String,
+    budget: Budget,
+) -> Result<Result<Job, Box<NoRoom>>, Error> {
+    let output_dir = runner.state_dir.join(JOBS_DIR);
+    std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
+        what: "create",
+        path: output_dir.clone(),
+        source,
+    })?;
+    let mut env = runner.passed_env.clone();
+    env.insert(
+        String::from(WF_STATE_DIR),
+        runner.state_dir.to_string_lossy().into_owned(),
+    );
+    let request = Request {
+        merge_check: false,
+        sandbox: None,
+        command: run.command.clone(),
+        dir: dir.to_path_buf(),
+        env,
+        output_dir,
+        memory_max: run.memory_max,
+        memory_needed: run.memory_needed,
+        slots: run.slots.clone(),
+        stop_timeout: runner.stop_timeout,
+        time_limit: Some(run.time_limit),
+        tag: Some(tag),
+    };
+    runner.launch_within(&request, budget, |_| Ok(()))
 }
 
 #[cfg(test)]

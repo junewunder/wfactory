@@ -25,6 +25,10 @@ The person the factory works for is its **owner**.
   A unit can land through a GitHub pull request instead.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
+  A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
+  A pull request whose command fails is left out of the stack with the reason.
+  If it merges without a conflict and the command fails on the branch's tip too, the gate judges that merge alone, so a failure sends it back to its lane.
+  A command that could not start, timed out or was killed says nothing about the work: the pull request is left out and tried again in the next round.
 - **Job**: any detached process the harness starts and finds again by name: a session, a check, a build.
 
 A session reaches the harness in one of two ways, through the same server, `<factory> mcp`:
@@ -108,6 +112,28 @@ Everything it promises nothing about is the factory's own Rust.
   If it cannot fetch such a tip, nothing lands that round and it tries again.
   If the remote says it no longer has the tip, commits known only through that tip go unseen.
   A commit a session itself rebased has a new id, so wf does not see it.
+- `tracker undo ID --note WHY` takes what one landed unit changed out of the branch by a new unit, checked and landed like any other.
+  wf makes the revert only when every commit from where the unit's landed work begins to where it ends is recorded as that unit's own: by its landing, its push, or a hand-off whose base is directly below it.
+  A squashed pull request is one such commit.
+  Otherwise it makes none: a commit nobody recorded, one another unit recorded, or a merge commit.
+  It makes none either for a unit that began on a commit the branch did not hold when its first work tree was made, nor for the unit whose work that commit holds.
+  Where a unit began decides that, not who made each commit, so it covers work wf committed when an attempt ended.
+  A unit made by `tracker undo` begins on wf's own revert and is left out of that rule.
+  It makes none for a unit that merged or picked another unit's open work either, whatever message or commit the work ended up in.
+  wf sees that by its content: a commit another unit recorded would merge as wholly new onto the branch below the landed work, and no longer does above it.
+  Work of another unit that conflicts with what landed counts too, as does a commit that git no longer has, when its unit was open while this one was worked.
+  Work that a session wrote anew in other files or other words is not seen.
+  A copy of a recorded commit with the same author, time and message counts as that commit, both another unit's and this unit's own, which can only withhold a revert.
+  So wf makes no revert when something else brought one of this unit's commits, or a copy, to the branch, when what landed is less than the whole change it was made from, or when git no longer has a commit the unit recorded.
+  It makes none either when the branch below the unit's landed work already held some of what the unit had recorded, or conflicts with it.
+  The body then names the commits wf is sure of and those it is not, each with why, and the new unit starts from the branch.
+  The commit a session ended on counts as its unit's work, which can only withhold a revert, so a unit of several sessions that lands without a squash gets none.
+  A session's commits below that one are not recorded.
+  Where the revert conflicts, none is made either, and the body names the files.
+  Name the kind for such units with `Factory::undoes_with`, and give it a program that works from the unit's body and lets a session change nothing.
+  A program made for a GitHub issue would read the issue and build the change again, so the factory refuses such a kind.
+  A factory that names no kind, as this repo's does, gets the revert on a ref and no unit.
+  wf knows only the units in its own store, so a later change another machine's lanes landed on the same files is not named.
 - A check runs once on the same files for a unit.
   The check step takes a pass of the same check and command on the candidate's commit, or a session's `run_check` pass whose work tree, with ignored files left out as a commit leaves them, was the commit's tree both when the run started and when the session saw it pass, under a time limit and memory cap no looser than the gate's.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.
@@ -263,6 +289,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a command that judges work → a `RunCheck`, in the program's gate and in `Ask::may_run`, and in `Factory::owner_check` for an owner's session with no unit;
    - a heavy command → a `Run`, in `Ask::may_start` for a lane's session and `Factory::owner_job` for an owner's.
      One job can run on many targets: `Factory::job_target` turns the target a session names into the command's last arguments, or refuses it before anything starts;
+   - a test written after its fix, which nobody has seen fail → `Factory::proves_new_tests`, which gives an owner's session with no unit the tool `new_tests`.
+     It runs one of the owner's checks on a copy of the checkout, so give `Factory::owner_check` a check that runs the tests and goes on after a failure, and `Factory::job_target` its name if it needs a target;
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
@@ -438,3 +466,44 @@ Every wait leaves one line in a record of what the overseer was shown and when.
 `bridge.py replay FACTORY STATE-COPY --from TIME --to TIME` prints, in the same format, the wakes that news read from a copy of the state would have given between two past times, to try a change to the tiers or the waits against a recorded run.
 
 `python3 tools/wf-t3/test_bridge.py` runs it against fake factories; `cargo xtask check` runs it too.
+
+### An outside check
+
+The overseer's waits, its backstop, the daily report and often the stack lander run on one machine.
+If it sleeps, is switched off or loses its network, they all stop together.
+The other machines see that landing has stalled, but the overseer is the one who reads their news.
+Only something off that machine can tell the owner.
+
+That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes.
+A timer on the overseer's machine pings it while a wait of the attending overseer is running, or while no run is open.
+So a sleeping machine, a lost network, a run nobody attends and a chain of waits that ended all reach the owner the same way.
+Setting it up is the owner's choice: an agent signs up for no service and sends no pings unless they ask.
+
+1. Make a check at a service such as Healthchecks.io, or host one on another machine that is always on.
+   Let it expect a ping every 10 minutes and alert after 90 minutes without.
+   Any shorter, and a failed turn that the hourly backstop mends would raise an alert.
+2. Send its alert somewhere the owner sees away from the desk, such as a push message to their phone.
+3. Put the check's ping URL in a file only the owner can read, such as `~/.config/wf/outside-check-url`, since whoever has it can keep the check quiet.
+   A ping says nothing about the run, but the service sees the machine's address and when it pinged.
+4. Save this script, with ROOT, FACTORY and BRIDGE as they stand in the wait command.
+   It needs `jq` and `curl`.
+
+   ```sh
+   #!/bin/sh
+   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+   cd ROOT || exit 1
+   status=$(FACTORY status --json) || exit 1
+   if [ "$(printf '%s' "$status" | jq -r '.run == null')" != true ]; then
+     name=$(printf '%s' "$status" | jq -r '.attended.by // empty')
+     [ -n "$name" ] || exit 1
+     python3 BRIDGE waiting ROOT FACTORY --attended-by "$name" | grep -q '^waiting:' || exit 1
+   fi
+   curl -fsS -m 20 -o /dev/null "$(cat ~/.config/wf/outside-check-url)"
+   ```
+5. Run it every 10 minutes from a timer, such as the crontab line `*/10 * * * * /bin/sh PATH-TO-SCRIPT`.
+6. Try it once: stop the timer until the alert arrives, then start it again.
+7. Say in the project's `docs/overseeing-a-run.md` that the check exists and on which machine its timer runs.
+   The timer moves with the overseer when another machine takes over.
+
+When the alert comes, the owner wakes the machine or asks a thread on another one to take over.
+If the stack lander went down with the machine, that run needs `up --stack-lander` too.
