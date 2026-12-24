@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod exit;
 pub mod git;
@@ -575,12 +575,15 @@ struct Part {
     pipeline: Pipeline,
     piped: bool,
     then: Joint,
+    subshells: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Parts {
     parts: Vec<Part>,
     grouped: bool,
+    subshells_open: Vec<usize>,
+    subshells_seen: usize,
 }
 
 impl Parts {
@@ -599,6 +602,7 @@ impl Parts {
                 },
                 piped,
                 then,
+                subshells: self.subshells_open.clone(),
             });
         } else if let Some(last) = self.parts.last_mut() {
             last.then = last.then.max(then);
@@ -621,8 +625,6 @@ fn parts(command: &str) -> Parts {
     let mut found = Parts::default();
     let mut commands = vec![Simple::default()];
     let mut text: Vec<String> = Vec::new();
-    let mut subshells: Vec<usize> = Vec::new();
-    let mut opened = 0;
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         let Some(simple) = commands.last_mut() else {
@@ -631,18 +633,18 @@ fn parts(command: &str) -> Parts {
         match token {
             Token::Word(word) => {
                 text.push(shown(&word));
-                simple.subshells.clone_from(&subshells);
+                simple.subshells.clone_from(&found.subshells_open);
                 simple.words.push(word);
             }
             Token::Paren(paren) => {
                 found.end_one(&mut commands, &mut text, Joint::Group);
                 match paren {
                     Paren::Opens => {
-                        opened += 1;
-                        subshells.push(opened);
+                        found.subshells_open.push(found.subshells_seen);
+                        found.subshells_seen += 1;
                     }
                     Paren::Closes => {
-                        subshells.pop();
+                        found.subshells_open.pop();
                     }
                 }
             }
@@ -1211,27 +1213,121 @@ pub struct Ran {
     pub read_from: Vec<String>,
 }
 
-pub fn everything_ran(pipelines: &[Pipeline], mut variables: Variables) -> Vec<Ran> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RanIn {
+    pub ran: Ran,
+    pub folder: Option<PathBuf>,
+}
+
+struct Step<'a> {
+    commands: &'a [Simple],
+    subshells: &'a [usize],
+    can_move_the_shell: bool,
+}
+
+impl<'a> Step<'a> {
+    fn of(part: &'a Part) -> Step<'a> {
+        Step {
+            commands: &part.pipeline.commands,
+            subshells: &part.subshells,
+            can_move_the_shell: !part.piped && part.then != Joint::Background,
+        }
+    }
+}
+
+pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> {
+    let steps = pipelines.iter().map(|pipeline| Step {
+        commands: &pipeline.commands,
+        subshells: &[],
+        can_move_the_shell: false,
+    });
+    ran_in_steps(steps, variables, None)
+        .into_iter()
+        .map(|found| found.ran)
+        .collect()
+}
+
+pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
+    ran_by_text(command, Variables::new(), Some(folder.to_path_buf()))
+}
+
+fn ran_by_text(command: &str, variables: Variables, folder: Option<PathBuf>) -> Vec<RanIn> {
+    ran_in_steps(parts(command).parts.iter().map(Step::of), variables, folder)
+}
+
+fn ran_in_steps<'a>(
+    steps: impl Iterator<Item = Step<'a>>,
+    mut variables: Variables,
+    mut folder: Option<PathBuf>,
+) -> Vec<RanIn> {
     let mut everything = Vec::new();
-    for simple in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
-        let (ran, assigned) = simple.ran(&variables);
-        let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
-        let only_assigns = ran.is_none();
-        everything.extend(ran);
-        for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
-            everything.extend(everything_ran(
-                &self::pipelines(substitution),
-                variables.clone(),
-            ));
+    let mut open: &[usize] = &[];
+    let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
+    for step in steps {
+        let still_open = open
+            .iter()
+            .zip(step.subshells)
+            .take_while(|(before, now)| before == now)
+            .count();
+        if let Some(outside) = folders_outside.drain(still_open..).next() {
+            folder = outside;
         }
-        if let Some(script) = script {
-            everything.extend(everything_ran(&self::pipelines(&script), assigned.clone()));
-        }
-        if only_assigns {
-            variables = assigned;
+        folders_outside.resize(step.subshells.len(), folder.clone());
+        open = step.subshells;
+        for simple in step.commands {
+            let (ran, assigned) = simple.ran(&variables);
+            let script = ran.as_ref().and_then(|ran| simple.shell_script(ran));
+            let only_assigns = ran.is_none();
+            let next_folder = match &ran {
+                Some(ran) if step.can_move_the_shell => ran.leaves_the_shell_in(folder.as_deref()),
+                _ => folder.clone(),
+            };
+            let its_folder = folder.clone().filter(|_| !simple.starts_elsewhere());
+            everything.extend(ran.map(|ran| RanIn {
+                ran,
+                folder: its_folder.clone(),
+            }));
+            for substitution in simple.words.iter().flat_map(|word| &word.substitutions) {
+                everything.extend(ran_by_text(substitution, variables.clone(), folder.clone()));
+            }
+            if let Some(script) = script {
+                everything.extend(ran_by_text(&script, assigned.clone(), its_folder));
+            }
+            if only_assigns {
+                variables = assigned;
+            }
+            folder = next_folder;
         }
     }
     everything
+}
+
+impl Ran {
+    fn leaves_the_shell_in(&self, folder: Option<&Path>) -> Option<PathBuf> {
+        if !matches!(self.program.as_str(), "cd" | "pushd" | "popd") {
+            return folder.map(Path::to_path_buf);
+        }
+        let target = self
+            .args
+            .iter()
+            .find(|arg| *arg == "-" || !arg.starts_with('-'));
+        let named = match (self.program.as_str(), target) {
+            ("cd", None) => std::env::home_dir()?,
+            (_, None) | ("popd", _) => return None,
+            (_, Some(target)) => match target.strip_prefix('~') {
+                Some("") => std::env::home_dir()?,
+                Some(rest) => std::env::home_dir()?.join(rest.strip_prefix('/')?),
+                None => PathBuf::from(target),
+            },
+        };
+        let there = match folder {
+            Some(folder) => folder.join(named),
+            None if named.is_absolute() => named,
+            None => return None,
+        };
+        there.is_dir().then_some(there)
+    }
 }
 
 impl Simple {
@@ -1592,6 +1688,47 @@ mod tests {
         assert_eq!(reads("sed -i 's/a/b/' src/main.rs"), Vec::<String>::new());
         assert_eq!(reads("cat > out.txt <<EOF\nx\nEOF"), Vec::<String>::new());
         assert_eq!(reads("git log | tail -5"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_command_is_told_with_the_folder_its_shell_is_in() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(top.path().join("a/b")).unwrap();
+        let folders = |command: &str| {
+            super::everything_ran_from(command, top.path())
+                .into_iter()
+                .filter(|found| found.ran.program == "here")
+                .map(|found| {
+                    let folder = found.folder?;
+                    let below = folder.strip_prefix(top.path()).unwrap();
+                    Some(below.display().to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        for (command, told) in [
+            ("here", vec![Some("")]),
+            ("cd a && here; cd b; here", vec![Some("a"), Some("a/b")]),
+            ("(cd a && here); here", vec![Some("a"), Some("")]),
+            ("(cd a); (here)", vec![Some("")]),
+            (
+                "cd a; (cd b; (here); here); here",
+                vec![Some("a/b"), Some("a/b"), Some("a")],
+            ),
+            ("bash -c 'cd a && here'; here", vec![Some("a"), Some("")]),
+            ("echo $(cd a && here); here", vec![Some("a"), Some("")]),
+            ("cd a | cat; here", vec![Some("")]),
+            ("at=a; cd $at && here", vec![Some("a")]),
+            ("cd \"$UNKNOWN\"; here", vec![None]),
+            ("cd a; cd -; here", vec![None]),
+            ("env -C a here; here", vec![None, Some("")]),
+            ("pushd a; here; popd; here", vec![Some("a"), None]),
+        ] {
+            let told: Vec<Option<String>> = told
+                .into_iter()
+                .map(|folder| folder.map(str::to_owned))
+                .collect();
+            assert_eq!(folders(command), told, "{command}");
+        }
     }
 
     #[test]

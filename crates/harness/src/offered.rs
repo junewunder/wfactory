@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
+use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
 use wf::report::shell::{Placed, Variables, is_complete, pipelines, placed, words_that_run};
 use wf::{Hand, JobTarget, SignedDuration};
 
@@ -104,7 +104,7 @@ fn typed(asked: &Asked<'_>) -> Vec<Placed> {
 fn what_the_session_was_offered(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
-) -> anyhow::Result<Option<Advice>> {
+) -> anyhow::Result<Option<Found>> {
     let (Some(step), Ok(root)) = (asked.event().step, hand.root()) else {
         return Ok(None);
     };
@@ -116,7 +116,10 @@ fn what_the_session_was_offered(
         .iter()
         .filter(|command| command.runs_within(root))
         .find_map(|command| instead(&session.offered, &command.words, &takes, root))
-        .map(|instead| instead.advice()))
+        .map(|instead| Found {
+            answer: Answer::Refuse,
+            advice: instead.advice(),
+        }))
 }
 
 #[derive(Debug, Deserialize)]

@@ -270,6 +270,8 @@ fn what_is_named_is_what_git_then_overwrites_or_removes() {
         "git stash -a",
         "git stash push -- top",
         "git stash push -qS",
+        "git stash --keep-index",
+        "git stash -ku",
     ] {
         let fixture = dirty.copied();
         let named: Vec<PathBuf> = fixture
@@ -278,7 +280,7 @@ fn what_is_named_is_what_git_then_overwrites_or_removes() {
             .flat_map(|act| match act {
                 Act::Discards { files }
                 | Act::RemovesUntracked { files }
-                | Act::Stashes(Stash::Puts { files }) => files,
+                | Act::Stashes(Stash::Puts { files, .. }) => files,
                 _ => Vec::new(),
             })
             .collect();
@@ -730,7 +732,7 @@ fn staging_and_committing_name_the_files_they_take() {
     let fixture = Fixture::dirty();
     let loose = ["gone", "heap/deep/loose", "loose", "odd \"name\"\t"];
     let staged = |command: &str| match fixture.acts(command).pop() {
-        Some(Act::Stages { mut files } | Act::Commits { mut files }) => {
+        Some(Act::Stages { mut files, .. } | Act::Commits { mut files, .. }) => {
             files.sort();
             files
         }
@@ -762,13 +764,95 @@ fn staging_and_committing_name_the_files_they_take() {
 }
 
 #[test]
+fn a_commit_tells_what_it_takes_only_because_it_is_staged() {
+    let fixture = Fixture::dirty();
+    for (command, named) in [
+        ("git commit -m x", &["src/new", "src/one"][..]),
+        ("git commit -am x", &["src/new"]),
+        ("git commit -m x -- src/one", &[]),
+        ("git commit -m x -i src/one", &["src/new"]),
+    ] {
+        let Some(Act::Commits { only_as_staged, .. }) = fixture.acts(command).pop() else {
+            panic!("{command}");
+        };
+        assert_eq!(only_as_staged, files(named), "{command}");
+    }
+}
+
+#[test]
+fn staging_tells_what_is_staged_already_and_what_git_does_not_track() {
+    let fixture = Fixture::dirty();
+    for (command, staged, not_tracked) in [
+        (
+            "git add src loose",
+            &["src/new", "src/one"][..],
+            &["loose"][..],
+        ),
+        ("git add -u", &["src/one"], &[]),
+        ("git add -f run.log", &[], &["run.log"]),
+    ] {
+        let Some(Act::Stages {
+            already_staged,
+            untracked,
+            ..
+        }) = fixture.acts(command).pop()
+        else {
+            panic!("{command}");
+        };
+        assert_eq!(already_staged, files(staged), "{command}");
+        assert_eq!(untracked, files(not_tracked), "{command}");
+    }
+}
+
+#[test]
+fn a_stash_tells_what_stays_staged_and_what_a_pop_stages_again() {
+    for (command, stays, comes_back) in [
+        ("git stash", &[][..], &["src/new"][..]),
+        ("git stash -k", &["src/new", "src/one"], &["src/new"]),
+        ("git stash -k --no-keep-index", &[], &["src/new"]),
+    ] {
+        let fixture = Fixture::dirty();
+        let Some(Act::Stashes(Stash::Puts {
+            still_staged,
+            come_back_staged,
+            ..
+        })) = fixture.acts(command).pop()
+        else {
+            panic!("{command}");
+        };
+        assert_eq!(still_staged, files(stays), "{command}");
+        assert_eq!(come_back_staged, files(comes_back), "{command}");
+        let staged = || {
+            let named = fixture.in_a(&["diff", "--cached", "--name-only"]);
+            named.lines().map(PathBuf::from).collect::<Vec<_>>()
+        };
+        fixture.in_a(&command.split(' ').skip(1).collect::<Vec<_>>());
+        assert_eq!(staged(), still_staged, "{command}");
+        if still_staged.is_empty() {
+            fixture.in_a(&["stash", "pop", "-q"]);
+            assert_eq!(staged(), come_back_staged, "{command}");
+        }
+    }
+}
+
+#[test]
 fn a_stash_command_says_which_entry_it_takes() {
     let fixture = Fixture::dirty();
     let entry = || Some(String::from("stash@{1}"));
+    let pops = |entry, restores_the_index| Stash::Pops {
+        entry,
+        restores_the_index,
+    };
     for (command, stash) in [
-        ("git stash pop", Stash::Pops { entry: None }),
-        ("git stash pop stash@{1}", Stash::Pops { entry: entry() }),
-        ("git stash apply -q 1", Stash::Applies { entry: entry() }),
+        ("git stash pop", pops(None, false)),
+        ("git stash pop --index stash@{1}", pops(entry(), true)),
+        (
+            "git stash apply -q 1",
+            Stash::Applies {
+                entry: entry(),
+                restores_the_index: false,
+            },
+        ),
         ("git stash drop 1", Stash::Drops { entry: entry() }),
         ("git stash clear", Stash::Clears),
     ] {
@@ -913,7 +997,8 @@ fn before_the_first_commit_what_is_staged_can_still_be_lost() {
     assert_eq!(
         fixture.acts("git commit -m first"),
         [Act::Commits {
-            files: files(&["one"])
+            files: files(&["one"]),
+            only_as_staged: files(&["one"]),
         }]
     );
 }

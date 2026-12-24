@@ -372,3 +372,54 @@ fn only_the_owner_can_read_the_records() {
         0o700
     );
 }
+
+#[test]
+fn a_record_is_written_without_the_passwords_and_tokens_in_its_text_and_calls() {
+    let token = format!("ghp_{}", "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5");
+    let mut session = Session::new("secret")
+        .typed("the request")
+        .line(
+            "assistant",
+            json!({"message": {"model": "claude", "content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": format!("login {token} --now")}},
+                {"type": "tool_use", "name": "Write", "input": {"password": "hunter2", "n": 1}},
+                {"type": "tool_use", "name": "Bash", "input": {"command": "say plum-otter-lantern 5432"}}
+            ]}}),
+        )
+        .typed(&format!("use {token} and plum-otter-lantern, not 5432"));
+    let world = World::holding(&[]);
+    let checkout = world.dir.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&checkout)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    std::fs::write(checkout.join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(
+        checkout.join(".env"),
+        "PHRASE=plum-otter-lantern\nPORT=5432\n",
+    )
+    .unwrap();
+    session.lines[1]["cwd"] = json!(checkout);
+    world.write(&session);
+    world.collect();
+
+    let record = &world.records()[0];
+    assert_eq!(record["text"], "use (hidden) and (hidden), not 5432");
+    let inputs: Vec<&Value> = record["calls_before"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| &call["input"])
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            &json!({"command": "login (hidden) --now"}),
+            &json!({"password": "(hidden)", "n": 1}),
+            &json!({"command": "say (hidden) 5432"}),
+        ]
+    );
+}

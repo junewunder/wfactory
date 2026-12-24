@@ -313,6 +313,9 @@ Everything it promises nothing about is the factory's own Rust.
   Not covered: a title changed by someone who may write to the repo, `Issues::view_step`, the titles and bodies `Issues::list` returns, and any `gh` a session runs in its shell.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
   An argument of more than 400 bytes, such as a prompt, is cut in the log to its start, its length and its SHA-256; the job's row in the store keeps the whole command.
+  A call's input is logged without the passwords and tokens wf knows, each replaced by `(hidden)` before the input is cut to its length: common token prefixes, private key blocks, passwords in a URL, authorization headers, values given to a name that ends in token, key, secret or password, and values from the checkout's ignored `.env` files.
+  Those files are read when the calls are logged, and short or ordinary values in them, such as `true` or `5432`, stay.
+  This does not make the log fit to share: a secret of any other form stays, unusual quoting can leave a part of a value readable, and so does what was logged before wf did this.
   Each list of tools a session's server answers with is logged too, with its size in bytes, for an owner's session as well as a lane's.
   A command that acts for the owner also logs `owner.acted`: who ran it (`--by`), why, what stood at the time, and the owner's `grant` it used, if any.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory's code declared, and it never changes.
@@ -399,7 +402,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
-   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path.
+   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path, or `changed_before_each` for many files at the price of a few git runs.
      It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
      A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
      Where git wrote the tree's index or moved its `HEAD` between the session's start and the look, as a stash, a commit, a reset or a new work tree does, a path missing from the record is `NotKnown` for the same reason.
@@ -413,16 +416,43 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A path in the record that git ignores by now counts as uncommitted.
      A file git already ignored at the look is not in the record, so it answers `No` also when it was there before.
      An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
+   - which files each session someone opened changed and read, whichever tool it used → `together::register(factory)`, and ask `together::Notes` with the session.
+     `crates/together` looks over the checkout with one `git status` after each call that may change files, and compares when each file changed with when each call ran.
+     So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, since all handlers run at once and the note may not be written yet.
+     A file is `Its` when only that session's calls ran when it changed, and `OneOf` when another session's call in the same checkout ran then too.
+     It is `PerhapsIts` when the call was refused, interrupted or followed by another before it answered, when its beginning was not heard, or when a file vanished and nothing tells whether that was before the call.
+     A command sent to the background counts as running until its session or the app's process ends, since nothing tells when it is over: a change made meanwhile is `PerhapsIts` for that session, or `OneOf` when another session's call ran then too.
+     A process that a command detaches itself, as with `&`, cannot be seen: what it changes later is noted as another session's own when that session's call is running, and is otherwise in no note.
+     A change no call was running for, such as one by a person's editor, is in no note.
+     A file is also kept with its content, as a SHA-256 that `together::content_of` makes for comparing.
+     A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
+     A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.
+     What was changed before the session began is not in the note: ask `wf::first_look::changed_before`.
+     `together::first_asked` reads the start of what a session was first asked from its transcript, and nothing keeps it.
+     `together::Notes::forget` deletes a session's note.
+     The look has to fit in the half second a handler gets after a tool call: give `after_tool` more time with `Factory::hook_limits` where `git status` is slow.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
+     Its two in `earlier_edits` stop a `git add` or `git commit` that takes in changes older than the session, and warn when a file holds both older changes and the session's.
+     They need `first_look::HANDLER` on `Factory::on_hook` and say nothing without its record, about a file whose answer is `NotKnown`, about `git add -p`, or where the shell's folder cannot be told.
+     They read the files as they are before the call and follow what its git commands stash, bring back, unstage and discard from there.
+     A file staged before the session and edited again after that counts as gone once the call discards the later edit with `git checkout --` or `git restore`, though its staged part is still there to commit.
+     They resolve every file a sweep would take, so give `hook_limits.before_tool` more time where large untracked folders lie in the checkout: over the limit the sweep goes through.
+     Its `uncommitted` copies the files a git command would discard into a commit under `refs/wf/kept/`, then lets the command run and tells the session how to get them back; it needs `guards::kept::register`, which adds the `kept` command and drops copies after 14 days.
+     It refuses any git command that may remove more than 200 MB of untracked files, such as a `git clean`, or a `git reset --hard` after a `git add` in the same call.
+     It names files git ignores without copying them.
+     When only the shell knows which revision a command writes, or a `git fetch`, `git pull` or `git remote update` in the same call may move it first, every untracked file is copied in case that revision overwrites it; over 200 MB, the command runs and the session is told that they are not in the copy.
+     When it cannot copy them in time, the command runs and the session is told that there is no copy.
+     It reads the command's text, so what a script or an alias discards goes uncopied.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.
-     In a function, read a command through `wf::guard::Asked::ran`, never by searching its text: a commit message or a heredoc can hold the same words.
+     In a function, read a command through `wf::guard::Asked::ran`, or `ran_in_folders` when the folder a `cd` left it in matters, never by searching its text: a commit message or a heredoc can hold the same words.
      When it matters which folder a command runs in, `wf::report::shell::placed` gives each command of a line with the folder a `cd` before it leads to, or none where that cannot be told.
      What a git command among them would act on, such as the uncommitted files it would discard, is `wf::report::shell::git::what_git_would_do`, which starts git and so belongs in `looks_again`.
      When the answer hangs on the state, let the pattern pick the few calls it could be about and read the state in the guard's `looks_again`, so that the guard opens neither store nor log for any other call.
      A lane's session reads the repository's hooks too, so give its worker no second hook for the same rule.
      All guards are asked at once, beside the handlers, under the same `hook_limits`.
      The half second they get by default is too short for a `looks_again` that starts a program or may wait for the state: give `before_tool` more time, and a call no guard matches is still answered at once.
+     `looks_again` answers with a `wf::guard::Found`, which carries its own `Refuse` or `Warn`, and `wf::guard::Asked::time_left` says how long it may still take.
      A guard that fails, panics or runs over the limit lets the call through and logs `guard.failed`; one that answers logs `guard.fired`.
      It is asked again at the next call, however often it failed.
      Hold `wf::guard::faults(factory.guards())` empty in a test: it tries each guard on its own examples.
