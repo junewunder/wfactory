@@ -5,6 +5,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 use test_services::{OwnedServices, own_services};
 
 const REPO: &str = "wf-test/no-such-repo";
@@ -127,7 +128,7 @@ impl World {
     }
 
     fn factory_in(&self, checkout: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new("timeout");
+        let mut command = command_in_world("timeout", &self.root);
         command
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_two-trackers")])
             .args(args)

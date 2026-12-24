@@ -14,7 +14,8 @@ use crate::output::{self, Output};
 use crate::schedule::OwnCommand;
 
 impl Factory {
-    pub fn main(mut self) -> ExitCode {
+    pub fn main(mut self, revision: store::Revision) -> ExitCode {
+        revision.names_this_program();
         if let Err(refused) = self.checked_queue_cap() {
             output::error(&anyhow::anyhow!(refused));
             return ExitCode::FAILURE;

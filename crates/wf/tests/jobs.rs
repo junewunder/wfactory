@@ -5,9 +5,10 @@ use std::process::{Command, Output};
 
 use rusqlite::Connection;
 use serde_json::Value;
+use test_services::command_in_world;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -192,18 +193,22 @@ fn a_job_that_needs_more_than_the_machine_has_is_refused_with_the_numbers_and_le
     assert_eq!(room["available"]["memory"], "known", "{room}");
     assert!(room["available"]["bytes"].as_u64().unwrap() > 0, "{room}");
     assert_eq!(room["reserve"], 3u64 << 30);
-    let promised = room["promised"].as_array().unwrap();
-    assert!(
-        promised.iter().all(|promise| promise["ours"].is_null()),
-        "only other stores' jobs run on this machine: {room}"
+    assert_eq!(
+        room["promised"],
+        Value::Array(Vec::new()),
+        "a test counts no job of the machine it runs on: {room}"
     );
-    let held_back: u64 = promised
-        .iter()
-        .map(|promise| promise["held_back"].as_u64().unwrap())
-        .sum();
-    assert_eq!(room["held_for_others"], held_back);
+    assert_eq!(room["held_for_others"], 0);
     let human = String::from_utf8(factory.run(&["job", "room"]).stdout).unwrap();
-    assert!(human.starts_with("available: "), "{human}");
+    assert!(
+        human.starts_with(&format!(
+            "this store's jobs are admitted apart from the machine's, as {} is {}: ",
+            os::ADMISSION_DIR_ENV,
+            factory.state_dir().canonicalize().unwrap().display()
+        )),
+        "{human}"
+    );
+    assert!(human.contains("\navailable: "), "{human}");
     assert!(
         human.contains("kept back for the rest of the machine: 3.0 GiB\n"),
         "{human}"
@@ -327,7 +332,7 @@ fn a_start_that_waits_is_listed_while_it_waits_and_a_sigterm_ends_it_leaving_not
     let factory = Factory::new();
     let elsewhere = tempfile::tempdir().unwrap();
     let waiting_in = |dir: &Path| {
-        Command::new(env!("CARGO_BIN_EXE_wf"))
+        command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir())
             .args(["job", "start", "--wait", "5m", "--poll", "200ms", "--dir"])
             .arg(dir)
             .args(TOO_MUCH)
@@ -423,7 +428,7 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
     .unwrap();
     let state_dir = factory.state_dir().to_path_buf();
     let command = |args: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wf"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), &state_dir);
         command
             .args(args)
             .env("WF_STATE_DIR", &state_dir)
@@ -487,6 +492,162 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
     assert_eq!(room["waiting"], Value::Array(Vec::new()), "{room}");
 }
 
+struct StandInMachine {
+    runtime: tempfile::TempDir,
+    config: tempfile::TempDir,
+    slot: String,
+}
+
+impl StandInMachine {
+    fn with_one_place() -> StandInMachine {
+        let machine = StandInMachine {
+            runtime: tempfile::tempdir().unwrap(),
+            config: tempfile::tempdir().unwrap(),
+            slot: format!("wf-test-world-{}", std::process::id()),
+        };
+        for shared in ["bus", "systemd"] {
+            std::os::unix::fs::symlink(
+                os::runtime_dir().join(shared),
+                machine.runtime.path().join(shared),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir(machine.config.path().join("wf")).unwrap();
+        std::fs::write(
+            machine.config.path().join("wf/machine.toml"),
+            format!("[slots]\n{} = 1\n", machine.slot),
+        )
+        .unwrap();
+        machine
+    }
+
+    fn holds_its_admission_lock(&self) -> std::fs::File {
+        let lock = self.runtime.path().join(os::ADMISSION_LOCK);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = std::fs::File::create(lock).unwrap();
+        held.lock().unwrap();
+        held
+    }
+
+    fn command(&self, world: &Path, factory: &Factory, args: &[&str]) -> Command {
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), world);
+        command
+            .args(args)
+            .env("WF_STATE_DIR", factory.state_dir())
+            .env("XDG_RUNTIME_DIR", self.runtime.path())
+            .env("XDG_CONFIG_HOME", self.config.path());
+        command
+    }
+
+    fn real_command(&self, factory: &Factory, args: &[&str]) -> Command {
+        let mut command = self.command(factory.state_dir(), factory, args);
+        command.env_remove(os::ADMISSION_DIR_ENV);
+        command
+    }
+
+    fn takes_the_place(&self, factory: &mut Factory, mut start: Command) -> (String, String) {
+        let started = start
+            .args(["--slot", &self.slot, "--", "sleep", "60"])
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let started = json(&started);
+        let id = started["id"].as_i64().unwrap().to_string();
+        factory.started.push(id.clone());
+        (id, started["name"].as_str().unwrap().to_owned())
+    }
+}
+
+const START: [&str; 3] = ["--json", "job", "start"];
+
+#[test]
+fn a_tests_job_starts_while_another_process_holds_the_machines_admission_lock() {
+    let machine = StandInMachine::with_one_place();
+    let _held = machine.holds_its_admission_lock();
+    let mut factory = Factory::new();
+    let start = machine.command(factory.state_dir(), &factory, &START);
+    machine.takes_the_place(&mut factory, start);
+}
+
+#[test]
+fn real_jobs_come_and_go_unseen_by_a_test_whose_own_jobs_wait_for_each_other() {
+    let machine = StandInMachine::with_one_place();
+    let world = tempfile::tempdir().unwrap();
+    let [mut real, mut first, mut second] = [Factory::new(), Factory::new(), Factory::new()];
+    let start = machine.real_command(&real, &START);
+    let (real_id, real_name) = machine.takes_the_place(&mut real, start);
+    let start = machine.command(world.path(), &first, &START);
+    let (first_id, first_name) = machine.takes_the_place(&mut first, start);
+
+    let waiting = machine
+        .command(world.path(), &second, &START)
+        .args(["--wait", "1m", "--poll", "200ms", "--slot", &machine.slot])
+        .args(["--", "sleep", "60"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let room = |mut command: Command| json(&command.output().unwrap());
+    let seen = || room(machine.command(world.path(), &second, &["--json", "job", "room"]));
+    let taken_by =
+        |name: &str| serde_json::json!([{"name": machine.slot, "capacity": 1, "held_by": [name]}]);
+    let before = until("the second start to wait for the first", || {
+        Some(seen()).filter(|room| room["waiting"].as_array().unwrap().len() == 1)
+    });
+    assert_eq!(before["slots"], taken_by(&first_name), "{before}");
+    let real_room = room(machine.real_command(&real, &["--json", "job", "room"]));
+    let own_slot = |room: &Value| -> Vec<Value> {
+        let slots = room["slots"].as_array().unwrap().iter();
+        slots
+            .filter(|slot| slot["name"] == machine.slot.as_str())
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        Value::Array(own_slot(&real_room)),
+        taken_by(&real_name),
+        "{real_room}"
+    );
+    assert!(real_room.get("admits_apart_in").is_none(), "{real_room}");
+
+    let stopped = machine
+        .real_command(&real, &["job", "stop", &real_id])
+        .output()
+        .unwrap();
+    assert!(stopped.status.success(), "{stopped:?}");
+    real.wait(&real_id);
+    let start = machine.real_command(&real, &START);
+    machine.takes_the_place(&mut real, start);
+    let after = seen();
+    assert_eq!(after["slots"], before["slots"], "{after}");
+    assert_eq!(after["waiting"][0]["why"], before["waiting"][0]["why"]);
+
+    first.run(&["job", "stop", &first_id]);
+    let waited = waiting.wait_with_output().unwrap();
+    assert!(waited.status.success(), "{waited:?}");
+    second
+        .started
+        .push(json(&waited)["id"].as_i64().unwrap().to_string());
+    assert_eq!(logged(&second, "job.waits_for_room").len(), 1);
+}
+
+#[test]
+fn a_job_told_of_a_folder_that_is_none_is_refused_instead_of_counted_nowhere() {
+    let machine = StandInMachine::with_one_place();
+    let factory = Factory::new();
+    let refused = machine
+        .command(Path::new("a/world"), &factory, &["job", "start"])
+        .args(["--slot", &machine.slot, "--", "sleep", "60"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("WF_ADMISSION_DIR is \"a/world\", which is not an absolute path"),
+        "{said}"
+    );
+}
+
 #[test]
 fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
     let factory = Factory::new();
@@ -517,7 +678,7 @@ fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
 #[test]
 fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigterm() {
     let factory = Factory::new();
-    let mut waiting = Command::new("nohup")
+    let mut waiting = command_in_world("nohup", factory.state_dir())
         .arg(env!("CARGO_BIN_EXE_wf"))
         .args(["job", "start", "--wait", "5m", "--poll", "200ms"])
         .args(TOO_MUCH)
@@ -580,7 +741,7 @@ fn a_command_named_by_a_relative_path_runs_the_work_trees_copy_not_the_launch_di
             "work tree's copy --all\n",
         ),
     ] {
-        let started = Command::new(env!("CARGO_BIN_EXE_wf"))
+        let started = command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir())
             .args(["--json", "job", "start", "--dir"])
             .arg(tree.path())
             .arg("--")

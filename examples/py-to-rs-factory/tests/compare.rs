@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 use py_to_rs_factory::{
     Exchanged, FUNCTIONS, Function, Input, PACKAGE, Ports, write_library, written_input,
 };
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_py-to-rs-factory");
 const OUTPUT_TAIL_BYTES: usize = 4000;
@@ -61,7 +62,7 @@ impl Bench {
     fn command_within(&self, seconds: &str, port: &str, inputs: &str) -> Command {
         std::fs::write(self.path("port.rs"), port).unwrap();
         std::fs::write(self.path("inputs"), inputs).unwrap();
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .args(["compare", &self.original, "--seconds", seconds])
             .arg("--library")

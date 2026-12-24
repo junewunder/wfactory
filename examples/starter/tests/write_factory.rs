@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use test_services::command_in_world;
+
 const URL: &str = "https://example.invalid/wfactory";
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
 const FROM_GIT: [&str; 4] = ["--git", URL, "--rev", REV];
@@ -52,7 +54,7 @@ impl World {
 }
 
 fn write_factory(repo: &Path, name: &str, from: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_write-factory"))
+    command_in_world(env!("CARGO_BIN_EXE_write-factory"), repo)
         .arg(repo)
         .arg(name)
         .args(from)
@@ -286,7 +288,7 @@ fn the_two_commands_it_prints_build_the_crate_and_set_the_repository_up() {
         .collect();
     assert_eq!(commands.len(), 2, "{told}");
     for command in commands {
-        let output = Command::new("sh")
+        let output = command_in_world("sh", world.dir.path())
             .args(["-c", command])
             .current_dir(&world.repo)
             .env("CARGO_HOME", tool_home("CARGO_HOME", ".cargo"))

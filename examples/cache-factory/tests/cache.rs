@@ -5,11 +5,12 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_cache-factory");
 
 struct Checkout {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     root: PathBuf,
     state_dir: PathBuf,
 }
@@ -27,14 +28,14 @@ impl Checkout {
         assert!(init.status.success(), "{init:?}");
         let state_dir = root.join(".wf");
         Checkout {
-            _dir: dir,
+            dir,
             root,
             state_dir,
         }
     }
 
     fn command(&self, args: &[&str], slow_ms: u64) -> Command {
-        let mut command = Command::new(FACTORY);
+        let mut command = command_in_world(FACTORY, self.dir.path());
         command
             .arg("--json")
             .args(args)

@@ -2,6 +2,7 @@
 
 mod carry;
 mod error;
+mod revision;
 mod schema;
 
 use std::io::Write;
@@ -20,13 +21,12 @@ use crate::schema::{OpenRun, Understands};
 
 pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
 pub use crate::error::{Error, install_wf};
+pub use crate::revision::{Revision, wfactory_rev};
 pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION,
 };
 #[cfg(feature = "older-stores")]
 pub use crate::schema::{create_as_of, rewrite_as_of};
-
-pub const WFACTORY_REV: &str = env!("WFACTORY_REV");
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 

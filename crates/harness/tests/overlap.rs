@@ -174,7 +174,7 @@ impl World {
     fn says(&self, args: &[&str]) -> String {
         let path = std::env::var_os("PATH").unwrap();
         let path = std::iter::once(self.at("bin")).chain(std::env::split_paths(&path));
-        let ran = wfactory()
+        let ran = wfactory(self.dir.path())
             .args(args)
             .current_dir(self.repo())
             .env("PATH", std::env::join_paths(path).unwrap())
