@@ -17,7 +17,7 @@ impl Factory {
             return Ok(SettingsThatChange::default());
         };
         let changes = crate::up::changes_to_the_keepers(os, &keeper, &self.passed_env())?;
-        let unnamed = crate::up::unnamed_changes(&changes, named);
+        let unnamed = crate::up::unnamed_changes(&changes.settings, named);
         let how_to_settle =
             (!unnamed.is_empty()).then(|| crate::up::how_to_settle(&self.name, &keeper, &unnamed));
         Ok(SettingsThatChange {
@@ -51,7 +51,11 @@ impl Factory {
         let runs = tracker::Runs::new(&mut store);
         let run = runs.open_run()?;
         let grants = runs.grants()?;
-        if !always && run.as_ref().is_some_and(|run| run.on_build(build)) {
+        let passed_env = self.passed_env();
+        let on_build = run.as_ref().filter(|run| run.on_build(build));
+        let environment_sha256 = crate::up::environment_sha256(&passed_env);
+        let restarts = on_build.is_some_and(|run| !run.passes_on(&environment_sha256));
+        if !always && on_build.is_some() && !restarts {
             return Ok(crate::up::InFlight {
                 run,
                 grants,
@@ -72,7 +76,7 @@ impl Factory {
                 build: build.clone().into(),
                 ..self.settings(crate::up::PREVIEW_HOLDER, Vec::new())
             },
-            passed_env: self.passed_env(),
+            passed_env,
             prepare: self.prepare,
             watched: lane::Watched::default(),
             between_polls: None,
@@ -83,6 +87,7 @@ impl Factory {
         let units = lane::preview(&mut setup, &self.programs, *self.lander)?;
         Ok(crate::up::InFlight {
             run,
+            restarts,
             units,
             grants,
             ..crate::up::InFlight::default()
@@ -92,7 +97,7 @@ impl Factory {
 
 #[derive(Default)]
 pub(super) struct SettingsThatChange {
-    pub(super) changes: Vec<crate::up::SettingChange>,
+    pub(super) changes: crate::up::EnvironmentChanges,
     pub(super) how_to_settle: Option<String>,
     pub(super) refused: Option<String>,
 }
@@ -227,13 +232,18 @@ mod tests {
                         let lane = &jobs.tagged_from("run1.m1.").unwrap()[0];
                         jobs.stop(lane.id, "keeper", "the run moved", now).unwrap();
                     }),
-                    _ => panic!("up waits on after the old lane is gone"),
+                    5 => on_the_runs(dir.path(), |runs| {
+                        let run = runs.open_run().unwrap().unwrap();
+                        let environment = crate::up::environment_sha256(&factory.passed_env());
+                        runs.pass_on(&run, &environment, || now).unwrap();
+                    }),
+                    _ => panic!("up waits on after the old lane is gone and the change is taken"),
                 }
             },
         )
         .unwrap();
         assert!(said.starts_with("changed run 1"), "{said}");
-        assert_eq!(sleeps.get(), 4);
+        assert_eq!(sleeps.get(), 5);
         assert_eq!(held(dir.path(), jiff::Timestamp::UNIX_EPOCH), None);
     }
 

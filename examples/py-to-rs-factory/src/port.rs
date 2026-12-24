@@ -52,10 +52,10 @@ const GATHERED_SOURCE: &str = "original.md";
 const GATHERED_RECORDING: &str = "recording.txt";
 const GATHERED_LAST_TRY: &str = "last_try.rs";
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Payload {
-    function: String,
+pub struct Payload {
+    pub function: String,
 }
 
 struct Wanted<'a> {
@@ -85,11 +85,11 @@ impl Wanted<'_> {
     }
 
     fn port(&self) -> String {
-        format!("ports/{}.rs", file_name(&self.original()))
+        port_path(&self.original())
     }
 
     fn recording(&self) -> String {
-        format!("{RECORDED}/{}", file_name(&self.original()))
+        recording_path(&self.original())
     }
 
     fn found(&self) -> String {
@@ -365,7 +365,15 @@ for kept; do grep -qxF -e "$kept" -- "$0" || { printf '%s no longer holds this c
     }
 }
 
-fn this_factory() -> Result<String, Stop> {
+pub fn port_path(original: &str) -> String {
+    format!("ports/{}.rs", file_name(original))
+}
+
+pub fn recording_path(original: &str) -> String {
+    format!("{RECORDED}/{}", file_name(original))
+}
+
+pub fn this_factory() -> Result<String, Stop> {
     wf::executable()
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| Stop::ObserveFailed {
@@ -562,7 +570,7 @@ fn port_checked(cx: &mut Cx<'_>, unit: &Unit, left_out: Option<&str>) -> Result<
     })
 }
 
-fn start_again_at(tip: &str) -> Run {
+pub fn start_again_at(tip: &str) -> Run {
     let command = ["git", "reset", "-q", "--hard", tip];
     run("start again at the tip", command.map(String::from).to_vec())
 }
@@ -578,7 +586,7 @@ fn run(name: &str, command: Vec<String>) -> Run {
     }
 }
 
-fn shown(error: anyhow::Error) -> String {
+pub fn shown(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
