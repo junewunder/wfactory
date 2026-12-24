@@ -1,12 +1,15 @@
 mod compare;
 mod list_functions;
+mod port;
 mod record;
 
 use std::process::ExitCode;
 
-use wf::{Cx, Factory, Outcome, Stop, Unit};
+use wf::{Factory, Script, SignedDuration};
 
-pub const NOTHING_TO_WORK: &str = "this factory lists what a Python library does, records an original and compares a port with it, and works no unit yet";
+const WORKER_ENV: &str = "PY_TO_RS_FACTORY_WORKER";
+const POLL_MS_ENV: &str = "PY_TO_RS_FACTORY_POLL_MS";
+const CHECKS_RUN_AGAIN_ENV: &str = "PY_TO_RS_FACTORY_CHECKS_RUN_AGAIN";
 
 fn main() -> ExitCode {
     let factory = Factory::new("py-to-rs-factory")
@@ -14,12 +17,25 @@ fn main() -> ExitCode {
             "examples/py-to-rs-factory/Cargo.toml",
             env!("CARGO_BIN_NAME"),
         )
-        .program("unit", works_nothing);
-    record::register(list_functions::register(compare::register(factory))).main(wf::revision!())
-}
-
-fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
-    Ok(Outcome::Cant {
-        why: String::from(NOTHING_TO_WORK),
-    })
+        .program(port::KIND, port::port);
+    let factory = record::register(list_functions::register(compare::register(factory)));
+    let factory = match std::env::var(WORKER_ENV) {
+        Ok(command) => factory.env(WORKER_ENV, &command).worker(Script {
+            command: vec![command],
+        }),
+        Err(_) => factory,
+    };
+    let factory = match std::env::var(POLL_MS_ENV).map(|ms| ms.parse()) {
+        Ok(Ok(ms)) => factory
+            .looks_at_jobs_every(SignedDuration::from_millis(ms))
+            .env(POLL_MS_ENV, &ms.to_string()),
+        _ => factory,
+    };
+    match std::env::var(CHECKS_RUN_AGAIN_ENV).map(|times| times.parse()) {
+        Ok(Ok(times)) => factory
+            .checks_run_again(times)
+            .env(CHECKS_RUN_AGAIN_ENV, &times.to_string()),
+        _ => factory,
+    }
+    .main(wf::revision!())
 }

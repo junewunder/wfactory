@@ -293,6 +293,26 @@ fn a_difference_names_its_line_in_the_recording() {
 }
 
 #[test]
+fn a_port_that_is_not_written_differs_unless_only_a_written_one_is_asked_for() {
+    let desk = Desk::with_the_fixtures();
+    let file = file_of(PAGE_COUNT);
+    let compare = |port: &str, more: &[&str]| {
+        let args = [PAGE_COUNT, "--port", port, "--recording", &file];
+        Said::by(desk.command("compare", &[&args[..], more].concat()))
+    };
+    desk.record(&[PAGE_COUNT]).exits(0);
+    desk.write(
+        "wrong.rs",
+        "pub fn page_count(_: i64, _: i64) -> i64 { -9 }",
+    );
+    compare("none.rs", &[]).exits(DIFFERENT);
+    compare("none.rs", &["--if-written"])
+        .exits(SAME)
+        .with("no port is written at none.rs");
+    compare("wrong.rs", &["--if-written"]).exits(DIFFERENT);
+}
+
+#[test]
 fn a_recording_without_any_one_of_its_lines_is_refused_with_the_command_that_records_again() {
     let desk = Desk::with_the_fixtures();
     desk.record(&[COST_PER_PAGE, "--cases", "4"]).exits(0);
