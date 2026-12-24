@@ -180,9 +180,9 @@ impl World {
                 std::thread::sleep(Duration::from_micros(200));
             }
         });
-        while recorded.load(Ordering::SeqCst) == 0 {
-            std::thread::yield_now();
-        }
+        test_services::until("the writer records its first transition", || {
+            recorded.load(Ordering::SeqCst) > 0
+        });
         Writer {
             goes_on,
             recorded,

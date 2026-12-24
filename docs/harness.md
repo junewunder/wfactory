@@ -101,7 +101,14 @@ Everything it promises nothing about is the factory's own Rust.
   The pass of an owner's session that held no unit does not count there, but its failure ends an earlier pass.
   wf takes the factory's word that the two judge alike: name only a check that is as strict, a stale lock file included.
   A failure let through by `red_at_base` stays a failure there.
-  A stack of several, and the branch by itself, are always checked.
+  A stack of several is always checked.
+  `Factory::stack_lander_toolchain` names a command that prints which toolchain the checks run with.
+  With it, a pass counts only when its job started after wf first saw what the command prints now.
+  wf runs the command as each round starts, even one with nothing to land, and again before each check.
+  When a stack fails and wf asks whether the branch passes by itself, the latest pass or fail on exactly the branch's files answers without a job if it is a pass: of the full check, or of the quick one when that is what is asked.
+  An earlier stack's check counts there too, and the log line, `stack_lander.gated` or `stack_lander.branch_passed_before`, names the job and the check it relied on.
+  Without such a command, or when it fails, a restarted stack lander checks the branch again.
+  An earlier pass never answers whether the check can run on this machine now.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
   `Factory::stack_lander_quick_check` names a second, quicker check that a stack passes before that one starts, such as the lints and the compiler.
   A pull request that lands on an earlier pass of the full check skips the quick one too.
@@ -202,6 +209,9 @@ Everything it promises nothing about is the factory's own Rust.
   The time during which one of its `run_check` calls waits or one of its checks runs is left out, also after the lane was killed and started again.
   A job it started with `start_job` still counts.
   A second bound covers the whole session with its checks: `whole_session_limit` works it out from `time_limit` and the longest check the session may run, and the reason says which of the two stopped it.
+- The time a job is blocked on the lock of a cargo build folder that something outside the job holds is no running time for the fault of a job that outlasts its command, nor for the earlier runs it is compared with.
+  While it waits, `status` names the folder and the job that holds it, and `news` tells it once after 5 minutes, without waking anyone.
+  A `time_limit` still counts that time.
 - `up --stack-lander`, on one machine only, has a run keep the stack lander: the keeper starts it again when it dies, and `down` ends it with the run.
   It moves to another wf build between gates, unless a store migration ends it at once.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.
@@ -259,7 +269,7 @@ Everything it promises nothing about is the factory's own Rust.
   `up --when-quiet 2h` waits up to that long for none to be in the way, then moves the lanes; a unit that waits for the owner's answer is waited for like any other.
   With `--hold-claims` lanes claim nothing new during that wait, except a queued unit that one in flight waits for, so a busy run gets to that moment.
   A run that stops during the wait stays stopped, and nothing moves.
-  An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, or on another wf build's journal, does not count toward the unit's attempts.
+  An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, on another wf build's journal, or on a session that submitted nothing and whose job the service manager did not start in time or gave no answer about, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
@@ -380,6 +390,20 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A hook writes it while the handlers run and within the same limit, so a session's first handlers may run before it is there.
      The log's `hook` and `mcp.owner_session_started` lines carry its id as `opened_session`, so key what you keep about such a session by that id: a server's own id changes when the server is replaced.
      A session is `unknown` once it went silent and its process is gone, which is noticed when another session is recorded, so an `open` one with an old `seen_at` may be over.
+   - which uncommitted changes were there before a session someone opened did anything → give `wf::first_look::HANDLER` to `Factory::on_hook`, and ask `wf::first_look::changed_before` with the session and a file's absolute path.
+     It looks once in each work tree of the repository: at a new session's start, and before the first tool call that reaches another tree by its folder, the file it edits or a path in its command.
+     A tree first seen only after a shell call, such as one a script went to or one the call itself made, is never recorded, clean or not: the call may have stashed or committed earlier edits, so the answer there stays `NotKnown`.
+     Where git wrote the tree's index or moved its `HEAD` between the session's start and the look, as a stash, a commit, a reset or a new work tree does, a path missing from the record is `NotKnown` for the same reason.
+     In a tree without a reflog, a commit at `HEAD` made in the second of the start or later counts as such a move, and a move to an older commit that leaves the index alone is not noticed.
+     A look that fails is never made again, since the session's own edits would count as earlier ones: the answer for that tree stays `NotKnown`, as it does for a session whose start was not heard and for a lane's session.
+     A look made while the database was locked is stored at the session's next tool call.
+     The answer is worked out when you ask, from that record, the work tree and `HEAD`'s present history, so a commit that was undone does not count.
+     A path in the record answers `No` in two cases only: it has no uncommitted change now, or a commit made since and in `HEAD`'s history holds exactly the content recorded, or deletes a file recorded as deleted.
+     Everything else there keeps its warning, also a draft that was changed again before it was committed or was committed on another branch, once the file is edited after that.
+     A link, a file in an untracked folder and one too large to hash are recorded without their content, so they answer `No` only while they have no uncommitted change.
+     A path in the record that git ignores by now counts as uncommitted.
+     A file git already ignored at the look is not in the record, so it answers `No` also when it was there before.
+     An untracked folder is recorded as one entry, so a file in it that is newer than the look is `NotKnown`: it may be new, or an earlier one written again.
    - one kind of shell command or edit to stop or question before it runs → `Factory::guard`, which the same hooks ask.
      `crates/guards` holds ready-made ones.
      What it stops is a `wf::guard::Pattern`: `Runs` names a program and arguments that must all be there in that order, `Edits` takes globs from the checkout's top, and `Where` is a function of the call.

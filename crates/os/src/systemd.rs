@@ -19,13 +19,14 @@ use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
-    IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 use crate::{
-    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InLine, InstallError, Installed, JobName,
-    JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised, Reserved,
-    Service, StartError, Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InLine, InstallError, Installed,
+    JobName, JobSpec, Lingering, Memory, NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, Promised,
+    Reserved, Service, StartError, Unreachable, read_held_folder, systemd_unit_env,
+    systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -464,6 +465,12 @@ impl Os for Systemd {
             match self.launch(&spec.name, &start_args(spec, &host, self.admits.apart_in()))? {
                 Launch::Answered | Launch::FoundByName => return Ok(()),
                 Launch::Refused(ran) => refusal("systemd-run", &ran),
+                Launch::NotAsked(message) => {
+                    return Err(StartError::NotAsked {
+                        name: spec.name.clone(),
+                        message,
+                    });
+                }
             };
         if spec.sandbox.is_some() {
             Err(StartError::SandboxRefused {
@@ -549,6 +556,21 @@ impl Os for Systemd {
             },
             Ok(ran) => parse_held(&ran.stdout, &|group| self.memory_stat_of(group)),
         }
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable> {
+        let unit = name.systemd_unit();
+        let ran = self.systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)?;
+        if !ran.succeeded() {
+            return Err(Unreachable {
+                why: refusal(&format!("systemctl show {unit}"), &ran),
+            });
+        }
+        Ok(parse_cpu_used(&ran.stdout))
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        read_held_folder(name)
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {

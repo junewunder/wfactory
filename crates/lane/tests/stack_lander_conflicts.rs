@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use jiff::Timestamp;
+use jobs::JobId;
 use lane::{
     BEING_CHECKED_REFS, ConflictSettler, Conflicts, Error, FAILED_LOOKS_BORNE, Gated,
     LEFT_TO_ITS_LANE, MOST_TRIES_AT_A_CONFLICT, Repo, Resolver, SETTLES_CONFLICTS, Settling,
@@ -96,7 +97,7 @@ impl Queue {
                 during();
                 (asked.say_it_is_still_checked)();
                 self.checked.borrow_mut().push(asked.commit.to_owned());
-                Ok::<_, Error>(Gated::Passed)
+                Ok::<_, Error>(Gated::Passed { job: JobId(1) })
             })
             .unwrap()
     }
@@ -331,7 +332,7 @@ fn what_was_settled_onto_a_stack_that_fails_is_not_used_without_it() {
                 let output = String::from("red");
                 return Ok::<_, Error>(Gated::Failed { why, output });
             }
-            Ok(Gated::Passed)
+            Ok(Gated::Passed { job: JobId(1) })
         })
         .unwrap();
     let round = queue.round(&mut lander, &mut || {});

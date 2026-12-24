@@ -9,7 +9,7 @@ use jobs::{Ended, Job, Jobs, Policy, Request};
 use lane::{
     CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, Gated, Judged,
     LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard,
-    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackChecks, StackGate, StackLander,
     StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
 };
 use machines::Machine;
@@ -181,10 +181,13 @@ impl GateJobs<'_> {
                 why: String::from(why),
             });
         }
-        if let Some(job) =
-            lane::passed_before(self.store, self.os, self.check, self.same_check, asked)?
-        {
-            return Ok(Gated::PassedBefore { job });
+        let checks = StackChecks {
+            full: self.check,
+            same_as_full: self.same_check,
+            quick: self.quick_check,
+        };
+        if let Some(passed) = lane::passed_before(self.store, self.os, &checks, asked)? {
+            return Ok(passed);
         }
         let run = self.kept_by.as_ref().map(|kept_by| kept_by.run);
         let began = (self.clock)();
@@ -344,7 +347,7 @@ impl GateJobs<'_> {
         let timed_out = jobs::stopped_past_limit(self.store.sql()?, job.id)?.is_some();
         Ok(
             match lane::verdict_of(&ending.ended, timed_out, check.time_limit) {
-                Judged::Pass => Gated::Passed,
+                Judged::Pass => Gated::Passed { job: job.id },
                 Judged::Fail { why, .. } => Gated::Failed {
                     why: format!("{}: {why}", check.name),
                     output: lane::output_tail(&job.spec.output)?,

@@ -397,3 +397,41 @@ fn a_page_is_replaced_whole_and_keeps_who_may_read_it() {
     let refused = write_page(&page, &nowhere).unwrap_err().to_string();
     assert!(refused.contains("missing/factory.html"), "{refused}");
 }
+
+#[test]
+fn a_lane_whose_job_waits_for_a_build_folder_shows_who_holds_it() {
+    let (_db, mut store) = busy();
+    let unit = Tracker::new(&mut store)
+        .list(None)
+        .unwrap()
+        .into_iter()
+        .find(|unit| unit.title == "print the greeting")
+        .unwrap();
+    let os = os::Scripted::new();
+    let output = tempfile::tempdir().unwrap();
+    let mut request = super::job_request("cargo test", "/tree", output.path());
+    request.tag = Some(format!("t{}.a{}.e1.c0.r1", unit.id, unit.attempt));
+    let mut jobs = jobs::Jobs::new(&mut store, &os);
+    let job = jobs.launch(&request, "lane", at(8400)).unwrap();
+    os.set(
+        &job.name,
+        os::Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        },
+    );
+    os.set_waits_for_folder(&job.name, Ok(super::held_by(None)));
+    jobs.observe(job.id, at(8400)).unwrap();
+    let shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
+    let html = Page::of("toy", &shown, &mut store, Shows::Everything, TimeZone::UTC)
+        .unwrap()
+        .html();
+    let lanes = section(&html, "lanes");
+    assert!(
+        lanes.contains("A job waits for a build folder")
+            && lanes.contains(
+                "process 9, outside any job wf started holds the build folder /tree/target/debug"
+            ),
+        "{lanes}"
+    );
+}

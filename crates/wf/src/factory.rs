@@ -87,6 +87,7 @@ pub struct Factory {
     stack_lander: Option<(lane::RunCheck, String)>,
     stack_lander_quick_check: Option<lane::RunCheck>,
     stack_lander_same_check: Vec<lane::RunCheck>,
+    stack_lander_toolchain: Vec<String>,
     stack_lander_keeps: Chosen<u64>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     stack_lander_settles_with: Option<lane::RunCheck>,
@@ -150,6 +151,7 @@ impl Factory {
             stack_lander: None,
             stack_lander_quick_check: None,
             stack_lander_same_check: Vec::new(),
+            stack_lander_toolchain: Vec::new(),
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
             stack_lander_resolvers: Vec::new(),
             stack_lander_settles_with: None,
@@ -379,6 +381,11 @@ impl Factory {
 
     pub fn stack_lander_same_check(&self) -> &[lane::RunCheck] {
         &self.stack_lander_same_check
+    }
+
+    pub fn stack_lander_toolchain(mut self, printed_by: &[&str]) -> Factory {
+        self.stack_lander_toolchain = printed_by.iter().map(|arg| (*arg).to_owned()).collect();
+        self
     }
 
     pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {

@@ -1353,6 +1353,60 @@ END;
         sql: "ALTER TABLE job_memory ADD COLUMN held INTEGER CHECK (held IS NULL OR held >= 0);",
         then: None,
     },
+    Migration {
+        name: "job_folder_wait",
+        sql: "
+CREATE TABLE job_folder_wait (
+  id INTEGER PRIMARY KEY,
+  job INTEGER NOT NULL REFERENCES job(id),
+  folder TEXT NOT NULL CHECK (length(folder) > 0),
+  held_by TEXT NOT NULL CHECK (length(held_by) > 0),
+  holder INTEGER REFERENCES job(id) CHECK (holder IS NULL OR holder != job),
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at)
+) STRICT;
+CREATE INDEX job_folder_wait_of_job ON job_folder_wait(job);
+CREATE UNIQUE INDEX job_folder_wait_one_open ON job_folder_wait(job) WHERE ended_at IS NULL;
+CREATE TRIGGER job_folder_wait_ends_once BEFORE UPDATE ON job_folder_wait
+  WHEN OLD.ended_at IS NOT NULL OR NEW.job != OLD.job OR NEW.started_at != OLD.started_at
+BEGIN
+  SELECT RAISE(ABORT, 'a wait for a build folder keeps its job and its start, and ends once: a job that waits again gets a new row');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "first_look",
+        sql: "
+CREATE TABLE first_look (
+  id INTEGER PRIMARY KEY,
+  opened_session INTEGER NOT NULL REFERENCES opened_session(id),
+  work_tree TEXT NOT NULL CHECK (length(work_tree) > 0),
+  head TEXT CHECK (head IS NULL OR length(head) > 0),
+  looked_at INTEGER NOT NULL,
+  may_miss_some INTEGER NOT NULL CHECK (may_miss_some IN (0, 1)),
+  UNIQUE (opened_session, work_tree)
+) STRICT;
+CREATE TABLE found_changed (
+  first_look INTEGER NOT NULL REFERENCES first_look(id),
+  path BLOB NOT NULL CHECK (length(path) > 0),
+  staged INTEGER NOT NULL CHECK (staged IN (0, 1)),
+  untracked INTEGER NOT NULL CHECK (untracked IN (0, 1)),
+  deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+  blob TEXT CHECK (blob IS NULL OR (length(blob) > 0 AND deleted = 0)),
+  PRIMARY KEY (first_look, path)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER first_look_is_kept BEFORE UPDATE ON first_look
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+CREATE TRIGGER found_changed_is_kept BEFORE UPDATE ON found_changed
+BEGIN
+  SELECT RAISE(ABORT, 'a first look is written once: what a session finds later may be its own work');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -3578,6 +3632,25 @@ mod tests {
             (3, 0),
             "only retry a close wf tried and could not finish"
         );
+    }
+
+    #[test]
+    fn a_job_has_one_open_wait_for_a_build_folder_and_a_wait_ends_once() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('waits', 'running', '{}', 0);
+             INSERT INTO job_folder_wait (job, folder, held_by, started_at) VALUES (1, '/t', 'process 5', 5);",
+        )
+        .unwrap();
+        let again = "INSERT INTO job_folder_wait (job, folder, held_by, started_at) VALUES (1, '/t', 'process 6', 9)";
+        assert!(refused(&conn, again).contains("UNIQUE"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET ended_at = 4").contains("CHECK"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET holder = 1").contains("CHECK"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET started_at = 1").contains("ends once"));
+        conn.execute("UPDATE job_folder_wait SET ended_at = 8", [])
+            .unwrap();
+        assert!(refused(&conn, "UPDATE job_folder_wait SET ended_at = 9").contains("ends once"));
+        conn.execute(again, []).unwrap();
     }
 
     #[test]

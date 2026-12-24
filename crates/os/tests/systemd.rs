@@ -183,7 +183,8 @@ fn sleep_runs_with_a_pid_until_stopped() {
     );
 }
 
-const WAITS_FOR_THE_WORD: &str = "until [ -e go ]; do sleep 0.05; done";
+const WAITS_FOR_THE_WORD: &str =
+    test_services::wait_in_sh!(until "[ -e go ]", "the test to let the job go on");
 
 fn counts_calls(unit: &mut Unit) -> std::path::PathBuf {
     let calls = unit.dir.path().join("calls");

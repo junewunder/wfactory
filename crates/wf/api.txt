@@ -25,6 +25,7 @@ const PROBES_FUNCTION: &str
 const QUEUE_KIND: &str
 const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
+const first_look::HANDLER: hook::Handler
 const report::BASH_TOOL: &str
 const report::EDIT_TOOLS: [&str; _]
 const report::GREP_TOOL: &str
@@ -95,6 +96,7 @@ enum UnitState, open
 enum Verdict, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
+enum first_look::ChangedBefore, open
 enum guard::Answer, open
 enum guard::Example, open
 enum guard::Pattern, open
@@ -1119,6 +1121,8 @@ field os::Sandbox::hidden: Vec<std::path::PathBuf>
 field os::Sandbox::read_only: Vec<std::path::PathBuf>
 field os::Sandbox::writable: Vec<std::path::PathBuf>
 field os::StartError::EmptyCommand::0: os::name::JobName
+field os::StartError::NotAsked::message: String
+field os::StartError::NotAsked::name: os::name::JobName
 field os::StartError::Refused::message: String
 field os::StartError::Refused::name: os::name::JobName
 field os::StartError::SandboxRefused::message: String
@@ -1133,6 +1137,10 @@ field os::cores::Cores::Known::load_one_minute: f64
 field os::cores::Cores::Unknown::why: String
 field os::disk::Disk::free: u64
 field os::disk::Disk::total: u64
+field os::folder_lock::FolderHolder::job: Option<os::name::JobName>
+field os::folder_lock::FolderHolder::pid: u32
+field os::folder_lock::HeldFolder::folder: std::path::PathBuf
+field os::folder_lock::HeldFolder::holder: Option<os::folder_lock::FolderHolder>
 field os::held::EarlierPeak::bytes: u64
 field os::held::EarlierPeak::counts_files: bool
 field os::held::HeldPeak::bytes: u64
@@ -1371,6 +1379,8 @@ field tracker::error::Error::Corrupt::value: String
 field tracker::error::Error::CorruptCheckRun::column: &'static str
 field tracker::error::Error::CorruptCheckRun::effect: i64
 field tracker::error::Error::CorruptCheckRun::value: String
+field tracker::error::Error::CorruptFirstLook::id: i64
+field tracker::error::Error::CorruptFirstLook::looked_at: i64
 field tracker::error::Error::CorruptGrant::key: String
 field tracker::error::Error::CorruptGrant::value: String
 field tracker::error::Error::CorruptGrant::why: serde_json::Error
@@ -1816,6 +1826,7 @@ fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl 
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
 fn Factory::stack_lander_settles_conflicts_with(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
+fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
@@ -2166,6 +2177,7 @@ fn ensure_unit(&std::path::Path, &str, &NewUnit<'_>) -> anyhow::Result<Ensured>
 fn executable::executable() -> Result<std::path::PathBuf, executable::ExecutableUnknown>
 fn executable::read_executable_at_start()
 fn fence_around(&str) -> String
+fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path) -> anyhow::Result<first_look::ChangedBefore>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::command(&self) -> Option<&str>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_file(&self) -> Option<&std::path::Path>, in impl<'a> guard::Asked<'a>
@@ -2237,6 +2249,7 @@ fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::cores(&self) -> os::cores::Cores
+fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
@@ -2257,6 +2270,7 @@ fn os::Os::service_env(&self, &os::name::JobName) -> Result<Option<std::collecti
 fn os::Os::start(&self, &os::JobSpec) -> Result<(), os::StartError>
 fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unreachable>
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
+fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::folder_lock::HeldFolder>, String>
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
 fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
@@ -2489,6 +2503,7 @@ impl Clone for WordsFrom
 impl Clone for WorkerChoice
 impl Clone for Workspace
 impl Clone for executable::ExecutableUnknown
+impl Clone for first_look::ChangedBefore
 impl Clone for guard::Advice
 impl Clone for guard::Answer
 impl Clone for guard::CommandLine
@@ -2569,6 +2584,8 @@ impl Clone for os::build::BuildUnread
 impl Clone for os::build::ThisBuild
 impl Clone for os::cores::Cores
 impl Clone for os::disk::Disk
+impl Clone for os::folder_lock::FolderHolder
+impl Clone for os::folder_lock::HeldFolder
 impl Clone for os::held::EarlierPeak
 impl Clone for os::held::HeldPeak
 impl Clone for os::held::InUse
@@ -2697,6 +2714,7 @@ impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
 impl Copy for WordsFrom
+impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
 impl Copy for hook::App
 impl Copy for hook::Handler
@@ -2886,6 +2904,7 @@ impl Eq for WordsFrom
 impl Eq for WorkerChoice
 impl Eq for Workspace
 impl Eq for executable::ExecutableUnknown
+impl Eq for first_look::ChangedBefore
 impl Eq for guard::Advice
 impl Eq for guard::Answer
 impl Eq for guard::CommandLine
@@ -2954,6 +2973,8 @@ impl Eq for os::Unreachable
 impl Eq for os::build::Build
 impl Eq for os::build::ThisBuild
 impl Eq for os::disk::Disk
+impl Eq for os::folder_lock::FolderHolder
+impl Eq for os::folder_lock::HeldFolder
 impl Eq for os::held::EarlierPeak
 impl Eq for os::held::HeldPeak
 impl Eq for os::held::InUse
@@ -3222,6 +3243,7 @@ impl PartialEq for WordsFrom
 impl PartialEq for WorkerChoice
 impl PartialEq for Workspace
 impl PartialEq for executable::ExecutableUnknown
+impl PartialEq for first_look::ChangedBefore
 impl PartialEq for guard::Advice
 impl PartialEq for guard::Answer
 impl PartialEq for guard::CommandLine
@@ -3297,6 +3319,8 @@ impl PartialEq for os::build::Build
 impl PartialEq for os::build::ThisBuild
 impl PartialEq for os::cores::Cores
 impl PartialEq for os::disk::Disk
+impl PartialEq for os::folder_lock::FolderHolder
+impl PartialEq for os::folder_lock::HeldFolder
 impl PartialEq for os::held::EarlierPeak
 impl PartialEq for os::held::HeldPeak
 impl PartialEq for os::held::InUse
@@ -3801,6 +3825,7 @@ impl std::fmt::Debug for WordsFrom
 impl std::fmt::Debug for WorkerChoice
 impl std::fmt::Debug for Workspace
 impl std::fmt::Debug for executable::ExecutableUnknown
+impl std::fmt::Debug for first_look::ChangedBefore
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::Answer
 impl std::fmt::Debug for guard::CommandLine
@@ -3887,6 +3912,8 @@ impl std::fmt::Debug for os::build::BuildUnread
 impl std::fmt::Debug for os::build::ThisBuild
 impl std::fmt::Debug for os::cores::Cores
 impl std::fmt::Debug for os::disk::Disk
+impl std::fmt::Debug for os::folder_lock::FolderHolder
+impl std::fmt::Debug for os::folder_lock::HeldFolder
 impl std::fmt::Debug for os::held::EarlierPeak
 impl std::fmt::Debug for os::held::HeldPeak
 impl std::fmt::Debug for os::held::InUse
@@ -4022,6 +4049,7 @@ impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
+impl std::fmt::Display for first_look::ChangedBefore
 impl std::fmt::Display for guard::Answer
 impl std::fmt::Display for hook::App
 impl std::fmt::Display for jobs::disk::DiskSpace
@@ -4102,6 +4130,7 @@ impl strum::EnumIter for UnitState
 impl strum::EnumIter for tracker::grants::Grantable
 impl strum::IntoStaticStr for UnitEvent
 impl strum::IntoStaticStr for UnitState
+impl strum::IntoStaticStr for first_look::ChangedBefore
 impl strum::IntoStaticStr for guard::Answer
 impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
@@ -4267,6 +4296,8 @@ struct os::Unreachable, unnamed
 struct os::build::Build, unnamed
 struct os::build::BuildUnread, unnamed
 struct os::disk::Disk, unnamed
+struct os::folder_lock::FolderHolder, unnamed
+struct os::folder_lock::HeldFolder, unnamed
 struct os::held::EarlierPeak, unnamed
 struct os::held::HeldPeak, unnamed
 struct os::held::InUse, unnamed
@@ -4476,6 +4507,7 @@ variant NewsKind::BranchMended, open
 variant NewsKind::ConflictsAgain, open
 variant NewsKind::Finished, open
 variant NewsKind::FlakyTest, open
+variant NewsKind::FolderWait, open
 variant NewsKind::HandedBack, open
 variant NewsKind::HeldLong, open
 variant NewsKind::Landed, open
@@ -4632,6 +4664,10 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant first_look::ChangedBefore::AndSince, open
+variant first_look::ChangedBefore::AndUntouchedSince, open
+variant first_look::ChangedBefore::No, open
+variant first_look::ChangedBefore::NotKnown, open
 variant guard::Answer::Refuse, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
@@ -4804,6 +4840,7 @@ variant os::Observed::Running {}
 variant os::Observed::Starting
 variant os::Observed::Unknown {}
 variant os::StartError::EmptyCommand()
+variant os::StartError::NotAsked {}
 variant os::StartError::Refused {}
 variant os::StartError::SandboxRefused {}
 variant os::StartError::Unreachable()
@@ -4888,6 +4925,7 @@ variant tracker::error::Error::ChildUnderKeyDiffers()
 variant tracker::error::Error::ClaimWithoutLease {}
 variant tracker::error::Error::Corrupt {}
 variant tracker::error::Error::CorruptCheckRun {}
+variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
 variant tracker::error::Error::CorruptOpenedSession {}

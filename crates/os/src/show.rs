@@ -6,6 +6,8 @@ use crate::{End, How, InUse, Memory, Observed};
 pub(crate) const IN_USE_PROPERTY: &str = "MemoryCurrent";
 pub(crate) const CONTROL_GROUP_PROPERTY: &str = "ControlGroup";
 
+pub const CPU_PROPERTY: &str = "CPUUsageNSec";
+
 pub const IN_USE_PROPERTIES: &str = "MemoryCurrent,ControlGroup";
 
 pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryCurrent,ControlGroup,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
@@ -99,6 +101,12 @@ pub fn parse_held(text: &str, stat_of: ReadStat<'_>) -> Memory {
     held_or_in_use(props.held(stat_of), &in_use).0
 }
 
+pub fn parse_cpu_used(text: &str) -> Option<std::time::Duration> {
+    Props::parse(text)
+        .quantity(CPU_PROPERTY)
+        .map(std::time::Duration::from_nanos)
+}
+
 pub fn parse_stop_timeout(text: &str) -> Option<std::time::Duration> {
     let props = Props::parse(text);
     let span = props.0.get(STOP_TIMEOUT_PROPERTY)?;
@@ -187,7 +195,7 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
         how,
         ended_at: props.timestamp("ExecMainExitTimestamp"),
         memory_peak: props.quantity("MemoryPeak"),
-        cpu_ns: props.quantity("CPUUsageNSec"),
+        cpu_ns: props.quantity(CPU_PROPERTY),
         timed_out: result == TIMED_OUT_RESULT,
     }))
 }

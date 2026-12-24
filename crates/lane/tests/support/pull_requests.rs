@@ -7,6 +7,7 @@ use crate::support;
 use crate::support::fake_gh::FakeGh;
 use crate::support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
 use jiff::SignedDuration;
+use jobs::JobId;
 use lane::{
     BaseMoved, Between, Clock, Cx, Gated, MergeMethod, MergedFiles, Merges, Mode, Outcome,
     Programs, PullRequest, Repo, Resolver, ReviewAsk, Settled, StackLander, StackRound, Stop,
@@ -769,7 +770,7 @@ pub fn stack_lander_round(harness: &Harness, gh: &FakeGh) -> StackRound {
                 why: String::from("exit code 1"),
                 output: format!("expected the greeting {expected:?}, found {greeting:?}"),
             },
-            _ => Gated::Passed,
+            _ => Gated::Passed { job: JobId(1) },
         })
     })
     .unwrap()

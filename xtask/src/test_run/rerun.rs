@@ -1,5 +1,5 @@
 use super::build::Executable;
-use super::pool::{self, Ended, Ran};
+use super::pool::{self, Ended, Ran, Shape};
 
 const AT_MOST: usize = 3;
 const ONE_PASSED: &str = "test result: ok. 1 passed; ";
@@ -7,6 +7,7 @@ const ONE_PASSED: &str = "test result: ok. 1 passed; ";
 pub fn forgive_what_passes_alone(
     ran: &mut [Ran<'_>],
     docs_passed: bool,
+    shape: &Shape,
     say: &mut dyn FnMut(&str),
 ) {
     if !docs_passed || !is_worth_a_rerun(ran) {
@@ -18,7 +19,7 @@ pub fn forgive_what_passes_alone(
         };
         let executable = ran.executable;
         let flaky: Vec<String> = names
-            .extract_if(.., |name| passes_alone(executable, name, say))
+            .extract_if(.., |name| passes_alone(executable, name, shape, say))
             .collect();
         ran.output = reworded(&ran.output, &flaky, names.is_empty());
         if names.is_empty() {
@@ -34,14 +35,19 @@ fn is_worth_a_rerun(ran: &[Ran<'_>]) -> bool {
         match &ran.ended {
             Ended::Passed => {}
             Ended::Failed(names) => failed += names.len(),
-            Ended::Crashed(_) => return false,
+            Ended::Crashed(_) | Ended::PastItsLimit(_) => return false,
         }
     }
     (1..=AT_MOST).contains(&failed)
 }
 
-fn passes_alone(executable: &Executable, name: &str, say: &mut dyn FnMut(&str)) -> bool {
-    let again = pool::run(executable, 1, &["--exact", name]);
+fn passes_alone(
+    executable: &Executable,
+    name: &str,
+    shape: &Shape,
+    say: &mut dyn FnMut(&str),
+) -> bool {
+    let again = pool::run(executable, &shape.alone(), &["--exact", name]);
     let passed = again.ended == Ended::Passed && again.output.contains(ONE_PASSED);
     if passed {
         say(&format!("flaky test: {name}\n"));

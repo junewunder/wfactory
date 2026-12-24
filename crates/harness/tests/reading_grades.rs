@@ -216,10 +216,9 @@ fn three_readings_get_three_grades_and_the_counts_match_with_the_invalid_one_ski
 fn a_lane_killed_at_the_second_grader_goes_on_from_its_record_and_asks_nobody_twice() {
     let uninterrupted = Rehearsal::whose_graders("").with_its_readings();
     let killed = Rehearsal::whose_graders(
-        r#"if [ "$grader" = 2 ]; then
+        concat!(r#"if [ "$grader" = 2 ]; then
   touch "$world/second"
-  while [ ! -f "$world/go" ]; do sleep 0.05; done
-fi"#,
+  "#, test_services::wait_in_sh!(until r#"[ -f "$world/go" ]"#, "the test to let the second grader go on"), "\nfi"),
     )
     .with_its_readings();
     uninterrupted.is_graded();

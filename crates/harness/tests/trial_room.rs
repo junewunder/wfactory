@@ -32,13 +32,14 @@ fi
 if [ "$*" = 'xtask check' ]; then
   echo "began $PWD" >> '{seen}'
   case "$PWD" in
-    */trial-worlds/*) while [ -d "$(dirname '{go}')" ] && [ ! -f '{go}' ]; do sleep 0.05; done ;;
+    */trial-worlds/*) go='{go}'; {let_go} ;;
     *) sleep 1 ;;
   esac
   echo "ended $PWD" >> '{seen}'
 fi"#,
         seen = seen.display(),
         go = go.display(),
+        let_go = test_services::wait_in_sh!(until r#"[ -f "$go" ] || [ ! -d "$(dirname "$go")" ]"#, "the test to let the check of a trial go on"),
     ));
     case.github.another_change_lands();
     succeeds(case.command(&["stack-lander", "--once"]));

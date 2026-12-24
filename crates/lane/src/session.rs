@@ -28,7 +28,9 @@ use crate::work::SessionJobTag;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 use jobs::JobId;
-use tracker::{BeforeAttempt, EndedAttempt, QuestionId, Tried};
+use tracker::{BeforeAttempt, Cause, EndedAttempt, QuestionId, Tried};
+
+const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -1116,9 +1118,15 @@ impl<'a> Cx<'a> {
             let worker = NamedWorker::of(ask.choice.name.as_deref(), worker);
             let unserved = self.keep_unserved(worker, unserved, ran, now);
             if !ask.attempt_goes_on_unserved {
-                self.do_not_count(&unserved, ran)?;
+                self.do_not_count(&unserved.to_string(), unserved.cause(), ran)?;
             }
             worked.unserved = Some(unserved);
+        } else if worked.submitted.is_none()
+            && !ask.attempt_goes_on_unserved
+            && jobs::launch_went_unanswered(self.store.sql()?, worked.waited.job.id)
+                .map_err(Error::from)?
+        {
+            self.do_not_count(SESSION_NEVER_STARTED, Cause::Harness, ran)?;
         } else if let Some(since) = worked.served_since(ended_at) {
             self.served_since(worker.plan(), ran.launched_at);
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));
@@ -1169,18 +1177,12 @@ impl<'a> Cx<'a> {
         unserved
     }
 
-    fn do_not_count(&mut self, unserved: &Unserved, ran: SessionRan) -> Result<(), Stop> {
+    fn do_not_count(&mut self, why: &str, cause: Cause, ran: SessionRan) -> Result<(), Stop> {
         if self.fence != crate::Fence::Claim {
             return Ok(());
         }
         tracker::Runs::new(self.store)
-            .do_not_count_with_cause(
-                self.unit.id,
-                self.attempt,
-                &unserved.to_string(),
-                unserved.cause(),
-                ran.ended_at,
-            )
+            .do_not_count_with_cause(self.unit.id, self.attempt, why, cause, ran.ended_at)
             .map_err(Error::from)?;
         Ok(())
     }

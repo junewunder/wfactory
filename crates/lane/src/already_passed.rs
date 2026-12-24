@@ -9,7 +9,7 @@ use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
 use crate::tools::ended_job;
-use crate::{DEFAULT_GIT_LIMIT, Error, ToGate};
+use crate::{DEFAULT_GIT_LIMIT, EarlierPasses, Error, Gated, StackGate, ToGate};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlierPass {
@@ -125,40 +125,138 @@ pub(crate) fn already_passed(
         .map(|latest| latest.run))
 }
 
+pub struct StackChecks<'a> {
+    pub full: &'a RunCheck,
+    pub same_as_full: &'a [RunCheck],
+    pub quick: Option<&'a RunCheck>,
+}
+
+struct Known {
+    passed: bool,
+    by: StackGate,
+    job: Option<JobId>,
+    at: Timestamp,
+}
+
+impl Known {
+    fn latest(verdicts: impl IntoIterator<Item = Known>) -> Option<Known> {
+        verdicts
+            .into_iter()
+            .max_by_key(|known| (known.at, !known.passed))
+    }
+}
+
 pub fn passed_before(
     store: &mut Store,
     os: &dyn Os,
-    gate: &RunCheck,
-    same_check: &[RunCheck],
+    checks: &StackChecks<'_>,
     asked: &ToGate<'_>,
-) -> Result<Option<JobId>, Error> {
-    if asked.pull_requests.len() != 1 {
-        return Ok(None);
-    }
-    let mut verdicts = Vec::new();
-    for check in std::iter::once(gate).chain(same_check) {
-        verdicts.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
-    }
-    let Some(EarlierPass {
-        job: Some(job), at, ..
-    }) = VerdictsOnFiles(verdicts).newest_pass(|verdict| verdict.run.unit.is_some())
+) -> Result<Option<Gated>, Error> {
+    let since = match asked.earlier_passes {
+        EarlierPasses::NotCounted => return Ok(None),
+        EarlierPasses::Counted => None,
+        EarlierPasses::StartedSince(since) => Some(since),
+    };
+    let full = std::iter::once(checks.full).chain(checks.same_as_full);
+    let full = latest_known(store, os, StackGate::Full, full, asked, since)?;
+    let quick = match checks.quick.filter(|_| asked.pull_requests.is_empty()) {
+        Some(quick) => latest_known(store, os, StackGate::Quick, [quick], asked, since)?,
+        None => None,
+    };
+    let judges = match asked.check {
+        StackGate::Quick => [full.filter(|known| known.passed), quick],
+        StackGate::Full => [full, quick.filter(|known| !known.passed)],
+    };
+    let Some(Known {
+        passed: true,
+        by,
+        job: Some(job),
+        ..
+    }) = Known::latest(judges.into_iter().flatten())
     else {
         return Ok(None);
     };
-    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-    for run in stack_gate_runs(store, os, gate)? {
-        if run.verdict == CheckVerdict::Fail && run.at >= at && may_hold(&git, asked, &run.commit)?
-        {
-            return Ok(None);
-        }
+    if let Some(since) = since
+        && load_job(store.sql()?, job)?.launched_at < since
+    {
+        return Ok(None);
     }
-    Ok(Some(job))
+    Ok(Some(Gated::PassedBefore { job, by }))
 }
 
-fn may_hold(git: &Git<'_>, asked: &ToGate<'_>, commit: &str) -> Result<bool, Error> {
+fn latest_known<'c>(
+    store: &mut Store,
+    os: &dyn Os,
+    by: StackGate,
+    checks: impl IntoIterator<Item = &'c RunCheck>,
+    asked: &ToGate<'_>,
+    since: Option<Timestamp>,
+) -> Result<Option<Known>, Error> {
+    let mut verdicts = Vec::new();
+    let mut gate = None;
+    for check in checks {
+        gate.get_or_insert(check);
+        verdicts.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
+    }
+    let verdicts = VerdictsOnFiles(verdicts);
+    let failed = verdicts.last_failed_at().map(|at| Known {
+        passed: false,
+        by,
+        job: None,
+        at,
+    });
+    let of_units = verdicts
+        .newest_pass(|verdict| verdict.run.unit.is_some())
+        .map(|pass| Known {
+            passed: true,
+            by,
+            job: pass.job,
+            at: pass.at,
+        })
+        .or(failed);
+    let branch_alone = asked.pull_requests.is_empty();
+    let unit_passed = of_units.as_ref().is_some_and(|known| known.passed);
+    let Some(gate) = gate.filter(|_| branch_alone || unit_passed) else {
+        return Ok(of_units);
+    };
+    let not_before = of_units.as_ref().map(|known| known.at).max(since);
+    let mut newest_first = stack_gate_runs(store, os, gate)?;
+    newest_first.sort_by_key(|run| std::cmp::Reverse(run.at));
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let mut of_stacks = None;
+    for run in newest_first {
+        if Some(run.at) < not_before {
+            break;
+        }
+        let passed = run.verdict == CheckVerdict::Pass;
+        if passed && !branch_alone {
+            continue;
+        }
+        let counts = match ran_on_the_same_files(&git, asked, &run.commit)? {
+            Some(same) => same,
+            None => !passed,
+        };
+        if counts {
+            of_stacks = Some(Known {
+                passed,
+                by,
+                job: Some(run.job),
+                at: run.at,
+            });
+            break;
+        }
+    }
+    Ok(Known::latest([of_units, of_stacks].into_iter().flatten()))
+}
+
+fn ran_on_the_same_files(
+    git: &Git<'_>,
+    asked: &ToGate<'_>,
+    commit: &str,
+) -> Result<Option<bool>, Error> {
     let files = format!("{commit}^{{tree}}");
     let known = git.ran(asked.tree, &["rev-parse", "--verify", "--quiet", &files])?;
-    Ok(known.code != Some(0) || known.stdout.trim_end() == asked.files)
+    Ok((known.code == Some(0)).then(|| known.stdout.trim_end() == asked.files))
 }
 
 fn step_verdicts(store: &mut Store, check: &RunCheck, tree: &str) -> Result<Vec<Verdict>, Error> {
