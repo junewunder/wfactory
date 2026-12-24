@@ -321,12 +321,12 @@ impl<'a> Keeper<'a> {
         if past_grace {
             self.stop_overrunning(&held, now)?;
         }
-        let finisher = if run.past_until(now) && !past_grace {
-            self.lane_to_finish_waits(&run, &held, &seen)?
+        let finishers = if run.past_until(now) && !past_grace {
+            self.lanes_to_finish_waits(&run, &held, &seen)?
         } else {
-            None
+            Vec::new()
         };
-        let mut lanes: Vec<u32> = (1..=run.lanes).collect();
+        let mut lanes: Vec<u32> = run.wanted_lanes().collect();
         lanes.extend(held.keys().copied());
         lanes.sort_unstable();
         lanes.dedup();
@@ -334,14 +334,15 @@ impl<'a> Keeper<'a> {
             let member = Member::Lane(lane);
             let wanted = !run.left_down.contains_key(&lane)
                 && (held.contains_key(&lane)
-                    || (!run.past_until(now) && lane <= run.lanes)
-                    || finisher == Some(lane));
+                    || run.stops_claiming(lane, now).is_none()
+                    || finishers.contains(&lane));
             if let ControlFlow::Break(ended) =
                 self.bring_up(&run, member, wanted, &mut seen, now)?
             {
                 return Ok(ended);
             }
         }
+        self.forget_ended_goal_lanes(&run, &held, &seen, now)?;
         let lanes_alive = seen
             .iter()
             .any(|(member, seen)| member.is_lane() && seen.alive());
@@ -464,21 +465,60 @@ impl<'a> Keeper<'a> {
         Ok(runs.get(run.id)?)
     }
 
-    fn lane_to_finish_waits(
+    fn forget_ended_goal_lanes(
         &mut self,
         run: &Run,
         held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
         seen: &BTreeMap<Member, Seen>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let alive = |seat: u32| seen.get(&Member::Lane(seat)).is_some_and(Seen::alive);
+        for goal in &run.goal_lanes {
+            if goal.state == machines::goal_lane::State::Ending
+                && !held.contains_key(&goal.seat)
+                && !alive(goal.seat)
+            {
+                Runs::new(self.store).goal_lane_gone(run.id, goal.seat, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn lanes_to_finish_waits(
+        &mut self,
+        run: &Run,
+        held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
+        seen: &BTreeMap<Member, Seen>,
+    ) -> Result<Vec<u32>, Error> {
+        let (for_a_goal, by_number): (Vec<u32>, Vec<u32>) = run
+            .wanted_lanes()
+            .partition(|lane| tracker::is_goal_seat(*lane));
+        let mut alike = vec![(run.labels(), by_number)];
+        alike.extend(
+            for_a_goal
+                .into_iter()
+                .map(|lane| (run.labels_of(lane), vec![lane])),
+        );
+        let mut finishers = Vec::new();
+        for (labels, lanes) in alike {
+            finishers.extend(self.lane_to_finish_waits(run, (labels, lanes), held, seen)?);
+        }
+        Ok(finishers)
+    }
+
+    fn lane_to_finish_waits(
+        &mut self,
+        run: &Run,
+        (labels, lanes): (tracker::LabelFilter, Vec<u32>),
+        held: &BTreeMap<u32, Vec<(tracker::UnitId, u32)>>,
+        seen: &BTreeMap<Member, Seen>,
     ) -> Result<Option<u32>, Error> {
-        let labels = tracker::LabelFilter {
-            only: run.only.clone(),
-            not: Vec::new(),
-        };
         let tracker = Tracker::new(self.store).with_labels(labels);
         if !tracker.any_waiting()? {
             return Ok(None);
         }
-        let free: Vec<u32> = (1..=run.lanes)
+        let free: Vec<u32> = lanes
+            .into_iter()
             .filter(|lane| !held.contains_key(lane))
             .collect();
         let alive = |lane: &u32| seen.get(&Member::Lane(*lane)).is_some_and(Seen::alive);

@@ -7,7 +7,7 @@ use store::Store;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::grants::{grants, grants_used, needed_to_change};
-use crate::{Acting, Error, Grantable, LabelFilter, OwnerAction, Retrying, UnitId};
+use crate::{Acting, Error, GoalSeat, Grantable, LabelFilter, OwnerAction, Retrying, UnitId};
 
 pub const DEFAULT_GRACE: SignedDuration = SignedDuration::from_mins(20);
 pub const LANE_HOLDER_PREFIX: &str = "lane-";
@@ -54,6 +54,8 @@ pub struct Run {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub retrying: BTreeMap<u32, Retrying>,
     pub build: Option<RunBuild>,
+    #[serde(skip)]
+    pub goal_lanes: Vec<GoalSeat>,
 }
 
 mod grace_ms {
@@ -71,6 +73,7 @@ pub enum StopsClaiming {
     RunClosed,
     StopTime,
     LaneRemoved,
+    GoalLaneEnded,
 }
 
 impl std::fmt::Display for StopsClaiming {
@@ -79,6 +82,7 @@ impl std::fmt::Display for StopsClaiming {
             StopsClaiming::RunClosed => "its run is closed",
             StopsClaiming::StopTime => "its run reached its stop time",
             StopsClaiming::LaneRemoved => "its run no longer has this many lanes",
+            StopsClaiming::GoalLaneEnded => "it worked for one goal and was ended",
         })
     }
 }
@@ -89,6 +93,20 @@ impl Run {
             only: self.only.clone(),
             not: Vec::new(),
         }
+    }
+
+    pub fn labels_of(&self, lane: u32) -> LabelFilter {
+        self.goal_lane(lane)
+            .map_or_else(|| self.labels(), GoalSeat::labels)
+    }
+
+    pub fn goal_lane(&self, lane: u32) -> Option<&GoalSeat> {
+        self.goal_lanes.iter().find(|goal| goal.seat == lane)
+    }
+
+    pub fn wanted_lanes(&self) -> impl Iterator<Item = u32> + '_ {
+        let working = |goal: &&GoalSeat| goal.state == machines::goal_lane::State::Working;
+        (1..=self.lanes).chain(self.goal_lanes.iter().filter(working).map(|goal| goal.seat))
     }
 
     pub fn on_build(&self, build: &os::Build) -> bool {
@@ -108,8 +126,12 @@ impl Run {
     pub fn stops_claiming(&self, lane: u32, now: Timestamp) -> Option<StopsClaiming> {
         if self.ended_at.is_some() {
             Some(StopsClaiming::RunClosed)
-        } else if lane > self.lanes {
-            Some(StopsClaiming::LaneRemoved)
+        } else if !self.wanted_lanes().any(|wanted| wanted == lane) {
+            Some(if crate::is_goal_seat(lane) {
+                StopsClaiming::GoalLaneEnded
+            } else {
+                StopsClaiming::LaneRemoved
+            })
         } else if self.past_until(now) {
             Some(StopsClaiming::StopTime)
         } else {
@@ -125,6 +147,9 @@ impl Run {
 
 impl Run {
     pub fn kind_of(&self, lane: u32) -> Option<&str> {
+        if let Some(goal) = self.goal_lane(lane) {
+            return goal.kind.as_deref();
+        }
         let seat = usize::try_from(lane.checked_sub(1)?).ok()?;
         self.kinds.get(seat).map(String::as_str)
     }
@@ -515,7 +540,7 @@ impl<'store> Runs<'store> {
     }
 
     pub fn close(&mut self, seen: &Run, stamp: impl FnOnce() -> Timestamp) -> Result<bool, Error> {
-        let change = self.store.change()?;
+        let mut change = self.store.change()?;
         let now = stamp();
         let closed = change.sql().execute(
             "UPDATE run SET ended_at = max(?2, started_at)
@@ -532,6 +557,7 @@ impl<'store> Runs<'store> {
         )? == 1;
         if closed {
             crate::left::record(change.sql(), seen.id, now)?;
+            crate::goal_lanes::end_with_their_run(&mut change, seen.id, now)?;
         }
         change.commit()?;
         if closed {
@@ -830,6 +856,7 @@ pub(crate) fn load(conn: &Connection, id: RunId) -> Result<Option<Run>, Error> {
     };
     let mut run = found?;
     crate::seats::read_into(conn, &mut run)?;
+    crate::goal_lanes::read_into(conn, &mut run)?;
     Ok(Some(run))
 }
 
@@ -873,6 +900,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Result<Run, Error>> {
                 .transpose()?,
             left_down: BTreeMap::new(),
             retrying: BTreeMap::new(),
+            goal_lanes: Vec::new(),
             build: match (build, build_at) {
                 (Some(build), Some(since)) => Some(RunBuild {
                     build: os::Build::parse(&build).ok_or_else(|| Error::CorruptRun {

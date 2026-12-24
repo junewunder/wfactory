@@ -1188,6 +1188,8 @@ field tracker::error::Error::AnswerNeedsKey::offered: String
 field tracker::error::Error::AnswerNeedsKey::question: QuestionRef
 field tracker::error::Error::AnswerNeedsKey::title: String
 field tracker::error::Error::BadActingName::0: String
+field tracker::error::Error::BadGoal::0: String
+field tracker::error::Error::BadGoalLaneName::0: String
 field tracker::error::Error::BadLabelName::0: String
 field tracker::error::Error::BadOptionKey::0: String
 field tracker::error::Error::BadQuestionName::0: String
@@ -1233,6 +1235,9 @@ field tracker::error::Error::DefaultNotOffered::offered: String
 field tracker::error::Error::DefaultWithoutOptions::0: String
 field tracker::error::Error::DropWithNoRunOpen::0: String
 field tracker::error::Error::EmptyResolutionNote::0: &'static str
+field tracker::error::Error::GoalLaneAfterStopTime::0: tracker::runs::RunId
+field tracker::error::Error::GoalLaneExists::name: String
+field tracker::error::Error::GoalLaneExists::run: tracker::runs::RunId
 field tracker::error::Error::GrantInEndedRun::0: tracker::runs::RunId
 field tracker::error::Error::Illegal::0: machines::Illegal
 field tracker::error::Error::InPlan::fault: Box<tracker::plan::PlanFault>
@@ -1262,6 +1267,9 @@ field tracker::error::Error::NewsNotSettled::at: jiff::Timestamp
 field tracker::error::Error::NewsNotSettled::now: jiff::Timestamp
 field tracker::error::Error::NoFence::id: UnitId
 field tracker::error::Error::NoSuchCandidate::0: CandidateId
+field tracker::error::Error::NoSuchGoalLane::has: String
+field tracker::error::Error::NoSuchGoalLane::name: String
+field tracker::error::Error::NoSuchGoalLane::run: tracker::runs::RunId
 field tracker::error::Error::NoSuchNeed::id: UnitId
 field tracker::error::Error::NoSuchNeed::on: On
 field tracker::error::Error::NoSuchProbe::name: String
@@ -1605,6 +1613,7 @@ fn Factory::pause_below(self, u32) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
+fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
@@ -1615,6 +1624,7 @@ fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_keeps_at_most(self, u64) -> Factory, in impl Factory
+fn Factory::stack_lander_quick_check(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_resolvers(&self) -> &[Resolver], in impl Factory
 fn Factory::stack_lander_resolves_with(self, Vec<Resolver>) -> Factory, in impl Factory
 fn Factory::stack_lander_same_check(&self) -> &[RunCheck], in impl Factory
@@ -4343,6 +4353,8 @@ variant tracker::error::Error::AlreadyNeeds {}
 variant tracker::error::Error::AlreadyResolved {}
 variant tracker::error::Error::AnswerNeedsKey {}
 variant tracker::error::Error::BadActingName()
+variant tracker::error::Error::BadGoal()
+variant tracker::error::Error::BadGoalLaneName()
 variant tracker::error::Error::BadLabelName()
 variant tracker::error::Error::BadOptionKey()
 variant tracker::error::Error::BadQuestionName()
@@ -4370,6 +4382,9 @@ variant tracker::error::Error::EmptyQuestionTitle
 variant tracker::error::Error::EmptyResolutionNote()
 variant tracker::error::Error::EmptyTitle
 variant tracker::error::Error::FirstUpNeedsLanes
+variant tracker::error::Error::GoalLaneAfterStopTime()
+variant tracker::error::Error::GoalLaneExists {}
+variant tracker::error::Error::GoalWithoutReason
 variant tracker::error::Error::GrantInEndedRun()
 variant tracker::error::Error::GrantWithoutReason
 variant tracker::error::Error::Illegal()
@@ -4387,6 +4402,7 @@ variant tracker::error::Error::NoBranchTag
 variant tracker::error::Error::NoFence {}
 variant tracker::error::Error::NoOpenRun
 variant tracker::error::Error::NoSuchCandidate()
+variant tracker::error::Error::NoSuchGoalLane {}
 variant tracker::error::Error::NoSuchNeed {}
 variant tracker::error::Error::NoSuchProbe {}
 variant tracker::error::Error::NoSuchQuestion()

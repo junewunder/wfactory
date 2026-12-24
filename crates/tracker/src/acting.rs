@@ -3,8 +3,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use strum::{Display, EnumIter};
 
 use crate::{
-    Error, FACTORY_ACTOR, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR, Question, Run,
-    STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
+    Error, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, LANDER_ACTOR, OWNER_ACTOR, Question,
+    Run, STACK_LANDER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
 };
 
 pub const OWNER_ACTED_EVENT: &str = "owner.acted";
@@ -26,6 +26,10 @@ pub enum OwnerAction {
     Up,
     Down,
     MoveBack,
+    StartGoalLane,
+    SetLaneGoal,
+    ReadLaneGoal,
+    EndGoalLane,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +126,10 @@ pub(crate) enum Stood<'a> {
         before: Option<&'a Run>,
         after: &'a Run,
     },
+    GoalLane {
+        before: Option<&'a GoalLane>,
+        after: &'a GoalLane,
+    },
 }
 
 pub(crate) fn log_owner_action(
@@ -137,11 +145,15 @@ pub(crate) fn log_owner_action(
             .collect::<Vec<_>>()
             .join(" ")
     });
-    let (unit, question, run) = match stood {
-        Stood::Unit(unit) => (Some(*unit), None, None),
-        Stood::Question(question) => (None, Some(*question), None),
-        Stood::Run { before, after } => (None, None, Some((*before, *after))),
-    };
+    let (mut unit, mut question, mut run, mut goal_lane) = (None, None, None, None);
+    match stood {
+        Stood::Unit(stood) => unit = Some(*stood),
+        Stood::Question(stood) => question = Some(*stood),
+        Stood::Run { before, after } => run = Some((*before, *after)),
+        Stood::GoalLane { before, after } => goal_lane = Some((*before, *after)),
+    }
+    let goal_before = goal_lane.and_then(|(before, _)| before);
+    let goal_after = goal_lane.map(|(_, after)| after);
     let before = run.and_then(|(before, _)| before);
     let after = run.map(|(_, after)| after);
     let stop_time = |run: &Run| {
@@ -156,7 +168,9 @@ pub(crate) fn log_owner_action(
         grant,
         unit = unit.map(|unit| unit.id.0),
         question = question.map(|question| question.id.0),
-        run = after.map(|run| run.id.0),
+        run = after
+            .map(|run| run.id.0)
+            .or(goal_after.map(|lane| lane.run.0)),
         title = unit
             .map(|unit| unit.title.as_str())
             .or(question.map(|question| question.title.as_str())),
@@ -166,6 +180,12 @@ pub(crate) fn log_owner_action(
         lanes_after = after.map(|run| run.lanes),
         until_before = before.map(stop_time),
         until_after = after.map(stop_time),
+        goal_lane = goal_after.map(|lane| lane.name.as_str()),
+        goal_before = goal_before.map(|lane| lane.goal.text.as_str()),
+        goal_after = goal_after.map(|lane| lane.goal.text.as_str()),
+        reading = goal_after
+            .and_then(|lane| lane.latest_reading.as_ref())
+            .map(|reading| reading.value),
         "owner.acted"
     );
 }

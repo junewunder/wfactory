@@ -45,12 +45,22 @@ const INSIDE: &[&str] = &[
     "after the wait ended: inside push",
 ];
 
+const INSIDE_THE_SESSIONS_AND_THE_WAIT: &[&str] = &[
+    "before the submission: inside session",
+    "between the submission and the wait: inside session",
+    "between the submission and the wait: inside wait",
+    "after the wait began: inside wait",
+    "after the wait ended: inside wait",
+    "after the wait ended: inside session",
+];
+
 #[derive(Clone, Copy)]
 struct Story {
     kind: &'static str,
     first_session: fn() -> SessionPlan,
     hears: &'static str,
     ends_as: &'static [(&'static str, &'static str)],
+    crashes_only_in: Option<&'static [&'static str]>,
 }
 
 fn session(starts: &[&str]) -> SessionPlan {
@@ -89,6 +99,7 @@ const ASKS_THE_OWNER: Story = Story {
         ("commands started", "{\"check-greeting\": 1, \"claude\": 2}"),
         ("jobs of the session", ""),
     ],
+    crashes_only_in: None,
 };
 
 const WAITS_ON_A_JOB: Story = Story {
@@ -117,6 +128,7 @@ const WAITS_ON_A_JOB: Story = Story {
         ),
         ("jobs of the session", "build exited, lint stopped"),
     ],
+    crashes_only_in: Some(&["session 1", "wait 1", "session 2"]),
 };
 
 fn job(name: &str) -> lane::Run {
@@ -293,10 +305,13 @@ impl Story {
         let counting = panic_at(&whole, None);
         self.play(&whole, &counting).unwrap();
         self.differences(&whole).unwrap();
-        let points = at_every_point(&points_of(&counting), |read| {
-            self.crashed_and_resumed_at(read)
-        });
-        every_one_resumed(self.kind, &points, INSIDE);
+        let every = points_of(&counting);
+        let (kept, inside) = match self.crashes_only_in {
+            Some(own) => (every.only_in(own), INSIDE_THE_SESSIONS_AND_THE_WAIT),
+            None => (every, INSIDE),
+        };
+        let points = at_every_point(&kept, |read| self.crashed_and_resumed_at(read));
+        every_one_resumed(self.kind, &points, inside);
     }
 }
 

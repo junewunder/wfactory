@@ -31,6 +31,7 @@ use anyhow::{Context, bail};
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
+const QUICK: &str = "quick";
 
 const VERBS: &[Verb] = &[
     Verb::new("check", check),
@@ -40,6 +41,7 @@ const VERBS: &[Verb] = &[
     Verb::new("lint", lint),
     Verb::new("api", api_notes::write),
     Verb::new("api-listing", api_notes::write_listing),
+    Verb::new(QUICK, quick),
     Verb::new("worth", worth::run),
 ];
 
@@ -247,6 +249,16 @@ fn lint(root: &Path) -> anyhow::Result<()> {
     run_steps(root, LINT, only_reading(STEPS))
 }
 
+fn quick(root: &Path) -> anyhow::Result<()> {
+    run_steps(root, QUICK, before_the_tests())?;
+    println!("xtask {QUICK}: the tests did not run");
+    Ok(())
+}
+
+fn before_the_tests() -> &'static [Step] {
+    STEPS.split_last().map_or(&[], |(_, before)| before)
+}
+
 fn only_reading(steps: &[Step]) -> impl Iterator<Item = &Step> {
     steps.iter().filter(|step| step.does == Does::OnlyReads)
 }
@@ -441,9 +453,11 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     };
     let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
+        .chain(docs_lint::overseer_over_limit(&read("docs/overseer.md")?))
         .collect();
-    let guide = sentence_lines::ONE_SENTENCE_A_LINE;
-    faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
+    for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+        faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
+    }
     if faults.is_empty() {
         return Ok(());
     }
@@ -519,8 +533,16 @@ mod tests {
         assert_eq!(
             STEPS.last().map(|step| step.name),
             Some("tests"),
-            "Keep the tests last in STEPS: a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
+            "Keep the tests last in STEPS: cargo xtask quick leaves out the last step alone, and a factory started with WFACTORY_RED_BASE=compare passes a change over failed tests its merge base fails too, and a step after them would not have run"
         );
+    }
+
+    #[test]
+    fn the_quick_check_runs_clippy_and_every_other_step_but_the_tests() {
+        let names = |steps: &[Step]| steps.iter().map(|step| step.name).collect::<Vec<_>>();
+        let quick = names(before_the_tests());
+        assert!(quick.contains(&"cargo clippy"), "{quick:?}");
+        assert_eq!([quick, vec!["tests"]].concat(), names(STEPS));
     }
 
     #[test]
@@ -561,7 +583,7 @@ mod tests {
     ];
 
     #[test]
-    fn the_quick_verb_runs_every_step_that_only_reads_and_starts_no_build_or_test() {
+    fn the_lint_verb_runs_every_step_that_only_reads_and_starts_no_build_or_test() {
         let names: Vec<&str> = only_reading(SAMPLE).map(|step| step.name).collect();
         assert_eq!(names, ["docs lint", "comment lint"]);
         let root = tempfile::tempdir().unwrap();
@@ -573,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn clippy_and_every_test_are_no_part_of_the_quick_verb() {
+    fn clippy_and_every_test_are_no_part_of_the_lint_verb() {
         let left_out: Vec<&str> = STEPS
             .iter()
             .map(|step| step.name)
@@ -587,9 +609,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_failed_lint_ends_by_naming_the_quick_verb() {
-        let quick = format!("cargo xtask {LINT}");
-        assert!(usage(VERBS).split(" | ").any(|verb| verb.ends_with(&quick)));
+    fn only_a_failed_lint_ends_by_naming_the_lint_verb() {
+        let lint_verb = format!("cargo xtask {LINT}");
+        assert!(
+            usage(VERBS)
+                .split(" | ")
+                .any(|verb| verb.ends_with(&lint_verb))
+        );
         for (lint, said) in [
             (fails_a_lint as fn(&Path) -> _, "docs lint: line 3"),
             (cannot_start, "docs lint: cannot run"),
@@ -608,7 +634,7 @@ mod tests {
                 assert!(
                     told.lines()
                         .last()
-                        .is_some_and(|last| last.contains(&quick)),
+                        .is_some_and(|last| last.contains(&lint_verb)),
                     "{told}"
                 );
             }
@@ -623,7 +649,7 @@ mod tests {
                 told.starts_with("Error: tests: the build is broken"),
                 "{told}"
             );
-            assert!(!told.contains(&quick), "{told}");
+            assert!(!told.contains(&lint_verb), "{told}");
         }
     }
 
@@ -1060,25 +1086,34 @@ sessions = 8
         let root = tempfile::tempdir().unwrap();
         files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
         std::fs::create_dir(root.path().join("docs")).unwrap();
-        for path in ["AGENTS.md", "docs/harness.md"] {
+        for path in ["AGENTS.md", "docs/harness.md", "docs/overseer.md"] {
             std::fs::write(root.path().join(path), text).unwrap();
         }
         root
     }
 
     #[test]
-    fn the_docs_step_refuses_two_sentences_on_a_line_in_the_guide_only() {
+    fn the_docs_step_refuses_a_second_sentence_on_a_line_of_a_guide_and_a_long_overseers_guide() {
         let shared = "- One stands. Two stands.\n";
         let root = with_docs(shared);
         let refused = check_docs(root.path()).unwrap_err().to_string();
-        assert_eq!(refused.lines().count(), 1, "{refused}");
-        assert!(refused.contains("docs/harness.md:1: "), "{refused}");
-        std::fs::write(
-            root.path().join("docs/harness.md"),
-            shared.replace("stands. ", "stands.\n  "),
-        )
-        .unwrap();
+        assert_eq!(refused.lines().count(), 2, "{refused}");
+        for guide in sentence_lines::ONE_SENTENCE_A_LINE {
+            assert!(refused.contains(&format!("{guide}:1: ")), "{refused}");
+            std::fs::write(
+                root.path().join(guide),
+                shared.replace("stands. ", "stands.\n  "),
+            )
+            .unwrap();
+        }
         check_docs(root.path()).unwrap();
+        let too_long = "word ".repeat(docs_lint::OVERSEER_MAX_WORDS + 1);
+        std::fs::write(root.path().join("docs/overseer.md"), too_long).unwrap();
+        let refused = check_docs(root.path()).unwrap_err().to_string();
+        assert!(
+            refused.contains("docs/overseer.md is 1601 words"),
+            "{refused}"
+        );
     }
 
     #[test]

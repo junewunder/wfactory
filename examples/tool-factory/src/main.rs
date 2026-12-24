@@ -15,6 +15,10 @@ pub const NOTES_WITHOUT_JOBS: &str = "notes-without-jobs";
 pub const SAYS_DONE: &str = "says_done";
 pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
+pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
+pub const RUN_TESTS: &str = "run_tests";
+pub const STARTS_NOTHING: &str = "starts_nothing";
+pub const PREPARED: &str = "prepared.txt";
 pub const NOTES_ROUNDS: usize = 3;
 
 fn main() -> ExitCode {
@@ -75,6 +79,10 @@ fn main() -> ExitCode {
         }),
         Err(_) => factory,
     };
+    let factory = match std::env::var_os(PROVES_NEW_TESTS_ENV) {
+        Some(_) => proves_new_tests(factory),
+        None => factory,
+    };
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
         factory
             .tool(SessionTool {
@@ -87,6 +95,25 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+fn proves_new_tests(factory: Factory) -> Factory {
+    let runs = |name: &str, program: &str| RunCheck {
+        command: vec![program.to_owned()],
+        ..shell_check(name, "")
+    };
+    factory
+        .owner_check(runs(RUN_TESTS, "sh"))
+        .owner_check(runs(STARTS_NOTHING, "no-such-program"))
+        .job_target(JobTarget {
+            job: String::from(RUN_TESTS),
+            description: String::from("the script that runs the tests"),
+            args: file_in,
+        })
+        .prepare(|made| {
+            std::fs::write(made.tree.join(PREPARED), "prepared").map_err(|error| error.to_string())
+        })
+        .proves_new_tests()
 }
 
 fn file_in(root: &std::path::Path, target: &str) -> Result<Vec<String>, String> {

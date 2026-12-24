@@ -1449,3 +1449,114 @@ fn a_stack_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_kee
         assert_eq!(job_state(&harness, second), recorded);
     }
 }
+
+fn start_goal_lane(harness: &Harness, label: &str) -> tracker::GoalLane {
+    let lane = Runs::new(&mut harness.store())
+        .acting(&tracker::Acting::new("overseer-1", "slow checks").unwrap())
+        .start_goal_lane(
+            &tracker::NewGoalLane {
+                name: "trim-tests",
+                label,
+                kind: None,
+                goal: "tests under 1475 seconds",
+                reading: None,
+            },
+            harness.clock.now(),
+        )
+        .unwrap();
+    harness.check_ends(
+        &format!("member {}", lane.holder),
+        vec![Observed::Running {
+            pid: 7,
+            memory_in_use: None,
+        }],
+    );
+    lane
+}
+
+fn goal_lane_state(harness: &Harness, run: RunId) -> machines::goal_lane::State {
+    Runs::new(&mut harness.store()).goal_lanes(run).unwrap()[0].state
+}
+
+#[test]
+fn a_goal_lane_is_started_again_when_killed_and_from_the_new_build_when_the_run_moves() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let (first, next) = (support::first_build(), support::next_build());
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    keep_on(&harness, &first, &first);
+    let lane = start_goal_lane(&harness, "slow");
+    harness.clock.advance(SignedDuration::from_mins(11));
+    keep_on(&harness, &first, &first);
+    assert_eq!(starts(&harness, &["lane-1", &lane.holder]), [1, 1]);
+    kill(&harness, &lane.holder);
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_on(&harness, &first, &first);
+    assert_eq!(starts(&harness, &["lane-1", &lane.holder]), [1, 2]);
+    harness.clock.advance(SignedDuration::from_mins(1));
+    keep_on(&harness, &next, &next);
+    let old = member_jobs(&harness, &lane.holder).pop().unwrap();
+    assert_eq!(old.state, machines::job::State::Stopping);
+    let moved = Runs::new(&mut harness.store()).get(run.id).unwrap();
+    harness
+        .os
+        .set(&old.name, ended(How::Signaled { signal: 15 }));
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_on(&harness, &next, &next);
+    let new = member_jobs(&harness, &lane.holder).pop().unwrap();
+    assert_ne!(new.id, old.id);
+    assert!(new.launched_at > moved.build.unwrap().since);
+}
+
+#[test]
+fn an_ended_goal_lane_is_kept_up_while_it_holds_a_unit_and_is_gone_once_it_holds_none() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let unit = add(&harness, "unit");
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(1),
+            ..Up::default()
+        },
+    );
+    let lane = start_goal_lane(&harness, "slow");
+    keep_once(&harness, &mut || Ok(()));
+    let claim = Tracker::new(&mut harness.store())
+        .claim(
+            &lane.holder,
+            SignedDuration::from_hours(1),
+            harness.clock.now(),
+        )
+        .unwrap()
+        .unwrap();
+    Runs::new(&mut harness.store())
+        .end_goal_lane("trim-tests", harness.clock.now())
+        .unwrap();
+    kill(&harness, &lane.holder);
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &[&lane.holder]), [2]);
+    assert_eq!(
+        goal_lane_state(&harness, run.id),
+        machines::goal_lane::State::Ending
+    );
+    Tracker::new(&mut harness.store())
+        .finish(unit, claim.attempt, "through", harness.clock.now())
+        .unwrap();
+    let job = member_jobs(&harness, &lane.holder).pop().unwrap();
+    harness.os.set(&job.name, exited(0));
+    harness.clock.advance(SignedDuration::from_secs(5));
+    keep_once(&harness, &mut || Ok(()));
+    assert_eq!(starts(&harness, &[&lane.holder]), [2]);
+    assert_eq!(
+        goal_lane_state(&harness, run.id),
+        machines::goal_lane::State::Ended
+    );
+}

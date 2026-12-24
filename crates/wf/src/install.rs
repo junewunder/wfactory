@@ -5,9 +5,12 @@ use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use anyhow::Context;
+use machines::Machine;
+use machines::stand_in::{Event, State};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::mcp::{METHOD_NOT_FOUND, PROTOCOL_VERSIONS};
 use crate::output::Render;
 
 pub const MCP_JSON: &str = ".mcp.json";
@@ -18,6 +21,7 @@ pub const LAUNCHER_MARK: &str = "# a wf factory's MCP launcher, written by its m
 pub const HOOK_LAUNCHER: &str = "hook.sh";
 pub const HOOK_LAUNCHER_MARK: &str =
     "# a wf factory's hook launcher, written by its mcp --install:";
+const BUILD_AGAIN_TOOL: &str = "build_harness";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Install {
@@ -180,15 +184,18 @@ impl Install {
         builds
     }
 
-    fn for_each_build(&self) -> String {
-        let bin = &self.bin;
-        let releases = self.releases();
-        let of_main = releases
+    fn releases_of_main(&self) -> String {
+        self.releases()
             .iter()
             .map(|release| format!("\"$main\"/{release}"))
             .collect::<Vec<_>>()
-            .join(" ");
-        let of_this = releases.join(" ");
+            .join(" ")
+    }
+
+    fn for_each_build(&self) -> String {
+        let bin = &self.bin;
+        let of_this = self.releases().join(" ");
+        let of_main = self.releases_of_main();
         format!(
             "main=$(cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\" && pwd)\n\
              IFS='\n'\n\
@@ -201,25 +208,50 @@ impl Install {
     }
 
     pub fn launcher(&self) -> String {
-        let Install {
-            name,
-            manifest,
-            bin,
-        } = self;
+        let Install { name, bin, .. } = self;
+        let transitions = State::TABLE
+            .iter()
+            .map(|(from, event, to)| format!("  '{from} {event}') state={to} ;;"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let versions = PROTOCOL_VERSIONS
+            .map(|version| format!("\\\"{version}\\\""))
+            .join(" ");
+        [
+            ("@MARK@", String::from(LAUNCHER_MARK)),
+            ("@OF_THIS@", self.releases().join(" ")),
+            ("@OF_MAIN@", self.releases_of_main()),
+            ("@CARGO_RUN@", self.cargo_run()),
+            ("@CARGO_BUILD@", self.cargo_build()),
+            ("@MACHINE@", String::from(State::NAME)),
+            ("@TRANSITIONS@", transitions),
+            ("@INITIAL@", State::INITIAL.to_string()),
+            ("@BUILDING@", State::Building.to_string()),
+            ("@READY@", State::Ready.to_string()),
+            ("@FAILED@", State::Failed.to_string()),
+            ("@BUILT@", Event::Built.to_string()),
+            ("@BUILD_FAILED@", Event::BuildFailed.to_string()),
+            ("@BUILD_ASKED_AGAIN@", Event::BuildAskedAgain.to_string()),
+            ("@SERVER_TAKES_OVER@", Event::ServerTakesOver.to_string()),
+            ("@CLIENT_CLOSED@", Event::ClientClosed.to_string()),
+            ("@BUILD_AGAIN@", String::from(BUILD_AGAIN_TOOL)),
+            ("@VERSIONS@", versions),
+            ("@VERSION@", String::from(PROTOCOL_VERSIONS[0])),
+            ("@METHOD_NOT_FOUND@", METHOD_NOT_FOUND.to_string()),
+            ("@NAME@", name.clone()),
+            ("@BIN@", bin.clone()),
+        ]
+        .into_iter()
+        .fold(
+            String::from(include_str!("install/launcher.sh")),
+            |script, (blank, filled)| script.replace(blank, &filled),
+        )
+    }
+
+    fn cargo_build(&self) -> String {
         format!(
-            "#!/bin/sh\n\
-             {LAUNCHER_MARK} {name}\n\
-             # Starts a build that is there, because a client gives up on its server sooner than cargo\n\
-             # builds one: this checkout's release build, else the main checkout's, else a run's copy,\n\
-             # passing over any that cannot open the state. With none, it builds: the build goes on\n\
-             # when the client gives up, so the next session finds it.\n\
-             {}  \
-             \"$built\" job list </dev/null >/dev/null 2>&1 && exec \"$built\" mcp\n\
-             done\n\
-             cargo build -q --release --manifest-path {manifest} --bin {bin} </dev/null >&2\n\
-             exec {} mcp\n",
-            self.for_each_build(),
-            self.cargo_run()
+            "cargo build --release --manifest-path {} --bin {}",
+            self.manifest, self.bin
         )
     }
 
@@ -407,8 +439,8 @@ impl Install {
             }
         };
         Some(format!(
-            "{what}, so its tools and commands may lack what changed. A session started after `cargo build --release --manifest-path {} --bin {}` gets this checkout's, if that build can open the state.",
-            self.manifest, self.bin
+            "{what}, so its tools and commands may lack what changed. A session started after `{}` gets this checkout's, if that build can open the state.",
+            self.cargo_build()
         ))
     }
 }

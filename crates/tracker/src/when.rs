@@ -92,7 +92,7 @@ impl Lanes {
             .filter(|wait| wait.waits_on == WaitsOn::Usage)
             .filter_map(|wait| Some((lane_of_holder(&wait.holder)?, wait.until?.as_millisecond())))
             .collect();
-        for seat in 1..=run.lanes {
+        for seat in run.wanted_lanes() {
             let free_at = if run.left_down.contains_key(&seat) {
                 run.next_try(seat, now)
             } else {
@@ -118,9 +118,6 @@ impl Lanes {
         let Some(run) = &self.run else {
             return Vec::new();
         };
-        if !run.labels().takes(&unit.labels) {
-            return Vec::new();
-        }
         let takes_kind = |seat: &u32| {
             unit.state != State::Queued
                 || rules
@@ -131,7 +128,7 @@ impl Lanes {
         self.seats
             .iter()
             .enumerate()
-            .filter(|(_, seat)| takes_kind(seat))
+            .filter(|(_, seat)| run.labels_of(**seat).takes(&unit.labels) && takes_kind(seat))
             .map(|(lane, _)| lane)
             .collect()
     }

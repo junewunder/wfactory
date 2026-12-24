@@ -4,18 +4,22 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use store::Store;
 use strum::{EnumString, VariantNames};
 use tracker::Tracker;
-use wf::{Factory, Hand};
+use wf::{Factory, Hand, SignedDuration};
 
 use crate::calls::StateLog;
 use crate::command::since;
 use crate::lanes_spent::lanes_spent;
 use crate::spent::unit_spent;
 use crate::spent_jobs::{RankedBy, jobs_spent, units_spent};
+use crate::spent_trend::trend;
 
 const UNIT: &str = "unit";
 const ID_OR_KEY: &str = "id-or-key";
 const LANES: &str = "lanes";
 const JOBS: &str = "jobs";
+const TREND: &str = "trend";
+const SINCE: &str = "since";
+const BEFORE: &str = "before";
 const BY: &str = "by";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, VariantNames)]
@@ -57,7 +61,7 @@ pub fn register(factory: Factory) -> Factory {
 
 fn command() -> Command {
     Command::new("spent")
-        .about("Show where a unit's wall time went, what each lane spent a period on, and what jobs took in time and memory")
+        .about("Show where a unit's wall time went, what each lane spent a period on, what jobs took in time and memory, and how the last hours compare with the day before")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -101,6 +105,25 @@ fn command() -> Command {
                         .help("Rank by time, which is the default, or by memory; unit gives each unit in place of each job. Give it twice to rank units by memory: --by unit --by memory"),
                 ),
         )
+        .subcommand(
+            Command::new(TREND)
+                .about("Compare the last hours with the day before them: what landed and how fast, what the full checks cost, how often they ran for each change, and how much lane time went unused")
+                .after_help("Both periods are shown side by side and nothing is judged. A figure that cannot be read for a period says not known, which is never zero.\n\nchanges landed per hour counts from the store's first unit if that lies inside the period. finished to landed runs from the first time the unit's change was handed over to its landing: to the lander, or for a GitHub pull request from the log's first fence.ready_for_review to pull_request.merged. A landing with no hand-over on record is left out of the median, and the cell says how many were known.\n\nThe medians of a check are those of its whole runs that ended in the period. A run that passed is whole. So is one stopped at its time limit: it counts with the time it had used by then, so the cell says at least and how many such runs there were. Any other failed run is whole if it used at least as much processor time as the cheapest passing run of the same row in the two periods, as when every test ran and one failed. One that used less ended early and would read as a cheaper check, so it is left out, as is a run stopped for another reason. A check with fewer than 3 whole runs in either period has no median. If the processor time of some whole runs was not kept, the cell says how many were known. processor time is what all the run's processes used together, so it grows when the check does more even if the time on the clock does not. The runs of a gate check that sessions made themselves, which the gate can take in place of its own, are a row apart, and so are the stack lander's, under its command.\n\nruns per landed change counts every run that ended in the period, failed and stopped ones too, over the changes this factory landed: work done twice makes it grow. The stack lander also checks changes that other machines finished, which are not in that count.\n\nlane time idle or held back is the part of the time lanes ran that was not work: idle for any reason, waiting for room or a build, or paused for usage. spent lanes says which.\n\nWith --json it prints one object with the fields periods, checks and runs_per_landed_change, each with the figures of the two periods under since and before. A period has from, until, landed, landed_per_hour, landed_with_a_known_finish, finished_to_landed_ms and idle_or_held_back (a share of 1). A check has check, run_by (gate, session or stack_lander) and for each period runs, whole, stopped_at_limit (of the whole ones), whole_with_known_cpu, median_cpu_ms and median_clock_ms. runs_per_landed_change has check, run_by (gate_or_session or stack_lander) and a number for each period. null is not known.")
+                .arg(
+                    Arg::new(SINCE)
+                        .long(SINCE)
+                        .value_parser(wf::parse_report_window)
+                        .default_value("3h")
+                        .help("How far back the newer period reaches from now, such as 3h or 1d (each day is 24 hours)"),
+                )
+                .arg(
+                    Arg::new(BEFORE)
+                        .long(BEFORE)
+                        .value_parser(wf::parse_report_window)
+                        .default_value("1d")
+                        .help("How long the period before it is, such as 12h or 7d"),
+                ),
+        )
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -108,8 +131,27 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         Some((UNIT, asked)) => unit(asked, hand),
         Some((LANES, asked)) => lanes(asked, hand),
         Some((JOBS, asked)) => jobs(asked, hand),
-        _ => anyhow::bail!("spent needs unit, lanes or jobs: see spent --help"),
+        Some((TREND, asked)) => compared(asked, hand),
+        _ => anyhow::bail!("spent needs unit, lanes, jobs or trend: see spent --help"),
     }
+}
+
+fn compared(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+    let length = |name: &str| {
+        asked
+            .get_one::<SignedDuration>(name)
+            .copied()
+            .with_context(|| format!("spent trend needs a --{name}"))
+    };
+    let (since, before) = (length(SINCE)?, length(BEFORE)?);
+    let now = hand.now();
+    let store = Store::open_to_read(&hand.state_dir().join(wf::DATABASE_FILE))?;
+    let snapshot = store.sql()?.unchecked_transaction()?;
+    let is_alive = |lane: &str| Ok(!lane::holder_gone(hand.state_dir(), lane)?);
+    let log = StateLog::open(hand.state_dir())?;
+    let trend = trend(&log, &snapshot, since, before, now, &is_alive)?;
+    drop(snapshot);
+    hand.show(&trend.human(), &serde_json::to_value(&trend)?)
 }
 
 fn jobs(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {

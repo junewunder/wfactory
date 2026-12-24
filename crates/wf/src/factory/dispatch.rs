@@ -156,6 +156,11 @@ impl Factory {
                     resize(*run, (*from, *to), &acting, state_dir, clock, out)
                 })
             }
+            FactoryCommand::GoalLane(command) => {
+                crate::run(&cli.global, "goal-lane", |state_dir, clock, out| {
+                    self.goal_lane(command, &acting, state_dir, clock, out)
+                })
+            }
             FactoryCommand::Grant(args) => {
                 crate::run(&cli.global, "grant", |state_dir, clock, out| {
                     grant(args, &acting, state_dir, clock, out)
@@ -185,6 +190,11 @@ impl Factory {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
             }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
+            FactoryCommand::NewTestsInACopy { base, command } => crate::run(
+                &cli.global,
+                crate::new_tests::IN_A_COPY,
+                |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
+            ),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
                 self.keep(state_dir, out)
             }),

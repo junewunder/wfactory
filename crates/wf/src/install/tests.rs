@@ -463,10 +463,36 @@ impl Launched {
         std::fs::create_dir_all(launched.dir.path().join("bin")).unwrap();
         os::write_program(
             launched.dir.path().join("bin/cargo"),
-            "#!/bin/sh\necho \"cargo $*\" >&2\n[ \"$1\" = build ] || { read -r line; echo \"cargo heard $line\"; }\n",
+            format!(
+                "#!/bin/sh\n\
+                 dir='{}'\n\
+                 echo \"$*\" >>\"$dir/cargo-ran\"\n\
+                 [ \"$1\" = build ] || {{ [ -e \"$dir/cannot-open\" ] || exit 0; echo 'the state is newer' >&2; exit 1; }}\n\
+                 for tenth in $(seq 300); do [ -e \"$dir/may-end\" ] && break; sleep 0.1; done\n\
+                 [ -e \"$dir/fails\" ] && {{ printf 'warning: \"made\" up\\nerror: no \"such\\\\\" crate\\n\\n' >&2; exit 101; }}\n\
+                 mkdir -p target/release && cp \"$dir/server\" {RELEASE}\n",
+                launched.dir.path().display()
+            ),
+        )
+        .unwrap();
+        os::write_program(
+            launched.dir.path().join("server"),
+            "#!/bin/sh\n[ \"$1\" = job ] && exit 0\nwhile read -r line; do echo \"$line\"; done <\"$3\"\nwhile read -r line; do echo \"$line\"; done\n",
         )
         .unwrap();
         launched
+    }
+
+    fn set(&self, name: &str) {
+        std::fs::write(self.dir.path().join(name), "").unwrap();
+    }
+
+    fn cargo_ran(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("cargo-ran"))
+            .unwrap_or_default()
+            .lines()
+            .map(|args| args.split(' ').next().unwrap_or_default().to_owned())
+            .collect()
     }
 
     fn main(&self) -> std::path::PathBuf {
@@ -500,14 +526,14 @@ impl Launched {
             .unwrap();
     }
 
-    fn starts(&self, checkout: &Path) -> (String, String) {
+    fn launch(&self, checkout: &Path) -> std::process::Child {
         let entry = gbaa().mcp_entry();
         let path = format!(
             "{}:{}",
             self.dir.path().join("bin").display(),
             std::env::var("PATH").unwrap()
         );
-        let mut child = Command::new(entry["command"].as_str().unwrap())
+        Command::new(entry["command"].as_str().unwrap())
             .args(
                 entry["args"]
                     .as_array()
@@ -521,7 +547,11 @@ impl Launched {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn starts(&self, checkout: &Path) -> (String, String) {
+        let mut child = self.launch(checkout);
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"hello\n").unwrap();
         let ran = child.wait_with_output().unwrap();
         (
@@ -529,6 +559,72 @@ impl Launched {
             String::from_utf8(ran.stderr).unwrap(),
         )
     }
+
+    fn client(&self) -> Client {
+        let mut child = self.launch(&self.main());
+        Client {
+            to: child.stdin.take(),
+            from: std::io::BufReader::new(child.stdout.take().unwrap()),
+            child,
+        }
+    }
+}
+
+struct Client {
+    child: std::process::Child,
+    to: Option<std::process::ChildStdin>,
+    from: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Client {
+    fn send(&mut self, messages: &[Value]) {
+        let lines: String = messages.iter().map(|sent| format!("{sent}\n")).collect();
+        std::io::Write::write_all(self.to.as_mut().unwrap(), lines.as_bytes()).unwrap();
+    }
+
+    fn hear(&mut self) -> Value {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut self.from, &mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    fn ask(&mut self, id: i64, method: &str, params: Value) -> Value {
+        self.send(&[request(id, method, params)]);
+        let heard = self.hear();
+        assert_eq!(heard["id"], id, "{heard}");
+        heard["result"].clone()
+    }
+
+    fn initialize(&mut self) -> Value {
+        self.ask(
+            0,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "clientInfo": {"name": "id", "id": 7}}),
+        )
+    }
+
+    fn hears_that_the_tools_changed(&mut self) {
+        assert_eq!(
+            self.hear(),
+            json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        );
+    }
+
+    fn closes(mut self) {
+        drop(self.to.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn request(id: i64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
 const RUNS_COPY: &str = ".wf/run/0a/gbaa-factory";
@@ -605,15 +701,150 @@ fn the_launcher_starts_the_main_checkouts_build_from_a_worktree_with_none() {
 }
 
 #[test]
-fn the_launcher_builds_when_nothing_is_built_and_keeps_the_clients_input_for_the_server() {
+fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every_later_request() {
     let launched = Launched::new();
-    let (said, cargo) = launched.starts(&launched.main());
-    assert_eq!(said, "cargo heard hello\n");
-    assert_eq!(
-        cargo,
-        "cargo build -q --release --manifest-path harness/Cargo.toml --bin gbaa-factory\n\
-         cargo run -q --release --manifest-path harness/Cargo.toml --bin gbaa-factory -- mcp\n"
+    let mut client = launched.client();
+    let started = client.initialize();
+    assert_eq!(started["protocolVersion"], "2025-06-18");
+    assert_eq!(started["serverInfo"]["name"], "gbaa");
+    assert_eq!(started["capabilities"]["tools"]["listChanged"], true);
+    let told = started["instructions"].as_str().unwrap();
+    assert!(told.contains("is being built"), "{told}");
+    assert!(!launched.main().join(RELEASE).exists());
+
+    client.send(&[
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({
+            "params": {"arguments": {"id": 9, "method": "a\\\"}{"}, "name": "take"},
+            "method": "tools/call",
+            "id": "a \"quoted\" * id",
+        }),
+        request(2, "tools/list", json!({})),
+        request(3, "resources/list", json!({})),
+    ]);
+    let called = client.hear();
+    assert_eq!(called["id"], "a \"quoted\" * id");
+    assert_eq!(called["result"]["isError"], true, "{called}");
+    assert_eq!(client.hear()["result"], json!({"tools": []}));
+    assert_eq!(client.hear()["error"]["code"], crate::mcp::METHOD_NOT_FOUND);
+    assert_eq!(client.ask(4, "ping", json!({})), json!({}));
+
+    launched.set("may-end");
+    client.hears_that_the_tools_changed();
+    let sent: Vec<Value> = (5..60)
+        .map(|id| request(id, "tools/list", json!({"padding": "\\ ".repeat(200)})))
+        .collect();
+    client.send(&sent);
+    for later in sent {
+        assert_eq!(client.hear(), later);
+    }
+    client.closes();
+    assert_eq!(launched.cargo_ran(), ["build", "run"]);
+}
+
+#[test]
+fn a_failed_build_leaves_a_server_that_says_why_and_builds_again_when_asked() {
+    let launched = Launched::new();
+    launched.set("fails");
+    launched.set("may-end");
+    let mut client = launched.client();
+    client.initialize();
+    client.hears_that_the_tools_changed();
+    let tools = client.ask(1, "tools/list", json!({}))["tools"].clone();
+    assert_eq!(tools.as_array().unwrap().len(), 1, "{tools}");
+    let told = tools[0]["description"].as_str().unwrap();
+    for part in [
+        "The last line of the error is: error: no \"such\\\" crate.",
+        "Run `cargo build --release --manifest-path harness/Cargo.toml --bin gbaa-factory`",
+        "wf-build/log",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    let other = client.ask(2, "tools/call", json!({"name": "take"}));
+    assert_eq!(other["isError"], true);
+    assert!(
+        other["content"][0]["text"].as_str().unwrap().contains(told),
+        "{other}"
     );
+
+    std::fs::remove_file(launched.dir.path().join("fails")).unwrap();
+    let again = client.ask(3, "tools/call", json!({"name": tools[0]["name"]}));
+    assert_eq!(again["isError"], false, "{again}");
+    client.hears_that_the_tools_changed();
+    let listed = request(4, "tools/list", json!({}));
+    client.send(std::slice::from_ref(&listed));
+    assert_eq!(client.hear(), listed);
+}
+
+#[test]
+fn a_build_that_cannot_open_the_state_is_a_failed_one_that_says_why() {
+    let launched = Launched::new();
+    launched.set("cannot-open");
+    launched.set("may-end");
+    let mut client = launched.client();
+    client.initialize();
+    client.hears_that_the_tools_changed();
+    let listed = client.ask(1, "tools/list", json!({}));
+    let told = listed["tools"][0]["description"].as_str().unwrap();
+    assert!(told.contains("the state is newer"), "{told}");
+}
+
+#[test]
+fn two_sessions_opened_together_run_one_build_and_both_hear_how_it_ended() {
+    for fails in [false, true] {
+        let launched = Launched::new();
+        if fails {
+            launched.set("fails");
+        }
+        let mut clients = [launched.client(), launched.client()];
+        for client in &mut clients {
+            client.initialize();
+        }
+        launched.set("may-end");
+        for client in &mut clients {
+            client.hears_that_the_tools_changed();
+            let listed = request(1, "tools/list", json!({}));
+            client.send(std::slice::from_ref(&listed));
+            let heard = client.hear();
+            assert_eq!(heard != listed, fails, "{heard}");
+        }
+        let builds = launched
+            .cargo_ran()
+            .iter()
+            .filter(|ran| *ran == "build")
+            .count();
+        assert_eq!(builds, 1, "fails: {fails}");
+    }
+}
+
+#[test]
+fn the_build_goes_on_when_the_client_closes() {
+    let launched = Launched::new();
+    let mut client = launched.client();
+    client.initialize();
+    client.closes();
+    launched.set("may-end");
+    let release = launched.main().join(RELEASE);
+    for _ in 0..300 {
+        if release.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the build stopped with its client");
+}
+
+#[test]
+fn the_launcher_has_no_blank_left_and_holds_every_transition_of_its_machine() {
+    use machines::Machine;
+    let launcher = gbaa().launcher();
+    let blank = launcher.split('@').skip(1).step_by(2).find(|between| {
+        !between.is_empty() && between.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+    });
+    assert_eq!(blank, None, "fill it in Install::launcher");
+    for (from, event, to) in machines::stand_in::State::TABLE {
+        assert!(launcher.contains(&format!("'{from} {event}') state={to} ;;")));
+    }
 }
 
 #[test]

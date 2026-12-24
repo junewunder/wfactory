@@ -1,5 +1,6 @@
 mod clock;
 mod dispatch;
+mod goal_lane;
 mod hook;
 mod in_flight;
 mod install;
@@ -53,6 +54,7 @@ pub struct Factory {
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::RunCheck>,
+    proves_new_tests: bool,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -78,6 +80,7 @@ pub struct Factory {
     requires: Vec<String>,
     needs_github_sign_in: bool,
     stack_lander: Option<(lane::RunCheck, String)>,
+    stack_lander_quick_check: Option<lane::RunCheck>,
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_keeps: u64,
     stack_lander_resolvers: Vec<lane::Resolver>,
@@ -107,6 +110,7 @@ impl Factory {
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
+            proves_new_tests: false,
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -132,6 +136,7 @@ impl Factory {
             requires: Vec::new(),
             needs_github_sign_in: false,
             stack_lander: None,
+            stack_lander_quick_check: None,
             stack_lander_same_check: Vec::new(),
             stack_lander_keeps: lane::DEFAULT_MOST_IGNORED_BYTES,
             stack_lander_resolvers: Vec::new(),
@@ -343,6 +348,11 @@ impl Factory {
         self
     }
 
+    pub fn stack_lander_quick_check(mut self, check: lane::RunCheck) -> Factory {
+        self.stack_lander_quick_check = Some(check);
+        self
+    }
+
     pub fn stack_lander_takes_passes_of(mut self, same_check: lane::RunCheck) -> Factory {
         self.stack_lander_same_check.push(same_check);
         self
@@ -445,7 +455,17 @@ impl Factory {
         self
     }
 
+    pub fn proves_new_tests(mut self) -> Factory {
+        self.proves_new_tests = true;
+        self
+    }
+
     fn refused_owner_checks(&self) -> Result<(), String> {
+        if self.proves_new_tests && self.owner_checks.is_empty() {
+            return Err(String::from(
+                "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+            ));
+        }
         for (n, check) in self.owner_checks.iter().enumerate() {
             let name = &check.name;
             if check.keyed.is_some() {
@@ -866,6 +886,11 @@ mod tests {
                 .refused_owner_checks()
         };
         assert_eq!(refused(vec![plain.clone()]), Ok(()));
+        let proves = Factory::new("f").proves_new_tests();
+        let why = proves.refused_owner_checks().err().unwrap_or_default();
+        assert!(why.contains("add .owner_check(check)"), "{why}");
+        let proves = proves.owner_check(plain.clone());
+        assert_eq!(proves.refused_owner_checks(), Ok(()));
         for (checks, fix) in [
             (vec![keyed], "set keyed to None"),
             (vec![red_at_base], "set red_at_base to None"),

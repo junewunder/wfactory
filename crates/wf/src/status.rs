@@ -117,6 +117,39 @@ pub struct LaneLine {
     pub idle: Option<String>,
 }
 
+impl LaneLine {
+    fn does(&self) -> String {
+        let mut text = String::from(if self.running { ": running" } else { ": down" });
+        if let (Some(unit), Some(attempt)) = (self.unit, self.attempt) {
+            text.push_str(&format!(", unit {unit} at attempt {attempt}"));
+        }
+        if let Some(step) = &self.step {
+            text.push_str(&format!(", {step}"));
+        }
+        if let Some(since) = self.since {
+            text.push_str(&format!(" since {}", clock_time(since)));
+        }
+        if let Some(why) = &self.left_down {
+            text.push_str(&format!(", left down: {why}"));
+        }
+        if let Some(at) = self.next_try {
+            text.push_str(&format!(", next try at {}", clock_time(at)));
+        }
+        if let Some(why) = &self.idle {
+            text.push_str(&format!(", idle: {why}"));
+        }
+        text
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct GoalLaneLine {
+    #[serde(flatten)]
+    pub goal: tracker::GoalLane,
+    #[serde(flatten)]
+    pub line: LaneLine,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TurnLine {
     pub lander: String,
@@ -488,6 +521,8 @@ pub struct Status {
     pub lingering: Option<os::Lingering>,
     pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub goal_lanes: Vec<GoalLaneLine>,
     pub lander: Option<LaneLine>,
     pub scope_landers: Vec<LaneLine>,
     pub stack_lander: Option<LaneLine>,
@@ -546,6 +581,11 @@ impl Status {
     }
 
     pub fn members(&self) -> impl Iterator<Item = &LaneLine> {
+        self.members_but_goal_lanes()
+            .chain(self.goal_lanes.iter().map(|goal| &goal.line))
+    }
+
+    fn members_but_goal_lanes(&self) -> impl Iterator<Item = &LaneLine> {
         self.lanes
             .iter()
             .chain(&self.lander)
@@ -592,6 +632,12 @@ impl Status {
             Some(held) => format!("{} ({})", held_until(held), held.why),
             None => queue.idle_because(&labels),
         };
+        for GoalLaneLine { goal, line } in &mut self.goal_lanes {
+            line.idle = (line.running && line.unit.is_none()).then(|| match &self.claims_held {
+                Some(_) => idle.clone(),
+                None => queue.idle_because(&tracker::LabelFilter::only([&goal.label])),
+            });
+        }
         queue.order_only(&labels);
         for lane in &mut self.lanes {
             lane.idle = (lane.running && lane.unit.is_none()).then(|| idle.clone());
@@ -862,28 +908,26 @@ impl Render for Status {
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
         }
-        for line in self.members() {
-            let state = if line.running { "running" } else { "down" };
-            text.push_str(&format!("  {}: {state}", line.lane));
-            if let (Some(unit), Some(attempt)) = (line.unit, line.attempt) {
-                text.push_str(&format!(", unit {unit} at attempt {attempt}"));
+        for line in self.members_but_goal_lanes() {
+            text.push_str(&format!("  {}{}\n", line.lane, line.does()));
+        }
+        if !self.goal_lanes.is_empty() {
+            text.push_str("lanes for one goal:\n");
+            for GoalLaneLine { goal, line } in &self.goal_lanes {
+                text.push_str(&format!(
+                    "  {} ({}), only {}{}{}\n{}",
+                    goal.name,
+                    goal.holder,
+                    goal.label,
+                    line.does(),
+                    if goal.state == machines::goal_lane::State::Ending {
+                        ", ending"
+                    } else {
+                        ""
+                    },
+                    crate::up::goal_lines(goal, "    ")
+                ));
             }
-            if let Some(step) = &line.step {
-                text.push_str(&format!(", {step}"));
-            }
-            if let Some(since) = line.since {
-                text.push_str(&format!(" since {}", clock_time(since)));
-            }
-            if let Some(why) = &line.left_down {
-                text.push_str(&format!(", left down: {why}"));
-            }
-            if let Some(at) = line.next_try {
-                text.push_str(&format!(", next try at {}", clock_time(at)));
-            }
-            if let Some(why) = &line.idle {
-                text.push_str(&format!(", idle: {why}"));
-            }
-            text.push('\n');
         }
         crate::awake::human(&self.may_sleep, &mut text);
         for turn in &self.turns {
@@ -1396,6 +1440,7 @@ pub fn status(
             .map(lane::Scopes::unit_scope_names)
             .unwrap_or_default(),
         lanes: running.lanes,
+        goal_lanes: running.goal_lanes,
         lander: running.lander,
         scope_landers: running.scope_landers,
         stack_lander: running.stack_lander,
@@ -1491,6 +1536,7 @@ fn worth_caching(
 #[derive(Default)]
 struct Running {
     lanes: Vec<LaneLine>,
+    goal_lanes: Vec<GoalLaneLine>,
     lander: Option<LaneLine>,
     scope_landers: Vec<LaneLine>,
     stack_lander: Option<LaneLine>,
@@ -1527,7 +1573,7 @@ fn running(
         latest
             .keys()
             .copied()
-            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::STACK_LANDER_SEAT),
+            .filter(|seat| *seat != tracker::LANDER_SEAT && *seat < tracker::GOAL_SEATS_FROM),
     );
     lanes.sort_unstable();
     lanes.dedup();
@@ -1554,6 +1600,8 @@ fn running(
             Ok((tracker::lander_holder(Some(scope)), seats.seat_in(scope)?))
         })
         .collect::<anyhow::Result<_>>()?;
+    let mut goals = Runs::new(store).goal_lanes(run.id)?;
+    goals.retain(|goal| run.goal_lane(goal.seat).is_some());
     let line = |holder: String, seat: Option<u32>| -> anyhow::Result<LaneLine> {
         let job = seat.and_then(|seat| latest.get(&seat));
         let held = claimed
@@ -1594,6 +1642,13 @@ fn running(
         lanes: lanes
             .into_iter()
             .map(|lane| line(tracker::lane_holder(lane), Some(lane)))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        goal_lanes: goals
+            .into_iter()
+            .map(|goal| {
+                let line = line(goal.holder.clone(), Some(goal.seat))?;
+                Ok(GoalLaneLine { goal, line })
+            })
             .collect::<anyhow::Result<Vec<_>>>()?,
         lander: Some(line(
             Member::Lander.to_string(),

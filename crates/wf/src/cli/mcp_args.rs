@@ -9,6 +9,13 @@ pub struct McpArgs {
         help = "Add or update the wf server in the .mcp.json and wf's hooks in the .claude/settings.json at the top of this checkout, instead of serving"
     )]
     pub install: bool,
+    #[arg(
+        long,
+        hide = true,
+        value_name = "FILE",
+        help = "Go on with a session the launcher answered while the factory was built: the file holds the request it read last"
+    )]
+    pub handed_over: Option<std::path::PathBuf>,
     #[arg(long, env = "WF_UNIT", hide = true)]
     pub unit: Option<i64>,
     #[arg(long, env = "WF_ATTEMPT", hide = true)]
