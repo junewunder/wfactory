@@ -512,6 +512,10 @@ mod tests {
                 "a test's checks and jobs are admitted with the machine's real ones",
             ),
             (
+                "WF_OTHER_FACTORIES",
+                "a trial's session is told the names of the real factory's jobs",
+            ),
+            (
                 "XDG_RUNTIME_DIR",
                 "run_check and start_job cannot reach the systemd user manager",
             ),
