@@ -4905,6 +4905,53 @@ fn status_says_that_claims_are_held_and_reports_no_idle_lane_for_it_then_or_righ
 }
 
 #[test]
+fn status_names_a_hold_set_by_hand_who_set_it_and_why_and_reports_no_idle_lane_for_it() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    up_with_lanes(&mut store, 3, 1);
+    let run = Runs::new(&mut store).open_run().unwrap().unwrap().id;
+    let dir = store.state_dir().to_owned();
+    let overseer = tracker::Acting::new("overseer-1", "a game at noon").unwrap();
+    lane::hold_by_hand(&dir, run, &overseer, None, at(4000)).unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5000);
+    assert_eq!(shown.faults, []);
+    let text = crate::output::Render::human(&shown);
+    for part in [
+        "  overseer-1 holds new claims until go-on, since ",
+        ": a game at noon. What is started goes on and lands",
+        "idle: overseer-1 holds new claims until go-on (a game at noon)",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let json = serde_json::to_value(&shown).unwrap();
+    assert_eq!(
+        (&json["held_by_hand"]["by"], &json["held_by_hand"]["why"]),
+        (&json!("overseer-1"), &json!("a game at noon"))
+    );
+    lane::go_on(&dir, run, &overseer, at(5000)).unwrap();
+    let shown = with_all_work_listed(&mut store, &[], 5001);
+    assert_eq!(shown.held_by_hand, None);
+    assert!(
+        shown
+            .faults
+            .iter()
+            .all(|fault| fault.key != "idle_with_work"),
+        "a lane held until a second ago is not one that sat idle since the run began"
+    );
+    let unnamed = tracker::Acting::default();
+    lane::hold_by_hand(&dir, run, &unnamed, Some(at(9000)), at(5002)).unwrap();
+    let text = crate::output::Render::human(&with_all_work_listed(&mut store, &[], 5003));
+    let until = crate::up::local_time(at(9000));
+    assert!(
+        text.contains(&format!(
+            "idle: owner holds new claims until {until}, or go-on before that (no reason given)"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
 fn status_shows_a_goal_lane_apart_with_its_goal_its_readings_and_who_started_it() {
     let db = Db::new();
     let mut store = db.store();

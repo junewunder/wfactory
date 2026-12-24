@@ -109,6 +109,7 @@ machines! {
     pub mod conflict;
     pub mod settle_command;
     pub mod claim_hold;
+    pub mod hand_hold;
     pub mod goal_lane;
     pub mod stand_in;
     pub mod hook_handler;

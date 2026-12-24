@@ -1148,6 +1148,60 @@ fn a_unit_waiting_on_its_pull_request_lands_while_new_claims_are_held_and_a_queu
     );
 }
 
+#[test]
+fn two_units_in_flight_land_during_a_hold_set_by_hand_and_only_what_was_started_is_claimed() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let waiting = add(&harness, "factory");
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = lane.work(Mode::Once);
+    assert!(matches!(settled[0].ended, Err(Stop::Suspended { .. })));
+    let handed_back = add(&harness, "factory");
+    let now = harness.clock.now();
+    let mut store = harness.store();
+    let run = tracker::Runs::new(&mut store)
+        .up(
+            &tracker::Up {
+                lanes: Some(2),
+                ..tracker::Up::default()
+            },
+            now,
+        )
+        .unwrap()
+        .run
+        .id;
+    let mut tracker = Tracker::new(&mut store);
+    let ttl = SignedDuration::from_mins(5);
+    let claim = tracker.claim("lane-2", ttl, now).unwrap().unwrap();
+    assert_eq!(claim.unit.id, handed_back);
+    let queued = add(&harness, "factory");
+    let acting = tracker::Acting::new("overseer-1", "a game").unwrap();
+    lane::hold_by_hand(&harness.state_dir, run, &acting, None, now).unwrap();
+    tracker
+        .release(handed_back, claim.attempt, "its lane stopped", now)
+        .unwrap();
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, waiting).state, State::Done);
+    harness.plan(SessionPlan::writes("second.txt", "more"));
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, handed_back).state, State::Waiting);
+    gh.checks_on_head(2, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, handed_back).state, State::Done);
+    assert!(lane.work(Mode::Once).is_empty(), "nothing new is claimed");
+    assert_eq!(unit(&harness, queued).state, State::Queued);
+    lane::go_on(&harness.state_dir, run, &acting, harness.clock.now()).unwrap();
+    harness.plan(SessionPlan::writes("third.txt", "more"));
+    lane.work(Mode::Once);
+    assert_eq!(claimed_at(&harness, queued), [harness.clock.now()]);
+}
+
 fn green_and_waiting<'h>(harness: &'h Harness, gh: &'h FakeGh) -> (Lane<'h>, UnitId) {
     let lane = Lane::new(harness, gh);
     let id = add(harness, "factory");

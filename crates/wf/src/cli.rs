@@ -134,6 +134,8 @@ impl FactoryCommand {
             FactoryCommand::Up(args) => (OwnerAction::Up, &args.note),
             FactoryCommand::Resize { note, .. } => (OwnerAction::Resize, note),
             FactoryCommand::Down(args) => (OwnerAction::Down, &args.note),
+            FactoryCommand::Hold(args) => (OwnerAction::Hold, &args.note),
+            FactoryCommand::GoOn { note } => (OwnerAction::GoOn, note),
             FactoryCommand::GoalLane(command) => return Some(command.owner_act()),
             FactoryCommand::Settings(command) => return command.owner_act(),
             FactoryCommand::At(args) => return args.owner_act(),
@@ -245,6 +247,24 @@ pub enum FactoryCommand {
         after_help = "Sets the run's stop time to now. With --now, sessions still running are stopped at once, their work kept on the unit's branch and their attempt not counted. The keeper closes the run once no lane or lander is left, and news then says what the run left."
     )]
     Down(DownArgs),
+    #[command(
+        about = "Have the open run's lanes claim nothing new, until go-on or for a length, while everything started goes on",
+        after_help = "Sessions, waiting units, lanes and landers keep running, and what is started finishes and lands. A unit back in the queue that a lane had started, as after a refused landing, is claimed again. One never started stays queued, also when a unit in flight waits for it.\n\nThe hold ends with the run, and stays when up moves the run to another wf build or that up ends a hold of its own. Given again, hold replaces the length and the reason. status names it, with who set it and why. A lane of a wf build from before this command does not see it."
+    )]
+    Hold(HoldArgs),
+    #[command(
+        about = "End the hold that hold set, so that lanes claim again within seconds",
+        after_help = "Refused when no such hold stands. An up that waits with --hold-claims still keeps lanes from claiming until it moves the run, gives up or ends."
+    )]
+    GoOn {
+        #[arg(
+            long,
+            alias = "why",
+            default_value = "",
+            help = "Why lanes claim again"
+        )]
+        note: String,
+    },
     #[command(
         about = "List what a factory that isn't running still keeps on disk, with sizes, and with --yes remove it",
         after_help = "It lists the work trees of units no lane or session holds, the trees landings were checked in, the trees and build folders kept between units, and with --cache every entry of the build cache. The total is what --yes frees, but files that share blocks as copy-on-write clones each count in full.\n\nWith --yes it removes them by the rules lanes tidy up with. Work that was not committed is first committed to the unit's branch, where the next attempt goes on from it; files git ignores go with the tree. A tree whose work cannot be committed stays and is named with the reason, and the others go. So do the trees that a waiting unit or a landing that began goes on in, and what a lane or lander running outside a run keeps. A claim whose lease ran out and whose lane is gone is ended first, as the next lane would.\n\nWith or without --yes it refuses while a run is open, a lane or a session holds a unit, or a job of this factory runs, and names each. The state, the log, job output, branches and the stack lander's trees stay.\n\nWith --json it prints one object: removed (false for a list), total, items, each with path, unit and name where it has them, bytes, unread and unread_because, and stays, each with path and why. Run it inside the factory's git checkout."

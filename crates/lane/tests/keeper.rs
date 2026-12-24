@@ -772,6 +772,40 @@ fn started(harness: &Harness) -> Vec<usize> {
 }
 
 #[test]
+fn a_hold_set_by_hand_stops_no_member_and_its_length_ends_it_across_a_new_keeper() {
+    let harness = Harness::new();
+    members_run(&harness);
+    let run = open_run(
+        &harness,
+        Up {
+            lanes: Some(2),
+            ..Up::default()
+        },
+    );
+    let keeps = || {
+        harness.clock.advance(SignedDuration::from_mins(1));
+        assert_eq!(keep_once(&harness, &mut || Ok(())), Kept::Keeping(run.id));
+        let holds = lane::claim_holds(&harness.state_dir, Some(run.id), harness.clock.now());
+        holds.any()
+    };
+    assert!(!keeps());
+    let acting = tracker::Acting::new("overseer-1", "a game").unwrap();
+    let hold = |length: Option<SignedDuration>| {
+        let now = harness.clock.now();
+        let until = length.map(|length| now + length);
+        lane::hold_by_hand(&harness.state_dir, run.id, &acting, until, now).unwrap();
+    };
+    hold(None);
+    assert!(keeps());
+    lane::go_on(&harness.state_dir, run.id, &acting, harness.clock.now()).unwrap();
+    assert!(!keeps());
+    hold(Some(SignedDuration::from_secs(90)));
+    assert!(keeps());
+    assert!(!keeps(), "each look is by a keeper started anew");
+    assert_eq!((started(&harness), stopped(&harness)), (vec![1, 1, 1], 0));
+}
+
+#[test]
 fn a_keeper_on_another_build_than_the_runs_writes_its_own_and_starts_every_member_again_once() {
     let harness = Harness::new();
     members_run(&harness);

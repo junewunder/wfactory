@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::claim_hold::{Event, State};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tracker::RunId;
 
 use crate::github::write_github;
+use crate::hand_hold::{HeldByHand, held_by_hand, last_held_by_hand_at};
 use crate::work::{hold, name_free};
 use crate::{Clock, Error, NameGuard};
 
@@ -139,14 +142,13 @@ fn later(at: Timestamp, by: SignedDuration) -> Timestamp {
     at.saturating_add(by).unwrap_or(Timestamp::MAX)
 }
 
-pub fn last_claim_hold(state_dir: &Path) -> Result<Option<ClaimsHeld>, Error> {
-    let path = record_of(state_dir);
+pub(crate) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
     let unread = |source| Error::Io {
         what: "read",
-        path: path.clone(),
+        path: path.to_path_buf(),
         source,
     };
-    match std::fs::read(&path) {
+    match std::fs::read(path) {
         Ok(text) => serde_json::from_slice(&text)
             .map(Some)
             .map_err(|error| unread(error.into())),
@@ -155,27 +157,83 @@ pub fn last_claim_hold(state_dir: &Path) -> Result<Option<ClaimsHeld>, Error> {
     }
 }
 
-pub fn claims_held(state_dir: &Path, now: Timestamp) -> Option<ClaimsHeld> {
-    let read = last_claim_hold(state_dir).and_then(|last| {
-        let Some(held) = last.filter(|held| now < held.until) else {
-            return Ok(None);
-        };
-        Ok((!name_free(state_dir, CLAIM_HOLD_DIR, LOCK)?).then_some(held))
-    });
+fn last_hold_of_an_up(state_dir: &Path) -> Result<Option<ClaimsHeld>, Error> {
+    read_record(&record_of(state_dir))
+}
+
+fn held_by_up(state_dir: &Path, now: Timestamp) -> Result<Option<ClaimsHeld>, Error> {
+    let Some(held) = last_hold_of_an_up(state_dir)?.filter(|held| now < held.until) else {
+        return Ok(None);
+    };
+    Ok((!name_free(state_dir, CLAIM_HOLD_DIR, LOCK)?).then_some(held))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimHolds {
+    pub by_up: Option<ClaimsHeld>,
+    pub by_hand: Option<HeldByHand>,
+}
+
+impl ClaimHolds {
+    pub fn any(&self) -> bool {
+        self.by_up.is_some() || self.by_hand.is_some()
+    }
+
+    pub(crate) fn why(&self) -> String {
+        let by_hand = self.by_hand.as_ref().map(|held| {
+            let why = Some(held.why.as_str()).filter(|why| !why.trim().is_empty());
+            format!("{}: {}", held.by, why.unwrap_or("no reason given"))
+        });
+        let by_up = self.by_up.as_ref().map(|held| held.why.clone());
+        by_hand
+            .into_iter()
+            .chain(by_up)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    pub(crate) fn until(&self) -> String {
+        let by_hand = self.by_hand.as_ref().map(HeldByHand::ends);
+        let by_up = self.by_up.as_ref().map(|held| held.until.to_string());
+        by_hand
+            .into_iter()
+            .chain(by_up)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+fn or_none<T>(read: Result<Option<T>, Error>) -> Option<T> {
     read.unwrap_or_else(|error| {
         tracing::warn!(name: "claims.hold_unread", why = %error, "claims.hold_unread");
         None
     })
 }
 
+pub fn claim_holds(state_dir: &Path, open_run: Option<RunId>, now: Timestamp) -> ClaimHolds {
+    ClaimHolds {
+        by_up: or_none(held_by_up(state_dir, now)),
+        by_hand: open_run.and_then(|run| or_none(held_by_hand(state_dir, run, now))),
+    }
+}
+
+pub fn claims_last_held_at(state_dir: &Path, run: RunId, now: Timestamp) -> Option<Timestamp> {
+    let by_up = or_none(last_hold_of_an_up(state_dir)).map(|held| held.last_held_at);
+    by_up.max(or_none(last_held_by_hand_at(state_dir, run, now)))
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::{SignedDuration, Timestamp};
 
-    use super::{ClaimHold, ClaimsHeld, LAST_LOOK_TAKES, claims_held, last_claim_hold, record_of};
+    use super::{ClaimHold, ClaimsHeld, LAST_LOOK_TAKES, last_hold_of_an_up, record_of};
     use crate::{Clock, Error, VirtualClock};
 
     const WAIT: SignedDuration = SignedDuration::from_hours(2);
+
+    fn claims_held(state_dir: &std::path::Path, now: Timestamp) -> Option<ClaimsHeld> {
+        crate::claim_holds(state_dir, None, now).by_up
+    }
 
     fn began() -> Timestamp {
         Timestamp::from_second(1_800_000_000).unwrap()
@@ -207,7 +265,10 @@ mod tests {
         drop(hold);
         assert_eq!(claims_held(dir.path(), clock.now()), None);
         assert_eq!(
-            last_claim_hold(dir.path()).unwrap().unwrap().last_held_at,
+            last_hold_of_an_up(dir.path())
+                .unwrap()
+                .unwrap()
+                .last_held_at,
             clock.now()
         );
     }

@@ -90,7 +90,7 @@ impl Evidence {
             )?;
             quiet_since = Some(run.upped_at)
                 .max(latest.map(Timestamp::from_millisecond).transpose()?)
-                .max(claims_last_held_at(store));
+                .max(lane::claims_last_held_at(store.state_dir(), run.id, now));
             unlanded = lane::unlanded(store, now)?;
             unlanded.retain(|unit| unit.seen_unlanded_at >= run.started_at);
             left_the_queue = left_the_queue_since(store, run)?;
@@ -155,16 +155,6 @@ impl Evidence {
             messages_not_taken: None,
             lane_claims,
         })
-    }
-}
-
-fn claims_last_held_at(store: &Store) -> Option<Timestamp> {
-    match lane::last_claim_hold(store.state_dir()) {
-        Ok(last) => last.map(|held| held.last_held_at),
-        Err(error) => {
-            tracing::warn!(name: "status.claim_hold_unread", why = %error, "status.claim_hold_unread");
-            None
-        }
     }
 }
 
@@ -384,7 +374,7 @@ fn run_with_an_idle_lane(status: &Status) -> Option<&Run> {
     let run = status.run.as_ref()?;
     if run.ended_at.is_some()
         || run.past_until(now)
-        || status.claims_held.is_some()
+        || status.holds_claims()
         || status.evidence.github_since.is_some()
         || status.evidence.outage_since.is_some()
         || status.waits.paused.iter().any(|pause| {
@@ -577,7 +567,7 @@ fn run_that_needs_a_queue(status: &Status) -> Option<&Run> {
     status
         .run
         .as_ref()
-        .filter(|run| run.only.is_empty() && status.claims_held.is_none())
+        .filter(|run| run.only.is_empty() && !status.holds_claims())
 }
 
 fn queue_short(status: &Status) -> Option<Fault> {

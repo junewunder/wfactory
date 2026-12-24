@@ -998,3 +998,47 @@ fn while_claims_are_held_a_lane_claims_only_what_a_unit_in_flight_waits_for_and_
         "claims go on {waited:#} after the hold's time, though its holder still runs"
     );
 }
+
+#[test]
+fn while_two_holds_stand_a_lane_claims_nothing_new_and_again_once_neither_does() {
+    let harness = Harness::new();
+    let parent = add(
+        &harness,
+        "use the folded copies",
+        "waiter",
+        Some(&waits_on(vec![On::Unit(UnitId(2))])),
+    );
+    let awaited = add(&harness, "fold the copies", "finisher", None);
+    assert_eq!(work(&harness, Mode::Once)[0].outcome_name(), "suspended");
+    let began = harness.clock.now();
+    let up = tracker::Up {
+        lanes: Some(1),
+        ..tracker::Up::default()
+    };
+    let run = tracker::Runs::new(&mut harness.store())
+        .up(&up, began)
+        .unwrap()
+        .run
+        .id;
+    let give_up_at = began + SignedDuration::from_hours(1);
+    let up =
+        lane::ClaimHold::begin(&harness.state_dir, "a move", give_up_at, &*harness.clock).unwrap();
+    let acting = tracker::Acting::new("overseer-1", "a game").unwrap();
+    let until = began + SignedDuration::from_hours(2);
+    lane::hold_by_hand(&harness.state_dir, run, &acting, Some(until), began).unwrap();
+    assert!(work(&harness, Mode::Once).is_empty());
+    drop(up);
+    assert!(
+        work(&harness, Mode::Once).is_empty(),
+        "the hold set by hand stands after the hold of up"
+    );
+    assert_eq!(state(&harness, awaited), (State::Queued, 0));
+    let settled = work(&harness, Mode::UntilEmpty);
+    assert_eq!(settled.len(), 2, "{settled:?}");
+    assert_eq!(state(&harness, parent), (State::Done, 1));
+    let waited = harness.clock.now().duration_since(until);
+    assert!(
+        (SignedDuration::ZERO..=SignedDuration::from_mins(1)).contains(&waited),
+        "claims go on {waited:#} after the hold's length"
+    );
+}

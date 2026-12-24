@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
-use crate::claim_hold::{ClaimsHeld, HELD_RELOOK, claims_held};
+use crate::claim_hold::{ClaimHolds, HELD_RELOOK, claim_holds};
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
 use crate::left_behind::{
@@ -541,12 +541,10 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             );
             return Ok(settled);
         }
-        let awaited = match (only_finishes_waits, claims_held(&setup.state_dir, now)) {
-            (false, Some(held)) => Some(Awaited {
-                units: Tracker::new(setup.store).queued_for_work_in_flight(now)?,
-                held,
-            }),
-            _ => None,
+        let held = if only_finishes_waits {
+            None
+        } else {
+            claimable_under_a_hold(setup, now)?
         };
         let pause = match usage_pause(setup, now) {
             Some(pause)
@@ -600,8 +598,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             }
             continue;
         }
-        if let Some(awaited) = awaited.as_ref().filter(|awaited| awaited.units.is_empty()) {
-            if waits_out_the_hold(setup, &awaited.held, mode) {
+        if let Some(held) = held.as_ref().filter(|held| held.claimable.is_empty()) {
+            if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
             }
             return Ok(settled);
@@ -633,7 +631,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
         let claimed = match &setup.watched.quiet {
             Some(quiet)
                 if quiet.until > now
-                    && awaited.is_none()
+                    && held.is_none()
                     && quiet.queued == queued
                     && quiet.kind == kind.name()
                     && quiet.labels == setup.settings.labels =>
@@ -647,7 +645,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(Wait::Empty)
             }
             _ => {
-                let among = awaited.as_ref().map(|awaited| awaited.units.as_slice());
+                let among = held.as_ref().map(|held| held.claimable.as_slice());
                 let (claimed, held_elsewhere_until) =
                     take_next(setup, &kind, (too_long, among), now)?;
                 if let Some(until) = held_elsewhere_until {
@@ -673,8 +671,8 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 Err(_) => give_back(setup),
             }
         }
-        if let (Err(_), Some(awaited)) = (&claimed, &awaited) {
-            if waits_out_the_hold(setup, &awaited.held, mode) {
+        if let (Err(_), Some(held)) = (&claimed, &held) {
+            if waits_out_the_hold(setup, &held.holds, mode) {
                 continue;
             }
             return Ok(settled);
@@ -792,17 +790,42 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
     }
 }
 
-struct Awaited {
-    held: ClaimsHeld,
-    units: Vec<UnitId>,
+struct UnderAHold {
+    holds: ClaimHolds,
+    claimable: Vec<UnitId>,
 }
 
-fn waits_out_the_hold(setup: &mut Setup<'_>, held: &ClaimsHeld, mode: Mode) -> bool {
+fn claimable_under_a_hold(
+    setup: &mut Setup<'_>,
+    now: Timestamp,
+) -> Result<Option<UnderAHold>, Error> {
+    let open_run = tracker::Runs::new(setup.store).open_run()?;
+    let holds = claim_holds(&setup.state_dir, open_run.map(|run| run.id), now);
+    if !holds.any() {
+        return Ok(None);
+    }
+    let tracker = Tracker::new(setup.store);
+    let mut claimable = tracker.claimable(now)?;
+    if holds.by_up.is_some() {
+        let awaited = tracker.queued_for_work_in_flight(now)?;
+        claimable.retain(|unit| awaited.contains(unit));
+    }
+    if holds.by_hand.is_some() {
+        let started = tracker.queued_and_started_before(now)?;
+        claimable.retain(|unit| started.contains(unit));
+    }
+    Ok(Some(UnderAHold {
+        holds,
+        claimable: claimable.into_iter().collect(),
+    }))
+}
+
+fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> bool {
     tracing::info!(
         name: "lane.claims_held",
         holder = setup.settings.holder,
-        why = held.why,
-        until = %held.until,
+        why = holds.why(),
+        until = holds.until(),
         "lane.claims_held"
     );
     let wait = match mode {

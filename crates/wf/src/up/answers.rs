@@ -232,6 +232,47 @@ impl Render for Resized {
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
+pub struct Held(pub lane::HeldByHand);
+
+impl Render for Held {
+    fn human(&self) -> String {
+        format!(
+            "lanes of run {} claim nothing new {}. What is started goes on and lands",
+            self.0.run,
+            until_go_on(&self.0)
+        )
+    }
+}
+
+pub fn until_go_on(held: &lane::HeldByHand) -> String {
+    held.until.map_or_else(
+        || String::from("until go-on"),
+        |until| format!("until {}, or go-on before that", local_time(until)),
+    )
+}
+
+#[derive(Debug, Serialize)]
+pub struct GoneOn {
+    pub ended: lane::HeldByHand,
+    pub still_held: Option<lane::ClaimsHeld>,
+}
+
+impl Render for GoneOn {
+    fn human(&self) -> String {
+        let run = self.ended.run;
+        match &self.still_held {
+            Some(held) => format!(
+                "the hold set by hand on run {run} is over, but its lanes claim nothing new until {} at the latest: {}",
+                local_time(held.until),
+                held.why
+            ),
+            None => format!("lanes of run {run} claim again"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
 pub struct Granted(pub tracker::Grant);
 
 impl Render for Granted {

@@ -2271,6 +2271,7 @@ fn Tracker::put_back_on_broken_base(&mut self, UnitId, CandidateId, &str, &str, 
 fn Tracker::put_back_with_cause(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::question(&self, &QuestionRef) -> Result<(tracker::types::Question, Vec<Unit>), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::questions(&self) -> Result<Vec<tracker::types::Question>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::queued_and_started_before(&self, jiff::Timestamp) -> Result<std::collections::BTreeSet<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::queued_for_work_in_flight(&self, jiff::Timestamp) -> Result<Vec<UnitId>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::queued_unfenced(&self, &str, jiff::Timestamp) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::recall(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -5186,6 +5187,7 @@ variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
+variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
 variant lane::error::Error::NotMayRun {}
 variant lane::error::Error::NotMayStart {}

@@ -316,6 +316,13 @@ impl<'a> Page<'a> {
             )),
             None => html.quiet("No run is open"),
         };
+        if let Some(held) = &status.held_by_hand {
+            let ends = held
+                .until
+                .map_or_else(|| String::from("go-on"), |until| self.at(until));
+            html.quiet(&format!("{} holds new claims until {ends}", held.by));
+            self.said(html, super::why_held(held));
+        }
         if let Some(held) = &status.claims_held {
             html.quiet(&format!(
                 "Lanes take nothing new until {} at the latest",

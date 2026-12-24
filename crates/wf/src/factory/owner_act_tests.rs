@@ -12,7 +12,7 @@ use tracker::{
 };
 
 use super::Factory;
-use super::run_changes::{grant, resize};
+use super::run_changes::{go_on, grant, hold, resize};
 use crate::cli::{FactoryCli, FactoryCommand};
 use crate::commands::open_store;
 use crate::output::Output;
@@ -57,6 +57,8 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::Up => &["up", "--lanes", "4", "--until", "2027-02-01T00:00:00Z"],
         OwnerAction::MoveBack => &["up", "--back"],
         OwnerAction::Down => &["down"],
+        OwnerAction::Hold => &["hold", "--for", "1h"],
+        OwnerAction::GoOn => &["go-on"],
         OwnerAction::StartGoalLane => &[
             "goal-lane",
             "start",
@@ -131,6 +133,11 @@ fn stood(action: OwnerAction) -> Value {
         OwnerAction::MoveBack => run(2, "none"),
         OwnerAction::Up => run(4, "2027-02-01T00:00:00Z"),
         OwnerAction::Down => run(2, &now().to_string()),
+        OwnerAction::Hold => {
+            let until = now() + SignedDuration::from_hours(1);
+            json!({"run": 1, "hold_until_after": until.to_string()})
+        }
+        OwnerAction::GoOn => json!({"run": 1, "hold_until_before": "go-on"}),
         OwnerAction::StartGoalLane => goal_lane(None, "under 1475", Some(1912.0)),
         OwnerAction::SetLaneGoal => goal_lane(Some("under 1475"), "under 900", None),
         OwnerAction::ReadLaneGoal => goal_lane(Some("under 1475"), "under 1475", Some(1475.0)),
@@ -182,6 +189,10 @@ fn prepare(state_dir: &Path, action: OwnerAction) {
         runs.acting(&Acting::new("overseer-1", "a guess").unwrap())
             .start_goal_lane(&first, now())
             .unwrap();
+    }
+    if action == OwnerAction::GoOn {
+        let acting = Acting::new("overseer-1", "a game").unwrap();
+        lane::hold_by_hand(state_dir, run, &acting, None, now()).unwrap();
     }
     let mut tracker = Tracker::new(&mut store);
     let id = tracker.add("say hello", "", "unit", now()).unwrap();
@@ -285,6 +296,8 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
         FactoryCommand::Resize { run, from, to, .. } => {
             resize(*run, (*from, *to), &acting, &state_dir, &now, out)?
         }
+        FactoryCommand::Hold(args) => hold(args, &acting, &state_dir, &now, out)?,
+        FactoryCommand::GoOn { .. } => go_on(&acting, &state_dir, &now, out)?,
         FactoryCommand::GoalLane(command) => {
             factory.goal_lane(command, &acting, &state_dir, &now, out)?
         }
@@ -342,10 +355,11 @@ fn logged(dir: &Path, words: &[&str]) -> (anyhow::Result<()>, Vec<Value>) {
 fn everything(dir: &Path) -> String {
     let mut store = open_store(&dir.join("state"), now()).unwrap();
     let run = Runs::new(&mut store).open_run().unwrap();
+    let holds = lane::claim_holds(&dir.join("state"), run.as_ref().map(|run| run.id), now());
     let settings = Runs::new(&mut store).settings().unwrap();
     let tracker = Tracker::new(&mut store);
     format!(
-        "{run:?} {settings:?} {:?} {:?} {}",
+        "{run:?} {holds:?} {settings:?} {:?} {:?} {}",
         tracker.show(UnitId(1)).unwrap(),
         tracker.questions().unwrap(),
         std::fs::read_to_string(machine_file(&dir.join("state"))).unwrap()
