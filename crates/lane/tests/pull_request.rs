@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod, MergedFiles, Merges, Mode,
-    OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo, Resolver, ReviewAsk,
-    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled, StackLander, StackRound,
-    Stop, Submitted, ToGate, WordsFrom,
+    BEING_CHECKED_REFS, BaseMoved, Between, Clock, Cx, FIX_HEADING, Gated, Gh, MergeMethod,
+    MergedFiles, Merges, Mode, OWNER_PR_PROBE, Outcome, PR_PROBE, Programs, PullRequest, Repo,
+    Resolver, ReviewAsk, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STACK_LANDER_STATUS, Settled,
+    StackLander, StackRound, Stop, Submitted, ToGate, WordsFrom,
 };
 use machines::unit::State;
 use os::Observed;
@@ -1913,7 +1913,10 @@ fn findings_after_a_conflict_still_use_up_the_fix_rounds() {
     harness.plan(SessionPlan::done("hello, world"));
     for round in 1..=3 {
         harness.plan(SessionPlan::done("merged, but wrong"));
-        harness.plan(SessionPlan::writes("notes.txt", &format!("fix {round}")));
+        harness.plan(SessionPlan {
+            writes: vec![(String::from("notes.txt"), format!("fix {round}"))],
+            ..SessionPlan::done("hello, world")
+        });
     }
     harness.plan(SessionPlan::done("merged, but wrong"));
     let settled = lane.work(Mode::UntilEmpty);
@@ -2491,6 +2494,301 @@ fn a_head_the_harness_pushed_that_fails_the_gate_runs_a_fix_session_with_the_fai
         waits_on(&harness, id),
         on_pull_request(&harness, id, PR_PROBE, 1, &head)
     );
+}
+
+const FROM_MAIN: &str = "other.txt";
+const FAILED_WITHOUT_FAULT: &str = "pull_request.gate_failed_without_fault";
+const CHANGED_NOTHING: &str = "pull_request.fix_changed_nothing";
+
+fn fails_first_beside(harness: &Harness, gh: &FakeGh, check: &str, file: &'static str, runs: u32) {
+    let mergeable = gh.pr(1).join("mergeable");
+    let failed = AtomicU32::new(0);
+    harness.check_does(check, move |spec| {
+        let _ = std::fs::remove_file(&mergeable);
+        let fails = spec.dir.join(file).exists()
+            && failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < runs;
+        std::fs::write(&spec.output, "systemd-run did not answer in 5 seconds\n").unwrap();
+        vec![support::exited(i32::from(fails))]
+    });
+}
+
+fn tells_apart(
+    capture: &support::Capture,
+    failed_without_fault: &[&str],
+    changed_nothing: &[&str],
+) {
+    let heads = |name: &str| -> Vec<String> {
+        let events = capture.named(name);
+        events.iter().map(|event| event["head"].clone()).collect()
+    };
+    assert_eq!(heads(FAILED_WITHOUT_FAULT), failed_without_fault);
+    assert_eq!(heads(CHANGED_NOTHING), changed_nothing);
+}
+
+fn leaves_it_be() -> SessionPlan {
+    SessionPlan::says(Submitted::Done, "the machine was busy, the work is right")
+}
+
+fn holds_the_base(harness: &Harness, head: &str) {
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", "main", head],
+    );
+}
+
+#[test]
+fn a_pushed_merge_of_the_base_the_gate_failed_by_chance_lands_when_the_session_leaves_it_be() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let pushed = records_pushed_heads(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    fails_first_beside(&harness, &gh, NO_BREAKS, FROM_MAIN, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head_of(1);
+    support::push_elsewhere(&harness.origin, FROM_MAIN, "from main");
+    says_conflicting(&gh, 1);
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    let capture = support::Capture::default();
+    support::captured_by(&capture, || lane.work(Mode::Once));
+    let head = gh.head_of(1);
+    holds_the_base(&harness, &head);
+    assert_eq!(heads_in(&pushed), [opened, head.clone()]);
+    assert_eq!(gated(&harness, NO_BREAKS), [head.clone(), head.clone()]);
+    assert_eq!(
+        waits_on(&harness, id),
+        on_pull_request(&harness, id, PR_PROBE, 1, &head)
+    );
+    gh.checks_on_head(1, PASSED_TEST);
+    harness.clock.advance(EVERY);
+    let settled = support::captured_by(&capture, || lane.work(Mode::UntilEmpty));
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(landed_files(&settled), Some(MergedFiles::SameAsGated));
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    tells_apart(&capture, &[&head], &[]);
+}
+
+#[test]
+fn a_resolved_conflict_the_gate_failed_by_chance_is_reviewed_and_pushed_when_the_session_leaves_it_be()
+ {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: gated_by_chance_and_reviewed,
+        ..Lane::new(&harness, &gh)
+    };
+    let pushed = records_pushed_heads(&harness, &gh);
+    fails_first_beside(&harness, &gh, NO_BREAKS, FROM_MAIN, 1);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head_of(1);
+    support::push_elsewhere(&harness.origin, FROM_MAIN, "from main");
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    let base = support::remote_head(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(leaves_it_be());
+    harness.plan(SessionPlan::says(Submitted::Pass, "both sides are kept"));
+    harness.clock.advance(EVERY);
+    let (settled, capture) = support::captured(|| lane.work(Mode::UntilEmpty));
+    landed_alone(&harness, &gh, id, &settled);
+    let reviewed = reviewed_commits(&harness);
+    let [merge] = &reviewed[..] else {
+        panic!("{reviewed:?}");
+    };
+    assert_eq!(heads_in(&pushed), [opened, merge.clone()]);
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", &base, merge],
+    );
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+    assert_eq!(effects(&harness, "pull_request_sync"), 1);
+    tells_apart(&capture, &[merge], &[]);
+}
+
+#[test]
+fn a_session_that_changes_nothing_while_the_gate_still_fails_leaves_the_unit_stuck() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    fails_first_beside(&harness, &gh, NO_BREAKS, FROM_MAIN, u32::MAX);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, FROM_MAIN, "from main");
+    says_conflicting(&gh, 1);
+    for _ in 1..=3 {
+        harness.plan(leaves_it_be());
+    }
+    harness.clock.advance(EVERY);
+    let (settled, capture) = support::captured(|| lane.work(Mode::Once));
+    assert!(
+        why_it_cannot(&settled).contains("still needs fixing after 3 rounds"),
+        "{settled:?}"
+    );
+    assert_eq!(stuck_on(&harness, id), Cause::FixRounds);
+    tells_apart(&capture, &[], &[]);
+}
+
+fn asks_for_changes(gh: &FakeGh) {
+    let head = gh.head_of(1);
+    std::fs::write(
+        gh.pr(1).join("reviews"),
+        format!(
+            r#"[{{"author":{{"login":"owner"}},"body":"add notes","state":"CHANGES_REQUESTED","commit":{{"oid":"{head}"}}}}]"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_what_the_host_says_against_the_head() {
+    let fails_its_check = |gh: &FakeGh| gh.checks_on_head(1, FAILED_TEST);
+    let stands: [&dyn Fn(&FakeGh); 2] = [&asks_for_changes, &fails_its_check];
+    for stands_against in stands {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let lane = Lane::new(&harness, &gh);
+        let id = add(&harness, "factory-gated");
+        fails_first_beside(&harness, &gh, NO_BREAKS, GREETING, 1);
+        harness.plan(SessionPlan::done("hello, world"));
+        lane.work(Mode::Once);
+        let opened = gh.head_of(1);
+        stands_against(&gh);
+        harness.plan(leaves_it_be());
+        harness.plan(leaves_it_be());
+        harness.clock.advance(EVERY);
+        let (settled, capture) = support::captured(|| lane.work(Mode::Once));
+        assert!(
+            why_it_cannot(&settled).contains("changed nothing, so GitHub would say the same again"),
+            "{settled:?}"
+        );
+        assert_eq!(gated(&harness, NO_BREAKS), [opened.clone(), opened.clone()]);
+        assert_eq!(unit(&harness, id).state, State::Stuck);
+        assert_eq!(gh.head_of(1), opened);
+        tells_apart(&capture, &[], &[&opened]);
+    }
+}
+
+const NOTES: &str = "notes.txt";
+
+fn the_owner_commits_other_notes(harness: &Harness, gh: &FakeGh) -> PathBuf {
+    let owners = the_owner_commits_on_the_branch(harness, gh);
+    std::fs::write(owners.join(NOTES), "the owner's notes").unwrap();
+    support::git(&owners, &["add", "-A"]);
+    support::git(&owners, &["commit", "-q", "-m", "the owner's notes"]);
+    owners
+}
+
+fn stays_stuck_on_the_pushed_head(
+    harness: &Harness,
+    gh: &FakeGh,
+    id: UnitId,
+    lane: &Lane<'_>,
+    pushed: &str,
+) {
+    harness.plan(leaves_it_be());
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    let (settled, capture) = support::captured(|| lane.work(Mode::Once));
+    assert!(
+        why_it_cannot(&settled).contains("changed nothing, so GitHub would say the same again"),
+        "{settled:?}"
+    );
+    let starts = starts_of(harness, "claude");
+    let [.., told_to_make_it_again, told_of_the_gate] = &starts[..] else {
+        panic!("{starts:?}");
+    };
+    assert!(prompt_of(told_to_make_it_again).contains(lane::PUSH_CONFLICT_FINDINGS));
+    assert!(prompt_of(told_of_the_gate).contains("systemd-run did not answer"));
+    let gated = gated(harness, NO_BREAKS);
+    assert!(gated.ends_with(&[pushed.to_owned(), pushed.to_owned()]));
+    assert_eq!(unit(harness, id).state, State::Stuck);
+    assert_eq!(gh.head_of(1), pushed);
+    tells_apart(&capture, &[], &[pushed]);
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_a_fix_to_make_again_after_a_push_conflicted_with_it()
+{
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    asks_for_changes(&gh);
+    let owners = the_owner_commits_other_notes(&harness, &gh);
+    let pushed = support::git(&owners, &["rev-parse", "HEAD"]);
+    let branch = gh.branch_of(1);
+    let runs = AtomicU32::new(0);
+    harness.check_does(NO_BREAKS, move |spec| {
+        let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if run == 0 {
+            support::git(&owners, &["push", "-q", "origin", &branch]);
+        }
+        std::fs::write(&spec.output, "systemd-run did not answer in 5 seconds\n").unwrap();
+        vec![support::exited(i32::from(run == 1))]
+    });
+    harness.plan(SessionPlan::writes(NOTES, "the unit's notes"));
+    stays_stuck_on_the_pushed_head(&harness, &gh, id, &lane, &pushed);
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_a_change_to_make_again_when_the_next_attempt_opens() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    fails_first_beside(&harness, &gh, NO_BREAKS, NOTES, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    gh.checks_on_head(1, FAILED_TEST);
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    let owners = the_owner_commits_other_notes(&harness, &gh);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch_of(1)]);
+    let pushed = gh.head_of(1);
+    Tracker::new(&mut harness.store())
+        .requeue(id, "try again", harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan {
+        writes: vec![(String::from(NOTES), String::from("the unit's notes"))],
+        ..SessionPlan::done("hello, world")
+    });
+    stays_stuck_on_the_pushed_head(&harness, &gh, id, &lane, &pushed);
+}
+
+#[test]
+fn a_gate_that_failed_by_chance_does_not_lift_a_finding_when_the_branch_moved_before_the_fix() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let id = add(&harness, "factory-gated");
+    fails_first_beside(&harness, &gh, NO_BREAKS, NOTES, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    asks_for_changes(&gh);
+    lane.ask_github();
+    let owners = the_owner_commits_other_notes(&harness, &gh);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch_of(1)]);
+    let pushed = gh.head_of(1);
+    harness.plan(leaves_it_be());
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    let (settled, capture) = support::captured(|| lane.work(Mode::Once));
+    assert!(
+        why_it_cannot(&settled).contains("changed nothing, so GitHub would say the same again"),
+        "{settled:?}"
+    );
+    assert_eq!(gated(&harness, NO_BREAKS), [pushed.clone(), pushed.clone()]);
+    assert_eq!(unit(&harness, id).state, State::Stuck);
+    tells_apart(&capture, &[], &[&pushed]);
 }
 
 #[test]
@@ -3963,6 +4261,44 @@ fn a_fix_an_older_build_was_killed_in_lands_in_the_same_attempt_reviewed_unless_
 
 #[test]
 fn a_fix_session_an_older_build_started_for_a_failed_post_replays_in_the_same_attempt() {
+    for started_over_from_the_branch in [false, true] {
+        replays_a_fix_session_started_for_a_failed_post(started_over_from_the_branch);
+    }
+}
+
+fn as_a_build_that_dropped_a_failed_fix_journaled_it(harness: &Harness) {
+    let sql = harness.sql();
+    let (last_session, last_seq): (i64, i64) = sql
+        .query_row(
+            "SELECT (SELECT max(seq) FROM effect WHERE kind = 'session'), max(seq) FROM effect",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    for seq in (last_session..=last_seq).rev() {
+        sql.execute("UPDATE effect SET seq = seq + 1 WHERE seq = ?1", [seq])
+            .unwrap();
+    }
+    let copied = sql
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+             SELECT unit, attempt, ?1, kind, input, started_at
+             FROM effect WHERE kind = 'pull_request_sync'",
+            [last_session],
+        )
+        .unwrap();
+    assert_eq!(copied, 1);
+    sql.execute(
+        "UPDATE effect SET (result, ended_at) = (
+             SELECT result, ended_at FROM effect
+             WHERE kind = 'pull_request_sync' AND ended_at IS NOT NULL)
+         WHERE seq = ?1",
+        [last_session],
+    )
+    .unwrap();
+}
+
+fn replays_a_fix_session_started_for_a_failed_post(started_over_from_the_branch: bool) {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);
     posting_fails_the_first(&harness, 1);
@@ -3980,7 +4316,11 @@ fn a_fix_session_an_older_build_started_for_a_failed_post_replays_in_the_same_at
         matches!(settled[0].ended, Err(Stop::Suspended { .. })),
         "{settled:?}"
     );
-    assert_eq!(effects(&harness, "pull_request_sync"), 2);
+    if started_over_from_the_branch {
+        as_a_build_that_dropped_a_failed_fix_journaled_it(&harness);
+    }
+    let syncs = effects(&harness, "pull_request_sync");
+    assert_eq!(syncs, 1 + i64::from(started_over_from_the_branch));
     let sessions = starts_of(&harness, "claude").len();
     harness.clock.advance(EVERY);
     let after = Lane {
@@ -3991,6 +4331,8 @@ fn a_fix_session_an_older_build_started_for_a_failed_post_replays_in_the_same_at
     let settled = after.work(Mode::UntilEmpty);
     landed_alone(&harness, &gh, id, &settled);
     assert_eq!(starts_of(&harness, "claude").len(), sessions);
+    assert_eq!(effects(&harness, "pull_request_sync"), syncs);
+    assert_eq!(unit(&harness, id).attempt, 1);
     assert_eq!(support::remote_file(&harness, "notes.txt"), "fixed again");
 }
 
@@ -4539,6 +4881,36 @@ fn a_sent_back_pull_request_the_base_alone_repairs_is_pushed_with_no_review() {
     waits_for_the_stack_lander(&harness, &gh, id);
 }
 
+#[test]
+fn a_sent_back_pull_request_whose_merge_failed_the_gate_by_chance_is_pushed_with_the_base_in_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    stacks(&harness, &gh);
+    let lane = Lane {
+        owner_program: stacked_and_reviewed,
+        ..Lane::new(&harness, &gh)
+    };
+    let id = add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    let opened = gh.head_of(1);
+    passes_the_gate(&gh);
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello");
+    assert_eq!(stack_lander_round(&harness, &gh).sent_back, [1]);
+    support::push_elsewhere(&harness.origin, EXPECTED, "hello, world");
+    fails_first_beside(&harness, &gh, EXPECTS, EXPECTED, 1);
+    harness.plan(leaves_it_be());
+    harness.plan(leaves_it_be());
+    harness.clock.advance(EVERY);
+    let (_, capture) = support::captured(|| lane.work(Mode::Once));
+    let head = gh.head_of(1);
+    assert_ne!(head, opened);
+    holds_the_base(&harness, &head);
+    assert_eq!(effects(&harness, "review"), 0);
+    waits_for_the_stack_lander(&harness, &gh, id);
+    tells_apart(&capture, &[&head], &[]);
+}
+
 const BY_KEEPER: &str =
     r#""author":{"login":"KEEPER","__typename":"User"},"editor":null,"lastEditedAt":null"#;
 const BY_STRANGER: &str =
@@ -4824,6 +5196,177 @@ fn a_pull_request_that_conflicts_after_a_stack_landed_goes_to_its_session() {
     stack_lander_round(&harness, &gh);
     lands_where_the_stack_did(&harness, &gh, &lane, id);
     assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+}
+
+fn waits_with_a_conflict_the_stack_lander_can_settle<'h>(
+    harness: &'h Harness,
+    gh: &'h FakeGh,
+) -> (Lane<'h>, UnitId) {
+    stacks(harness, gh);
+    let lane = Lane {
+        owner_program: stacked,
+        ..Lane::new(harness, gh)
+    };
+    let id = add(harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::Once);
+    waits_for_the_stack_lander(harness, gh, id);
+    passes_the_gate(gh);
+    support::push_elsewhere(&harness.origin, GREETING, "hey");
+    std::fs::write(gh.pr(1).join("mergeable"), "UNKNOWN").unwrap();
+    (lane, id)
+}
+
+fn keeps_the_pull_requests_side(tree: &Path, files: &[String]) -> Result<(), String> {
+    for file in files {
+        support::git(tree, &["checkout", "--ours", "--", file]);
+        support::git(tree, &["add", "--", file]);
+    }
+    Ok(())
+}
+
+fn round_that_settles(
+    harness: &Harness,
+    gh: &FakeGh,
+    gate: &mut dyn FnMut() -> Gated,
+) -> StackRound {
+    gh.notices_pushed_merges();
+    let settles = Resolver::new("greeting", [GREETING], keeps_the_pull_requests_side).unwrap();
+    StackLander::new(
+        gh.shared(),
+        Repo::new(&harness.root),
+        &harness.state_dir,
+        GATE_STATUS,
+    )
+    .resolve_with(vec![settles])
+    .round(&mut |_: &ToGate<'_>| Ok::<_, lane::Error>(gate()))
+    .unwrap()
+}
+
+fn still_waits_after_looking(harness: &Harness, lane: &Lane<'_>, id: UnitId) {
+    quiet_crashes();
+    let looks = Cell::new(0);
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        lane.work_with(Mode::Once, harness.clock.as_ref(), &|_| {
+            looks.set(looks.get() + 1);
+            if looks.get() > 3 {
+                std::panic::panic_any("the lane is ended while its unit waits");
+            }
+            Between::NothingDue
+        })
+        .map(|settled| settled.len())
+    }));
+    assert!(ended.is_err(), "the lane took the unit up: {ended:?}");
+    waits_and_started_no_other_session(harness, id);
+}
+
+fn waits_and_started_no_other_session(harness: &Harness, id: UnitId) {
+    assert_eq!(unit(harness, id).state, State::Waiting);
+    assert_eq!(starts_of(harness, "claude").len(), 1);
+}
+
+fn github_says_it_conflicts(gh: &FakeGh) {
+    std::fs::write(gh.pr(1).join("mergeable"), "CONFLICTING").unwrap();
+}
+
+#[test]
+fn a_conflict_settled_in_a_stack_lands_with_one_check_and_no_push_from_the_lane() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    let head = gh.head_of(1);
+    let mut gates = 0;
+    let round = round_that_settles(&harness, &gh, &mut || {
+        gates += 1;
+        github_says_it_conflicts(&gh);
+        still_waits_after_looking(&harness, &lane, id);
+        let why: String = harness
+            .sql()
+            .query_row(
+                "SELECT why FROM probe WHERE name = ?1",
+                [STACK_LANDER_PR_PROBE],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(why.contains("into a stack it is checking"), "{why}");
+        Gated::Passed
+    });
+    assert_eq!(round.landed[0].pull_requests, [1], "{round:?}");
+    assert_eq!((gates, gh.head_of(1)), (1, head));
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(support::remote_file(&harness, GREETING), "hello, world");
+}
+
+fn resumes_for_the_conflict(harness: &Harness, lane: &Lane<'_>) {
+    assert_eq!(starts_of(harness, "claude").len(), 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.clock.advance(EVERY);
+    lane.work(Mode::Once);
+    let starts = starts_of(harness, "claude");
+    assert_eq!(starts.len(), 2);
+    let prompt = prompt_of(starts.last().unwrap());
+    assert!(prompt.contains(lane::CONFLICT_FINDINGS), "{prompt}");
+    assert!(prompt.contains(GREETING), "{prompt}");
+}
+
+#[test]
+fn a_conflict_goes_to_the_lane_once_the_check_of_its_stack_ended_without_landing_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    round_that_settles(&harness, &gh, &mut || {
+        github_says_it_conflicts(&gh);
+        still_waits_after_looking(&harness, &lane, id);
+        Gated::Stopped {
+            why: String::from("its run is closed"),
+        }
+    });
+    resumes_for_the_conflict(&harness, &lane);
+}
+
+#[test]
+fn a_conflict_goes_to_the_lane_once_what_a_dead_stack_lander_said_has_run_out() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    quiet_crashes();
+    let died = catch_unwind(AssertUnwindSafe(|| {
+        round_that_settles(&harness, &gh, &mut || {
+            std::panic::panic_any("the machine died")
+        })
+    }));
+    assert!(died.is_err());
+    github_says_it_conflicts(&gh);
+    still_waits_after_looking(&harness, &lane, id);
+    let of_origin = |args: &[&str]| support::git(&harness.origin, args);
+    let said = of_origin(&["for-each-ref", "--format=%(refname)", BEING_CHECKED_REFS]);
+    of_origin(&["update-ref", "-d", &said]);
+    let (head, _) = said.rsplit_once('/').unwrap();
+    of_origin(&["update-ref", &format!("{head}/1"), &gh.head_of(1)]);
+    resumes_for_the_conflict(&harness, &lane);
+}
+
+#[test]
+fn a_unit_told_of_a_conflict_before_its_stack_was_checked_waits_for_that_check() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let (lane, id) = waits_with_a_conflict_the_stack_lander_can_settle(&harness, &gh);
+    github_says_it_conflicts(&gh);
+    harness.clock.advance(EVERY);
+    lane.ask_github();
+    std::fs::write(gh.pr(1).join("mergeable"), "UNKNOWN").unwrap();
+    let head = gh.head_of(1);
+    round_that_settles(&harness, &gh, &mut || {
+        github_says_it_conflicts(&gh);
+        lane.work(Mode::Once);
+        waits_and_started_no_other_session(&harness, id);
+        still_waits_after_looking(&harness, &lane, id);
+        Gated::Passed
+    });
+    assert_eq!(gh.head_of(1), head);
+    lands_where_the_stack_did(&harness, &gh, &lane, id);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
 }
 
 fn on_the_build_before_stacks<'h>(harness: &'h Harness, gh: &'h FakeGh) -> Lane<'h> {
