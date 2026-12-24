@@ -774,6 +774,7 @@ field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
 field jobs::types::Room::slots: Vec<jobs::types::Slot>
 field jobs::types::Room::unseen: Option<String>
+field jobs::types::Room::used_by_undeclared: u64
 field jobs::types::Slot::capacity: Option<u32>
 field jobs::types::Slot::held_by: Vec<os::name::JobName>
 field jobs::types::Slot::name: String
@@ -1097,6 +1098,7 @@ field os::JobSpec::sandbox: Option<os::Sandbox>
 field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
+field os::JobSpec::until_stopped: bool
 field os::Observed::Ended::0: os::End
 field os::Observed::Running::memory_in_use: Option<u64>
 field os::Observed::Running::pid: u32

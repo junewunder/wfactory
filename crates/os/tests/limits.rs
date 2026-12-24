@@ -186,6 +186,7 @@ fn a_hanging_systemd_run_is_an_unreachable_start() {
         memory_earlier_peak: None,
         memory_earlier_curve: None,
         launched_at: jiff::Timestamp::UNIX_EPOCH,
+        until_stopped: false,
         slots: Vec::new(),
         stop_timeout: Duration::from_secs(1),
         time_limit: None,

@@ -53,9 +53,12 @@ impl NoRoom {
             turn: self.lock_busy.is_some(),
             memory: self
                 .lacks_memory()
-                .or(self.lacks_memory_held_for_a_check())
+                .or(self
+                    .expected
+                    .as_ref()
+                    .filter(|_| self.waits_behind_memory_held_for_a_check()))
                 .map(|expected| expected.size),
-            memory_goes_to_a_merge_check: self.lacks_memory_held_for_a_check().is_some(),
+            memory_goes_to_a_merge_check: self.waits_behind_memory_held_for_a_check(),
             slots: self.slots_not_given(),
         }
     }
@@ -75,13 +78,15 @@ impl Display for Lacks {
                 "a reading of the jobs running on this machine",
             ));
         }
-        if let Some(memory) = self.memory {
-            let whose = if self.memory_goes_to_a_merge_check {
-                " beside what is held for a merge check"
-            } else {
-                ""
-            };
-            lacks.push(format!("{} of memory{whose}", bytes_in_words(memory)));
+        let whose = if self.memory_goes_to_a_merge_check {
+            " beside what is held for a merge check"
+        } else {
+            ""
+        };
+        match self.memory {
+            Some(memory) => lacks.push(format!("{} of memory{whose}", bytes_in_words(memory))),
+            None if self.memory_goes_to_a_merge_check => lacks.push(format!("memory{whose}")),
+            None => {}
         }
         lacks.extend(self.slots.iter().map(|slot| format!("the slot {slot}")));
         write!(f, "{}", lacks.join(", "))

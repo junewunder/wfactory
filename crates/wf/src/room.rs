@@ -643,6 +643,7 @@ mod tests {
                     (None, None, None),
                 ),
             ],
+            used_by_undeclared: 0,
             slots: vec![
                 Slot {
                     name: String::from("heavy"),
@@ -728,6 +729,7 @@ gpu    unset, admits all  -         0"#
             available: Memory::Known { bytes: 9 * GIB },
             reserve: 3 * GIB,
             promised: Vec::new(),
+            used_by_undeclared: 0,
             slots: Vec::new(),
             line: vec![Ticket {
                 merge_check: true,
@@ -787,6 +789,7 @@ gpu    unset, admits all  -         0"#
             promised: (1..=3)
                 .map(|id| Promise::of(&service(id), GIB, now, DEFAULT_MEMORY_SETTLE))
                 .collect(),
+            used_by_undeclared: 0,
             slots: Vec::new(),
             line: Vec::new(),
             unseen: None,

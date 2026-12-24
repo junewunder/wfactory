@@ -88,6 +88,7 @@ mod tests {
                 },
                 reserve: 0,
                 promised: Vec::new(),
+                used_by_undeclared: 0,
                 slots: Vec::new(),
                 line: Vec::new(),
                 unseen: None,

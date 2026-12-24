@@ -51,6 +51,11 @@ impl Display for HeldForACheck {
     }
 }
 
+pub(crate) fn any_memory_is_held(line: &[Ticket]) -> bool {
+    line.iter()
+        .any(|ticket| HeldForACheck::of(ticket).is_some())
+}
+
 fn state_of(held: Option<&MemoryHeld>) -> State {
     match held {
         Some(_) => State::Held,
@@ -112,11 +117,18 @@ impl Room {
             self.promised
                 .iter()
                 .map(|promise| promise.held.known().unwrap_or(promise.expected.size))
-                .fold(available, u64::saturating_add)
+                .fold(
+                    available.saturating_add(self.used_by_undeclared),
+                    u64::saturating_add,
+                )
                 .saturating_sub(self.reserve)
                 .saturating_sub(incoming.margin)
                 >= incoming.size
         })
+    }
+
+    pub(crate) fn holds_memory_for_a_check(&self) -> bool {
+        any_memory_is_held(&self.line)
     }
 
     pub fn memory_held_for_checks(&self) -> Vec<HeldForACheck> {

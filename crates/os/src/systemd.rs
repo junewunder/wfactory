@@ -709,6 +709,7 @@ mod tests {
             memory_earlier_peak: Some(300),
             memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
+            until_stopped: false,
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
@@ -786,6 +787,7 @@ mod tests {
             stop_timeout: Duration::from_secs(1),
             time_limit: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             sandbox: Some(Sandbox {
                 hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
                 writable: vec![PathBuf::from("/state/keyed/lane/tree")],

@@ -12,7 +12,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
-    Start(JobSpec),
+    Start(Box<JobSpec>),
     Observe(JobName),
     Stop(JobName),
     Forget(JobName, Option<Duration>),
@@ -233,7 +233,7 @@ impl Scripted {
         self.calls()
             .into_iter()
             .filter_map(|call| match call {
-                Call::Start(spec) => Some(spec),
+                Call::Start(spec) => Some(*spec),
                 _ => None,
             })
             .collect()
@@ -275,7 +275,7 @@ impl Os for Scripted {
         if let Some(happens) = before_start {
             happens(spec);
         }
-        let mut script = self.record(Call::Start(spec.clone()))?;
+        let mut script = self.record(Call::Start(Box::new(spec.clone())))?;
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
         }
@@ -483,7 +483,7 @@ impl Os for Scripted {
                 peak: script.peaks.get(&spec.name).copied(),
                 earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
                 earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
-                launched_at: spec.memory_needed.map(|_| spec.launched_at),
+                launched_at: spec.tells_when_launched().then_some(spec.launched_at),
             })
             .collect())
     }
@@ -527,6 +527,7 @@ mod tests {
             memory_earlier_peak: None,
             memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
             time_limit: None,

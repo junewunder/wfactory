@@ -226,10 +226,47 @@ fn turn(ticket: &Ticket) -> (bool, Timestamp) {
     (!ticket.merge_check, ticket.asked_at)
 }
 
+pub(crate) enum Size {
+    Declared(Expected),
+    OfEarlierRuns(Expected),
+    Unknown,
+}
+
+impl Size {
+    pub(crate) fn of(needed: Option<u64>, earlier_peak: Option<u64>) -> Size {
+        match (needed, earlier_peak) {
+            (Some(needed), _) => Size::Declared(Expected::incoming(needed, earlier_peak)),
+            (None, Some(peak)) => Size::OfEarlierRuns(Expected::of_earlier_runs(peak)),
+            (None, None) => Size::Unknown,
+        }
+    }
+
+    pub(crate) fn declared(&self) -> Option<&Expected> {
+        match self {
+            Size::Declared(expected) => Some(expected),
+            Size::OfEarlierRuns(_) | Size::Unknown => None,
+        }
+    }
+
+    pub(crate) fn expected(&self) -> Option<&Expected> {
+        match self {
+            Size::Declared(expected) | Size::OfEarlierRuns(expected) => Some(expected),
+            Size::Unknown => None,
+        }
+    }
+
+    fn is_known_to_fit(&self, room: &Room) -> bool {
+        self.expected()
+            .is_some_and(|expected| room.has_memory_for(expected))
+    }
+}
+
+fn size_of(ticket: &Ticket) -> Size {
+    Size::of(ticket.memory_needed, ticket.memory_earlier_peak)
+}
+
 pub(crate) fn expected_of(ticket: &Ticket) -> Option<Expected> {
-    ticket
-        .memory_needed
-        .map(|needed| Expected::incoming(needed, ticket.memory_earlier_peak))
+    size_of(ticket).declared().cloned()
 }
 
 pub(crate) fn still_in_line(
@@ -444,12 +481,7 @@ impl Room {
         }
     }
 
-    pub(crate) fn standing(
-        &self,
-        asking: &Asking,
-        expected: Option<&Expected>,
-        slots: &[String],
-    ) -> Standing {
+    pub(crate) fn standing(&self, asking: &Asking, size: &Size, slots: &[String]) -> Standing {
         let limited: Vec<&String> = slots.iter().filter(|slot| self.is_limited(slot)).collect();
         let ahead: Vec<&Ticket> = self
             .line
@@ -461,7 +493,9 @@ impl Room {
         let mut goes_first = Vec::new();
         let mut memory_held_for = Vec::new();
         for ticket in &ahead {
-            let can_start = after_them.would_admit(ticket);
+            let can_start = after_them.would_admit(ticket)
+                && (memory_held_for.is_empty()
+                    || size_of(ticket).is_known_to_fit(&beside_held_memory));
             let held = HeldForACheck::of(ticket);
             if held.is_some() {
                 after_them.hold_memory_for(ticket);
@@ -476,10 +510,14 @@ impl Room {
             }
             memory_held_for.extend(held);
         }
-        if self.refuses(expected, slots) || !after_them.refuses(expected, slots) {
+        let declared = size.declared();
+        let fits_beside_held_memory =
+            memory_held_for.is_empty() || size.is_known_to_fit(&beside_held_memory);
+        let waits_for_those_ahead = after_them.refuses(declared, slots) || !fits_beside_held_memory;
+        if self.refuses(declared, slots) || !waits_for_those_ahead {
             goes_first.clear();
             memory_held_for.clear();
-        } else if expected.is_none_or(|expected| beside_held_memory.has_memory_for(expected)) {
+        } else if fits_beside_held_memory {
             memory_held_for.clear();
         } else if after_them.full_slots(slots).is_empty() {
             goes_first.clear();

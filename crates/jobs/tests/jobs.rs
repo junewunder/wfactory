@@ -2134,6 +2134,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         available: gib(20),
         reserve: 3 * GIB,
         promised: vec![promise],
+        used_by_undeclared: 0,
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
@@ -2249,6 +2250,7 @@ fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not
         available: Memory::Known { bytes: 18 * GIB },
         reserve: 3 * GIB,
         promised: (1..=6).map(settled).collect(),
+        used_by_undeclared: 0,
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
@@ -2364,6 +2366,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
             using(4, 2 * GIB, 3590, None),
             using(5, 2 * GIB, 0, Some(&curve)),
         ],
+        used_by_undeclared: 0,
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
@@ -4017,6 +4020,7 @@ fn merge_check_needing(fixture: &Fixture, gib: u64) -> Request {
 
 struct SmallJobs<'f> {
     fixture: &'f Fixture,
+    declare_their_need: bool,
     running: Vec<(Job, i64)>,
     started: usize,
 }
@@ -4051,9 +4055,13 @@ impl SmallJobs<'_> {
     }
 
     fn one_more_asks(&mut self, factory: &mut Factory<'_>, second: i64) -> bool {
+        if self.leaves() < Self::EACH {
+            return false;
+        }
         let small = Request {
             command: vec![String::from("small"), second.to_string()],
-            ..self.fixture.needing(Self::EACH)
+            memory_needed: self.declare_their_need.then_some(Self::EACH * GIB),
+            ..self.fixture.request()
         };
         let Ok(job) = factory.launches(&small, second) else {
             return false;
@@ -4068,12 +4076,22 @@ impl SmallJobs<'_> {
 
 #[test]
 fn a_merge_check_starts_as_soon_as_the_running_jobs_leave_enough_though_small_ones_keep_coming() {
+    starts_as_soon_as_enough_is_left_though_small_jobs_keep_coming(true);
+}
+
+#[test]
+fn a_merge_check_starts_as_soon_though_the_small_jobs_that_keep_coming_declare_no_memory() {
+    starts_as_soon_as_enough_is_left_though_small_jobs_keep_coming(false);
+}
+
+fn starts_as_soon_as_enough_is_left_though_small_jobs_keep_coming(declare_their_need: bool) {
     let fixture = Fixture::new();
     let mut lanes = fixture.other_factory(&[]);
     let mut lander = fixture.factory(&[]);
     let merge = merge_check_needing(&fixture, 8);
     let mut small = SmallJobs {
         fixture: &fixture,
+        declare_their_need,
         running: Vec::new(),
         started: 0,
     };
@@ -4127,7 +4145,7 @@ fn a_merge_check_starts_as_soon_as_the_running_jobs_leave_enough_though_small_on
 #[test]
 fn what_is_free_beyond_what_a_merge_check_waits_for_is_still_given_out() {
     let fixture = Fixture::new();
-    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let mut factory = fixture.factory(&[]);
     fixture.os.set_available(gib(20));
     let running = factory.launches(&fixture.needing(10), 0).unwrap();
     let merge = merge_check_needing(&fixture, 8);
@@ -4142,9 +4160,6 @@ fn what_is_free_beyond_what_a_merge_check_waits_for_is_still_given_out() {
         refused.lacks().to_string(),
         "1.0 GiB of memory beside what is held for a merge check"
     );
-    factory
-        .launches(&fixture.taking(&["heavy"]), 3)
-        .expect("a job that names no memory takes none of what is held");
     fixture.ends(&running, 4);
     no_room(factory.launches(&fixture.needing(10), 5));
     factory.launches(&fixture.needing(9), 6).unwrap();
@@ -4170,6 +4185,139 @@ fn no_memory_is_held_for_a_merge_check_that_would_not_fit_with_every_job_ended()
 }
 
 #[test]
+fn memory_is_held_for_a_merge_check_that_fits_once_the_running_jobs_that_declare_none_end() {
+    let fixture = Fixture::new();
+    let mut lanes = fixture.other_factory(&[("heavy", 1)]);
+    let mut lander = fixture.factory(&[("heavy", 1)]);
+    fixture.os.set_available(gib(20));
+    for undeclared in [fixture.request(), fixture.taking(&["heavy"])] {
+        let running = lanes.launches(&undeclared, 0).unwrap();
+        fixture.os.set_held(&running.name, gib(6));
+    }
+    fixture.os.set_available(gib(8));
+    let (mut too_large, mut fits) = (WaitForRoom::new(), WaitForRoom::new());
+    no_room(lander.asks(&merge_check_needing(&fixture, 18), &mut too_large, 1));
+    assert_eq!(lander.room(2).memory_held_for_checks(), []);
+    no_room(lander.asks(&merge_check_needing(&fixture, 8), &mut fits, 3));
+    assert_eq!(lander.room(4).memory_held_for_checks().len(), 1);
+    no_room(lanes.launches(&fixture.needing(1), 5));
+}
+
+#[test]
+fn a_job_that_declares_no_memory_is_sized_by_its_earlier_run_while_memory_is_held_and_waits_without_one()
+ {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 4)]);
+    fixture.os.set_available(gib(24));
+    let undeclared = |program: &str| Request {
+        command: vec![program.to_owned()],
+        ..fixture.taking(&["heavy"])
+    };
+    let slotless = Request {
+        slots: Vec::new(),
+        ..undeclared("seen")
+    };
+    let seen = factory.launches(&undeclared("seen"), 0).unwrap();
+    fixture.os.set(
+        &seen.name,
+        Observed::Ended(End {
+            how: How::Exited { code: 0 },
+            ended_at: Some(at(1)),
+            memory_peak: Some(4 * GIB),
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    Jobs::new(&mut factory.store, &fixture.os)
+        .observe(seen.id, at(1))
+        .unwrap();
+    let running = factory.launches(&fixture.needing(20), 2).unwrap();
+    let merge = merge_check_needing(&fixture, 8);
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&merge, &mut wait, 3));
+
+    let refused = no_room(factory.launches(&slotless, 4));
+    assert_eq!(
+        refused.to_string(),
+        "no room: it declares no memory, and earlier runs of its command peaked at 4.0 GiB, and the next memory that comes free goes first to a merge check that waits for it: 8.0 GiB for [\"merge-check\"] in /work, since 2027-01-15 08:00:03 UTC"
+    );
+    assert_eq!(
+        refused.lacks().to_string(),
+        "4.0 GiB of memory beside what is held for a merge check"
+    );
+    for unseen in [fixture.request(), undeclared("unseen")] {
+        let refused = no_room(factory.launches(&unseen, 5));
+        assert!(
+            refused.to_string().starts_with(
+                "no room: it declares no memory, and no earlier run of its command tells how much it uses, and the next memory"
+            ),
+            "{refused}"
+        );
+        assert_eq!(
+            refused.lacks().to_string(),
+            "memory beside what is held for a merge check"
+        );
+    }
+
+    fixture.ends(&running, 6);
+    no_room(factory.launches(&undeclared("unseen"), 7));
+    let beside = factory.launches(&slotless, 8).unwrap();
+    assert_eq!(beside.spec.memory_needed, None, "it still declared none");
+    factory.launches(&undeclared("seen"), 8).unwrap();
+    assert_eq!(factory.room(8).held_for_others(), 8 * GIB);
+    no_room(factory.launches(&slotless, 9));
+    factory.asks(&merge, &mut wait, 10).unwrap();
+    factory.launches(&undeclared("unseen"), 11).unwrap();
+    factory.launches(&fixture.request(), 11).unwrap();
+}
+
+#[test]
+fn a_slot_kept_for_a_command_that_waits_behind_held_memory_goes_to_one_that_fits_beside_it() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    fixture.os.set_available(gib(20));
+    let heavy = fixture.taking(&["heavy"]);
+    let holder = factory.launches(&heavy, 0).unwrap();
+    let running = factory.launches(&fixture.needing(10), 0).unwrap();
+    let (mut merge, mut unseen) = (WaitForRoom::new(), WaitForRoom::new());
+    no_room(factory.asks(&merge_check_needing(&fixture, 8), &mut merge, 1));
+    no_room(factory.asks(&heavy, &mut unseen, 2));
+    fixture.ends(&holder, 3);
+    fixture.ends(&running, 3);
+    no_room(factory.asks(&heavy, &mut unseen, 4));
+    let sized = Request {
+        slots: heavy.slots.clone(),
+        ..fixture.needing(2)
+    };
+    factory.launches(&sized, 5).unwrap();
+}
+
+#[test]
+fn a_job_that_runs_until_stopped_starts_beside_held_memory_and_its_own_is_not_counted_on() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[]);
+    fixture.os.set_available(gib(20));
+    let lane = |factory: &mut Factory<'_>, second| {
+        Jobs::new(&mut factory.store, &fixture.os)
+            .launch_until_stopped(&fixture.request(), "keeper", at(second))
+            .unwrap()
+    };
+    let first = lane(&mut factory, 0);
+    fixture.os.set_held(&first.name, gib(12));
+    fixture.os.set_available(gib(8));
+    let merge = merge_check_needing(&fixture, 8);
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&merge, &mut wait, 1));
+    assert_eq!(factory.room(2).memory_held_for_checks(), []);
+    let check = factory.launches(&fixture.request(), 3).unwrap();
+    fixture.os.set_held(&check.name, gib(3));
+    no_room(factory.asks(&merge, &mut wait, 4));
+    assert_eq!(factory.room(5).memory_held_for_checks().len(), 1);
+    no_room(factory.launches(&fixture.request(), 6));
+    lane(&mut factory, 6);
+}
+
+#[test]
 fn a_merge_check_that_also_lacks_its_slot_holds_no_memory_until_the_slot_is_free() {
     let fixture = Fixture::new();
     let mut factory = fixture.factory(&[("heavy", 1)]);
@@ -4187,10 +4335,11 @@ fn a_merge_check_that_also_lacks_its_slot_holds_no_memory_until_the_slot_is_free
     fixture.ends(&holder, 3);
     no_room(factory.asks(&merge, &mut wait, 4));
     no_room(factory.launches(&fixture.needing(1), 5));
-    let retaken = factory.launches(&fixture.taking(&["heavy"]), 6).unwrap();
+    factory.policy = limits(&[("heavy", 0)]);
     no_room(factory.asks(&merge, &mut wait, 7));
-    factory.launches(&fixture.needing(1), 8).unwrap();
-    fixture.ends(&retaken, 9);
+    let small = factory.launches(&fixture.needing(1), 8).unwrap();
+    fixture.ends(&small, 9);
+    factory.policy = limits(&[("heavy", 1)]);
     fixture.ends(&running, 9);
     factory.asks(&merge, &mut wait, 10).unwrap();
 }

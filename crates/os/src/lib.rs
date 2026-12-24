@@ -111,6 +111,7 @@ pub struct JobSpec {
     pub slots: Vec<String>,
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
+    pub until_stopped: bool,
     pub sandbox: Option<Sandbox>,
 }
 
