@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
+mod page;
+
 const NO_SCOPES: Landers<'static> = Landers {
     branch: "main",
     scopes: None,

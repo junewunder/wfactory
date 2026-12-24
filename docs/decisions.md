@@ -1334,6 +1334,17 @@ A session that outlives its lane can still call that copy to submit or start its
 The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room.
 The keeper service still needs its copy after `down` for the next login.
 
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought, so additions need none.
+A new enum variant does, since a factory may match them all.
+A type wf hands out unexported counts too, but may move or gain members.
+Types are told apart by origin: several share a last name, and `?` needs a conversion from exactly one.
+The comparison is with the merge base, because a listing regenerated in the same change would hide a break.
+A note names each broken item, or it would excuse a second.
+No gate sees a rule changed behind the same signature: its author adds a note unasked.
+The number ends the version line: builds in use read what precedes it.
+
 ### Installing an older wf build does not take a migration back
 
 The older wf build refuses the store a newer one migrated, so only `up --back` returns to it, with the store kept at the move.
@@ -2064,3 +2075,16 @@ The questions and stuck units also change as the owner acts on them.
 So the summary is a file written at the end, and never worked out later from the store.
 When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none.
 An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.
+
+### The status page takes markup and text through two functions, and tells the browser to load nothing
+
+A title can come from an issue somebody else wrote, and the page opens in the owner's browser.
+Escaping at each place a title is shown fails at the one place that forgets.
+So the function for markup takes only `&'static str`, and everything read from the store has one way in, which escapes it.
+The page's content policy is a second guard: markup that got through all the same could still run or load nothing.
+
+### A page of titles leaves out a question's options and a stuck unit's cause
+
+`--titles-only` is for a page that goes where others can read it.
+An option says what would change, and a program names its causes, so both can tell what the title does not.
+The page keeps titles, ids, times, states and the names of lanes, steps, checks and faults.
