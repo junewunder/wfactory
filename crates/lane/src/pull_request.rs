@@ -10,7 +10,7 @@ use tracker::{
 };
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
-use crate::being_checked::is_being_checked;
+use crate::being_checked::is_in_hand;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
@@ -19,6 +19,7 @@ use crate::github::Backoff;
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
+use crate::stack_lander::{STACK_LANDER_STATUS, failed_onto};
 use crate::wait_on::Wait;
 use crate::words::WordsFrom;
 use crate::workspace::Workspace;
@@ -235,6 +236,7 @@ pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
 pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
 
 pub const CONFLICT_ROUNDS: u32 = 8;
+pub const MOVED_BASE_ROUNDS: u32 = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -363,21 +365,40 @@ pub struct FailedCheck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "pr", rename_all = "snake_case")]
 pub enum PrSaid {
-    Merged { commit: String },
-    Closed { comment: String },
-    Moved { head: String },
+    Merged {
+        commit: String,
+    },
+    Closed {
+        comment: String,
+    },
+    Moved {
+        head: String,
+    },
     Conflicts,
-    ChecksFailed { checks: Vec<FailedCheck> },
-    ChangesRequested { reviews: Vec<String> },
+    ChecksFailed {
+        checks: Vec<FailedCheck>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_base: Option<String>,
+    },
+    ChangesRequested {
+        reviews: Vec<String>,
+    },
     ChecksPassed,
     HoldsLostCommits,
 }
 
 impl PrSaid {
     fn fails_on_the_base(&self) -> bool {
-        matches!(self, PrSaid::ChecksFailed { checks } if checks
+        matches!(self, PrSaid::ChecksFailed { checks, .. } if checks
             .iter()
-            .any(|check| check.name == crate::stack_lander::STACK_LANDER_STATUS))
+            .any(|check| check.name == STACK_LANDER_STATUS))
+    }
+
+    fn moved_base(&self) -> Option<&str> {
+        match self {
+            PrSaid::ChecksFailed { moved_base, .. } => moved_base.as_deref(),
+            _ => None,
+        }
     }
 }
 
@@ -435,6 +456,7 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
                     link: check.link(),
                 })
                 .collect(),
+            moved_base: None,
         });
     }
     let asked_for_changes: Vec<String> = viewed
@@ -501,13 +523,17 @@ pub fn ask_github(
     let git = crate::git::Git::limited_to(gh.limit);
     let mut viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     let mut said = pr_said(&viewed, head, merges)?;
-    let settled_in_a_stack = said == Some(PrSaid::Conflicts)
+    let in_the_stack_landers_hand = said == Some(PrSaid::Conflicts)
         && merges == Merges::StackLander
-        && is_being_checked(&git, dir, repo, head, crate::github::now())
+        && is_in_hand(&git, dir, repo, head, crate::github::now())
             .map_err(|error| error.to_string())?;
-    if settled_in_a_stack {
+    if in_the_stack_landers_hand {
         viewed.mergeable.clear();
         said = pr_said(&viewed, head, merges)?;
+    }
+    if let Some(PrSaid::ChecksFailed { checks, moved_base }) = &mut said {
+        *moved_base = moved_base_it_failed_on(gh, &git, repo, number, head, checks)
+            .map_err(|error| error.to_string())?;
     }
     if said.is_none() {
         let lost = git
@@ -526,14 +552,60 @@ pub fn ask_github(
         Some(said) => serde_json::to_string(&said)
             .map(|detail| tracker::Probing::Met { detail })
             .map_err(|error| error.to_string()),
-        None if settled_in_a_stack => Ok(tracker::Probing::NotYet {
+        None if in_the_stack_landers_hand => Ok(tracker::Probing::NotYet {
             why: format!(
-                "GitHub says pull request #{number} conflicts, but the stack lander merged it into a stack it is checking"
+                "GitHub says pull request #{number} conflicts, but the stack lander has it in hand: it is in a stack being checked, or the stack lander settles its conflict"
             ),
         }),
         None => Ok(tracker::Probing::NotYet {
             why: not_yet(&viewed, number, merges),
         }),
+    }
+}
+
+fn moved_base_it_failed_on(
+    gh: &Gh,
+    git: &crate::git::Git,
+    repo: &Repo,
+    number: u64,
+    head: &str,
+    checks: &[FailedCheck],
+) -> Result<Option<String>, Error> {
+    let [
+        FailedCheck {
+            name,
+            link: Some(link),
+        },
+    ] = checks
+    else {
+        return Ok(None);
+    };
+    let Some(comment) = comment_of_link(link).filter(|_| name == STACK_LANDER_STATUS) else {
+        return Ok(None);
+    };
+    let dir = &repo.root;
+    let read = linked_comment(gh, dir, number, comment).and_then(|comment| {
+        let Some(base) = failed_onto(&comment, head, &repo.branch) else {
+            return Ok(None);
+        };
+        git.run(dir, &["fetch", "-q", &repo.remote])?;
+        Ok((!is_ancestor(git, dir, base, head)?).then(|| base.to_owned()))
+    });
+    match read {
+        Err(error)
+            if !error.says_nothing_about_the_work()
+                && !matches!(error, Error::SignedInUnknown { .. }) =>
+        {
+            tracing::warn!(
+                name: "pull_request.failed_base_unknown",
+                number,
+                head,
+                error = %error,
+                "pull_request.failed_base_unknown"
+            );
+            Ok(None)
+        }
+        read => read,
     }
 }
 
@@ -856,6 +928,10 @@ impl Cx<'_> {
         self.gates_fixes = Some(GatesFixes(Arc::new(choose)));
     }
 
+    pub fn limit_moved_base_rounds(&mut self, rounds: u32) {
+        self.moved_base_rounds = rounds;
+    }
+
     fn gate_of_the_fix(
         &mut self,
         workspace: &Workspace,
@@ -911,6 +987,7 @@ impl Cx<'_> {
         let mut merges = pull_request.merges;
         let mut fixes = 0;
         let mut conflicts = 0;
+        let mut moved_bases = 0;
         let mut undecided = 0;
         let mut rechecks = 0;
         let mut again = 0;
@@ -1083,6 +1160,33 @@ impl Cx<'_> {
                     ));
                 }
                 conflicts += 1;
+            } else if let Fix::Said(said) = &said
+                && let Some(base) = said.moved_base()
+            {
+                if moved_bases == self.moved_base_rounds {
+                    self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
+                    let found = self.findings(workspace, &opened, &head, said)?;
+                    return Ok(self.give_up(
+                        Cause::MovedBaseRounds,
+                        failed_on_each_moved_base(
+                            &opened.url,
+                            &self.repo.branch,
+                            moved_bases,
+                            &found,
+                        ),
+                    ));
+                }
+                moved_bases += 1;
+                tracing::info!(
+                    name: "pull_request.failed_on_a_moved_base",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    number = opened.number,
+                    head,
+                    base,
+                    round = moved_bases,
+                    "pull_request.failed_on_a_moved_base"
+                );
             } else {
                 if fixes == pull_request.rounds {
                     self.refuse_if_the_pull_request_brings_back(
@@ -1165,15 +1269,7 @@ impl Cx<'_> {
                 }
                 Fix::Said(PrSaid::Conflicts) => conflict_findings(&synced),
                 Fix::Said(said) => {
-                    let found: String = self.step(
-                        PULL_REQUEST_FINDINGS_STEP,
-                        &FindingsInput {
-                            number: opened.number,
-                            head: &head,
-                            said: &said,
-                        },
-                        |cx, _| cx.findings(workspace, &opened, &head, &said),
-                    )?;
+                    let found = self.findings(workspace, &opened, &head, &said)?;
                     match (fails_on_the_base, synced.conflicted.is_empty()) {
                         (false, _) => found,
                         (true, true) => format!("{STACK_FINDINGS}\n\n{found}"),
@@ -1188,6 +1284,10 @@ impl Cx<'_> {
             };
             let ask = Ask {
                 prompt: format!("{}\n\n{FIX_HEADING}\n\n{found}", pull_request.fix.prompt),
+                may_prove: match synced.conflicted.is_empty() {
+                    true => pull_request.fix.may_prove.clone(),
+                    false => Vec::new(),
+                },
                 ..pull_request.fix.clone()
             };
             let said = self.session_until_settled(workspace, &ask, pull_request.rounds)?;
@@ -1358,7 +1458,7 @@ impl Cx<'_> {
         Ok(self
             .next_step_kind()?
             .is_some_and(|kind| kind != REVIEW_STEP)
-            && self.next_later_input()?.is_none())
+            && !self.a_later_input_is_next()?)
     }
 
     fn gate_fix(
@@ -2046,7 +2146,7 @@ impl Cx<'_> {
         self.step(IN_A_STACK_STEP, &input, |cx, _| {
             let now = crate::github::now();
             let root = &cx.repo.root;
-            Ok(is_being_checked(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
+            Ok(is_in_hand(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
         })
     }
 
@@ -2111,6 +2211,23 @@ impl Cx<'_> {
     }
 
     fn findings(
+        &mut self,
+        workspace: &Workspace,
+        opened: &Opened,
+        head: &str,
+        said: &PrSaid,
+    ) -> Result<String, Stop> {
+        let input = FindingsInput {
+            number: opened.number,
+            head,
+            said,
+        };
+        self.step(PULL_REQUEST_FINDINGS_STEP, &input, |cx, _| {
+            cx.read_findings(workspace, opened, head, said)
+        })
+    }
+
+    fn read_findings(
         &self,
         workspace: &Workspace,
         opened: &Opened,
@@ -2120,7 +2237,7 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let dir = &workspace.path;
         Ok(match said {
-            PrSaid::ChecksFailed { checks } => checks
+            PrSaid::ChecksFailed { checks, .. } => checks
                 .iter()
                 .map(|check| {
                     let link = check.link.as_deref();
@@ -2274,6 +2391,12 @@ impl BaseSeen {
 pub fn base_kept_moving(url: &str, base: &str, rechecks: u32) -> String {
     format!(
         "{base} moved again before pull request {url} could merge, after the harness merged it in and gated the result {rechecks} times; requeue the unit once {base} is quieter, or raise the times in the factory's BaseMoved::Rechecks"
+    )
+}
+
+pub fn failed_on_each_moved_base(url: &str, base: &str, rounds: u32, found: &str) -> String {
+    format!(
+        "{base} kept moving under pull request {url}: after {rounds} repairs it failed once more together with what had landed since; requeue the unit once {base} is quieter, or raise the limit with cx.limit_moved_base_rounds. It failed last with:\n\n{found}"
     )
 }
 
@@ -2597,7 +2720,7 @@ mod tests {
             ..open("abc")
         };
         assert!(
-            matches!(said(&viewed, Merges::Factory), Some(PrSaid::ChecksFailed { checks }) if checks.len() == 1 && checks[0].name == "ci/legacy"),
+            matches!(said(&viewed, Merges::Factory), Some(PrSaid::ChecksFailed { checks, .. }) if checks.len() == 1 && checks[0].name == "ci/legacy"),
             "report only the failed check"
         );
     }
@@ -2619,7 +2742,7 @@ mod tests {
             status_check_rollup: vec![run(Some("FAILURE")), status("ERROR")],
             ..open("abc")
         };
-        let Some(PrSaid::ChecksFailed { checks }) = said(&viewed, Merges::Owner) else {
+        let Some(PrSaid::ChecksFailed { checks, .. }) = said(&viewed, Merges::Owner) else {
             unreachable!("{viewed:?}");
         };
         assert_eq!(checks[0].name, "test");

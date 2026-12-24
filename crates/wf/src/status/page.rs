@@ -512,6 +512,7 @@ impl<'a> Page<'a> {
             && queue.held_back.is_empty()
             && queue.held_elsewhere.is_empty()
             && queue.stale.is_empty()
+            && queue.exempt.is_empty()
         {
             html.markup("<p>Nothing is queued.</p>");
         }
@@ -568,6 +569,15 @@ impl<'a> Page<'a> {
             "Closed or no longer labelled on GitHub, so no lane takes it",
             &queue.stale,
             |html, line| self.issue(html, &line.key, &line.title, ""),
+        );
+        group(
+            html,
+            "Exempt from the factory's hold",
+            &queue.exempt,
+            |html, line| {
+                let title = line.exemption.title.as_deref().unwrap_or_default();
+                self.issue(html, &line.exemption.key, title, &line.said());
+            },
         );
         if !queue.unknown.is_empty() {
             html.quiet("This list may be wrong: not all it is made from could be read");

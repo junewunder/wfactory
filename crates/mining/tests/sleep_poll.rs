@@ -338,16 +338,18 @@ fn looks_at_a_job_still_running_are_told_apart_from_the_detour() {
                 "job.looked_in_on"
             );
         }
-        tracing::info!(
-            name: "check.tried",
-            unit = 1,
-            attempt = 1,
-            effect = 10,
-            check = "gate",
-            job = 7,
-            verdict = "running",
-            "check.tried"
-        );
+        for (job, verdict) in [(7, "running"), (8, "building")] {
+            tracing::info!(
+                name: "check.tried",
+                unit = 1,
+                attempt = 1,
+                effect = 10,
+                check = "gate",
+                job,
+                verdict,
+                "check.tried"
+            );
+        }
     });
     let found = found(state.path());
     let looks: Vec<_> = found
@@ -359,7 +361,8 @@ fn looks_at_a_job_still_running_are_told_apart_from_the_detour() {
         looks,
         [
             (5, LookedWith::Job, Some(1), 2),
-            (7, LookedWith::RunCheck, Some(1), 1)
+            (7, LookedWith::RunCheck, Some(1), 1),
+            (8, LookedWith::RunCheck, Some(1), 1)
         ]
     );
     assert_eq!(found.named(DETOUR), None);

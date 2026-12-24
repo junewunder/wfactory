@@ -78,7 +78,11 @@ impl Fingerprint {
             }
             Origin::Synthetic(synthetic) => synthetic.base_tree(root)?,
         };
-        let assignment_digest = digest_of_files(&assignment.files);
+        let files = digest_of_files(&assignment.files);
+        let assignment_digest = match manifest.referred() {
+            Some(referred) => digest_of(json!({ "gathered": files, "kept": referred.texts() })),
+            None => files,
+        };
         let given = digest_of(match manifest.synthetic().and_then(Synthetic::gate) {
             Some(gate) => json!({ "journaled": journaled(&assignment.given), "gate": gate }),
             None => journaled(&assignment.given),

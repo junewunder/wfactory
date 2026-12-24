@@ -123,6 +123,7 @@ impl Fixture {
             gate: None,
             world: &self.at("world"),
             recorded_answer,
+            kept: None,
             caller_env: BTreeMap::from([("PATH".into(), std::env::var_os("PATH").unwrap())]),
         })
     }

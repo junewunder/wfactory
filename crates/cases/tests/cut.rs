@@ -8,15 +8,21 @@ use cases::{
     ASSIGNMENT_DIR, CASES_DIR, Cut, CutCase, REPO_DIR, Split, Use, assigned_split, cut, materialize,
 };
 use jiff::{SignedDuration, Timestamp};
+use lane::Gh;
 use serde_json::{Value, json};
 use store::Store;
 use tracker::{Claim, HandOff, LanderTakes, NewUnit, PULL_REQUEST_LANDED_STEP, Tracker, UnitId};
 
+const GONE: &str = r#"{"data":{"repository":{"issueOrPullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","issueOrPullRequest"]}]}"#;
 const ID: &str = "greet-the-world";
 const KEY: &str = "github:o/r#7";
 const SIBLING: &str = "github:o/r#8";
 const PARENT: &str = "github:o/r#3";
 const TITLE: &str = "Greet \"the\" world";
+const TOOK_MS: i64 = 1_780_000_000_000;
+const BEFORE: &str = "2026-05-01T00:00:00Z";
+const AFTER: &str = "2026-07-01T00:00:00Z";
+const LATER: &str = "written after the take";
 const UNIT_TITLE: &str = "The title the unit was added with";
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -51,6 +57,7 @@ fn now() -> Timestamp {
 fn issue(parent: Option<u64>) -> Value {
     json!({
         "title": TITLE,
+        "url": "https://github.test/o/r/issues/7",
         "parent": parent.map(|number| json!({
             "id": "parent",
             "number": number,
@@ -98,6 +105,21 @@ impl Fixture {
         git(&root, &["commit", "-q", "-m", "Greet the world (#9)"]);
         let merged = git(&root, &["rev-parse", "HEAD"]);
         assert_ne!(merged, candidate);
+        let answers = dir.path().join("answers");
+        std::fs::create_dir(&answers).unwrap();
+        os::write_program(
+            dir.path().join("gh"),
+            format!(
+                r#"#!/bin/sh
+for asked; do :; done
+answer='{}'/"${{asked#number=}}"
+[ -f "$answer" ] || {{ echo '{GONE}'; echo 'gh: Could not resolve' >&2; exit 1; }}
+cat "$answer"
+"#,
+                answers.display()
+            ),
+        )
+        .unwrap();
         Fixture {
             _dir: dir,
             root,
@@ -106,6 +128,49 @@ impl Fixture {
             candidate,
             merged,
         }
+    }
+
+    fn gh(&self) -> Gh {
+        Gh {
+            program: self.root.with_file_name("gh"),
+            ..Gh::default()
+        }
+    }
+
+    fn github_has(&self, number: u64, more: &Value) {
+        let mut text = json!({
+            "__typename": "Issue",
+            "number": number,
+            "title": format!("Title of {number}"),
+            "body": format!("Body of {number}"),
+            "createdAt": BEFORE,
+            "repository": {"nameWithOwner": "o/r"},
+            "author": null,
+            "editor": null,
+            "lastEditedAt": null,
+            "userContentEdits": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+            "timelineItems": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+        });
+        for (field, value) in more.as_object().unwrap() {
+            text[field] = value.clone();
+        }
+        let answer = json!({"data": {"viewer": null, "repository": {"nameWithOwner": "o/r", "issueOrPullRequest": text}}});
+        let answers = self.root.with_file_name("answers");
+        std::fs::write(answers.join(number.to_string()), answer.to_string()).unwrap();
+    }
+
+    fn github_has_a_pull_request(&self, number: u64, more: &Value) {
+        let mut text = json!({
+            "__typename": "PullRequest",
+            "closedAt": AFTER,
+            "headRefName": "someones",
+            "mergeCommit": null,
+            "closingIssuesReferences": {"nodes": []},
+        });
+        for (field, value) in more.as_object().unwrap() {
+            text[field] = value.clone();
+        }
+        self.github_has(number, &text);
     }
 
     fn store(&self) -> Store {
@@ -137,12 +202,12 @@ impl Fixture {
         let sql = store.sql().unwrap();
         sql.execute(
             "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
-             SELECT ?1, ?2, count(*), ?3, ?4, 0 FROM effect WHERE unit = ?1 AND attempt = ?2",
-            rusqlite::params![unit.0, attempt, kind, input.to_string()],
+             SELECT ?1, ?2, count(*), ?3, ?4, ?5 FROM effect WHERE unit = ?1 AND attempt = ?2",
+            rusqlite::params![unit.0, attempt, kind, input.to_string(), TOOK_MS],
         )
         .unwrap();
         sql.execute(
-            "UPDATE effect SET result = ?1, ended_at = 1 WHERE id = ?2",
+            "UPDATE effect SET result = ?1, ended_at = started_at + 1 WHERE id = ?2",
             rusqlite::params![result.to_string(), sql.last_insert_rowid()],
         )
         .unwrap();
@@ -223,7 +288,7 @@ impl Fixture {
 
     fn cuts(&self, asked: &Cut<'_>) -> CutCase {
         let journal = std::fs::read(self.state_dir.join("state.db")).unwrap();
-        let made = cut(&self.root, &self.state_dir, asked).unwrap();
+        let made = cut(&self.root, &self.state_dir, &self.gh(), asked).unwrap();
         assert_eq!(
             std::fs::read(self.state_dir.join("state.db")).unwrap(),
             journal,
@@ -235,7 +300,7 @@ impl Fixture {
 
     fn refused(&self, asked: &Cut<'_>) -> String {
         let before = self.files();
-        let error = cut(&self.root, &self.state_dir, asked).unwrap_err();
+        let error = cut(&self.root, &self.state_dir, &self.gh(), asked).unwrap_err();
         assert_eq!(self.files(), before, "a refusal writes nothing");
         format!("{error:#}")
     }
@@ -280,7 +345,10 @@ fn a_unit_landed_by_pull_request_is_cut_at_its_merged_commit_and_materializes_un
         (String::from("landed"), fixture.merged.as_str().into()),
         (String::from("split"), assigned_split(PARENT).name().into()),
     ]);
-    assert_eq!(fixture.manifest(ID), expected);
+    let mut manifest = fixture.manifest(ID);
+    let referred = manifest.remove("referred").unwrap();
+    assert_eq!(referred["left_out"][0]["number"].as_integer(), Some(3));
+    assert_eq!(manifest, expected);
 
     let made = materialize(&fixture.root, &fixture.state_dir, ID, Use::Evaluation).unwrap();
     assert_eq!(made.title, TITLE);
@@ -496,6 +564,127 @@ fn a_landing_before_the_attempt_that_is_cut_is_not_its_answer() {
     assert_eq!((made.base, made.landed), (fixture.merged.clone(), None));
 }
 
+fn edited(newest: &Value, older: &str) -> Value {
+    json!({
+        "body": LATER,
+        "lastEditedAt": AFTER,
+        "userContentEdits": {"pageInfo": {"hasNextPage": false}, "nodes": [
+            {"editedAt": AFTER, "deletedAt": null, "diff": newest, "editor": null},
+            {"editedAt": BEFORE, "deletedAt": null, "diff": older, "editor": null},
+        ]},
+    })
+}
+
+#[test]
+fn a_cut_keeps_what_its_issue_refers_to_as_it_stood_and_leaves_out_what_came_after() {
+    let fixture = Fixture::new();
+    let claim = fixture.works(
+        KEY,
+        &json!({
+            "title": TITLE,
+            "url": "https://github.test/o/r/issues/7",
+            "body": "As #12, O/R#13 and #14 say; #7 is this one, other/r#5 is elsewhere. See #15, #16, #17 and https://github.test/o/r/pull/9.",
+            "comments": [{"body": "Also https://github.test/o/r/issues/18#issuecomment-1 and GH-20."}],
+            "parent": {"number": 3, "url": "https://github.test/o/r/issues/3"},
+            "blockedBy": {"nodes": [{"number": 19, "url": "https://github.test/o/r/issues/19"}]},
+        }),
+    );
+    fixture.lands_by_pull_request(&claim, &json!({"commit": fixture.merged}));
+    let closes_the_case = json!({"nodes": [{"number": 7, "repository": {"nameWithOwner": "o/r"}}]});
+    fixture.github_has(3, &json!({}));
+    fixture.github_has(
+        12,
+        &json!({"comments": {"nodes": [{"createdAt": AFTER, "body": LATER}]}}),
+    );
+    let mut renamed = edited(&json!(LATER), "The earlier body\nof 13 #21");
+    renamed["title"] = json!(LATER);
+    renamed["timelineItems"] = json!({"pageInfo": {"hasNextPage": false}, "nodes": [
+        {"createdAt": BEFORE, "previousTitle": "The first title"},
+        {"createdAt": AFTER, "previousTitle": "The title then"},
+        {"createdAt": "2026-07-02T00:00:00Z", "previousTitle": "A title between"},
+    ]});
+    fixture.github_has(13, &renamed);
+    fixture.github_has(14, &edited(&Value::Null, "Body of 14"));
+    fixture.github_has_a_pull_request(
+        9,
+        &json!({"body": LATER, "closingIssuesReferences": closes_the_case}),
+    );
+    fixture.github_has_a_pull_request(
+        16,
+        &json!({"body": LATER, "closingIssuesReferences": closes_the_case}),
+    );
+    fixture.github_has_a_pull_request(
+        17,
+        &json!({"body": LATER, "mergeCommit": {"oid": fixture.merged}}),
+    );
+    fixture.github_has(18, &json!({"createdAt": AFTER, "body": LATER}));
+    fixture.github_has(19, &edited(&json!("@@ -1 +1 @@"), "-a line"));
+    fixture.github_has_a_pull_request(
+        20,
+        &json!({"closedAt": BEFORE, "closingIssuesReferences": closes_the_case}),
+    );
+
+    let made = fixture.cuts(&asks(KEY, ID));
+    assert_eq!(made.kept, [3, 12, 13, 20]);
+    let left_out: Vec<(u64, &str)> = made
+        .left_out
+        .iter()
+        .map(|left| (left.number, left.why.as_str()))
+        .collect();
+    let solved = "it is a pull request that solved the case, or may have";
+    let edited = "its body was edited since, and GitHub gives no whole earlier text";
+    assert_eq!(
+        left_out,
+        [
+            (9, solved),
+            (14, edited),
+            (
+                15,
+                "GitHub has no issue or pull request of that number in the repository now"
+            ),
+            (16, solved),
+            (17, solved),
+            (18, "it did not exist yet"),
+            (19, edited),
+        ]
+    );
+    let text = std::fs::read_to_string(&made.at).unwrap();
+    assert!(!text.contains(LATER), "{text}");
+    let referred = &fixture.manifest(ID)["referred"];
+    let earlier = &referred["kept"][2];
+    assert_eq!(earlier["title"].as_str(), Some("The title then"));
+    assert_eq!(
+        earlier["body"].as_str(),
+        Some("The earlier body\nof 13 #21")
+    );
+    assert_eq!(referred["left_out"].as_array().unwrap().len(), 7);
+
+    cases::record(&fixture.root, &fixture.state_dir, ID, Use::Evaluation).unwrap();
+    let recorded = std::fs::read_to_string(&made.at).unwrap();
+    std::fs::write(&made.at, recorded.replace("Body of 12", "Another body")).unwrap();
+    let drifted = materialize(&fixture.root, &fixture.state_dir, ID, Use::Evaluation).unwrap_err();
+    assert!(
+        format!("{drifted:#}").contains("differs in its assignment"),
+        "{drifted:#}"
+    );
+}
+
+#[test]
+fn a_cut_that_cannot_ask_github_writes_no_file() {
+    let fixture = Fixture::new();
+    fixture.works(KEY, &issue(Some(3)));
+    os::write_program(
+        fixture.root.with_file_name("gh"),
+        "#!/bin/sh\necho 'no network' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let said = fixture.refused(&asks(KEY, ID));
+    assert!(
+        said.contains("github:o/r#3") && said.contains("no network"),
+        "{said}"
+    );
+}
+
 fn commented(comment: &str) -> Value {
     let mut told = issue(None);
     told["comments"] = json!([comment]);
@@ -511,7 +700,6 @@ fn in_words(made: &CutCase) -> Vec<String> {
 
 #[test]
 fn a_file_gathered_again_after_the_first_session_began_is_held_as_that_session_was_given_it() {
-    const LATER: &str = "Written after the take: greet twice.";
     let fixture = Fixture::new();
     let given = issue(Some(3)).to_string();
     let claim = fixture.works(KEY, &issue(Some(3)));

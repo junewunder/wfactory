@@ -150,12 +150,16 @@ report='Built from plan 2. It is short.'"#
         "Undo what a planner changed"
     );
     assert_eq!(worked.logged("planner.changes_undone").len(), 3);
-    let tasks: Vec<Value> = worked
+    let (plans, builds): (Vec<Value>, Vec<Value>) = worked
         .logged("arm.given")
         .into_iter()
-        .map(|given| given["task"].clone())
-        .collect();
-    assert_eq!(tasks.iter().filter(|task| **task == "plan").count(), 3);
+        .partition(|given| given["task"] == "plan");
+    assert_eq!(plans.len(), 3);
+    for runs in ["checks", "jobs", "proves"] {
+        assert!(plans.iter().all(|plan| plan[runs] == ""), "{plans:?}");
+        assert!(builds.iter().all(|build| build[runs] != ""), "{builds:?}");
+    }
+    assert!(!builds.is_empty());
 }
 
 #[test]
