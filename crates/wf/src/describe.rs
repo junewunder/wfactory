@@ -195,6 +195,7 @@ pub struct Landing {
     pub stack_lander: Option<StackLanderShown>,
     pub stack_lander_quick_check: Option<Printable>,
     pub stack_lander_takes_passes_of: Vec<Printable>,
+    pub stack_lander_toolchain: Option<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
     pub stack_lander_settles_conflicts_with: Option<Printable>,
 }
@@ -717,6 +718,14 @@ impl Landing {
                 format!(
                     "the stack lander takes a unit's pass on the same files as its gate's: {}",
                     listed(&self.stack_lander_takes_passes_of)
+                ),
+            ));
+        }
+        if let Some(command) = &self.stack_lander_toolchain {
+            rows.push(fact(
+                "toolchain",
+                format!(
+                    "the stack lander counts only passes that started since the output of this last changed: {command}"
                 ),
             ));
         }

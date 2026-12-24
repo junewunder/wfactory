@@ -308,6 +308,10 @@ exec '{fake}' "$@""#,
         succeeds(self.runs(&["lane", "--name", "t", "--once"]));
     }
 
+    pub fn the_stack_lander_finds_nothing_to_land(&self) {
+        succeeds(self.runs(&["stack-lander", "--once"]));
+    }
+
     pub fn lands_what_is_finished(&self) {
         succeeds(self.runs(&["stack-lander", "--once"]));
         succeeds(self.runs(&["schedule", "run", "probes"]));

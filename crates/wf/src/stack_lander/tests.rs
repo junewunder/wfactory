@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
-    CONFLICT_TAG, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, QUICK_CHECK_PASSED_ON,
-    RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound, ToGate, ToSettle,
-    stack_gate_tag,
+    CONFLICT_TAG, EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER,
+    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound,
+    ToGate, ToSettle, stack_gate_tag,
 };
 use machines::job::State;
 use os::{AnotherLooksFirst, End, How, Memory, Observed, Scripted};
@@ -128,6 +128,7 @@ impl Fixture {
                 commit: COMMIT,
                 files: FILES,
                 pull_requests: &[3],
+                earlier_passes: EarlierPasses::Counted,
                 passed_quickly: false,
                 free_a_low_disk_before_the_start: &|| {},
                 say_it_is_still_checked: &|| {},
@@ -170,7 +171,7 @@ fn a_gate_runs_as_a_job_of_its_check_in_the_stacks_tree() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     let starts = fixture.os.starts();
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].command, ["run-suite"]);
@@ -220,6 +221,7 @@ fn a_quick_check_runs_as_a_job_of_its_own_command_under_its_own_name() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
@@ -254,6 +256,7 @@ fn only_a_full_check_of_files_that_passed_quickly_is_told_which_they_are() {
                 commit: COMMIT,
                 files: FILES,
                 pull_requests: &[3, 4],
+                earlier_passes: EarlierPasses::NotCounted,
                 passed_quickly,
                 free_a_low_disk_before_the_start: &|| {},
                 say_it_is_still_checked: &|| {},
@@ -282,7 +285,7 @@ fn a_gate_gets_more_of_the_processor_than_other_jobs() {
     fixture
         .os
         .on_start(|_| vec![ended(How::Exited { code: 0 })]);
-    assert_eq!(fixture.gate(&now), Gated::Passed);
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
     assert_eq!(fixture.os.starts()[0].cpu_weight, Some(400));
 }
 
@@ -303,7 +306,7 @@ fn a_gate_waits_until_the_machine_has_the_memory_its_check_names() {
         }
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     assert!(asked.get() >= 3);
     assert_eq!(fixture.os.starts().len(), 1);
 }
@@ -382,7 +385,7 @@ fn a_gate_under_the_refusal_floor_starts_once_waiting_units_gave_back_what_they_
         assert!(asked.get() < 50, "the gate still waits for disk space");
         now()
     };
-    assert_eq!(fixture.gate(&clock), Gated::Passed);
+    assert!(matches!(fixture.gate(&clock), Gated::Passed { .. }));
     let left: Vec<bool> = built.iter().map(|built| built.exists()).collect();
     assert_eq!(
         left,
@@ -418,12 +421,13 @@ fn a_gate_that_waits_for_disk_space_has_it_freed_and_never_once_it_runs() {
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &free,
             say_it_is_still_checked: &|| {},
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(looks.get(), 3);
     assert_eq!(fixture.os.starts().len(), 1);
 }
@@ -459,12 +463,13 @@ fn a_gate_says_it_is_still_checked_while_it_waits_for_room_and_at_each_look_whil
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &says,
         })
         .unwrap();
-    assert_eq!(gated, Gated::Passed);
+    assert!(matches!(gated, Gated::Passed { .. }));
     assert_eq!(waiting.get(), 3);
     assert!(running.get() >= 2, "{}", running.get());
 }
@@ -485,6 +490,7 @@ fn a_signal_stops_the_gate_it_finds_running_and_starts_no_other() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
         passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
@@ -532,6 +538,7 @@ fn a_gate_another_process_saw_end_or_stopped_first_is_no_error_for_the_lander_st
             commit: COMMIT,
             files: FILES,
             pull_requests: &[3],
+            earlier_passes: EarlierPasses::Counted,
             passed_quickly: false,
             free_a_low_disk_before_the_start: &|| {},
             say_it_is_still_checked: &|| {},
@@ -698,11 +705,12 @@ fn a_run_that_moves_during_a_gate_lets_it_finish_and_no_other_start() {
         commit: COMMIT,
         files: FILES,
         pull_requests: &[3],
+        earlier_passes: EarlierPasses::Counted,
         passed_quickly: false,
         free_a_low_disk_before_the_start: &|| {},
         say_it_is_still_checked: &|| {},
     };
-    assert_eq!(jobs.gate(&asked).unwrap(), Gated::Passed);
+    assert!(matches!(jobs.gate(&asked).unwrap(), Gated::Passed { .. }));
     assert!(
         matches!(jobs.gate(&asked).unwrap(), Gated::Stopped { why } if why.contains("another wf build"))
     );
