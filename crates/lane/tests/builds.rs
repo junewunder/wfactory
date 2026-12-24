@@ -23,10 +23,24 @@ fn session_then_crash(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     std::panic::panic_any(CRASH);
 }
 
-const LEFT_OUT_AT_THEIR_DEFAULT: [&str; 7] = [
+fn ask_that_may_prove(body: &str) -> lane::Ask {
+    lane::Ask {
+        may_prove: vec![lane::Run::from(&support::run_check("prove", "cargo test"))],
+        ..ask(body)
+    }
+}
+
+fn proving_session_then_crash(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    cx.session(&workspace, &ask_that_may_prove(&unit.body))?;
+    std::panic::panic_any(CRASH);
+}
+
+const LEFT_OUT_AT_THEIR_DEFAULT: [&str; 8] = [
     "memory_needed",
     "slots",
     "may_start",
+    "may_prove",
     "read_first",
     "worker",
     "continues",
@@ -87,6 +101,67 @@ fn fix_with_another_prompt(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop
     let workspace = cx.workspace()?;
     let asked = ask(&format!("{}\n\nSay it warmly.", unit.body));
     land_what_was_said(cx, &workspace, &asked)
+}
+
+fn fix_with_a_setting_added(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let asked = ask_that_may_prove(&format!("{}\n\nProve it.", unit.body));
+    land_what_was_said(cx, &workspace, &asked)
+}
+
+fn fix_with_a_setting_changed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let mut asked = ask(&unit.body);
+    asked.time_limit += SignedDuration::from_mins(1);
+    land_what_was_said(cx, &workspace, &asked)
+}
+
+const REVIEW: &str = "Review the greeting.";
+
+fn reviewed(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+    prompt: &str,
+    asks_what_else: bool,
+) -> Result<lane::Reviewed, Stop> {
+    let workspace = cx.workspace()?;
+    let lane::Said::Done { candidate, .. } = cx.session(&workspace, &ask(&unit.body))? else {
+        unreachable!("the session was planned to be done");
+    };
+    let review = lane::ReviewAsk {
+        prompt: prompt.to_owned(),
+        read_first: Vec::new(),
+        time_limit: SignedDuration::from_mins(10),
+        worker: None,
+        asks_what_else,
+    };
+    cx.review(&workspace, &candidate, &review)
+}
+
+fn review_then_crash(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    reviewed(cx, unit, REVIEW, false)?;
+    std::panic::panic_any(CRASH);
+}
+
+fn another_review(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let reviewed = reviewed(cx, unit, "Review the greeting for secrets.", false)?;
+    unreachable!("no other review's verdict may stand for this one: {reviewed:?}");
+}
+
+fn fix_by_a_named_worker(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    let asked = lane::Ask {
+        worker: Some(lane::WorkerChoice::model("opus")),
+        ..ask(&unit.body)
+    };
+    land_what_was_said(cx, &workspace, &asked)
+}
+
+fn review_that_asks_what_else(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let lane::Reviewed::Fix { findings } = reviewed(cx, unit, REVIEW, true)? else {
+        unreachable!("the review was planned to ask for a fix");
+    };
+    Ok(Outcome::Cant { why: findings })
 }
 
 const NOTES: &str = "notes.md";
@@ -319,6 +394,96 @@ fn a_finished_session_another_build_asks_otherwise_replays_under_the_input_it_be
     assert_eq!(session_input(&harness), began);
     assert_eq!(starts_of(&harness, "claude").len(), 1);
     assert_eq!(not_counted(&harness, &claim), None);
+}
+
+#[test]
+fn a_finished_session_replays_on_a_build_that_adds_a_setting_and_the_log_names_the_setting() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    crashes(&harness, session_then_crash, &claim);
+    let began = session_input(&harness);
+    let (settled, log) =
+        support::captured(|| run_on(&harness, next_build(), fix_with_a_setting_added, &claim));
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(session_input(&harness), began);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert_eq!(not_counted(&harness, &claim), None);
+    let kept = log.named("step.kept_begun_input");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["added"], "may_prove");
+}
+
+#[test]
+fn a_session_in_flight_keeps_going_on_a_build_that_adds_a_setting() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    let session = crash_while_the_session_runs(&harness, &claim);
+    let began = session_input(&harness);
+    ends_after_three_sleeps(&harness, &session);
+    let settled = run_on(&harness, next_build(), fix_with_a_setting_added, &claim);
+    assert!(
+        matches!(settled.ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    assert_eq!(session_input(&harness), began);
+    assert_eq!(starts_of(&harness, "claude").len(), 1);
+    assert!(harness.os.stops().is_empty(), "{:?}", harness.os.stops());
+    assert_eq!(not_counted(&harness, &claim), None);
+}
+
+#[test]
+fn a_session_is_handed_back_by_a_build_that_changes_or_drops_a_setting_or_names_another_worker() {
+    let begins_and_moves = |begins: Program, moves_to: Program| {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        harness.plan(SessionPlan::done("hello, world"));
+        crashes(&harness, begins, &claim);
+        let settled = run_on(&harness, next_build(), moves_to, &claim);
+        assert!(
+            matches!(settled.ended, Err(Stop::FromAnotherBuild { seq: 1, .. })),
+            "{settled:?}"
+        );
+        assert!(not_counted(&harness, &claim).is_some());
+    };
+    begins_and_moves(session_then_crash, fix_with_a_setting_changed);
+    begins_and_moves(session_then_crash, fix_by_a_named_worker);
+    begins_and_moves(proving_session_then_crash, fix_with_another_prompt);
+}
+
+#[test]
+fn a_finished_review_replays_on_a_build_that_adds_a_setting_and_ends_as_the_build_that_began_it_would()
+ {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello there"));
+    harness.plan_review(SessionPlan::says(lane::Submitted::Fix, "say hello, world"));
+    crashes(&harness, review_then_crash, &claim);
+    let settled = run_on(&harness, next_build(), review_that_asks_what_else, &claim);
+    assert!(
+        matches!(&settled.ended, Ok(Outcome::Cant { why }) if why == "say hello, world"),
+        "{settled:?}"
+    );
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    assert_eq!(not_counted(&harness, &claim), None);
+}
+
+#[test]
+fn a_finished_review_never_stands_for_a_review_another_build_asks_in_other_words() {
+    let harness = Harness::new();
+    let claim = harness.claim("fix the greeting");
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan_review(SessionPlan::says(lane::Submitted::Pass, "right"));
+    crashes(&harness, review_then_crash, &claim);
+    let settled = run_on(&harness, next_build(), another_review, &claim);
+    assert!(
+        matches!(settled.ended, Err(Stop::FromAnotherBuild { seq: 2, .. })),
+        "{settled:?}"
+    );
+    assert!(not_counted(&harness, &claim).is_some());
 }
 
 #[test]
