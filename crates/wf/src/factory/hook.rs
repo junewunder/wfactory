@@ -199,6 +199,7 @@ impl Factory {
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
         let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
+        let memory_reserve = *self.memory_reserve;
         move |state_dir| Surroundings {
             state_dir,
             root: crate::logging::toplevel_by_files_or_git(),
@@ -206,6 +207,7 @@ impl Factory {
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),
             default_branch: default_branch.clone(),
+            memory_reserve,
             owner_jobs: owner_jobs.clone(),
             issue_queues: issue_queues.clone(),
         }

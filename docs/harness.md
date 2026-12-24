@@ -625,6 +625,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    `spent unit` says where one unit's wall time went: look there before making a step faster, since the time may be in a queue.
    `spent lanes` says the same of each lane over a period, and lists where one sat idle beside a queued unit: look there before adding a lane.
    `spent jobs --since 7d` ranks the checks, jobs and sessions of a period by machine time, or by memory with `--by memory`: start with the top one when lanes wait for room.
+   `spent machine` says how much memory a run's jobs really held together, beside what the machine has for them, and how long lanes waited for memory and each slot: read it before you change the number of lanes.
    `spent trend` compares the last hours with the day before them, so a check that costs more each day shows before anyone asks.
    It also shows the machine's load over the last hour beside its threads, which the run's keeper reads every minute.
    `status` shows a load above 1.5 times the threads for an hour as the standing fault `machine_overloaded`, with what used the processors, until it was below the threads for half an hour.
