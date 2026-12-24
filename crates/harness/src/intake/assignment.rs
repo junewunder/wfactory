@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::decisions::Headed;
 use super::voice::Voice;
+use crate::chosen_tests::CheckedBy;
 use crate::red_base::RedBase;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,8 @@ pub struct Assignment {
     pub linked_issues_left_out: usize,
     #[serde(default, skip_serializing_if = "RedBase::is_strict")]
     pub red_base: RedBase,
+    #[serde(default, skip_serializing_if = "CheckedBy::is_whole")]
+    pub checked_by: CheckedBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +233,7 @@ impl Assignment {
             comments_left_out,
             linked_issues_left_out,
             red_base: RedBase::Strict,
+            checked_by: CheckedBy::WholeCheck,
         })
     }
 

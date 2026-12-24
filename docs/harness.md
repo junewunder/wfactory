@@ -64,11 +64,13 @@ Everything it promises nothing about is the factory's own Rust.
 - Only checked work lands, on the commit the checks ran on.
   That covers what wf lands: a session allowed the whole shell can push with the owner's sign-in, and only a branch rule on the host refuses that.
   A pull request's gate runs on every head wf pushes to it, so a gate check that posts a commit status covers them all.
+  To gate a fix with checks its own session chose, give `cx.gate_fixes_with` a function that is told the candidate and the session that handed it in, and answers with the checks and what the fix's reviewer is told of them; when it answers `Err` with why there is none, nothing is checked and the next fix session is given that reason.
   The merge itself is GitHub's, so the base can move in between, or an owner can merge a head no gate passed: `Landed::merged_files` and the `pull_request.merged` log line say whether the merge holds the files of the last head a gate of its unit passed on.
   The unit lands either way, and the program decides what a difference means.
   A stack lander's gate on the stack does not count there, so a pull request it landed beside others reads as different.
   A factory that sets `PullRequest::review` has what a fix session changed reviewed after the gate and before the push, a conflict's resolution included.
   The next fix session corrects a refused fix in the same tree from the review's findings, which uses one of `rounds`, never of `conflict_rounds`.
+  Choosing other checks for the same files counts as a correction too, so the fix is gated with them and reviewed again.
   A fix that failed the gate stays in the tree for the next session in the same way.
   If that session changes nothing and the gate now passes, the unit goes on to landing, unless something besides the gate is still asked of that head: a review or a check on the host, also one that spoke before someone else pushed that head, or a fix to make again because that push conflicted with it.
   The log counts each such gate as `pull_request.gate_failed_without_fault`, and a session that left the unit stuck as `pull_request.fix_changed_nothing`.
@@ -300,6 +302,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a slow command whose result depends only on its inputs → the cache: the factory's code keeps its result with `wf::Cache` (`<factory> cache --help`, and `examples/cache-factory`);
    - a rule sessions keep rediscovering → a check, or a line of `Factory::ground_rules` when no check can hold it.
      Every session pays for ground rules, so keep them few.
+   - something to tell or refuse at a set moment in every session, a lane's or one someone opened → a handler given to `Factory::on_hook`, at a session's start, a prompt, a tool call before and after it, or a stop.
+     `examples/hook-factory` shows each answer.
+     All handlers are heard, in the order registered.
+     Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
+     A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
+     A handler that fails refuses nothing and logs `hook.failed`.
+     `mcp --install` sets the hooks for Claude Code; other apps get none yet.
+     A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

@@ -32,7 +32,7 @@ pub enum Trial {
 #[derive(Args)]
 #[command(
     about = "Append one trial record, read as JSON from standard input",
-    after_help = format!("A record looks like this:\n\n{EXAMPLE}\n\nLeave out experiment for a trial outside any experiment, and case_fingerprint, model, settings, why and facts when there are none. Give the worker scripted = true when a script stood in for the model. Without it the trial counts toward the ceilings on trials with a model worker, which trial run --help tells of. Leave out usage, or a count in it, that was not reported: 0 says that 0 was reported. A verdict is pass, fail or no_verdict, and only no_verdict takes a reason, which it needs.")
+    after_help = format!("A record looks like this:\n\n{EXAMPLE}\n\nLeave out experiment for a trial outside any experiment, and case_fingerprint, model, settings, why and facts when there are none. Give the worker scripted = true when a script stood in for the model. Without it the trial counts as one with a model worker, which trial run --help tells of. Leave out usage, or a count in it, that was not reported: 0 says that 0 was reported. A verdict is pass, fail or no_verdict, and only no_verdict takes a reason, which it needs.")
 )]
 pub struct Add {}
 

@@ -5,9 +5,10 @@ use std::time::Duration;
 use crate::record;
 use py_to_rs_factory::{Bench, Difference, Exchanged, Original, Recording, Verdict, read_input};
 use wf::anyhow::{Context, bail};
-use wf::clap::{Arg, ArgGroup, ArgMatches, Command, value_parser};
+use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
 
+pub const IF_WRITTEN: &str = "if-written";
 const DIFFERENT: u8 = 1;
 const COULD_NOT_RUN: u8 = 75;
 const NOT_COMPARED: [&str; 3] = [
@@ -66,6 +67,12 @@ pub fn register(factory: Factory) -> Factory {
                     .required(true),
             )
             .arg(
+                Arg::new(IF_WRITTEN)
+                    .long(IF_WRITTEN)
+                    .action(ArgAction::SetTrue)
+                    .help("Exit 0 when there is no file at --port. A landing check needs this: wf runs one that failed again at the branch's tip, and a tip without the port would otherwise be blamed for the failure"),
+            )
+            .arg(
                 Arg::new("seconds")
                     .long("seconds")
                     .value_name("SECONDS")
@@ -107,6 +114,13 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         .context("compare needs MODULE:FUNCTION")?;
     let library = path("library")?;
     let port = path("port")?;
+    if matches.get_flag(IF_WRITTEN) && !port.try_exists()? {
+        hand.show(
+            &format!("not compared: no port is written at {}", port.display()),
+            &json!({"verdict": "not_written", "missing_port": port}),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let bench = Bench {
         answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
         ..Bench::default()
@@ -200,6 +214,17 @@ struct Asked {
 }
 
 fn read_recording(path: &Path, original: &str, library: &Path) -> anyhow::Result<Recording> {
+    let written = std::fs::read_to_string(path).map_err(|error| error.to_string());
+    let written = written.as_deref().map_err(String::as_str);
+    usable_recording(written, path, original, library)
+}
+
+pub fn usable_recording(
+    written: Result<&str, &str>,
+    path: &Path,
+    original: &str,
+    library: &Path,
+) -> anyhow::Result<Recording> {
     let shown = path.display();
     let recorded = path.parent().unwrap_or(Path::new(""));
     let again = || {
@@ -208,9 +233,9 @@ fn read_recording(path: &Path, original: &str, library: &Path) -> anyhow::Result
             record::command_line(original, library, recorded)
         )
     };
-    let recording = std::fs::read_to_string(path)
-        .map_err(|error| error.to_string())
-        .and_then(|written| Recording::read(&written))
+    let recording = written
+        .map_err(String::from)
+        .and_then(Recording::read)
         .map_err(|why| {
             anyhow::anyhow!("the recording {shown} cannot be used: {why}. {}", again())
         })?;

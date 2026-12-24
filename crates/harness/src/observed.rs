@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use wf::{Judged, Reviewed, RunCheck, Verdict, fence_around};
+use wf::{Judged, Reviewed, Verdict, fence_around};
 
 use crate::judge_changes::JudgeChanges;
 use crate::test_proofs::{Proof, SinceReview};
@@ -74,22 +74,26 @@ pub struct Observed {
 }
 
 impl Observed {
-    pub fn begin(gate: &RunCheck, tree: &Path) -> Observed {
-        Observed::hiding(gate, tree, std::env::home_dir().as_deref())
+    pub fn begin(command: String, tree: &Path) -> Observed {
+        Observed::hiding(command, tree, std::env::home_dir().as_deref())
     }
 
-    fn hiding(gate: &RunCheck, tree: &Path, home: Option<&Path>) -> Observed {
+    fn hiding(command: String, tree: &Path, home: Option<&Path>) -> Observed {
         let hidden = [(Some(tree), "."), (home, "~")]
             .into_iter()
             .filter_map(|(path, shown)| Some((path?.to_string_lossy().into_owned(), shown)))
             .filter(|(path, _)| path.len() > 1)
             .collect();
         Observed {
-            command: gate.command.join(" "),
+            command,
             hidden,
             gate_passed: None,
             rounds: Vec::new(),
         }
+    }
+
+    pub fn gated_with(&mut self, command: String) {
+        self.command = command;
     }
 
     pub fn begin_round(&mut self) {
@@ -246,7 +250,7 @@ mod tests {
 
     fn observed() -> Observed {
         Observed::hiding(
-            &crate::check(),
+            crate::check().command.join(" "),
             Path::new("/made/up/tree"),
             Some(Path::new("/made/up")),
         )

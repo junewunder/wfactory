@@ -1,6 +1,7 @@
 mod cache_command;
 mod global;
 mod goal_lane_command;
+mod hook_args;
 mod job_command;
 mod mcp_args;
 mod parsers;
@@ -24,6 +25,7 @@ use self::parsers::{parse_duration, parse_overseer};
 pub use self::cache_command::*;
 pub use self::global::*;
 pub use self::goal_lane_command::*;
+pub use self::hook_args::*;
 pub use self::job_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
@@ -141,7 +143,7 @@ pub enum FactoryCommand {
     StackLander(StackLanderArgs),
     #[command(
         about = "Serve a session's tools over MCP on stdin and stdout: a lane's session gets its unit's, a session the owner started gets the factory's ground rules, the tools that need no unit, and take, which claims a unit for the session and runs its program there",
-        after_help = "Not run by hand, except with --install. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nWith --install it serves nothing: it adds the server to the .mcp.json at the top of the checkout it runs in, under the name wf, so the tools are named mcp__wf__<tool> as in a lane's session. It also writes the launcher that entry starts, mcp.sh beside the factory's manifest. The launcher starts a build that is there and can open the state: this checkout's release build, else the main checkout's, else a run's copy. When that build's code differs from the checkout's, the server's instructions say so. Neither file names a path of this machine. It changes only the wf entry, keeps the other servers and the order of keys, and writes the file back indented by two spaces; if both files are already what it would write, it changes nothing and says so. Commit both. Claude Code and T3 Code start the server when a session starts in the repo. With no build at all, as in a fresh clone, the launcher answers the session itself while one is built, however many sessions wait for it: it says so, offers no tools, and hands the connection to the real server when the build is done. The client then hears that the tool list changed, and the first tool answer carries the instructions. When the build fails, it says why and offers one tool, build_harness, which builds again. The build goes on when the client closes, and its output is in wf-build/log in the checkout's git directory. A session started before the file changed does not see the change. status says, and a lane says when it starts, when the entry or the launcher is missing or another one."
+        after_help = "Not run by hand, except with --install. A lane's session starts it from its --mcp-config with WF_UNIT, WF_ATTEMPT, WF_EFFECT and WF_STATE_DIR set, and gets that one unit's submit, checks, inputs and jobs. Started with none of the first three set, it serves a session the owner started in the repo: wf's ground rules and the factory's in its instructions, past_answers, the factory's jobs and its tools that need no unit. Started with only some, it refuses.\n\nWith --install it serves nothing: it adds the server to the .mcp.json at the top of the checkout it runs in, under the name wf, so the tools are named mcp__wf__<tool> as in a lane's session. It also writes the launcher that entry starts, mcp.sh beside the factory's manifest. The launcher starts a build that is there and can open the state: this checkout's release build, else the main checkout's, else a run's copy. When that build's code differs from the checkout's, the server's instructions say so. Neither file names a path of this machine. It changes only the wf entry, keeps the other servers and the order of keys, and writes the file back indented by two spaces; if both files are already what it would write, it changes nothing and says so. Commit both. Claude Code and T3 Code start the server when a session starts in the repo. With no build at all, as in a fresh clone, the launcher answers the session itself while one is built, however many sessions wait for it: it says so, offers no tools, and hands the connection to the real server when the build is done. The client then hears that the tool list changed, and the first tool answer carries the instructions. When the build fails, it says why and offers one tool, build_harness, which builds again. The build goes on when the client closes, and its output is in wf-build/log in the checkout's git directory. A session started before the file changed does not see the change. status says, and a lane says when it starts, when the entry or the launcher is missing or another one.\n\nIt also puts wf's hooks for Claude Code into .claude/settings.json at the same top, and their launcher, hook.sh, beside mcp.sh, and keeps every other setting and hook. Commit these too. In every session started at the top of a checkout, a lane's included, the hooks give the handlers the factory registered with Factory::on_hook the session's start, each prompt, each tool call before and after it, and each stop. The hook launcher builds nothing: with no build that has the hook command, the session goes on as if no hook were set. Claude Code does not read the file in a session started in a folder below the top."
     )]
     Mcp(McpArgs),
     #[command(
@@ -149,6 +151,14 @@ pub enum FactoryCommand {
         after_help = "The shim runs cargo run --release on the factory's manifest at the top of the git checkout you stand in, main or any worktree, so it runs that checkout's factory and is never stale; the first run in a checkout builds it. Outside a checkout of the factory's repo it fails and says so. install refuses to replace a file at that path that is not this factory's shim, and says when ~/.local/bin is not on the PATH. The factory says how it is built with .built_from(manifest, binary); its name is the command's. Run up from the main checkout: the lanes work the main checkout and keep the wf build up ran from. The shim tells the factory which checkout it built from in WF_BUILT_FROM, so up refuses a worktree's build wherever cargo puts it. Run install again to give an older shim this."
     )]
     Install,
+    #[command(
+        about = "Say what the factory offers: its kinds of unit, checks, jobs, tools, scheduled functions, workers and limits, how work lands and what it needs",
+        after_help = "Read from the factory's own code, so it needs no state and makes none. A value the factory leaves alone is called wf's default. A part of a setting the factory gave whole, such as .gh(..), that equals wf's is called the same as wf's default, for who chose it cannot be told; --json gives null. Environment variables are named without their values: where the text holds one's value, it shows $NAME. That covers variables the factory sets with .env and those wf passes on, such as HOME, and of the shell's other variables those whose name looks like a secret's, such as SMTP_PASS or API_CREDENTIALS. Some values are still printed: another variable the factory reads without .env; a value of one character or a plain switch such as true or off; a value under 8 characters where it is only part of a word or a flag's name, or stands in a name or description, unless the variable's name looks like a secret's; and numbers, times and which news is moved, whatever they came from. A file that looks like it holds secrets, by the words in its path, is named without its path, and a pattern that ends in wildcards by the last folder it names. In a name or description, words of letters alone with a slash between them, such as keys/values, are taken for a path only under a folder named secrets or credentials. With --json it prints one object with every group, or the one asked for."
+    )]
+    Describe {
+        #[arg(value_enum, value_name = "GROUP", help = "Show this group alone")]
+        group: Option<crate::describe::Group>,
+    },
     #[command(
         subcommand,
         about = "The factory's scheduled functions: list them with when each last ran, or run one now"
@@ -220,6 +230,12 @@ pub enum FactoryCommand {
     Usage,
     #[command(hide = true)]
     Keep,
+    #[command(
+        hide = true,
+        about = "Answer one hook of an agent app: read its JSON on stdin and print what the factory's handlers say of it, or nothing",
+        after_help = "Run by the launcher mcp --install writes, not by hand. With no handler registered it reads nothing and opens no state. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only a handler's own refusal refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher."
+    )]
+    Hook(HookArgs),
     #[command(hide = true, name = crate::new_tests::IN_A_COPY)]
     NewTestsInACopy {
         #[arg(long, help = "The commit the copy's changes are counted from")]

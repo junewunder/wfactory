@@ -138,7 +138,7 @@ impl World {
             ..FactoryKnows::default()
         };
         let state_dir = self.dir.path().join("state");
-        let out = Output { json: true };
+        let out = Output::of(true);
         let exit = execute(
             &cli.command,
             &state_dir,

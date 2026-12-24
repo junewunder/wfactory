@@ -30,7 +30,18 @@ impl Verbosity {
 }
 
 pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
-    let dir = match flag_or_env {
+    let dir = state_dir(flag_or_env)?;
+    create_state_dir(&dir)?;
+    Ok(dir)
+}
+
+pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create the state directory {}", dir.display()))
+}
+
+pub fn state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
+    Ok(match flag_or_env {
         Some(dir) => dir.to_path_buf(),
         None => match main_checkout() {
             Ok(top) => top.join(STATE_DIR_NAME),
@@ -41,10 +52,7 @@ pub fn resolve_state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> 
                 return Err(unrecorded).context("cannot find the state directory, which defaults to .wf at the top of the main checkout: pass --state-dir to name it");
             }
         },
-    };
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("cannot create the state directory {}", dir.display()))?;
-    Ok(dir)
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

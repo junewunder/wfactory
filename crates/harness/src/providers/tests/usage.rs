@@ -56,15 +56,11 @@ fn the_pull_request_includes_the_handed_back_sessions_usage_without_its_path_or_
         let greeting = std::fs::read_to_string(spec.dir.join(super::support::GREETING)).unwrap();
         vec![exited(if greeting == "hi" { 1 } else { 0 })]
     });
-    let settled = factory
+    factory
         .session(SessionPlan::done("hi"))
         .session(wrote())
         .session(passes())
-        .work();
-    assert!(
-        matches!(settled.last().unwrap().ended, Ok(Outcome::Landed(_))),
-        "{settled:?}"
-    );
+        .work_until_it_opens();
     let body = factory.body();
     let (_, usage) = body.trim_end().split_once("read it all\n```\n\n").unwrap();
     for key in ["workspace", "session"] {

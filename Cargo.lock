@@ -1618,6 +1618,7 @@ dependencies = [
  "signal-hook",
  "store",
  "strum",
+ "syn 3.0.10",
  "tempfile",
  "test-services",
  "thiserror",

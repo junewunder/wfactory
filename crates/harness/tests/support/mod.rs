@@ -19,7 +19,7 @@ pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 pub const EDITED: &str = "greeting.txt";
 pub const GATE_FINDING: &str = "the greeting is too short";
 
-const SET_BY_A_SURROUNDING_FACTORY: [&str; 16] = [
+const SET_BY_A_SURROUNDING_FACTORY: [&str; 17] = [
     "WF_STATE_DIR",
     "WF_UNIT",
     "WF_ATTEMPT",
@@ -32,6 +32,7 @@ const SET_BY_A_SURROUNDING_FACTORY: [&str; 16] = [
     "WFACTORY_CLAUDE_EFFORT",
     "WFACTORY_CODEX_EFFORT",
     "WFACTORY_RED_BASE",
+    "WFACTORY_CHOSEN_TESTS",
     "WFACTORY_REHEARSE_SPLITTING",
     "WFACTORY_TRIAL",
     "WFACTORY_TRIAL_ARM",

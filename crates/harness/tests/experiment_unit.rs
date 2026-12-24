@@ -2,16 +2,16 @@
 
 mod support;
 
-use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use experiments::{Arm, Ending, Records, Trial, Trials, Usage, Verdict, Worker};
+use experiments::{Arm, Ending, Records, Slot, Trial, Trials, Usage, Verdict, Worker};
 use serde_json::{Value, json};
 use support::github::GitHub;
 use support::runner::{Runner, Waited, looks_until};
 use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
-use support::{answers, git, succeeds};
+use support::{answers, git, logged, succeeds};
+use wf::Timestamp;
 
 const CASES: [&str; 2] = ["greet", "salute"];
 const LANE: [&str; 6] = [
@@ -22,7 +22,6 @@ const LANE: [&str; 6] = [
     "experiments",
     "--until-empty",
 ];
-const LONG_AGO: &str = "2026-01-01T10:00:00Z";
 const GREETS_THE_WORLD: &str = "echo 'hello, world' >> greeting.txt";
 const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
   *.current-*) echo 'hello, moon' >> greeting.txt ;;
@@ -35,13 +34,25 @@ fi
 eval "$WF_SUBMIT --outcome cant --report 'nobody to greet'"
 exit 0"#;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the binary counts seven days back from its own clock"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
 struct Checkout {
     github: GitHub,
 }
 
 impl Checkout {
     fn with_an_experiment(session_budget: &str, limit: &str) -> Checkout {
-        let checkout = Checkout::with_an_open_experiment(limit);
+        Checkout::with_an_experiment_repeated(1, session_budget, limit)
+    }
+
+    fn with_an_experiment_repeated(repeats: u32, session_budget: &str, limit: &str) -> Checkout {
+        let checkout = Checkout::with_an_open_experiment(repeats, limit);
         let start = [
             "experiment",
             "start",
@@ -60,7 +71,7 @@ impl Checkout {
         checkout
     }
 
-    fn with_an_open_experiment(limit: &str) -> Checkout {
+    fn with_an_open_experiment(repeats: u32, limit: &str) -> Checkout {
         let github = GitHub::with_a_ready_issue();
         for case in CASES {
             adds_a_synthetic_case(&github.world, case, READY_GATE);
@@ -80,7 +91,7 @@ impl Checkout {
         std::fs::write(
             path,
             format!(
-                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = 1\ncompare_whole_arms = true\n{limit}\n"
+                "{written}cases = {CASES:?}\n[arms]\nbaseline = \"minimal\"\nchanged = \"current\"\nrepeats = {repeats}\ncompare_whole_arms = true\n{limit}\n"
             ),
         )
         .unwrap();
@@ -150,20 +161,18 @@ impl Checkout {
         shown["trials"].as_array().unwrap().clone()
     }
 
-    fn has_recorded_with_a_model_worker(&self, trials: u32) {
+    fn has_recorded_with_a_model_worker(&self, experiment: Option<&str>, slots: &[Slot]) {
         let world = &self.github.world;
         let kept = Trials::of_state_dir(&world.at("state"));
         let records = Records::of_checkout(&world.repo());
-        for repeat in 1..=trials {
+        let just_now = now();
+        for slot in slots.iter().cloned() {
             let trial = Trial {
-                experiment: Some("E-001".parse().unwrap()),
-                case: String::from("made-up"),
+                experiment: experiment.map(|id| id.parse().unwrap()),
+                case: slot.case,
                 case_fingerprint: None,
-                arm: Arm {
-                    name: String::from("made-up"),
-                    fingerprint: String::from("made-up"),
-                },
-                repeat: repeat.try_into().unwrap(),
+                arm: slot.arm,
+                repeat: slot.repeat,
                 worker: Worker {
                     name: String::from("made-up"),
                     model: None,
@@ -172,8 +181,8 @@ impl Checkout {
                 },
                 factory_build: String::from("made-up"),
                 sessions: Vec::new(),
-                started: LONG_AGO.parse().unwrap(),
-                ended: LONG_AGO.parse().unwrap(),
+                started: just_now,
+                ended: just_now,
                 ending: Ending {
                     how: String::from("cant"),
                     why: None,
@@ -185,6 +194,32 @@ impl Checkout {
             };
             kept.append(&trial, &records).unwrap();
         }
+    }
+
+    fn planned_slots(&self) -> Vec<Slot> {
+        let listed = answers(self.github.runs(&["--json", "arm", "list"]));
+        let fingerprint = |name: &str| {
+            let arm = listed.as_array().unwrap().iter();
+            let mut named = arm.filter(|arm| arm["name"] == name);
+            named.next().unwrap()["fingerprint"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        self.planned()
+            .into_iter()
+            .map(|[case, arm, repeat]| {
+                let name = arm.as_str().unwrap().to_owned();
+                Slot {
+                    case: case.as_str().unwrap().to_owned(),
+                    arm: Arm {
+                        fingerprint: fingerprint(&name),
+                        name,
+                    },
+                    repeat: serde_json::from_value(repeat).unwrap(),
+                }
+            })
+            .collect()
     }
 
     fn planned(&self) -> Vec<[Value; 3]> {
@@ -267,44 +302,33 @@ fn an_experiment_of_two_cases_ends_finished_with_a_record_of_each_planned_trial(
 }
 
 #[test]
-fn the_36th_trial_with_a_model_worker_runs_in_its_unit_and_the_37th_is_refused() {
-    let checkout = Checkout::with_an_experiment("9", "");
-    checkout.has_recorded_with_a_model_worker(35);
+fn the_37th_trial_with_a_model_worker_runs_with_41_in_seven_days_and_the_log_gives_both_counts() {
+    let checkout = Checkout::with_an_experiment_repeated(10, "1", "");
+    let planned = checkout.planned_slots();
+    assert_eq!(planned.len(), 40);
+    checkout.has_recorded_with_a_model_worker(Some("E-001"), &planned[..36]);
+    checkout.has_recorded_with_a_model_worker(None, &planned[..5]);
     checkout.workers_give_up_at_once();
-    let worker = checkout.github.world.at("bin/worker");
-    checkout
-        .github
-        .world
-        .installs("claude", &format!("exec '{}'", worker.display()));
+    let world = &checkout.github.world;
+    let worker = world.at("bin/worker");
+    world.installs("claude", &format!("exec '{}'", worker.display()));
     checkout.queues_it();
-    let mut lane =
-        checkout
-            .github
-            .runs(&["lane", "--name", "e", "--kind", "experiments", "--once"]);
+    let mut lane = checkout.lane();
     lane.env_remove("WFACTORY_TRIAL_WORKER");
     succeeds(lane);
     let worked = checkout.worked();
-    assert_eq!(worked.state, "queued", "{worked:#?}");
-    for part in [
-        "Made-up reminder (E-001) has 36 recorded trials with a model worker",
-        "the ceiling for one experiment is 36",
-        "#641",
-    ] {
-        assert!(worked.note.contains(part), "{part}: {worked:#?}");
-    }
-    assert_eq!(worked.trials.len(), 36, "{worked:#?}");
-    assert_eq!(worked.slots().last(), checkout.planned().first());
+    worked.ends_finished_saying(&[
+        "37 of its 40 planned trials recorded",
+        "its session budget has none left, with 1 of 1 session",
+    ]);
+    assert_eq!(worked.slots(), checkout.planned()[..37]);
     assert_eq!(checkout.sessions_started(), 1);
-    let evidence = worked.trials[35]["evidence"].as_str().unwrap();
-    let worlds = checkout.github.world.at("state/trial-worlds");
-    for left in std::fs::read_dir(worlds).unwrap() {
-        let left = left.unwrap().path();
-        assert!(
-            Path::new(evidence).starts_with(&left) || !left.is_dir(),
-            "the refused trial made a repository in {}",
-            left.display()
-        );
-    }
+    let counted = logged(&world.at("state"), "trial.model_trials_counted");
+    let [counted] = &counted[..] else {
+        panic!("{counted:#?}");
+    };
+    assert_eq!(counted["in_one_experiment"], 36, "{counted:#}");
+    assert_eq!(counted["in_seven_days"], 41, "{counted:#}");
 }
 
 #[test]
@@ -377,7 +401,7 @@ fn a_later_attempt_goes_on_from_the_trials_recorded_and_the_one_left_unfinished(
 
 #[test]
 fn an_experiment_not_running_on_the_default_branch_starts_no_session() {
-    let checkout = Checkout::with_an_open_experiment("");
+    let checkout = Checkout::with_an_open_experiment(1, "");
     checkout.lands_its_files();
     checkout.workers_give_up_at_once();
     let worked = checkout.works_it();
