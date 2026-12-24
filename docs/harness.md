@@ -50,6 +50,7 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   To change workers, pass the task and findings explicitly.
   The next worker sees the same tree.
   A usage pause waits for that provider and never chooses another.
+  While the plan refuses sessions, one lane on the machine still tries one about every hour, so a limit lifted early frees every lane.
   A Claude session whose sign-in is refused pauses the same way, and status keeps one standing fault for it until a session is served.
   Codex without a network never fails but reconnects for ever, so five minutes of that pause its lanes too.
   A program that would rather ask another first reads the pause with `cx.plan_pause`, by the rule the wait itself uses.

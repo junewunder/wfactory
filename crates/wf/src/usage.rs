@@ -20,6 +20,8 @@ pub struct WindowLine {
 pub struct PausedLine {
     pub until: Timestamp,
     pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_try: Option<Timestamp>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,6 +65,7 @@ pub fn shown(
     let paused = Usage::pause(&usage, now, pause_below).map(|pause| PausedLine {
         until: pause.until,
         why: pause.why,
+        next_try: pause.next_try,
     });
     UsageShown {
         provider,
@@ -74,6 +77,10 @@ pub fn shown(
         pause_below,
         paused,
     }
+}
+
+pub(crate) fn next_try(from: &str) -> String {
+    format!("one lane tries a session from {from}, in case the limit was lifted early")
 }
 
 fn local(at: Timestamp, format: &str) -> String {
@@ -125,11 +132,16 @@ impl Render for UsageShown {
             ));
         }
         match &self.paused {
-            Some(paused) => text.push_str(&format!(
-                "lanes are paused until {}: {}\n",
-                local(paused.until, "%a %H:%M"),
-                paused.why
-            )),
+            Some(paused) => {
+                text.push_str(&format!(
+                    "lanes are paused until {}: {}\n",
+                    local(paused.until, "%a %H:%M"),
+                    paused.why
+                ));
+                if let Some(next) = paused.next_try {
+                    text.push_str(&format!("{}\n", next_try(&local(next, "%a %H:%M"))));
+                }
+            }
             None => text.push_str(&format!(
                 "lanes are not paused for usage: they pause below {}% of the 5-hour window left\n",
                 self.pause_below
