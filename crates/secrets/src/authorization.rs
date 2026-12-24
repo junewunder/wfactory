@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::assignment::{
-    Written, is_a_placeholder, is_a_reference, is_literal, is_written_literally, quoted_text,
+    Written, closes_a_backtick_before_the_name, is_a_placeholder, is_a_reference, is_literal,
+    is_written_literally, quoted_text,
 };
 use crate::quotes::{Around, OpenQuote, Quote};
 use crate::shape::pattern;
@@ -115,7 +116,7 @@ pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
             (Some(quote), Some(_)) => (quote.start(), Counts::Always),
             (None, _) => (named.get(0)?.end(), Counts::Always),
         };
-        if at < hidden_to {
+        if at < hidden_to || closes_a_backtick_before_the_name(text, named.get(0)?.start(), at) {
             return None;
         }
         let around = open.around(at);

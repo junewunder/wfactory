@@ -302,6 +302,61 @@ fn a_value_whose_end_is_unclear_goes_up_to_the_next_white_space_or_the_closing_q
 }
 
 #[test]
+fn a_value_of_quoted_and_unquoted_parts_is_hidden_up_to_the_white_space_outside_its_quotes() {
+    for around in [
+        "DB_PASSWORD=SECRETPLACE cargo run && echo \"x y\"",
+        "bash -c \"DB_PASSWORD=SECRETPLACE cargo run\" && echo \"x y\"",
+        "{\"command\":\"DB_PASSWORD=SECRETPLACE cargo run\",\"b\":\"x y\"}",
+        "{\"command\":\"DB_PASSWORD=SECRETPLACE cargo run && echo \\\"x y\\\"\"}",
+        "{\"command\":\"zsh -lc 'DB_PASSWORD=SECRETPLACE cargo run'\",\"b\":1}",
+        "bash -c \"deploy --password SECRETPLACE --region here\"",
+        "{\"command\":\"DB_PASSWORD=SECRETPLACE\\ncargo run\"}",
+        "{\"command\":\"DB_PASSWORD=SECRETPLACE\"}",
+    ] {
+        for secret in [
+            "\\\"abc\\\"def",
+            "abc\\\"def ghi\\\"",
+            "abc\\\" def ghi\\\"jkl",
+            "\\\"abc d\\\"ef\\\"g h\\\"",
+        ] {
+            only_the_secret_goes(around, secret);
+        }
+    }
+    for around in [
+        "DB_PASSWORD=SECRETPLACE cargo run && echo \"x y\"",
+        "zsh -lc 'DB_PASSWORD=SECRETPLACE cargo run' && echo \"x y\"",
+    ] {
+        for secret in ["\"abc\"def", "abc\"def ghi\"", "abc\" def\"\"g h\""] {
+            only_the_secret_goes(around, secret);
+        }
+    }
+    for around in [
+        "zsh -lc 'DB_PASSWORD=SECRETPLACE cargo run'",
+        "zsh -lc 'DB_PASSWORD=SECRETPLACE cargo run '\\''x y'\\'' z' && ls",
+        "zsh -lc 'bash -c \"DB_PASSWORD=SECRETPLACE cargo run\"'",
+        "{\"cmd\":\"zsh -lc 'DB_PASSWORD=SECRETPLACE cargo run'\"}",
+    ] {
+        for secret in [
+            "ab'\\''c d'\\''",
+            "ab'\\''c d'\\''e",
+            "'\\''ab c'\\''d",
+            "ab'\"'\"'c d'\"'\"'e",
+        ] {
+            only_the_secret_goes(around, secret);
+        }
+    }
+    only_the_secret_goes("bash -c \"PASSWORD=SECRETPLACE run\" && ls", "a\\\"b");
+    only_the_secret_goes(
+        "bash -c \"PASSWORD=SECRETPLACE run\" && ls",
+        "\\\"abc d\\\"'e f'g",
+    );
+    only_the_secret_goes("PASSWORD=SECRETPLACE run --msg don\\'t", "it\\'s");
+    only_the_secret_goes("PASSWORD=SECRETPLACE run \\\"x\\\"", "a\\\"b");
+    only_the_secret_goes("please set password: `SECRETPLACE` there", "hunter2");
+    only_the_secret_goes("The `user` has the password:`SECRETPLACE` now", "hunter2");
+}
+
+#[test]
 fn a_value_is_hidden_whatever_character_it_starts_with() {
     for secret in ["~x9Kp2vQ", "=x9Kp2vQ", ">x9Kp2vQ"] {
         only_the_secret_goes("DB_PASSWORD=SECRETPLACE cargo run", secret);
@@ -446,6 +501,10 @@ fn text_that_only_looks_random_or_only_names_a_secret_stays() {
         "{\"command\":\"psql postgres://app:$DB_PASS@db.example/main\"}",
         "{\"Authorization\": \"Bearer ${API_TOKEN}\"}",
         "allowedHeaders: [\"Authorization\", \"Content-Type\"]",
+        "The `password:` field is wrong.\nPlease fix it, then run `cargo test`",
+        "Send the `Authorization:` header and look at `docs/api.md`",
+        "Set `user` and the `password:` field, then run `cargo test`",
+        "git commit -m \"The \\`password:\\` and \\`Authorization:\\` fields\" && echo \"\\`x\\`\"",
         "allow_headers=[\"Accept\", \"Authorization\", \"X-Request-Id\"]",
     ] {
         assert_eq!(hide(text), text);

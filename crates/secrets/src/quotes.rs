@@ -178,6 +178,35 @@ impl<'t> OpenQuote<'t> {
             .any(|around| around.quote.is_literal_in_the_shell())
     }
 
+    fn quotes_up_to(&self, around: Option<Around>) -> impl Iterator<Item = Around> {
+        self.open
+            .iter()
+            .map(|open| open.around)
+            .take_while(move |open| around.is_some_and(|last| open.marked_at <= last.marked_at))
+    }
+
+    pub fn starts_a_part(&self, escaped: Quote, around: Option<Around>) -> bool {
+        let is_in_an_excerpt = around.is_none() && escaped.mark == b'"' && escaped.backslashes == 1;
+        is_in_an_excerpt
+            || self.quotes_up_to(around).any(|outer| {
+                outer.quote.mark == escaped.mark
+                    && escaped.backslashes == 2 * outer.quote.backslashes + 1
+            })
+    }
+
+    pub fn is_in_a_literal_command(&self, around: Option<Around>) -> bool {
+        self.quotes_up_to(around)
+            .any(|outer| self.is_a_literal_command(outer))
+            && !self
+                .quotes_up_to(around)
+                .any(|outer| outer.is_inside_a_literal)
+    }
+
+    fn is_a_literal_command(&self, around: Around) -> bool {
+        around.quote.is_literal_in_the_shell()
+            && holds_a_shell_command(around.text_before(self.text))
+    }
+
     pub fn is_expanded_by_no_shell(&self) -> bool {
         self.open.iter().any(|open| {
             let before = open.around.text_before(self.text);
@@ -211,10 +240,7 @@ impl<'t> OpenQuote<'t> {
         quote_in_a_literal(quote)?;
         self.open
             .iter()
-            .any(|open| {
-                open.around.quote.is_literal_in_the_shell()
-                    && holds_a_shell_command(open.around.text_before(self.text))
-            })
+            .any(|open| self.is_a_literal_command(open.around))
             .then_some(backslashes)
     }
 
