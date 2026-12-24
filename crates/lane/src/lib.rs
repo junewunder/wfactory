@@ -71,6 +71,7 @@ mod old_spelling;
 mod on_no_branch;
 mod open_failure;
 mod outage;
+mod overload_watch;
 mod owner;
 mod owner_calls;
 mod owner_check;

@@ -2362,6 +2362,7 @@ fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
+fn os::Os::cpu_used_by_all(&self) -> Result<std::time::Duration, String>
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>

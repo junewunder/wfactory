@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 use store::Store;
 use tracker::{HandOff, LanderTakes, NewUnit, Tracker};
+use tracker::{Load, LoadReading, OverloadWatch};
 use wf::{SignedDuration, Timestamp, UnitId};
 
 const HOUR: i64 = 60;
@@ -550,5 +551,57 @@ fn lane_time_unused_is_a_share_of_the_time_a_lane_ran() {
     assert_eq!(
         row(&machine.trend(), "lane time idle or held back"),
         ["not known, no lane ran", "10%"]
+    );
+}
+
+fn load_line(trend: &Trend) -> String {
+    let said = trend.human();
+    said.lines()
+        .find(|line| line.starts_with("load over the last hour"))
+        .unwrap_or_else(|| panic!("no load in:\n{said}"))
+        .to_owned()
+}
+
+#[test]
+fn the_trend_shows_the_load_of_the_last_hour_beside_the_threads_or_why_it_is_not_known() {
+    let mut machine = Machine::since(0);
+    assert_eq!(
+        load_line(&machine.trend()),
+        "load over the last hour: not known, since no keeper of a run here read it (it does every minute while a run is open)"
+    );
+    let mut reads = |ago: i64, load: Load| {
+        OverloadWatch::new(&mut machine.store)
+            .read(LoadReading {
+                at: at(NOW - ago),
+                load,
+            })
+            .unwrap();
+        machine.trend()
+    };
+    let known = |load: f64| Load::Known {
+        threads: 24,
+        load,
+        cpu_used_ms: None,
+    };
+    reads(HOUR + 1, known(900.0));
+    reads(2, known(80.0));
+    let trend = reads(1, known(103.0));
+    assert_eq!(
+        load_line(&trend),
+        "load over the last hour: 91.5 on average and 103.0 at most, on 24 threads"
+    );
+    assert_eq!(
+        serde_json::to_value(&trend).unwrap()["load"],
+        json!({"machine": "known", "threads": 24, "average": 91.5, "highest": 103.0, "readings": 2})
+    );
+    let trend = reads(
+        0,
+        Load::Unknown {
+            why: String::from("cannot read /proc/loadavg"),
+        },
+    );
+    assert_eq!(
+        load_line(&trend),
+        "load over the last hour: not known, cannot read /proc/loadavg"
     );
 }

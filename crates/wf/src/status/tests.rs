@@ -5090,3 +5090,153 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
             .contains("a lane takes one at its next look")
     );
 }
+
+const THREADS: usize = 24;
+
+fn load_is(os: &os::Scripted, load: f64) {
+    os.set_cores(os::Cores::Known {
+        count: THREADS,
+        load_one_minute: load,
+    });
+}
+
+fn overload_told(status: &super::Status) -> Option<&super::Fault> {
+    status
+        .faults
+        .iter()
+        .find(|fault| fault.key == "machine_overloaded")
+}
+
+fn looks_each_minute(
+    db: &Db,
+    os: &os::Scripted,
+    minutes: std::ops::RangeInclusive<i64>,
+) -> Vec<i64> {
+    minutes
+        .filter(|minute| {
+            let second = u64::try_from(minute * 60).unwrap();
+            os.set_cpu_used_by_all(std::time::Duration::from_secs(second * 24));
+            overload_told(&keeper_looks(db, os, minute * 60)).is_some()
+        })
+        .collect()
+}
+
+fn times_overloaded(store: &Store) -> i64 {
+    store
+        .sql()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM transition WHERE machine = 'overload_watch' AND event = 'overload'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn runs_with_tag(store: &mut Store, os: &os::Scripted, tag: String, from: i64) -> jobs::Job {
+    let output = tempfile::tempdir().unwrap();
+    let mut request = job_request("work", "/", output.path());
+    request.tag = Some(tag);
+    jobs::Jobs::new(store, os)
+        .launch(&request, "lane", at(from))
+        .unwrap()
+}
+
+#[test]
+fn an_hour_far_above_the_threads_is_told_once_with_what_used_them_until_half_an_hour_below_them() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    let (unit, attempt) = claimed(&mut store, "Repair parser", 0);
+    step(&store, (unit, attempt), lane::BUILD_STEP, "{}", 0);
+    begin_step(&store, (unit, attempt), lane::CHECK_STEP, "{}", 0);
+    let hours = |hours: f64| std::time::Duration::from_secs_f64(hours * 3600.0);
+    let merge = lane::stack_gate_job_tag(None, "abc", at(-1800));
+    let merge = runs_with_tag(&mut store, &os, merge, -1800);
+    let build = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s0"), 0);
+    let check = runs_with_tag(&mut store, &os, format!("t{unit}.a{attempt}.s1"), 0);
+    let own_run = lane::CheckRunTag::of_check(unit, attempt, 1, 0) + "1";
+    let own_run = runs_with_tag(&mut store, &os, own_run, 0);
+    let session_build = format!("t{unit}.a{attempt}.e1.kabc.r1");
+    let session_build = runs_with_tag(&mut store, &os, session_build, 0);
+    os.set_cpu_used(&build.name, hours(7.2));
+    os.set_cpu_used(&check.name, hours(4.8));
+    os.set_cpu_used(&own_run.name, hours(2.4));
+    os.set_cpu_used(&session_build.name, hours(3.6));
+    os.set(
+        &merge.name,
+        os::Observed::Ended(os::End {
+            how: os::How::Exited { code: 0 },
+            ended_at: Some(at(1800)),
+            memory_peak: None,
+            cpu_ns: Some(u64::try_from(hours(4.8).as_nanos()).unwrap()),
+            timed_out: false,
+        }),
+    );
+    jobs::Jobs::new(&mut store, &os)
+        .observe(merge.id, at(1800))
+        .unwrap();
+
+    load_is(&os, 100.0);
+    assert_eq!(looks_each_minute(&db, &os, 0..=59), [0; 0]);
+    for member in jobs::Jobs::new(&mut store, &os).list(None).unwrap() {
+        if member.tag.is_some_and(|tag| tag.starts_with("run")) {
+            os.set_cpu_used(&member.name, std::time::Duration::ZERO);
+        }
+    }
+    assert_eq!(looks_each_minute(&db, &os, 60..=60), [60]);
+    let shown = keeper_looks(&db, &os, 3601);
+    let told = overload_told(&shown).unwrap();
+    assert_eq!(told.since, at(0));
+    assert_eq!(
+        told.reason,
+        "This machine's load has been above 1.5 times its 24 threads for an hour, 100.0 on average. Of the processor time used in that hour: lanes' checks 50%, sessions' jobs 25%, work outside this factory 15%, the merge check 10%. Take lanes away (`resize`) or give checks fewer slots (`machine set slots.NAME NUMBER`): more work at once only makes each check slower."
+    );
+
+    assert_eq!(looks_each_minute(&db, &os, 61..=70).len(), 10);
+    load_is(&os, 30.0);
+    assert_eq!(
+        looks_each_minute(&db, &os, 71..=110).len(),
+        40,
+        "a load between the threads and the limit clears nothing"
+    );
+    load_is(&os, 20.0);
+    assert_eq!(
+        looks_each_minute(&db, &os, 111..=145),
+        (111..=140).collect::<Vec<_>>()
+    );
+    assert_eq!(times_overloaded(&store), 1);
+
+    load_is(&os, 100.0);
+    assert_eq!(looks_each_minute(&db, &os, 146..=206), [206]);
+    assert_eq!(times_overloaded(&store), 2);
+}
+
+#[test]
+fn a_short_peak_a_break_in_the_hour_or_an_unread_load_is_no_overload() {
+    let db = Db::new();
+    let mut store = db.store();
+    let os = members_that_keep_running();
+    up(&mut store, 0);
+    load_is(&os, 100.0);
+    assert_eq!(looks_each_minute(&db, &os, 0..=50), [0; 0]);
+    load_is(&os, 36.0);
+    assert_eq!(looks_each_minute(&db, &os, 51..=51), [0; 0]);
+    load_is(&os, 100.0);
+    assert_eq!(
+        looks_each_minute(&db, &os, 52..=100),
+        [0; 0],
+        "a load at the limit is not above it and starts the hour again"
+    );
+    assert_eq!(
+        looks_each_minute(&db, &os, 110..=165),
+        [0; 0],
+        "nobody read the load for ten minutes"
+    );
+    os.set_cores(os::Cores::Unknown {
+        why: String::from("no load here"),
+    });
+    assert_eq!(looks_each_minute(&db, &os, 166..=240), [0; 0]);
+    assert_eq!(times_overloaded(&store), 0);
+}

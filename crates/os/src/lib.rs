@@ -55,7 +55,9 @@ pub use crate::busy::{
     SQLITE_BUSY_FOR, SQLITE_BUSY_RETRY, busy_for_at_most, has_waited_long_enough, retry_while_busy,
     wait_while_busy,
 };
-pub use crate::cores::{Cores, LOADAVG, ONLINE, parse_loadavg, parse_online, read_cores};
+pub use crate::cores::{
+    Cores, LOADAVG, ONLINE, parse_cpu_stat, parse_loadavg, parse_online, read_cores,
+};
 pub use crate::descendants::{Descendants, adopt_orphans, start_nothing_more_and_end_descendants};
 pub use crate::disk::Disk;
 pub use crate::disk_use::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};
@@ -231,6 +233,9 @@ pub trait Os {
         Disk::read(dir)
     }
     fn cores(&self) -> Cores;
+    fn cpu_used_by_all(&self) -> Result<Duration, String> {
+        Err(String::from(CPU_OF_ALL_UNSUPPORTED))
+    }
     fn memory_held(&self, name: &JobName) -> Memory;
     fn cpu_used(&self, name: &JobName) -> Result<Option<Duration>, Unreachable>;
     fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String>;
@@ -291,5 +296,8 @@ pub trait Os {
         }
     }
 }
+
+pub const CPU_OF_ALL_UNSUPPORTED: &str =
+    "this OS does not say how much processor time everything on it used";
 
 pub const SERVICES_UNSUPPORTED: &str = "this OS has no persistent services";
