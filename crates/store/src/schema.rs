@@ -1407,6 +1407,23 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "probe_answer",
+        sql: "
+CREATE TABLE probe_answer (
+  id INTEGER PRIMARY KEY,
+  probe INTEGER NOT NULL REFERENCES probe(id),
+  at INTEGER NOT NULL,
+  why TEXT CHECK (why IS NULL OR length(why) > 0)
+) STRICT;
+CREATE INDEX probe_answer_of_probe ON probe_answer(probe);
+CREATE TRIGGER probe_answer_is_kept BEFORE UPDATE ON probe_answer
+BEGIN
+  SELECT RAISE(ABORT, 'a probe answer is written once: an answer that differs from the last is a new row');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -3377,6 +3394,39 @@ mod tests {
                 "{refused_sql}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_from_before_probe_answers_keeps_its_probes_and_writes_each_answer_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let old = file_as_of(&path, "first_look");
+        old.execute_batch(
+            "INSERT INTO probe (name, arg, checked_at, why) VALUES ('pr', '3@abc', 5, 'no check has reported');",
+        )
+        .unwrap();
+        drop(old);
+        let (conn, _) = open(&path, Uuid::from_u128(8)).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT count(*) FROM probe"), 1);
+        assert_eq!(count("SELECT count(*) FROM probe_answer"), 0);
+        conn.execute(
+            "INSERT INTO probe_answer (probe, at, why) VALUES (1, 6, 'no check has reported')",
+            [],
+        )
+        .unwrap();
+        assert!(refused(&conn, "UPDATE probe_answer SET at = 7").contains("written once"));
+        assert!(
+            refused(
+                &conn,
+                "INSERT INTO probe_answer (probe, at, why) VALUES (1, 7, '')"
+            )
+            .contains("CHECK")
+        );
+        assert!(
+            refused(&conn, "INSERT INTO probe_answer (probe, at) VALUES (9, 7)")
+                .contains("FOREIGN KEY")
+        );
     }
 
     #[test]

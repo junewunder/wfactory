@@ -1240,5 +1240,7 @@ fn a_pull_request_that_waits_for_a_review_is_not_counted_as_finished_and_not_lan
     gh.decides_on_reviews(1, "APPROVED");
     harness.clock.advance(EVERY);
     lane.ask_github();
-    assert_eq!(unlanded().len(), 1);
+    let approved = unlanded();
+    assert!(approved[0].passed_at < harness.clock.now());
+    assert_eq!(approved[0].could_land_since(), harness.clock.now());
 }

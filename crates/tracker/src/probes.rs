@@ -234,6 +234,13 @@ fn mark_asking(conn: &Connection, name: &str, arg: &str, now: Timestamp) -> Resu
     Ok(())
 }
 
+const KEEP_AN_ANSWER_THAT_DIFFERS: &str = "
+    INSERT INTO probe_answer (probe, at, why)
+    SELECT probe.id, ?3, ?4 FROM probe
+    LEFT JOIN probe_answer AS last
+      ON last.id = (SELECT max(id) FROM probe_answer WHERE probe_answer.probe = probe.id)
+    WHERE probe.name = ?1 AND probe.arg = ?2 AND (last.id IS NULL OR last.why IS NOT ?4)";
+
 fn record(
     conn: &Connection,
     name: &str,
@@ -254,12 +261,15 @@ fn record(
             (None, None, Some(error), None)
         }
     };
-    conn.execute(
+    let recorded = conn.execute(
         "INSERT INTO probe (name, arg, checked_at, error, met_at, detail, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (name, arg) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error, met_at = excluded.met_at, detail = excluded.detail, why = excluded.why
          WHERE probe.met_at IS NULL",
         params![name, arg, at, error, met_at, detail, why],
     )?;
+    if recorded > 0 && error.is_none() {
+        conn.execute(KEEP_AN_ANSWER_THAT_DIFFERS, params![name, arg, at, why])?;
+    }
     let probed = probed(conn, name, arg)?;
     match &probed {
         Probed::Met { detail, .. } => {
@@ -360,7 +370,9 @@ impl<'store> Probes<'store> {
                     .err()
                     .map(|error| error.to_string())
                     .unwrap_or_default();
-                    if matches!(&before, Probed::CouldNotTell { error, .. } if *error == refused) {
+                    let recorded =
+                        beside_the_last_answer(self.store.sql()?, &name, &arg, &refused)?;
+                    if matches!(&before, Probed::CouldNotTell { error, .. } if *error == recorded) {
                         continue;
                     }
                     Err(refused)

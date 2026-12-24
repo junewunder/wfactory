@@ -23,9 +23,16 @@ pub struct Unlanded {
     pub title: String,
     pub pull_request: u32,
     pub passed_at: Timestamp,
+    pub reviewed_at: Option<Timestamp>,
     pub waits_since: Timestamp,
     pub seen_unlanded_at: Timestamp,
     pub sent_back: SentBack,
+}
+
+impl Unlanded {
+    pub fn could_land_since(&self) -> Timestamp {
+        could_land_since(self.passed_at, self.reviewed_at)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +40,59 @@ pub struct NotOver {
     pub unit: UnitId,
     pub pull_request: u32,
     pub passed_at: Timestamp,
+    pub reviewed_at: Option<Timestamp>,
+}
+
+impl NotOver {
+    pub fn could_land_since(&self) -> Timestamp {
+        could_land_since(self.passed_at, self.reviewed_at)
+    }
+}
+
+fn could_land_since(passed_at: Timestamp, reviewed_at: Option<Timestamp>) -> Timestamp {
+    reviewed_at.map_or(passed_at, |reviewed_at| reviewed_at.max(passed_at))
+}
+
+enum ReviewWait {
+    Never,
+    Lasts,
+    EndedAt(Timestamp),
+}
+
+impl ReviewWait {
+    fn ended_at(self) -> Option<Option<Timestamp>> {
+        match self {
+            ReviewWait::Never => Some(None),
+            ReviewWait::Lasts => None,
+            ReviewWait::EndedAt(at) => Some(Some(at)),
+        }
+    }
+}
+
+const ANSWERS_ABOUT_IT: &str = "
+    SELECT answer.id, answer.at, coalesce(instr(answer.why, ?4), 0) > 0
+    FROM probe JOIN probe_answer AS answer ON answer.probe = probe.id
+    WHERE probe.name IN (?1, ?2) AND probe.arg GLOB ?3 || '@*'
+    ORDER BY answer.id DESC";
+
+fn review_wait(conn: &Connection, pull_request: u32) -> Result<ReviewWait, Error> {
+    let mut asked = conn.prepare_cached(ANSWERS_ABOUT_IT)?;
+    let mut answers = asked.query(params![
+        PR_PROBE,
+        STACK_LANDER_PR_PROBE,
+        pull_request,
+        AWAITS_A_REVIEW
+    ])?;
+    let mut next = None;
+    while let Some(answer) = answers.next()? {
+        let (id, at, awaits_a_review): (i64, i64, bool) =
+            (answer.get(0)?, answer.get(1)?, answer.get(2)?);
+        if awaits_a_review {
+            return Ok(next.map_or(ReviewWait::Lasts, ReviewWait::EndedAt));
+        }
+        next = Some(time(id, "probe_answer.at", at)?);
+    }
+    Ok(ReviewWait::Never)
 }
 
 const PASSED_AND_NOT_SENT_BACK: &str = "
@@ -82,19 +142,23 @@ pub fn unlanded(store: &Store, now: Timestamp) -> Result<Vec<Unlanded>, Error> {
     let mut unlanded = Vec::new();
     for (unit, title, effect, pull_request, passed_at, waits_since) in passed {
         let unit = UnitId(unit);
+        let Some(reviewed_at) = review_wait(conn, pull_request)?.ended_at() else {
+            continue;
+        };
         if let Some(seen_unlanded_at) = seen_unlanded_at(conn, unit, now)? {
             unlanded.push(Unlanded {
                 unit,
                 title,
                 pull_request,
                 passed_at: time(effect, "ended_at", passed_at)?,
+                reviewed_at,
                 waits_since: time(effect, "ended_at", waits_since)?,
                 seen_unlanded_at,
                 sent_back: sent_back(conn, unit, pull_request)?,
             });
         }
     }
-    unlanded.sort_by_key(|unit| (unit.passed_at, unit.unit));
+    unlanded.sort_by_key(|unit| (unit.could_land_since(), unit.unit));
     Ok(unlanded)
 }
 
@@ -104,8 +168,8 @@ const PASSED: &str = "
     WHERE opened.kind = ?1 AND opened.result IS NOT NULL ORDER BY opened.id";
 
 pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
-    let passes: Vec<(i64, String, i64, u32, i64)> = store
-        .sql()?
+    let conn = store.sql()?;
+    let passes: Vec<(i64, String, i64, u32, i64)> = conn
         .prepare(PASSED)?
         .query_map(params![PULL_REQUEST_STEP], |row| {
             Ok((
@@ -127,16 +191,20 @@ pub fn not_over(store: &Store) -> Result<Vec<NotOver>, Error> {
         *last = pull_request;
         first_passes.entry(pull_request).or_insert(passed_at);
     }
-    Ok(newest
-        .into_iter()
-        .filter_map(|(unit, (pull_request, first_passes))| {
-            Some(NotOver {
+    let mut not_over = Vec::new();
+    for (unit, (pull_request, first_passes)) in newest {
+        if let Some(passed_at) = first_passes.get(&pull_request)
+            && let Some(reviewed_at) = review_wait(conn, pull_request)?.ended_at()
+        {
+            not_over.push(NotOver {
                 unit: UnitId(unit),
                 pull_request,
-                passed_at: *first_passes.get(&pull_request)?,
-            })
-        })
-        .collect())
+                passed_at: *passed_at,
+                reviewed_at,
+            });
+        }
+    }
+    Ok(not_over)
 }
 
 fn seen_unlanded_at(
@@ -164,17 +232,14 @@ fn seen_unlanded_at(
                 Some(_) => return Ok(None),
             },
             _ => {
-                let last_answer: Option<(Option<i64>, Option<String>)> = conn
+                let asked: Option<i64> = conn
                     .query_row(
-                        "SELECT checked_at, coalesce(why, error) FROM probe WHERE name = ?1 AND arg = ?2",
+                        "SELECT checked_at FROM probe WHERE name = ?1 AND arg = ?2",
                         params![name, arg],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| row.get(0),
                     )
-                    .optional()?;
-                let (asked, says) = last_answer.unwrap_or_default();
-                if says.is_some_and(|says| says.contains(AWAITS_A_REVIEW)) {
-                    return Ok(None);
-                }
+                    .optional()?
+                    .flatten();
                 seen = match asked {
                     Some(asked) => {
                         waiting
