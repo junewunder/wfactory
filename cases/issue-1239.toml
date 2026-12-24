@@ -1,0 +1,25 @@
+title = "Asked when a unit will be done, wf gives a range from how long earlier units took"
+unit = "github:junewunder/wfactory#1239"
+goal = "github:junewunder/wfactory#1172"
+attempt = 1
+base = "38ed38b3f50cad6293069a3abc92bb3662b9ba45"
+landed = "c540e0833ed9ff97e146cf805c7d9cd0faface40"
+split = "development"
+also_told = "Crate `tracker` exports `When`, `UnitWhen`, `Together`, `Foreseen` and `ClaimRules`; the first four derive `Debug`, `Clone`, `PartialEq`.\n`Tracker::when(&self, asked: &[UnitId], rules: &ClaimRules, now: Timestamp) -> Result<When, Error>`; equal state and arguments give an equal `When`.\n`ClaimRules` derives `Default`; its public fields are the next four lines.\n`in_order: Vec<Unit>`, units in the order lanes claim, as `Tracker::list(None)` gives them; `kinds_by_lane: BTreeMap<u32, Vec<String>>`, where a lane not in it takes every kind.\n`expected: BTreeMap<String, SignedDuration>`, the length by kind that must fit before the run's stop time; a kind not in it may be claimed until that time.\n`held_back: BTreeMap<String, String>`, from a unit's key to what holds it back.\nThat text alone is then the unit's `WaitsOn` entry.\n`When { lanes: u32, units: Vec<UnitWhen>, together: Option<Together>, played_at_every_kinds_length: Vec<String> }`; `lanes` is the open run's, `units` is in the order asked.\n`played_at_every_kinds_length` names the kinds with too few finished units, which are played at the lengths of every kind.\n`UnitWhen` has `finished: usize`, the size of its kind's sample, and `foreseen: Foreseen`; a sample reaches back over at least the last twenty finished units.\n`Together { units: usize, foreseen: Foreseen }` covers the asked units that have a time, and `units` counts them; it is `None` when fewer than two have one.\n`Foreseen::By { half: Timestamp, nine_in_ten: Option<Timestamp> }`: the earliest times by which at least five and nine in ten would be done.\nFor a unit a free lane claims now, both are exact over the sampled lengths; further back they are within two minutes of a count of every combination.\n`Foreseen::TooLittleToGoBy { needed }`, with `needed` 5.\n`Foreseen::WaitsOn { on: Vec<String> }`, one entry for each thing waited on.\n`Foreseen::AtRest { state: machines::unit::State }`, for a unit at rest such as a parked one.\n`Foreseen::NoLaneTakesIt`, also when no run is open.\n`Foreseen::NotBeforeTheRunStops { until: Option<Timestamp> }`, with the run's stop time.\nA queued unit's `WaitsOn` entry is the `Display` of its `Needed`.\nIf the needed unit itself waits, `, which waits on ` and that unit's own entry follow.\nIf the needed unit's kind has too few finished: `, and only {n} units of its kind {kind} have finished, too few to tell when it ends` follows.\nA suspended session's entry is `Standing::for_the_owner()`; for a unit that itself waits it is `unit {id} {title:?}, which waits on {its entry}`.\nWhat is left of a unit already begun is its length less the time from its first claim to `now`.\nIf its session waits on something with a known end, what is left counts from that end."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "tracker", "--test", "when", "--", "--exact", "--skip", "a_session_suspended_on_a_probe_has_what_is_left_unless_the_probe_waits_on_the_owner", "--skip", "a_unit_that_took_several_attempts_counts_from_its_first_claim_not_its_last"]
+time_limit = "30m"
+files = ["crates/tracker/tests/when.rs"]
+
+[sealed_check.results]
+names = ["a_lane_paused_for_usage_claims_nothing_queued_until_its_pause_ends", "a_lane_paused_for_usage_still_resumes_a_session_whose_wait_is_over", "a_need_on_a_time_holds_the_unit_until_then", "a_session_that_waits_is_foreseen_by_what_ends_its_wait_first", "a_unit_at_rest_says_so_and_so_does_one_that_needs_it", "a_unit_at_work_has_what_is_left_and_the_next_waits_for_its_lane", "a_unit_that_waits_on_an_answer_or_on_one_that_does_has_no_time_but_what_it_waits_on", "an_issue_github_holds_back_waits_on_what_holds_it", "fewer_than_five_finished_units_of_a_kind_give_no_time", "only_a_lane_that_takes_the_kind_and_the_labels_brings_a_unit_forward", "only_units_with_a_time_are_taken_together", "the_first_and_the_last_of_the_queue_match_a_count_of_every_way_it_can_go", "the_order_the_lanes_claim_in_is_the_order_played", "what_no_lane_would_claim_before_the_stop_time_has_no_time"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:19946791608fec8d11d9422efefd51530749678c4700db800a578dfe8fcc1898"
+assignment = "sha256:854cd27db4a900391760ac120b2660fe4d77a6bcabf1aa6d8788e42c4f92d792"
+given = "sha256:1c8bf6b804c0d9da7b29a291aaa1d2d91c8a389b6c720121abca4abd6ea93755"
+base_tree = "sha256:2f73511b36f9989cd978402086ebdce2ce605ac46aeb0c02e5b75c1c0b8d9a36"
+sealed_check = "sha256:976d2b300e8810bdfa7f80ad815c65a771f577d1f6fd668f4afd13b62bde4dc1"

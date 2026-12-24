@@ -1,0 +1,25 @@
+title = "Name the commit that turned the default branch's gate red, in a bounded number of gate runs"
+unit = "github:junewunder/wfactory#516"
+goal = "github:junewunder/wfactory#355"
+attempt = 1
+base = "19fabe247f2ad3f4319906d9168a9cee505f96f0"
+landed = "25ee88b23d0ec231a5722217b7a77790361b37e8"
+split = "development"
+also_told = "The command is `find-culprit`, with the flag `--runs <n>` for the bound. `n` is 1 or more, and 0 is refused before anything is queued.\nWith `--json` it answers an object whose `unit` is the queued unit's id, a number.\nA unit that names the commit ends `done`.\nIts note holds: `The first commit that fails xtask_check is <commit>, found in <n> gate runs.`\nWhen the bound is reached, the note holds: `After <n> gate runs, the first commit that fails xtask_check is one of <count>, from <first> to <last>.`\n`<last>` is the oldest commit known to fail, and `<count>` includes both ends.\nA merged pull request is written `<title> (#<number>)`. Any other commit is written `<subject> (<first 12 characters of its id>)`.\nWith no recorded pass to start from, the unit gates nothing and ends `stuck`, and its note holds `no first-parent ancestor of the tip`.\n`crates/harness/Cargo.toml` has `synthetic.workspace = true` under `[dev-dependencies]`.\nIn crate `lane`, `Cx` has these public methods:\n`measure_at(&mut self, workspace: &Workspace, commit: &str, checks: &[RunCheck]) -> Result<Vec<Measured>, Stop>`\n`since_pass(&mut self, workspace: &Workspace, check: &RunCheck, stack_gate: Option<&RunCheck>) -> Result<Option<SincePass>, Stop>`\n`SincePass` has the public fields `passed: String` and `oldest_first: Vec<String>`, all full commit ids.\n`oldest_first` holds the first-parent commits after `passed`, up to and including the tip.\n`measure_at` takes a tree from `cx.workspace_at_tip`. Given one from `cx.workspace`, it returns an error whose text holds `cx.workspace_at_tip` and leaves the tree as it was.\n`lane` also exports `stack_gate_job_tag(run: Option<RunId>, commit: &str, at: Timestamp) -> String`, the tag of a stack gate's job in the form it has now."
+
+[sealed_check]
+command = ["cargo", "test", "--locked", "--no-fail-fast", "-p", "wfactory", "-p", "lane", "--test", "culprit", "--test", "measure", "--", "--exact", "--skip", "a_gate_killed_at_a_commit_does_not_make_it_the_first_that_fails", "--skip", "a_killed_search_resumes_the_commit_it_was_at_and_checks_out_no_earlier_one"]
+time_limit = "30m"
+files = ["crates/harness/tests/culprit.rs", "crates/lane/tests/measure.rs"]
+
+[sealed_check.results]
+names = ["a_bound_of_two_runs_leaves_the_first_and_last_commit_still_in_doubt", "a_branch_with_no_recorded_pass_is_told_to_the_owner_and_gates_nothing", "a_failing_measurement_is_recorded_with_its_output_and_lands_nothing", "a_measurement_judges_the_commit_the_work_tree_is_at_now", "a_measuring_units_second_attempt_measures_the_tip_as_it_is_then", "a_search_of_no_runs_is_refused", "a_tree_on_a_branch_is_never_moved_to_another_commit", "an_attempt_that_asks_for_both_kinds_of_tree_is_stopped_naming_both", "commits_since_a_pass_go_back_to_the_newest_ancestor_whose_latest_verdict_is_a_pass", "gate_landing_and_measured_runs_all_appear_in_the_view_at_the_commit_each_judged", "the_eleventh_of_sixteen_commits_is_named_after_at_most_five_gate_runs", "the_latest_of_a_commits_check_and_stack_gate_verdicts_decides_whether_it_passed", "the_latest_verdict_of_a_check_falls_back_to_the_newest_ancestor_that_has_one", "the_search_starts_at_the_stack_landers_passing_gate_and_gates_nothing_at_or_before_it", "the_second_merge_of_a_breaking_pair_is_named_by_its_title_and_number"]
+passed = '^test (\S+)(?: - should panic)? \.\.\. ok$'
+failed = '^test (\S+)(?: - should panic)? \.\.\. FAILED$'
+
+[fingerprint]
+whole = "sha256:c57c30b7bc133e0e564e215bfad7114630659d4473dab644acdc2d1bd2fb7617"
+assignment = "sha256:9ebf1d5def271a20448c0bf7ef7e453e4fc8f073b3591e72d91235cb7802f8d9"
+given = "sha256:a823686f0696e11a4acd7a3275eb83b74e95ab93be3ba397f0fca5c3e5c314f0"
+base_tree = "sha256:b0d9ed78c7cbe66b96b2e3d6ab33ec74cc3668d8691f69015a80c1b0cc68a829"
+sealed_check = "sha256:3c3d94a13281b43227bf819da0ca2d0058b4f021faa2e75843a46506a33bad99"

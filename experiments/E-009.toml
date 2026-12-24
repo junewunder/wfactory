@@ -1,0 +1,51 @@
+id = "E-009"
+name = "which past cases today's setup sometimes fails"
+status = "closed"
+goal = "junewunder/wfactory#1807"
+question = "Which of these held-out cases does today's setup fail often enough, and not always, for a later comparison of setups to show a difference in quality?"
+baseline = "The arm current, with a shorter check in place of the whole one, close to how lanes hand over today: the lints, Clippy and the tests of the crates the work changed. One review loop."
+change = "None is tried. Only the arm current runs; the second arm is named because a record needs two."
+cases = [
+    "issue-404",
+    "issue-561",
+    "issue-869",
+    "issue-1656",
+    "issue-998",
+    "issue-1006",
+]
+session_budget = 200
+stop_rule = "Four trials a case, and at least one and at most three must fail. With exactly one failure four more, and at least two of the eight must fail. A failure counts only when a fresh reader finds the failing test fair. The whole rule is on issue #1807."
+outcome = "inconclusive"
+learned = [
+    "No case reached the bar, because the search was stopped to spend less before any had its four trials: 21 trials ended over 11 cases, and 16 counted, 9 as failures and 7 as passes. Cases that today's setup fails are not rare: on its first counted trial it failed 5 of 10.",
+    "Counted failures and passes by case. Held-out: #561 2 and 0, #998 1 and 2, #869 0 and 1, #1656 0 and 1. Development, run without an experiment: #1239 2 and 0, #473 2 and 0, #607 2 and 0, #455 0 and 1, #487 0 and 1, #541 0 and 1.",
+    "Five of the 21 count for nothing: two gave no verdict because a worker reached past its take, one failed only by a service manager that did not answer in time, one on a test a fresh reader found unfair, and one (#1006) handed nothing in after six review rounds. Eleven more were stopped without a verdict because whole checks side by side overloaded the machine.",
+    "A shorter check stood in for the whole one inside a trial: the tree's lints and Clippy, the test files the work changed and the unit tests of the crates it changed, a failure run once more. The first trials of #998 and #561 and the first check of #1239 ran all tests of the changed crates. So nothing here compares with E-007, which ran the whole check. All trials ran at high effort; lanes work at medium since.",
+    "Every counted failure had passed its last review. In two of the three development cases that failed twice, both workers got the same part wrong, one the change reaches in another file, and a separate reviewer passed it each time: the toy's list of scopes in #607 and a lane's pause for usage in #1239.",
+    "Recorded again with the fix for files gathered later, 13 of the 17 cases lost judge-changes.txt, written after the original work. No first prompt of these trials names it, and the other files are the same.",
+]
+uncertain = "One to three counted trials cannot tell a case that fails now and then from one that always or never does. #561, #1239, #473 and #607 have no pass yet and may be too hard. One session judged each failure, and found the same failing test of #998 fair once and unfair once. The session that ran the search saw text of the held-out #404, #452, #828 and #1006: keep them out of any comparison whose setup is chosen by someone who saw them."
+next = "Nothing now. The 17 sealed cases can be used as they stand to try a setup; those that failed twice can show a gain but no loss. A comparison on quality needs four counted trials of today's setup on the five cases that failed, about eight cases that count, and both setups run side by side at one effort with one check. Six cases have no trial: #404, #603, #1152, #476, #516, #521."
+sessions_used = 38
+design_fingerprint = "88f7eaffb8bebd2591682a16b39dba4302c0a76d9eac0e38dc7a56df386ed4fb"
+
+[[trial_counts]]
+arm = "current"
+trials = 11
+passes = 4
+fails = 5
+no_verdict = 2
+sessions = 38
+
+[usage]
+trials = 11
+trials_without_usage = 0
+input_tokens = 7003747
+cached_input_tokens = 72709119
+output_tokens = 1327488
+
+[arms]
+baseline = "current"
+changed = "minimal"
+repeats = 8
+compare_whole_arms = true
