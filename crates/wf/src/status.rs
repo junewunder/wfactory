@@ -255,6 +255,71 @@ pub struct BuildLine {
 }
 
 #[derive(Debug, Serialize)]
+pub struct FolderLine {
+    #[serde(flatten)]
+    pub wait: jobs::FolderWait,
+    pub command: Vec<String>,
+    pub unit: Option<UnitId>,
+    pub title: Option<String>,
+}
+
+impl FolderLine {
+    fn why(&self) -> String {
+        format!(
+            "{} holds the build folder {}, so job {} (`{}`) has not begun its work",
+            self.wait.held_by,
+            self.wait.folder.display(),
+            self.wait.job,
+            jobs::command_in_brief(&self.command)
+        )
+    }
+
+    fn line(&self) -> String {
+        let of_unit = match (self.unit, &self.title) {
+            (Some(unit), Some(title)) => format!(" in unit {unit} {title:?}"),
+            _ => String::new(),
+        };
+        format!(
+            "  job {} waits since {}{of_unit}: {}",
+            self.wait.job,
+            clock_time(self.wait.since),
+            self.why()
+        )
+    }
+}
+
+fn folder_waits(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Result<Vec<FolderLine>> {
+    let mut jobs = jobs::Jobs::new(store, os);
+    let mut waiting = Vec::new();
+    for wait in jobs.folder_waits()? {
+        let job = jobs.observe(wait.job, now)?;
+        if let Some(wait) = jobs.folder_wait(wait.job)? {
+            waiting.push((wait, job));
+        }
+    }
+    waiting
+        .into_iter()
+        .map(|(wait, job)| {
+            let unit = job
+                .tag
+                .as_deref()
+                .and_then(lane::attempt_of_job)
+                .map(|(unit, _)| unit);
+            let title = unit
+                .map(|unit| Tracker::new(store).show(unit))
+                .transpose()?
+                .map(|(unit, ..)| unit.title);
+            Ok(FolderLine {
+                wait,
+                command: job.spec.command,
+                unit,
+                title,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
 pub struct KeyLine {
     pub key: String,
     pub name: Option<String>,
@@ -466,6 +531,8 @@ pub struct Waits {
     pub room: Vec<RoomLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BuildLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyLine>,
     pub paused: Vec<PausedLane>,
@@ -1042,6 +1109,7 @@ impl Render for Status {
             || !waits.waiting.is_empty()
             || !waits.room.is_empty()
             || !waits.builds.is_empty()
+            || !waits.folders.is_empty()
             || !waits.keys.is_empty()
             || (one_provider && waits.usage.iter().any(|line| line.until.is_some()))
         {
@@ -1094,6 +1162,10 @@ impl Render for Status {
                 line.attempt,
                 line.why
             ));
+        }
+        for line in &waits.folders {
+            text.push_str(&line.line());
+            text.push('\n');
         }
         for line in &waits.keys {
             text.push_str(&line.line());
@@ -1312,6 +1384,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         usage,
         room,
         builds,
+        folders: Vec::new(),
         keys: Vec::new(),
         paused,
     })
@@ -1419,7 +1492,7 @@ pub fn status(
         needs_the_owner(store, stranded_run, disk.needs_owner())
     })?;
     let broken_branch = tracker::broken_branch(store.sql()?)?;
-    let waits = part("waits", || waits(store, now))?;
+    let mut waits = part("waits", || waits(store, now))?;
     let since = match (since, &run) {
         (Some(since), _) => Some(since),
         (None, Some(run)) => Some(run.started_at),
@@ -1491,14 +1564,16 @@ pub fn status(
         })
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
+    let evidence = part("faults", || {
+        faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
+    })?;
+    waits.folders = part("folders", || folder_waits(store, os, now))?;
     let mut shown = Status {
         not_read: Vec::new(),
         faults: Vec::new(),
         faults_not_judged: Vec::new(),
         faults_not_over: Vec::new(),
-        evidence: part("faults", || {
-            faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
-        })?,
+        evidence,
         mcp_json: None,
         on_another_build,
         way_back: crate::way_back::newest(store.state_dir())?,

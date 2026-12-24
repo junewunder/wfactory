@@ -3,8 +3,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    Admission, Cores, Disk, ForgetError, JobName, JobSpec, Memory, NotAdmitted, Observed, Os,
-    Promised, Reserved, Scripted, StartError, Unreachable,
+    Admission, Cores, Disk, ForgetError, HeldFolder, JobName, JobSpec, Memory, NotAdmitted,
+    Observed, Os, Promised, Reserved, Scripted, StartError, Unreachable,
 };
 
 type Meanwhile<'a> = Box<dyn FnOnce(&Scripted) + 'a>;
@@ -103,6 +103,14 @@ impl Os for AnotherLooksFirst<'_> {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         self.os.memory_held(name)
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        self.os.waits_for_folder(name)
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {

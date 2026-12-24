@@ -479,6 +479,14 @@ impl Os for RefusesEveryChange {
         }
     }
 
+    fn cpu_used(&self, _name: &JobName) -> Option<Duration> {
+        None
+    }
+
+    fn waits_for_folder(&self, _name: &JobName) -> Result<Option<os::HeldFolder>, String> {
+        Err(String::from(PREVIEW_CHANGES_NOTHING))
+    }
+
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
         Err(refused())
     }

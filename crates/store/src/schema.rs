@@ -1321,6 +1321,28 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "job_folder_wait",
+        sql: "
+CREATE TABLE job_folder_wait (
+  id INTEGER PRIMARY KEY,
+  job INTEGER NOT NULL REFERENCES job(id),
+  folder TEXT NOT NULL CHECK (length(folder) > 0),
+  held_by TEXT NOT NULL CHECK (length(held_by) > 0),
+  holder INTEGER REFERENCES job(id) CHECK (holder IS NULL OR holder != job),
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at)
+) STRICT;
+CREATE INDEX job_folder_wait_of_job ON job_folder_wait(job);
+CREATE UNIQUE INDEX job_folder_wait_one_open ON job_folder_wait(job) WHERE ended_at IS NULL;
+CREATE TRIGGER job_folder_wait_ends_once BEFORE UPDATE ON job_folder_wait
+  WHEN OLD.ended_at IS NOT NULL OR NEW.job != OLD.job OR NEW.started_at != OLD.started_at
+BEGIN
+  SELECT RAISE(ABORT, 'a wait for a build folder keeps its job and its start, and ends once: a job that waits again gets a new row');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -3546,6 +3568,25 @@ mod tests {
             (3, 0),
             "only retry a close wf tried and could not finish"
         );
+    }
+
+    #[test]
+    fn a_job_has_one_open_wait_for_a_build_folder_and_a_wait_ends_once() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('waits', 'running', '{}', 0);
+             INSERT INTO job_folder_wait (job, folder, held_by, started_at) VALUES (1, '/t', 'process 5', 5);",
+        )
+        .unwrap();
+        let again = "INSERT INTO job_folder_wait (job, folder, held_by, started_at) VALUES (1, '/t', 'process 6', 9)";
+        assert!(refused(&conn, again).contains("UNIQUE"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET ended_at = 4").contains("CHECK"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET holder = 1").contains("CHECK"));
+        assert!(refused(&conn, "UPDATE job_folder_wait SET started_at = 1").contains("ends once"));
+        conn.execute("UPDATE job_folder_wait SET ended_at = 8", [])
+            .unwrap();
+        assert!(refused(&conn, "UPDATE job_folder_wait SET ended_at = 9").contains("ends once"));
+        conn.execute(again, []).unwrap();
     }
 
     #[test]

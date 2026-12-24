@@ -4,6 +4,8 @@ use crate::{End, How, Memory, Observed};
 
 pub const HELD_PROPERTY: &str = "MemoryCurrent";
 
+pub const CPU_PROPERTY: &str = "CPUUsageNSec";
+
 pub const SHOWN_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,MainPID,MemoryCurrent,MemoryPeak,CPUUsageNSec,ExecMainExitTimestamp";
 
 pub const STOP_TIMEOUT_PROPERTY: &str = "TimeoutStopUSec";
@@ -88,6 +90,12 @@ pub fn parse_held(text: &str) -> Memory {
             ),
         },
     }
+}
+
+pub fn parse_cpu_used(text: &str) -> Option<std::time::Duration> {
+    Props::parse(text)
+        .quantity(CPU_PROPERTY)
+        .map(std::time::Duration::from_nanos)
 }
 
 pub fn parse_stop_timeout(text: &str) -> Option<std::time::Duration> {
@@ -175,7 +183,7 @@ fn ended(props: &Props<'_>) -> Result<Observed, String> {
         how,
         ended_at: props.timestamp("ExecMainExitTimestamp"),
         memory_peak: props.quantity("MemoryPeak"),
-        cpu_ns: props.quantity("CPUUsageNSec"),
+        cpu_ns: props.quantity(CPU_PROPERTY),
         timed_out: result == TIMED_OUT_RESULT,
     }))
 }

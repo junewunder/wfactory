@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use os::{
-    Admission, Cores, Disk, ForgetError, JobName, JobSpec, Lingering, Memory, NotAdmitted,
-    Observed, Os, Promised, ReadLimits, Reserved, StartError, Unreachable,
+    Admission, Cores, Disk, ForgetError, HeldFolder, JobName, JobSpec, Lingering, Memory,
+    NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, StartError, Unreachable,
 };
 use serde::Serialize;
 
@@ -231,6 +231,14 @@ impl Os for AsksBriefly<'_> {
 
     fn memory_held(&self, name: &JobName) -> Memory {
         self.os.memory_held(name)
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
+        self.os.cpu_used(name)
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        self.os.waits_for_folder(name)
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {

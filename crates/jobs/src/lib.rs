@@ -3,6 +3,7 @@
 mod decide;
 mod disk;
 mod error;
+mod folder_wait;
 mod follow;
 mod machine;
 mod reservation;
@@ -25,6 +26,7 @@ use store::{Store, Transition};
 pub use crate::decide::next_event;
 pub use crate::disk::DiskSpace;
 pub use crate::error::Error;
+pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
 pub use crate::machine::{
     BadMachineFile, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE, USUAL_CPU_WEIGHT, is_slot_name,
@@ -483,10 +485,44 @@ impl<'a> Jobs<'a> {
         if let Err(error) = follow::read(self.store.sql()?, &job, &observed, took, now) {
             follow::unrecorded(job.id, &error);
         }
+        if matches!(observed, Observed::Running { .. }) && !followed.state.is_final() {
+            self.follow_folder_wait(&followed, now);
+        }
         if followed.state.is_final() {
             self.stop_following(followed.id);
         }
         Ok(followed)
+    }
+
+    fn follow_folder_wait(&mut self, job: &Job, now: Timestamp) {
+        let seen = match self.os.waits_for_folder(&job.name) {
+            Ok(seen) => seen,
+            Err(why) => {
+                tracing::warn!(
+                    name: "job.folder_wait_unread",
+                    id = job.id.0,
+                    name = job.name.as_str(),
+                    why,
+                    "job.folder_wait_unread"
+                );
+                return;
+            }
+        };
+        if let Err(error) = folder_wait::hear(self.store, job.id, seen.as_ref(), now) {
+            follow::unrecorded(job.id, &error);
+        }
+    }
+
+    pub fn folder_waits(&self) -> Result<Vec<FolderWait>, Error> {
+        folder_wait::open(self.store.sql()?)
+    }
+
+    pub fn folder_wait(&self, id: JobId) -> Result<Option<FolderWait>, Error> {
+        folder_wait::open_of(self.store.sql()?, id)
+    }
+
+    pub fn waited_for_folders(&self, id: JobId, now: Timestamp) -> Result<SignedDuration, Error> {
+        folder_wait::waited(self.store.sql()?, id, now)
     }
 
     pub fn stop_following(&self, id: JobId) {
@@ -727,7 +763,11 @@ impl<'a> Jobs<'a> {
         };
         let conn = self.store.sql()?;
         let mut statement = conn.prepare(
-            "SELECT json_extract(spec, '$.command'), ended_at - launched_at FROM job
+            "SELECT json_extract(spec, '$.command'),
+               max(ended_at - launched_at - coalesce(
+                 (SELECT sum(waited.ended_at - waited.started_at) FROM job_folder_wait AS waited
+                  WHERE waited.job = job.id), 0), 0)
+             FROM job
              WHERE ended_at <= ?1
                AND json_extract(ending, '$.how') = 'exited'
                AND json_extract(ending, '$.code') = 0
@@ -847,6 +887,9 @@ impl<'a> Jobs<'a> {
             fields.insert(String::from(PROGRAM_MISSING), json!(program));
         }
         change.transition(job.id.0, job.state, event, actor, note, detail, now)?;
+        if let Some(outcome) = &outcome {
+            folder_wait::end_with(&mut change, &job, outcome.ended_at)?;
+        }
         let ending = outcome
             .as_ref()
             .map(|outcome| serde_json::to_string(&outcome.ending))

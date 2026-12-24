@@ -15,13 +15,13 @@ use crate::read::{READ_LIMITS, ReadLimits, read};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{Ran, RunError, run};
 use crate::show::{
-    HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_held, parse_show,
-    parse_stop_timeout,
+    CPU_PROPERTY, HELD_PROPERTY, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
+    parse_held, parse_show, parse_stop_timeout,
 };
 use crate::{
-    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, InstallError, Installed, JobName, JobSpec,
-    Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
-    Unreachable, systemd_unit_env, systemd_unit_text,
+    ADMISSION_DIR_ENV, Admission, Admits, ForgetError, HeldFolder, InstallError, Installed,
+    JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service,
+    StartError, Unreachable, read_held_folder, systemd_unit_env, systemd_unit_text,
 };
 
 pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
@@ -516,6 +516,18 @@ impl Os for Systemd {
             },
             Ok(ran) => parse_held(&ran.stdout),
         }
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
+        let unit = name.systemd_unit();
+        let ran = self
+            .systemctl_reads(&["show", "-p", CPU_PROPERTY], &unit)
+            .ok()?;
+        ran.succeeded().then(|| parse_cpu_used(&ran.stdout))?
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        read_held_folder(name)
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {

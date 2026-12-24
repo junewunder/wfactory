@@ -27,6 +27,7 @@ use crate::waits::moving_without_the_owner;
 use crate::{Cause, Error, On, QuestionId, QuestionRef, Stands, UnitId};
 
 pub const LONG_WAIT: SignedDuration = SignedDuration::from_mins(30);
+pub const LONG_FOLDER_WAIT: SignedDuration = SignedDuration::from_mins(5);
 pub const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(5);
 pub const LANDER_SEAT: u32 = 0;
 pub const SIGN_IN_REFUSED: &str = "the provider refuses the sign-in";
@@ -55,6 +56,7 @@ pub enum NewsKind {
     SignInRefused,
     RequeueWorked,
     FlakyTest,
+    FolderWait,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -65,7 +67,7 @@ pub enum Tier {
 }
 
 impl NewsKind {
-    pub const ALL: [NewsKind; 21] = [
+    pub const ALL: [NewsKind; 22] = [
         NewsKind::QuestionAsked,
         NewsKind::UnitStuck,
         NewsKind::StuckAgain,
@@ -87,6 +89,7 @@ impl NewsKind {
         NewsKind::SignInRefused,
         NewsKind::RequeueWorked,
         NewsKind::FlakyTest,
+        NewsKind::FolderWait,
     ];
 
     pub fn tier(self) -> Tier {
@@ -111,7 +114,8 @@ impl NewsKind {
             | NewsKind::UsagePause
             | NewsKind::SignInRefused
             | NewsKind::RequeueWorked
-            | NewsKind::FlakyTest => Tier::Summary,
+            | NewsKind::FlakyTest
+            | NewsKind::FolderWait => Tier::Summary,
         }
     }
 
@@ -138,6 +142,7 @@ impl NewsKind {
             NewsKind::SignInRefused => "sign_in_refused",
             NewsKind::RequeueWorked => "requeue_worked",
             NewsKind::FlakyTest => "flaky_test",
+            NewsKind::FolderWait => "folder_wait",
         }
     }
 }
@@ -1033,6 +1038,7 @@ fn read(
     }
     items.extend(usage_pauses(conn, &unserved, after, cursor)?);
     items.extend(flaky_tests(conn, after, cursor)?);
+    items.extend(folder_waits(conn, after, cursor)?);
     items.extend(conflicts_again(conn, after, cursor)?);
     let ended: Vec<(i64, i64)> = conn
         .prepare("SELECT id, ended_at FROM run WHERE ended_at > ?1 AND ended_at <= ?2")?
@@ -1279,6 +1285,49 @@ fn flaky_tests(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<N
         .collect())
 }
 
+fn folder_waits(conn: &Connection, after: Cursor, cursor: Cursor) -> Result<Vec<NewsItem>, Error> {
+    let long = i64::try_from(LONG_FOLDER_WAIT.as_millis()).unwrap_or(i64::MAX);
+    let rows: Vec<(i64, String, i64, String)> = conn
+        .prepare(
+            "SELECT job, folder, started_at,
+               coalesce((SELECT note FROM transition
+                 WHERE machine = ?1 AND subject = waited.job AND event IN (?2, ?3)
+                   AND at <= waited.started_at + ?4
+                 ORDER BY id DESC LIMIT 1), held_by)
+             FROM job_folder_wait AS waited
+             WHERE started_at + ?4 > ?5 AND started_at + ?4 <= ?6
+               AND (ended_at IS NULL OR ended_at >= started_at + ?4)
+             ORDER BY id",
+        )?
+        .query_map(
+            params![
+                machines::folder_wait::State::NAME,
+                machines::folder_wait::Event::Block.to_string(),
+                machines::folder_wait::Event::HandOver.to_string(),
+                long,
+                after.at,
+                cursor.at
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    rows.into_iter()
+        .map(|(job, folder, started_at, held_by)| {
+            let since = time("job_folder_wait", "started_at", started_at)?;
+            let job = jobs::load_job(conn, JobId(job))?;
+            let says = format!(
+                "job {} (`{}`) has waited {LONG_FOLDER_WAIT:#} since {since} for the build folder {folder}, which {held_by} holds, so it has not begun its work",
+                job.id,
+                jobs::command_in_brief(&job.spec.command)
+            );
+            let long_at = since.saturating_add(LONG_FOLDER_WAIT).unwrap_or(since);
+            let mut item = NewsItem::new(NewsKind::FolderWait, long_at, says);
+            item.job = Some(job.id);
+            Ok(item)
+        })
+        .collect()
+}
+
 fn conflicts_again(
     conn: &Connection,
     after: Cursor,
@@ -1401,7 +1450,7 @@ fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
     Ok(conn
         .query_row(
             "SELECT id FROM transition WHERE id <= ?1 AND NOT (machine = ?2 AND event = 'note')
-               AND machine NOT IN (?3, ?4, ?5, ?6)
+               AND machine NOT IN (?3, ?4, ?5, ?6, ?7)
              ORDER BY id DESC LIMIT 1",
             params![
                 cursor.transition,
@@ -1409,7 +1458,8 @@ fn last_move(conn: &Connection, cursor: Cursor) -> Result<i64, Error> {
                 machines::attendance::State::NAME,
                 machines::landing_watch::State::NAME,
                 machines::held_watch::State::NAME,
-                machines::hold_exemption::State::NAME
+                machines::hold_exemption::State::NAME,
+                machines::folder_wait::State::NAME
             ],
             |row| row.get(0),
         )

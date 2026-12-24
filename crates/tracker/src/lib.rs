@@ -110,9 +110,9 @@ pub use crate::lane_waits::{
 pub use crate::left_running::LeftRunning;
 pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::news::{
-    BrokenAt, Cursor, LANDER_SEAT, LONG_WAIT, LandedUnit, News, NewsItem, NewsKind, NotAsOf,
-    SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks, landed_since,
-    last_run_start, news, news_up_to, run_start_as_of,
+    BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
+    NewsKind, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks,
+    landed_since, last_run_start, news, news_up_to, run_start_as_of,
 };
 pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,

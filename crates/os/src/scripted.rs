@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
-    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, InstallError, Installed, JobName,
-    JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service, StartError,
-    Unreachable, fence_refusal, systemd_unit_env, systemd_unit_text,
+    ADMISSION_WAIT, Admission, Cores, Disk, ForgetError, Gate, HeldFolder, InstallError, Installed,
+    JobName, JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, Reserved, Service,
+    StartError, Unreachable, fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,8 @@ struct Script {
     disk: Option<Result<Disk, String>>,
     cores: Option<Cores>,
     held: BTreeMap<JobName, Memory>,
+    cpu_used: BTreeMap<JobName, Duration>,
+    held_folders: BTreeMap<JobName, Result<HeldFolder, String>>,
     peaks: BTreeMap<JobName, u64>,
     started: BTreeMap<JobName, JobSpec>,
     hooks: Hooks,
@@ -96,6 +98,8 @@ impl Default for Script {
             disk: None,
             cores: None,
             held: BTreeMap::new(),
+            cpu_used: BTreeMap::new(),
+            held_folders: BTreeMap::new(),
             peaks: BTreeMap::new(),
             installed: BTreeMap::new(),
             lingering: None,
@@ -199,6 +203,18 @@ impl Scripted {
 
     pub fn set_held(&self, name: &JobName, memory: Memory) {
         self.script().held.insert(name.clone(), memory);
+    }
+
+    pub fn set_cpu_used(&self, name: &JobName, used: Duration) {
+        self.script().cpu_used.insert(name.clone(), used);
+    }
+
+    pub fn set_waits_for_folder(&self, name: &JobName, waits: Result<Option<HeldFolder>, String>) {
+        let mut script = self.script();
+        match waits.transpose() {
+            Some(waits) => script.held_folders.insert(name.clone(), waits),
+            None => script.held_folders.remove(name),
+        };
     }
 
     pub fn set_peak(&self, name: &JobName, bytes: u64) {
@@ -453,6 +469,14 @@ impl Os for Scripted {
                     why: format!("{NOT_SCRIPTED} what {name} holds"),
                 }),
         }
+    }
+
+    fn cpu_used(&self, name: &JobName) -> Option<Duration> {
+        self.script().cpu_used.get(name).copied()
+    }
+
+    fn waits_for_folder(&self, name: &JobName) -> Result<Option<HeldFolder>, String> {
+        self.script().held_folders.get(name).cloned().transpose()
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
