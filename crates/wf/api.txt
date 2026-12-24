@@ -1555,6 +1555,7 @@ fn Factory::pause_below(self, u32) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
+fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory

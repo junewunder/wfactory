@@ -77,6 +77,7 @@ impl Factory {
             max_attempts: settings.max_attempts,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
+            new_tests_command: self.new_tests_command()?,
         };
         let Served::Owner(owner) = &server.session else {
             return Ok(
@@ -158,6 +159,7 @@ impl Factory {
         );
         let incoming = crate::mcp::stdin_or_signal()?;
         server.stop_jobs_left_by_owner_sessions();
+        server.remove_copies_left();
         let signalled = std::cell::Cell::new(None);
         let lines = incoming.iter().map_while(|incoming| match incoming {
             crate::mcp::Incoming::Line(line) => Some(line),
@@ -174,6 +176,7 @@ impl Factory {
             return Ok(ended_for_a_moved_store(moved));
         }
         let stopped = server.stop_owner_jobs();
+        server.remove_copies_left();
         served?;
         stopped?;
         Ok(match signalled.get() {
@@ -187,6 +190,17 @@ impl Factory {
                 );
                 ExitCode::from(u8::try_from(128 + signal).unwrap_or(u8::MAX))
             }
+        })
+    }
+
+    fn new_tests_command(&self) -> anyhow::Result<Vec<String>> {
+        Ok(match self.proves_new_tests {
+            true => vec![
+                Factory::exe()?,
+                String::from(crate::new_tests::IN_A_COPY),
+                String::from("--base"),
+            ],
+            false => Vec::new(),
         })
     }
 
@@ -361,6 +375,7 @@ impl Factory {
             taking,
             started: Vec::new(),
             checks: lane::OwnerChecks::new(),
+            copies: lane::OwnerCopies::new(),
             session_lock,
         })
     }

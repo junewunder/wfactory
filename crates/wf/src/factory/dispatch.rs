@@ -178,6 +178,11 @@ impl Factory {
             FactoryCommand::Usage => {
                 crate::run(&cli.global, "usage", |_, clock, out| self.usage(clock, out))
             }
+            FactoryCommand::NewTestsInACopy { base, command } => crate::run(
+                &cli.global,
+                crate::new_tests::IN_A_COPY,
+                |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
+            ),
             FactoryCommand::Keep => crate::run(&cli.global, "keep", |state_dir, _, out| {
                 self.keep(state_dir, out)
             }),

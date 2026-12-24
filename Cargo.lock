@@ -1593,6 +1593,7 @@ dependencies = [
  "logdb",
  "machines",
  "os",
+ "proof",
  "public-api",
  "rusqlite",
  "serde",

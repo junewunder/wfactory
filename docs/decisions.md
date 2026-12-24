@@ -940,6 +940,14 @@ Now the unit's program makes or reuses the unit's work tree under the state dire
 The owner's checkout keeps its branch, index and files; if it is on the unit's branch the take is refused, since freeing the branch would mean switching it.
 The cost: commits made in the checkout before the take no longer ride under the claim.
 
+### New tests are tried without their change on a copy of the checkout
+
+Taking the change back needs a tree that may be altered and put back, and a session's checkout is never one: stashing the change there loses it from view, and leaves it stashed when the tool server dies halfway.
+So the files as they stand become a commit no branch names, checked out in a tree of its own, where the proof on a unit's candidate runs unchanged.
+The run removes its own tree, because the server that made it may be gone by then.
+What a killed run leaves is removed by the next server, which tells a copy in use by its lock and its job.
+The cost: the copy builds from nothing but what `Factory::prepare` puts there.
+
 ### An owner's session is told only what wf promises, from the binary
 
 The guidance comes in `instructions`, so it matches the installed version and nothing is generated into `AGENTS.md`, which people edit by hand.
