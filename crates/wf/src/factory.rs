@@ -1,5 +1,6 @@
 mod at;
 mod chosen;
+mod clean;
 mod clock;
 mod describe;
 mod dispatch;
@@ -81,6 +82,7 @@ pub struct Factory {
     gh: Chosen<lane::Gh>,
     pull_requests_every: Option<SignedDuration>,
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
+    sends_messages_with: Option<crate::up::Sender>,
     builds_kept_unused: Chosen<SignedDuration>,
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
@@ -148,6 +150,7 @@ impl Factory {
             gh: Chosen::by_wf(lane::Gh::on(SystemClock)),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
+            sends_messages_with: None,
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
             scopes: Vec::new(),
             scope_of: None,
@@ -307,6 +310,14 @@ impl Factory {
 
     pub fn news_tier(mut self, kind: tracker::NewsKind, tier: tracker::Tier) -> Factory {
         self.news_tiers.insert(kind, tier);
+        self
+    }
+
+    pub fn sends_messages_with(
+        mut self,
+        sender: impl Fn(&tracker::Message) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Factory {
+        self.sends_messages_with = Some(std::sync::Arc::new(sender));
         self
     }
 

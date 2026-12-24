@@ -275,6 +275,17 @@ Everything it promises nothing about is the factory's own Rust.
 - A keeper that fails is started again after five seconds, and after each further failure the wait grows, up to five minutes.
   Ten minutes of running bring the wait back to five seconds, and `up` starts a waiting keeper at once.
   A systemd older than version 254 knows no growing wait and starts it every five seconds.
+- What needs the operator is handed to the factory's sender until the sender takes it.
+  `Factory::sends_messages_with` sets the sender: a function that carries one message and answers `Ok` once it is taken, or `Err` with why not.
+  The run's keeper hands it each news that wakes, as `Factory::news_tier` sets it, also while every lane is in a long session, and the end of the run before the keeper ends.
+  A `Message` holds the kind, the factory's name, one line and a question's options: the line names the unit by number and title, and a question by its title, never a body, a question's detail or a report.
+  The first `up` with a sender starts with what happens from that `up` on.
+  Units that the keeper finds stuck for one machine-wide cause at the same look are one message, which names the first by number and title and the others by number.
+  A unit that it finds stuck for that cause later is a message of its own.
+  A sender that fails, panics or gives no answer within 30 seconds is tried again after 10 seconds, and then after pauses that double up to 15 minutes, while `status` shows the standing fault `messages_not_taken` with what it last said.
+  A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
+  A message can also come twice when the keeper was killed before it recorded the answer.
+  At the end of a run the keeper keeps trying for a minute, and leaves the rest to the next run's keeper.
 - A run keeps its own copy of the factory.
   Only `up` moves the keeper, lanes and landers to another wf build.
   The owner's commands and tool servers still use their checkout.
@@ -343,6 +354,7 @@ Everything it promises nothing about is the factory's own Rust.
   A program names its own with `cx.name_cause` before it returns `Outcome::Cant` or `Outcome::HandedBack`.
   wf carries the name and never reads it, so keep it short and the same each time: details belong in the note.
   A cause wf can tell itself wins over it.
+  Under a stuck unit `status` also names the last check of its last attempt that failed or gave no verdict and has not passed since, with the file that holds its output.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   Commands waiting for the same slot get it in the order they asked, a lander's check first, and one that has not asked for 90 seconds holds nobody back.
   A session whose `run_check` or `start_job` call ends without room keeps its place if it calls again within that time.
@@ -363,6 +375,7 @@ Everything it promises nothing about is the factory's own Rust.
   Before such a unit resumes, `Factory::prepare` runs again on its tree.
   An ignored file that a program or session made and still needs after a wait is gone, so have `prepare` make it.
   Running jobs keep going.
+  `clean`, for a factory that is not running, removes what lanes keep between units, so `prepare` runs again there too on the trees of waiting units.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
   The value covers `github_read`, the command and tool `pr`, the reviews and comments a pull request says back, the log of a run another account started or whose code came from a fork, the titles `status` lists for issues with no unit, and issues taken by a queue or `Issues`.
   A program's own gather asks `Gh::trusted` with the ids of what it read, using `cx.gh()`.
@@ -588,6 +601,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 6. **Start lanes.**
    Name each executable the lanes cannot run without, such as the worker's `claude`, with `Factory::requires`: `up` and `up --dry-run` then refuse, before they open or move a run, while it is not executable on the PATH the keeper gets.
    They refuse the same way while `gh` holds no sign-in for the checkout's host, if the factory uses `Factory::issue_lane` or `Factory::pull_requests`.
+   While only a login session can read that sign-in, as from a desktop keyring, `up` starts the run and warns, as `status` does while the run is open, that the lanes lose it at a reboot, with the command that keeps it in a plain text file.
    A sign-in lost later stands in `status` under what waits on the owner, with the command that restores it, until a look for work succeeds.
    A factory whose own take function or program calls GitHub declares it with `Factory::needs_github_sign_in`.
    `up` with one lane, then read `status` and `news --wait` until the first units land unattended.

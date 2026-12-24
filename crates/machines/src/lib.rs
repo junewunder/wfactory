@@ -120,6 +120,7 @@ machines! {
     pub mod look;
     pub mod planned_command;
     pub mod told_message;
+    pub mod message;
 }
 
 #[cfg(test)]

@@ -49,15 +49,40 @@ impl SignInLine {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SignInLostAtReboot {
+    pub host: String,
+    pub command: String,
+    pub says: String,
+}
+
+impl SignInLostAtReboot {
+    pub fn of(host: &str) -> SignInLostAtReboot {
+        let command = format!("gh auth login --hostname {host} --insecure-storage");
+        SignInLostAtReboot {
+            host: host.to_owned(),
+            says: format!(
+                "warning: gh can read its sign-in for {host} only while you are logged in, so after a reboot the lanes take and land nothing on GitHub until you log in at the desktop: {command} keeps the token in gh's own file instead, which is plain text"
+            ),
+            command,
+        }
+    }
+}
+
 pub(crate) fn local_time(at: Timestamp) -> String {
     at.to_zoned_datetime(TimeZone::system())
         .strftime("%Y-%m-%d %H:%M %Z")
         .to_string()
 }
 
-pub(super) fn sign_in_lines(sign_ins: &[SignInLine]) -> String {
-    sign_ins
-        .iter()
-        .map(|line| format!("\n{}", line.says))
+pub(super) fn sign_in_lines(
+    github: Option<&SignInLostAtReboot>,
+    sign_ins: &[SignInLine],
+) -> String {
+    github
+        .map(|lost| &lost.says)
+        .into_iter()
+        .chain(sign_ins.iter().map(|line| &line.says))
+        .map(|says| format!("\n{says}"))
         .collect()
 }

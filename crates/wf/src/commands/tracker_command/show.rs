@@ -1,34 +1,37 @@
 use serde::Serialize;
 use tracker::{
-    Candidate, Child, Need, Parent, ToldMessage, Transition, Unit, UnitId, Waiting as UnitWait,
+    Candidate, Child, Need, Parent, ToldMessage, Tracker, Transition, Unit, UnitId,
+    Waiting as UnitWait,
 };
 
 use super::needs::need_line;
 use super::tell::told_line;
 use super::units::{child_line, describe, labels_cell};
-use crate::commands::{Call, table};
+use crate::commands::{Call, open_store, table};
 use crate::like::{made_from_line, made_like_line};
 use crate::output::Render;
 
 pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
     let now = call.now;
-    let shown = call.tracker(|tracker| {
-        let (unit, transitions) = tracker.show(id)?;
-        Ok(Shown {
-            unit,
-            needs: tracker.needs(id, now)?,
-            waiting: tracker.wait_of(id, now)?,
-            parent: tracker.parent_of(id)?,
-            children: tracker.children(id)?,
-            made_like: tracker.made_like(id)?,
-            made_from: tracker.made_from(id)?,
-            undoes: tracker.undoes(id)?,
-            undone_by: tracker.undone_by(id)?,
-            told: tracker.told(id)?,
-            transitions,
-            candidates: tracker.candidates(id)?,
-        })
-    })?;
+    let mut store = open_store(call.state_dir, now)?;
+    let last_attempt = lane::last_attempt_steps(store.sql()?, id)?;
+    let tracker = Tracker::new(&mut store);
+    let (unit, transitions) = tracker.show(id)?;
+    let shown = Shown {
+        unit,
+        needs: tracker.needs(id, now)?,
+        waiting: tracker.wait_of(id, now)?,
+        parent: tracker.parent_of(id)?,
+        children: tracker.children(id)?,
+        made_like: tracker.made_like(id)?,
+        made_from: tracker.made_from(id)?,
+        undoes: tracker.undoes(id)?,
+        undone_by: tracker.undone_by(id)?,
+        told: tracker.told(id)?,
+        transitions,
+        candidates: tracker.candidates(id)?,
+        last_attempt,
+    };
     call.out.show(&shown)
 }
 
@@ -54,6 +57,8 @@ struct Shown {
     told: Vec<ToldMessage>,
     transitions: Vec<Transition>,
     candidates: Vec<Candidate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    last_attempt: Vec<lane::AttemptStep>,
 }
 
 fn candidate_line(candidate: &Candidate) -> String {
@@ -158,6 +163,11 @@ impl Render for Shown {
         if !self.candidates.is_empty() {
             lines.push(String::new());
             lines.extend(self.candidates.iter().map(candidate_line));
+        }
+        if !self.last_attempt.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("last attempt ({}):", self.unit.attempt));
+            lines.extend(self.last_attempt.iter().map(|step| format!("  {step}")));
         }
         lines.push(String::new());
         let mut rows = vec![[

@@ -67,6 +67,8 @@ pub struct StuckLine {
     pub since: Timestamp,
     pub in_a_row: u32,
     pub tried: Vec<Tried>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_check: Option<lane::AttemptStep>,
     pub waiting: u32,
     pub above: Vec<Above>,
 }
@@ -642,6 +644,8 @@ pub struct Status {
     pub attended: Option<AttendedLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lingering: Option<os::Lingering>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_lost_at_reboot: Option<crate::up::SignInLostAtReboot>,
     pub unit_scopes: Vec<String>,
     pub lanes: Vec<LaneLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -676,6 +680,12 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn with_messages(&mut self, store: &Store) -> anyhow::Result<()> {
+        self.evidence.messages_not_taken = tracker::messages_not_taken(store.sql()?)?;
+        self.judge_faults();
+        Ok(())
+    }
+
     pub fn with_sign_ins(
         &mut self,
         plans: impl IntoIterator<Item = lane::Plan>,
@@ -945,15 +955,25 @@ impl StuckLine {
         above_lines(text, &self.above, depth + 1);
     }
 
+    fn cause_in_words(&self) -> Option<String> {
+        let classified = self.cause != tracker::Cause::Unclassified;
+        match self.in_a_row {
+            0 | 1 => classified.then(|| format!("cause {}", self.cause)),
+            many if classified => Some(format!("cause {}, {many} times in a row", self.cause)),
+            many => Some(format!("stuck {many} times in a row")),
+        }
+    }
+
     fn tried_lines(&self, text: &mut String, depth: usize) {
         let indent = "  ".repeat(depth);
-        match self.in_a_row {
-            0 | 1 if self.incident.is_some() => {}
-            0 | 1 => text.push_str(&format!("{indent}cause {}\n", self.cause)),
-            many => text.push_str(&format!(
-                "{indent}cause {}, {many} times in a row\n",
-                self.cause
-            )),
+        let incident_heading_says_it = self.incident.is_some() && self.in_a_row <= 1;
+        if let Some(cause) = self.cause_in_words()
+            && !incident_heading_says_it
+        {
+            text.push_str(&format!("{indent}{cause}\n"));
+        }
+        if let Some(check) = &self.failed_check {
+            text.push_str(&format!("{indent}{check}\n"));
         }
         for tried in &self.tried {
             text.push_str(&format!(
@@ -1143,6 +1163,9 @@ impl Render for Status {
         }
         if let Some(warning) = self.lingering.as_ref().and_then(crate::up::logout_warning) {
             text.push_str(&format!("  {warning}\n"));
+        }
+        if let Some(lost) = &self.sign_in_lost_at_reboot {
+            text.push_str(&format!("  {}\n", lost.says));
         }
         for line in self.members_but_goal_lanes() {
             text.push_str(&format!("  {}{}\n", line.lane, line.does()));
@@ -1395,7 +1418,8 @@ fn needs_the_owner(
         .into_iter()
         .map(|stuck| {
             let blocker = Blocker::Unit(stuck.unit);
-            StuckLine {
+            Ok(StuckLine {
+                failed_check: lane::last_failed_check(store.sql()?, stuck.unit)?,
                 incident: stuck.incident,
                 unit: stuck.unit,
                 title: stuck.title,
@@ -1406,9 +1430,9 @@ fn needs_the_owner(
                 tried: stuck.tried,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
-            }
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     Ok(NeedsTheOwner {
         stranded_run,
         questions,
@@ -1735,6 +1759,7 @@ pub fn status(
         },
         failed_stack: tracker::last_failed_stack(store.sql()?)?,
         lingering: run.as_ref().map(|_| os.lingering()),
+        sign_in_lost_at_reboot: None,
         claims_held: run
             .as_ref()
             .and_then(|_| lane::claims_held(store.state_dir(), now)),

@@ -681,6 +681,44 @@ fn up_starts_signed_in_while_github_is_unreachable_and_keeps_the_token_to_itself
 }
 
 #[test]
+fn up_and_status_warn_of_a_sign_in_a_reboot_ends_only_while_gh_keeps_it_in_a_keyring() {
+    let mut world = World::new(&[]);
+    let keyring = world.root.join("gh").join("in_keyring");
+    std::fs::write(&keyring, "").unwrap();
+    world.own_the_keeper();
+    let command = "gh auth login --hostname github.com --insecure-storage";
+    let warns = |args: &[&str]| {
+        let output = world.ran(args);
+        assert_eq!(
+            says(&output, "after a reboot the lanes"),
+            says(&output, command),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(
+            says(&output, command),
+            says(&output, "plain text"),
+            "{args:?}: {output:?}"
+        );
+        says(&output, command)
+    };
+    assert!(!warns(&["status"]), "no run is open");
+    let ups = [&["up", "--dry-run"][..], &["up", "--kind", "issues=1"]];
+    for args in ups.into_iter().chain([&["status"][..]]) {
+        assert!(warns(args), "{args:?}");
+    }
+    let shown = world.json(&["status"]);
+    assert_eq!(shown["sign_in_lost_at_reboot"]["command"], command);
+    std::fs::remove_file(&keyring).unwrap();
+    for args in ups.into_iter().chain([&["status"][..]]) {
+        assert!(!warns(args), "{args:?}");
+    }
+    world.json(&["down", "--now"]);
+    until("the run closes", || {
+        world.json(&["status"])["run"].is_null()
+    });
+}
+
+#[test]
 fn a_sessions_github_reads_share_the_machine_wait_with_lanes() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;

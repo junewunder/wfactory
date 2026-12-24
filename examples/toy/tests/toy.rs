@@ -739,6 +739,72 @@ fn a_wrong_first_try_gets_the_findings_and_lands_on_the_second_session() {
 }
 
 #[test]
+fn a_unit_stuck_after_a_failing_check_names_the_check_and_its_output_file() {
+    let toy = Toy::new(&WRONG);
+    std::fs::write(toy.root.join("impls/right/slugify.py"), WRONG[0].1).unwrap();
+    toy.json(&["tracker", "drop", "2"]);
+    toy.lane();
+    let human = |args: &[&str]| {
+        let output = toy.toy(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let stuck = toy.json(&["status"])["needs_the_owner"]["stuck"][0].take();
+    let check = &stuck["failed_check"];
+    assert_eq!(
+        (&check["check"], &check["ended"], &check["output"]["gone"]),
+        (&"tests".into(), &"fail".into(), &false.into()),
+        "{stuck}"
+    );
+    let path = PathBuf::from(check["output"]["path"].as_str().unwrap());
+    let printed = std::fs::read_to_string(&path).unwrap();
+    assert!(printed.contains("test_slugify"), "{printed}");
+    let line = format!("check tests: fail (exit 1), output {}", path.display());
+    let status = human(&["status"]);
+    assert!(status.contains(&format!("    {line}\n")), "{status}");
+
+    let steps = toy.json(&["tracker", "show", "1"])["last_attempt"].take();
+    let steps = steps.as_array().unwrap();
+    let kinds: Vec<(&str, &str)> = steps
+        .iter()
+        .map(|step| {
+            (
+                step["check"]
+                    .as_str()
+                    .unwrap_or(step["kind"].as_str().unwrap()),
+                step["ended"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let round = [
+        ("session", "done"),
+        ("may change", "pass"),
+        ("tests", "fail"),
+    ];
+    assert_eq!(kinds, [round, round, round].concat());
+    assert_eq!(steps.last().unwrap(), check);
+    for step in steps.iter().filter(|step| step["check"] != "may change") {
+        let output = step["output"]["path"].as_str().unwrap();
+        assert!(Path::new(output).exists(), "{step}");
+    }
+    let shown = human(&["tracker", "show", "1"]);
+    assert!(
+        shown.contains("last attempt (1):\n  session: done, output ")
+            && shown.contains(&format!("  {line}\n")),
+        "{shown}"
+    );
+
+    std::fs::remove_file(&path).unwrap();
+    let gone = format!("output {} is gone\n", path.display());
+    for command in [&["status"][..], &["tracker", "show", "1"]] {
+        let said = human(command);
+        assert!(said.contains(&gone), "{said}");
+    }
+    assert!(services_left(&toy).is_empty());
+}
+
+#[test]
 fn a_landing_refused_for_a_conflict_puts_the_reason_in_the_next_attempts_prompt() {
     let toy = Toy::new(&RIGHT);
     toy.json(&["tracker", "drop", "2"]);

@@ -528,6 +528,7 @@ impl Factory {
                 .map(|line| unprinted.prose(&format!("{} (rank {})", line.name, line.rank)))
                 .collect(),
             tells_of_named_issues: self.tells_of_named_issues,
+            sends_messages: self.sends_messages_with.is_some(),
             news_moved: self
                 .news_tiers
                 .iter()

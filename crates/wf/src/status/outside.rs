@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use os::{
-    Admission, Cores, Disk, ForgetError, HeldFolder, HeldPeak, InLine, JobName, JobSpec, Lingering,
-    Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, StartError, Unreachable,
+    Admission, Cores, Disk, ForgetError, HeldFolder, HeldPeak, InLine, InstallError, JobName,
+    JobSpec, Lingering, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved,
+    StartError, Unreachable,
 };
 use serde::Serialize;
 
@@ -286,6 +287,13 @@ impl Os for AsksBriefly<'_> {
 
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable> {
         self.reachable(|| self.os.environment())
+    }
+
+    fn service_env(
+        &self,
+        name: &JobName,
+    ) -> Result<Option<BTreeMap<String, String>>, InstallError> {
+        self.os.service_env(name)
     }
 
     fn lingering(&self) -> Lingering {

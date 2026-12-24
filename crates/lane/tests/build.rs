@@ -632,6 +632,38 @@ fn pruning_removes_an_unused_entry_and_leaves_one_a_step_is_copying_from() {
 }
 
 #[test]
+fn cleaning_takes_an_entry_used_lately_only_when_asked_for_the_cache() {
+    let harness = Harness::new();
+    builds_then(&harness, vec![exited(0)]);
+    let first = unit(&harness, "first", "lane");
+    let key = there(&built_on(&harness, &first, &*harness.clock)).key;
+    let mut store = harness.store();
+    tracker::Tracker::new(&mut store)
+        .finish(first.unit.id, first.attempt, "", harness.clock.now())
+        .unwrap();
+    harness.clock.advance(SignedDuration::from_mins(1));
+    let entry = entry_dir(&harness, &key);
+    for cache in [false, true] {
+        let mut clean = lane::Clean {
+            store: &mut store,
+            os: &*harness.os,
+            state_dir: &harness.state_dir,
+            root: &harness.root,
+            git_limit: lane::DEFAULT_GIT_LIMIT,
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            cache,
+        };
+        let found = clean.would_go(harness.clock.now()).unwrap();
+        let named = found.goes.iter().any(|left| left.path == entry);
+        assert_eq!(named, cache, "{found:?}");
+        let done = clean.clear(harness.clock.now()).unwrap();
+        assert_eq!(done.removed.contains(&entry), cache, "{done:?}");
+        assert_eq!(entry.exists(), !cache);
+    }
+    assert_eq!(state(&harness, &key), State::Absent);
+}
+
+#[test]
 fn an_entry_a_step_took_from_recently_is_not_pruned() {
     let harness = Harness::new();
     builds_then(&harness, vec![exited(0)]);

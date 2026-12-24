@@ -1456,6 +1456,30 @@ END;
         sql: "",
         then: Some(let_a_called_off_unit_keep_its_holder),
     },
+    Migration {
+        name: "operator_message",
+        sql: "
+CREATE TABLE operator_message (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (length(kind) > 0),
+  line TEXT NOT NULL CHECK (length(line) > 0),
+  options TEXT NOT NULL CHECK (json_valid(options) AND json_type(options) = 'array'),
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+  try_at INTEGER NOT NULL,
+  failed_since INTEGER,
+  failed_at INTEGER CHECK ((failed_at IS NULL) = (failed_since IS NULL)),
+  last_why TEXT CHECK ((last_why IS NULL) = (failed_since IS NULL))
+) STRICT;
+CREATE INDEX operator_message_not_taken ON operator_message(id) WHERE state != 'taken';
+CREATE TRIGGER operator_message_is_kept BEFORE UPDATE OF kind, line, options, created_at ON operator_message
+BEGIN
+  SELECT RAISE(ABORT, 'a message for the operator keeps what it says: a try that comes again says the same');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

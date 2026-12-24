@@ -171,7 +171,13 @@ mod tests {
                 }),
             ],
         }
-        .line(os::Build::of(b"next"), os::Lingering::On, Vec::new(), now);
+        .line(
+            os::Build::of(b"next"),
+            os::Lingering::On,
+            None,
+            Vec::new(),
+            now,
+        );
         assert_eq!(line.hands_back, 1);
         let text = line.human();
         let lines: Vec<&str> = text.lines().collect();
@@ -253,6 +259,7 @@ mod tests {
             .line(
                 os::Build::of(b"next"),
                 os::Lingering::On,
+                None,
                 Vec::new(),
                 jiff::Timestamp::UNIX_EPOCH,
             )

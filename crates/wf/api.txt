@@ -112,8 +112,10 @@ enum jobs::types::Basis, unnamed
 enum jobs::types::CountsFiles, unnamed
 enum jobs::types::Ended, unnamed
 enum lane::Between, unnamed
+enum lane::clean::InTheWay, unnamed
 enum lane::error::Error, unnamed
 enum lane::session::ProviderLink, unnamed
+enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
 enum lane::taken_by::Handing, unnamed
 enum lane::text_as_of::TextAsOf, unnamed
@@ -350,6 +352,12 @@ field Measured::commit: String
 field Measured::judged: Judged
 field Measured::output_tail: Option<String>
 field Measured::tree: Option<String>
+field Message::factory: String
+field Message::kind: NewsKind
+field Message::line: String
+field Message::options: Vec<MessageOption>
+field MessageOption::key: String
+field MessageOption::label: String
 field NewUnit::body: &'a str
 field NewUnit::kind: &'a str
 field NewUnit::labels: &'a [String]
@@ -890,6 +898,13 @@ field lane::Setup::store: &'a mut store::Store
 field lane::Setup::taken_by: Option<lane::taken_by::TakenBy>
 field lane::Setup::watched: lane::work::Watched
 field lane::Setup::worker: &'a dyn Worker
+field lane::clean::InTheWay::Job::command: String
+field lane::clean::InTheWay::Job::job: JobId
+field lane::clean::InTheWay::Run::run: tracker::runs::RunId
+field lane::clean::InTheWay::Unit::holder: String
+field lane::clean::InTheWay::Unit::title: String
+field lane::clean::InTheWay::Unit::unit: UnitId
+field lane::clean::InTheWay::Unit::until: Option<jiff::Timestamp>
 field lane::error::Error::BadCoveredPattern::check: String
 field lane::error::Error::BadCoveredPattern::pattern: String
 field lane::error::Error::BadCoveredPattern::why: String
@@ -926,6 +941,7 @@ field lane::error::Error::FenceLost::why: String
 field lane::error::Error::GhAnswer::answer: String
 field lane::error::Error::GhAnswer::asked: String
 field lane::error::Error::GhAnswer::why: String
+field lane::error::Error::InUse::by: Vec<lane::clean::InTheWay>
 field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
 field lane::error::Error::Io::what: &'static str
@@ -1001,6 +1017,7 @@ field lane::error::Error::Unanswered::why: String
 field lane::error::Error::UnknownScope::named: String
 field lane::error::Error::UnknownScope::names: String
 field lane::error::Error::UnknownScope::unit: UnitId
+field lane::error::Error::WorkOutOfReach::path: std::path::PathBuf
 field lane::error::Error::WorkUnderTheOldSpelling::checkout: std::path::PathBuf
 field lane::error::Error::WorkUnderTheOldSpelling::commands: String
 field lane::error::Error::Worker::0: String
@@ -1476,6 +1493,9 @@ field tracker::error::Error::CorruptGrant::why: serde_json::Error
 field tracker::error::Error::CorruptLaneWait::column: &'static str
 field tracker::error::Error::CorruptLaneWait::id: i64
 field tracker::error::Error::CorruptLaneWait::value: String
+field tracker::error::Error::CorruptMessage::column: &'static str
+field tracker::error::Error::CorruptMessage::id: i64
+field tracker::error::Error::CorruptMessage::value: String
 field tracker::error::Error::CorruptOpenedSession::column: &'static str
 field tracker::error::Error::CorruptOpenedSession::id: i64
 field tracker::error::Error::CorruptOpenedSession::value: String
@@ -1950,6 +1970,7 @@ fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
 fn Factory::requires(self, &str) -> Factory, in impl Factory
 fn Factory::scope(self, Scope) -> Factory, in impl Factory
 fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
+fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
 fn Factory::stack_lander(self, RunCheck, &str) -> Factory, in impl Factory
 fn Factory::stack_lander_checks_reused_conflicts_with(self, RunCheck) -> Factory, in impl Factory
@@ -1978,13 +1999,13 @@ fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
 fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
 fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
-fn Gh::holds_sign_in(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<bool, ToolError>, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
 fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
+fn Gh::sign_in_held(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<lane::sign_in::HeldSignIn, ToolError>, in impl Gh
 fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result<lane::text_as_of::TextAsOf, lane::error::Error>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
@@ -2096,6 +2117,7 @@ fn MayChange::patterns(&self) -> &[String], in impl MayChange
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
 fn NewsKind::name(self) -> &'static str, in impl NewsKind
+fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
 fn On::waits_on_the_owner(&self) -> bool, in impl On
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
@@ -2614,6 +2636,8 @@ impl Clone for Measured
 impl Clone for MergeMethod
 impl Clone for MergedFiles
 impl Clone for Merges
+impl Clone for Message
+impl Clone for MessageOption
 impl Clone for NewUnit
 impl Clone for NewsKind
 impl Clone for NoVerdictRun
@@ -2724,6 +2748,7 @@ impl Clone for jobs::wait::Lacks
 impl Clone for lane::Between
 impl Clone for lane::Repo
 impl Clone for lane::Settings
+impl Clone for lane::clean::InTheWay
 impl Clone for lane::clock::SharedClock
 impl Clone for lane::github::Backoff
 impl Clone for lane::issues::Assignee
@@ -2740,6 +2765,7 @@ impl Clone for lane::pull_request::Oid
 impl Clone for lane::pull_request::Review
 impl Clone for lane::pull_request::Viewed
 impl Clone for lane::session::ProviderLink
+impl Clone for lane::sign_in::HeldSignIn
 impl Clone for lane::sign_in::WorkerSignIn
 impl Clone for lane::submit::Submitted
 impl Clone for lane::taken_by::Handing
@@ -2924,6 +2950,7 @@ impl Copy for hook::StartedBy
 impl Copy for hook::Step
 impl Copy for lane::journal::SessionsUsedUp
 impl Copy for lane::owner_calls::UnitsSpan
+impl Copy for lane::sign_in::HeldSignIn
 impl Copy for lane::sign_in::WorkerSignIn
 impl Copy for lane::submit::Submitted
 impl Copy for lane::usage::RateLimits
@@ -3050,6 +3077,8 @@ impl Eq for Measured
 impl Eq for MergeMethod
 impl Eq for MergedFiles
 impl Eq for Merges
+impl Eq for Message
+impl Eq for MessageOption
 impl Eq for NewUnit
 impl Eq for NewsKind
 impl Eq for NoVerdictRun
@@ -3148,6 +3177,7 @@ impl Eq for jobs::wait::Lacks
 impl Eq for lane::Between
 impl Eq for lane::Repo
 impl Eq for lane::Settings
+impl Eq for lane::clean::InTheWay
 impl Eq for lane::clock::SharedClock
 impl Eq for lane::github::Backoff
 impl Eq for lane::issues::Assignee
@@ -3164,6 +3194,7 @@ impl Eq for lane::pull_request::Oid
 impl Eq for lane::pull_request::Review
 impl Eq for lane::pull_request::Viewed
 impl Eq for lane::session::ProviderLink
+impl Eq for lane::sign_in::HeldSignIn
 impl Eq for lane::sign_in::WorkerSignIn
 impl Eq for lane::submit::Submitted
 impl Eq for lane::taken_by::Handing
@@ -3414,6 +3445,8 @@ impl PartialEq for Measured
 impl PartialEq for MergeMethod
 impl PartialEq for MergedFiles
 impl PartialEq for Merges
+impl PartialEq for Message
+impl PartialEq for MessageOption
 impl PartialEq for NewUnit
 impl PartialEq for NewsKind
 impl PartialEq for NoVerdictRun
@@ -3517,6 +3550,7 @@ impl PartialEq for jobs::wait::Lacks
 impl PartialEq for lane::Between
 impl PartialEq for lane::Repo
 impl PartialEq for lane::Settings
+impl PartialEq for lane::clean::InTheWay
 impl PartialEq for lane::clock::SharedClock
 impl PartialEq for lane::github::Backoff
 impl PartialEq for lane::issues::Assignee
@@ -3533,6 +3567,7 @@ impl PartialEq for lane::pull_request::Oid
 impl PartialEq for lane::pull_request::Review
 impl PartialEq for lane::pull_request::Viewed
 impl PartialEq for lane::session::ProviderLink
+impl PartialEq for lane::sign_in::HeldSignIn
 impl PartialEq for lane::sign_in::WorkerSignIn
 impl PartialEq for lane::submit::Submitted
 impl PartialEq for lane::taken_by::Handing
@@ -3726,6 +3761,7 @@ impl serde::Deserialize for MayChange
 impl serde::Deserialize for MergeMethod
 impl serde::Deserialize for MergedFiles
 impl serde::Deserialize for Merges
+impl serde::Deserialize for MessageOption
 impl serde::Deserialize for On
 impl serde::Deserialize for Pause
 impl serde::Deserialize for PermissionMode
@@ -3819,6 +3855,8 @@ impl serde::Serialize for Measured
 impl serde::Serialize for MergeMethod
 impl serde::Serialize for MergedFiles
 impl serde::Serialize for Merges
+impl serde::Serialize for Message
+impl serde::Serialize for MessageOption
 impl serde::Serialize for NewsKind
 impl serde::Serialize for NoVerdictRun
 impl serde::Serialize for On
@@ -3872,6 +3910,7 @@ impl serde::Serialize for jobs::types::Promise
 impl serde::Serialize for jobs::types::Room
 impl serde::Serialize for jobs::types::Slot
 impl serde::Serialize for jobs::wait::Lacks
+impl serde::Serialize for lane::clean::InTheWay
 impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
 impl serde::Serialize for lane::issues::Listing
@@ -4027,6 +4066,8 @@ impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
 impl std::fmt::Debug for MergedFiles
 impl std::fmt::Debug for Merges
+impl std::fmt::Debug for Message
+impl std::fmt::Debug for MessageOption
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
@@ -4141,6 +4182,7 @@ impl std::fmt::Debug for jobs::wait::Lacks
 impl std::fmt::Debug for lane::Between
 impl std::fmt::Debug for lane::Repo
 impl std::fmt::Debug for lane::Settings
+impl std::fmt::Debug for lane::clean::InTheWay
 impl std::fmt::Debug for lane::clock::SharedClock
 impl std::fmt::Debug for lane::error::Error
 impl std::fmt::Debug for lane::github::Backoff
@@ -4159,6 +4201,7 @@ impl std::fmt::Debug for lane::pull_request::Oid
 impl std::fmt::Debug for lane::pull_request::Review
 impl std::fmt::Debug for lane::pull_request::Viewed
 impl std::fmt::Debug for lane::session::ProviderLink
+impl std::fmt::Debug for lane::sign_in::HeldSignIn
 impl std::fmt::Debug for lane::sign_in::WorkerSignIn
 impl std::fmt::Debug for lane::submit::Submitted
 impl std::fmt::Debug for lane::taken_by::Handing
@@ -4356,6 +4399,7 @@ impl std::fmt::Display for jobs::types::CountsFiles
 impl std::fmt::Display for jobs::types::Ended
 impl std::fmt::Display for jobs::types::NoRoom
 impl std::fmt::Display for jobs::wait::Lacks
+impl std::fmt::Display for lane::clean::InTheWay
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::journal::SessionsUsedUp
 impl std::fmt::Display for lane::usage::WindowName
@@ -4503,6 +4547,8 @@ struct LatestStackGate, open
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
+struct Message, open
+struct MessageOption, open
 struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OpenPullRequest, open
@@ -5073,6 +5119,9 @@ variant jobs::types::Ended::Signaled {}
 variant jobs::types::Ended::Stopped
 variant lane::Between::NothingDue
 variant lane::Between::Ran()
+variant lane::clean::InTheWay::Job {}
+variant lane::clean::InTheWay::Run {}
+variant lane::clean::InTheWay::Unit {}
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
@@ -5095,6 +5144,7 @@ variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
 variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
+variant lane::error::Error::InUse {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}
 variant lane::error::Error::Jobs()
@@ -5146,12 +5196,16 @@ variant lane::error::Error::TwoBuildsOfOneName {}
 variant lane::error::Error::Unanswered {}
 variant lane::error::Error::UnknownScope {}
 variant lane::error::Error::WaitsWithoutAJob
+variant lane::error::Error::WorkOutOfReach {}
 variant lane::error::Error::WorkUnderTheOldSpelling {}
 variant lane::error::Error::Worker()
 variant lane::error::Error::WriterUnknown {}
 variant lane::error::Error::WritesOutsideTree {}
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
+variant lane::sign_in::HeldSignIn::Missing
+variant lane::sign_in::HeldSignIn::OnlyByTheLoginSession
+variant lane::sign_in::HeldSignIn::WithNobodyLoggedIn
 variant lane::submit::Submitted::AnotherApproach
 variant lane::submit::Submitted::Cant
 variant lane::submit::Submitted::Done
@@ -5300,6 +5354,7 @@ variant tracker::error::Error::CorruptCheckRun {}
 variant tracker::error::Error::CorruptFirstLook {}
 variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
+variant tracker::error::Error::CorruptMessage {}
 variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptPlannedCommand {}
 variant tracker::error::Error::CorruptProbe {}

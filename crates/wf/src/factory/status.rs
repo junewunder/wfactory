@@ -88,6 +88,9 @@ impl Factory {
             .run
             .as_ref()
             .is_some_and(|run| self.lacks_a_stack_lander(run));
+        if self.sends_messages_with.is_some() {
+            part("messages", || shown.with_messages(&store))?;
+        }
         shown.with_github(lane::github_file().as_deref());
         shown.with_sign_ins(self.plans(), lane::usage_file().as_deref());
         shown.with_plans(
@@ -117,6 +120,18 @@ impl Factory {
             ),
         }
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
+        if shown.run.is_some()
+            && let Some(root) = look.checkout()
+        {
+            shown.sign_in_lost_at_reboot = part("sign_in_after_a_reboot", || {
+                self.open_run_loses_its_sign_in_at_reboot(
+                    &os,
+                    state_dir,
+                    root,
+                    OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
+                )
+            });
+        }
         shown.wf_behind = part("wf_behind", || {
             self.wf_behind(look.checkout(), state_dir, now)
         });

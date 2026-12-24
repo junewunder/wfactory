@@ -67,6 +67,17 @@ pub enum Error {
         build: String,
         why: String,
     },
+    #[error(
+        "{} may hold uncommitted work, but git no longer finds the repository it belongs to, so the work cannot be committed: run git worktree repair {} in the main checkout, or delete the folder if nothing in it is needed",
+        path.display(),
+        path.display()
+    )]
+    WorkOutOfReach { path: PathBuf },
+    #[error(
+        "nothing was removed, since this factory is in use: {}",
+        crate::clean::listed(by)
+    )]
+    InUse { by: Vec<crate::clean::InTheWay> },
     #[error("step {effect}: column {column} holds {value:?}, which is not a valid value")]
     Corrupt {
         effect: i64,

@@ -3,7 +3,7 @@ use jiff::tz::TimeZone;
 use store::Store;
 use tracker::{NewQuestion, NewUnit, On, QuestionOption, QuestionRef, Runs, Tracker, UnitId, Up};
 
-use super::{Db, NO_SCOPES, TTL, add, at, claim, land, stick};
+use super::{Db, NO_SCOPES, TTL, add, at, claim, land, loses_the_network, stick};
 use crate::status::{LANDED_ON_THE_PAGE, Page, Shows, status, write_page};
 
 const NOW: i64 = 9000;
@@ -196,6 +196,40 @@ fn the_page_holds_every_title_with_what_waits_for_the_owner_first() {
     assert!(
         html.contains("Made 2027-01-15 10:30 +00:00"),
         "the page says when it was made: {html}"
+    );
+}
+
+#[test]
+fn the_page_names_the_cause_of_each_unit_in_an_incident_and_leaves_out_an_unclassified_one() {
+    let db = Db::new();
+    let mut store = db.store();
+    loses_the_network(&mut store, "fetch the parser", 9);
+    loses_the_network(&mut store, "fetch the lexer", 9);
+    stick(&mut store, "spell the greeting", 10);
+    let os = os::Scripted::new();
+    let shown = status(&mut store, &os, at(NOW), None, &NO_SCOPES, None).unwrap();
+    let in_an_incident_once = shown
+        .needs_the_owner
+        .stuck
+        .iter()
+        .filter(|line| line.incident.is_some() && line.in_a_row == 1)
+        .count();
+    assert_eq!(in_an_incident_once, 2);
+    let html = page(&mut store, Shows::Everything);
+    let stuck = section(&html, "stuck");
+    let cause_of = |title: &str| {
+        let (_, after) = stuck.split_once(title).unwrap();
+        let (unit, _) = after.split_once("</li>").unwrap();
+        (unit.contains("Cause network"), unit.contains("Cause"))
+    };
+    assert_eq!(cause_of("fetch the parser"), (true, true), "{stuck}");
+    assert_eq!(cause_of("fetch the lexer"), (true, true), "{stuck}");
+    assert_eq!(cause_of("spell the greeting"), (false, false), "{stuck}");
+    assert!(!stuck.contains("unclassified"), "{stuck}");
+    let text = crate::output::Render::human(&shown);
+    assert!(
+        text.contains(", network: 2 units stuck since") && !text.contains("cause network"),
+        "the incident's heading alone names the cause in the text: {text}"
     );
 }
 

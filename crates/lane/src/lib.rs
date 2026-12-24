@@ -3,6 +3,7 @@
 mod add_unit;
 mod already_passed;
 mod ask_owner;
+mod attempt_steps;
 mod base_commits;
 mod began;
 mod being_checked;
@@ -17,6 +18,7 @@ mod check_answer;
 mod claim_hold;
 mod claude;
 mod claude_calls;
+mod clean;
 mod clock;
 mod codex;
 mod command;
@@ -60,6 +62,7 @@ mod lander_of;
 mod landing_watch;
 mod latest_call;
 mod latest_checks;
+mod left_behind;
 mod look_outside;
 mod looks;
 mod lost_tools;
@@ -144,6 +147,9 @@ pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
 };
+pub use crate::attempt_steps::{
+    AttemptStep, StepKind, StepOutput, last_attempt_steps, last_failed_check,
+};
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
@@ -180,6 +186,7 @@ pub use crate::claude::{
     mcp_config, parse_kept_transcript, parse_stream_json, project_dir_name, rate_limits_of,
     transcript_files,
 };
+pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::codex::Codex;
 pub use crate::command::{HowItRan, Ran, Run};
@@ -320,7 +327,7 @@ pub use crate::settle_command::{
     CONFLICTS_WAIT_FOR_THE_COMMAND, LONGEST_SETTLE_COMMAND_WAIT, NOT_SETTLED_EXIT, SettleCommand,
     settle_command,
 };
-pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
+pub use crate::sign_in::{GITHUB_HOST, HeldSignIn, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
 pub use crate::stack_check::{
     CannotRun, FIRST_STACK_CHECK_WAIT, LONGEST_STACK_CHECK_WAIT, STACK_CHECK_FILE, StackCheck,
