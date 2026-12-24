@@ -92,35 +92,78 @@ pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
     };
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
-    let executables = build::executables(root, target)?;
-    let say = &mut |text: &str| print!("{}", set_apart_from_the_list(text));
-    let times = Times::of_the_last_run(root, &workspace.target_folder);
-    let no_docs = || Docs {
-        passed: true,
-        output: String::new(),
+    let one = OneTarget {
+        budgets: Budgets::of(root, RefusedIn::this_check(root)?)?,
+        managers: Managers::here(),
+        folder: workspace.target_folder.clone(),
+        now: now(),
     };
-    let managers = Managers::here();
-    say(&managers.told());
-    let (mut ran, docs) = pool::run_all(&executables, &no_docs, &shape, &managers, &times, say);
-    if let Err(error) = forget_what_failed(root, &workspace.target_folder, &ran, now()) {
-        say(&format!(
-            "the earlier passes of what failed could not be removed: {error}\n"
-        ));
+    let executables = build::executables(root, target)?;
+    one.run(root, &executables, &shape, &mut |text| print!("{text}"))
+}
+
+struct OneTarget {
+    budgets: Budgets,
+    managers: Managers,
+    folder: PathBuf,
+    now: Timestamp,
+}
+
+impl OneTarget {
+    fn run(
+        &self,
+        root: &Path,
+        executables: &[Executable],
+        shape: &Shape,
+        say: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<()> {
+        let say = &mut |text: &str| say(&set_apart_from_the_list(text));
+        let times = Times::of_the_last_run(root, &self.folder);
+        let no_docs = || Docs {
+            passed: true,
+            output: String::new(),
+        };
+        say(&self.managers.told());
+        let (ran, docs) = pool::run_all(executables, &no_docs, shape, &self.managers, &times, say);
+        if let Err(error) = forget_what_failed(root, &self.folder, &ran, &self.budgets, self.now) {
+            say(&format!(
+                "the earlier passes of what failed could not be removed: {error}\n"
+            ));
+        }
+        settle(root, ran, &docs, shape, &self.managers, &self.budgets, say)
     }
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, &shape, &managers, say);
+}
+
+fn settle(
+    root: &Path,
+    mut ran: Vec<Ran<'_>>,
+    docs: &Docs,
+    shape: &Shape,
+    managers: &Managers,
+    budgets: &Budgets,
+    say: &mut dyn FnMut(&str),
+) -> anyhow::Result<()> {
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, managers, say);
+    let over_their_budget = budgets.refused(
+        root,
+        &ran,
+        |executable| pool::run(executable, shape, managers, &[]),
+        say,
+    );
     say(&pool::told_of_the_processor_time(root, &ran));
-    judge(root, &ran, &docs, Vec::new(), say)
+    judge(root, &ran, docs, over_their_budget, say)
 }
 
 fn forget_what_failed(
     root: &Path,
     folder: &Path,
     ran: &[Ran<'_>],
+    budgets: &Budgets,
     now: Timestamp,
 ) -> std::io::Result<()> {
     let mut failed = ran
         .iter()
-        .filter(|ran| ran.ended != Ended::Passed)
+        .filter(|ran| ran.ended != Ended::Passed || !budgets.keep_a_pass_of(root, ran))
         .peekable();
     if failed.peek().is_none() {
         return Ok(());
@@ -182,7 +225,7 @@ fn run_them(
     let keys = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
     let times = Times::of_the_last_run(root, &kept.folder);
-    let (mut ran, docs) = pool::run_all(&to_run, docs, shape, &kept.managers, &times, say);
+    let (ran, docs) = pool::run_all(&to_run, docs, shape, &kept.managers, &times, say);
     if let Err(error) = times.keep(&ran, &passed_before) {
         say(&format!(
             "the times of this run could not be kept, so the next one starts its tests in an older order: {error}\n"
@@ -193,15 +236,7 @@ fn run_them(
             "what passed could not be kept, so the next run starts every test: {error}\n"
         ));
     }
-    rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &kept.managers, say);
-    let over_their_budget = kept.budgets.refused(
-        root,
-        &ran,
-        |executable| pool::run(executable, shape, &kept.managers, &[]),
-        say,
-    );
-    say(&pool::told_of_the_processor_time(root, &ran));
-    judge(root, &ran, &docs, over_their_budget, say)
+    settle(root, ran, &docs, shape, &kept.managers, &kept.budgets, say)
 }
 
 fn in_parallel<T: Ord + Send + Sync, R: Send>(
@@ -509,22 +544,8 @@ mod tests {
                 now,
                 every_test,
                 seen: Seen::default(),
-                budgets: Budgets {
-                    with_no_line: self.with_no_line,
-                    listed: self.listed.clone(),
-                    refused_in: self.changed_by_a_unit.clone().map_or(
-                        RefusedIn::NoPackage,
-                        |changed| RefusedIn::PackagesOf {
-                            changed,
-                            added: self.added_by_a_unit.clone(),
-                        },
-                    ),
-                },
-                managers: if self.counts_jobs {
-                    Managers::here()
-                } else {
-                    Managers::none(String::from("this test needs none"))
-                },
+                budgets: self.budgets(),
+                managers: self.managers(),
             };
             let mut said = String::new();
             let judged = run_them(
@@ -536,6 +557,43 @@ mod tests {
                 &mut |text| said.push_str(text),
             );
             (judged, said)
+        }
+
+        fn budgets(&self) -> Budgets {
+            Budgets {
+                with_no_line: self.with_no_line,
+                listed: self.listed.clone(),
+                refused_in: self.changed_by_a_unit.clone().map_or(
+                    RefusedIn::NoPackage,
+                    |changed| RefusedIn::PackagesOf {
+                        changed,
+                        added: self.added_by_a_unit.clone(),
+                    },
+                ),
+            }
+        }
+
+        fn managers(&self) -> Managers {
+            if self.counts_jobs {
+                Managers::here()
+            } else {
+                Managers::none(String::from("this test needs none"))
+            }
+        }
+
+        fn judged_as_one_target(&self) -> anyhow::Result<()> {
+            let one = OneTarget {
+                budgets: self.budgets(),
+                managers: self.managers(),
+                folder: self.target.path().to_path_buf(),
+                now: NOON,
+            };
+            one.run(
+                self.root.path(),
+                &self.executables,
+                &TWO_AT_ONCE,
+                &mut |_| {},
+            )
         }
 
         fn starts(&self, name: &str) -> usize {
@@ -1141,24 +1199,10 @@ mod tests {
         let programs = Programs::new()
             .with("one", "[ -e \"$0.fails\" ] && kill -KILL $$\nexit 0\n")
             .with("other", "true\n");
-        let (root, folder) = (programs.root.path(), programs.target.path());
         let broken = programs.executables[0].path.display().to_string() + ".fails";
         assert!(programs.passed_before_at(NOON).is_empty());
         std::fs::write(&broken, "").unwrap();
-        let docs = || Docs {
-            passed: true,
-            output: String::new(),
-        };
-        let times = Times::of_the_last_run(root, folder);
-        let (ran, _) = pool::run_all(
-            &programs.executables,
-            &docs,
-            &TWO_AT_ONCE,
-            &Managers::none(String::from("this test needs none")),
-            &times,
-            &mut |_| {},
-        );
-        forget_what_failed(root, folder, &ran, NOON).unwrap();
+        programs.judged_as_one_target().unwrap_err();
         std::fs::remove_file(&broken).unwrap();
         assert_eq!(programs.passed_before_at(NOON), ["tests/other.rs"]);
     }
@@ -1227,6 +1271,40 @@ mod tests {
             programs.passed_before_at(NOON),
             ["tests/burns.rs", "tests/once.rs"]
         );
+    }
+
+    #[test]
+    fn a_unit_that_runs_one_target_is_refused_a_costly_new_file_until_it_is_cheap_or_listed() {
+        let mut programs = that_burns_until_trimmed();
+        let file = String::from("burns/tests/burns.rs");
+        assert!(programs.passed_before_at(NOON).is_empty());
+        programs.judged_as_one_target().unwrap();
+        assert_eq!(
+            programs.passed_before_at(NOON),
+            ["tests/burns.rs"],
+            "by hand, outside a unit, a costly file is refused nothing"
+        );
+
+        programs.changed_by_a_unit = Some([file.clone()].into());
+        programs.added_by_a_unit = [file.clone()].into();
+        let why = programs.judged_as_one_target().unwrap_err().to_string();
+        assert!(
+            why.starts_with(&format!("1 failed:\n{file}: took ")),
+            "{why}"
+        );
+        programs.changed_by_a_unit = None;
+        assert!(
+            programs.passed_before_at(NOON).is_empty(),
+            "a refused file keeps no earlier pass"
+        );
+
+        programs.changed_by_a_unit = Some([file.clone()].into());
+        programs.listed.insert(file.clone(), 60);
+        programs.judged_as_one_target().unwrap();
+        programs.listed.clear();
+        let burns = programs.executables[0].path.display().to_string();
+        std::fs::write(format!("{burns}.trimmed"), "").unwrap();
+        programs.judged_as_one_target().unwrap();
     }
 
     #[test]
