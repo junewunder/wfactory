@@ -90,6 +90,7 @@ impl World {
         command
             .args(args)
             .current_dir(self.repo())
+            .env("HOME", self.folder(""))
             .env("WF_STATE_DIR", self.folder("state"))
             .env("HOOK_HANDLERS", "looks-first")
             .env("HOOK_LIMIT_MS", "60000")
@@ -650,9 +651,10 @@ fn a_checkout_with_no_commit_yet_is_looked_at_too() {
 
 #[test]
 fn another_work_tree_is_looked_at_before_the_first_call_that_reaches_it() {
-    let reaches: [fn(&World, &Path); 3] = [
+    let reaches: [fn(&World, &Path); 4] = [
         |world, side| world.before_editing(&world.repo(), &side.join("sub/new")),
         |world, _| world.before_running(&world.repo(), "cd ../side && echo mine > two"),
+        |world, _| world.before_running(&world.repo(), "cd \"$HOME/side\" && echo mine > two"),
         |world, side| world.before_running(side, "echo mine > two"),
     ];
     for (nth, reach) in reaches.into_iter().enumerate() {
@@ -674,8 +676,8 @@ fn another_work_tree_is_looked_at_before_the_first_call_that_reaches_it() {
 }
 
 #[test]
-fn a_work_tree_first_reached_inside_a_call_is_known_only_if_that_call_left_it_clean() {
-    for (edits, expected) in [(false, NO), (true, NOT_KNOWN)] {
+fn a_work_tree_first_seen_after_a_call_is_not_known_also_when_the_call_made_it() {
+    for edits in [false, true] {
         let world = World::new();
         world.starts("startup");
         let command = "git worktree add -q -b side ../side && cd ../side && make";
@@ -687,7 +689,61 @@ fn a_work_tree_first_reached_inside_a_call_is_known_only_if_that_call_left_it_cl
         world.after_running(&side, command);
         write(&side, "two", "mine\n");
         world.before_running(&side, "make");
-        assert_eq!(world.told(&side, ["one", "two"]), [expected; 2]);
+        assert_eq!(world.told(&side, ["one", "two"]), [NOT_KNOWN; 2]);
+        assert_eq!(world.trees_looked_in(), [world.repo().to_str().unwrap()]);
+    }
+}
+
+const HIDDEN_AND_BROUGHT_BACK: [(&[&str], &[&str]); 2] = [
+    (&["stash", "-q"], &["stash", "pop", "-q"]),
+    (
+        &["commit", "-q", "-a", "-m", "wip"],
+        &["reset", "-q", "HEAD~"],
+    ),
+];
+
+#[test]
+fn a_change_hidden_by_the_call_that_first_went_to_its_tree_is_not_said_to_be_new() {
+    for (hide, bring_back) in HIDDEN_AND_BROUGHT_BACK {
+        let world = World::new();
+        let side = world.with_another_tree();
+        write(&side, "one", "theirs\n");
+        world.starts("startup");
+        let hides = format!("cd \"$TREE\" && git {}", hide.join(" "));
+        world.before_running(&world.repo(), &hides);
+        git(&side, hide);
+        world.after_running(&side, &hides);
+        assert_eq!(world.told(&side, ["one"]), [NOT_KNOWN], "{hides}");
+        let brings_back = format!("git {}", bring_back.join(" "));
+        world.before_running(&side, &brings_back);
+        git(&side, bring_back);
+        world.after_running(&side, &brings_back);
+        world.before_editing(&side, &side.join("one"));
+        write(&side, "one", "theirs\nmine\n");
+        assert_eq!(world.told(&side, ["one"]), [NOT_KNOWN], "{hides}");
+    }
+}
+
+#[test]
+fn a_change_hidden_by_a_call_that_came_back_is_not_said_to_be_new() {
+    for (hide, bring_back) in HIDDEN_AND_BROUGHT_BACK {
+        let world = World::new();
+        let side = world.with_another_tree();
+        write(&side, "one", "theirs\n");
+        world.starts("startup");
+        world.before_running(&world.repo(), "./tidy");
+        git(&side, hide);
+        world.after_running(&world.repo(), "./tidy");
+        write(&side, "two", "theirs\n");
+        world.before_running(&side, "make");
+        assert_eq!(world.found_in(&side), [found("two", "h")]);
+        git(&side, bring_back);
+        write(&side, "one", "theirs\nmine\n");
+        assert_eq!(
+            world.told(&side, ["one", "two"]),
+            [NOT_KNOWN, UNTOUCHED],
+            "{hide:?}"
+        );
     }
 }
 

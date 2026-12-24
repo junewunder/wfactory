@@ -13,6 +13,7 @@ pub struct FirstLook {
     pub id: FirstLookId,
     pub head: Option<String>,
     pub looked_at: Timestamp,
+    pub may_miss_some: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,7 @@ pub struct Looked {
     pub work_tree: String,
     pub head: Option<String>,
     pub found: Vec<FoundChanged>,
+    pub may_miss_some: bool,
     pub at: Timestamp,
 }
 
@@ -47,19 +49,20 @@ pub fn first_look(
 ) -> Result<Option<FirstLook>, Error> {
     let row = conn
         .query_row(
-            "SELECT first_look.id, first_look.head, first_look.looked_at
+            "SELECT first_look.id, first_look.head, first_look.looked_at, first_look.may_miss_some
              FROM first_look JOIN opened_session ON opened_session.id = first_look.opened_session
              WHERE opened_session.app = ?1 AND opened_session.session = ?2 AND first_look.work_tree = ?3",
             params![app, session, work_tree],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    row.map(|(id, head, looked_at)| {
+    row.map(|(id, head, looked_at, may_miss_some)| {
         Ok(FirstLook {
             id: FirstLookId(id),
             head,
             looked_at: Timestamp::from_millisecond(looked_at)
                 .map_err(|_| Error::CorruptFirstLook { id, looked_at })?,
+            may_miss_some,
         })
     })
     .transpose()
@@ -120,15 +123,16 @@ impl<'store> FirstLooks<'store> {
         let kept: Option<i64> = change
             .sql()
             .query_row(
-                "INSERT INTO first_look (opened_session, work_tree, head, looked_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO first_look (opened_session, work_tree, head, looked_at, may_miss_some)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (opened_session, work_tree) DO NOTHING
                  RETURNING id",
                 params![
                     session.0,
                     looked.work_tree,
                     looked.head,
-                    looked.at.as_millisecond()
+                    looked.at.as_millisecond(),
+                    looked.may_miss_some
                 ],
                 |row| row.get(0),
             )
@@ -163,6 +167,7 @@ impl<'store> FirstLooks<'store> {
             opened_session = session.0,
             work_tree = looked.work_tree,
             found = looked.found.len(),
+            may_miss_some = looked.may_miss_some,
             "first_look.kept"
         );
         Ok(true)

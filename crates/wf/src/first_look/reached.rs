@@ -4,7 +4,7 @@ use super::work_tree::{WorkTree, has_linked_trees};
 use crate::hook::{Event, Moment};
 
 const MOVES_TO_THE_NEXT_WORD: [&str; 3] = ["cd", "pushd", "-C"];
-const HOME: &str = "~/";
+const HOME: [&str; 3] = ["~/", "$HOME/", "${HOME}/"];
 
 pub fn trees(event: &Event, repository: Option<&str>) -> Vec<WorkTree> {
     let mut found: Vec<WorkTree> = WorkTree::around(&event.folder).into_iter().collect();
@@ -55,7 +55,8 @@ fn places_named_in(command: &str, folder: &Path) -> Vec<PathBuf> {
 }
 
 fn placed(word: &str, at: &Path, home: Option<&Path>) -> PathBuf {
-    match (word.strip_prefix(HOME), home) {
+    let below_home = HOME.iter().find_map(|named| word.strip_prefix(named));
+    match (below_home, home) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => at.join(word),
     }

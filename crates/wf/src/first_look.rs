@@ -28,25 +28,18 @@ pub enum ChangedBefore {
     NotKnown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Keeps {
-    AllItFinds,
-    OnlyACleanTree,
-}
-
 fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let Some(opened) = Opened::by_a_hook(event) else {
         return Ok(Answer::Nothing);
     };
-    let keeps = match &event.moment {
-        Moment::SessionStarts(_) | Moment::BeforeTool(_) => Keeps::AllItFinds,
-        Moment::AfterTool { call, .. } if event.app.shell_command(call).is_some() => {
-            Keeps::OnlyACleanTree
-        }
+    let is_too_late = match &event.moment {
+        Moment::SessionStarts(_) | Moment::BeforeTool(_) => false,
+        Moment::AfterTool { call, .. } if event.app.shell_command(call).is_some() => true,
         _ => return Ok(Answer::Nothing),
     };
     let nothing_done_yet = event.moment == Moment::SessionStarts(StartedBy::New);
-    let Some(mut looked_in) = LookedIn::of(hand.state_dir(), event, nothing_done_yet)? else {
+    let Some(mut looked_in) = LookedIn::of(hand.state_dir(), event, nothing_done_yet, hand.now())?
+    else {
         return Ok(Answer::Nothing);
     };
     let mut new_here = Vec::new();
@@ -56,17 +49,19 @@ fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         }
     }
     for tree in &new_here {
+        if is_too_late {
+            tracing::info!(name: "first_look.too_late", work_tree = tree.top, "first_look.too_late");
+            continue;
+        }
         let at = hand.now();
         let head = tree.head()?;
         let found = content::uncommitted_in(tree)?;
-        if keeps == Keeps::OnlyACleanTree && !found.is_empty() {
-            tracing::info!(name: "first_look.too_late", work_tree = tree.top, found = found.len(), "first_look.too_late");
-            continue;
-        }
+        let may_miss_some = tree.index_is_written_since(looked_in.since())?;
         looked_in.set_aside(&Looked {
             work_tree: tree.top.clone(),
             head,
             found,
+            may_miss_some,
             at,
         })?;
     }
@@ -119,7 +114,11 @@ pub fn changed_before<S>(
     if tracker::any_found_below(sql, look.id, &as_a_folder(&place))? {
         return Ok(ChangedBefore::NotKnown);
     }
-    Ok(ChangedBefore::No)
+    Ok(if look.may_miss_some {
+        ChangedBefore::NotKnown
+    } else {
+        ChangedBefore::No
+    })
 }
 
 fn as_a_folder(path: &Path) -> Vec<u8> {

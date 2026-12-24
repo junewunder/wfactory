@@ -3,6 +3,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracker::Looked;
 
@@ -17,12 +18,14 @@ const NOT_YET_IN_THE_STORE: &str = "look";
 struct Line {
     work_tree: String,
     repository: String,
+    at: Timestamp,
 }
 
 pub struct LookedIn {
     path: PathBuf,
     locked: File,
     lines: Vec<Line>,
+    now: Timestamp,
 }
 
 impl LookedIn {
@@ -30,6 +33,7 @@ impl LookedIn {
         state_dir: &Path,
         event: &Event,
         nothing_done_yet: bool,
+        now: Timestamp,
     ) -> anyhow::Result<Option<LookedIn>> {
         let dir = state_dir.join(DIR);
         let path = dir.join(file_name(event.app, &event.session));
@@ -63,7 +67,12 @@ impl LookedIn {
             path,
             locked,
             lines,
+            now,
         }))
+    }
+
+    pub fn since(&self) -> Timestamp {
+        self.lines.first().map_or(self.now, |line| line.at)
     }
 
     pub fn repository(&self) -> Option<&str> {
@@ -80,6 +89,7 @@ impl LookedIn {
         let line = Line {
             work_tree: tree.top.clone(),
             repository: tree.repository.clone(),
+            at: self.now,
         };
         let mut written = serde_json::to_vec(&line)?;
         written.push(b'\n');

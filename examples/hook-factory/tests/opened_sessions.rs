@@ -471,10 +471,15 @@ fn a_guard_refuses_in_a_recorded_session_and_a_call_it_lets_through_opens_no_sto
 #[test]
 fn neither_a_prompt_nor_what_a_tool_was_given_is_kept() {
     let world = World::new();
-    world.hook(SESSION, "UserPromptSubmit", json!({"prompt": "marzipan"}));
+    let hook = |event, fields| {
+        let mut command = world.command(&["hook", "claude-code"]);
+        command.env("HOOK_LIMIT_MS", "60000");
+        assert_quiet(&heard(command, SESSION, event, fields));
+    };
+    hook("UserPromptSubmit", json!({"prompt": "marzipan"}));
     world.a_minute_passes();
     let call = json!({"tool_name": "Bash", "tool_input": {"command": "marzipan"}});
-    world.hook(SESSION, "PreToolUse", call);
+    hook("PreToolUse", call);
     let mut unread = vec![world.state_dir()];
     while let Some(dir) = unread.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {

@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -14,6 +15,7 @@ const GIT: &str = ".git";
 const POINTS_TO: &str = "gitdir:";
 const SHARED_WITH: &str = "commondir";
 const LINKED: &str = "worktrees";
+const INDEX: &str = "index";
 const NOT_THERE: i32 = 1;
 const IGNORED: &[u8] = b"!!";
 const NEW_BLOB_FIELD: usize = 3;
@@ -71,13 +73,17 @@ fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
 }
 
-fn repository_of(top: &Path) -> Option<PathBuf> {
+fn git_folder_of(top: &Path) -> Option<PathBuf> {
     let git = top.join(GIT);
     if git.is_dir() {
-        return git.canonicalize().ok();
+        return Some(git);
     }
     let pointer = std::fs::read_to_string(&git).ok()?;
-    let own = top.join(pointer.strip_prefix(POINTS_TO)?.trim());
+    Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
+}
+
+fn repository_of(top: &Path) -> Option<PathBuf> {
+    let own = git_folder_of(top)?;
     let shared = std::fs::read_to_string(own.join(SHARED_WITH))
         .map_or_else(|_| own.clone(), |shared| own.join(shared.trim()));
     shared.canonicalize().ok()
@@ -97,6 +103,20 @@ impl WorkTree {
 
     pub fn folder(&self) -> &Path {
         Path::new(&self.top)
+    }
+
+    pub fn index_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let index = git_folder_of(self.folder())
+            .with_context(|| format!("cannot find the git folder of {}", self.top))?
+            .join(INDEX);
+        let unread = || format!("cannot read when {} was written", index.display());
+        match index.metadata().and_then(|there| there.modified()) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            written => {
+                let written = written.with_context(unread)?;
+                Ok(Timestamp::try_from(written).with_context(unread)? >= since)
+            }
+        }
     }
 
     pub fn git(

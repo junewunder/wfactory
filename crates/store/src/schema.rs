@@ -1330,6 +1330,7 @@ CREATE TABLE first_look (
   work_tree TEXT NOT NULL CHECK (length(work_tree) > 0),
   head TEXT CHECK (head IS NULL OR length(head) > 0),
   looked_at INTEGER NOT NULL,
+  may_miss_some INTEGER NOT NULL CHECK (may_miss_some IN (0, 1)),
   UNIQUE (opened_session, work_tree)
 ) STRICT;
 CREATE TABLE found_changed (
