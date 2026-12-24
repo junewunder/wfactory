@@ -26,6 +26,10 @@ impl Factory {
                 "name": "greets",
                 "manifest_path": "/w/Cargo.toml",
                 "targets": [target("quiet"), target("loud"), target("new")],
+            }, {
+                "name": "toy",
+                "manifest_path": "/w/examples/toy/Cargo.toml",
+                "targets": [target("readme")],
             }],
         });
         std::fs::write(world.at("metadata"), metadata.to_string()).unwrap();

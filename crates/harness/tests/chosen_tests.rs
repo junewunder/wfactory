@@ -232,3 +232,46 @@ chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"on
     let body = factory.github.pull_request_body();
     assert!(body.contains("one is new"), "{body}");
 }
+
+#[test]
+fn a_readme_command_without_its_entry_is_sent_back_by_the_readmes_own_test_that_nobody_chose() {
+    const ENTRIES: &str = "examples/toy/tests/readme.rs";
+    const SAYS: &str = "README.md has a command this test has no entry for: toy greet";
+    let factory = Factory::whose_tests_and_sessions(
+        &format!(
+            r#"*"--test quiet") exit 0 ;;
+  *"--test readme")
+    if grep -qs 'toy greet' {ENTRIES}; then exit 0; fi
+    echo '{SAYS}'; echo 'failed test: {ENTRIES}: every_command'; exit 1 ;;"#
+        ),
+        &format!(
+            r#"echo HELLO > {EDITED}
+if grep -q '{SAYS}' "$WF_PROMPT_FILE"; then
+  mkdir -p examples/toy/tests
+  echo '// toy greet' > {ENTRIES}
+else
+  echo 'toy greet' >> README.md
+fi
+chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
+        ),
+    );
+    factory.works();
+    let prompts = factory.prompts_of("work");
+    assert_eq!(prompts.len(), 2, "sent back once: {prompts:?}");
+    assert!(prompts[1].contains(SAYS), "{}", prompts[1]);
+    let each_round = [
+        "xtask quick",
+        "xtask test -p greets --test quiet",
+        "xtask test -p toy --test readme",
+    ];
+    assert_eq!(
+        factory.checks(),
+        [each_round, each_round].concat(),
+        "the tests of packages this tree lacks are left out"
+    );
+    let body = factory.github.pull_request_body();
+    assert!(
+        body.contains("a file they judge: `-p toy --test readme`."),
+        "{body}"
+    );
+}

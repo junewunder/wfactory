@@ -128,6 +128,7 @@ enum End<'a> {
 
 pub fn run_all<'a>(
     executables: &'a [Executable],
+    args: &[&str],
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     managers: &Managers,
@@ -157,7 +158,7 @@ pub fn run_all<'a>(
                     let _ = sender.send(match entry {
                         Entry::Docs => End::Docs(docs()),
                         Entry::Tests(executable) => {
-                            End::Tests(run(executable, shape, managers, &[]))
+                            End::Tests(run(executable, shape, managers, args))
                         }
                     });
                 }

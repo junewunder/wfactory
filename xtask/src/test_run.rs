@@ -32,8 +32,7 @@ const LISTED_WHOLE: &str = "failed test: ";
 pub const PASSED_BEFORE: &str = "     Passed before, at ";
 const RUNS_EVERY_TIME: &str = "     Runs every time: ";
 const PACKAGE: &str = "-p";
-const NAME_ONE_TARGET: &str =
-    "name one target, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME";
+const NAME_ONE_TARGET: &str = "name one target, as -p PACKAGE --test NAME, -p PACKAGE --lib or -p PACKAGE --bin NAME, and after it at most one word, to run only the tests with that word in their name";
 
 pub fn run_what_changed(root: &Path) -> anyhow::Result<()> {
     run(root, false)
@@ -74,18 +73,25 @@ struct Kept {
     managers: Managers,
 }
 
-fn names_one_target(words: &[String]) -> bool {
-    matches!(words, [flag, _, which @ ..]
-        if flag == PACKAGE && !which.is_empty() && !which.iter().any(|word| word == PACKAGE))
+fn target_and_word(words: &[String]) -> Option<(&[String], Option<&str>)> {
+    let spelled: Vec<&str> = words.iter().map(String::as_str).collect();
+    let target = match spelled.as_slice() {
+        [PACKAGE, _, "--lib", ..] => 3,
+        [PACKAGE, _, "--test" | "--bin", _, ..] => 4,
+        _ => return None,
+    };
+    let (target, rest) = words.split_at(target);
+    match rest {
+        [] => Some((target, None)),
+        [word] if !word.starts_with('-') => Some((target, Some(word))),
+        _ => None,
+    }
 }
 
-pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
-    if !names_one_target(target) {
-        bail!(
-            "{:?} is not one target: {NAME_ONE_TARGET}",
-            target.join(" ")
-        );
-    }
+pub fn run_target(root: &Path, words: &[String]) -> anyhow::Result<()> {
+    let Some((target, word)) = target_and_word(words) else {
+        bail!("{:?} is not one target: {NAME_ONE_TARGET}", words.join(" "));
+    };
     let shape = Shape {
         at_once: 1,
         threads: std::thread::available_parallelism()?.get(),
@@ -100,7 +106,9 @@ pub fn run_target(root: &Path, target: &[String]) -> anyhow::Result<()> {
         now: now(),
     };
     let executables = build::executables(root, target)?;
-    one.run(root, &executables, &shape, &mut |text| print!("{text}"))
+    one.run(root, &executables, word.as_slice(), &shape, &mut |text| {
+        print!("{text}")
+    })
 }
 
 struct OneTarget {
@@ -115,6 +123,7 @@ impl OneTarget {
         &self,
         root: &Path,
         executables: &[Executable],
+        args: &[&str],
         shape: &Shape,
         say: &mut dyn FnMut(&str),
     ) -> anyhow::Result<()> {
@@ -125,20 +134,36 @@ impl OneTarget {
             output: String::new(),
         };
         say(&self.managers.told());
-        let (ran, docs) = pool::run_all(executables, &no_docs, shape, &self.managers, &times, say);
+        let (ran, docs) = pool::run_all(
+            executables,
+            args,
+            &no_docs,
+            shape,
+            &self.managers,
+            &times,
+            say,
+        );
         if let Err(error) = forget_what_failed(root, &self.folder, &ran, &self.budgets, self.now) {
             say(&format!(
                 "the earlier passes of what failed could not be removed: {error}\n"
             ));
         }
-        settle(root, ran, &docs, shape, &self.managers, &self.budgets, say)
+        settle(
+            root,
+            (ran, docs),
+            args,
+            shape,
+            &self.managers,
+            &self.budgets,
+            say,
+        )
     }
 }
 
 fn settle(
     root: &Path,
-    mut ran: Vec<Ran<'_>>,
-    docs: &Docs,
+    (mut ran, docs): (Vec<Ran<'_>>, Docs),
+    args: &[&str],
     shape: &Shape,
     managers: &Managers,
     budgets: &Budgets,
@@ -148,11 +173,12 @@ fn settle(
     let over_their_budget = budgets.refused(
         root,
         &ran,
-        |executable| pool::run(executable, &shape.of_the_check(), managers, &[]),
+        args.is_empty(),
+        |executable| pool::run(executable, &shape.of_the_check(), managers, args),
         say,
     );
     say(&pool::told_of_the_processor_time(root, &ran));
-    judge(root, &ran, docs, over_their_budget, say)
+    judge(root, &ran, &docs, over_their_budget, say)
 }
 
 fn forget_what_failed(
@@ -226,7 +252,7 @@ fn run_them(
     let keys = kept.keys(root, &executables, &mut digests, say);
     let (passed_before, to_run) = kept.passed_before(root, executables, &keys, say);
     let times = Times::of_the_last_run(root, &kept.folder);
-    let (ran, docs) = pool::run_all(&to_run, docs, shape, &kept.managers, &times, say);
+    let (ran, docs) = pool::run_all(&to_run, &[], docs, shape, &kept.managers, &times, say);
     if let Err(error) = times.keep(&ran, &passed_before) {
         say(&format!(
             "the times of this run could not be kept, so the next one starts its tests in an older order: {error}\n"
@@ -237,7 +263,15 @@ fn run_them(
             "what passed could not be kept, so the next run starts every test: {error}\n"
         ));
     }
-    settle(root, ran, &docs, shape, &kept.managers, &kept.budgets, say)
+    settle(
+        root,
+        (ran, docs),
+        &[],
+        shape,
+        &kept.managers,
+        &kept.budgets,
+        say,
+    )
 }
 
 fn in_parallel<T: Ord + Send + Sync, R: Send>(
@@ -589,7 +623,7 @@ mod tests {
                 folder: self.target.path().to_path_buf(),
                 now: NOON,
             };
-            one.run(self.root.path(), &self.executables, shape, &mut |_| {})
+            one.run(self.root.path(), &self.executables, &[], shape, &mut |_| {})
         }
 
         fn starts(&self, name: &str) -> usize {
@@ -604,15 +638,29 @@ mod tests {
     fn words_that_do_not_name_one_target_run_nothing_and_are_told_how_to() {
         let words =
             |line: &str| -> Vec<String> { line.split_whitespace().map(String::from).collect() };
-        for line in ["-p lane --test check_runs", "-p wfactory --lib"] {
-            assert!(names_one_target(&words(line)), "{line}");
+        for (line, target, word) in [
+            ("-p lane --test check_runs", 4, None),
+            ("-p lane --test check_runs a::b", 4, Some("a::b")),
+            ("-p wfactory --bin wfactory", 4, None),
+            ("-p wfactory --lib", 3, None),
+            ("-p wfactory --lib a::", 3, Some("a::")),
+        ] {
+            let words = words(line);
+            assert_eq!(
+                target_and_word(&words),
+                Some((&words[..target], word)),
+                "{line}"
+            );
         }
         for line in [
             "",
             "--workspace",
             "lane --lib",
             "-p lane",
+            "-p lane --test",
             "-p lane --lib -p os --lib",
+            "-p lane --lib a b",
+            "-p lane --lib --ignored",
         ] {
             let why = run_target(Path::new("/nowhere"), &words(line)).unwrap_err();
             assert!(why.to_string().contains(NAME_ONE_TARGET), "{line:?}: {why}");
@@ -1201,6 +1249,26 @@ mod tests {
         programs.judged_as_one_target(&TWO_AT_ONCE).unwrap_err();
         std::fs::remove_file(&broken).unwrap();
         assert_eq!(programs.passed_before_at(NOON), ["tests/other.rs"]);
+    }
+
+    #[test]
+    fn a_word_after_the_target_reaches_the_test_program() {
+        let programs = Programs::new().with("one", "echo \"asked for $*\"\n");
+        let docs = || Docs {
+            passed: true,
+            output: String::new(),
+        };
+        let times = Times::of_the_last_run(programs.root.path(), programs.target.path());
+        let (ran, _) = pool::run_all(
+            &programs.executables,
+            &["a::"],
+            &docs,
+            &TWO_AT_ONCE,
+            &programs.managers(),
+            &times,
+            &mut |_| {},
+        );
+        assert_eq!(ran[0].output, "asked for a::\n");
     }
 
     #[test]
