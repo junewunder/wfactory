@@ -9,6 +9,7 @@ use crate::exchange::{read_input, written_input};
 const FORMAT: &str = "1";
 const ANSWERS: &str = "\t=> ";
 const DIGEST: &str = "sha256:";
+const END: &str = "end ";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recording {
@@ -54,6 +55,17 @@ impl Recording {
     }
 
     pub fn read(written: &str) -> Result<Recording, String> {
+        Recording::read_if(written, is_whole)
+    }
+
+    pub fn read_though_not_whole(written: &str) -> Result<Recording, String> {
+        Recording::read_if(written, |_, _| Ok(()))
+    }
+
+    fn read_if(
+        written: &str,
+        may_be_used: fn(&str, usize) -> Result<(), String>,
+    ) -> Result<Recording, String> {
         let mut header = Header {
             lines: written.lines().peekable(),
             at: 0,
@@ -78,28 +90,10 @@ impl Recording {
         let drawn = header.number("drawn")?;
         let unstable = header.number("unstable")?;
         let count: usize = header.number("cases")?;
-        let held = header
-            .lines
-            .clone()
-            .filter(|line| line.contains(ANSWERS))
-            .count();
-        if held != count {
-            return Err(format!(
-                "its header counts {count} cases and it holds {held}"
-            ));
-        }
-        let body = written
-            .trim_end_matches('\n')
-            .rfind('\n')
-            .map_or("", |last| &written[..=last]);
-        if written != format!("{body}{}", end_of(body)) {
-            return Err(String::from(
-                "its last line does not match the lines above it, so one was changed, moved or removed",
-            ));
-        }
+        may_be_used(written, count)?;
         let cases = header
             .lines
-            .take(count)
+            .take_while(|line| !line.starts_with(END))
             .map(Case::read)
             .collect::<Option<Vec<Case>>>()
             .ok_or("it holds a line that is not an input and its answer")?;
@@ -138,8 +132,30 @@ impl Recording {
     }
 }
 
+fn is_whole(written: &str, count: usize) -> Result<(), String> {
+    let held = written
+        .lines()
+        .filter(|line| line.contains(ANSWERS))
+        .count();
+    if held != count {
+        return Err(format!(
+            "its header counts {count} cases and it holds {held}"
+        ));
+    }
+    let body = written
+        .trim_end_matches('\n')
+        .rfind('\n')
+        .map_or("", |last| &written[..=last]);
+    if written != format!("{body}{}", end_of(body)) {
+        return Err(String::from(
+            "its last line does not match the lines above it, so one was changed, moved or removed",
+        ));
+    }
+    Ok(())
+}
+
 fn end_of(above: &str) -> String {
-    format!("end {DIGEST}{:x}\n", Sha256::digest(above.as_bytes()))
+    format!("{END}{DIGEST}{:x}\n", Sha256::digest(above.as_bytes()))
 }
 
 struct Header<'a> {

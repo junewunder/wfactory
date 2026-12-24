@@ -24,6 +24,7 @@ const RUNS_ALWAYS_ASKED: Range<u32> = 0..2;
 const RUNS_BEFORE_IT_IS_CALLED_CHANGED: Range<u32> = 2..5;
 const RUSTC_FOUND_ERRORS: i32 = 1;
 const SIGKILL: i32 = 9;
+const WHAT_STD_STARTS_A_PROGRAM_WITH: [&[u8]; 2] = [b"\0execvp\0", b"\0posix_spawnp\0"];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Original<'a> {
@@ -84,6 +85,14 @@ pub enum Verdict {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Linked {
+    StartsNoProgram,
+    CanStartAProgram,
+    NoPort,
+    NotWithoutUnsafe { output: String },
+}
+
 pub struct Bench {
     pub python: PathBuf,
     pub rustc: PathBuf,
@@ -127,6 +136,29 @@ impl Bench {
             self.ask_the_port(self.scratch()?.path(), function, port, &heard)
         };
         judged().unwrap_or_else(|why| Verdict::CouldNotRun { why })
+    }
+
+    pub fn link_without_unsafe(&self, function: &str, port: &Path) -> Result<Linked, String> {
+        let Some(port) = code_of(port)? else {
+            return Ok(Linked::NoPort);
+        };
+        let scratch = self.scratch()?;
+        let dir = scratch.path();
+        let program = format!(
+            "#![forbid(unsafe_code)]\nmod port;\n\nfn main() {{\n    std::hint::black_box(port::r#{function} as *const ());\n}}\n"
+        );
+        write(&dir.join("port.rs"), &port)?;
+        if let Some(output) = self.build_program(dir, &program)? {
+            return Ok(Linked::NotWithoutUnsafe { output });
+        }
+        let linked = dir.join(PROGRAM);
+        let linked =
+            std::fs::read(&linked).map_err(|error| format!("{}: {error}", linked.display()))?;
+        let names = |symbol: &&[u8]| linked.windows(symbol.len()).any(|bytes| bytes == *symbol);
+        Ok(match WHAT_STD_STARTS_A_PROGRAM_WITH.iter().any(names) {
+            true => Linked::CanStartAProgram,
+            false => Linked::StartsNoProgram,
+        })
     }
 
     pub fn ask_twice(
@@ -217,12 +249,8 @@ impl Bench {
         heard: &Heard,
     ) -> Result<Verdict, String> {
         let arguments = arguments_of_each(heard.answers.iter().map(|case| case.input.as_slice()))?;
-        let port = match std::fs::read(port) {
-            Ok(code) => code,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return heard.every_input_answered().map(|()| Verdict::NoPort);
-            }
-            Err(error) => return Err(format!("{}: {error}", port.display())),
+        let Some(port) = code_of(port)? else {
+            return heard.every_input_answered().map(|()| Verdict::NoPort);
         };
         let dir = folder_in(scratch, "port")?;
         if let Some(output) = self.build(&dir, function, arguments, &port)? {
@@ -394,7 +422,11 @@ impl Bench {
         write(&dir.join("driver.rs"), DRIVER.as_bytes())?;
         write(&dir.join("exchange.rs"), EXCHANGE.as_bytes())?;
         write(&dir.join("port.rs"), port)?;
-        let built = self.compile(dir, PROGRAM, &program, &[])?;
+        self.build_program(dir, &program)
+    }
+
+    fn build_program(&self, dir: &Path, program: &str) -> Result<Option<String>, String> {
+        let built = self.compile(dir, PROGRAM, program, &[])?;
         if built.status.success() {
             return Ok(None);
         }
@@ -467,6 +499,14 @@ fn arguments_of_each<'a>(inputs: impl Iterator<Item = &'a [Exchanged]>) -> Resul
             "input {} has {count} arguments and input 1 has {first}: a port takes the same number every time",
             at + 1
         )),
+    }
+}
+
+fn code_of(port: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(port) {
+        Ok(code) => Ok(Some(code)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", port.display())),
     }
 }
 

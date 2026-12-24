@@ -1,20 +1,33 @@
 mod bench;
+mod committed;
+mod compare;
 mod draw;
 mod exchange;
+mod factory;
 mod functions;
+mod keep_found;
 mod library;
+mod list_functions;
+mod port;
+mod record;
 mod recording;
 mod seed;
 mod source;
+mod stale;
 mod standing;
+mod starts_no_program;
 
-pub use bench::{AskedAgain, AskedTwice, Bench, Case, Difference, Original, Reanswered, Verdict};
+pub use bench::{
+    AskedAgain, AskedTwice, Bench, Case, Difference, Linked, Original, Reanswered, Verdict,
+};
 pub use draw::{GENERATOR, Kind, Plain, draw};
 pub use exchange::{Exchanged, read_input, written_input};
+pub use factory::run_factory;
 pub use functions::{Listed, Listing, Raise, Reason};
 pub use library::{
     FUNCTIONS, Function, Input, PACKAGE, Port, Ports, SOURCES, Value, Wrong, write_library,
 };
+pub use port::{CHECK_LEFT_OUT_ENV, CHECKS, port, port_without};
 pub use recording::Recording;
 pub use seed::{Seeded, seed};
 pub use source::{Described, Library};

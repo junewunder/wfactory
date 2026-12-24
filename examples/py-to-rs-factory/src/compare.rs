@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::committed::Committed;
 use crate::record;
-use py_to_rs_factory::{
+use crate::{
     AskedAgain, AskedTwice, Bench, Case, Difference, Exchanged, Original, Reanswered, Recording,
     Verdict, read_input, written_input,
 };
@@ -29,7 +29,7 @@ const NOT_COMPARED: [&str; 3] = [
 ];
 const VALUE_SHOWN_CHARACTERS: usize = 480;
 const SHOWN_BEFORE_THE_DIFFERENCE: usize = 80;
-const COMPILER_SHOWN_CHARACTERS: usize = 3000;
+pub const COMPILER_SHOWN_CHARACTERS: usize = 3000;
 
 pub fn register(factory: Factory) -> Factory {
     factory.command_with_exit_code(
@@ -591,7 +591,7 @@ fn shown(difference: &Difference, asked: &Asked) -> String {
     )
 }
 
-fn excerpt(text: &str, from: usize, most: usize) -> String {
+pub fn excerpt(text: &str, from: usize, most: usize) -> String {
     let length = text.chars().count();
     if length <= most {
         return String::from(text);
