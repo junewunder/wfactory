@@ -3,12 +3,13 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::already_passed::OnTheseFiles;
 use crate::build::{Build, Built};
 use crate::journal::InFlight;
 use crate::keyed::{KeyOf, Keyed};
@@ -865,53 +866,42 @@ impl Cx<'_> {
     }
 
     fn passed_before(
-        &self,
+        &mut self,
         check: &RunCheck,
         candidate: &Candidate,
         tree: &str,
     ) -> Result<Option<PassedBefore>, Error> {
-        if let Some(effect) = self.passed_on_commit(check, candidate)? {
+        let on_these_files = OnTheseFiles::of(self.store, check, tree)?;
+        let last_failed_at = on_these_files.last_failed_at();
+        if let Some(effect) = self.passed_on_commit(check, candidate, last_failed_at)? {
             return Ok(Some(PassedBefore::Step(effect)));
         }
-        let command = serde_json::to_string(&check.command)?;
-        Ok(self
-            .store
-            .sql()?
-            .query_row(
-                "SELECT job FROM session_check_tree
-                 WHERE unit = ?1 AND check_name = ?2 AND command = ?3 AND passed_on = ?4
-                   AND time_limit_ms <= ?5
-                   AND (?6 IS NULL OR memory_max <= ?6)
-                 ORDER BY job LIMIT 1",
-                params![
-                    self.unit.id.0,
-                    check.name,
-                    command,
-                    tree,
-                    limit_ms(check.time_limit),
-                    memory_cap(check.memory_max)
-                ],
-                |row| row.get(0),
-            )
-            .optional()?
-            .map(PassedBefore::SessionRun))
+        Ok(on_these_files
+            .session_pass_for_gate(self.unit.id, check)
+            .map(|job| PassedBefore::SessionRun(job.0)))
     }
 
     fn passed_on_commit(
         &self,
         check: &RunCheck,
         candidate: &Candidate,
+        last_failed_at: Option<Timestamp>,
     ) -> Result<Option<i64>, Error> {
         let rows: Vec<(i64, String, String)> = self
             .store
             .sql()?
             .prepare(
                 "SELECT id, input, result FROM effect
-                 WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL ORDER BY id",
+                 WHERE unit = ?1 AND kind = 'check' AND result IS NOT NULL
+                   AND (?2 IS NULL OR ended_at > ?2) ORDER BY id",
             )?
-            .query_map(params![self.unit.id.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?
+            .query_map(
+                params![
+                    self.unit.id.0,
+                    last_failed_at.map(Timestamp::as_millisecond)
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?
             .collect::<Result<_, _>>()?;
         let command = serde_json::to_value(&check.command)?;
         for (id, input, result) in rows {
@@ -1116,8 +1106,16 @@ mod tests {
     fn only_a_passing_check_or_the_lander_reading_one_back_makes_a_checked() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut makers = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(&src).unwrap() {
-            let path = entry.unwrap().path();
+        let mut unread = vec![src.clone()];
+        while let Some(path) = unread.pop() {
+            if path.is_dir() {
+                unread.extend(
+                    std::fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             let makes = text.lines().any(|line| {
                 let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
@@ -1128,7 +1126,8 @@ mod tests {
                         && !line.contains("Checked{..}"))
             });
             if makes {
-                makers.insert(path.file_name().unwrap().to_string_lossy().into_owned());
+                let from_src = path.strip_prefix(&src).unwrap();
+                makers.insert(from_src.to_string_lossy().into_owned());
             }
         }
         assert_eq!(

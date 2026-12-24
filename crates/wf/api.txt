@@ -1865,6 +1865,7 @@ fn Tracker::escalate(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Un
 fn Tracker::escalate_landing(&mut self, UnitId, CandidateId, &serde_json::Value, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::escalate_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::expire(&mut self, jiff::Timestamp, &dyn Fn(&str) -> bool) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
+fn Tracker::failure_on_tree(&self, &str, &[String], &str) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_opened(&mut self, UnitId, u32, &tracker::fences::FencePullRequest) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::fence_reclaimed(&mut self, UnitId, u32, &str) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>

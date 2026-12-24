@@ -1696,14 +1696,14 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
 
 fn unit_checks_words(checks: &str) -> String {
     format!(
-        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for this or another unit: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
+        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
     )
 }
 
 fn owner_checks_words(scope: &OwnerScope) -> String {
     let runs: Vec<lane::Run> = scope.may_run.iter().map(lane::Run::from).collect();
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check passed in this session on the files as they stand, uncommitted ones included and ignored ones left out: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
+        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }

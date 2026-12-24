@@ -26,6 +26,7 @@ mod error;
 mod failed_at;
 mod failed_check_steps;
 mod fence;
+mod finished_check;
 mod fixes_asked;
 mod gather;
 mod git;
@@ -108,7 +109,7 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
-pub use crate::already_passed::passed_before;
+pub use crate::already_passed::{EarlierPass, passed_before};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
@@ -156,6 +157,7 @@ pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
+pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -205,7 +207,7 @@ pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
-pub use crate::owner_check::{EarlierPass, OwnerCheckRun, OwnerChecks, PassReuse};
+pub use crate::owner_check::{OwnerCheckRun, OwnerChecks};
 pub use crate::owner_copy::{CopyAsk, CopyRun, OWNER_COPIES_DIR, OwnerCopies, OwnerCopy};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
@@ -275,11 +277,11 @@ pub use crate::taken_by::{
     held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
 };
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
-    GITHUB_READ_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
-    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HARNESS_TOOLS,
+    JOB_TOOL, MAX_CHECK_WAIT, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED,
+    RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL,
+    SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered, all_served_tools, no_room_within,
+    past_its_limit, served_name, session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, Unlanded, unlanded};

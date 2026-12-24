@@ -9,8 +9,9 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use jobs::{Job, Jobs, Request};
 use lane::{
-    Ask, CheckRun, CheckRunTag, CheckRunner, Clock, Cx, Error, Judged, RESTARTED, RunAsk, RunCheck,
-    SESSION_ENDED, SESSION_SUBMITTED, Said, Submitted, Unanswered, session_scope, work_tree,
+    Ask, CheckRun, CheckRunTag, CheckRunner, Clock, Cx, Error, FinishedCheck, Judged, RESTARTED,
+    RunAsk, RunCheck, SESSION_ENDED, SESSION_SUBMITTED, Said, Submitted, Unanswered, session_scope,
+    work_tree,
 };
 use machines::job::State;
 use os::{Memory, Observed};
@@ -141,10 +142,10 @@ fn a_check_run_is_a_job_of_its_own_with_the_variables_a_steps_check_gets_and_wri
     assert!(
         matches!(
             &answer,
-            CheckRun::Ended {
+            CheckRun::Ended(FinishedCheck {
                 judged: Judged::Pass,
                 ..
-            }
+            })
         ),
         "{answer:?}"
     );
@@ -580,7 +581,7 @@ fn a_check_that_passed_on_these_files_is_not_run_again_unless_asked_to_restart()
     for session in [&first, &second] {
         let (again, capture) = captured(|| tried.calls(session, false));
         assert!(
-            matches!(&again, CheckRun::AlreadyPassed { unit, job: Some(named), .. } if *unit == first.0.unit.id && *named == job),
+            matches!(&again, CheckRun::AlreadyPassed { earlier, .. } if earlier.unit == Some(first.0.unit.id) && earlier.job == Some(job)),
             "a pass by any unit on the same files answers and names its run: {again:?}"
         );
         assert!(
@@ -648,7 +649,7 @@ fn a_gate_steps_pass_on_these_files_answers_a_session_and_a_later_failure_of_it_
     tried.gate_step_ended(&judged, "suite", &files, "pass");
     let answer = tried.calls(&session, false);
     assert!(
-        matches!(&answer, CheckRun::AlreadyPassed { unit, job: Some(jobs::JobId(77)), .. } if *unit == judged.unit.id),
+        matches!(&answer, CheckRun::AlreadyPassed { earlier, .. } if earlier.unit == Some(judged.unit.id) && earlier.job == Some(jobs::JobId(77))),
         "{answer:?}"
     );
     assert_eq!(tried.jobs(), 2);

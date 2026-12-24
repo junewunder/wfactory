@@ -94,6 +94,7 @@ Everything it promises nothing about is the factory's own Rust.
   With `Merges::StackLander` no unit merges its own: `Factory::stack_lander` names the check that gates a stack and the commit status to look for, and the command `stack-lander` pushes only a commit that check passed, and only while the branch is still at the tip the stack was built on.
   A pull request alone on the branch is not checked when the latest pass or fail on this machine of that check, on exactly the files the merge gives, is a pass: it lands, and the `stack_lander.gated` line names the job it relied on.
   A unit's pass counts there when its check has the same name and command, or is one the factory names with `Factory::stack_lander_takes_passes_of`.
+  The pass of an owner's session that held no unit does not count there, but its failure ends an earlier pass.
   wf takes the factory's word that the two judge alike: name only a check that is as strict, a stale lock file included.
   A failure let through by `red_at_base` stays a failure there.
   A stack of several, and the branch by itself, are always checked.
@@ -153,13 +154,15 @@ Everything it promises nothing about is the factory's own Rust.
   wf knows only the units in its own store, so a later change another machine's lanes landed on the same files is not named.
 - A check runs once on the same files for a unit.
   The check step takes a pass of the same check and command on the candidate's commit, or a session's `run_check` pass whose work tree, with ignored files left out as a commit leaves them, was the commit's tree both when the run started and when the session saw it pass, under a time limit and memory cap no looser than the gate's.
+  That session is one of the unit's own, or an owner's that held no unit; another unit's session does not count here.
+  A pass followed by a failure of the same check and command on the same files, by any unit or session, is not taken.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.
   Any other change runs it again.
   A check in its own tree (`reads`) is reused by its key instead.
   When wf needs the verdict at a branch's commit, for `red_at_base` or to tell whether the branch is broken, it takes the latest pass or fail of the same check and command on any commit with the same tree.
   The unit being judged does not vouch for the branch by its tree: its own runs count only at that very commit.
   So a merge commit that adds nothing to a checked head needs no run of its own.
-  A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit, is a pass: it names that run, and `restart` runs it anyway.
+  A session's `run_check` starts nothing when the latest pass or fail of the check on its files, by any unit or by an owner's session with none, is a pass: it names that run, and `restart` runs it anyway.
   That answers the session only; what the check step may take stays as above.
 - A check that gives no verdict is run again on the same commit, in the same attempt, after pauses of 1, 2 and 4 minutes.
   `Factory::checks_run_again` sets how many times for all checks of the factory, 3 unless set; 0 never does.
@@ -447,10 +450,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
 An owner's session should get what a lane's does.
 Today it does not, in these ways:
 
-- **Only the checks named for it, and passes only it remembers.**
+- **Only the checks named for it.**
   With no unit, `run_check` runs the checks the factory names with `Factory::owner_check`, in the session's checkout, and answers pass, fail or no verdict.
-  A pass is reused while the checkout's files, uncommitted ones included and ignored ones left out, are what they were both when the run started and when the session saw it pass.
-  The session's server keeps those passes in memory: a restarted or replaced server, another session and a unit's gate run the check again.
+  The store keeps each run: its limits, its verdict, and the files, uncommitted ones included and ignored ones left out, at its start and when a session saw it end.
+  A pass counts when those files are the same at both moments and no later run failed on them: every session with the same files is answered with it, also in another work tree or after the server that ran it is gone, and a unit's gate takes it as it takes a pass of its own session.
+  A run that ended with no server watching keeps no pass, but its failure counts.
   A check with `keyed` or `red_at_base` set cannot be offered this way.
   A session holding a unit has that unit's checks instead.
 - **Its calls are logged late, and some never.**
