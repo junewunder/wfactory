@@ -44,15 +44,13 @@ impl Factory {
         if self.hooks.is_empty() {
             return ExitCode::SUCCESS;
         }
-        match self.hear(args, global) {
-            Ok(LeftBehind::Nobody) => {}
-            Ok(LeftBehind::Someone) => end_with_all_it_started(),
-            Err(error) => output::error(&error),
+        if let Err(error) = self.hear(args, global) {
+            output::error(&error);
         }
-        ExitCode::SUCCESS
+        end_with_all_it_started()
     }
 
-    fn hear(&self, args: &HookArgs, global: &Global) -> anyhow::Result<LeftBehind> {
+    fn hear(&self, args: &HookArgs, global: &Global) -> anyhow::Result<()> {
         let mut input = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
             .context("cannot read the hook's input")?;
@@ -65,7 +63,6 @@ impl Factory {
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
         }
-        let mut left_behind = LeftBehind::Nobody;
         crate::run_in(&state_dir, global, "hook", |state_dir, clock, _| {
             let _entered = span_of(&event).entered();
             if let Err(error) = os::adopt_orphans() {
@@ -90,20 +87,12 @@ impl Factory {
             if let Some(reply) = event.reply(&hearing.answers()) {
                 output::hook_reply(&reply);
             }
-            if hearing.left_one_behind() {
-                left_behind = LeftBehind::Someone;
-            }
             log(&hearing, limit);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
         })
-        .map(|_: ExitCode| left_behind)
+        .map(|_: ExitCode| ())
     }
-}
-
-enum LeftBehind {
-    Nobody,
-    Someone,
 }
 
 fn end_after(limit: Duration) -> anyhow::Result<()> {

@@ -306,13 +306,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      `examples/hook-factory` shows each answer.
      All handlers run at once, and their answers are joined in the order registered.
      Together they get a time limit at each moment, which `describe` shows and `Factory::hook_limits` changes.
-     At the limit the session gets the answers given so far, and wf kills the handlers still running and every process they started.
+     At the limit the session gets the answers given so far, and the handlers still running end there.
+     Whenever the hook ends, at the limit or sooner, wf kills every process a handler started and left running, so work meant to go on needs another way to run.
      If wf's own part, such as opening the log, is stuck for 2 seconds more, the hook ends with whatever it has said, so a refusal can be missed then.
      Text at a stop keeps the session going, and wf lets that happen once: a session a stop hook already kept going is not held again, whatever the handlers say.
      A handler that needs no store is still heard when the state cannot be opened, so write a guard as `Handler::WithoutStore`.
      A handler that fails refuses nothing and logs `hook.failed`, `hook.panicked` or `hook.over_time`.
-     After three failures in a row it is left out for the rest of the session, which logs `hook.left_out`.
-     Only an answer at a moment where it had failed starts that count again, so one that hangs before each tool call and has nothing to say after it is still left out.
+     After three failures in a row at one of those moments it is left out of all of them for the rest of the session, which logs `hook.left_out`.
+     Each moment has a count of its own, so one that hangs before each tool call and has nothing to say after it is still left out.
      `mcp --install` sets the hooks for Claude Code; other apps get none yet.
      A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 

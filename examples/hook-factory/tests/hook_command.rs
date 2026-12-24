@@ -51,6 +51,17 @@ impl World {
         hook
     }
 
+    fn started_and_gone(&self) -> usize {
+        let started = std::fs::read_to_string(self.state_dir().join("started")).unwrap();
+        for pid in started.lines() {
+            assert!(
+                !Path::new("/proc").join(pid).exists(),
+                "process {pid} is left"
+            );
+        }
+        started.lines().count()
+    }
+
     fn logged(&self, name: &str) -> Vec<Value> {
         let log = answer(self.command(&self.state_dir(), &["log", "--json"]), "");
         let rows: Vec<Value> = String::from_utf8(log.stdout)
@@ -303,14 +314,32 @@ fn at_the_limit_nothing_a_handler_started_is_left_even_in_a_session_of_its_own()
     let (reply, took) = timed(|| told(world.hook_of("starts,greets"), &before("true")));
     assert_eq!(reply["hookSpecificOutput"]["additionalContext"], GREETED);
     assert!(took < Duration::from_secs(30), "{took:?}");
-    let started = std::fs::read_to_string(world.state_dir().join("started")).unwrap();
-    let started: Vec<&str> = started.lines().collect();
-    assert!(started.len() >= 2, "{started:?}");
-    for pid in started {
+    assert!(world.started_and_gone() >= 2);
+}
+
+#[test]
+fn a_process_left_by_a_handler_that_answers_or_panics_in_time_ends_with_the_hook() {
+    for (handler, logged) in [
+        ("leaves", "hook.answered"),
+        ("leaves-and-panics", "hook.panicked"),
+    ] {
+        let world = World::new();
+        let hook = || {
+            let mut hook = world.hook_of(&format!("{handler},greets"));
+            hook.env("HOOK_LIMIT_MS", "20000");
+            hook
+        };
+        let (reply, took) = timed(|| told(hook(), &before("\u{e9}")));
+        let context = &reply["hookSpecificOutput"]["additionalContext"];
+        assert!(context.as_str().unwrap().contains(GREETED), "{reply}");
+        assert!(took < Duration::from_secs(20), "{handler}: {took:?}");
+        assert!(world.logged("hook.over_time").is_empty());
         assert!(
-            !Path::new("/proc").join(pid).exists(),
-            "process {pid} is left"
+            world
+                .handlers_logged(logged)
+                .contains(&String::from(handler))
         );
+        assert_eq!(world.started_and_gone(), 1);
     }
 }
 

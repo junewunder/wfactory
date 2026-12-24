@@ -57,7 +57,7 @@ fn main() -> ExitCode {
     }
 }
 
-const HANDLERS: [(&str, Handler); 9] = [
+const HANDLERS: [(&str, Handler); 11] = [
     ("greets", Handler::WithoutStore(greets)),
     ("breaks", Handler::WithoutStore(breaks)),
     ("guards", Handler::WithoutStore(guards)),
@@ -67,6 +67,11 @@ const HANDLERS: [(&str, Handler); 9] = [
     ("dawdles", Handler::WithoutStore(dawdles)),
     ("panics", Handler::WithoutStore(panics)),
     ("starts", Handler::WithoutStore(starts)),
+    ("leaves", Handler::WithoutStore(leaves)),
+    (
+        "leaves-and-panics",
+        Handler::WithoutStore(leaves_and_panics),
+    ),
 ];
 
 fn with_handlers(factory: Factory, names: &str) -> Factory {
@@ -113,6 +118,21 @@ fn starts(_: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
 
 const STARTS_ONE_IN_A_SESSION_OF_ITS_OWN: &str =
     "echo $$ >> started; setsid sh -c 'echo $$ >> started; exec sleep 60' & exec sleep 60";
+
+fn leaves(_: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    std::process::Command::new("sh")
+        .args(["-c", LEAVES_ONE_HOLDING_THE_HOOKS_OUTPUT])
+        .current_dir(hand.state_dir())
+        .status()?;
+    Ok(Answer::ForAgent(String::from("leaves one running")))
+}
+
+const LEAVES_ONE_HOLDING_THE_HOOKS_OUTPUT: &str = "sleep 60 & echo $! >> started";
+
+fn leaves_and_panics(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
+    leaves(event, hand)?;
+    panics(event, hand)
+}
 
 fn greets(event: &Event, hand: &Hand<'_, ()>) -> wf::anyhow::Result<Answer> {
     hand.say("a handler's own words are no answer")?;

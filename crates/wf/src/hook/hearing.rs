@@ -43,12 +43,6 @@ pub struct Hearing {
 }
 
 impl Hearing {
-    pub fn left_one_behind(&self) -> bool {
-        self.said
-            .iter()
-            .any(|said| said.answer == Err(Failure::OverTime))
-    }
-
     pub fn answers(&self) -> Vec<Answer> {
         self.said
             .iter()

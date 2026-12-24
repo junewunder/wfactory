@@ -15,14 +15,21 @@ const LOCK: &str = "lock";
 const KEPT_UNCHANGED_FOR: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Kept {
-    state: String,
-    failed_at: BTreeSet<String>,
-}
+#[serde(transparent)]
+struct AtEachMoment(BTreeMap<String, String>);
 
-impl Kept {
-    fn state(&self) -> State {
-        self.state.parse().unwrap_or(State::INITIAL)
+impl AtEachMoment {
+    fn state(&self, moment: &str) -> State {
+        self.0
+            .get(moment)
+            .and_then(|state| state.parse().ok())
+            .unwrap_or(State::INITIAL)
+    }
+
+    fn is_left_out(&self) -> bool {
+        self.0
+            .keys()
+            .any(|moment| self.state(moment) == State::LeftOut)
     }
 }
 
@@ -48,7 +55,7 @@ impl Standings {
             BTreeMap::new()
         });
         kept.into_iter()
-            .filter(|(_, kept)| kept.state() == State::LeftOut)
+            .filter(|(_, kept)| kept.is_left_out())
             .map(|(handler, _)| handler)
             .collect()
     }
@@ -79,7 +86,7 @@ impl Standings {
             let kept = after.entry(said.handler.clone()).or_default();
             self.note_one(said, kept)?;
         }
-        after.retain(|_, kept| kept.state() != State::INITIAL);
+        after.retain(|_, kept| !kept.0.is_empty());
         if after == before {
             return Ok(());
         }
@@ -96,22 +103,26 @@ impl Standings {
         Ok(())
     }
 
-    fn note_one(&self, said: &Said, kept: &mut Kept) -> anyhow::Result<()> {
-        if kept.state().is_final() {
+    fn note_one(&self, said: &Said, kept: &mut AtEachMoment) -> anyhow::Result<()> {
+        if kept.is_left_out() {
             return Ok(());
         }
-        if said.answer.is_err() {
-            kept.failed_at.insert(self.moment.to_owned());
-            moved(&said.handler, kept, Change::Fail)
-        } else if kept.failed_at.contains(self.moment) {
-            kept.failed_at.clear();
-            moved(&said.handler, kept, Change::Recover)
+        let from = kept.state(self.moment);
+        let change = match said.answer {
+            Err(_) => Change::Fail,
+            Ok(_) if from == State::INITIAL => return Ok(()),
+            Ok(_) => Change::Recover,
+        };
+        let to = moved(&said.handler, from, change)?;
+        if to == State::INITIAL {
+            kept.0.remove(self.moment);
         } else {
-            Ok(())
+            kept.0.insert(self.moment.to_owned(), to.to_string());
         }
+        Ok(())
     }
 
-    fn read(&self) -> anyhow::Result<BTreeMap<String, Kept>> {
+    fn read(&self) -> anyhow::Result<BTreeMap<String, AtEachMoment>> {
         match std::fs::read(&self.file) {
             Ok(text) => serde_json::from_slice(&text)
                 .with_context(|| format!("cannot read {}", self.file.display())),
@@ -141,16 +152,14 @@ impl Standings {
     }
 }
 
-fn moved(handler: &str, kept: &mut Kept, change: Change) -> anyhow::Result<()> {
-    let from = kept.state();
+fn moved(handler: &str, from: State, change: Change) -> anyhow::Result<State> {
     let to = machines::step(from, change)?;
-    kept.state = to.to_string();
     if to == State::LeftOut {
         tracing::warn!(name: "hook.left_out", machine = State::NAME, handler, from = %from, event = %change, to = %to, "hook.left_out");
     } else {
         tracing::info!(name: "hook.standing", machine = State::NAME, handler, from = %from, event = %change, to = %to, "hook.standing");
     }
-    Ok(())
+    Ok(to)
 }
 
 fn file_name(session: &str) -> String {
@@ -252,14 +261,28 @@ mod tests {
     }
 
     #[test]
-    fn failures_at_different_moments_are_in_a_row_too() {
+    fn failures_at_one_moment_are_not_in_a_row_with_those_at_another() {
         let dir = tempfile::tempdir().unwrap();
         let (before, after) = (before(dir.path()), after(dir.path()));
-        for standings in [&before, &after, &before] {
-            assert!(!is_left_out(standings));
+        for standings in [&before, &after, &before, &after] {
             note(standings, Err(Failure::OverTime));
+            assert!(!is_left_out(standings));
         }
-        assert!(is_left_out(&after));
+        note(&after, Err(Failure::OverTime));
+        assert!(is_left_out(&before) && is_left_out(&after));
+    }
+
+    #[test]
+    fn one_failure_right_after_an_answer_at_that_moment_leaves_no_handler_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let prompt = String::from("hello");
+        let prompt = standings(dir.path(), "s1", Moment::PromptSent { prompt });
+        let before = before(dir.path());
+        note(&prompt, Err(Failure::OverTime));
+        note(&prompt, Err(Failure::OverTime));
+        note(&before, Ok(Answer::Nothing));
+        note(&before, Err(Failure::OverTime));
+        assert!(!is_left_out(&before));
     }
 
     #[test]
