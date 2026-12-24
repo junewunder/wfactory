@@ -17,6 +17,7 @@ struct Workspace {
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     targets: Vec<Target>,
 }
 
@@ -26,6 +27,15 @@ struct Target {
     name: String,
     test: bool,
     src_path: PathBuf,
+}
+
+impl Package {
+    fn lies_in_a_folder_named(&self, name: &str) -> bool {
+        self.manifest_path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder == name)
+    }
 }
 
 impl Target {
@@ -112,28 +122,57 @@ fn workspace(root: &Path) -> Result<Workspace, String> {
 }
 
 fn choose(packages: &[Package], target: &str) -> Result<Vec<String>, String> {
-    let words: Vec<String> = target.split_whitespace().map(String::from).collect();
-    let package = match words.as_slice() {
-        [flag, name, ..] if flag == "-p" => packages.iter().find(|package| package.name == *name),
-        _ => None,
+    let words: Vec<&str> = target.split_whitespace().collect();
+    let (package, rest) = match words.as_slice() {
+        ["-p", name, rest @ ..] => (named(packages, target, name)?, rest),
+        _ => return Err(names_no_package(packages, target)),
     };
-    let Some(package) = package else {
-        let names: Vec<&str> = packages.iter().map(|one| one.name.as_str()).collect();
-        return Err(format!(
-            "{target:?} names no package: start it with -p and one of {}",
-            names.join(", ")
-        ));
-    };
+    let name = &package.name;
     let offered: Vec<String> = package.targets.iter().filter_map(Target::flags).collect();
-    let flags = words.get(2..).unwrap_or_default().join(" ");
-    if offered.contains(&flags) {
-        return Ok(words);
+    if offered.contains(&rest.join(" ")) {
+        return Ok(["-p", name]
+            .iter()
+            .chain(rest)
+            .map(ToString::to_string)
+            .collect());
     }
     Err(format!(
         "{target:?} is not one test target of {name}: pass -p {name} with one of {}",
-        offered.join(", "),
-        name = package.name
+        offered.join(", ")
     ))
+}
+
+fn named<'a>(packages: &'a [Package], target: &str, name: &str) -> Result<&'a Package, String> {
+    if let Some(package) = packages.iter().find(|package| package.name == name) {
+        return Ok(package);
+    }
+    let in_such_a_folder: Vec<&Package> = packages
+        .iter()
+        .filter(|package| package.lies_in_a_folder_named(name))
+        .collect();
+    match in_such_a_folder.as_slice() {
+        [] => Err(names_no_package(packages, target)),
+        [package] => Ok(package),
+        several => Err(format!(
+            "{target:?} names no package, and more than one lies in a folder named {name}: start it with -p and one of {}",
+            listed(several.iter().copied())
+        )),
+    }
+}
+
+fn names_no_package(packages: &[Package], target: &str) -> String {
+    format!(
+        "{target:?} names no package: start it with -p and one of {}",
+        listed(packages)
+    )
+}
+
+fn listed<'a>(packages: impl IntoIterator<Item = &'a Package>) -> String {
+    packages
+        .into_iter()
+        .map(|package| package.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -211,6 +250,79 @@ mod tests {
         assert_eq!(
             args(root, target),
             Ok(target.split(' ').map(String::from).collect())
+        );
+        Ok(())
+    }
+
+    fn workspace_of(members: &[(&str, &str)]) -> wf::anyhow::Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        let folders: Vec<&str> = members.iter().map(|(folder, _)| *folder).collect();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            format!("[workspace]\nresolver = \"3\"\nmembers = {folders:?}\n"),
+        )?;
+        for (folder, name) in members {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir_all(folder.join("src"))?;
+            std::fs::write(
+                folder.join("Cargo.toml"),
+                format!("[package]\nname = {name:?}\nedition = \"2024\"\n"),
+            )?;
+            std::fs::write(folder.join("src/lib.rs"), "")?;
+        }
+        Ok(dir)
+    }
+
+    fn chosen(root: &Path, target: &str) -> Result<String, String> {
+        args(root, target).map(|words| words.join(" "))
+    }
+
+    #[test]
+    fn a_package_named_by_its_folder_is_started_by_its_own_name() -> Result<(), String> {
+        assert_eq!(
+            chosen(here(), "-p harness --test offered")?,
+            "-p wfactory --test offered"
+        );
+        let why = chosen(here(), "-p harness --test nope")
+            .err()
+            .unwrap_or_default();
+        assert!(why.contains("pass -p wfactory with one of"), "{why}");
+        let checked = with_their_files(here(), &[String::from("-p harness --test offered")])?;
+        assert_eq!(
+            checked,
+            [chosen_tests::Target {
+                target: String::from("-p wfactory --test offered"),
+                file: String::from("crates/harness/tests/offered.rs"),
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_name_of_a_package_goes_before_the_folder_of_another() -> wf::anyhow::Result<()> {
+        let dir = workspace_of(&[("a", "b"), ("elsewhere", "a")])?;
+        for (target, started) in [
+            ("-p a --lib", "-p a --lib"),
+            ("-p b --lib", "-p b --lib"),
+            ("-p elsewhere --lib", "-p a --lib"),
+        ] {
+            assert_eq!(chosen(dir.path(), target).as_deref(), Ok(started));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_name_two_packages_share_is_refused_with_both_and_an_unknown_name_with_all()
+    -> wf::anyhow::Result<()> {
+        let dir = workspace_of(&[("one/same", "b"), ("two/same", "c"), ("d", "d")])?;
+        let refused = |target| chosen(dir.path(), target).err().unwrap_or_default();
+        let shared = refused("-p same --lib");
+        assert!(shared.contains("a folder named same"), "{shared}");
+        assert!(shared.ends_with("one of b, c"), "{shared}");
+        let unknown = refused("-p nope --lib");
+        assert!(
+            unknown.ends_with("names no package: start it with -p and one of b, c, d"),
+            "{unknown}"
         );
         Ok(())
     }
