@@ -108,15 +108,27 @@ impl App {
         }
     }
 
-    pub(crate) fn shell_command(self, call: &Call) -> Option<&str> {
+    pub fn shell_command(self, call: &Call) -> Option<&str> {
         match self {
             App::ClaudeCode => claude_code::shell_command(call),
         }
     }
 
-    pub(crate) fn edited_file(self, call: &Call) -> Option<&Path> {
+    pub fn edited_file(self, call: &Call) -> Option<&Path> {
         match self {
             App::ClaudeCode => claude_code::edited_file(call),
+        }
+    }
+
+    pub fn read_file(self, call: &Call) -> Option<&Path> {
+        match self {
+            App::ClaudeCode => claude_code::read_file(call),
+        }
+    }
+
+    pub fn has_a_tool_that_changes_no_file(self, call: &Call) -> bool {
+        match self {
+            App::ClaudeCode => claude_code::changes_no_file(call),
         }
     }
 }

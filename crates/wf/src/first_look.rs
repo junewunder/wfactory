@@ -15,7 +15,8 @@ use crate::hook::{Answer, App, Event, Handler, Moment, StartedBy};
 use crate::opened::Opened;
 
 use looked_in::LookedIn;
-use work_tree::{Committed, WorkTree};
+use work_tree::Committed;
+pub use work_tree::{WorkTree, holding as work_tree_holding};
 
 pub const HANDLER: Handler = Handler::WithoutStore(look_first);
 

@@ -1,0 +1,201 @@
+use std::path::PathBuf;
+
+use machines::Machine;
+use machines::agent_call::{Event as Change, State};
+use os::Process;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use wf::hook::{Call, Event};
+
+use crate::command::place_of;
+use crate::git::{Heads, baseline_of};
+use crate::index;
+use crate::kept::{Folder, Locked};
+use crate::note::Session;
+use crate::path_text::AnyPath;
+
+const CALLS: &str = "calls.json";
+const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotedCall {
+    id: Option<String>,
+    pub session: Session,
+    pub subagent: Option<String>,
+    process: Option<(u32, i64)>,
+    pub work_tree: String,
+    pub only: Option<AnyPath>,
+    #[serde(serialize_with = "as_word", deserialize_with = "from_word")]
+    pub state: State,
+    pub began: i64,
+    pub ended: Option<i64>,
+    pub gone_before: Option<Vec<AnyPath>>,
+    pub heads_before: Heads,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Calls(pub Vec<NotedCall>);
+
+fn as_word<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(state)
+}
+
+fn from_word<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+impl NotedCall {
+    fn moves(&mut self, on: Change, at: i64) -> anyhow::Result<()> {
+        let from = self.state;
+        self.state = machines::step(from, on)?;
+        if self.state.is_final() {
+            self.ended = Some(at);
+        }
+        tracing::info!(
+            name: "together.call",
+            machine = State::NAME,
+            session = self.session.id,
+            subagent = self.subagent,
+            call = self.id,
+            from = %from,
+            event = %on,
+            to = %self.state,
+            "together.call"
+        );
+        Ok(())
+    }
+
+    fn is_of(&self, event: &Event) -> bool {
+        self.session == Session::of(event) && self.subagent == event.subagent
+    }
+
+    fn lost_its_process(&self) -> bool {
+        self.process
+            .is_some_and(|(pid, started)| !Process { pid, started }.still_runs())
+    }
+}
+
+impl Calls {
+    pub fn read(locked: &Locked<'_>) -> anyhow::Result<Calls> {
+        Ok(locked.read(CALLS)?.unwrap_or_default())
+    }
+
+    pub fn write(&self, locked: &Locked<'_>) -> anyhow::Result<()> {
+        locked.write(CALLS, self)
+    }
+
+    pub fn begin(folder: &Folder, event: &Event, call: &Call) -> anyhow::Result<()> {
+        let Some(place) = place_of(event, call) else {
+            return Ok(());
+        };
+        let locked = folder.lock()?;
+        let mut calls = Calls::read(&locked)?;
+        let began = locked.time_files_get_now()?;
+        for other in &mut calls.0 {
+            if other.state == State::Running && other.is_of(event) {
+                other.moves(Change::BeginAnother, began)?;
+            }
+        }
+        let gone_before = match &place.only {
+            Some(_) => Some(Vec::new()),
+            None => index::gone(&place.tree, baseline_of(&locked, &place.tree)?.as_ref())?,
+        };
+        let process = std::env::var(CLAUDE_PROCESS_VAR)
+            .ok()
+            .and_then(|pid| pid.parse().ok())
+            .and_then(Process::running);
+        calls.0.push(NotedCall {
+            id: call.id.clone(),
+            session: Session::of(event),
+            subagent: event.subagent.clone(),
+            process: process.map(|process| (process.pid, process.started)),
+            heads_before: Heads::of(&place.tree)?,
+            work_tree: place.tree.top,
+            only: place.only.map(AnyPath),
+            state: State::INITIAL,
+            began,
+            ended: None,
+            gone_before,
+        });
+        calls.write(&locked)
+    }
+
+    pub fn answer(&mut self, event: &Event, call: &Call, at: i64) -> anyhow::Result<Option<usize>> {
+        let found = self.0.iter().rposition(|noted| {
+            noted.is_of(event) && noted.id == call.id && !noted.state.is_final()
+        });
+        if let Some(noted) = found.and_then(|nth| self.0.get_mut(nth)) {
+            noted.moves(Change::Answer, at)?;
+        }
+        Ok(found)
+    }
+
+    pub fn add_one_whose_beginning_was_missed(
+        &mut self,
+        event: &Event,
+        call: &Call,
+        (work_tree, only): (String, Option<PathBuf>),
+        (after, heads_before): (i64, Heads),
+        at: i64,
+    ) -> anyhow::Result<()> {
+        let mut noted = NotedCall {
+            id: call.id.clone(),
+            session: Session::of(event),
+            subagent: event.subagent.clone(),
+            process: None,
+            work_tree,
+            only: only.map(AnyPath),
+            state: State::INITIAL,
+            began: after,
+            ended: None,
+            gone_before: None,
+            heads_before,
+        };
+        noted.moves(Change::GiveUp, at)?;
+        self.0.push(noted);
+        Ok(())
+    }
+
+    pub fn give_up_the_dead(&mut self, at: i64) -> anyhow::Result<()> {
+        for call in &mut self.0 {
+            if !call.state.is_final() && call.lost_its_process() {
+                call.moves(Change::GiveUp, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn give_up_those_of(
+        folder: &Folder,
+        session: &Session,
+        which: impl Fn(&NotedCall) -> bool,
+    ) -> anyhow::Result<()> {
+        let is_one =
+            |call: &NotedCall| call.session == *session && !call.state.is_final() && which(call);
+        let seen: Calls = folder.read(CALLS)?.unwrap_or_default();
+        if !seen.0.iter().any(is_one) {
+            return Ok(());
+        }
+        let locked = folder.lock()?;
+        let mut calls = Calls::read(&locked)?;
+        let at = locked.time_files_get_now()?;
+        for call in &mut calls.0 {
+            if is_one(call) {
+                call.moves(Change::GiveUp, at)?;
+            }
+        }
+        calls.write(&locked)
+    }
+
+    pub fn forget_those_of(locked: &Locked<'_>, session: &Session) -> anyhow::Result<()> {
+        let mut calls = Calls::read(locked)?;
+        let known = calls.0.len();
+        calls.0.retain(|call| call.session != *session);
+        if calls.0.len() < known {
+            calls.write(locked)?;
+        }
+        Ok(())
+    }
+}

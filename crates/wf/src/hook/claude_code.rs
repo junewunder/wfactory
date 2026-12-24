@@ -82,6 +82,28 @@ impl From<Source> for StartedBy {
 
 const SHELL: &str = "Bash";
 const WRITE: &str = "Write";
+const CHANGE_NO_FILE: [&str; 20] = [
+    "Agent",
+    "AskUserQuestion",
+    "Glob",
+    "Grep",
+    "LS",
+    "ListAgents",
+    "NotebookRead",
+    "Read",
+    "SendMessage",
+    "Task",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskOutput",
+    "TaskStop",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+];
 
 pub fn call_that_runs(command: &str) -> Call {
     Call {
@@ -113,6 +135,19 @@ pub fn edited_file(call: &Call) -> Option<&Path> {
         _ => return None,
     };
     file.as_str().map(Path::new)
+}
+
+pub fn read_file(call: &Call) -> Option<&Path> {
+    let file = match call.tool.as_str() {
+        "Read" => &call.input["file_path"],
+        "NotebookRead" => &call.input["notebook_path"],
+        _ => return None,
+    };
+    file.as_str().map(Path::new)
+}
+
+pub fn changes_no_file(call: &Call) -> bool {
+    CHANGE_NO_FILE.contains(&call.tool.as_str())
 }
 
 pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {

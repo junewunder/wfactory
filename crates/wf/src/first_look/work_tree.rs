@@ -29,12 +29,12 @@ pub struct WorkTree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Committed {
+pub(super) enum Committed {
     Blob(String),
     Deletion,
 }
 
-pub fn has_linked_trees(repository: &str) -> bool {
+pub(super) fn has_linked_trees(repository: &str) -> bool {
     Path::new(repository).join(LINKED).is_dir()
 }
 
@@ -131,9 +131,13 @@ impl WorkTree {
         Path::new(&self.top)
     }
 
-    pub fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
-        let git_folder = git_folder_of(self.folder())
-            .with_context(|| format!("cannot find the git folder of {}", self.top))?;
+    pub fn git_folder(&self) -> anyhow::Result<PathBuf> {
+        git_folder_of(self.folder())
+            .with_context(|| format!("cannot find the git folder of {}", self.top))
+    }
+
+    pub(super) fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let git_folder = self.git_folder()?;
         for name in [INDEX, HEAD] {
             if written_at(&git_folder.join(name))?.is_some_and(|written| written >= since) {
                 return Ok(true);
@@ -180,7 +184,7 @@ impl WorkTree {
         Ok(output.stdout)
     }
 
-    pub fn head(&self) -> anyhow::Result<Option<String>> {
+    pub(super) fn head(&self) -> anyhow::Result<Option<String>> {
         let output = changes_nothing_in(self.folder())
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .stdin(Stdio::null())
@@ -201,11 +205,11 @@ impl WorkTree {
         ))
     }
 
-    pub fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+    pub(super) fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
         self.status_with(&[], None)
     }
 
-    pub fn is_uncommitted(&self, place: &Path) -> anyhow::Result<bool> {
+    pub(super) fn is_uncommitted(&self, place: &Path) -> anyhow::Result<bool> {
         for entry in self.status_with(&["--ignored=matching"], Some(place))? {
             let path = Path::new(OsStr::from_bytes(path_in(&entry)?));
             if !entry.starts_with(IGNORED) || place.starts_with(path) {
@@ -233,7 +237,7 @@ impl WorkTree {
             .collect())
     }
 
-    pub fn committed_since(
+    pub(super) fn committed_since(
         &self,
         head_then: Option<&str>,
         since: Timestamp,
@@ -287,7 +291,7 @@ impl WorkTree {
         Ok(committed)
     }
 
-    pub fn place(&self, path: &[u8]) -> PathBuf {
+    pub(super) fn place(&self, path: &[u8]) -> PathBuf {
         self.folder().join(OsStr::from_bytes(path))
     }
 }

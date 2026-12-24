@@ -62,6 +62,7 @@ test-github = { path = "crates/test-github" }
 test-services = { path = "crates/test-services" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
+together = { path = "crates/together" }
 toml = "0.9.12"
 toml_edit = { version = "0.23.10", features = ["serde"] }
 tracing = "0.1.44"

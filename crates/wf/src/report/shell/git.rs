@@ -110,6 +110,16 @@ pub fn what_git_would_do(ran: &Ran, folder: &Path) -> anyhow::Result<Option<GitC
     }))
 }
 
+pub fn is_read_only(args: &[String]) -> bool {
+    let sets_nothing = !args
+        .iter()
+        .any(|arg| arg == "-c" || arg.starts_with("--config-env"));
+    sets_nothing
+        && before_the_subcommand(args)
+            .and_then(|(_, words)| words.split_first())
+            .is_some_and(|(name, args)| only_reads::only_reads(name, args))
+}
+
 fn call(args: &[String], folder: &Path) -> anyhow::Result<GitCall> {
     let args = with_home(args, std::env::home_dir().as_deref());
     let Some((for_git, words)) = before_the_subcommand(&args) else {
