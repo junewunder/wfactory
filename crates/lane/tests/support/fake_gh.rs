@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use lane::{Clock, Gh, WordsFrom};
+use lane::{Clock, Gh, VirtualClock, WordsFrom};
 
 use super::Harness;
 
@@ -13,6 +14,7 @@ pub struct FakeGh {
     pub program: PathBuf,
     pub patience: Duration,
     pub words_from: WordsFrom,
+    pub clock: Arc<VirtualClock>,
 }
 
 pub fn fork_opens_from(gh_state: &Path, branch: &str, body: &str, checks: &str) -> u64 {
@@ -48,6 +50,7 @@ impl FakeGh {
             program,
             patience: Duration::from_secs(30),
             words_from: WordsFrom::Everyone,
+            clock: harness.clock.clone(),
         };
         gh.now(harness.clock.now());
         gh
@@ -68,14 +71,14 @@ impl FakeGh {
                 spread: Duration::ZERO,
             },
             words_from: self.words_from,
-            ..Gh::default()
+            ..Gh::on(self.clock.clone())
         }
     }
 
     pub fn gh(&self) -> Gh {
         Gh {
             program: self.program.clone(),
-            ..Gh::default()
+            ..Gh::on(self.clock.clone())
         }
     }
 

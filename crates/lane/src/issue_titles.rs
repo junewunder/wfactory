@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Issues;
-use crate::github::{hold_github, now, write_github};
+use crate::github::{hold_github, write_github};
 use crate::issue_queue::{ASKED_AT_ONCE, Record, records};
 use crate::issues::HELD_ELSEWHERE_RELOOK;
 
@@ -42,7 +42,7 @@ impl<'a> Titles<'a> {
     fn known(&self, kept: SignedDuration) -> Known {
         let read = |file: &PathBuf| serde_json::from_slice(&std::fs::read(file).ok()?).ok();
         let mut known: Known = self.file.as_ref().and_then(read).unwrap_or_default();
-        let now = now();
+        let now = self.issues.gh.clock.now();
         known.retain(|_, vetted| {
             (SignedDuration::ZERO..kept).contains(&now.duration_since(vetted.at))
         });
@@ -112,7 +112,7 @@ impl<'a> Titles<'a> {
     }
 
     fn ask(&self, batch: &[u64]) -> Known {
-        let asked_at = now();
+        let asked_at = self.issues.gh.clock.now();
         match records(self.issues, batch, false) {
             Ok(read) => vetted(asked_at, &read).collect(),
             Err(error) => {
@@ -138,7 +138,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::Titles;
-    use crate::{Backoff, Gh, Issues, WordsFrom};
+    use crate::{Backoff, Gh, Issues, VirtualClock, WordsFrom};
 
     const KEPT: SignedDuration = SignedDuration::from_mins(5);
     const OPEN: u64 = 250;
@@ -179,7 +179,7 @@ mod tests {
                 file: Some(dir.join("github.json")),
                 ..Backoff::default()
             },
-            ..Gh::default()
+            ..Gh::on(VirtualClock::new(jiff::Timestamp::UNIX_EPOCH))
         }
     }
 
