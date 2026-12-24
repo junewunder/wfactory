@@ -244,13 +244,17 @@ mod tests {
     #[test]
     fn a_bridge_test_that_never_ends_is_ended_and_named_with_its_trace() {
         let (_dir, mut bridge) = with_python("echo 'at line 5'\nwhile :; do sleep 0.1; done");
-        bridge.limit = Duration::from_millis(300);
+        bridge.limit = Duration::from_secs(2);
         let error = bridge.tested().unwrap_err();
         assert_eq!(error_exit(&error), ExitCode::FAILURE);
         let said = error.to_string();
         assert!(
-            said.starts_with("tools/wf-t3/test_bridge.py had not ended after 300ms"),
+            said.starts_with("tools/wf-t3/test_bridge.py had not ended after 2s"),
             "{said}"
+        );
+        assert!(
+            said.contains("\nat line 5\n"),
+            "the trace python printed is told with the limit it passed: {said}"
         );
     }
 }
