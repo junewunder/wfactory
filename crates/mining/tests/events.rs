@@ -23,13 +23,14 @@ const DECLARED_IN: &str = "READ_EVENTS in crates/mining/src/events.rs";
 const SPANS_DECLARED_IN: &str = "READ_SPANS in crates/mining/src/events.rs";
 
 const NAMES_A_SESSION: [&str; 4] = ["session", "thread", "owner_session", "subagent"];
-const HOLDS_WORDS: [&str; 19] = [
+const HOLDS_WORDS: [&str; 20] = [
     "answer",
     "args",
     "argv",
     "call",
     "command",
     "detail",
+    "died",
     "input",
     "instead",
     "job_name",

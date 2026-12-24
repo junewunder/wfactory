@@ -1027,6 +1027,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         tracing::debug!(name: "gh.run", args = format!("api -X POST repos/o/r/issues -f title={MARK} -f body=(9 bytes)"), code = 0, "gh.run");
         tracing::warn!(name: "gather.failed", unit, attempt, gathered = "pieces", why = format!("gh api -f body={MARK} failed"), "gather.failed");
         tracing::warn!(name: "observe.failed", unit, attempt, observed = "split", why = format!("no valid split: {MARK}"), "observe.failed");
+        tracing::info!(name: "plans.made", unit, attempt, plans = 2, died = format!("planner 2: {MARK}"), "plans.made");
         tracing::debug!(name: "git.run", args = "rev-parse HEAD", code = 0, "git.run");
         tracing::debug!(name: "os.run", command = "systemctl --user stop wf-70", code = 0, "os.run");
         tracing::info!(name: "transition", machine = "unit", id = unit, to = "blocked", note = format!("can't: {MARK}"), "transition");
@@ -1055,6 +1056,10 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
     assert_eq!(
         of("unit.attempt_not_counted"),
         [json!({"unit": unit, "attempt": attempt})]
+    );
+    assert_eq!(
+        of("plans.made"),
+        [json!({"unit": unit, "attempt": attempt, "plans": 2})]
     );
 }
 
