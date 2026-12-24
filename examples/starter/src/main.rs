@@ -31,7 +31,7 @@ fn main() -> ExitCode {
             memory_needed: None,
             slots: Vec::new(),
         })
-        .main()
+        .main(wf::revision!())
 }
 
 fn where_work_stands(checkout: &Checkout<'_>, _: &Value) -> Result<String, String> {

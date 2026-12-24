@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -225,10 +225,26 @@ struct PastAnswersArgs {
 
 pub const PAST_ANSWERS_SHOWN: usize = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     InputClosed,
-    StoreMoved(store::Moved),
+    StoreMoved(CallAfterTheMove),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallAfterTheMove {
+    pub moved: store::Moved,
+    pub line: String,
+    pub refusal: Value,
+}
+
+pub fn send(output: &mut impl Write, message: &Value) -> std::io::Result<()> {
+    writeln!(output, "{message}")?;
+    output.flush()
+}
+
+pub fn tools_changed() -> Value {
+    json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
 }
 
 pub fn store_moved_answer(
@@ -277,7 +293,7 @@ impl Server<'_> {
                 Ok(message) if is_tool_call(&message) => match self.store.moved() {
                     Ok(Some(moved)) => {
                         let id = message.get("id").cloned().unwrap_or(Value::Null);
-                        let refused = json!({
+                        let refusal = json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": {
@@ -285,11 +301,15 @@ impl Server<'_> {
                                 "isError": true,
                             },
                         });
-                        writeln!(output, "{refused}")?;
-                        output.flush()?;
-                        return Ok(Ended::StoreMoved(moved));
+                        return Ok(Ended::StoreMoved(CallAfterTheMove {
+                            moved,
+                            line,
+                            refusal,
+                        }));
                     }
-                    Ok(None) | Err(_) => self.handle(&message),
+                    Ok(None) | Err(_) => self
+                        .handle(&message)
+                        .map(|reply| self.or_moved_meanwhile(reply)),
                 },
                 Ok(message) => self.handle(&message),
                 Err(error) => Some(error_reply(
@@ -301,11 +321,24 @@ impl Server<'_> {
                 )),
             };
             if let Some(reply) = reply {
-                writeln!(output, "{reply}")?;
-                output.flush()?;
+                send(&mut output, &reply)?;
             }
         }
         Ok(Ended::InputClosed)
+    }
+
+    fn or_moved_meanwhile(&self, mut reply: Value) -> Value {
+        let refused = reply.pointer("/result/isError") == Some(&Value::Bool(true));
+        if refused
+            && let Ok(Some(moved)) = self.store.moved()
+            && let Some(text) = reply.pointer_mut("/result/content/0/text")
+        {
+            let said = text.as_str().unwrap_or_default();
+            *text = Value::from(format!(
+                "This factory moved to a newer wf build while this call ran ({moved}), so the call may be partly done. Make the same call again; the newer wf build answers it. This call ended with: {said}"
+            ));
+        }
+        reply
     }
 
     fn store_moved_answer(&self, moved: store::Moved) -> String {
@@ -383,7 +416,7 @@ impl Server<'_> {
             .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
             "protocolVersion": version,
-            "capabilities": { "tools": { "listChanged": false } },
+            "capabilities": { "tools": { "listChanged": matches!(self.session, Served::Owner(_)) } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": self.instructions(),
         })
@@ -1066,7 +1099,7 @@ impl Server<'_> {
         }
     }
 
-    fn remember_started(&mut self, run: &str, job: jobs::JobId) {
+    pub(crate) fn remember_started(&mut self, run: &str, job: jobs::JobId) {
         let loaded = self
             .store
             .sql()
@@ -1309,6 +1342,14 @@ impl Server<'_> {
         for gathered in &scope.ask.read_first {
             let relative = gathered.relative_path();
             let path = scope.workspace.join(&relative);
+            if gathered.is_picture() {
+                let told = format!(
+                    "A picture, which this tool cannot show: open {} with the tool that reads files, and look at it.\n",
+                    path.display()
+                );
+                answer.push_input(&relative.display().to_string(), &told, path);
+                continue;
+            }
             match std::fs::read_to_string(&path) {
                 Ok(content) => {
                     answer.push_input(&relative.display().to_string(), &content, path);
@@ -1367,36 +1408,6 @@ impl Server<'_> {
             Err(text) => Answer::refused(text),
         }
     }
-}
-
-pub enum Incoming {
-    Line(std::io::Result<String>),
-    Ended,
-    Signal(i32),
-}
-
-pub fn stdin_or_signal() -> anyhow::Result<std::sync::mpsc::Receiver<Incoming>> {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    let mut signals =
-        signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|error| {
-            anyhow::anyhow!("cannot watch for the signals that end an owner's session: {error}")
-        })?;
-    let (sent, incoming) = std::sync::mpsc::channel();
-    let by_signal = sent.clone();
-    std::thread::spawn(move || {
-        if let Some(signal) = signals.forever().next() {
-            let _ = by_signal.send(Incoming::Signal(signal));
-        }
-    });
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            if sent.send(Incoming::Line(line)).is_err() {
-                return;
-            }
-        }
-        let _ = sent.send(Incoming::Ended);
-    });
-    Ok(incoming)
 }
 
 pub struct OwnerRules<'a> {

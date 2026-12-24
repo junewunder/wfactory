@@ -31,10 +31,11 @@ impl Unit {
     }
 
     fn named(name: String) -> Unit {
+        let dir = tempfile::tempdir().unwrap();
         Unit {
-            os: Systemd::new(),
+            os: Systemd::new().admitting_apart_in(dir.path()),
             name: JobName::new(name).unwrap(),
-            dir: tempfile::tempdir().unwrap(),
+            dir,
         }
     }
 
@@ -418,7 +419,7 @@ fn systemd_run_no_block(unit: &str, properties: &[&str], command: &[&str]) {
 }
 
 #[test]
-fn a_job_whose_start_waits_behind_another_unit_is_not_started_never_unknown_or_ended() {
+fn a_job_whose_start_waits_behind_another_unit_is_not_started_and_already_holds_what_it_promised() {
     let ahead = Unit::new("ahead");
     let queued = Unit::new("queued");
     let ahead_unit = ahead.name.systemd_unit();
@@ -428,13 +429,27 @@ fn a_job_whose_start_waits_behind_another_unit_is_not_started_never_unknown_or_e
         &["sleep", "3"],
     );
     ahead.until(|seen| *seen == Observed::Starting);
+    let admitted_in = queued.os.admits().apart_in().unwrap();
     systemd_run_no_block(
         queued.name.as_str(),
-        &[&format!("After={ahead_unit}"), "RemainAfterExit=yes"],
+        &[
+            &format!("After={ahead_unit}"),
+            "RemainAfterExit=yes",
+            &format!(
+                "Environment={}={admitted_in} WF_MEMORY_NEEDED=123 WF_SLOTS=heavy",
+                os::ADMITTED_IN_ENV
+            ),
+        ],
         &["sleep", "30"],
     );
+    let promised = queued.os.promised().unwrap();
     assert_eq!(queued.observe(), Observed::NotStarted);
+    assert_eq!(promised.len(), 1, "{promised:?}");
+    assert!(!promised[0].started, "{promised:?}");
+    assert_eq!(promised[0].memory_needed, Some(123));
+    assert_eq!(promised[0].slots, ["heavy"]);
     queued.until(|seen| matches!(seen, Observed::Running { .. }));
+    assert!(queued.os.promised().unwrap()[0].started);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::process::Command;
+use test_services::command_in_world;
 
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
@@ -24,7 +24,7 @@ fn the_factory_has_the_cost_command_and_prints_its_reports_for_people_and_as_jso
         .unwrap();
     drop(store);
     let cost = |args: &[&str]| {
-        let ran = Command::new(env!("CARGO_BIN_EXE_wfactory"))
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), dir.path())
             .arg("cost")
             .args(args)
             .current_dir(dir.path())

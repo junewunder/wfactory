@@ -1480,7 +1480,7 @@ fn migrate_after(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
             params![
                 SCHEMA_REV_KEY,
-                format!("{supported}:{}", crate::WFACTORY_REV)
+                format!("{supported}:{}", crate::wfactory_rev())
             ],
         )?;
     }
@@ -1488,7 +1488,7 @@ fn migrate_after(
     tx.commit()?;
     let migrated = found > 0 && !applied.is_empty();
     if migrated {
-        tracing::info!(name: "store.migrated", from = found, to = supported, applied = applied.join(", "), revision = crate::WFACTORY_REV, "store.migrated");
+        tracing::info!(name: "store.migrated", from = found, to = supported, applied = applied.join(", "), revision = crate::wfactory_rev(), "store.migrated");
     }
     Ok((id, migrated))
 }
@@ -1867,6 +1867,8 @@ mod tests {
 
     #[test]
     fn a_file_at_version_1_gains_the_candidate_table_and_keeps_its_units() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        crate::Revision::of_wf(rev).names_this_program();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let old = file_as_of(&path, "first_tables");
@@ -1885,10 +1887,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(
-            recorded(&conn),
-            format!("{VERSION}:{}", crate::WFACTORY_REV)
-        );
+        assert_eq!(recorded(&conn), format!("{VERSION}:{rev}"));
         conn.execute(
             "UPDATE meta SET value = 'keep' WHERE key = ?1",
             [super::SCHEMA_REV_KEY],

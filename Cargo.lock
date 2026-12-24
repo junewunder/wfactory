@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -168,6 +169,22 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "change-notes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "checked-out"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "clap"
@@ -463,6 +480,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -582,6 +600,7 @@ dependencies = [
  "jobs",
  "machines",
  "os",
+ "pulldown-cmark",
  "regex",
  "rusqlite",
  "serde",
@@ -780,6 +799,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "public-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "quote",
+ "syn 3.0.10",
+ "tempfile",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -795,7 +824,11 @@ name = "py-to-rs-factory"
 version = "0.1.0"
 dependencies = [
  "os",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -803,9 +836,12 @@ dependencies = [
 name = "question-factory"
 version = "0.1.0"
 dependencies = [
+ "os",
  "serde",
  "serde_json",
+ "strum",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1086,6 +1122,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1178,6 +1215,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1302,6 +1340,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1563,6 +1602,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cache",
+ "change-notes",
+ "checked-out",
  "clap",
  "jiff",
  "jobs",
@@ -1570,14 +1611,15 @@ dependencies = [
  "logdb",
  "machines",
  "os",
+ "public-api",
  "rusqlite",
  "serde",
  "serde_json",
  "signal-hook",
  "store",
  "strum",
- "syn 3.0.10",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1655,12 +1697,16 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "change-notes",
+ "clap",
  "experiments",
  "jiff",
  "machines",
  "os",
+ "public-api",
  "pulldown-cmark",
  "ra-ap-rustc_lexer",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

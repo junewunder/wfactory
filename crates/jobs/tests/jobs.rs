@@ -19,8 +19,8 @@ use machines::job::State;
 use machines::room_wait;
 use os::{
     Admission, AnotherLooksFirst, Call, Cores, End, ForgetError, How, JobName, JobSpec,
-    LaunchLimits, Memory, Observed, Os, Promised, ReadLimits, Scripted, StartError, Systemd,
-    Unreachable,
+    LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved, Scripted,
+    StartError, Systemd, Unreachable,
 };
 use store::Store;
 use tracing::field::{Field, Visit};
@@ -389,7 +389,7 @@ impl StallingManager {
         Systemd::new()
             .with_systemd_run(dir.join("systemd-run"))
             .with_systemctl(dir.join("systemctl"))
-            .with_admission_lock(dir.join("admission.lock"))
+            .admitting_apart_in(dir)
             .with_limit(self.limits.look)
             .with_launch_limits(self.limits)
     }
@@ -994,54 +994,11 @@ fn an_environment_digest_tells_apart_values_that_join_alike() {
     assert_eq!(split("A", "BC"), split("A", "BC"));
 }
 
-struct CrashesOnStart(Scripted);
-
-impl Os for CrashesOnStart {
-    fn start(&self, _spec: &JobSpec) -> Result<(), StartError> {
-        panic!("the process died between the commit and the start");
-    }
-
-    fn observe(&self, name: &JobName) -> Observed {
-        self.0.observe(name)
-    }
-
-    fn stop(&self, name: &JobName) -> Result<(), Unreachable> {
-        self.0.stop(name)
-    }
-
-    fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError> {
-        self.0.forget(name, stop_timeout)
-    }
-
-    fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable> {
-        self.0.names(prefix)
-    }
-
-    fn memory_available(&self) -> Memory {
-        self.0.memory_available()
-    }
-
-    fn cores(&self) -> Cores {
-        self.0.cores()
-    }
-
-    fn memory_held(&self, name: &JobName) -> Memory {
-        self.0.memory_held(name)
-    }
-
-    fn promised(&self) -> Result<Vec<Promised>, Unreachable> {
-        self.0.promised()
-    }
-
-    fn admission(&self) -> Result<Admission, Unreachable> {
-        self.0.admission()
-    }
-}
-
 #[test]
 fn a_crash_between_the_commit_and_the_start_leaves_a_row_that_times_out_as_lost() {
     let fixture = Fixture::new();
-    let crashing = CrashesOnStart(Scripted::new());
+    let crashing = Scripted::new();
+    crashing.before_start(|_| panic!("the process died between the commit and the start"));
     let crashed = catch_unwind(AssertUnwindSafe(|| {
         let mut store = fixture.store();
         let mut jobs = Jobs::new(&mut store, &crashing);
@@ -2149,6 +2106,7 @@ fn what_a_refusal_lacks_names_the_memory_the_full_slots_and_an_unreadable_machin
 fn a_unit_with_no_launch_time_holds_its_whole_need() {
     let service = Promised {
         name: JobName::new("wf-0bad0001-1").unwrap(),
+        started: true,
         memory_needed: Some(7 * GIB),
         slots: Vec::new(),
         held: Memory::Known { bytes: 500 * MIB },
@@ -2265,6 +2223,7 @@ const IN_USE: u64 = 737 * MIB;
 fn settled(id: u32) -> Promise {
     let service = Promised {
         name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+        started: true,
         memory_needed: Some(4 * GIB),
         slots: Vec::new(),
         held: Memory::Known { bytes: IN_USE },
@@ -2374,6 +2333,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
     let using = |id: u32, peak: u64, launched: i64, curve: Option<&str>| {
         let service = Promised {
             name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
+            started: true,
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },
@@ -2662,7 +2622,11 @@ impl Os for SlowToRead {
         self.os.promised()
     }
 
-    fn admission(&self) -> Result<Admission, Unreachable> {
+    fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
+        self.os.reserved()
+    }
+
+    fn admission(&self) -> Result<Admission, NotAdmitted> {
         self.os.admission()
     }
 }
@@ -2788,6 +2752,327 @@ fn two_admissions_on_one_machine_never_overlap_so_two_factories_are_not_promised
         .unwrap();
     assert_eq!(refused.room.promised.len(), 1);
     assert_eq!(machine.os.starts().len(), 1);
+}
+
+fn while_the_first_launch_stalls(fixture: &Fixture, first: &Request, meanwhile: impl FnOnce()) {
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    let (answers, answered) = std::sync::mpsc::channel::<()>();
+    let stall = Mutex::new(Some((asked, answered)));
+    fixture.os.before_start(move |_| {
+        let stalls = stall.lock().unwrap().take();
+        if let Some((asked, answered)) = stalls {
+            asked.send(()).unwrap();
+            let _ = answered.recv_timeout(Duration::from_secs(30));
+        }
+    });
+    let mut store = fixture.other_store();
+    std::thread::scope(|scope| {
+        let launch = scope.spawn(|| {
+            Jobs::new(&mut store, &fixture.os)
+                .with_policy(heavy_slots(1))
+                .launch(first, "other factory", at(0))
+        });
+        was_asked.recv_timeout(Duration::from_secs(30)).unwrap();
+        meanwhile();
+        drop(answers);
+        launch.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_launch_the_service_manager_stalls_holds_its_memory_and_slots_and_not_the_admission_lock() {
+    let fixture = Fixture::new();
+    fixture.os.set_admission_wait(Duration::ZERO);
+    fixture.os.set_available(gib(16));
+    let stalled = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(10)
+    };
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+    while_the_first_launch_stalls(&fixture, &stalled, || {
+        assert!(fixture.os.starts().is_empty(), "nothing has started yet");
+        let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(1)));
+        assert_eq!(refused.lock_busy, None, "{refused}");
+        assert_eq!(refused.room.promised.len(), 1);
+        assert_eq!(refused.room.promised[0].held_back, 10 * GIB);
+        assert_eq!(refused.room.left(), Some(3 * GIB));
+        let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(1)));
+        assert!(
+            refused.to_string().contains("the slot heavy is full"),
+            "{refused}"
+        );
+        jobs.launch(&fixture.needing(3), "lane", at(1)).unwrap();
+        assert_eq!(fixture.os.starts().len(), 1);
+    });
+    assert_eq!(fixture.os.reserved(), Ok(Vec::new()));
+    let room = jobs.room(at(2)).unwrap();
+    assert_eq!(room.promised.len(), 2, "each job is counted once");
+    assert_eq!(room.slot("heavy").held_by.len(), 1);
+}
+
+#[test]
+fn a_stalled_launch_is_counted_at_its_commands_earlier_peak_as_it_was_admitted() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let mut other_store = fixture.other_store();
+    let mut theirs = Jobs::new(&mut other_store, &fixture.os);
+    let earlier = theirs
+        .launch(&fixture.needing(1), "other factory", at(-100))
+        .unwrap();
+    fixture.os.set(
+        &earlier.name,
+        Observed::Ended(End {
+            how: How::Exited { code: 0 },
+            ended_at: Some(at(-50)),
+            memory_peak: Some(8 * GIB),
+            cpu_ns: None,
+            timed_out: false,
+        }),
+    );
+    theirs.observe(earlier.id, at(-50)).unwrap();
+    drop(other_store);
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    while_the_first_launch_stalls(&fixture, &fixture.needing(1), || {
+        let refused = no_room(jobs.launch(&fixture.needing(8), "lane", at(1)));
+        let promise = &refused.room.promised[0];
+        assert_eq!(promise.expected.basis, Basis::EarlierRuns { peak: 8 * GIB });
+        assert_eq!(promise.held_back, 8 * GIB);
+        assert_eq!(refused.room.margin(), margin_for(8 * GIB));
+    });
+}
+
+#[test]
+fn a_launch_that_fails_gives_back_the_memory_and_slots_it_had_reserved() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(13));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_policy(heavy_slots(1));
+    let all = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(10)
+    };
+    let refuses = Mutex::new(true);
+    fixture.os.refuse_start(move |spec| {
+        std::mem::take(&mut *refuses.lock().unwrap()).then(|| StartError::Refused {
+            name: spec.name.clone(),
+            message: String::from("no"),
+        })
+    });
+    let (failed, capture) = captured(|| jobs.launch(&all, "lane", at(0)).unwrap());
+    assert_eq!(failed.state, State::Lost);
+    assert_eq!(fixture.os.reserved(), Ok(Vec::new()));
+    let ended = capture.named(jobs::RESERVATION_ENDED_EVENT);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["event"], "launch_failed");
+    assert_eq!(ended[0]["to"], "given_back");
+    assert!(jobs.room(at(0)).unwrap().promised.is_empty());
+    let started = jobs.launch(&all, "lane", at(0)).unwrap();
+    assert_eq!(started.state, State::Launching);
+}
+
+#[test]
+fn a_refusal_because_the_lock_was_busy_says_so_and_not_that_there_is_no_room() {
+    let fixture = Fixture::new();
+    fixture.os.set_admission_wait(Duration::ZERO);
+    fixture.os.set_available(gib(40));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let held = fixture.os.admission().unwrap();
+    let mut wait = WaitForRoom::new();
+    let refused = no_room(jobs.launch_or_wait(&fixture.needing(1), "lane", &mut wait, at(0)));
+    assert_eq!(
+        refused.to_string(),
+        "the machine's admission lock was busy: another admission held the gate for 0ns"
+    );
+    let lacks = refused.lacks();
+    assert_eq!((lacks.memory, lacks.unseen), (None, false));
+    assert_eq!(
+        lacks.to_string(),
+        "its turn at the machine's admission lock"
+    );
+    assert_eq!(wait.state(), room_wait::State::Waiting);
+    drop(held);
+    jobs.launch_or_wait(&fixture.needing(1), "lane", &mut wait, at(15))
+        .unwrap();
+}
+
+const LAUNCHES_UNTIL_KILLED: &str = "WF_TEST_LAUNCHES_UNTIL_KILLED_IN";
+const ASKED: &str = "asked";
+
+fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Systemd {
+    let program = |name: &str, body: &str| {
+        let path = dir.join(name);
+        os::write_program(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        path
+    };
+    let meminfo = dir.join("meminfo");
+    std::fs::write(&meminfo, "MemTotal: 1 kB\nMemAvailable: 13631488 kB\n").unwrap();
+    Systemd::new()
+        .with_systemctl(program("systemctl", systemctl))
+        .with_systemd_run(program("systemd-run", systemd_run))
+        .with_meminfo(meminfo)
+        .admitting_apart_in(dir)
+}
+
+#[test]
+fn a_launch_made_only_to_be_killed_by_the_test_that_starts_it() {
+    let Some(dir) = std::env::var_os(LAUNCHES_UNTIL_KILLED).map(PathBuf::from) else {
+        return;
+    };
+    let machine = machine_in(
+        &dir,
+        &format!("touch {}/{ASKED}\nexec sleep 30", dir.display()),
+        "exit 0",
+    );
+    let fixture = Fixture::new();
+    let mut store = fixture.other_store();
+    let _ = Jobs::new(&mut store, &machine).launch(&fixture.needing(10), "killed", at(0));
+}
+
+#[test]
+fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its_launch_is_too_old()
+{
+    let shared = tempfile::tempdir().unwrap();
+    let mut launcher = std::process::Command::new(std::env::args_os().next().unwrap())
+        .args([
+            "--exact",
+            "a_launch_made_only_to_be_killed_by_the_test_that_starts_it",
+        ])
+        .env(LAUNCHES_UNTIL_KILLED, shared.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let asked = shared.path().join(ASKED);
+    let mut looks_left = 1500;
+    while !asked.exists() && looks_left > 0 {
+        looks_left -= 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(asked.exists(), "the launcher never asked for its job");
+    let machine = Systemd::new()
+        .with_systemctl(shared.path().join("systemctl"))
+        .with_meminfo(shared.path().join("meminfo"))
+        .admitting_apart_in(shared.path());
+    assert!(!machine.reserved().unwrap()[0].launcher_gone);
+    launcher.kill().unwrap();
+    launcher.wait().unwrap();
+    assert!(machine.reserved().unwrap()[0].launcher_gone);
+
+    let machine = machine_in(shared.path(), "exit 0", "exit 0");
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &machine);
+    let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(30)));
+    assert_eq!(
+        refused.room.promised.len(),
+        1,
+        "the service manager may still start what a killed launcher asked it for"
+    );
+    let (launched, capture) = captured(|| jobs.launch(&fixture.needing(10), "lane", at(31)));
+    launched.unwrap();
+    let ended = capture.named(jobs::RESERVATION_ENDED_EVENT);
+    assert_eq!(ended[0]["event"], "launcher_gone");
+    assert_eq!(ended[0]["to"], "given_back");
+    assert_eq!(machine.reserved(), Ok(Vec::new()));
+}
+
+fn first_job_shown(admitted_in: &str, active: &str, sub: &str, exec_main_code: u8) -> String {
+    format!(
+        "Id={PREFIX}1.service
+LoadState=loaded
+ActiveState={active}
+SubState={sub}
+MainPID=0
+Result=success
+ExecMainCode={exec_main_code}
+ExecMainStatus=0
+MemoryCurrent=[not set]
+MemoryPeak=[not set]
+Environment={}={admitted_in} WF_MEMORY_NEEDED={} WF_SLOTS=heavy
+",
+        os::ADMITTED_IN_ENV,
+        10 * GIB
+    )
+}
+
+#[test]
+fn a_stalled_launch_found_loaded_but_still_queued_holds_its_memory_and_slots_until_its_job_ends() {
+    let shared = tempfile::tempdir().unwrap();
+    let dir = shared.path().display();
+    let shown = shared.path().join("shown");
+    let machine = machine_in(
+        shared.path(),
+        &format!("[ -e {dir}/looked ] || exec sleep 60"),
+        &format!(
+            "case \"$*\" in *{PREFIX}1.service) touch {dir}/looked;; esac\n[ ! -e {dir}/looked ] || cat {dir}/shown"
+        ),
+    )
+    .with_limit(WAITS_FOR_A_FAKE_THAT_ANSWERS)
+    .with_launch_limits(LaunchLimits {
+        first_try: GIVES_UP,
+        look: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+        second_try: WAITS_FOR_A_FAKE_THAT_ANSWERS,
+    });
+    let admitted_in = machine.admits().apart_in().unwrap();
+    let first_job_is = |active: &str, sub: &str, exec_main_code: u8| {
+        let text = first_job_shown(admitted_in, active, sub, exec_main_code);
+        std::fs::write(&shown, text).unwrap();
+    };
+    first_job_is("inactive", "dead", 0);
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &machine).with_policy(heavy_slots(1));
+    let stalled = Request {
+        slots: vec![String::from("heavy")],
+        ..fixture.needing(10)
+    };
+    let (first, capture) = captured(|| jobs.launch(&stalled, "lane", at(0)).unwrap());
+    assert_eq!(first.state, State::Launching);
+    assert_eq!(capture.named("os.launch")[0]["ended"], "found_by_name");
+    assert_eq!(machine.observe(&first.name), Observed::NotStarted);
+    assert_eq!(machine.reserved(), Ok(Vec::new()));
+    let ended = capture.named(jobs::RESERVATION_ENDED_EVENT);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["event"], "loaded");
+    assert_eq!(ended[0]["to"], "held_by_its_job");
+
+    for second in [1, 31, 3600] {
+        let refused = no_room(jobs.launch(&fixture.needing(10), "lane", at(second)));
+        assert_eq!(refused.room.promised.len(), 1, "at {second}: {refused}");
+        assert_eq!(refused.room.promised[0].held_back, 10 * GIB);
+        let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(second)));
+        assert_eq!(
+            refused.room.slot("heavy").held_by,
+            std::slice::from_ref(&first.name)
+        );
+    }
+
+    first_job_is("active", "exited", 1);
+    jobs.launch(&stalled, "lane", at(3601)).unwrap();
+}
+
+#[test]
+fn a_queued_job_is_counted_at_its_commands_earlier_peak_as_it_was_admitted() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(20));
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os);
+    let earlier = jobs.launch(&fixture.needing(1), "lane", at(-100)).unwrap();
+    fixture.os.set(&earlier.name, peaked(8 * GIB, -50));
+    jobs.observe(earlier.id, at(-50)).unwrap();
+    let queued = jobs.launch(&fixture.needing(1), "lane", at(0)).unwrap();
+    fixture.os.set(&queued.name, Observed::NotStarted);
+    let room = jobs.room(at(3600)).unwrap();
+    assert_eq!(room.promised.len(), 1);
+    assert_eq!(room.promised[0].name, queued.name);
+    assert_eq!(
+        room.promised[0].expected.basis,
+        Basis::EarlierRuns { peak: 8 * GIB }
+    );
+    assert_eq!(room.promised[0].held_back, 8 * GIB);
 }
 
 #[test]
@@ -3015,7 +3300,11 @@ impl Os for OneWontUnload {
         self.os.promised()
     }
 
-    fn admission(&self) -> Result<Admission, Unreachable> {
+    fn reserved(&self) -> Result<Vec<Reserved>, Unreachable> {
+        self.os.reserved()
+    }
+
+    fn admission(&self) -> Result<Admission, NotAdmitted> {
         self.os.admission()
     }
 }

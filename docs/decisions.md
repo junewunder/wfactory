@@ -20,6 +20,20 @@ wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by 
 `machines` depends on nothing that does I/O, so a state machine cannot read a file or a clock.
 The compiler enforces the layering, so no reviewer has to.
 
+### A program takes the commit in, and hands it to the libraries when it starts
+
+A library that holds the commit compiles again at every commit, and so does everything that depends on it.
+A build script of the package `wf` would do the same, since cargo runs it for the library and the program alike.
+So `wf::revision!()` puts the commit in the program that calls it, and includes the files of git that change with it, so that cargo compiles that program again and nothing else.
+`Factory::main` asks for the revision, since a default would let `--version` leave the commit out unseen.
+A packed branch without a log changes no file cargo could watch, so there the program does not compile: a stale commit would look like a true one.
+
+### A program compiles again where its checkout was copied or moved
+
+Cargo keeps the files of git by their absolute path, so a checkout copied or moved with its `target` would look built, and name the commit of the old place.
+So `.cargo/config.toml` puts the checkout's own path in a variable the program reads, and cargo compiles the program again where the path differs.
+The cost: cargo reads that file from the directory it runs in, so `--manifest-path` from outside the checkout misses a copy.
+
 ### No comments in Rust code
 
 After Lauren Tan's talk "All Code Is Slop (Except Mine)".
@@ -329,6 +343,44 @@ A symbolic link holds none, as git does not follow it.
 Regular expressions are left out: a dialect git does not read, such as `\d`, finds nothing without an error.
 The search runs at the record's commit, as quotes are read there: a record says what was true then, and whether it still is, is another question.
 A program cannot tell that a sentence filed as observed or inferred claims an absence, nor that an inference follows, so a reader still judges those.
+
+### A record cites another by claim, and says how that record holds it
+
+A parent that quotes its child's file would turn what the child inferred into something observed.
+So a record is no evidence for an observed claim, and a citation copies the claim's words and names it observed, absent or inferred, which the check compares.
+It names the commit the record landed at, since a later answer to the same question may differ.
+Searches leave records out: each holds the text it looked for, so one answer would make the next claim of absence fail.
+
+### Whether a record leaves out a smaller question is checked apart from whether it holds
+
+A record cannot show what its question was split into, nor that one part got stuck: no file landed for that part.
+The program knows both from its wait and hands them to a second check, so a valid record that hides a gap does not land.
+That two claims contradict each other no program can tell.
+The check makes the parent cite each child that found something, and the reviewer asks for the unknown between them.
+Whoever asks the question splits it, in the payload, so a replay files the same units.
+
+### A claim is due when what its evidence says changed, not when the commit did
+
+Every landing moves the tip, so a comparison of commits would ask everything again each time.
+A quote still holds where its lines moved within the file, and a search is compared without line numbers, since lines added above change those.
+A search whose folder is gone can find nothing whatever the repository holds, so its claim is due rather than current.
+A claim that fails at its own commit reads unknown: with nothing that once held, there is no change to name.
+Unknown claims are shown and not asked again, since a new session would meet the same missing commit or object.
+
+### A record asked again only grows, and each new claim carries its own commit
+
+Moving the whole record to the new commit would need new evidence for claims nobody looked at, if only for their line numbers.
+So a new claim says which commit it was read at, and names the claim it replaces.
+The old one stays word for word, and a check can compare the two files and still prove the old claim at its own commit.
+The link is on the successor because a mark on the old claim would change it.
+
+### The unit works out again which claims are due, at the commit it starts from
+
+A question can wait in the queue while its change is undone or another lands.
+The claims in its payload say why it was filed, and are what a dropped question is compared by: the owner is not asked twice about one change.
+A record that cites a due claim waits for the cited record's question, or its session would find out the same thing twice.
+It waits in its own program because a need on a dropped unit is never met: after a drop, the one that waits finds its own evidence.
+A new claim that is already due is refused, since the next pass would ask about it again.
 
 ## Storage and logging
 
@@ -927,6 +979,22 @@ A port cannot send itself SIGKILL by accident, so that is read as memory running
 A difference already found stands.
 The cost: when every input makes a function that returns lists raise, its right port still counts as different.
 
+### The second run of an original has its clock moved
+
+Two runs a moment apart read the same date, so a function that asks what day it is looks stable, and hash seeds do not change that.
+The clock is moved under Python, where every way to read the time ends, because a patch in Python misses the modules written in C.
+A Python that keeps the real time would record the date as behaviour, so each run first checks its clock.
+When an unstable function gives only exceptions twice alike, those are dropped too: a port that always raises would pass on them.
+
+### A recording depends on whole files along the imports
+
+Which functions a Python function can reach cannot be worked out: star imports, `dir()`, quoted annotations and a module's own docstring each hid one, and a missed one makes an old recording look current.
+So the header names every file the function's file imports, and every file those import, and no single function but the recorded one.
+A file that may import by a computed name counts the whole library, and so does a compiled module, whose imports cannot be read.
+Folders behind links count too.
+Data files the library reads, installed packages and environment variables are not covered.
+The cost: an edit to an unrelated function in one of those files asks for the recording again.
+
 ## Sessions and owner questions
 
 ### A unit an owner's session takes gets its own work tree
@@ -1189,6 +1257,14 @@ An arm's fingerprint leaves slots out, because they change nothing a session is 
 The harness's own tests read no machine file: inside a gate that holds the only place, their checks would wait for it to end.
 Given up: waiting checks start in no fixed order.
 
+### A test's jobs are admitted in the test's folder, and `job room` says so
+
+Every test's job took the lock real lanes wait for, and a real job that started changed what a waiting test said.
+`WF_ADMISSION_DIR` moves the lock, the reservations beside it and the count together, since a moved lock alone still counts every job.
+A job is marked with where it was admitted under a name of its own: a real job may be given the setting for the tests it runs.
+wf cannot tell a test's folder from another, so it shows the setting instead of refusing it, and admits nothing when the folder cannot be used.
+Given up: a real factory does not count what tests promised, only the memory they use.
+
 ### A read of systemd is logged when it fails, is slow or changes, and following counts the rest
 
 In one factory's 94 hours, 39,581 of 64,641 rows were reads that succeeded, 33,302 of them followers asking after one job; none failed or was slow.
@@ -1199,11 +1275,12 @@ Given up: a stall under a second, and the count of a follower that dies, or read
 ### The harness's tests run their jobs from a stand-in for systemd
 
 A full check started about 1,400 real services, and under several checks the user's service manager answered nobody in time, so healthy changes failed.
-The tests of `crates/harness` ask what a program does, so a python program in the test's folder runs their jobs.
-One table of jobs runs on it and on real systemd, or it could drift into what a test hopes to hear.
+The tests of `crates/harness` ask what a program does, so a python program runs their jobs.
+Each call starts Python anew, so it imports one compiled module all tests share, without the slow `json`.
+One table of jobs runs on it and on real systemd, or it could drift.
 A job waits there until its starter has ended, or a lane killed in between never logs its session.
 A memory cap is taken and not enforced, because every stack gate has one.
-A fence or a user service is refused with the way to the real systemd, where one landing still runs.
+A fence or a user service is refused, naming the real systemd.
 
 ### A launch waits out a stall in one long try, and its unit name is what stops a second job
 
@@ -1214,6 +1291,14 @@ The first request can still get through later, but systemd refuses a second unit
 A look with no answer ends the launch: a stall that long cannot be told from a manager that is gone.
 All of it ends before another process would call the job lost, as that clock starts after admission.
 Given up: a gone manager is reported after 19 seconds.
+
+### A launch reserves what its job needs, and lets the admission lock go before it asks the service manager
+
+The lock was held until the launch was answered, so one stall kept the machine's other jobs waiting.
+Now each need is a file beside the lock, counted with the running jobs and read first, or a job starting between the two reads would be in neither.
+The launcher keeps its file locked, so a file nobody holds was left by a dead one, and counts until a launch that old is called lost.
+After a stall a job can be loaded and still queued: its file is gone by then, so its unit counts as a running one.
+Given up: a killed launcher's memory stays held for up to 30 seconds, and an older wf counts no reservation.
 
 ### A read of the service manager is asked twice, the second time for longer
 
@@ -1255,8 +1340,18 @@ So the unit stays queued, is not claimable while the job runs, and says which jo
 ### The session's name lock is the right to its owner jobs
 
 A server cannot tell a dead session from a quiet one, and a `claude -p` inside a thread has the thread's ids, so only the lock says whose jobs are whose: one server per session holds it, the thread's server takes it at start and keeps it, and a `claude -p` beside it is refused.
-The holder takes over the session's live jobs; a server without it reaches only its own.
+The holder takes over the session's live jobs; a server without it reaches only its own and those of the servers it replaced in place.
 The cost: the lock is taken only at start, so a `claude -p` whose server starts between the thread's server ending and its replacement starting holds the thread's jobs, and stops them when it ends.
+
+### At a moved store the session's server is replaced in its own process
+
+Claude Code restarts a server only in a headless session; elsewhere it stays failed until someone reconnects it.
+So the process becomes the next build, on the same pipes, and hands over the waiting call and all it had read past it.
+A parent passing messages on would keep the old build alive.
+A replaced process cannot come back, so each build is first started up to the point of serving, and one that fails later sends the old server's refusal.
+Builds are tried in the launcher's order, for its reason.
+A call the store moves under is refused, not repeated, since part of it may be done.
+Lane sessions keep the exit: their app restarts the server.
 
 ### Whoever waits for disk space frees it
 
@@ -1323,6 +1418,17 @@ A copy of the running image survives both a rebuild during `up` and deletion of 
 A session that outlives its lane can still call that copy to submit or start its tools.
 The job names the wf build that launched it because the step may have begun on an earlier one while waiting for room.
 The keeper service still needs its copy after `down` for the next login.
+
+### A change note is asked for only when a factory that compiled may stop compiling
+
+A note for every difference would be written without thought, so additions need none.
+A new enum variant does, since a factory may match them all.
+A type wf hands out unexported counts too, but may move or gain members.
+Types are told apart by origin: several share a last name, and `?` needs a conversion from exactly one.
+The comparison is with the merge base, because a listing regenerated in the same change would hide a break.
+A note names each broken item, or it would excuse a second.
+No gate sees a rule changed behind the same signature: its author adds a note unasked.
+The number ends the version line: builds in use read what precedes it.
 
 ### Installing an older wf build does not take a migration back
 
@@ -1508,6 +1614,15 @@ So the record opens with each reserved choice and the owner's later words, whole
 It is derived when the record is written, so a trial's frozen record gets it too and it cannot disagree with the text below.
 A comment between two of the owner's counts as an earlier proposal, since the first may only be a question.
 The body is listed there too, for its options on that choice and not for the rest of what it asks.
+
+### A picture is fetched only from GitHub's own hosts, and matched by its upload's id
+
+Fetching any address in an issue would let its author make the machine call it.
+So wf takes an address only from GitHub's rendered text, only on the two hosts GitHub serves uploads from, and follows no redirect.
+The id in the trusted text and in that address must agree, so an edit made in between adds no picture.
+The address opens a private picture for some minutes, so it stays out of the journal, the log and the process list.
+A picture that cannot be had is left out and the session told so, because the text may be enough.
+The bytes are kept beside the store, which is copied whole before each move to another build.
 
 ### Two gatherings are compared by their texts
 
@@ -1722,6 +1837,15 @@ On a broken branch it waits for the next round, since one that mends the branch 
 A failure of the branch by itself holds for one round only: kept longer, one flake would stop a running lander.
 While the branch is really broken and finished work waits, that costs one gate a round.
 
+### The stack lander takes a unit's pass on the same files
+
+With nothing landed since, a merge gives exactly the files its unit's check passed on: 5 of 20 stack gates in one day checked such files again.
+wf cannot tell a flag that changes nothing from one that does, so the factory says which check is the same.
+A recorded reuse of a pass is no run of its own, or it would hide a failure between the two.
+Such a landing does not show that the check can run on this machine now.
+Here `--locked` sits in the `xtask` alias: without it a unit's check mends a stale lock file and passes.
+The cost: after changing a dependency, have cargo write the lock file before `cargo xtask` runs.
+
 ### A stack without a verdict is split only once the branch gets one
 
 A check that could not run says nothing about any change, so its halves would find out nothing and load a machine already in trouble.
@@ -1768,6 +1892,16 @@ A resolver is written for a lane, where the pull request is checked out and the 
 The lander merges the other way round, so it repeats the merge as a lane does, keeps only the files that gives, and commits them with the stack first.
 A resolver that fails leaves its pull request to a lane rather than ending the round.
 One GitHub already calls conflicting stays with its lane, which may be pushing to it.
+
+### A stack says which heads it checks in refs that run out
+
+GitHub can start to call a pull request conflicting after the stack lander settled it, and a lane that then pushed a merge threw a passed check away.
+A commit status costs an API call for each pull request, and one a dead lander left pending would hide a failed check.
+One push names every head of the stack.
+The refs run out because nobody can take back what a dead machine said.
+A wrong clock costs only a check or a delay.
+A unit looks again as it resumes, since a lane may take it long after it was told.
+Given up: a repair already under way when a check begins still pushes.
 
 ### An entry in a list is known by its name, not by its place
 
@@ -2044,3 +2178,16 @@ The questions and stuck units also change as the owner acts on them.
 So the summary is a file written at the end, and never worked out later from the store.
 When the last run left none, showing the one before it would tell the owner about the wrong night, so the command names the run that has none.
 An `up` that takes the run back at the last moment leaves a file for a run that goes on: the command passes over it, and the run's real end writes it again.
+
+### The status page takes markup and text through two functions, and tells the browser to load nothing
+
+A title can come from an issue somebody else wrote, and the page opens in the owner's browser.
+Escaping at each place a title is shown fails at the one place that forgets.
+So the function for markup takes only `&'static str`, and everything read from the store has one way in, which escapes it.
+The page's content policy is a second guard: markup that got through all the same could still run or load nothing.
+
+### A page of titles leaves out a question's options and a stuck unit's cause
+
+`--titles-only` is for a page that goes where others can read it.
+An option says what would change, and a program names its causes, so both can tell what the title does not.
+The page keeps titles, ids, times, states and the names of lanes, steps, checks and faults.

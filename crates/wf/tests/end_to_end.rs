@@ -4,15 +4,41 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
         .unwrap();
     assert!(output.status.success(), "wf {args:?}: {output:?}");
     output
+}
+
+fn notes_in_the_source() -> usize {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("changes");
+    std::fs::read_dir(directory).unwrap().count()
+}
+
+#[test]
+fn changes_prints_the_notes_after_the_number_an_older_build_gave() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path();
+    let latest = notes_in_the_source();
+    let all = wf_json(state, &["changes", "--after", "0"]);
+    assert_eq!(all["latest"], latest);
+    let notes = all["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), latest);
+    assert_eq!(notes[0]["number"], 1);
+    for says in ["changed", "to_do"] {
+        assert!(notes[0][says].as_str().unwrap().contains("conflict_rounds"));
+    }
+    let none = wf(state, &["changes", "--after", &latest.to_string()]).stdout;
+    assert_eq!(
+        String::from_utf8(none).unwrap(),
+        format!("No change notes after {latest}: the latest in this wf build is {latest}.\n")
+    );
 }
 
 fn wf_json(state_dir: &Path, args: &[&str]) -> Value {
@@ -22,7 +48,7 @@ fn wf_json(state_dir: &Path, args: &[&str]) -> Value {
 }
 
 fn failing(state_dir: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -31,26 +57,30 @@ fn failing(state_dir: &Path, args: &[&str]) -> Output {
     output
 }
 
+fn checked_out_commit() -> String {
+    let git = Command::new("git")
+        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    if git.status.success() {
+        String::from_utf8(git.stdout).unwrap().trim().to_owned()
+    } else {
+        String::from("unknown")
+    }
+}
+
 #[test]
 fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("absent");
     let version = String::from_utf8(wf(&state, &["--version"]).stdout).unwrap();
-    let git = Command::new("git")
-        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
-        .output()
-        .unwrap();
-    let rev = String::from_utf8(git.stdout).unwrap();
-    let rev = if git.status.success() {
-        rev.trim()
-    } else {
-        "unknown"
-    };
+    let rev = checked_out_commit();
     assert_eq!(
         version,
         format!(
-            "wf wfactory {rev} (store schema {})\n",
-            store::SCHEMA_VERSION
+            "wf wfactory {rev} (store schema {}), change note {}\n",
+            store::SCHEMA_VERSION,
+            notes_in_the_source()
         )
     );
     assert!(!state.exists());
@@ -62,6 +92,17 @@ fn a_newer_store_names_the_wf_to_install() {
     let state = temp.path();
     wf(state, &["tracker", "list"]);
     let db = rusqlite::Connection::open(state.join("state.db")).unwrap();
+    let recorded: String = db
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_wfactory_rev'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        recorded,
+        format!("{}:{}", store::SCHEMA_VERSION, checked_out_commit())
+    );
     let newer = store::SCHEMA_VERSION + 1;
     let rev = "0123456789abcdef0123456789abcdef01234567";
     db.pragma_update(None, "user_version", newer).unwrap();
@@ -222,7 +263,7 @@ fn claim_with_nothing_queued_waits_and_exits_zero() {
 fn a_stale_finish_fails_with_the_reason_on_stderr() {
     let temp = tempfile::tempdir().unwrap();
     wf(temp.path(), &["tracker", "add", "one"]);
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), temp.path())
         .args(["tracker", "finish", "1", "--attempt", "1"])
         .env("WF_STATE_DIR", temp.path())
         .output()
@@ -593,7 +634,7 @@ fn a_question_with_options_is_added_shown_and_answered_with_a_key_through_the_bi
 }
 
 fn wf_in(dir: &Path, state_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wf"))
+    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(args)
         .current_dir(dir)
         .env("WF_STATE_DIR", state_dir)
@@ -928,7 +969,7 @@ fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
             [],
         )
         .unwrap();
-    let submitted = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let submitted = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
         .args(["submit", "--outcome", "needs", "--report", "Which colour?"])
         .env("WF_STATE_DIR", state_dir)
         .env("WF_UNIT", "1")
@@ -961,7 +1002,7 @@ fn answering_what_a_stuck_unit_asked_names_the_unit_to_requeue() {
 }
 
 fn wf_from(dir: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_wf"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), dir)
         .args(args)
         .current_dir(dir)
         .env_remove("WF_STATE_DIR")

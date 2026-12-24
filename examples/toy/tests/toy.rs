@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
+use test_services::command_in_world;
 
 #[test]
 fn job_room_and_status_show_free_disk_on_the_state_directory_filesystem() {
@@ -99,10 +100,22 @@ fn a_run_command_by_another_name_without_a_reason_is_refused_and_leaves_no_state
     }
 }
 
+fn checked_out_commit() -> String {
+    let git = Command::new("git")
+        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    if git.status.success() {
+        String::from_utf8(git.stdout).unwrap().trim().to_owned()
+    } else {
+        String::from("unknown")
+    }
+}
+
 #[test]
 fn version_reports_wfactory_even_outside_a_checkout() {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_toy"))
+    let output = command_in_world(env!("CARGO_BIN_EXE_toy"), dir.path())
         .current_dir(dir.path())
         .env_remove("WF_STATE_DIR")
         .arg("--version")
@@ -110,13 +123,15 @@ fn version_reports_wfactory_even_outside_a_checkout() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let version = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(
-        version,
-        format!(
-            "toy wfactory {} (store schema {})\n",
-            store::WFACTORY_REV,
-            store::SCHEMA_VERSION
-        )
+    let build = format!(
+        "toy wfactory {} (store schema {}), change note ",
+        checked_out_commit(),
+        store::SCHEMA_VERSION
+    );
+    let note = version.strip_prefix(&build).map(str::trim_end);
+    assert!(
+        note.is_some_and(|note| note.parse::<u32>().is_ok_and(|note| note > 0)),
+        "{version}"
     );
 }
 
@@ -166,7 +181,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
         first.contains("wf on the PATH understands store schema 11"),
         "{first}"
     );
-    let install = store::install_wf(store::WFACTORY_REV);
+    let install = store::install_wf(&checked_out_commit());
     assert!(first.lines().any(|line| line == install), "{first}");
     let again = up(&old);
     assert!(!again.contains("wf on the PATH"), "{again}");
@@ -175,7 +190,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
     ));
     assert!(legacy.contains("may not open store schema"), "{legacy}");
     let current = up(&prepare(&format!(
-        "echo 'wf wfactory new (store schema {})'",
+        "echo 'wf wfactory new (store schema {}), change note 7'",
         store::SCHEMA_VERSION
     )));
     assert!(!current.contains("wf on the PATH"), "{current}");
@@ -281,7 +296,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
     }
 
     fn toy(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_toy"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_toy"), &self.root);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -312,7 +327,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name from $round'"
     }
 
     fn run_until_empty(&self, args: &[&str]) -> Output {
-        let output = Command::new("timeout")
+        let output = command_in_world("timeout", &self.root)
             .args(["--kill-after=10", "240", env!("CARGO_BIN_EXE_toy")])
             .args(args)
             .current_dir(&self.repo)
@@ -899,7 +914,7 @@ fn the_landing_tests_are_those_of_the_functions_written_in_the_tree_and_none_ski
         toy::landing_test_modules(&seeded.repo).unwrap(),
         ["tests.test_clamp", "tests.test_slugify"]
     );
-    let landing = Command::new(env!("CARGO_BIN_EXE_toy-landing-tests"))
+    let landing = command_in_world(env!("CARGO_BIN_EXE_toy-landing-tests"), dir.path())
         .current_dir(&seeded.repo)
         .output()
         .unwrap();
@@ -1973,7 +1988,7 @@ decode=json.JSONDecoder().raw_decode
 program=decode(config.split('command=',1)[1])[0]
 args=decode(config.split('args=',1)[1])[0]
 keys=decode(config.split('env_vars=',1)[1])[0]
-assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
+assert set(keys)=={'WF_STATE_DIR','WF_UNIT','WF_ATTEMPT','WF_EFFECT','WF_ADMISSION_DIR','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS'}
 env={k:os.environ[k] for k in keys+['PATH','HOME'] if k in os.environ}
 with subprocess.Popen([program,*args],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as server:
     def request(i,method,**params):

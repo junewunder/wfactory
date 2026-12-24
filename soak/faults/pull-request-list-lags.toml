@@ -5,9 +5,9 @@ why = "This holds for the pull request a unit opens when it lands. The lane read
 not_shown = "That the next attempt finds the pull request after the list stayed empty for a whole attempt. Nor does any test show the lag for the draft that holds an issue: when the issue is taken, the lane lists that draft only once after its create, so a lag there ends the take."
 
 [[tests]]
-file = "crates/lane/tests/pull_request.rs"
+file = "crates/lane/tests/pull_request_lands.rs"
 function = "an_empty_list_after_create_is_read_again_and_the_same_attempt_lands"
 
 [[tests]]
-file = "crates/lane/tests/pull_request.rs"
+file = "crates/lane/tests/pull_request_lands.rs"
 function = "three_empty_lists_after_create_end_the_attempt_without_another_create"

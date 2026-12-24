@@ -23,7 +23,7 @@ pub enum TrackerCommand {
         #[arg(
             long,
             value_name = "PLAN",
-            conflicts_with_all = ["title", "like", "body", "kind", "needs", "from", "payload", "key", "labels", "priority"],
+            conflicts_with_all = ["title", "like", "body", "kind", "needs", "from", "payload", "key", "labels", "priority", "pictures"],
             help = "Add every unit in this JSON Lines file and the needs between them, or none of them if a line is refused"
         )]
         file: Option<PathBuf>,
@@ -78,6 +78,12 @@ pub enum TrackerCommand {
             help = "A label for lanes to choose by with --only and --not; repeat for more"
         )]
         labels: Vec<String>,
+        #[arg(
+            long = "picture",
+            value_name = "FILE",
+            help = "A PNG, JPEG, GIF or WebP picture the unit's session should look at: copied into the state directory and linked at the end of the body under its file name, for a program that gathers the unit's pictures; repeat for more"
+        )]
+        pictures: Vec<PathBuf>,
         #[arg(
             long,
             allow_negative_numbers = true,

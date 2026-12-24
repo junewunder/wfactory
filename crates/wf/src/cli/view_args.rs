@@ -12,6 +12,18 @@ pub struct StatusArgs {
         help = "Measure now how much disk the factory keeps, and keep the reading for later calls of status to show with its age; this looks at every file it keeps, so it takes longer the more there are"
     )]
     pub disk: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Write the status to FILE as one HTML page in place of printing it, for a browser on a computer or a phone: what waits on the owner with each question's options, then lanes, what landed in the last day (or since --since), what is stuck and why, and the queue. The page loads nothing and changes nothing, and FILE is replaced whole"
+    )]
+    pub page: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        requires = "page",
+        help = "Leave everything written about a unit or question but its title out of the page: details, options, reports, reasons and causes"
+    )]
+    pub titles_only: bool,
 }
 
 #[derive(Debug, Args)]
@@ -68,6 +80,19 @@ mod tests {
             unread.to_string().contains("not a time to read news up to"),
             "{unread}"
         );
+    }
+
+    #[test]
+    fn titles_only_is_a_page_of_titles() {
+        use clap::Parser;
+
+        use crate::cli::FactoryCli;
+
+        let parses = |words: &[&str]| {
+            FactoryCli::try_parse_from(["toy", "status"].iter().chain(words)).is_ok()
+        };
+        assert!(parses(&["--page", "factory.html", "--titles-only"]));
+        assert!(!parses(&["--titles-only"]));
     }
 
     #[test]

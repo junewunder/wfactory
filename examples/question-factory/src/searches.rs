@@ -1,6 +1,7 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wf::anyhow;
 
+use crate::record::RECORDS_DIR;
 use crate::snapshot::{Place, Snapshot, stays_inside, without_end_slash};
 
 pub const SEARCHES: [(&str, &str); 3] = [
@@ -15,7 +16,18 @@ pub const SEARCHES: [(&str, &str); 3] = [
     ("path", "tracked files whose path holds this text"),
 ];
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+pub fn searches_help() -> String {
+    let searches: Vec<String> = SEARCHES
+        .iter()
+        .map(|(name, finds)| format!("  {name}  {finds}"))
+        .collect();
+    format!(
+        "Searches a claim may cite in `by`, which all leave out the records in {RECORDS_DIR}/:\n{}",
+        searches.join("\n")
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
     Text,
@@ -23,13 +35,13 @@ pub enum By {
     Path,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
     pub by: By,
     #[serde(rename = "for")]
     pub wanted: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub within: Vec<String>,
 }
 
@@ -56,6 +68,11 @@ impl Search {
             };
             match place {
                 Place::Files => {}
+                Place::OnlyRecords => {
+                    return Ok(Some(format!(
+                        "searches within {path:?}, which holds only records, and a search leaves those out, since they hold what was looked for: cite a record's claim with [[cited]]"
+                    )));
+                }
                 Place::OnlyLinks => {
                     return Ok(Some(format!(
                         "searches within {path:?}, which holds only symbolic links at the commit, and a search follows none, so it would find nothing whatever the repository holds: name the file or folder the link points to"
@@ -82,11 +99,30 @@ impl Search {
                 .collect()),
         }
     }
+
+    pub fn wherever_it_stands(&self, found: &str) -> String {
+        match self.by {
+            By::Text | By::Word => without_line_number(found),
+            By::Path => found.to_owned(),
+        }
+    }
+}
+
+fn without_line_number(found: &str) -> String {
+    found
+        .match_indices(':')
+        .find_map(|(at, _)| {
+            let (path, after) = (&found[..at], &found[at + 1..]);
+            let (number, text) = after.split_once(':')?;
+            let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+            numbered.then(|| format!("{path}:{text}"))
+        })
+        .unwrap_or_else(|| found.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SEARCHES, Search};
+    use super::{SEARCHES, Search, without_line_number};
 
     #[test]
     fn every_search_the_help_names_can_be_cited_and_no_other() {
@@ -100,5 +136,16 @@ mod tests {
             refused.contains(&format!("expected one of {names}")),
             "SEARCHES must name every variant of By: {refused}"
         );
+    }
+
+    #[test]
+    fn only_the_line_number_is_taken_off_what_a_search_found() {
+        for (found, without) in [
+            ("src/till.rs:2:    at(1:2:3)", "src/till.rs:    at(1:2:3)"),
+            ("a:b.rs:12:x", "a:b.rs:x"),
+            ("Binary file a.bin matches", "Binary file a.bin matches"),
+        ] {
+            assert_eq!(without_line_number(found), without);
+        }
     }
 }

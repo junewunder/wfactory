@@ -71,6 +71,7 @@ pub struct GateJobs<'a> {
     pub os: &'a dyn Os,
     pub policy: Policy,
     pub check: &'a RunCheck,
+    pub same_check: &'a [RunCheck],
     pub env: BTreeMap<String, String>,
     pub output_dir: PathBuf,
     pub poll: SignedDuration,
@@ -144,6 +145,11 @@ impl GateJobs<'_> {
                 why: String::from(why),
             });
         }
+        if let Some(job) =
+            lane::passed_before(self.store, self.os, self.check, self.same_check, asked)?
+        {
+            return Ok(Gated::PassedBefore { job });
+        }
         std::fs::create_dir_all(&self.output_dir)
             .with_context(|| format!("cannot create {}", self.output_dir.display()))?;
         let clock = self.clock;
@@ -166,7 +172,10 @@ impl GateJobs<'_> {
             patience: SignedDuration::MAX,
             poll: self.room_poll,
             ended_by: self.ended_by,
-            before_each_try: asked.free_a_low_disk_before_the_start,
+            before_each_try: &|| {
+                (asked.free_a_low_disk_before_the_start)();
+                (asked.say_it_is_still_checked)();
+            },
         };
         let started = start_when_room(&mut self.jobs(), &request, &asking, began, clock)?;
         let mut job = match started {
@@ -183,6 +192,7 @@ impl GateJobs<'_> {
                 self.stopped(&job, &interrupted_by(signal))?;
                 return Ok(interrupted(signal));
             }
+            (asked.say_it_is_still_checked)();
             job = self.jobs().observe(job.id, clock())?;
         }
         self.judged(&job)

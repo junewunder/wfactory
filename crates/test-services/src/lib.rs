@@ -2,7 +2,8 @@
 
 mod stand_in;
 
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
@@ -26,6 +27,12 @@ true
 const REAPER: &str = r#"
 while kill -0 "$WF_TEST_OWNER" 2>/dev/null; do sleep 1; done
 "#;
+
+pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env(os::ADMISSION_DIR_ENV, world);
+    command
+}
 
 #[derive(Debug)]
 pub struct OwnedServices {

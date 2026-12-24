@@ -12,5 +12,5 @@ file = "crates/lane/tests/github_rate_limit.rs"
 function = "attempts_githubs_rate_limit_ended_are_released_without_counting_so_the_unit_is_not_made_stuck"
 
 [[tests]]
-file = "crates/lane/tests/pull_request.rs"
+file = "crates/lane/tests/pull_request_lands.rs"
 function = "a_merge_refused_for_githubs_rate_limit_is_made_again_and_is_not_taken_for_a_refusal_to_merge"

@@ -2,12 +2,15 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::Serialize;
 
+use crate::reservation::{
+    Reservation, Reserved, clear_in, reservations_beside, reserve_at, reserve_in,
+};
 use crate::{JobName, JobSpec, Memory, Unreachable};
 
 pub const JOB_PREFIX: &str = "wf-";
@@ -16,22 +19,26 @@ pub const SLOTS_ENV: &str = "WF_SLOTS";
 pub const MEMORY_EARLIER_PEAK_ENV: &str = "WF_MEMORY_EARLIER_PEAK";
 pub const MEMORY_EARLIER_CURVE_ENV: &str = "WF_MEMORY_EARLIER_CURVE";
 pub const LAUNCHED_AT_ENV: &str = "WF_LAUNCHED_AT";
-pub const PROMISE_ENV: [&str; 5] = [
+pub const ADMITTED_IN_ENV: &str = "WF_ADMITTED_IN";
+pub const PROMISE_ENV: [&str; 6] = [
     MEMORY_NEEDED_ENV,
     MEMORY_EARLIER_PEAK_ENV,
     MEMORY_EARLIER_CURVE_ENV,
     LAUNCHED_AT_ENV,
     SLOTS_ENV,
+    ADMITTED_IN_ENV,
 ];
 pub const PROMISED_PROPERTIES: &str =
-    "Id,ActiveState,SubState,Environment,MemoryCurrent,MemoryPeak";
+    "Id,ActiveState,SubState,ExecMainCode,Environment,MemoryCurrent,MemoryPeak";
 pub const ADMISSION_LOCK: &str = "wf/admission.lock";
 pub const ADMISSION_WAIT: Duration = Duration::from_secs(60);
+const NEVER_RAN: &str = "0";
 const ADMISSION_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Promised {
     pub name: JobName,
+    pub started: bool,
     pub memory_needed: Option<u64>,
     pub slots: Vec<String>,
     pub held: Memory,
@@ -153,7 +160,7 @@ impl JobSpec {
     }
 }
 
-pub fn parse_promised(text: &str) -> Vec<Promised> {
+pub fn parse_promised(text: &str, admitted_in: Option<&str>) -> Vec<Promised> {
     text.split("\n\n")
         .filter_map(|block| {
             let props: Vec<(&str, &str)> = block
@@ -168,31 +175,17 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
             };
             let name = get("Id")?.strip_suffix(".service")?;
             let name = JobName::new(name).ok()?;
-            if !holds_its_promise(get("ActiveState")?, get("SubState").unwrap_or("")) {
-                return None;
-            }
             let env = environment(get("Environment").unwrap_or(""));
-            let entry = |key: &str| {
-                env.iter()
-                    .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
-            };
-            let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
-            let slots: Vec<String> = entry(SLOTS_ENV)
-                .map(|text| {
-                    text.split(',')
-                        .filter(|slot| !slot.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if memory_needed.is_none() && slots.is_empty() {
+            if env_entry(&env, ADMITTED_IN_ENV) != admitted_in {
                 return None;
             }
-            let earlier_peak = entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok());
-            let earlier_curve = entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse);
-            let launched_at = entry(LAUNCHED_AT_ENV)
-                .and_then(|text| text.parse().ok())
-                .and_then(|ms| Timestamp::from_millisecond(ms).ok());
+            let active = get("ActiveState")?;
+            if active == "inactive" && get("ExecMainCode") == Some(NEVER_RAN) {
+                return Promised::not_started(name, &env);
+            }
+            if !holds_its_promise(active, get("SubState").unwrap_or("")) {
+                return None;
+            }
             let peak = get("MemoryPeak")
                 .and_then(|text| text.parse::<u64>().ok())
                 .filter(|bytes| *bytes != u64::MAX);
@@ -205,18 +198,53 @@ pub fn parse_promised(text: &str) -> Vec<Promised> {
                     ),
                 },
             };
-            Some(Promised {
-                name,
-                memory_needed,
-                slots,
-                held,
-                peak,
-                earlier_peak,
-                earlier_curve,
-                launched_at,
-            })
+            Promised::started(name, &env, held, peak)
         })
         .collect()
+}
+
+impl Promised {
+    pub(crate) fn not_started(name: JobName, env: &[String]) -> Option<Promised> {
+        let started = Promised::started(name, env, Memory::Known { bytes: 0 }, None)?;
+        Some(Promised {
+            started: false,
+            ..started
+        })
+    }
+
+    fn started(name: JobName, env: &[String], held: Memory, peak: Option<u64>) -> Option<Promised> {
+        let entry = |key: &str| env_entry(env, key);
+        let memory_needed = entry(MEMORY_NEEDED_ENV).and_then(|text| text.parse().ok());
+        let slots: Vec<String> = entry(SLOTS_ENV)
+            .map(|text| {
+                text.split(',')
+                    .filter(|slot| !slot.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if memory_needed.is_none() && slots.is_empty() {
+            return None;
+        }
+        Some(Promised {
+            name,
+            started: true,
+            memory_needed,
+            slots,
+            held,
+            peak,
+            earlier_peak: entry(MEMORY_EARLIER_PEAK_ENV).and_then(|text| text.parse().ok()),
+            earlier_curve: entry(MEMORY_EARLIER_CURVE_ENV).and_then(Curve::parse),
+            launched_at: entry(LAUNCHED_AT_ENV)
+                .and_then(|text| text.parse().ok())
+                .and_then(|ms| Timestamp::from_millisecond(ms).ok()),
+        })
+    }
+}
+
+fn env_entry<'a>(env: &'a [String], key: &str) -> Option<&'a str> {
+    env.iter()
+        .find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
 }
 
 fn holds_its_promise(active: &str, sub: &str) -> bool {
@@ -252,19 +280,34 @@ fn environment(text: &str) -> Vec<String> {
 
 #[derive(Debug)]
 pub struct Admission {
-    _held: Held,
+    held: Held,
 }
 
 #[derive(Debug)]
 enum Held {
-    File(#[expect(dead_code, reason = "held only to keep its lock until dropped")] File),
+    File { reservations: PathBuf, _lock: File },
     Gate(Arc<Gate>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotAdmitted {
+    #[error("{why}")]
+    LockBusy { why: String },
+    #[error(transparent)]
+    Unreachable(#[from] Unreachable),
 }
 
 #[derive(Debug, Default)]
 pub struct Gate {
     taken: Mutex<bool>,
     freed: Condvar,
+    reserved: Mutex<BTreeMap<JobName, Reserved>>,
+}
+
+impl Gate {
+    pub(crate) fn reserved(&self) -> MutexGuard<'_, BTreeMap<JobName, Reserved>> {
+        self.reserved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Drop for Held {
@@ -277,24 +320,41 @@ impl Drop for Held {
 }
 
 impl Admission {
-    pub fn through(gate: &Arc<Gate>, wait: Duration) -> Result<Admission, Unreachable> {
+    pub fn reserve(&self, spec: &JobSpec) -> Result<Reservation, Unreachable> {
+        match &self.held {
+            Held::File { reservations, .. } => reserve_in(reservations, spec),
+            Held::Gate(gate) => reserve_at(gate, spec),
+        }
+    }
+
+    pub fn clear(&self, name: &JobName) -> Result<(), Unreachable> {
+        match &self.held {
+            Held::File { reservations, .. } => clear_in(reservations, name),
+            Held::Gate(gate) => {
+                gate.reserved().remove(name);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn through(gate: &Arc<Gate>, wait: Duration) -> Result<Admission, NotAdmitted> {
         let taken = gate.taken.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut taken, waited) = gate
             .freed
             .wait_timeout_while(taken, wait, |taken| *taken)
             .unwrap_or_else(PoisonError::into_inner);
         if waited.timed_out() && *taken {
-            return Err(Unreachable {
+            return Err(NotAdmitted::LockBusy {
                 why: format!("another admission held the gate for {wait:?}"),
             });
         }
         *taken = true;
         Ok(Admission {
-            _held: Held::Gate(gate.clone()),
+            held: Held::Gate(gate.clone()),
         })
     }
 
-    pub fn take(path: &Path, wait: Duration) -> Result<Admission, Unreachable> {
+    pub fn take(path: &Path, wait: Duration) -> Result<Admission, NotAdmitted> {
         let shown = path.display();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|error| Unreachable {
@@ -314,7 +374,10 @@ impl Admission {
             match file.try_lock() {
                 Ok(()) => {
                     return Ok(Admission {
-                        _held: Held::File(file),
+                        held: Held::File {
+                            reservations: reservations_beside(path),
+                            _lock: file,
+                        },
                     });
                 }
                 Err(TryLockError::WouldBlock) if tries_left > 0 => {
@@ -322,7 +385,7 @@ impl Admission {
                     std::thread::sleep(ADMISSION_POLL);
                 }
                 Err(TryLockError::WouldBlock) => {
-                    return Err(Unreachable {
+                    return Err(NotAdmitted::LockBusy {
                         why: format!(
                             "another admission held {shown} for {wait:?}; the process holding it may be stopped"
                         ),
@@ -331,7 +394,8 @@ impl Admission {
                 Err(TryLockError::Error(error)) => {
                     return Err(Unreachable {
                         why: format!("cannot lock {shown}: {error}"),
-                    });
+                    }
+                    .into());
                 }
             }
         }
@@ -361,7 +425,7 @@ pub fn runtime_dir() -> PathBuf {
 mod tests {
     use std::time::Duration;
 
-    use super::{Admission, Curve, Promised, environment, parse_promised};
+    use super::{Admission, Curve, NotAdmitted, Promised, environment, parse_promised};
     use crate::{JobName, Memory};
 
     const SHOWN: &str = "Id=wf-0a1b2c3d-1.service
@@ -394,18 +458,35 @@ Id=wf-0a1b2c3d-5.service
 ActiveState=failed
 SubState=failed
 MemoryCurrent=[not set]
+ExecMainCode=1
+Environment=WF_MEMORY_NEEDED=9
+
+Id=wf-0a1b2c3d-6.service
+ActiveState=inactive
+SubState=dead
+ExecMainCode=0
+MemoryCurrent=[not set]
+MemoryPeak=[not set]
+Environment=WF_MEMORY_NEEDED=9 WF_MEMORY_EARLIER_PEAK=7
+
+Id=wf-0a1b2c3d-7.service
+ActiveState=inactive
+SubState=dead
+ExecMainCode=1
+MemoryCurrent=[not set]
 Environment=WF_MEMORY_NEEDED=9
 ";
 
     #[test]
-    fn a_live_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
+    fn a_live_or_queued_unit_that_carries_a_need_or_slots_is_a_promise_with_its_peak_earlier_peak_and_launch_time_and_an_ended_one_is_not()
      {
-        let promised = parse_promised(SHOWN);
+        let promised = parse_promised(SHOWN, None);
         assert_eq!(
             promised,
             vec![
                 Promised {
                     name: JobName::new("wf-0a1b2c3d-1").unwrap(),
+                    started: true,
                     memory_needed: Some(123),
                     slots: vec![String::from("heavy"), String::from("gpu")],
                     held: Memory::Known { bytes: 221_184 },
@@ -416,6 +497,7 @@ Environment=WF_MEMORY_NEEDED=9
                 },
                 Promised {
                     name: JobName::new("wf-0a1b2c3d-3").unwrap(),
+                    started: true,
                     memory_needed: None,
                     slots: vec![String::from("heavy")],
                     held: Memory::Unknown {
@@ -426,9 +508,44 @@ Environment=WF_MEMORY_NEEDED=9
                     earlier_curve: None,
                     launched_at: None,
                 },
+                Promised {
+                    name: JobName::new("wf-0a1b2c3d-6").unwrap(),
+                    started: false,
+                    memory_needed: Some(9),
+                    slots: Vec::new(),
+                    held: Memory::Known { bytes: 0 },
+                    peak: None,
+                    earlier_peak: Some(7),
+                    earlier_curve: None,
+                    launched_at: None,
+                },
             ]
         );
-        assert!(parse_promised("").is_empty());
+        assert!(parse_promised("", None).is_empty());
+    }
+
+    #[test]
+    fn a_job_counts_only_where_it_was_admitted_whatever_world_its_own_value_names() {
+        let shown = |id: u8, environment: &str| {
+            format!(
+                "Id=wf-0a1b2c3d-{id}.service\nActiveState=active\nSubState=running\nEnvironment=WF_SLOTS=heavy {environment}\n\n"
+            )
+        };
+        let machine = [
+            shown(1, "WF_ADMISSION_DIR=/tmp/one"),
+            shown(2, "WF_ADMITTED_IN=/tmp/one"),
+            shown(3, "\"WF_ADMITTED_IN=/tmp/the other\""),
+        ]
+        .concat();
+        let counted = |admitted_in: Option<&str>| -> Vec<String> {
+            parse_promised(&machine, admitted_in)
+                .into_iter()
+                .map(|promised| promised.name.to_string())
+                .collect()
+        };
+        assert_eq!(counted(None), ["wf-0a1b2c3d-1"]);
+        assert_eq!(counted(Some("/tmp/one")), ["wf-0a1b2c3d-2"]);
+        assert_eq!(counted(Some("/tmp/the other")), ["wf-0a1b2c3d-3"]);
     }
 
     #[test]
@@ -464,7 +581,7 @@ Environment=WF_MEMORY_NEEDED=9
             ["A=1", "B=x WF_SLOTS=heavy", "C=a b"]
         );
         let shown = "Id=wf-1.service\nActiveState=active\nSubState=running\nEnvironment=\"B=x WF_SLOTS=heavy\"\n";
-        assert!(parse_promised(shown).is_empty());
+        assert!(parse_promised(shown, None).is_empty());
     }
 
     #[test]
@@ -474,9 +591,8 @@ Environment=WF_MEMORY_NEEDED=9
         let first = Admission::take(&path, Duration::from_secs(1)).unwrap();
         let refused = Admission::take(&path, Duration::from_millis(100)).unwrap_err();
         assert!(
-            refused.why.contains("another admission held"),
-            "{}",
-            refused.why
+            matches!(&refused, NotAdmitted::LockBusy { why } if why.contains("another admission held")),
+            "{refused:?}"
         );
         drop(first);
         Admission::take(&path, Duration::from_millis(100)).unwrap();

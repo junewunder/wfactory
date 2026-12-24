@@ -16,7 +16,7 @@ use lane::{
 use machines::Machine;
 use machines::unit::State;
 use support::crash_points::{
-    at_every_point, every_one_resumed, interrupted, panic_at, unit_events,
+    NamesSteps, at_every_point, every_one_resumed, interrupted, panic_at, points_of, unit_events,
 };
 use support::{
     GREETING, Harness, SessionPlan, ask, exited, greeting_checks, landing_checks, outcome_of,
@@ -284,9 +284,9 @@ fn sweep(lands: Lands, inside: &[&str]) {
     assert_eq!(settled, if lands == Lands::InTheLane { 1 } else { 2 });
     let expected = remote(&baseline);
     laws(&baseline, &expected, lands).unwrap();
-    let n = counting.calls.load(Ordering::SeqCst);
-    assert!(n > 20, "only {n} clock reads");
-    let points = at_every_point(n, |k| {
+    let n = points_of(&counting);
+    assert!(n.passed > 20, "only {n} clock reads");
+    let points = at_every_point(&n, |k| {
         let harness = world();
         let crashing = panic_at(&harness, Some(k));
         let gathered_before = gathers();
@@ -441,8 +441,8 @@ fn a_crash_at_every_clock_read_of_a_sessionless_unit_runs_its_command_once_and_k
     let counting = panic_at(&baseline, None);
     assert_eq!(work_sessionless(&baseline, &counting).unwrap(), 1);
     sessionless_laws(&baseline, &before).unwrap();
-    let n = counting.calls.load(Ordering::SeqCst);
-    let points = at_every_point(n, |k| {
+    let n = points_of(&counting);
+    let points = at_every_point(&n, |k| {
         let harness = sessionless_world();
         let crashing = panic_at(&harness, Some(k));
         let crashed = catch_unwind(AssertUnwindSafe(|| work_sessionless(&harness, &crashing)));
@@ -601,12 +601,23 @@ fn window(harness: &Harness, logs: &support::Capture) -> &'static str {
     }
 }
 
+const WAITING_STEPS: [&str; 4] = [
+    "inside the wait, before the suspend",
+    "after the suspend, before the next claim",
+    "after the resume, before the program runs",
+    "after the replay, before the wait's result is written",
+];
+
 #[test]
 fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_crash() {
     quiet_crashes();
     let baseline = waiting_world();
     let counting = panic_at(&baseline, None);
-    assert_eq!(work_waiting(&baseline, &counting).unwrap(), 3);
+    let logs = support::Capture::default();
+    let step = || window(&baseline, &logs);
+    let naming = NamesSteps::on(&counting, &step);
+    let worked = support::captured_by(&logs, || work_waiting(&baseline, &naming));
+    assert_eq!(worked.unwrap(), 3);
     let expected = unit_events(&baseline);
     let events: Vec<&str> = expected.iter().map(|(_, e)| e.as_str()).collect();
     assert_eq!(
@@ -614,8 +625,8 @@ fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_cra
         ["claim", "suspend", "claim", "finish", "resume", "finish"]
     );
     waiting_laws(&baseline, &expected).unwrap();
-    let n = counting.calls.load(Ordering::SeqCst);
-    let points = at_every_point(n, |k| {
+    let n = naming.points_in_each(&WAITING_STEPS);
+    let points = at_every_point(&n, |k| {
         let harness = waiting_world();
         let crashing = panic_at(&harness, Some(k));
         let (crashed, logs) = support::captured(|| {
@@ -629,16 +640,7 @@ fn a_crash_at_every_clock_read_of_a_program_that_waits_ends_as_a_run_with_no_cra
         };
         (at, checked)
     });
-    every_one_resumed(
-        "waiting crash sweep",
-        &points,
-        &[
-            "inside the wait, before the suspend",
-            "after the suspend, before the next claim",
-            "after the resume, before the program runs",
-            "after the replay, before the wait's result is written",
-        ],
-    );
+    every_one_resumed("waiting crash sweep", &points, &WAITING_STEPS);
 }
 
 fn file_two_and_wait(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -768,13 +770,27 @@ fn family_window(harness: &Harness, logs: &support::Capture) -> &'static str {
     }
 }
 
+const FAMILY_STEPS: [&str; 7] = [
+    "before the first add_unit",
+    "after the first add_unit, before the second",
+    "after the second add_unit, before the wait",
+    "inside the wait, before the suspend",
+    "after the suspend, before the next claim",
+    "after the resume, before the program runs",
+    "after the replay, before the wait's result is written",
+];
+
 #[test]
 fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_ends_with_two_children()
  {
     quiet_crashes();
     let baseline = family_world();
     let counting = panic_at(&baseline, None);
-    assert_eq!(work_family(&baseline, &counting).unwrap(), 5);
+    let logs = support::Capture::default();
+    let step = || family_window(&baseline, &logs);
+    let naming = NamesSteps::on(&counting, &step);
+    let worked = support::captured_by(&logs, || work_family(&baseline, &naming));
+    assert_eq!(worked.unwrap(), 5);
     let note: String = baseline
         .sql()
         .query_row(
@@ -784,8 +800,8 @@ fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_en
         )
         .unwrap();
     family_laws(&baseline, &note).unwrap();
-    let n = counting.calls.load(Ordering::SeqCst);
-    let points = at_every_point(n, |k| {
+    let n = naming.points_in_each(&FAMILY_STEPS);
+    let points = at_every_point(&n, |k| {
         let harness = family_world();
         let crashing = panic_at(&harness, Some(k));
         let (crashed, logs) = support::captured(|| {
@@ -799,19 +815,7 @@ fn a_crash_at_every_clock_read_of_a_program_that_files_two_children_and_waits_en
         };
         (at, checked)
     });
-    every_one_resumed(
-        "family crash sweep",
-        &points,
-        &[
-            "before the first add_unit",
-            "after the first add_unit, before the second",
-            "after the second add_unit, before the wait",
-            "inside the wait, before the suspend",
-            "after the suspend, before the next claim",
-            "after the resume, before the program runs",
-            "after the replay, before the wait's result is written",
-        ],
-    );
+    every_one_resumed("family crash sweep", &points, &FAMILY_STEPS);
 }
 
 fn start_wait_and_finish(cx: &mut Cx<'_>, _unit: &Unit) -> Result<Outcome, Stop> {
@@ -956,8 +960,8 @@ fn a_crash_at_every_clock_read_of_a_program_that_starts_a_job_and_waits_starts_i
     assert_eq!(events, ["claim", "suspend", "resume", "finish"]);
     let expected = "finished: score exit 0";
     starting_laws(&baseline, expected).unwrap();
-    let n = counting.calls.load(Ordering::SeqCst);
-    let points = at_every_point(n, |k| {
+    let n = points_of(&counting);
+    let points = at_every_point(&n, |k| {
         let harness = starting_world();
         let crashing = panic_at(&harness, Some(k));
         let crashed = catch_unwind(AssertUnwindSafe(|| work_starting(&harness, &crashing)));
@@ -1109,8 +1113,8 @@ fn a_crash_at_every_clock_read_of_a_program_that_observes_and_measures_keeps_the
     );
     observing_laws(&baseline, &before, BEFORE_THE_CRASH).unwrap();
     assert_eq!(FORECASTS_READ.get(), 1);
-    let n = counting.calls.load(Ordering::SeqCst);
-    let points = at_every_point(n, |k| {
+    let n = points_of(&counting);
+    let points = at_every_point(&n, |k| {
         let harness = observing_world();
         let crashing = panic_at(&harness, Some(k));
         let crashed = catch_unwind(AssertUnwindSafe(|| {
@@ -1210,8 +1214,8 @@ fn a_crash_at_every_clock_read_of_a_program_that_rebases_onto_a_moved_tip_lands_
     );
     let expected = remote(&baseline);
     moving_laws(&baseline, &expected).unwrap();
-    let n = counting.calls.load(Ordering::SeqCst);
-    let points = at_every_point(n, |k| {
+    let n = points_of(&counting);
+    let points = at_every_point(&n, |k| {
         let harness = moving_world();
         let crashing = panic_at(&harness, Some(k));
         let crashed = catch_unwind(AssertUnwindSafe(|| {
@@ -1232,13 +1236,13 @@ fn a_crash_at_every_clock_read_of_a_program_that_rebases_onto_a_moved_tip_lands_
 fn a_sweep_that_never_crashed_inside_one_of_its_new_steps_fails_and_names_it() {
     for steps in [OBSERVING_STEPS, TIP_STEPS] {
         for missed in steps {
-            let points: Vec<(String, Result<(), String>)> = steps
+            let crashed = steps
                 .iter()
                 .filter(|step| **step != missed)
                 .map(|step| (*step).to_owned())
                 .chain([format!("after {missed}")])
-                .map(|at| (at, Ok(())))
-                .collect();
+                .map(|at| (at, Ok(())));
+            let points: Vec<_> = (0..).zip(crashed).collect();
             let failed = catch_unwind(|| every_one_resumed("a sweep", &points, &steps))
                 .expect_err("a sweep with no crash inside a new step passed");
             let why = failed.downcast_ref::<String>().unwrap();

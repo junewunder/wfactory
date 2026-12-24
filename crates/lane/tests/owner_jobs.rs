@@ -123,6 +123,33 @@ fn start_job_refuses_low_disk_even_without_a_memory_need_or_slot() {
 }
 
 #[test]
+fn a_server_that_took_over_reaches_and_stops_the_jobs_of_those_before_it_without_the_sessions_lock()
+{
+    let harness = Harness::new();
+    harness.check_ends(
+        "serve",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    harness.os.on_stop(|_| Some(Observed::Absent));
+    let first = server(&harness, false);
+    let (job, _) = start(&harness, &first);
+    let stranger = server(&harness, false);
+    assert!(!reaches(&harness, &stranger, job));
+    let next = server(&harness, false).taking_over_from(vec![first.server]);
+    assert!(reaches(&harness, &next, job));
+    assert_eq!(
+        start(&harness, &next),
+        (job, true),
+        "not started a second time"
+    );
+    let stopped = with_runner(&harness, |runner| next.stop_started(runner).unwrap());
+    assert_eq!(stopped, [job]);
+}
+
+#[test]
 fn the_server_that_holds_the_sessions_lock_reaches_and_stops_the_jobs_an_earlier_server_of_it_started()
  {
     let harness = Harness::new();

@@ -88,6 +88,7 @@ machines! {
     pub mod landing;
     pub mod landing_watch;
     pub mod room_wait;
+    pub mod reservation;
     pub mod github;
     pub mod draft_close;
     pub mod seat;

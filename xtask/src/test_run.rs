@@ -1,13 +1,15 @@
-mod build;
-mod pool;
+pub mod build;
+pub mod pool;
 mod rerun;
+mod times;
 
 use std::path::Path;
 
 use anyhow::bail;
 
 use build::Executable;
-use pool::{Ended, Ran, Shape};
+use pool::{Docs, Ended, Ran, Shape};
+use times::Times;
 
 const DOC_TESTS: [&str; 4] = ["test", "--workspace", "--doc", "--no-fail-fast"];
 const LISTED_WHOLE: &str = "failed test: ";
@@ -18,32 +20,39 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
 }
 
 fn run_in(root: &Path, shape: &Shape, say: &mut dyn FnMut(&str)) -> anyhow::Result<()> {
-    let executables = build::executables(root)?;
+    let executables = build::executables(root, &[String::from("--workspace")])?;
     say(&format!(
         "{} test executables, {} at a time with {} thread(s) each\n",
         executables.len(),
         shape.at_once,
         shape.threads
     ));
-    run_them(root, &executables, shape, say, || {
-        let (docs, output) = pool::output_of(&mut crate::cargo(root, &DOC_TESTS), root)?;
-        Ok((docs.success(), output))
-    })
+    let docs = || {
+        let mut command = crate::cargo(root, &DOC_TESTS);
+        command.env("RUST_TEST_THREADS", shape.threads.to_string());
+        Docs::of(&mut command, root)
+    };
+    let times = Times::of_the_last_run(root, &build::target_folder(root)?);
+    run_them(root, &executables, times, &docs, shape, say)
 }
 
 fn run_them(
     root: &Path,
     executables: &[Executable],
+    times: Times,
+    docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     say: &mut dyn FnMut(&str),
-    docs: impl FnOnce() -> anyhow::Result<(bool, String)>,
 ) -> anyhow::Result<()> {
     let say = &mut |text: &str| say(&set_apart_from_the_list(text));
-    let mut ran = pool::run_all(executables, shape, say);
-    let (docs_passed, output) = docs()?;
-    say(&output);
-    rerun::forgive_what_passes_alone(&mut ran, docs_passed, say);
-    judge(root, &ran, docs_passed, say)
+    let (mut ran, docs) = pool::run_all(executables, docs, shape, &times, say);
+    if let Err(error) = times.keep(&ran) {
+        say(&format!(
+            "the times of this run could not be kept, so the next one starts its tests in an older order: {error}\n"
+        ));
+    }
+    rerun::forgive_what_passes_alone(&mut ran, docs.passed, say);
+    judge(root, &ran, &docs, say)
 }
 
 fn set_apart_from_the_list(printed: &str) -> String {
@@ -59,7 +68,7 @@ fn set_apart_from_the_list(printed: &str) -> String {
 fn judge(
     root: &Path,
     ran: &[Ran<'_>],
-    docs_passed: bool,
+    docs: &Docs,
     say: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
     let mut tests = Vec::new();
@@ -75,7 +84,8 @@ fn judge(
         }
         say(&in_full(ran));
     }
-    if !docs_passed {
+    if !docs.passed {
+        say(&docs.output);
         without_a_test.push(String::from("a doc test, shown above"));
     }
     if without_a_test.is_empty() {
@@ -177,18 +187,39 @@ mod tests {
             self.judged_beside_docs(shape, true)
         }
 
-        fn judged_beside_docs(
+        fn judged_beside_docs(&self, shape: &Shape, passed: bool) -> (anyhow::Result<()>, String) {
+            self.judged_with_docs(shape, &|| Docs {
+                passed,
+                output: String::new(),
+            })
+        }
+
+        fn judged_with_docs(
             &self,
             shape: &Shape,
-            docs_passed: bool,
+            docs: &(dyn Fn() -> Docs + Sync),
+        ) -> (anyhow::Result<()>, String) {
+            let (judged, said) = self.judged_with_times(shape, docs);
+            let but_the_times = said
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with(pool::TOOK))
+                .collect();
+            (judged, but_the_times)
+        }
+
+        fn judged_with_times(
+            &self,
+            shape: &Shape,
+            docs: &(dyn Fn() -> Docs + Sync),
         ) -> (anyhow::Result<()>, String) {
             let mut said = String::new();
             let judged = run_them(
                 self.root.path(),
                 &self.executables,
+                Times::of_the_last_run(self.root.path(), self.root.path()),
+                docs,
                 shape,
                 &mut |text| said.push_str(text),
-                || Ok((docs_passed, String::new())),
             );
             (judged, said)
         }
@@ -245,8 +276,9 @@ mod tests {
             threads: 1,
         };
         let (judged, said) = programs.judged(&one_at_a_time);
-        let error = crate::reported_together(vec![("tests", judged.unwrap_err())]).unwrap_err();
-        let written = format!("xtask check: tests\n{said}Error: {error:#}\n")
+        let tests = crate::Step::builds("tests", run);
+        let error = crate::reported_together(vec![(&tests, judged.unwrap_err())]).unwrap_err();
+        let written = format!("xtask check: tests\n{said}{}\n", crate::told(&error))
             .replace(&programs.root.path().display().to_string(), "/w");
         let sample =
             std::fs::read_to_string(crate::workspace_root().unwrap().join("xtask").join(SAMPLE))
@@ -275,6 +307,54 @@ mod tests {
     }
 
     #[test]
+    fn the_doc_tests_run_beside_the_test_executables_so_they_add_no_time_at_the_end() {
+        let programs = Programs::new().with(
+            "waits",
+            "echo started >> starts\nfor _ in $(seq 600); do [ -e docs_began ] && exit 0; sleep 0.1; done\nexit 1\n",
+        );
+        let package = programs.root.path().join("waits");
+        let (judged, said) = programs.judged_with_docs(&TWO_AT_ONCE, &|| {
+            std::fs::write(package.join("docs_began"), "").unwrap();
+            let began = || package.join("starts").exists();
+            for _ in 0..600 {
+                if began() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Docs {
+                passed: began(),
+                output: String::new(),
+            }
+        });
+        assert!(
+            judged.is_ok(),
+            "each waits for the other to begin, so one of them ran only after the other: {said}"
+        );
+    }
+
+    #[test]
+    fn a_failed_doc_test_prints_its_output_after_everything_that_passed() {
+        let programs = Programs::new().with("passes", "echo 'test fine ... ok'\n");
+        let one_at_a_time = Shape {
+            at_once: 1,
+            threads: 1,
+        };
+        let (judged, said) = programs.judged_with_docs(&one_at_a_time, &|| Docs {
+            passed: false,
+            output: String::from("why the doc test failed\n"),
+        });
+        assert_eq!(
+            judged.unwrap_err().to_string(),
+            "1 failed:\na doc test, shown above"
+        );
+        assert!(
+            said.ends_with("test fine ... ok\nwhy the doc test failed\n"),
+            "a check keeps only the end of its output, so failures belong there: {said}"
+        );
+    }
+
+    #[test]
     fn a_test_that_quotes_a_listed_failure_cannot_stand_in_for_a_crash_beside_it() {
         let quotes = "echo 'failed test: q/tests/q.rs: quoted'";
         let programs = Programs::new()
@@ -294,21 +374,41 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_source_starts_first_because_it_likely_runs_longest() {
+    fn each_executables_time_is_printed_and_the_next_gate_starts_the_longest_first() {
         let programs = Programs::new()
-            .with("short", "echo short\n")
-            .with("longer", "echo longer\n")
-            .with("longest", "echo longest\n");
-        let one_at_a_time = Shape {
-            at_once: 1,
-            threads: 1,
+            .with("slow", "sleep 0.5\n")
+            .with("short", "true\n")
+            .with("longest", &failing(&["a"], FAILS_ALONE));
+        let started_in_order = || {
+            let one_at_a_time = Shape {
+                at_once: 1,
+                threads: 1,
+            };
+            let (_, said) = programs.judged_with_times(&one_at_a_time, &|| Docs {
+                passed: true,
+                output: String::new(),
+            });
+            said.lines()
+                .filter_map(|line| line.strip_prefix(pool::TOOK)?.split_once("s: tests/"))
+                .map(|(seconds, title)| {
+                    seconds.parse::<f64>().unwrap();
+                    title.split_once(".rs").unwrap().0.to_owned()
+                })
+                .collect::<Vec<_>>()
         };
-        let (_, said) = programs.judged(&one_at_a_time);
-        let printed: Vec<&str> = said
-            .lines()
-            .filter(|line| !line.contains("Running"))
-            .collect();
-        assert_eq!(printed, ["longest", "longer", "short"]);
+        assert_eq!(
+            started_in_order(),
+            ["longest", "short", "slow"],
+            "with no times known, the longest source likely runs longest"
+        );
+        let kept = programs.root.path().join("xtask-test-times.json");
+        let mut times: std::collections::BTreeMap<String, u64> =
+            serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        assert!(times["slow/tests/slow.rs"] >= 500, "{times:?}");
+        times.insert(String::from("slow/tests/slow.rs"), 600_000);
+        times.insert(String::from("short/tests/short.rs"), 300_000);
+        std::fs::write(&kept, serde_json::to_vec(&times).unwrap()).unwrap();
+        assert_eq!(started_in_order(), ["slow", "short", "longest"]);
     }
 
     #[test]
@@ -480,5 +580,35 @@ mod tests {
             .collect();
         assert_eq!(ran, listed, "{said}");
         assert_eq!(listed.len(), 8);
+        let times = build::target_folder(root.path())
+            .unwrap()
+            .join("xtask-test-times.json");
+        let times = std::fs::read_to_string(times).unwrap();
+        assert!(
+            times.contains("\"one/tests/outside.rs\":"),
+            "each build puts an executable in a folder of its own, so times kept beside one are lost to the next gate: {times}"
+        );
+    }
+
+    #[test]
+    fn a_first_doc_test_in_a_crate_that_had_none_fails_the_gate_and_names_no_test() {
+        let root = workspace();
+        let without_a_doc_test = root.path().join("two/src/lib.rs");
+        let source = std::fs::read_to_string(&without_a_doc_test).unwrap();
+        std::fs::write(
+            &without_a_doc_test,
+            format!("{source}/// ```\n/// panic!();\n/// ```\npub fn documented() {{}}\n"),
+        )
+        .unwrap();
+        let mut said = String::new();
+        let judged = run_in(root.path(), &TWO_AT_ONCE, &mut |text| said.push_str(text));
+        assert_eq!(
+            judged.unwrap_err().to_string(),
+            "2 failed:\none/tests/outside.rs: fails_once\na doc test, shown above"
+        );
+        assert!(
+            said.contains("test two/src/lib.rs - documented (line 3) ... FAILED"),
+            "{said}"
+        );
     }
 }

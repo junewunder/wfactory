@@ -6,9 +6,8 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, bail};
 use serde_json::Value;
 
-const TESTS_AS_JSON: [&str; 4] = [
+const TESTS_AS_JSON: [&str; 3] = [
     "test",
-    "--workspace",
     "--no-run",
     "--message-format=json-render-diagnostics",
 ];
@@ -62,9 +61,10 @@ fn is_about_xtasks_own_package(variable: &OsString) -> bool {
         .is_some_and(|name| name.starts_with("CARGO_PKG_") || name == "OUT_DIR")
 }
 
-pub fn executables(root: &Path) -> anyhow::Result<Vec<Executable>> {
+pub fn executables(root: &Path, which: &[String]) -> anyhow::Result<Vec<Executable>> {
     let mut building = crate::start(
         crate::cargo(root, &TESTS_AS_JSON)
+            .args(which)
             .stdin(Stdio::null())
             .stdout(Stdio::piped()),
         crate::CARGO_REMEDY,
@@ -78,6 +78,25 @@ pub fn executables(root: &Path) -> anyhow::Result<Vec<Executable>> {
         bail!("the tests do not build");
     }
     listed
+}
+
+pub fn target_folder(root: &Path) -> anyhow::Result<PathBuf> {
+    let output = crate::start(
+        crate::cargo(root, &["metadata", "--no-deps", "--format-version", "1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped()),
+        crate::CARGO_REMEDY,
+    )?
+    .wait_with_output()?;
+    if !output.status.success() {
+        bail!("cargo metadata cannot say where the build folder is");
+    }
+    let metadata: Value =
+        serde_json::from_slice(&output.stdout).context("cargo metadata printed no JSON")?;
+    metadata["target_directory"]
+        .as_str()
+        .map(PathBuf::from)
+        .context("cargo metadata names no target_directory, so its format may have changed")
 }
 
 fn listed_in(messages: impl BufRead) -> anyhow::Result<Vec<Executable>> {

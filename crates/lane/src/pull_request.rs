@@ -9,6 +9,7 @@ use tracker::{
 };
 
 use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_under_way};
+use crate::being_checked::is_being_checked;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::fence::closes_line;
@@ -196,6 +197,7 @@ pub const BASE_SYNC_STEP: &str = "pull_request_base_sync";
 pub const PULL_REQUEST_PUSH_STEP: &str = "pull_request_push";
 pub const PULL_REQUEST_MERGE_STEP: &str = "pull_request_merge";
 pub const MERGED_ALREADY_STEP: &str = "pull_request_merged_already";
+pub const IN_A_STACK_STEP: &str = "pull_request_in_a_stack";
 
 pub const CONFLICT_ROUNDS: u32 = 8;
 
@@ -462,8 +464,16 @@ pub fn ask_github(
     let (number, head) = parse_pr_arg(arg)?;
     let dir = &repo.root;
     let git = crate::git::Git::limited_to(gh.limit);
-    let viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
+    let mut viewed = gh.view(dir, number).map_err(|error| error.to_string())?;
     let mut said = pr_said(&viewed, head, merges)?;
+    let settled_in_a_stack = said == Some(PrSaid::Conflicts)
+        && merges == Merges::StackLander
+        && is_being_checked(&git, dir, repo, head, crate::github::now())
+            .map_err(|error| error.to_string())?;
+    if settled_in_a_stack {
+        viewed.mergeable.clear();
+        said = pr_said(&viewed, head, merges)?;
+    }
     if said.is_none() {
         let lost = git
             .run(dir, &["fetch", "-q", &repo.remote])
@@ -481,6 +491,11 @@ pub fn ask_github(
         Some(said) => serde_json::to_string(&said)
             .map(|detail| tracker::Probing::Met { detail })
             .map_err(|error| error.to_string()),
+        None if settled_in_a_stack => Ok(tracker::Probing::NotYet {
+            why: format!(
+                "GitHub says pull request #{number} conflicts, but the stack lander merged it into a stack it is checking"
+            ),
+        }),
         None => Ok(tracker::Probing::NotYet {
             why: not_yet(&viewed, number, merges),
         }),
@@ -837,13 +852,14 @@ impl Cx<'_> {
         let mut conflicts = 0;
         let mut undecided = 0;
         let mut rechecks = 0;
+        let mut again = 0;
         let mut refused: Option<RefusedFix> = None;
         let mut unpushed_fix: Option<String> = None;
+        let mut failed_fix: Option<FailedFix> = None;
+        let mut failed_gate: Option<String> = None;
+        let mut more_than_the_gate_stands_against: Option<String> = None;
         let method = pull_request.method;
-        let mut findings: Option<String> = opened
-            .redo
-            .as_ref()
-            .map(|ours| format!("{PUSH_CONFLICT_FINDINGS} {ours}."));
+        let mut findings: Option<Fix> = opened.redo.as_deref().map(Fix::made_again);
         let mut ungated =
             (opened.redo.is_none() && opened.head != checked.commit()).then(|| opened.head.clone());
         loop {
@@ -860,13 +876,20 @@ impl Cx<'_> {
                         }
                         self.say_red_at_base(workspace, &opened, &pushed, &red_at_base)?;
                     }
-                    Err(Gated::Fails(found)) => findings = Some(found),
+                    Err(Gated::Fails(found)) => {
+                        findings = Some(Fix::Findings(found));
+                        failed_gate = Some(pushed);
+                    }
                     Err(Gated::HandsBack(outcome)) => return Ok(outcome),
                 }
             }
             let said = match findings.take() {
-                Some(found) => Fix::Findings(found),
-                None => match self.wait_on_pull_request(&opened, &head, merges)? {
+                Some(found) => found,
+                None => match self.wait_on_pull_request(&opened, &head, merges, again)? {
+                    PrSaid::Conflicts if self.in_a_stack(&opened, &head, merges)? => {
+                        again += 1;
+                        continue;
+                    }
                     PrSaid::Merged { commit } => {
                         return self.landed(&opened, &commit, gated.as_deref());
                     }
@@ -1012,9 +1035,15 @@ impl Cx<'_> {
                 }
                 fixes += 1;
             }
-            let synced = match &refused {
-                Some(refused) => Synced::at(refused.commit.clone()),
-                None => {
+            let gate_failed_on = failed_gate.take();
+            let failed_fix_in_the_tree = match failed_fix.take() {
+                Some(failed) if !self.journal_starts_over_from_the_branch()? => Some(failed),
+                _ => None,
+            };
+            let synced = match (&refused, &failed_fix_in_the_tree) {
+                (Some(refused), _) => Synced::at(refused.commit.clone()),
+                (None, Some(failed)) => Synced::at(failed.started_from.clone()),
+                (None, None) => {
                     let synced: Synced = self.step(
                         PULL_REQUEST_SYNC_STEP,
                         &SyncInput {
@@ -1032,8 +1061,17 @@ impl Cx<'_> {
                     )?
                 }
             };
+            match &said {
+                Fix::Findings(_) => {}
+                Fix::Said(_) if merge_base_branch => {
+                    more_than_the_gate_stands_against = Some(head.clone());
+                }
+                Fix::Said(_) | Fix::MadeAgain(_) => {
+                    more_than_the_gate_stands_against = Some(synced.head.clone());
+                }
+            }
             let found = match said {
-                Fix::Findings(found) => found,
+                Fix::Findings(found) | Fix::MadeAgain(found) => found,
                 Fix::Said(PrSaid::Conflicts) if synced.conflicted.is_empty() => {
                     if synced.head == head {
                         return Ok(Outcome::Cant {
@@ -1088,20 +1126,39 @@ impl Cx<'_> {
                 }
             };
             unpushed_fix = Some(candidate.commit().to_owned());
+            let merged_the_base_in = (fails_on_the_base && synced.head != head)
+                || failed_fix_in_the_tree.is_some_and(|failed| failed.merged_the_base_in);
             let checked = match self.gate_fix(workspace, &candidate, &pull_request.gate)? {
                 Ok(checked) => checked,
                 Err(Gated::Fails(mut found)) => {
-                    if let Some(refused) = &refused {
-                        found = format!("{found}\n\n{}", refused.findings());
+                    match &refused {
+                        Some(refused) => found = format!("{found}\n\n{}", refused.findings()),
+                        None => {
+                            failed_fix = Some(FailedFix {
+                                started_from: synced.head,
+                                merged_the_base_in,
+                            });
+                        }
                     }
-                    findings = Some(found);
+                    findings = Some(Fix::Findings(found));
+                    failed_gate = Some(candidate.commit().to_owned());
                     continue;
                 }
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             };
             let a_session_changed_it = checked.commit() != synced.head;
-            let merged_the_base_in = fails_on_the_base && synced.head != head;
-            if !a_session_changed_it && !merged_the_base_in {
+            let only_the_gate_was_against_it = refused.is_none()
+                && gate_failed_on.is_some()
+                && more_than_the_gate_stands_against.as_deref() != Some(checked.commit());
+            if !a_session_changed_it && !merged_the_base_in && !only_the_gate_was_against_it {
+                tracing::info!(
+                    name: "pull_request.fix_changed_nothing",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    number = opened.number,
+                    head = checked.commit(),
+                    "pull_request.fix_changed_nothing"
+                );
                 return Ok(Outcome::Cant {
                     why: match &refused {
                         Some(refused) => format!(
@@ -1116,6 +1173,18 @@ impl Cx<'_> {
                     },
                 });
             }
+            if gate_failed_on.as_deref() == Some(checked.commit())
+                && self.next_step_kind()?.is_none()
+            {
+                tracing::warn!(
+                    name: "pull_request.gate_failed_without_fault",
+                    unit = self.unit.id.0,
+                    attempt = self.attempt,
+                    number = opened.number,
+                    head = checked.commit(),
+                    "pull_request.gate_failed_without_fault"
+                );
+            }
             if let Some(review) = &pull_request.review
                 && a_session_changed_it
                 && !self.journal_goes_on_without_a_review()?
@@ -1127,7 +1196,7 @@ impl Cx<'_> {
                             commit: candidate.commit().to_owned(),
                             asked,
                         };
-                        findings = Some(fix.findings());
+                        findings = Some(Fix::Findings(fix.findings()));
                         refused = Some(fix);
                         continue;
                     }
@@ -1151,7 +1220,12 @@ impl Cx<'_> {
             )? {
                 Ok(red) => red_at_base.extend(red),
                 Err(Gated::Fails(found)) => {
-                    findings = Some(found);
+                    findings = Some(Fix::Findings(found));
+                    failed_fix = Some(FailedFix {
+                        started_from: synced.head,
+                        merged_the_base_in,
+                    });
+                    failed_gate = Some(candidate.commit().to_owned());
                     continue;
                 }
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
@@ -1167,6 +1241,10 @@ impl Cx<'_> {
             ungated = (head != checked.commit()).then(|| head.clone());
             merges = pull_request.merges;
         }
+    }
+
+    fn journal_starts_over_from_the_branch(&self) -> Result<bool, Stop> {
+        Ok(self.next_step_kind()?.as_deref() == Some(PULL_REQUEST_SYNC_STEP))
     }
 
     fn journal_goes_on_without_a_review(&self) -> Result<bool, Stop> {
@@ -1358,10 +1436,15 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         merges: Merges,
+        again: u32,
     ) -> Result<PrSaid, Stop> {
+        let mut arg = pr_arg(opened.number, head, self.unit.id, self.attempt);
+        if again > 0 {
+            arg.push_str(&format!(".again{again}"));
+        }
         let asks = |merges: Merges| On::Probe {
             name: merges.probe().to_owned(),
-            arg: pr_arg(opened.number, head, self.unit.id, self.attempt),
+            arg: arg.clone(),
         };
         let mut on = asks(merges);
         if merges == Merges::StackLander {
@@ -1467,7 +1550,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         opened: &Opened,
         commit: &str,
-        findings: &mut Option<String>,
+        findings: &mut Option<Fix>,
     ) -> Result<String, Stop> {
         let input = NumberedInput {
             number: opened.number,
@@ -1479,7 +1562,7 @@ impl Cx<'_> {
         match pushed {
             Pushed::To { head } => Ok(head),
             Pushed::Conflicts { ours } => {
-                *findings = Some(format!("{PUSH_CONFLICT_FINDINGS} {ours}."));
+                *findings = Some(Fix::made_again(&ours));
                 Ok(ours)
             }
         }
@@ -1797,6 +1880,22 @@ impl Cx<'_> {
         })
     }
 
+    fn in_a_stack(&mut self, opened: &Opened, head: &str, merges: Merges) -> Result<bool, Stop> {
+        let recorded = self.next_step_kind()?;
+        if merges != Merges::StackLander || recorded.is_some_and(|kind| kind != IN_A_STACK_STEP) {
+            return Ok(false);
+        }
+        let input = NumberedInput {
+            number: opened.number,
+            head,
+        };
+        self.step(IN_A_STACK_STEP, &input, |cx, _| {
+            let now = crate::github::now();
+            let root = &cx.repo.root;
+            Ok(is_being_checked(&cx.git(), root, cx.repo, head, now).map_err(Error::from)?)
+        })
+    }
+
     fn base_moved_by_the_journal(
         &self,
         pull_request: &PullRequest,
@@ -1965,6 +2064,18 @@ fn comments_on_lines(gh: &Gh, dir: &Path, number: u64, head: &str) -> Result<Str
 enum Fix {
     Said(PrSaid),
     Findings(String),
+    MadeAgain(String),
+}
+
+impl Fix {
+    fn made_again(ours: &str) -> Self {
+        Self::MadeAgain(format!("{PUSH_CONFLICT_FINDINGS} {ours}."))
+    }
+}
+
+struct FailedFix {
+    started_from: String,
+    merged_the_base_in: bool,
 }
 
 struct RefusedFix {

@@ -12,9 +12,7 @@ pub fn warn_about_older_wf() {
             .stdout
             .trim()
             .strip_prefix("wf wfactory ")
-            .and_then(|text| text.strip_suffix(')'))
-            .and_then(|text| text.rsplit_once(" (store schema "))
-            .and_then(|(_, version)| version.parse::<i64>().ok())
+            .and_then(crate::cli::schema_in)
         else {
             return;
         };
@@ -29,7 +27,7 @@ pub fn warn_about_older_wf() {
     } else {
         return;
     };
-    let install = store::install_wf(store::WFACTORY_REV);
+    let install = store::install_wf(store::wfactory_rev());
     tracing::warn!(name: "up.older_wf", "{reason}. Upgrade wf with\n{install}\n");
 }
 

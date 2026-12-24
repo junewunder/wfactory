@@ -7,7 +7,7 @@ use jobs::{
     REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
     bytes_in_words,
 };
-use os::{Cores, JobName, Memory};
+use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -201,6 +201,8 @@ pub fn refused_among(refusals: &[logdb::EventRow], launches: &[logdb::EventRow])
 
 #[derive(Debug, Serialize)]
 pub struct RoomShown {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admits_apart_in: Option<String>,
     disk: jobs::DiskSpace,
     available: Memory,
     reserve: u64,
@@ -226,6 +228,7 @@ impl RoomShown {
     pub fn new(
         room: Room,
         cores: Cores,
+        admits: &Admits,
         queue: Result<Queue, String>,
         now: Timestamp,
     ) -> RoomShown {
@@ -234,6 +237,7 @@ impl RoomShown {
             Err(why) => (Queue::default(), Some(why)),
         };
         RoomShown {
+            admits_apart_in: admits.apart_in().map(str::to_owned),
             held_for_others: room.held_for_others(),
             margin: room.margin(),
             margin_asked_by: room.margin_asked_by().map(|promise| promise.name.clone()),
@@ -354,6 +358,9 @@ impl Render for RoomShown {
                 bytes_in_words(self.reserve)
             ),
         ];
+        if let Some(dir) = &self.admits_apart_in {
+            lines.insert(0, format!("this store's jobs are admitted apart from the machine's, as {ADMISSION_DIR_ENV} is {dir}: it counts only jobs admitted there, and no other factory on this machine counts them. That is for a test; a real factory leaves it unset"));
+        }
         if let Some(unseen) = &self.unseen {
             lines.push(format!(
                 "the jobs running on this machine cannot be read, so nothing is admitted: {unseen}"
@@ -491,7 +498,7 @@ impl Render for RoomShown {
 mod tests {
     use jiff::{SignedDuration, Timestamp};
     use jobs::{DEFAULT_MEMORY_SETTLE, JobId, Promise, Room, Slot};
-    use os::{Cores, JobName, Memory, Promised};
+    use os::{Admits, Cores, JobName, Memory, Promised};
 
     use serde_json::json;
 
@@ -514,6 +521,7 @@ mod tests {
             let (peak, earlier_peak, launched_at) = seen;
             let service = Promised {
                 name: JobName::new(format!("wf-1-{id}")).unwrap(),
+                started: true,
                 memory_needed: Some(needed),
                 slots: Vec::new(),
                 held,
@@ -615,7 +623,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            RoomShown::new(room, cores, Ok(queue), now).human(),
+            RoomShown::new(room, cores, &Admits::WithTheMachine, Ok(queue), now).human(),
             r#"available: 16.0 GiB
 kept back for the rest of the machine: 3.0 GiB
 held back for running jobs that named a need: 5.5 GiB
@@ -646,6 +654,7 @@ gpu    unset, admits all  -"#
         let launched = Timestamp::from_second(1_800_000_000).unwrap();
         let service = |id: i64| Promised {
             name: JobName::new(format!("wf-1-{id}")).unwrap(),
+            started: true,
             memory_needed: Some(GIB),
             slots: Vec::new(),
             held: Memory::Known { bytes: GIB },
@@ -674,7 +683,14 @@ gpu    unset, admits all  -"#
             count: 24,
             load_one_minute: 10.5,
         };
-        let shown = RoomShown::new(room, cores, Ok(Queue::default()), now).human();
+        let shown = RoomShown::new(
+            room,
+            cores,
+            &Admits::WithTheMachine,
+            Ok(Queue::default()),
+            now,
+        )
+        .human();
         assert!(
             shown.contains("held back for running jobs that named a need: 4.0 GiB"),
             "{shown}"

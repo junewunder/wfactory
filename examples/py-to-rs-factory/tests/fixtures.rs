@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use py_to_rs_factory::{FUNCTIONS, Function, Port, Ports};
+use test_services::command_in_world;
 
 fn ported() -> impl Iterator<Item = (&'static Function, &'static Ports)> {
     const { &FUNCTIONS }
@@ -73,7 +74,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_seeded_repository_holds_the_library_and_no_line_of_a_port_or_word_of_a_mistake() {
     let dir = tempfile::tempdir().unwrap();
-    let seeded = Command::new(env!("CARGO_BIN_EXE_py-to-rs-seed"))
+    let seeded = command_in_world(env!("CARGO_BIN_EXE_py-to-rs-seed"), dir.path())
         .arg(dir.path())
         .output()
         .unwrap();

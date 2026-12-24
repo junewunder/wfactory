@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use test_services::command_in_world;
 use test_services::{OwnedServices, own_services};
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -219,7 +220,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote $name'"
     }
 
     fn toy(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.exe);
+        let mut command = command_in_world(&self.exe, &self.root);
         command
             .args(args)
             .current_dir(&self.repo)
@@ -737,7 +738,7 @@ fn only_up_migrates_a_store_whose_run_is_open_on_another_build() {
     std::fs::create_dir_all(runs_copy.parent().unwrap()).unwrap();
     os::write_program(&runs_copy, "#!/bin/sh\necho \"the run's copy: $*\"\n").unwrap();
     let launched = || {
-        let started = Command::new("sh")
+        let started = command_in_world("sh", &kept.root)
             .arg("examples/toy/mcp.sh")
             .current_dir(&kept.repo)
             .env_remove("WF_STATE_DIR")
@@ -838,7 +839,7 @@ fn up_from_a_newly_installed_build_moves_a_lane_and_its_session_runs_on_as_the_s
         "the old wf build is removed after the session ends",
         || !old.exists(),
     );
-    let listed = Command::new(way_back.join("toy"))
+    let listed = command_in_world(way_back.join("toy"), &kept.root)
         .args(["--json", "tracker", "list"])
         .current_dir(&kept.repo)
         .env("WF_STATE_DIR", &way_back)

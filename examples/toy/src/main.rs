@@ -86,7 +86,7 @@ fn main() -> ExitCode {
         }),
         Err(_) => factory.worker(ClaudeCode::new("haiku")),
     }
-    .main()
+    .main(wf::revision!())
 }
 
 const IMPLEMENTER: &str = "implementer";

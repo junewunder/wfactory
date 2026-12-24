@@ -68,6 +68,7 @@ pub fn execute(
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)
         }
+        Command::Changes { after } => out.show(&crate::changes::after(*after)),
         Command::Machines => out.show(&Diagrams(
             machines::diagrams()
                 .into_iter()
