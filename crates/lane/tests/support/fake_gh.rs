@@ -221,6 +221,37 @@ impl FakeGh {
         self.pr_file(number, "state")
     }
 
+    pub fn opened(&self, branch: &str, title: &str) -> u64 {
+        let number = std::fs::read_dir(self.state.join("pr")).unwrap().count() as u64 + 1;
+        let at = self.pr(number);
+        std::fs::create_dir_all(&at).unwrap();
+        let created = std::fs::read_to_string(self.state.join("now")).unwrap();
+        for (file, text) in [
+            ("branch", branch),
+            ("state", "OPEN"),
+            ("merge_commit", ""),
+            ("title", title),
+            ("body", ""),
+            ("created", &created),
+        ] {
+            std::fs::write(at.join(file), text).unwrap();
+        }
+        number
+    }
+
+    pub fn has_status(&self, head: &str, context: &str, state: &str) {
+        let at = self.state.join("statuses").join(head);
+        std::fs::create_dir_all(&at).unwrap();
+        let state = state.to_uppercase();
+        std::fs::write(
+            at.join(context.replace('/', "-")),
+            format!(
+                r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":""}}"#
+            ),
+        )
+        .unwrap();
+    }
+
     pub fn status(&self, head: &str, context: &str, state: &str) {
         self.run(&[
             "api",

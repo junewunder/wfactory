@@ -1,0 +1,3 @@
+What changed: `Factory::main` and `plain_main` take a `Revision`: the commit of wfactory the program is built from, which `--version`, `Hand::run_holds` and the record of who migrated a store name. `wf::revision!()` gives it, and names wf's own commit in any repository. A new commit of wfactory now compiles only the programs again, and none of the libraries.
+
+What to do: Write `.main(wf::revision!())` where the factory calls `.main()`, in the program's own source, `src/main.rs` or a file in `src/bin`. In a library or a test it would compile that again at every commit. A program that calls `wf::add_unit` or `wf::ensure_unit` and never starts a factory calls `wf::revision!().names_this_program()` first.

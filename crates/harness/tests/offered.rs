@@ -113,8 +113,9 @@ fn unreadable_input_and_an_unknown_session_pass() {
 
 #[test]
 fn the_command_is_left_out_of_help() {
+    let dir = tempfile::tempdir().unwrap();
     let help = support::succeeds({
-        let mut command = support::wfactory();
+        let mut command = support::wfactory(dir.path());
         command.arg("--help");
         command
     });

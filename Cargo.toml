@@ -21,6 +21,7 @@ dbg_macro = "deny"
 anyhow = "1.0.105"
 cache = { path = "crates/cache" }
 cases = { path = "crates/cases" }
+checked-out = { path = "crates/checked-out" }
 change-notes = { path = "crates/change-notes" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 cost = { path = "crates/cost" }
@@ -83,4 +84,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.proc-macro2]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
 opt-level = 3

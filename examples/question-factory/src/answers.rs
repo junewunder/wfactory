@@ -2,7 +2,7 @@ use std::path::Path;
 
 use wf::anyhow;
 
-use crate::record::Record;
+use crate::record::{Claim, Record};
 use crate::snapshot::Snapshot;
 
 #[derive(Debug, Clone)]
@@ -95,7 +95,7 @@ fn left_out(
     })?;
     let landed = Record::at(&snapshot, path)?
         .map_err(|why| anyhow::anyhow!("cannot read a smaller question's record {why}"))?;
-    let claims: Vec<&str> = landed.claims().map(|(name, _)| name).collect();
+    let claims: Vec<&str> = landed.standing_claims().map(Claim::name).collect();
     Ok(if claims.is_empty() {
         (!left_by(record, path)).then(|| {
             format!(

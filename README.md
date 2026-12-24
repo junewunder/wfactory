@@ -149,6 +149,7 @@ per-server tool approval settings.
 ```bash
 cargo build
 cargo xtask check   # the gate: fmt, the repo's own lints, clippy and the tests
+cargo xtask lint    # only its steps that read files, in seconds
 ```
 
 The gate passes at every commit. It takes two to three minutes.

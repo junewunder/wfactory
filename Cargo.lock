@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -174,6 +175,14 @@ name = "change-notes"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "checked-out"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
  "tempfile",
 ]
 
@@ -471,6 +480,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -590,6 +600,7 @@ dependencies = [
  "jobs",
  "machines",
  "os",
+ "pulldown-cmark",
  "regex",
  "rusqlite",
  "serde",
@@ -815,7 +826,9 @@ dependencies = [
  "os",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -828,6 +841,7 @@ dependencies = [
  "serde_json",
  "strum",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1108,6 +1122,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tempfile",
+ "test-services",
  "toml",
  "wf",
 ]
@@ -1200,6 +1215,7 @@ dependencies = [
  "store",
  "synthetic",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1324,6 +1340,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-services",
  "wf",
 ]
 
@@ -1586,6 +1603,7 @@ dependencies = [
  "anyhow",
  "cache",
  "change-notes",
+ "checked-out",
  "clap",
  "jiff",
  "jobs",
@@ -1601,6 +1619,7 @@ dependencies = [
  "store",
  "strum",
  "tempfile",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1679,6 +1698,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "change-notes",
+ "clap",
  "experiments",
  "jiff",
  "machines",
@@ -1686,6 +1706,7 @@ dependencies = [
  "public-api",
  "pulldown-cmark",
  "ra-ap-rustc_lexer",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

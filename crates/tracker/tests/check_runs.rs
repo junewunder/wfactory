@@ -371,6 +371,29 @@ fn the_verdict_on_a_tree_is_the_latest_of_any_unit_and_never_matches_by_commit()
 }
 
 #[test]
+fn a_step_that_took_an_earlier_pass_does_not_hide_a_failure_on_the_tree_since_that_pass() {
+    for reuse in ["reused_from", "reused_session_run"] {
+        let mut runs = Runs::new();
+        runs.ran_on(&SUITE);
+        runs.ran_on(&Ran {
+            verdict: "fail",
+            ended_at: 20,
+            ..SUITE
+        });
+        runs.ended(
+            &json!({ "name": "tests", "command": command("one"), "commit": "head" }),
+            &json!({ "check": "tests", "tree": "files", "verdict": "pass", reuse: 1 }),
+            30,
+        );
+        let latest = Tracker::new(&mut runs.store)
+            .verdict_on_tree("tests", &command("one"), "files")
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.verdict, CheckVerdict::Fail, "{reuse}");
+    }
+}
+
+#[test]
 fn a_keyed_run_does_not_count_by_its_tree() {
     let mut runs = Runs::new();
     runs.ran_on(&Ran {

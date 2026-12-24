@@ -13,4 +13,5 @@ wf.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
+test-services.workspace = true
 toml.workspace = true

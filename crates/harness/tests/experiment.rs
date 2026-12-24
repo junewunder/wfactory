@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use test_services::command_in_world;
 
 const NEW: [&str; 8] = [
     "experiment",
@@ -24,7 +25,7 @@ next = "try two"
 "#;
 
 struct Checkout {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     main: PathBuf,
     second: PathBuf,
     state_dir: PathBuf,
@@ -52,14 +53,14 @@ impl Checkout {
         git(&main, &["worktree", "add", "-q", second.to_str().unwrap()]);
         Checkout {
             state_dir: main.join(".wf"),
-            _dir: dir,
+            dir,
             main,
             second,
         }
     }
 
     fn command(&self, at: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wfactory"), self.dir.path());
         command
             .args(args)
             .current_dir(at)

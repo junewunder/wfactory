@@ -24,6 +24,7 @@ fn session(unit: i64, task: Task<'_>) -> Session<'_> {
         task,
         picked_worker: None,
         issue: gathered(ASSIGNMENT, 100),
+        pictures: &[],
         corrections: None,
         previous: Some(gathered(PREVIOUS, 23)),
         guides_called_for: &[],

@@ -122,7 +122,10 @@ pub fn rounds(
     latest: impl Fn(&Path) -> Result<Assignment, String> + Send + Sync + 'static,
 ) -> Result<Rounds, Stop> {
     let Given {
-        issue, corrections, ..
+        issue,
+        pictures,
+        corrections,
+        ..
     } = given;
     let began = began_with(cx, arm, workspace, issue)?;
     let acceptance = match acceptance::command(&began.assignment.body) {
@@ -163,6 +166,7 @@ pub fn rounds(
             },
             picked_worker: attempt.writer(),
             issue: issue.clone(),
+            pictures,
             corrections: corrections.clone(),
             previous: previous.take(),
             guides_called_for: &began.guides_called_for,

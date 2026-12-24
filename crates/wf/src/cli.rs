@@ -37,7 +37,7 @@ pub use self::worker_args::*;
 fn version() -> String {
     format!(
         "wfactory {} (store schema {}), change note {}",
-        store::WFACTORY_REV,
+        store::wfactory_rev(),
         store::SCHEMA_VERSION,
         crate::changes::latest()
     )

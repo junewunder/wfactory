@@ -54,7 +54,7 @@ impl Checkout {
     }
 
     fn collect(&self) -> Value {
-        let output = wfactory()
+        let output = wfactory(self.dir.path())
             .args(["follow-ups", "collect", "--json", "--transcripts"])
             .arg(self.transcripts.path())
             .current_dir(self.dir.path())
@@ -95,7 +95,7 @@ impl Checkout {
     }
 
     fn list(&self, unit: UnitId) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(["follow-ups", "list", "--unit", &unit.to_string()])
             .current_dir(self.dir.path());
