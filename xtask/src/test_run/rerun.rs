@@ -1,9 +1,20 @@
 use super::build::Executable;
 use super::managers::Managers;
 use super::pool::{self, Ended, Ran, Shape};
+use super::silence::Silence;
 
 const AT_MOST: usize = 3;
 pub const ONE_PASSED: &str = "test result: ok. 1 passed; ";
+
+#[derive(Debug, Default)]
+pub struct FailedAgain {
+    pub while_the_manager_answered: bool,
+}
+
+struct Alone {
+    passed: bool,
+    silences: Vec<Silence>,
+}
 
 pub fn forgive_what_passes_alone(
     ran: &mut [Ran<'_>],
@@ -11,9 +22,10 @@ pub fn forgive_what_passes_alone(
     shape: &Shape,
     managers: &Managers,
     say: &mut dyn FnMut(&str),
-) {
+) -> FailedAgain {
+    let mut failed_again = FailedAgain::default();
     if !docs_passed || !is_worth_a_rerun(ran) {
-        return;
+        return failed_again;
     }
     for ran in ran {
         let Ended::Failed(names) = &mut ran.ended else {
@@ -22,7 +34,11 @@ pub fn forgive_what_passes_alone(
         let executable = ran.executable;
         let flaky: Vec<String> = names
             .extract_if(.., |name| {
-                passes_alone(executable, name, shape, managers, say)
+                let again = run_alone(executable, name, shape, managers, say);
+                failed_again.while_the_manager_answered |=
+                    !again.passed && again.silences.is_empty();
+                ran.silences.extend(again.silences);
+                again.passed
             })
             .collect();
         ran.output = reworded(&ran.output, &flaky, names.is_empty());
@@ -31,6 +47,7 @@ pub fn forgive_what_passes_alone(
             say(&super::in_full(ran));
         }
     }
+    failed_again
 }
 
 fn is_worth_a_rerun(ran: &[Ran<'_>]) -> bool {
@@ -45,13 +62,13 @@ fn is_worth_a_rerun(ran: &[Ran<'_>]) -> bool {
     (1..=AT_MOST).contains(&failed)
 }
 
-fn passes_alone(
+fn run_alone(
     executable: &Executable,
     name: &str,
     shape: &Shape,
     managers: &Managers,
     say: &mut dyn FnMut(&str),
-) -> bool {
+) -> Alone {
     let again = pool::run(executable, &shape.alone(), managers, &["--exact", name]);
     let passed = again.ended == Ended::Passed && again.output.contains(ONE_PASSED);
     if passed {
@@ -62,7 +79,10 @@ fn passes_alone(
             super::in_full(&again)
         ));
     }
-    passed
+    Alone {
+        passed,
+        silences: again.silences,
+    }
 }
 
 fn reworded(output: &str, flaky: &[String], none_left: bool) -> String {
