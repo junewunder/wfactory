@@ -4,9 +4,8 @@
 "crates/lane/tests/crash_sweep.rs" = 61
 "crates/lane/tests/issue_fence.rs" = 44
 "crates/lane/tests/lander.rs" = 19
-"crates/lane/tests/pull_request_fix_crash.rs" = 30
-"crates/lane/tests/pull_request_fix_reviews.rs" = 16
-"crates/lane/tests/pull_request_merge_crash.rs" = 52
+"crates/lane/tests/pull_request_fix_crash.rs" = 17
+"crates/lane/tests/pull_request_merge_crash.rs" = 20
 "crates/lane/tests/pull_request_stack_lander.rs" = 17
 "crates/lane/tests/script_landing.rs" = 17
 "crates/lane/tests/stack_lander.rs" = 101
@@ -14,7 +13,8 @@
 "crates/lane/tests/uses.rs" = 21
 "crates/wf/src/lib.rs" = 47
 "examples/py-to-rs-factory/tests/compare.rs" = 22
-"examples/py-to-rs-factory/tests/port.rs" = 22
+"examples/py-to-rs-factory/tests/port.rs" = 33
+"examples/py-to-rs-factory/tests/port_library.rs" = 36
 "examples/py-to-rs-factory/tests/record.rs" = 32
 "examples/toy/tests/toy.rs" = 26
 "examples/toy/tests/up.rs" = 31

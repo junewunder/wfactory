@@ -114,6 +114,8 @@ impl std::fmt::Display for MemberTag {
     }
 }
 
+pub const CONFLICT_TAG: &str = "stack-lander-conflict:";
+
 pub fn stack_gate_tag(run: RunId) -> String {
     format!("{STACK_GATE_TAG}run{run}:")
 }

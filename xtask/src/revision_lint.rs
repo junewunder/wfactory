@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use toml::Table;
 
 use crate::code_words::code_words;
+use crate::files;
 
 const DEFINES_THE_MACRO: &str = "crates/wf/src/lib.rs";
 const NAMES_THE_COMMIT: [&str; 2] = ["revision", "commit"];
@@ -127,6 +128,19 @@ pub fn scan(
         }
     }
     Ok(found)
+}
+
+pub fn check(root: &Path) -> anyhow::Result<()> {
+    let manifests = files::with_extension(root, "toml")?;
+    let sources = files::with_extension(root, "rs")?;
+    let found = scan(root, &manifests, &sources)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    for follows in &found {
+        eprintln!("{}: {}", follows.path.display(), follows.what);
+    }
+    bail!(MESSAGE)
 }
 
 #[cfg(test)]

@@ -24,7 +24,8 @@ pub struct ReadSpan {
 const CALLS: &str = "StateLog::calls in crates/mining/src/calls.rs";
 const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs and StateLog::calls in crates/mining/src/calls.rs";
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
-const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs and StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
+const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs, StateLog::looked_in_on_while_running in crates/mining/src/looks.rs and answers_of_checks in crates/facts/src/logged.rs";
+const FACTS: &str = "Log::open in crates/facts/src/logged.rs, for facts list and facts show";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 
@@ -39,6 +40,7 @@ const LANE_LIVES: &str = "StateLog::lives, runs and marks in crates/mining/src/l
 const LANE_WORK: &str = "crates/lane/src/work.rs";
 const LANDINGS: &str = "landings in crates/mining/src/spent_trend.rs, which times a pull request from finished to merged";
 const PULL_REQUESTS: Writer = Writer::PrivateCodeIn("crates/lane/src/pull_request.rs");
+const HOOKS: &str = "crates/wf/src/factory/hook.rs";
 const OWNER_SERVER: &str = "crates/wf/src/factory/mcp.rs";
 
 const fn reason_of_a_lane(name: &'static str, file: &'static str) -> ReadEvent {
@@ -193,6 +195,66 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: PULL_REQUESTS,
         reader: LANDINGS,
     },
+    ReadEvent {
+        name: "session.ended",
+        fields: &[
+            "unit",
+            "attempt",
+            "job",
+            "effect",
+            "workspace",
+            "tool_calls",
+            "provider",
+            "said",
+        ],
+        writer: Writer::LogSessionEnded,
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "review.ended",
+        fields: &[
+            "unit",
+            "attempt",
+            "job",
+            "effect",
+            "workspace",
+            "tool_calls",
+            "provider",
+            "reviewed",
+        ],
+        writer: Writer::LogReviewEnded,
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "worker.selected",
+        fields: &["unit", "attempt", "job", "session", "provider"],
+        writer: Writer::PrivateCodeIn("crates/lane/src/session.rs"),
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "hook.answered",
+        fields: &["handler", "answered"],
+        writer: Writer::PrivateCodeIn(HOOKS),
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "guard.fired",
+        fields: &["session", "guard"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "job.ended",
+        fields: &["id"],
+        writer: Writer::PrivateCodeIn("crates/jobs/src/lib.rs"),
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "guide.delivered",
+        fields: &["session", "guide"],
+        writer: Writer::PrivateCodeIn("crates/harness/src/on_edit.rs"),
+        reader: FACTS,
+    },
     reason_of_a_lane("lane.waiting", LANE_WORK),
     reason_of_a_lane("lane.blocked", LANE_WORK),
     reason_of_a_lane("lane.blocked_on_owner", LANE_WORK),
@@ -213,6 +275,12 @@ pub const READ_EVENTS: &[ReadEvent] = &[
 ];
 
 pub const READ_SPANS: &[ReadSpan] = &[
+    ReadSpan {
+        name: "hook",
+        fields: &["session"],
+        opened_in: HOOKS,
+        reader: FACTS,
+    },
     ReadSpan {
         name: "owner_session",
         fields: &["owner_session"],

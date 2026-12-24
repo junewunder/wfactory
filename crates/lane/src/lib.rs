@@ -13,6 +13,7 @@ mod cache_entry;
 mod call_refused;
 mod check;
 mod check_again;
+mod check_answer;
 mod claim_hold;
 mod claude;
 mod claude_calls;
@@ -122,7 +123,8 @@ pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
 pub use crate::being_checked::{
-    BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
+    STACK_LANDER_RUNS_REFS,
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
@@ -133,14 +135,15 @@ pub use crate::call_refused::{
     CallRefused, GH_REFUSED_IN_A_TRIAL, RUNS_FOR_GH_IN_A_TRIAL, SSH_REFUSED_IN_A_TRIAL,
 };
 pub use crate::check::{
-    CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
-    NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
-    outside_what_it_may_change, verdict_of,
+    CHECK_STEP, COULD_NOT_RUN, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK,
+    MayChange, NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase,
+    output_tail, outside_what_it_may_change, verdict_of,
 };
 pub use crate::check_again::{
     CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
     check_pause_after, no_verdict_in,
 };
+pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
     claims_held, last_claim_hold,
@@ -195,10 +198,10 @@ pub use crate::issues::{
 };
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
-    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
-    LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, member_started_at,
-    stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
+    CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
+    Kept, LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member,
+    MemberTag, STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move,
+    member_started_at, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
 };
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
@@ -278,8 +281,10 @@ pub use crate::stack_check::{
     stack_check,
 };
 pub use crate::stack_lander::{
-    DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
-    STACK_LANDER_TREE, StackGate, StackLanded, StackLander, StackRound, ToGate, fence_around,
+    ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED,
+    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, STACK_LANDER_CONFLICTS_TREE,
+    STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE, Settling, StackGate, StackLanded,
+    StackLander, StackRound, ToGate, ToSettle, Turn, fence_around,
 };
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,

@@ -242,6 +242,7 @@ mod tests {
             root: None,
             gh: Gh::default(),
             scopes: None,
+            owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
@@ -366,6 +367,7 @@ mod tests {
             root: None,
             gh: Gh::default(),
             scopes: None,
+            owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let seen = crate::status::QueueSeen {
@@ -450,6 +452,7 @@ mod tests {
             root: None,
             gh: Gh::default(),
             scopes: None,
+            owner_checks: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {

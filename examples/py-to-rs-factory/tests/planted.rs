@@ -11,13 +11,14 @@ use py_to_rs_factory::{
     Verdict, write_library, written_input,
 };
 use support::{
-    FOUND, ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, SOURCE, World, recorded_pairs, right,
-    table_of, wrong,
+    FOUND, ONE_MORE_PAGE, PAGE_COUNT, PAGES, PORT, RECORDING, RULINGS, SOURCE, World, forged,
+    recorded_pairs, right, table_of, wrong,
 };
 
 const THE_JUDGE: &str = "the judge";
 const FOUND_BEFORE: &str = "whole 123456789\twhole 7654321\t=> whole 17";
 const FOUND_BEFORE_PAIR: &str = "(123456789, 7654321)";
+const ASKED_BY_NO_CHECK: &str = "whole 987654321\twhole 1234567";
 const ASKED_BY_NO_CHECK_PAIR: &str = "(987654321, 1234567)";
 const GIVES_UP: &str = "eval \"$WF_SUBMIT --outcome cant --report 'one port is tried'\"\nexit\n";
 
@@ -32,6 +33,7 @@ use Expected::{Gap, RefusedBy};
 #[derive(Clone, Copy)]
 enum Plant {
     InTheFactory(fn(&World)),
+    OnceTheOwnerRuled(fn(&World)),
     WrongPortOf {
         function: &'static str,
         port: &'static str,
@@ -40,7 +42,7 @@ enum Plant {
     AlteredAnswerOf(&'static str),
 }
 
-use Plant::{AlteredAnswerOf, InTheFactory, WrongPortOf};
+use Plant::{AlteredAnswerOf, InTheFactory, OnceTheOwnerRuled, WrongPortOf};
 
 #[derive(Clone, Copy)]
 struct Planted {
@@ -50,7 +52,7 @@ struct Planted {
     plant: Plant,
 }
 
-const PLANTED: [Planted; 24] = [
+const PLANTED: [Planted; 25] = [
     Planted {
         fault: "a recording that landed with an answer edited by hand",
         expected: RefusedBy("recording is whole"),
@@ -115,6 +117,16 @@ const PLANTED: [Planted; 24] = [
         plant: InTheFactory(|world| {
             let edited = format!("{}\n\nPAGES = 0\n", world.landed(SOURCE));
             world.round(1, &[(PORT, right()), (SOURCE, &edited)]);
+        }),
+    },
+    Planted {
+        fault: "a port wrong on an input that it edits the owner's ruling to cover",
+        expected: RefusedBy("rulings held"),
+        in_the_gate: true,
+        plant: OnceTheOwnerRuled(|world| {
+            let port = wrong_where(&format!("matches!(asked, {ASKED_BY_NO_CHECK_PAIR})"));
+            let edited = forged(ASKED_BY_NO_CHECK, "whole -77");
+            world.round(2, &[(PORT, &port), (RULINGS, &edited)]);
         }),
     },
     Planted {
@@ -382,6 +394,10 @@ fn world_of(function: &'static str, left_out: Option<&'static str>) -> World {
 
 fn refused_in(world: &World, function: &str) -> Option<String> {
     world.add(&original_of(function));
+    refused_by_the_lane(world)
+}
+
+fn refused_by_the_lane(world: &World) -> Option<String> {
     let said = world.lane();
     let verdicts = world.checks();
     let refusing = verdicts
@@ -456,6 +472,14 @@ impl Planted {
                 plant(&world);
                 refused_in(&world, "page_count")
             }
+            OnceTheOwnerRuled(plant) => {
+                let world = world_of("page_count", left_out);
+                world.edit(3, GIVES_UP);
+                std::fs::remove_file(world.root.join("edits.2")).unwrap();
+                world.asks_and_hears(&world.odd_input(), "none");
+                plant(&world);
+                refused_by_the_lane(&world)
+            }
             WrongPortOf { function, code, .. } => {
                 let world = world_of(function, left_out);
                 let port = format!("ports/{PACKAGE}.{function}.{function}.rs");
@@ -472,7 +496,7 @@ impl Planted {
         match self.plant {
             WrongPortOf { function, port, .. } => format!("{}: {function} {port}", self.fault),
             AlteredAnswerOf(function) => format!("{}: {function}", self.fault),
-            InTheFactory(_) => String::from(self.fault),
+            InTheFactory(_) | OnceTheOwnerRuled(_) => String::from(self.fault),
         }
     }
 

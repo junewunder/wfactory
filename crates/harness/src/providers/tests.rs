@@ -117,16 +117,7 @@ impl Factory {
         std::fs::write(gh_state.join("checks"), PASSED).unwrap();
         std::fs::write(gh_state.join("notices-pushed-merges"), "").unwrap();
         let program = root.join("fake-gh");
-        os::write_program(
-            &program,
-            format!(
-                "#!/bin/sh\nFAKE_GH_STATE='{}' FAKE_GH_ORIGIN='{}' exec bash '{}' \"$@\"\n",
-                gh_state.display(),
-                harness.origin.display(),
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../lane/tests/support/gh.sh")
-            ),
-        )
-        .unwrap();
+        test_github::install(&program, &gh_state, &harness.origin).unwrap();
         let gh = Gh {
             program,
             backoff: lane::Backoff {

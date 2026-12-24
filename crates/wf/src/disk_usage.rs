@@ -149,7 +149,7 @@ impl Reading {
         let work_trees = Area::measure(&mut walk, state_dir, &UNIT_TREES, of_unit);
         let other_trees =
             Area::measure(&mut walk, state_dir, &OTHER_TREES, unnamed).only_the_largest();
-        let path = format!("{}/{}", lane::STACK_LANDER_DIR, lane::STACK_LANDER_TREE);
+        let path = lane::STACK_LANDER_DIR.to_owned();
         let tree = state_dir.join(&path);
         let stack_lander_tree = tree.is_dir().then(|| Item {
             path,
@@ -336,7 +336,7 @@ impl DiskUsage {
         kept.other_trees
             .human(&mut text, "trees kept between units", LARGEST_SHOWN);
         if let Some(tree) = &kept.stack_lander_tree {
-            text.push_str(&format!("  the stack lander's tree in {}\n", tree.line()));
+            text.push_str(&format!("  the stack lander's trees in {}\n", tree.line()));
         }
         kept.cache_entries
             .human(&mut text, "cache entries", LARGEST_SHOWN);
@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_landers_tree_is_listed_beside_any_number_of_larger_trees() {
+    fn the_stack_landers_trees_are_listed_beside_any_number_of_larger_trees() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = store(dir.path());
         for kept in 0..=LARGEST_KEPT {
@@ -428,14 +428,14 @@ mod tests {
         }
         let before = DiskUsage::measured_now(&mut store, Timestamp::UNIX_EPOCH).unwrap();
         assert!(!before.human().contains("stack lander"));
-        let target = dir.path().join("stack-lander/tree/target");
+        let target = dir.path().join("stack-lander/conflicts/target");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("built"), vec![1; 1 << 12]).unwrap();
         let after = DiskUsage::measured_now(&mut store, Timestamp::UNIX_EPOCH).unwrap();
         assert!(
             after
                 .human()
-                .contains("  the stack lander's tree in stack-lander/tree: 1 MiB\n"),
+                .contains("  the stack lander's trees in stack-lander: 1 MiB\n"),
             "{}",
             after.human()
         );
