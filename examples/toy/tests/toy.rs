@@ -100,6 +100,18 @@ fn a_run_command_by_another_name_without_a_reason_is_refused_and_leaves_no_state
     }
 }
 
+fn checked_out_commit() -> String {
+    let git = Command::new("git")
+        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    if git.status.success() {
+        String::from_utf8(git.stdout).unwrap().trim().to_owned()
+    } else {
+        String::from("unknown")
+    }
+}
+
 #[test]
 fn version_reports_wfactory_even_outside_a_checkout() {
     let dir = tempfile::tempdir().unwrap();
@@ -113,7 +125,7 @@ fn version_reports_wfactory_even_outside_a_checkout() {
     let version = String::from_utf8(output.stdout).unwrap();
     let build = format!(
         "toy wfactory {} (store schema {}), change note ",
-        store::WFACTORY_REV,
+        checked_out_commit(),
         store::SCHEMA_VERSION
     );
     let note = version.strip_prefix(&build).map(str::trim_end);
@@ -169,7 +181,7 @@ fn up_warns_about_an_older_wf_on_the_path_only_when_it_migrates_the_store() {
         first.contains("wf on the PATH understands store schema 11"),
         "{first}"
     );
-    let install = store::install_wf(store::WFACTORY_REV);
+    let install = store::install_wf(&checked_out_commit());
     assert!(first.lines().any(|line| line == install), "{first}");
     let again = up(&old);
     assert!(!again.contains("wf on the PATH"), "{again}");

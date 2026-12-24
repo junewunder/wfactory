@@ -57,21 +57,24 @@ fn failing(state_dir: &Path, args: &[&str]) -> Output {
     output
 }
 
+fn checked_out_commit() -> String {
+    let git = Command::new("git")
+        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    if git.status.success() {
+        String::from_utf8(git.stdout).unwrap().trim().to_owned()
+    } else {
+        String::from("unknown")
+    }
+}
+
 #[test]
 fn version_names_the_wfactory_revision_and_store_schema_without_opening_state() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path().join("absent");
     let version = String::from_utf8(wf(&state, &["--version"]).stdout).unwrap();
-    let git = Command::new("git")
-        .args(["--git-dir=../../.git", "rev-parse", "HEAD"])
-        .output()
-        .unwrap();
-    let rev = String::from_utf8(git.stdout).unwrap();
-    let rev = if git.status.success() {
-        rev.trim()
-    } else {
-        "unknown"
-    };
+    let rev = checked_out_commit();
     assert_eq!(
         version,
         format!(
@@ -89,6 +92,17 @@ fn a_newer_store_names_the_wf_to_install() {
     let state = temp.path();
     wf(state, &["tracker", "list"]);
     let db = rusqlite::Connection::open(state.join("state.db")).unwrap();
+    let recorded: String = db
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_wfactory_rev'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        recorded,
+        format!("{}:{}", store::SCHEMA_VERSION, checked_out_commit())
+    );
     let newer = store::SCHEMA_VERSION + 1;
     let rev = "0123456789abcdef0123456789abcdef01234567";
     db.pragma_update(None, "user_version", newer).unwrap();

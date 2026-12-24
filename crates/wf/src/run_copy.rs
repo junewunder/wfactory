@@ -290,10 +290,11 @@ mod tests {
     #[test]
     fn the_version_line_this_build_prints_names_its_revision() {
         use clap::CommandFactory;
+        store::Revision::of_wf(crate::REVISION_IN_TESTS).names_this_program();
         let line = crate::cli::FactoryCli::command()
             .name("factory")
             .render_version();
         let named = crate::cli::revision_in(&line);
-        assert_eq!(named.unwrap_or("unknown"), store::WFACTORY_REV);
+        assert_eq!(named, Some(crate::REVISION_IN_TESTS));
     }
 }

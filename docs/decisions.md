@@ -20,6 +20,20 @@ wfactory 1 is kept at the tag `wfactory-1`, with the lessons this file cites by 
 `machines` depends on nothing that does I/O, so a state machine cannot read a file or a clock.
 The compiler enforces the layering, so no reviewer has to.
 
+### A program takes the commit in, and hands it to the libraries when it starts
+
+A library that holds the commit compiles again at every commit, and so does everything that depends on it.
+A build script of the package `wf` would do the same, since cargo runs it for the library and the program alike.
+So `wf::revision!()` puts the commit in the program that calls it, and includes the files of git that change with it, so that cargo compiles that program again and nothing else.
+`Factory::main` asks for the revision, since a default would let `--version` leave the commit out unseen.
+A packed branch without a log changes no file cargo could watch, so there the program does not compile: a stale commit would look like a true one.
+
+### A program compiles again where its checkout was copied or moved
+
+Cargo keeps the files of git by their absolute path, so a checkout copied or moved with its `target` would look built, and name the commit of the old place.
+So `.cargo/config.toml` puts the checkout's own path in a variable the program reads, and cargo compiles the program again where the path differs.
+The cost: cargo reads that file from the directory it runs in, so `--manifest-path` from outside the checkout misses a copy.
+
 ### No comments in Rust code
 
 After Lauren Tan's talk "All Code Is Slop (Except Mine)".
