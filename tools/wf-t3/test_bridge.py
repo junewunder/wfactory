@@ -340,7 +340,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert started['daily_report']['tool'] == 'schedule_task'
         assert 'make the daily_report call, which updates the scheduled task of its title if there is one' in started['next'], \
             'a skipped call leaves the old task running a stale command'
-        assert 'pass its `scheduledTaskId` along to update it' in started['guide'] and "Keep that task's hour" in started['guide']
+        assert all(words in started['guide'] for words in ('`scheduledTaskId`', 'keep its hour')), 'without its id a second task is made'
         scheduled = started['daily_report']['arguments']
         assert scheduled.keys() == {'title', 'prompt', 'schedule', 'bindToCurrentThread'}, 'only fields schedule_task takes'
         assert scheduled['schedule'] == {'type': 'fixed_time', 'timeOfDay': '09:00'}, 'every day at one local time'

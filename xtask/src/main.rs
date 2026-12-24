@@ -442,6 +442,7 @@ fn check_docs(root: &Path) -> anyhow::Result<()> {
     };
     let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
         .into_iter()
+        .chain(docs_lint::overseer_over_limit(&read("docs/overseer.md")?))
         .collect();
     faults.extend(docs_lint::decisions_over_limit(&read("docs/decisions.md")?));
     for path in sentence_lines::ONE_SENTENCE_A_LINE {
@@ -1061,17 +1062,18 @@ sessions = 8
     }
 
     #[test]
-    fn the_docs_step_refuses_two_sentences_on_a_line_in_the_guide_and_the_decisions_only() {
+    fn the_docs_step_refuses_a_second_sentence_on_a_line_and_a_long_overseers_guide() {
         let root = tempfile::tempdir().unwrap();
         files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
         std::fs::create_dir(root.path().join("docs")).unwrap();
         let shared = "- One stands. Two stands.\n";
-        for path in ["AGENTS.md", "docs/decisions.md", "docs/harness.md"] {
+        std::fs::write(root.path().join("AGENTS.md"), shared).unwrap();
+        for path in sentence_lines::ONE_SENTENCE_A_LINE {
             std::fs::write(root.path().join(path), shared).unwrap();
         }
         let refused = check_docs(root.path()).unwrap_err().to_string();
-        assert_eq!(refused.lines().count(), 2, "{refused}");
-        for path in ["docs/decisions.md", "docs/harness.md"] {
+        assert_eq!(refused.lines().count(), 3, "{refused}");
+        for path in sentence_lines::ONE_SENTENCE_A_LINE {
             assert!(refused.contains(&format!("{path}:1: ")), "{refused}");
             std::fs::write(
                 root.path().join(path),
@@ -1080,5 +1082,12 @@ sessions = 8
             .unwrap();
         }
         check_docs(root.path()).unwrap();
+        let too_long = "word ".repeat(docs_lint::OVERSEER_MAX_WORDS + 1);
+        std::fs::write(root.path().join("docs/overseer.md"), too_long).unwrap();
+        let refused = check_docs(root.path()).unwrap_err().to_string();
+        assert!(
+            refused.contains("docs/overseer.md is 1601 words"),
+            "{refused}"
+        );
     }
 }

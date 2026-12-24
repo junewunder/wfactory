@@ -1,6 +1,7 @@
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-pub const ONE_SENTENCE_A_LINE: [&str; 2] = ["docs/decisions.md", "docs/harness.md"];
+pub const ONE_SENTENCE_A_LINE: [&str; 3] =
+    ["docs/decisions.md", "docs/harness.md", "docs/overseer.md"];
 
 const NEVER_END_A_SENTENCE: [&str; 5] = ["e.g", "i.e", "cf", "vs", "approx"];
 const END_ONE_ONLY_BEFORE_A_NEW_START: [&str; 4] = ["etc", "al", "a.m", "p.m"];
