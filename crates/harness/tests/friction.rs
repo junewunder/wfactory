@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use rusqlite::{Connection, params};
+use test_services::command_in_world;
 use tracing_subscriber::layer::SubscriberExt;
 use wf::{Value, json};
 
@@ -41,7 +42,7 @@ fn state_with_friction() -> tempfile::TempDir {
 }
 
 fn friction_command(state: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_wfactory"));
+    let mut command = command_in_world(env!("CARGO_BIN_EXE_wfactory"), state);
     command
         .arg("friction")
         .args(args)

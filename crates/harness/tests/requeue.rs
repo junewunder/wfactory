@@ -37,7 +37,7 @@ fn sticks_on_network(state_dir: &Path, unit: UnitId, minutes: i64) {
 }
 
 fn state_after_a_run(state_dir: &Path, unit: UnitId) -> UnitState {
-    let ran = support::wfactory()
+    let ran = support::wfactory(state_dir)
         .args(["schedule", "run", "requeue-passing-faults"])
         .current_dir(state_dir)
         .env("WF_STATE_DIR", state_dir)

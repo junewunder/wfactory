@@ -31,7 +31,9 @@ impl Machine {
     }
 
     fn reserved(&self) -> Result<Vec<Reserved>, os::Unreachable> {
-        Systemd::new().with_admission_lock(self.lock()).reserved()
+        Systemd::new()
+            .admitting_apart_in(self.dir.path())
+            .reserved()
     }
 }
 
@@ -85,6 +87,7 @@ fn a_reservation_made_under_the_lock_is_read_back_whole_after_it_and_is_gone_onc
             launcher_gone: false,
         }])
     );
+    assert_eq!(Machine::new().reserved(), Ok(Vec::new()));
     drop(kept);
     assert_eq!(machine.reserved(), Ok(Vec::new()));
     assert_eq!(files_in(&machine.reservations()), 0);

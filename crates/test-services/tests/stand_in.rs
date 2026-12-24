@@ -40,7 +40,7 @@ impl Manager {
             MANAGERS.fetch_add(1, Ordering::Relaxed)
         );
         Manager {
-            os: os.with_promised_prefix(&prefix),
+            os: os.admitting_apart_in(dir.path()),
             prefix,
             dir,
             stand_in,

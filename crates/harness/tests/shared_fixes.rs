@@ -146,7 +146,7 @@ impl World {
     }
 
     fn wf(&self, args: &[&str]) -> Command {
-        let mut command = wfactory();
+        let mut command = wfactory(self.dir.path());
         command
             .args(args)
             .current_dir(self.repo())

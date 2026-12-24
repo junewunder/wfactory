@@ -1,17 +1,20 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 
 use crate::support;
 use crate::support::fake_gh::FakeGh;
-use crate::support::{Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
+use crate::support::{GREETING, Harness, SessionPlan, ask, fix_and_gate, greeting_checks};
 use jiff::SignedDuration;
 use lane::{
-    BaseMoved, Between, Clock, Cx, MergeMethod, Merges, Mode, Outcome, Programs, PullRequest, Repo,
-    Resolver, ReviewAsk, Settled, Stop,
+    BaseMoved, Between, Clock, Cx, Gated, MergeMethod, MergedFiles, Merges, Mode, Outcome,
+    Programs, PullRequest, Repo, Resolver, ReviewAsk, Settled, StackLander, StackRound, Stop,
+    Submitted, ToGate,
 };
+use machines::unit::State;
 use store::Store;
-use tracker::{Probe, Probes, Tracker, Unit, UnitId};
+use tracker::{Cause, Probe, Probes, Tracker, Unit, UnitId};
 
 pub const EVERY: SignedDuration = SignedDuration::from_mins(2);
 pub const FAILED_TEST: &str = r#"[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.test/o/r/actions/runs/7/job/99"}]"#;
@@ -517,4 +520,249 @@ pub fn writes_the_list() -> SessionPlan {
         greeting: Some(String::from("hello, world")),
         ..SessionPlan::writes(LIST, "ours")
     }
+}
+
+pub const EXPECTED: &str = "expected.txt";
+
+pub fn expects_check(harness: &Harness) {
+    harness.check_does(EXPECTS, |spec| {
+        let greeting = std::fs::read_to_string(spec.dir.join(GREETING)).unwrap();
+        let expected = std::fs::read_to_string(spec.dir.join(EXPECTED)).ok();
+        let fails = expected
+            .as_ref()
+            .is_some_and(|expected| *expected != greeting);
+        std::fs::write(
+            &spec.output,
+            match &expected {
+                Some(expected) if fails => {
+                    format!("expected the greeting {expected:?}, found {greeting:?}\n")
+                }
+                _ => String::from("ok\n"),
+            },
+        )
+        .unwrap();
+        vec![support::exited(i32::from(fails))]
+    });
+}
+
+pub fn stuck_on(harness: &Harness, id: UnitId) -> Cause {
+    let stuck = tracker::stuck_units(harness.store().sql().unwrap()).unwrap();
+    stuck
+        .into_iter()
+        .find(|stuck| stuck.unit == id)
+        .unwrap()
+        .cause
+}
+
+pub fn waits_on(harness: &Harness, id: UnitId) -> Vec<String> {
+    tracker::wait_of(&harness.sql(), id, harness.clock.now())
+        .unwrap()
+        .map(|waiting| {
+            waiting
+                .things
+                .iter()
+                .map(|thing| thing.on.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn on_pull_request(
+    harness: &Harness,
+    id: UnitId,
+    probe: &str,
+    number: u64,
+    head: &str,
+) -> Vec<String> {
+    vec![format!(
+        "probe:{probe}:{}",
+        lane::pr_arg(number, head, id, unit(harness, id).attempt)
+    )]
+}
+
+pub fn landed_files(settled: &[Settled]) -> Option<MergedFiles> {
+    match &settled.last().unwrap().ended {
+        Ok(Outcome::Landed(landed)) => landed.merged_files(),
+        other => panic!("{other:?}"),
+    }
+}
+
+pub fn the_owner_commits_on_the_branch(harness: &Harness, gh: &FakeGh) -> PathBuf {
+    let owners = harness.dir.path().join("owners");
+    support::git(
+        harness.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "-b",
+            &gh.branch_of(1),
+            harness.origin.to_str().unwrap(),
+            "owners",
+        ],
+    );
+    std::fs::write(owners.join("owner.txt"), "the owner's touch").unwrap();
+    support::git(&owners, &["add", "-A"]);
+    support::git(&owners, &["commit", "-q", "-m", "the owner's commit"]);
+    owners
+}
+
+pub fn the_owner_pushes_to_the_branch(harness: &Harness, gh: &FakeGh) -> String {
+    let owners = the_owner_commits_on_the_branch(harness, gh);
+    support::git(&owners, &["push", "-q", "origin", &gh.branch_of(1)]);
+    gh.head_of(1)
+}
+
+pub const RATE_LIMITED: &str = "GraphQL: API rate limit already exceeded for user ID 1.";
+
+pub fn landed_alone(harness: &Harness, gh: &FakeGh, id: UnitId, settled: &[Settled]) {
+    let (last, earlier) = settled.split_last().unwrap();
+    let Ok(Outcome::Landed(landed)) = &last.ended else {
+        panic!("{settled:?}");
+    };
+    assert!(
+        earlier
+            .iter()
+            .all(|waited| matches!(waited.ended, Err(Stop::Suspended { .. }))),
+        "{settled:?}"
+    );
+    assert!(settled.iter().all(|one| one.attempt == 1), "{settled:?}");
+    assert_eq!(landed.commit(), gh.merge_commit(1));
+    let unit = unit(harness, id);
+    assert_eq!(unit.state, State::Done);
+    assert_eq!(
+        tracker::not_counted(&harness.sql(), id, unit.attempt).unwrap(),
+        None
+    );
+}
+
+pub fn says_conflicting(gh: &FakeGh, number: u64) {
+    std::fs::write(gh.pr(number).join("mergeable"), "CONFLICTING").unwrap();
+}
+
+pub const FAILED_WITHOUT_FAULT: &str = "pull_request.gate_failed_without_fault";
+
+pub const CHANGED_NOTHING: &str = "pull_request.fix_changed_nothing";
+
+pub fn fails_first_beside(
+    harness: &Harness,
+    gh: &FakeGh,
+    check: &str,
+    file: &'static str,
+    runs: u32,
+) {
+    let mergeable = gh.pr(1).join("mergeable");
+    let failed = AtomicU32::new(0);
+    harness.check_does(check, move |spec| {
+        let _ = std::fs::remove_file(&mergeable);
+        let fails = spec.dir.join(file).exists()
+            && failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < runs;
+        std::fs::write(&spec.output, "systemd-run did not answer in 5 seconds\n").unwrap();
+        vec![support::exited(i32::from(fails))]
+    });
+}
+
+pub fn tells_apart(
+    capture: &support::Capture,
+    failed_without_fault: &[&str],
+    changed_nothing: &[&str],
+) {
+    let heads = |name: &str| -> Vec<String> {
+        let events = capture.named(name);
+        events.iter().map(|event| event["head"].clone()).collect()
+    };
+    assert_eq!(heads(FAILED_WITHOUT_FAULT), failed_without_fault);
+    assert_eq!(heads(CHANGED_NOTHING), changed_nothing);
+}
+
+pub fn leaves_it_be() -> SessionPlan {
+    SessionPlan::says(Submitted::Done, "the machine was busy, the work is right")
+}
+
+pub fn holds_the_base(harness: &Harness, head: &str) {
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", "main", head],
+    );
+}
+
+pub fn merges_called(gh: &FakeGh) -> Vec<String> {
+    gh.calls()
+        .into_iter()
+        .filter(|call| call.starts_with("pr merge"))
+        .collect()
+}
+
+pub fn gated_by_chance_and_reviewed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                review: Some(fix_review()),
+                gate: vec![support::check(NO_BREAKS, NO_BREAKS)],
+                ..pull_request(Merges::Factory)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+pub fn steps(harness: &Harness) -> Vec<String> {
+    harness
+        .sql()
+        .prepare("SELECT kind FROM effect ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+pub const GATE_STATUS: &str = "gate/passes";
+
+pub fn stacked(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    let mut gate = support::greeting_checks();
+    gate.push(support::check(EXPECTS, EXPECTS));
+    match support::fix_and_gate_with(cx, unit, &gate)? {
+        Ok((workspace, checked)) => cx.land_by_pull_request(
+            &workspace,
+            checked,
+            &PullRequest {
+                gate,
+                ..pull_request(Merges::StackLander)
+            },
+        ),
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+pub fn stack_lander_round(harness: &Harness, gh: &FakeGh) -> StackRound {
+    gh.notices_pushed_merges();
+    StackLander::new(
+        gh.shared(),
+        Repo::new(&harness.root),
+        &harness.state_dir,
+        GATE_STATUS,
+    )
+    .round(&mut |asked: &ToGate<'_>| {
+        let greeting = std::fs::read_to_string(asked.tree.join(GREETING)).unwrap();
+        let expected = std::fs::read_to_string(asked.tree.join(EXPECTED)).ok();
+        Ok::<_, lane::Error>(match expected {
+            Some(expected) if expected != greeting => Gated::Failed {
+                why: String::from("exit code 1"),
+                output: format!("expected the greeting {expected:?}, found {greeting:?}"),
+            },
+            _ => Gated::Passed,
+        })
+    })
+    .unwrap()
+}
+
+pub fn passes_the_gate(gh: &FakeGh) {
+    gh.status(&gh.head_of(1), GATE_STATUS, "success");
+}
+
+pub fn stacks(harness: &Harness, gh: &FakeGh) {
+    expects_check(harness);
+    std::fs::write(gh.state.join("checks"), "[]").unwrap();
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
+use test_services::command_in_world;
 use toy::{
     Audit, Bench, FUNCTIONS, Function, Implementation, Reading, Review, Row, Said, Stricter, Tests,
     Totals, Verdict,
@@ -76,7 +77,7 @@ fi
     }
 
     fn json(&self, args: &[&str]) -> Value {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_toy"));
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_toy"), self.dir.path());
         command.arg("--json").args(args);
         let output = self.told_who_works(command).output().unwrap();
         assert!(output.status.success(), "toy {args:?}: {output:?}");
@@ -114,7 +115,7 @@ fi
     }
 
     fn work(&self, seconds: usize) {
-        let mut command = Command::new("timeout");
+        let mut command = command_in_world("timeout", self.dir.path());
         command.args([
             "--kill-after=10",
             &seconds.to_string(),

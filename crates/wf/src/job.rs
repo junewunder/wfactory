@@ -19,7 +19,7 @@ use crate::room::{RoomShown, process_runs, queue_in_log};
 
 pub const JOBS_DIR: &str = "jobs";
 pub const OWNER_ACTOR: &str = "owner";
-pub const PASSED_THROUGH: [&str; 7] = [
+pub const PASSED_THROUGH: [&str; 8] = [
     "CODEX_HOME",
     "PATH",
     "HOME",
@@ -27,6 +27,7 @@ pub const PASSED_THROUGH: [&str; 7] = [
     lane::GITHUB_FILE_ENV,
     lane::FRESH_ISSUES_ENV,
     lane::GIT_PROTOCOLS_ENV,
+    os::ADMISSION_DIR_ENV,
 ];
 
 const WAIT_SUCCEEDED: u8 = 0;
@@ -144,6 +145,7 @@ pub fn execute(
             out.show(&RoomShown::new(
                 room,
                 os.cores(),
+                os.admits(),
                 queue_in_log(state_dir, &process_runs, now),
                 now,
             ))?;

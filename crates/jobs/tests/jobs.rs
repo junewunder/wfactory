@@ -390,7 +390,7 @@ impl StallingManager {
         Systemd::new()
             .with_systemd_run(dir.join("systemd-run"))
             .with_systemctl(dir.join("systemctl"))
-            .with_admission_lock(dir.join("admission.lock"))
+            .admitting_apart_in(dir)
             .with_limit(self.limits.look)
             .with_launch_limits(self.limits)
     }
@@ -2914,7 +2914,7 @@ fn machine_in(dir: &std::path::Path, systemd_run: &str, systemctl: &str) -> Syst
         .with_systemctl(program("systemctl", systemctl))
         .with_systemd_run(program("systemd-run", systemd_run))
         .with_meminfo(meminfo)
-        .with_admission_lock(dir.join("admission.lock"))
+        .admitting_apart_in(dir)
 }
 
 #[test]
@@ -2956,7 +2956,7 @@ fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its
     let machine = Systemd::new()
         .with_systemctl(shared.path().join("systemctl"))
         .with_meminfo(shared.path().join("meminfo"))
-        .with_admission_lock(shared.path().join("admission.lock"));
+        .admitting_apart_in(shared.path());
     assert!(!machine.reserved().unwrap()[0].launcher_gone);
     launcher.kill().unwrap();
     launcher.wait().unwrap();
@@ -2980,7 +2980,7 @@ fn a_launcher_killed_before_its_job_started_gives_back_what_it_reserved_once_its
     assert_eq!(machine.reserved(), Ok(Vec::new()));
 }
 
-fn first_job_shown(active: &str, sub: &str, exec_main_code: u8) -> String {
+fn first_job_shown(admitted_in: &str, active: &str, sub: &str, exec_main_code: u8) -> String {
     format!(
         "Id={PREFIX}1.service
 LoadState=loaded
@@ -2992,8 +2992,9 @@ ExecMainCode={exec_main_code}
 ExecMainStatus=0
 MemoryCurrent=[not set]
 MemoryPeak=[not set]
-Environment=WF_MEMORY_NEEDED={} WF_SLOTS=heavy
+Environment={}={admitted_in} WF_MEMORY_NEEDED={} WF_SLOTS=heavy
 ",
+        os::ADMITTED_IN_ENV,
         10 * GIB
     )
 }
@@ -3003,7 +3004,6 @@ fn a_stalled_launch_found_loaded_but_still_queued_holds_its_memory_and_slots_unt
     let shared = tempfile::tempdir().unwrap();
     let dir = shared.path().display();
     let shown = shared.path().join("shown");
-    std::fs::write(&shown, first_job_shown("inactive", "dead", 0)).unwrap();
     let machine = machine_in(
         shared.path(),
         &format!("[ -e {dir}/looked ] || exec sleep 60"),
@@ -3017,6 +3017,12 @@ fn a_stalled_launch_found_loaded_but_still_queued_holds_its_memory_and_slots_unt
         look: WAITS_FOR_A_FAKE_THAT_ANSWERS,
         second_try: WAITS_FOR_A_FAKE_THAT_ANSWERS,
     });
+    let admitted_in = machine.admits().apart_in().unwrap();
+    let first_job_is = |active: &str, sub: &str, exec_main_code: u8| {
+        let text = first_job_shown(admitted_in, active, sub, exec_main_code);
+        std::fs::write(&shown, text).unwrap();
+    };
+    first_job_is("inactive", "dead", 0);
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let mut jobs = Jobs::new(&mut store, &machine).with_policy(heavy_slots(1));
@@ -3045,7 +3051,7 @@ fn a_stalled_launch_found_loaded_but_still_queued_holds_its_memory_and_slots_unt
         );
     }
 
-    std::fs::write(&shown, first_job_shown("active", "exited", 1)).unwrap();
+    first_job_is("active", "exited", 1);
     jobs.launch(&stalled, "lane", at(3601)).unwrap();
 }
 
