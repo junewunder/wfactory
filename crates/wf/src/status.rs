@@ -2220,6 +2220,10 @@ pub fn parse_news_since(text: &str) -> Result<Since, String> {
     parse_past(text, "read news since")
 }
 
+pub fn parse_filed_since(text: &str) -> Result<Since, String> {
+    parse_past(text, "list the issues filed since")
+}
+
 fn parse_past(text: &str, to: &str) -> Result<Since, String> {
     if let Ok(instant) = Timestamp::from_str(text) {
         return Ok(Since::Exactly(instant));

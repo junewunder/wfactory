@@ -61,7 +61,9 @@ fn running() -> Observed {
 }
 
 fn store_in(state_dir: &Path) -> Store {
-    Store::open(&state_dir.join("state.db"), Uuid::from_u128(1)).unwrap()
+    let path = state_dir.join("state.db");
+    store::copy_a_new_store_to(&path, Uuid::from_u128(1)).unwrap();
+    Store::open(&path, Uuid::from_u128(1)).unwrap()
 }
 
 fn now() -> Timestamp {

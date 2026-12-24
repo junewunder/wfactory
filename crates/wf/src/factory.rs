@@ -19,6 +19,7 @@ mod session_settings;
 mod sign_in;
 mod stack_landing;
 mod status;
+mod unapproved;
 mod up;
 mod update;
 mod usage;
@@ -762,6 +763,9 @@ mod at_tests;
 
 #[cfg(test)]
 mod spelling_tests;
+
+#[cfg(test)]
+mod unapproved_tests;
 
 #[cfg(test)]
 mod undo_tests;

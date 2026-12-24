@@ -256,6 +256,11 @@ pub enum FactoryCommand {
     )]
     Status(StatusArgs),
     #[command(
+        about = "List the open issues that nobody has approved for the lanes, newest first, and the gh command that approves the ones you choose",
+        after_help = "For a factory with an issue lane, which takes only the open issues that carry its label. Each line has an issue's number, when it was filed, its labels, the open issues that block it, the last unit this machine's store had for it, dropped ones included, and its title. Closed issues, pull requests and issues with a label of any of the factory's issue lanes are left out. The title of an issue that an account the factory does not read wrote or edited last is left out too: no lane takes such an issue, labelled or not.\n\nThe last line is the gh command that approves, with the repository and the label filled in: put the numbers you choose in place of NUMBER. The command itself approves nothing, and it changes nothing on GitHub or in the store. Whether an issue is ready to be worked is not judged here.\n\nWhen GitHub gave only part of the list, a line that starts with \"incomplete\" says so and why.\n\nRun it inside the factory's git checkout. With --json it prints one object: since (null if not limited) and repositories, each with repo, labels (those that approve), complete, incomplete_because (null when complete), issues and approve_with, one command for each label. Each issue has number, title, labels, filed_at, blocked_by, blockers_unread (true when GitHub did not say of each blocker whether it is open) and unit (null, or the last one's id and state)."
+    )]
+    Unapproved(UnapprovedArgs),
+    #[command(
         about = "Become the open run's overseer, in place of whoever attended it before, and print them",
         after_help = "The last to attend a run is its overseer until another attends; a new run has none. Then wait with `news --wait 30m --attended-by NAME`: `status` says until when you wait, and calls the run unattended once 5 minutes have passed since your last wait's end, or since you attended if you never waited. A wait by a name that is no longer the overseer returns at once and changes nothing.\n\nWith --json it prints one object with the fields run, now and before; now and before (null if nobody attended) each have by, attended_at and waiting_until."
     )]

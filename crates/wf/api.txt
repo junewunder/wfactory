@@ -1122,6 +1122,14 @@ field lane::text_as_of::Stood::pull_request: Option<lane::text_as_of::PullReques
 field lane::text_as_of::Stood::title: String
 field lane::text_as_of::TextAsOf::CannotBeKnown::why: String
 field lane::text_as_of::TextAsOf::Stood::0: lane::text_as_of::Stood
+field lane::unapproved::Unapproved::incomplete: Option<String>
+field lane::unapproved::Unapproved::issues: Vec<lane::unapproved::UnapprovedIssue>
+field lane::unapproved::UnapprovedIssue::blocked_by: Vec<String>
+field lane::unapproved::UnapprovedIssue::blockers_unread: bool
+field lane::unapproved::UnapprovedIssue::filed_at: jiff::Timestamp
+field lane::unapproved::UnapprovedIssue::labels: Vec<String>
+field lane::unapproved::UnapprovedIssue::number: u64
+field lane::unapproved::UnapprovedIssue::title: String
 field lane::usage::RateLimits::five_hour: Option<lane::usage::Window>
 field lane::usage::RateLimits::seven_day: Option<lane::usage::Window>
 field lane::usage::Window::refused: bool
@@ -2062,6 +2070,7 @@ fn Issues::new(&Gh, &std::path::Path, &str) -> Issues, in impl Issues
 fn Issues::outside(&self, &Issue, &str) -> Outside, in impl Issues
 fn Issues::repo(&self) -> &str, in impl Issues
 fn Issues::take_first(&self, &mut Take<'_>, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>, in impl Issues
+fn Issues::unapproved(&self, &[IssueQueue], Option<jiff::Timestamp>) -> Result<lane::unapproved::Unapproved, lane::error::Error>, in impl Issues
 fn Issues::view(&self, u64) -> Result<Issue, lane::error::Error>, in impl Issues
 fn Issues::view_step(&self, u64) -> Run, in impl Issues
 fn Keeps::keeps(&self, &str) -> bool, in impl Keeps
@@ -2775,6 +2784,8 @@ impl Clone for lane::taken_by::TakenBy
 impl Clone for lane::text_as_of::PullRequestAsOf
 impl Clone for lane::text_as_of::Stood
 impl Clone for lane::text_as_of::TextAsOf
+impl Clone for lane::unapproved::Unapproved
+impl Clone for lane::unapproved::UnapprovedIssue
 impl Clone for lane::usage::RateLimits
 impl Clone for lane::usage::Window
 impl Clone for lane::usage::WindowName
@@ -3203,6 +3214,8 @@ impl Eq for lane::taken_by::SessionIds
 impl Eq for lane::text_as_of::PullRequestAsOf
 impl Eq for lane::text_as_of::Stood
 impl Eq for lane::text_as_of::TextAsOf
+impl Eq for lane::unapproved::Unapproved
+impl Eq for lane::unapproved::UnapprovedIssue
 impl Eq for lane::usage::RateLimits
 impl Eq for lane::usage::Window
 impl Eq for lane::usage::WindowName
@@ -3576,6 +3589,8 @@ impl PartialEq for lane::taken_by::SessionIds
 impl PartialEq for lane::text_as_of::PullRequestAsOf
 impl PartialEq for lane::text_as_of::Stood
 impl PartialEq for lane::text_as_of::TextAsOf
+impl PartialEq for lane::unapproved::Unapproved
+impl PartialEq for lane::unapproved::UnapprovedIssue
 impl PartialEq for lane::usage::RateLimits
 impl PartialEq for lane::usage::Window
 impl PartialEq for lane::usage::WindowName
@@ -4212,6 +4227,8 @@ impl std::fmt::Debug for lane::taken_by::TakenBy
 impl std::fmt::Debug for lane::text_as_of::PullRequestAsOf
 impl std::fmt::Debug for lane::text_as_of::Stood
 impl std::fmt::Debug for lane::text_as_of::TextAsOf
+impl std::fmt::Debug for lane::unapproved::Unapproved
+impl std::fmt::Debug for lane::unapproved::UnapprovedIssue
 impl std::fmt::Debug for lane::usage::RateLimits
 impl std::fmt::Debug for lane::usage::Window
 impl std::fmt::Debug for lane::usage::WindowName
@@ -4653,6 +4670,8 @@ struct lane::taken_by::SessionIds, unnamed
 struct lane::taken_by::TakenBy, unnamed
 struct lane::text_as_of::PullRequestAsOf, unnamed
 struct lane::text_as_of::Stood, unnamed
+struct lane::unapproved::Unapproved, unnamed
+struct lane::unapproved::UnapprovedIssue, unnamed
 struct lane::usage::RateLimits, unnamed
 struct lane::usage::Window, unnamed
 struct lane::work::Watched, unnamed

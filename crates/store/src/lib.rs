@@ -26,7 +26,7 @@ pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION, schema_with,
 };
 #[cfg(feature = "older-stores")]
-pub use crate::schema::{create_as_of, rewrite_as_of};
+pub use crate::schema::{copy_a_new_store_to, create_as_of, rewrite_as_of};
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);
 

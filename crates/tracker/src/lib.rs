@@ -141,7 +141,7 @@ pub use crate::opened_sessions::{
     OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy, SEEN_WRITTEN_EVERY,
     SILENT_AFTER, ServerWas, opened_session, opened_sessions,
 };
-pub use crate::outside::{Outside, UnderKey, under_key};
+pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};
 pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
     OverloadWatch, load_over, load_readings, overload,
