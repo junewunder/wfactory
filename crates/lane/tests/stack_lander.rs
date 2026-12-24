@@ -813,6 +813,118 @@ fn a_command_that_gave_no_answer_is_not_blamed_on_the_pull_request() {
     }
 }
 
+const NOTES: &str = "notes";
+
+fn two_notes_share_a_number(tree: &Path) -> bool {
+    let mut numbers: Vec<String> = std::fs::read_dir(tree.join(NOTES))
+        .unwrap()
+        .map(|note| note.unwrap().file_name().to_string_lossy()[..4].to_owned())
+        .collect();
+    numbers.sort();
+    numbers.windows(2).any(|pair| pair[0] == pair[1])
+}
+
+impl Stacks {
+    fn with_a_note() -> Stacks {
+        let stacks = Stacks::new();
+        stacks.fails.set(two_notes_share_a_number);
+        support::git(&stacks.writer, &["checkout", "-q", "main"]);
+        std::fs::create_dir(stacks.writer.join(NOTES)).unwrap();
+        stacks.pushes("main", "origin/main", "notes/0001-first.txt", "first");
+        stacks
+    }
+
+    fn finishes_notes(&self, name: &str, notes: &[&str]) -> u64 {
+        let paths: Vec<String> = notes.iter().map(|note| format!("{NOTES}/{note}")).collect();
+        let files: Vec<(&str, &str)> = paths.iter().map(|path| (path.as_str(), name)).collect();
+        self.finishes_files("origin/main", name, &files)
+    }
+
+    fn lander_that_numbers(&self) -> StackLander {
+        self.lander()
+            .resolve_with(vec![Resolver::numbers("notes", NOTES)])
+    }
+
+    fn landed_notes(&self) -> Vec<(String, String)> {
+        let inside = format!("{NOTES}/");
+        let listed = ["ls-tree", "--name-only", "main", &inside];
+        support::git(&self.harness.origin, &listed)
+            .lines()
+            .map(|path| {
+                let name = path.trim_start_matches(&inside).to_owned();
+                (name, self.landed_file(path))
+            })
+            .collect()
+    }
+
+    fn assert_landed_notes(&self, notes: &[(&str, &str)]) {
+        let expected: Vec<(String, String)> = notes
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect();
+        assert_eq!(self.landed_notes(), expected);
+    }
+}
+
+#[test]
+fn two_that_add_a_file_of_one_number_land_in_one_stack_and_the_later_gets_the_next_free_number() {
+    for (of_a, of_b, landed) in [
+        ("0002-a.txt", "0002-b.txt", ["0002-a.txt", "0003-b.txt"]),
+        ("0002-b.txt", "0002-a.txt", ["0002-b.txt", "0003-a.txt"]),
+        ("0002-c.txt", "0002-c.txt", ["0002-c.txt", "0003-c.txt"]),
+    ] {
+        let stacks = Stacks::with_a_note();
+        stacks.finishes_notes("a", &[of_a]);
+        let later = stacks.finishes_notes("b", &[of_b]);
+        let head = stacks.gh.head_of(later);
+        let round = stacks.round_of(&mut stacks.lander_that_numbers());
+        assert_eq!(landings(&round), [[1, 2]], "{round:?}");
+        stacks.assert_landed_notes(&[
+            ("0001-first.txt", "first"),
+            (landed[0], "a"),
+            (landed[1], "b"),
+        ]);
+        assert_eq!(stacks.gates(), 1);
+        assert_eq!(
+            support::git(&stacks.harness.origin, &["rev-parse", "main^2"]),
+            head,
+            "the new number is part of the merge commit"
+        );
+    }
+}
+
+#[test]
+fn one_that_adds_a_file_of_a_number_that_landed_in_an_earlier_round_lands_with_the_next_free_one() {
+    let stacks = Stacks::with_a_note();
+    let later = stacks.finishes_notes("b", &["0002-b.txt", "0003-more.txt"]);
+    let head = stacks.gh.head_of(later);
+    stacks.gh.has_status(&head, GATE, "pending");
+    stacks.finishes_notes("a", &["0002-a.txt"]);
+    let mut lander = stacks.lander_that_numbers();
+    assert_eq!(landings(&stacks.round_of(&mut lander)), [[2]]);
+    stacks.gh.has_status(&head, GATE, "success");
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(landings(&round), [[later]], "{round:?}");
+    stacks.assert_landed_notes(&[
+        ("0001-first.txt", "first"),
+        ("0002-a.txt", "a"),
+        ("0003-b.txt", "b"),
+        ("0004-more.txt", "b"),
+    ]);
+}
+
+#[test]
+fn a_file_the_branch_has_that_two_changed_keeps_its_number_and_the_later_change_is_left_out() {
+    let stacks = Stacks::with_a_note();
+    stacks.finishes_notes("a", &["0001-first.txt"]);
+    let later = stacks.finishes_notes("b", &["0001-first.txt", "0002-b.txt"]);
+    let round = stacks.round_of(&mut stacks.lander_that_numbers());
+    assert_eq!(landings(&round), [[1]], "{round:?}");
+    assert_eq!(round.conflicts[&later], ["notes/0001-first.txt"]);
+    stacks.assert_landed_notes(&[("0001-first.txt", "a")]);
+    stacks.assert_left(later);
+}
+
 #[test]
 fn one_settled_onto_what_an_earlier_stack_of_the_round_landed_lands_though_github_says_it_conflicts()
  {

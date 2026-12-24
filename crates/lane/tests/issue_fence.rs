@@ -3777,7 +3777,7 @@ fn an_issue_written_or_edited_by_an_account_the_factory_does_not_read_is_held_ba
 }
 
 #[test]
-fn a_listing_to_show_leaves_out_the_titles_and_bodies_other_accounts_wrote() {
+fn a_listing_to_show_leaves_out_every_body_and_the_titles_other_accounts_wrote() {
     for (words_from, kept) in [
         (WordsFrom::SignedInAccount, vec![61]),
         (WordsFrom::Nobody, vec![61]),
@@ -3790,12 +3790,12 @@ fn a_listing_to_show_leaves_out_the_titles_and_bodies_other_accounts_wrote() {
         let listing = queue.listed_to_show(&issues, SignedDuration::ZERO).unwrap();
         assert_eq!(listing.issues.len(), 3);
         for shown in listing.issues {
-            let Issue { title, body, .. } = issue(shown.number);
             let expected = match kept.contains(&shown.number) {
-                true => (title, body),
-                false => (String::from(lane::TITLE_LEFT_OUT), String::new()),
+                true => issue(shown.number).title,
+                false => String::from(lane::TITLE_LEFT_OUT),
             };
-            assert_eq!((shown.title, shown.body), expected, "{words_from:?}");
+            assert_eq!(shown.title, expected, "{words_from:?}");
+            assert_eq!(shown.body, "", "status shows no body");
         }
     }
 }

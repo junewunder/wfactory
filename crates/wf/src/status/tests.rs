@@ -1686,6 +1686,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             },
         ],
         issue_kinds: Vec::new(),
+        from_earlier: false,
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(
@@ -2128,15 +2129,12 @@ fn lanes_that_wait_for_one_missing_program_name_it_once_whether_or_not_they_hold
 }
 
 fn running_lanes(store: &mut Store, second: i64) -> super::Status {
-    let mut shown = status(
-        store,
-        &os::Scripted::new(),
-        at(second),
-        None,
-        &NO_SCOPES,
-        None,
-    )
-    .unwrap();
+    let os = os::Scripted::new();
+    os.set_disk(Ok(os::Disk {
+        free: 100,
+        total: 100,
+    }));
+    let mut shown = status(store, &os, at(second), None, &NO_SCOPES, None).unwrap();
     for lane in &mut shown.lanes {
         lane.running = true;
     }
@@ -2484,8 +2482,8 @@ fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_l
         .leave_down(run.id, 1, "failed", || at(1))
         .unwrap();
     let os = os::Scripted::new();
-    let mut show = |second, free| {
-        os.set_disk(Ok(os::Disk { free, total: 100 }));
+    let mut look = |second, disk| {
+        os.set_disk(disk);
         let (layer, _guard) = logdb::open(
             &crate::logging::log_path(store.state_dir()),
             "status".into(),
@@ -2493,11 +2491,10 @@ fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_l
         )
         .unwrap();
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-            status(&mut store, &os, at(second), None, &NO_SCOPES, None)
-                .unwrap()
-                .faults
+            status(&mut store, &os, at(second), None, &NO_SCOPES, None).unwrap()
         })
     };
+    let mut show = |second, free| look(second, Ok(os::Disk { free, total: 100 })).faults;
     let faults = show(2, 1);
     assert_eq!(faults.len(), 2);
     assert_eq!(faults[0].key, "low_disk");
@@ -2507,6 +2504,25 @@ fn low_disk_keeps_its_first_observation_until_recovery_independently_of_a_lane_l
     assert_eq!(show(3, 2), faults);
     assert_eq!(show(4, 50), faults[1..]);
     assert_eq!(show(5, 1)[0].since, at(5));
+    for second in [6, 7] {
+        let unread = look(second, Err(String::from("the disk gave no answer")));
+        assert_eq!(unread.faults, faults[1..]);
+        assert_eq!(unread.faults_not_judged, ["low_disk"]);
+    }
+    let low_again = look(
+        8,
+        Ok(os::Disk {
+            free: 1,
+            total: 100,
+        }),
+    );
+    assert_eq!(low_again.faults[0].key, "low_disk");
+    assert_eq!(
+        low_again.faults[0].since,
+        at(5),
+        "a disk that was not read keeps since when it was low"
+    );
+    assert!(low_again.faults_not_judged.is_empty());
 }
 
 const HOUR: i64 = 3600;
@@ -2970,17 +2986,81 @@ fn a_queue_is_not_called_dry_when_no_lane_claims_or_its_work_is_not_all_known() 
     silent(&|shown| shown.run.as_mut().unwrap().until = Some(at(700)));
     silent(&|shown| shown.lanes.iter_mut().for_each(|lane| lane.running = false));
     silent(&|shown| shown.run = None);
-    for seen in [
-        super::QueueSeen::default(),
-        super::QueueSeen {
-            lists_all_work: true,
-            unknown: vec![String::from("cannot list the open issues")],
-            ..Default::default()
-        },
-    ] {
+    for seen in [super::QueueSeen::default(), issues_not_read(Vec::new())] {
         let queue = super::queue(&mut store, at(700), &seen).unwrap();
         silent(&|shown| shown.queue = queue.clone());
     }
+}
+
+fn issues_not_read(last_listed: Vec<super::Listed>) -> super::QueueSeen {
+    super::QueueSeen {
+        lists_all_work: true,
+        from_earlier: !last_listed.is_empty(),
+        listed: last_listed,
+        unknown: vec![String::from("cannot list the open issues")],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_fault_that_needs_the_issues_is_named_as_not_judged_while_they_are_not_read() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    let keys = |shown: &super::Status| -> Vec<String> {
+        shown.faults.iter().map(|fault| fault.key.clone()).collect()
+    };
+    let read = with_all_work_listed(&mut store, &[41], 700);
+    assert_eq!(keys(&read), ["idle_with_work", "queue_short"]);
+    assert!(read.faults_not_judged.is_empty());
+    assert!(
+        serde_json::to_value(&read)
+            .unwrap()
+            .get("faults_not_judged")
+            .is_none()
+    );
+
+    for last_listed in [Vec::new(), vec![listed_issues(&[41], 600)]] {
+        let mut shown = running_lanes(&mut store, 700);
+        let seen = issues_not_read(last_listed);
+        shown.with_queue(super::queue(&mut store, at(700), &seen).unwrap());
+        assert!(shown.faults.is_empty(), "{:?}", shown.faults);
+        assert_eq!(shown.faults_not_judged, ["idle_with_work", "queue_short"]);
+        let text = crate::output::Render::human(&shown);
+        assert!(
+            text.contains(
+                "faults that may stand, since what shows them was not read: idle_with_work, queue_short\n"
+            ),
+            "{text}"
+        );
+        let judged_after = |change: &dyn Fn(&mut super::Status)| {
+            let mut shown = running_lanes(&mut db.store(), 700);
+            change(&mut shown);
+            shown.with_queue(super::queue(&mut db.store(), at(700), &seen).unwrap());
+            shown.faults_not_judged
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(judged_after(&|shown| shown.run = None), none);
+        assert_eq!(
+            judged_after(&|shown| shown.run.as_mut().unwrap().until = Some(at(700))),
+            none
+        );
+        assert_eq!(
+            judged_after(&|shown| shown.lanes.iter_mut().for_each(|lane| lane.running = false)),
+            none
+        );
+    }
+
+    add(&mut store, "Repair parser", &[], 700);
+    let mut idle = running_lanes(&mut store, 1400);
+    let queue = super::queue(&mut store, at(1400), &issues_not_read(Vec::new())).unwrap();
+    idle.with_queue(queue);
+    assert_eq!(keys(&idle), ["idle_with_work"]);
+    assert_eq!(
+        idle.faults_not_judged,
+        ["queue_short"],
+        "a fault that stands was judged"
+    );
 }
 
 #[test]

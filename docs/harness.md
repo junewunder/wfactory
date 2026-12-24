@@ -18,6 +18,8 @@ The person the factory works for is its **owner**.
   A **session** is a step in it, as running a command or a check is: the program decides what the session is asked, what it is handed to read, which checks and jobs it may run, and what happens to what it hands in.
   Each step is journaled, so a killed program replays to where it stopped.
   Read what a step's input depends on in the work tree, such as the checks a session may run, with `cx.observe`: a replay answers with the reading it journaled, since by then the tree holds what the session wrote.
+  Another process may finish an attempt, as a lane does for a unit an owner's session took, so a step that depends on a process's own settings asks `cx.went_on_without_observing` first: true means the attempt began without that reading and must go on without it.
+  A check on random inputs takes its seed from a `cx.observe` made after the session has submitted, passed in the check's command, so that no session can find it and the lander uses the one the lane passed with.
 - **Check**: a command whose exit status judges the work.
   A session's word never does.
 - **Lane**: a process that takes one unit at a time and runs its program in a git work tree of its own.
@@ -26,6 +28,9 @@ The person the factory works for is its **owner**.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
   A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
+  A directory whose files are numbered, such as change notes or migrations, is named with `Resolver::numbers`: a merge keeps the numbers of the files on the base branch and gives the files the pull request adds the numbers after them, whether or not two names clash.
+  A conflict that goes to a session is handed over with those files numbered.
+  A session that merged the base branch itself has them numbered once it submits, for the directories named with `Factory::stack_lander_resolves_with`.
   A pull request whose command fails is left out of the stack with the reason.
   If it merges without a conflict and the command fails on the branch's tip too, the gate judges that merge alone, so a failure sends it back to its lane.
   A command that could not start, timed out or was killed says nothing about the work: the pull request is left out and tried again in the next round.
@@ -37,6 +42,9 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   A factory can choose Claude Code, Codex CLI or its own worker for each step.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   Reviews always start fresh and read-only.
+  With `ReviewAsk::asks_what_else`, a reviewer that asks for a fix is resumed once in its own session and asked what else in the same change it would refuse, within the time left of the review's limit.
+  What it adds joins the findings; any other end of that turn leaves them as they were, and it can never pass the change.
+  This repo's reviews set it.
   Once an attempt holds a review with a verdict, the next one is shown that verdict and what changed since, and the whole change as a file it names.
   A conversation stays with the worker and work tree that started it.
   To change workers, pass the task and findings explicitly.
@@ -218,6 +226,7 @@ Everything it promises nothing about is the factory's own Rust.
   A run that stops during the wait stays stopped, and nothing moves.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, or on another wf build's journal, does not count toward the unit's attempts.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
+  Asking a reviewer what else it would refuse belongs to its review and does not count.
   Steps already in the journal still replay.
   GitHub can refuse calls with most of the hourly budget left, so after a refusal no factory on the machine calls it for a minute, doubling to 8, or until a spent budget resets.
 - An attempt that ends without landing keeps a cause beside its note, and `status` counts how often a unit got stuck for the same one.
@@ -475,6 +484,8 @@ A unit it takes is worked in that unit's own work tree under the state directory
 `tools/wf-t3/bridge.py` is an MCP server (`wf-overseer`) that makes a chat thread the overseer of a run.
 `overseer_start` opens a run with `up` when none is open, `overseer_take_over` attaches to an open one, and both return `docs/overseer.md` (the overseer's guide), the project's `docs/overseeing-a-run.md` if it has one, every machine's status, the wait command, the backstop and a `schedule_task` call for the daily report.
 The thread follows the guide and wakes by running `bridge.py wait` in the background: it blocks on `news --wait` across every machine of the run, reads their standing faults, wakes once for each new one, and prints what woke it and which faults cleared.
+A machine that does not answer at all is such a fault at once; one whose `status` took too long is shown as that, and wakes only when the next look, five minutes later, is slow too.
+A `status` that answered without reading everything names those parts in `not_read` and the faults it could not judge in `faults_not_judged`: the wait and the daily report show the parts, and no such fault counts as cleared.
 Both tools `attend` the run on every machine under a new name, which the wait and `overseer_stop` go by: once the local factory says another name attends, the wait ends as superseded and the stop is refused, whichever copy of the bridge the other thread used.
 The backstop is a ready call of T3 Code's `schedule_task` that wakes the same thread every hour.
 Its prompt runs `bridge.py waiting`, which says whether a wait of that overseer is running, and starts one if none is.

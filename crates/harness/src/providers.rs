@@ -11,6 +11,7 @@ pub const DEFAULT_SHARE: u8 = 50;
 
 const ON: &str = "on";
 const OFF: &str = "off";
+const WRITER: &str = "writer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -198,11 +199,11 @@ impl Attempt {
         share: Option<&CodexShare>,
     ) -> Result<Attempt, Stop> {
         let (writer, codex_reviews) = match share {
-            None => (None, false),
-            Some(share) => {
+            Some(share) if !cx.went_on_without_observing(WRITER)? => {
                 let (writer, codex_reviews) = writer(cx, workspace, issue, issue_key, share)?;
                 (Some(writer), codex_reviews)
             }
+            Some(_) | None => (None, false),
         };
         Ok(Attempt {
             writer,
@@ -256,7 +257,7 @@ fn writer(
     issue_key: &str,
     share: &CodexShare,
 ) -> Result<(Provider, bool), Stop> {
-    let pick = cx.observe(workspace, "writer", |tree| {
+    let pick = cx.observe(workspace, WRITER, |tree| {
         let Assignment { labels, .. } = Assignment::read(&tree.path.join(issue.relative_path()))?;
         Pick::of(&labels, issue_key, share)
     })?;

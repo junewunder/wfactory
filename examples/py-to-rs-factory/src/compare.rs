@@ -1,14 +1,24 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use crate::port::Committed;
 use crate::record;
-use py_to_rs_factory::{Bench, Difference, Exchanged, Original, Recording, Verdict, read_input};
+use py_to_rs_factory::{
+    AskedTwice, Bench, Case, Difference, Exchanged, Original, Recording, Verdict, read_input,
+    written_input,
+};
 use wf::anyhow::{Context, bail};
 use wf::clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
 use wf::{Factory, Hand, Value, anyhow, json};
 
 pub const IF_WRITTEN: &str = "if-written";
+pub const FOUND: &str = "found";
+pub const SEED: &str = "seed";
+pub const LIBRARY_AT: &str = "library-at";
+const DRAWN_WITH_SEED: &str = "drawn with the seed ";
+const DRAWN: usize = 300;
 const DIFFERENT: u8 = 1;
 const COULD_NOT_RUN: u8 = 75;
 const NOT_COMPARED: [&str; 3] = [
@@ -40,6 +50,13 @@ pub fn register(factory: Factory) -> Factory {
                     .help("The folder the module is imported from. Give a copy the port's author cannot write"),
             )
             .arg(
+                Arg::new(LIBRARY_AT)
+                    .long(LIBRARY_AT)
+                    .value_name("COMMIT")
+                    .conflicts_with("recording")
+                    .help("Import the module from --library as this commit holds it, with --library a path in the repo. Files that are edited, untracked or ignored by git then change no answer"),
+            )
+            .arg(
                 Arg::new("port")
                     .long("port")
                     .value_name("FILE")
@@ -61,9 +78,23 @@ pub fn register(factory: Factory) -> Factory {
                     .value_parser(value_parser!(PathBuf))
                     .help("Take the inputs and the original's answers from a file that record wrote, and ask only the port"),
             )
+            .arg(
+                Arg::new(FOUND)
+                    .long(FOUND)
+                    .value_name("FILE")
+                    .value_parser(value_parser!(PathBuf))
+                    .help("Ask the port the cases in a file that keep-found wrote. Exits 1 if the original no longer gives an answer the file holds"),
+            )
+            .arg(
+                Arg::new(SEED)
+                    .long(SEED)
+                    .value_name("NUMBER")
+                    .value_parser(value_parser!(u64))
+                    .help("Ask both on inputs drawn from the seed as record draws them, leaving out those the original answers differently when asked twice. A port written before the seed was drawn cannot hold the answers"),
+            )
             .group(
                 ArgGroup::new("asked")
-                    .args(["inputs", "recording"])
+                    .args(["inputs", "recording", FOUND, SEED])
                     .required(true),
             )
             .arg(
@@ -125,33 +156,60 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
         answers_within: Duration::from_secs(*matches.get_one("seconds").unwrap_or(&10)),
         ..Bench::default()
     };
-    let (asked, verdict) = match matches.get_one::<PathBuf>("recording") {
-        Some(path) => {
-            let recording = read_recording(path, &format!("{module}:{function}"), library)?;
-            let asked = Asked {
-                count: recording.cases.len(),
-                unstable: recording.unstable,
-                from: "recording",
-                lines_before: recording.lines_before_the_cases(),
-            };
-            let verdict = bench.judge_as_recorded(function, port, recording.cases);
-            (asked, verdict)
+    let scratch = tempfile::tempdir()?;
+    let committed = matches
+        .get_one::<String>(LIBRARY_AT)
+        .map(|commit| {
+            let folder = library.to_str().context("--library is not UTF-8")?;
+            Committed {
+                tree: Path::new("."),
+                commit,
+            }
+            .unpack(folder, scratch.path())
+        })
+        .transpose()?;
+    let original = Original {
+        library: committed.as_ref().unwrap_or(library),
+        module,
+        function,
+    };
+    let (asked, verdict) = if let Some(path) = matches.get_one::<PathBuf>("recording") {
+        let recording = read_recording(path, &format!("{module}:{function}"), library)?;
+        let asked = Asked {
+            unstable: recording.unstable,
+            lines_before: recording.lines_before_the_cases(),
+            ..Asked::all(recording.cases.len(), "recording")
+        };
+        let verdict = bench.judge_as_recorded(function, port, recording.cases);
+        (asked, verdict)
+    } else if let Some(path) = matches.get_one::<PathBuf>(FOUND) {
+        let cases = match found_cases(&bench, &original, path)? {
+            Ok(cases) => cases,
+            Err(why) => {
+                hand.show(
+                    &format!("different: {why}"),
+                    &json!({"verdict": "different", "not_the_originals": why}),
+                )?;
+                return Ok(ExitCode::from(DIFFERENT));
+            }
+        };
+        if cases.is_empty() {
+            hand.show(
+                &format!("same: {} holds no case", path.display()),
+                &json!({"verdict": "same", "asked": 0}),
+            )?;
+            return Ok(ExitCode::SUCCESS);
         }
-        None => {
-            let inputs = read_inputs(path("inputs")?)?;
-            let asked = Asked {
-                count: inputs.len(),
-                unstable: 0,
-                from: "inputs",
-                lines_before: 0,
-            };
-            let original = Original {
-                library,
-                module,
-                function,
-            };
-            (asked, bench.judge(&original, port, &inputs))
-        }
+        let asked = Asked::all(cases.len(), "found cases");
+        (asked, bench.judge_as_recorded(function, port, cases))
+    } else if let Some(seed) = matches.get_one::<u64>(SEED) {
+        let AskedTwice { cases, unstable } = ask_drawn(&bench, &original, *seed)?;
+        let asked = Asked::drawn(cases.len(), unstable, *seed);
+        (asked, bench.judge_as_recorded(function, port, cases))
+    } else {
+        let inputs = read_inputs(path("inputs")?)?;
+        let asked = Asked::all(inputs.len(), "inputs");
+        (asked, bench.judge(&original, port, &inputs))
     };
     let (exit_code, human, mut json) = match verdict {
         Verdict::Same => (
@@ -165,7 +223,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
             asked: answered,
         } => (
             ExitCode::from(DIFFERENT),
-            describe(&first, &later, answered, &asked),
+            asked.describe(&first, &later, answered),
             json!({
                 "verdict": "different",
                 "asked": answered,
@@ -206,11 +264,116 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<ExitCode> {
     Ok(exit_code)
 }
 
-struct Asked {
+pub struct Asked {
     count: usize,
     unstable: usize,
     from: &'static str,
     lines_before: usize,
+    seed: Option<u64>,
+}
+
+impl Asked {
+    fn all(count: usize, from: &'static str) -> Asked {
+        Asked {
+            count,
+            unstable: 0,
+            from,
+            lines_before: 0,
+            seed: None,
+        }
+    }
+
+    pub fn drawn(count: usize, unstable: usize, seed: u64) -> Asked {
+        Asked {
+            unstable,
+            seed: Some(seed),
+            ..Asked::all(count, "drawn inputs")
+        }
+    }
+
+    pub fn describe(&self, first: &Difference, later: &[Difference], answered: usize) -> String {
+        let mut human = format!(
+            "different: {} of the {answered} inputs asked, of {} in all\n",
+            later.len() + 1,
+            self.count
+        );
+        if let Some(seed) = self.seed {
+            human.push_str(&format!("{DRAWN_WITH_SEED}{seed}\n"));
+        }
+        if let Some(last) = later.last() {
+            human.push_str(&format!("the last difference, {}\n", shown(last, self)));
+        }
+        human.push_str(&format!("the first difference, {}", shown(first, self)));
+        human
+    }
+}
+
+pub fn seed_shown_in(described: &str) -> Option<u64> {
+    described
+        .lines()
+        .find_map(|line| line.strip_prefix(DRAWN_WITH_SEED)?.parse().ok())
+}
+
+pub fn ask_drawn(bench: &Bench, original: &Original<'_>, seed: u64) -> anyhow::Result<AskedTwice> {
+    let described = bench
+        .describe(original.library)
+        .map_err(anyhow::Error::msg)?;
+    let inputs = described
+        .function(original.module, original.function)
+        .and_then(|function| function.drawn_inputs(seed, DRAWN))
+        .map_err(anyhow::Error::msg)?;
+    bench
+        .ask_twice(original, &inputs)
+        .map_err(anyhow::Error::msg)
+}
+
+fn found_cases(
+    bench: &Bench,
+    original: &Original<'_>,
+    path: &Path,
+) -> anyhow::Result<Result<Vec<Case>, String>> {
+    let shown = path.display();
+    let written =
+        std::fs::read_to_string(path).with_context(|| format!("the found cases {shown}"))?;
+    let mut cases = Vec::new();
+    for (at, line) in written.lines().enumerate() {
+        let Some(case) = Case::read(line) else {
+            return Ok(Err(format!(
+                "line {} of {shown} is not an input and its answer",
+                at + 1
+            )));
+        };
+        cases.push(case);
+    }
+    if cases.is_empty() {
+        return Ok(Ok(cases));
+    }
+    let inputs: Vec<_> = cases.iter().map(|case| case.input.clone()).collect();
+    let asked = bench
+        .ask_twice(original, &inputs)
+        .map_err(anyhow::Error::msg)?;
+    let answers: BTreeMap<String, String> = asked
+        .cases
+        .into_iter()
+        .map(|case| (written_input(&case.input), case.answer))
+        .collect();
+    for (at, case) in cases.iter().enumerate() {
+        let input = written_input(&case.input);
+        let now = answers.get(&input);
+        if now != Some(&case.answer) {
+            return Ok(Err(format!(
+                "line {} of {shown} does not hold the original's answer\n  input:    {}\n  kept:     {}\n  original: {}",
+                at + 1,
+                excerpt(&input, 0, VALUE_SHOWN_CHARACTERS),
+                excerpt(&case.answer, 0, VALUE_SHOWN_CHARACTERS),
+                now.map_or_else(
+                    || String::from("differs from run to run"),
+                    |answer| excerpt(answer, 0, VALUE_SHOWN_CHARACTERS)
+                ),
+            )));
+        }
+    }
+    Ok(Ok(cases))
 }
 
 fn read_recording(path: &Path, original: &str, library: &Path) -> anyhow::Result<Recording> {
@@ -272,19 +435,6 @@ fn read_inputs(path: &PathBuf) -> anyhow::Result<Vec<Vec<Exchanged>>> {
             })
         })
         .collect()
-}
-
-fn describe(first: &Difference, later: &[Difference], answered: usize, asked: &Asked) -> String {
-    let mut human = format!(
-        "different: {} of the {answered} inputs asked, of {} in all\n",
-        later.len() + 1,
-        asked.count
-    );
-    if let Some(last) = later.last() {
-        human.push_str(&format!("the last difference, {}\n", shown(last, asked)));
-    }
-    human.push_str(&format!("the first difference, {}", shown(first, asked)));
-    human
 }
 
 fn shown(difference: &Difference, asked: &Asked) -> String {

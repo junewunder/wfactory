@@ -96,6 +96,12 @@ impl Cx<'_> {
         }
     }
 
+    pub fn went_on_without_observing(&self, name: &str) -> Result<bool, Stop> {
+        self.unless_stopped()?;
+        let observes = self.next_step_is(OBSERVE_STEP, &ObserveInput { name })?;
+        Ok(observes == Some(false))
+    }
+
     pub fn plan_pause(
         &mut self,
         workspace: &Workspace,

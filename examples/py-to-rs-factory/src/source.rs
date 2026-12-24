@@ -1,11 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
 use crate::bench::{Bench, stderr_of, write};
-use crate::draw::Kind;
+use crate::draw::{Kind, draw};
+use crate::exchange::{Exchanged, written_input};
 
 const DESCRIBE: &str = include_str!("../drivers/describe.py");
 
@@ -28,7 +29,26 @@ pub struct Described {
     not_by_place: Vec<String>,
 }
 
+impl Library {
+    pub fn function(&self, module: &str, name: &str) -> Result<&Described, String> {
+        self.functions
+            .iter()
+            .find(|function| function.module == module && function.name == name)
+            .ok_or_else(|| {
+                format!("{module}.py in the library defines no function {name} at its top level")
+            })
+    }
+}
+
 impl Described {
+    pub fn drawn_inputs(&self, seed: u64, count: usize) -> Result<Vec<Vec<Exchanged>>, String> {
+        let mut seen = BTreeSet::new();
+        Ok(draw(&self.takes()?, seed, count)
+            .into_iter()
+            .filter(|input| seen.insert(written_input(input)))
+            .collect())
+    }
+
     pub fn original(&self) -> String {
         format!("{}:{}", self.module, self.name)
     }

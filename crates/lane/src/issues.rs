@@ -278,7 +278,7 @@ pub(crate) fn take_queued_issue(
     issues.take_one(take, &candidate, None)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
     pub at: Timestamp,
     pub issues: Vec<Issue>,
