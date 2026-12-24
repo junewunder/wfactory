@@ -1,4 +1,6 @@
-use std::path::Path;
+mod opened;
+
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
@@ -7,10 +9,13 @@ use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern}
 use wf::report::shell::{Placed, Variables, is_complete, pipelines, placed, words_that_run};
 use wf::{Hand, JobTarget, SignedDuration};
 
+use self::opened::Opened;
 use crate::{cargo_jobs, check, chosen_tests, test_target};
 
-const CANNOT_WAIT: &str = "Not run in the shell, where it cannot wait for memory.";
+const CANNOT_WAIT: &str =
+    "Nothing of this call has run: a heavy command in it cannot wait for memory in the shell.";
 pub const LONGEST_LOOK: SignedDuration = SignedDuration::from_secs(50);
+const ROOM_WAIT: &str = "8h";
 const FOR_GIT_AND_CARGO: u64 = 20;
 const _: () = assert!(
     LONGEST_LOOK.unsigned_abs().as_secs() >= os::SQLITE_BUSY_FOR.as_secs() + FOR_GIT_AND_CARGO,
@@ -105,21 +110,48 @@ fn what_the_session_was_offered(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
-    let (Some(step), Ok(root)) = (asked.event().step, hand.root()) else {
-        return Ok(None);
-    };
-    let Some(session) = session(hand.state_dir(), step.effect)? else {
+    let Ok(root) = hand.root() else {
         return Ok(None);
     };
     let takes = test_target::job_target();
-    Ok(typed(asked)
-        .iter()
-        .filter(|command| command.runs_within(root))
-        .find_map(|command| instead(&session.offered, &command.words, &takes, root))
-        .map(|instead| Found {
-            answer: Answer::Refuse,
-            advice: instead.advice(),
-        }))
+    let commands = typed(asked);
+    let found = if let Some(step) = asked.event().step {
+        let Some(session) = session(hand.state_dir(), step.effect)? else {
+            return Ok(None);
+        };
+        commands
+            .iter()
+            .filter(|command| is_in_the_tree(command, root))
+            .find_map(|command| instead(&session.offered, &command.words, &takes, root))
+            .map(|instead| (instead, Call::Tool))
+    } else if std::env::var_os(lane::WF_UNIT).is_some() {
+        None
+    } else {
+        let opened = Opened::by(asked.event(), hand, root)?;
+        commands
+            .iter()
+            .find_map(|command| opened.instead(command, &takes))
+    };
+    found
+        .map(|(instead, call)| {
+            Ok(Found {
+                answer: Answer::Refuse,
+                advice: instead.advice(&call.in_words(&instead, hand.state_dir())?),
+            })
+        })
+        .transpose()
+}
+
+fn is_in_the_tree(command: &Placed, tree: &Path) -> bool {
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let tree_resolved = resolved(tree);
+    command.runs_within(tree)
+        && command.folder.as_deref().is_some_and(|folder| {
+            !resolved(folder)
+                .ancestors()
+                .take_while(|above| *above != tree_resolved)
+                .any(|above| above.join(".git").exists())
+        })
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,10 +162,28 @@ struct Offered {
     may_start: Vec<Named>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Named {
     name: String,
     command: Vec<String>,
+    #[serde(default)]
+    memory_max: Option<u64>,
+    #[serde(default)]
+    memory_needed: Option<u64>,
+    #[serde(default)]
+    slots: Vec<String>,
+}
+
+impl From<&lane::Run> for Named {
+    fn from(run: &lane::Run) -> Named {
+        Named {
+            name: run.name.clone(),
+            command: run.command.clone(),
+            memory_max: run.memory_max,
+            memory_needed: run.memory_needed,
+            slots: run.slots.clone(),
+        }
+    }
 }
 
 pub struct Session {
@@ -146,48 +196,120 @@ pub struct Session {
 #[derive(Debug, PartialEq, Eq)]
 struct Instead {
     tool: &'static str,
-    name: String,
-    target: Option<String>,
-    runs: Runs,
+    runs: Named,
+    target: Target,
+    covers: Covers,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Runs {
+enum Target {
+    None,
+    ToChoose(String),
+    Typed(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Covers {
     TheSame,
     AllButTheTests,
 }
 
+enum Call {
+    Tool,
+    ShellWithNoServer { tree: PathBuf },
+    ShellWhileItHoldsAUnit { tree: PathBuf },
+}
+
+impl Call {
+    fn in_words(&self, instead: &Instead, state_dir: &Path) -> anyhow::Result<String> {
+        let tool = instead.tool;
+        Ok(match self {
+            Call::Tool => {
+                let field = if tool == lane::RUN_CHECK_TOOL {
+                    "check"
+                } else {
+                    "name"
+                };
+                let target = match &instead.target {
+                    Target::None => String::new(),
+                    Target::ToChoose(target) | Target::Typed(target) => {
+                        format!(" and target {target}")
+                    }
+                };
+                format!(
+                    "call {tool} ({}) with {field} {}{target}",
+                    lane::served_name(tool),
+                    instead.runs.name
+                )
+            }
+            Call::ShellWithNoServer { tree } => format!(
+                "since this session's tool server is not running, {}",
+                instead.in_the_shell(tree, state_dir)?
+            ),
+            Call::ShellWhileItHoldsAUnit { tree } => format!(
+                "since {tool} works in the tree of the unit this session holds, {}",
+                instead.in_the_shell(tree, state_dir)?
+            ),
+        })
+    }
+}
+
 impl Instead {
-    fn advice(&self) -> Advice {
-        let Instead {
-            tool,
-            name,
-            target,
-            runs,
-        } = self;
-        let served = lane::served_name(tool);
-        let field = if *tool == lane::RUN_CHECK_TOOL {
-            "check"
-        } else {
-            "name"
-        };
-        let target = target
-            .as_ref()
-            .map(|target| format!(" and target {target}"))
-            .unwrap_or_default();
-        match runs {
-            Runs::TheSame => Advice {
+    fn in_the_shell(&self, tree: &Path, state_dir: &Path) -> anyhow::Result<String> {
+        let Named {
+            command,
+            memory_max,
+            memory_needed,
+            slots,
+            ..
+        } = &self.runs;
+        let factory = [
+            os::executable()?.display().to_string(),
+            String::from("--state-dir"),
+            std::path::absolute(state_dir)?.display().to_string(),
+            String::from("job"),
+        ];
+        let mut start = factory.to_vec();
+        start.extend(["start", "--wait", ROOM_WAIT, "--dir"].map(String::from));
+        start.push(tree.display().to_string());
+        for (flag, size) in [
+            ("--memory-max", memory_max),
+            ("--memory-needed", memory_needed),
+        ] {
+            start.extend(
+                size.iter()
+                    .flat_map(|size| [flag.to_owned(), size.to_string()]),
+            );
+        }
+        start.extend(
+            slots
+                .iter()
+                .flat_map(|slot| [String::from("--slot"), slot.clone()]),
+        );
+        start.push(String::from("--"));
+        start.extend(command.iter().cloned());
+        if let Target::Typed(target) = &self.target {
+            start.extend(target.split_whitespace().map(String::from));
+        }
+        Ok(format!(
+            "run `{}` in the background, and follow the job it prints with `{} wait ID`",
+            lane::shell_join(&start),
+            lane::shell_join(&factory)
+        ))
+    }
+
+    fn advice(&self, call: &str) -> Advice {
+        match self.covers {
+            Covers::TheSame => Advice {
                 reason: String::from(CANNOT_WAIT),
-                instead: format!(
-                    "Call {tool} ({served}) with {field} {name}{target}, which runs this same command."
-                ),
+                instead: format!("Instead, {call}, which runs this same command."),
             },
-            Runs::AllButTheTests => Advice {
+            Covers::AllButTheTests => Advice {
                 reason: String::from(
-                    "Not run: this unit is handed over after the tests you choose, and the whole check runs only at the merge.",
+                    "Nothing of this call has run: this unit is handed over after the tests you choose, and the whole check runs only at the merge.",
                 ),
                 instead: format!(
-                    "For the lints and Clippy, call {tool} ({served}) with {field} {name}{target}. Run the tests your change can break with start_job, and name them with {}.",
+                    "For the lints and Clippy, {call}. Run the tests your change can break with start_job, and name them with {}.",
                     chosen_tests::TOOL
                 ),
             },
@@ -195,13 +317,17 @@ impl Instead {
     }
 }
 
-pub fn session(state_dir: &Path, effect: i64) -> anyhow::Result<Option<Session>> {
+fn state(state_dir: &Path) -> anyhow::Result<Connection> {
     let mut state = Connection::open_with_flags(
         state_dir.join(wf::DATABASE_FILE),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     state.busy_handler(Some(os::retry_while_busy))?;
-    let found = state
+    Ok(state)
+}
+
+pub fn session(state_dir: &Path, effect: i64) -> anyhow::Result<Option<Session>> {
+    let found = state(state_dir)?
         .query_row(
             "SELECT unit, attempt, input FROM effect WHERE id = ?1 AND kind = 'session'",
             [effect],
@@ -227,9 +353,9 @@ fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) 
     let runs = |run: &Named| words_that_run(&run.command) == typed;
     let whole = |tool, run: &Named| Instead {
         tool,
-        name: run.name.clone(),
-        target: None,
-        runs: Runs::TheSame,
+        runs: run.clone(),
+        target: Target::None,
+        covers: Covers::TheSame,
     };
     if words_that_run(&check().command) == typed
         && let Some(but_tests) = offered
@@ -238,7 +364,7 @@ fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) 
             .find(|check| check.name == chosen_tests::BUT_TESTS)
     {
         return Some(Instead {
-            runs: Runs::AllButTheTests,
+            covers: Covers::AllButTheTests,
             ..whole(lane::RUN_CHECK_TOOL, but_tests)
         });
     }
@@ -248,7 +374,11 @@ fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) 
     let takes_a_target = |job: &&Named| job.name == takes.job;
     if let Some(job) = offered.may_start.iter().find(|job| runs(job)) {
         return Some(Instead {
-            target: takes_a_target(&job).then(|| takes.description.clone()),
+            target: if takes_a_target(&job) {
+                Target::ToChoose(takes.description.clone())
+            } else {
+                Target::None
+            },
             ..whole(lane::START_JOB_TOOL, job)
         });
     }
@@ -258,7 +388,7 @@ fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) 
         .join(" ");
     let target = test_target::as_the_job_takes_them(root, &target).ok()?;
     Some(Instead {
-        target: Some(target),
+        target: Target::Typed(target),
         ..whole(lane::START_JOB_TOOL, job)
     })
 }
@@ -274,7 +404,10 @@ mod tests {
         placed(&pipelines(command), here, Variables::new())
             .iter()
             .find_map(|command| instead(&offered, &command.words, &test_target::job_target(), here))
-            .map(|instead| instead.advice().instead)
+            .map(|instead| {
+                let call = Call::Tool.in_words(&instead, Path::new("/state")).unwrap();
+                instead.advice(&call).instead
+            })
     }
 
     #[test]

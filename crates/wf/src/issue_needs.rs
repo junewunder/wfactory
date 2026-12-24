@@ -245,6 +245,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
@@ -372,6 +373,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let seen = crate::status::QueueSeen {
@@ -458,6 +460,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             issue_queues: Vec::new(),
+            owner_jobs: Vec::new(),
             out: crate::output::Output::of(false),
         };
         let queue = IssueQueue {
