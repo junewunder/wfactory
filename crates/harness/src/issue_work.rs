@@ -16,7 +16,6 @@ use crate::intake::{
 use crate::observed::Observed;
 use crate::providers::CodexShare;
 use crate::red_base::RedBase;
-use crate::splitting::Splitting;
 use crate::{
     READINESS, READY, check, corrections, experiment, lists, lock, settings, trial, unit_usage,
 };
@@ -117,7 +116,7 @@ pub fn maintain_under(
         pictures,
         corrections,
         case_gate: None,
-        files_pieces_with: Splitting::in_force().files_pieces_with(gh),
+        files_pieces_with: Some(gh.clone()),
     };
     let gh = gh.clone();
     let claimed = at.clone();
