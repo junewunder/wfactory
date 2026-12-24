@@ -5,7 +5,7 @@ use wf::report::shell::{
     Pipeline, Ran, Simple, SubmitCommand, Variables, everything_ran, pipelines,
 };
 
-use super::bounds::{Bounds, Reason, names_github, normal};
+use super::bounds::{Bounds, Reason, marks_in, names_github, normal};
 use super::reaches::{Program, Reach, Reaches};
 
 const GH: &str = "gh";
@@ -232,7 +232,9 @@ impl<'a> ShellText<'a> {
     }
 
     pub(super) fn read(mut self, command: &str) -> (Reaches, Option<PathBuf>) {
-        self.walk(&pipelines(command), command);
+        let (command, marks) = self.bounds.with_a_mark_after_each_landed(command);
+        self.reaches.marks_of_landed = marks;
+        self.walk(&pipelines(&command), &command);
         self.reaches.add(Reach {
             by: None,
             shell: self.shell,
@@ -259,6 +261,7 @@ impl<'a> ShellText<'a> {
                     continue;
                 }
                 self.names(&value);
+                self.names_landed(&value);
                 if may_act_on_a_variable {
                     self.names_an_address(&value);
                 }
@@ -354,13 +357,6 @@ impl<'a> ShellText<'a> {
             GIT => Some(Program::Git),
             _ => None,
         };
-        if by.is_some() && !reasons.is_empty() {
-            self.reaches.times_landed_is_named_to_gh_or_git += words
-                .iter()
-                .filter(|word| !holds_a_substitution(word))
-                .map(|word| self.bounds.times_landed_is_named(word))
-                .sum::<usize>();
-        }
         self.reaches.add(Reach {
             by,
             shell: self.shell,
@@ -412,6 +408,15 @@ impl<'a> ShellText<'a> {
         }
         let git = (program == GIT).then(|| GitCommand::of(&args));
         let printed = PRINTS.contains(&program);
+        let prints_a_script = printed && feeds.iter().any(|program| is_shell(program));
+        if !prints_a_script {
+            for arg in &args {
+                self.names_landed(arg);
+                self.reaches
+                    .marks_in_words_of_a_command
+                    .extend(marks_in(arg).filter(|_| !holds_a_substitution(arg)));
+            }
+        }
         let inline = code_given_to(simple, program, &args);
         let is_code = |arg: &String| inline.iter().any(|code| code.argument == *arg);
         let texts: Vec<String> = if printed && feeds.is_empty() {
@@ -452,7 +457,7 @@ impl<'a> ShellText<'a> {
         } else if !only_handles_text(program) {
             self.runs_within(&args);
         }
-        if printed && feeds.iter().any(|program| is_shell(program)) {
+        if prints_a_script {
             self.walk_script(&args.join(" "));
         }
         for code in &inline {
@@ -571,6 +576,12 @@ impl<'a> ShellText<'a> {
     fn names_within(&mut self, text: &str) {
         for path in self.bounds.paths_within(text) {
             self.crosses(&path);
+        }
+    }
+
+    fn names_landed(&mut self, word: &str) {
+        if self.bounds.names_landed(word) && !holds_a_substitution(word) {
+            self.found.insert(Reason::NamesLanded);
         }
     }
 

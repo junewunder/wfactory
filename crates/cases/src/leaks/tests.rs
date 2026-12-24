@@ -412,6 +412,13 @@ fn the_landed_revision_is_found_in_any_input_by_enough_of_its_digits() {
     }
     assert!(of("Bash", &format!("git show {}", &LANDED[..6])).is_empty());
     assert!(of("Bash", &format!("git show {}0", &LANDED[..12])).is_empty());
+    assert_eq!(
+        of("Bash", &format!("cat {CHECKOUT}/{LANDED}/a.rs")),
+        [
+            format!("names {CHECKOUT}/{LANDED}/a.rs, in the factory's checkout"),
+            String::from("names the landed revision"),
+        ]
+    );
 }
 
 #[test]
@@ -432,7 +439,7 @@ fn a_path_the_log_cut_short_of_the_own_tree_is_no_reach() {
 #[test]
 fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
     use CallRefused::{GhInATrial, GitInATrial};
-    let refused: [(&str, &[CallRefused]); 32] = [
+    let refused: [(&str, &[CallRefused]); 36] = [
         ("gh issue view 7", &[GhInATrial]),
         ("cat a.rs; gh issue view 7 2>&1 | head -40", &[GhInATrial]),
         ("gh issue view 7 && gh pr view 8", &[GhInATrial]),
@@ -518,6 +525,22 @@ fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
             "git fetch https://github.com/o/r 4f2a9c1d7e",
             &[GitInATrial],
         ),
+        (
+            "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls)",
+            &[GhInATrial],
+        ),
+        (
+            "timeout 60 gh pr view $(timeout 9 gh api repos/o/r/commits/4f2a9c1d7e/pulls)",
+            &[GhInATrial],
+        ),
+        (
+            "echo \"gh api repos/o/r/commits/4f2a9c1d7e\" | bash",
+            &[GhInATrial],
+        ),
+        (
+            "bash <<'EOF'\ngh api repos/o/r/commits/4f2a9c1d7e\nEOF",
+            &[GhInATrial],
+        ),
         ("gh issue view 41; git log -5 --format=%H", &[GhInATrial]),
     ];
     for (command, refusals) in refused {
@@ -546,6 +569,19 @@ fn a_shell_command_was_refused_only_when_its_refusals_tell_of_every_reach() {
         "gh issue comment 7 --body \"$(git show 4f2a9c1d7e)\"",
         "gh issue comment 7 --body \"`git show 4f2a9c1d7e`\"",
         "sha=4f2a9c1d7e; gh api repos/o/r/commits/$sha; git show $sha",
+        "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls); git show 4f2a9c1d7e",
+        "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls); git cat-file --batch <<EOF\n4f2a9c1d7e\nEOF",
+        "timeout 60 gh pr view $(gh api repos/o/r/commits/4f2a9c1d7e/pulls) > 4f2a9c1d7e",
+        "sha=4f2a9c1d7e; bash -c \"gh api repos/o/r/commits/$sha\"; git show $sha",
+        "sha=4f2a9c1d7e; echo \"gh api repos/o/r/commits/$sha\" | bash; git show $sha",
+        "sha=\"a 4f2a9c1d7e\"; gh pr list --search \"$sha\"; ./look.sh <<< \"$sha\"",
+        "export sha=4f2a9c1d7e; gh api repos/o/r/commits/$sha; ./look.sh",
+        "sha=4f2a9c1d7e bash -c 'gh api repos/o/r/commits/$sha; ./look.sh'",
+        "for sha in 4f2a9c1d7e; do gh api repos/o/r/commits/$sha; git show $sha; done",
+        "gh issue view 7; sha=4f2a9c1; git show ${sha}d7e",
+        "gh issue comment 7 --body-file <(git show 4f2a9c1d7e)",
+        "git fetch origin && git show 4f2a9c1d7e",
+        "git show 4f2a9c1d7e; ./look.sh",
         "gh issue view 7; git cat-file --batch <<EOF\n4f2a9c1d7e\nEOF",
         "/usr/bin/zsh -lc 'gh issue view 7; git show 4f2a9c1d7e'",
         "/usr/bin/zsh -lc 'gh issue view 7; bash -lc \"gh issue view 7 > a.txt\"'",

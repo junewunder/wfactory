@@ -28,13 +28,18 @@ pub(super) struct Reach {
 
 impl Reach {
     fn was_refused(&self, refusals: &BTreeSet<CallRefused>) -> bool {
-        let went_only_to_github = self.reasons.iter().all(|reason| {
+        let goes_to_github = |reason: &Reason| {
             matches!(
                 reason,
                 Reason::RunsGh | Reason::ReachesARemote(_) | Reason::NamesGithub
             )
-        });
+        };
+        let went_only_to_github = self
+            .reasons
+            .iter()
+            .all(|reason| goes_to_github(reason) || *reason == Reason::NamesLanded);
         went_only_to_github
+            && self.reasons.iter().any(goes_to_github)
             && self
                 .by
                 .is_some_and(|program| refusals.contains(&program.refusal()))
@@ -45,7 +50,8 @@ impl Reach {
 pub(super) struct Reaches {
     each: Vec<Reach>,
     pub(super) may_run_another_program: bool,
-    pub(super) times_landed_is_named_to_gh_or_git: usize,
+    pub(super) marks_of_landed: BTreeSet<char>,
+    pub(super) marks_in_words_of_a_command: BTreeSet<char>,
 }
 
 impl Reaches {
@@ -68,6 +74,9 @@ impl Reaches {
         };
         a_refusal_tells_of_each
             && !self.may_run_another_program
+            && self
+                .marks_of_landed
+                .is_subset(&self.marks_in_words_of_a_command)
             && self.each.iter().all(|reach| reach.was_refused(refusals))
     }
 

@@ -29,7 +29,6 @@ pub(super) struct Judged {
 impl Session<'_> {
     pub(super) fn judge(&mut self, call: &LoggedCall, refusals: &BTreeSet<CallRefused>) -> Judged {
         let never_ran = refusals.contains(&CallRefused::NotPermitted);
-        let times_landed_is_named = self.bounds.times_landed_is_named(&call.input);
         let (mut reasons, mut every_reach_was_refused) = if call.tool == BASH_TOOL {
             let (reaches, ended_in) =
                 ShellText::run_in(&self.now_in, self.bounds, self.submit.as_ref())
@@ -39,15 +38,13 @@ impl Session<'_> {
                     .filter(|directory| self.bounds.is_open(directory))
                     .unwrap_or_else(|| self.began_in.clone());
             }
-            let landed_is_named_only_to_gh_or_git =
-                times_landed_is_named == reaches.times_landed_is_named_to_gh_or_git;
-            let refused = reaches.were_all_refused(refusals) && landed_is_named_only_to_gh_or_git;
+            let refused = reaches.were_all_refused(refusals);
             (reaches.into_reasons(), refused)
         } else {
             let refused = refusals.contains(&CallRefused::GhInATrial);
             (self.reasons_beside_the_shell(call), refused)
         };
-        if times_landed_is_named > 0 {
+        if self.bounds.names_landed(&call.input) {
             reasons.insert(Reason::NamesLanded);
         }
         if call.input_reached_limit() {
