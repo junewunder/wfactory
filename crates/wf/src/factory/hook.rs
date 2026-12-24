@@ -187,7 +187,7 @@ impl Factory {
         let owner_checks = self.owner_checks.clone();
         move |state_dir| Surroundings {
             state_dir,
-            root: crate::logging::git_toplevel(),
+            root: crate::logging::toplevel_by_files_or_git(),
             gh: gh.clone(),
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),

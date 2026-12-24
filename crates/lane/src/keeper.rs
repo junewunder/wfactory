@@ -835,7 +835,8 @@ impl<'a> Keeper<'a> {
             path: request.output_dir.clone(),
             source,
         })?;
-        let job = Jobs::new(self.store, self.os).launch(&request, KEEPER_ACTOR, now)?;
+        let job =
+            Jobs::new(self.store, self.os).launch_until_stopped(&request, KEEPER_ACTOR, now)?;
         tracing::info!(
             name: "keeper.started",
             run = run.id.0,

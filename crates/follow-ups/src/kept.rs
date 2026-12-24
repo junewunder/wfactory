@@ -125,6 +125,10 @@ impl Kept {
         self.ids.len()
     }
 
+    pub fn has(&self, follow_up: &FollowUp) -> bool {
+        self.ids.contains(&follow_up.id)
+    }
+
     pub fn add(&mut self, follow_up: &FollowUp) -> anyhow::Result<bool> {
         if !self.ids.insert(follow_up.id.clone()) {
             return Ok(false);

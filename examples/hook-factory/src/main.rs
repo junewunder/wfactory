@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
 use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
@@ -10,6 +11,7 @@ use wf::{Cx, Factory, Hand, On, Outcome, SignedDuration, Stop, Unit, Wait, json}
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
 pub const MISSING: &str = "the planner's data is missing";
+const NEEDS_THE_KEPT_COMMAND: &str = "uncommitted";
 
 fn main() -> ExitCode {
     let interval = std::env::var("HOOK_INTERVAL_SECS")
@@ -33,12 +35,29 @@ fn main() -> ExitCode {
                 .arg(Arg::new("path").required(true).num_args(1..)),
             tell_changed_before,
         )
+        .command(
+            Command::new("note")
+                .about("Show what is noted about a session")
+                .arg(Arg::new("session").required(true)),
+            show_note,
+        )
+        .command(
+            Command::new("forget-note")
+                .about("Delete what is noted about a session")
+                .arg(Arg::new("session").required(true)),
+            forget_note,
+        )
         .every("fails", SignedDuration::from_hours(1), fails)
         .every("traced", SignedDuration::from_secs(interval), traced)
         .probe("registry-has", SignedDuration::from_mins(1), registry_has);
     let factory = match std::env::var("HOOK_HANDLERS") {
         Ok(names) => with_handlers(factory, &names),
         Err(_) => factory,
+    };
+    let factory = if std::env::var_os("HOOK_TOGETHER").is_some() {
+        together::register(factory)
+    } else {
+        factory
     };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
@@ -52,6 +71,14 @@ fn main() -> ExitCode {
     };
     let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
         declared_guards().into_iter().fold(factory, Factory::guard)
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_READY_GUARDS").is_some() {
+        ::guards::all()
+            .into_iter()
+            .filter(|guard| guard.name != NEEDS_THE_KEPT_COMMAND)
+            .fold(factory, Factory::guard)
     } else {
         factory
     };
@@ -313,6 +340,23 @@ fn tell_changed_before(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow:
         told.push(answer.to_string());
     }
     hand.say(&told.join("\n"))
+}
+
+fn named_session(matches: &ArgMatches) -> Session {
+    let id = matches
+        .get_one::<String>("session")
+        .map_or("", String::as_str);
+    Session::new(App::ClaudeCode, id)
+}
+
+fn show_note(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
+    let note = Notes::in_state(hand.state_dir()).of(&named_session(matches))?;
+    hand.show("", &json!(note))
+}
+
+fn forget_note(matches: &ArgMatches, hand: &mut Hand<'_>) -> wf::anyhow::Result<()> {
+    let forgotten = Notes::in_state(hand.state_dir()).forget(&named_session(matches))?;
+    hand.show("", &json!(forgotten))
 }
 
 pub const UNREACHABLE: &str = "the registry is unreachable";

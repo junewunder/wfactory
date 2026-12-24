@@ -24,6 +24,7 @@ mod divergence;
 mod draft_close;
 mod effort;
 mod entries;
+mod env_files;
 mod error;
 mod failed_at;
 mod failed_check_steps;
@@ -45,6 +46,7 @@ mod issues;
 mod its_pull_request;
 mod journal;
 mod keeper;
+mod kept_input;
 mod kept_texts;
 mod keyed;
 mod land;
@@ -174,6 +176,7 @@ pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
 };
+pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};

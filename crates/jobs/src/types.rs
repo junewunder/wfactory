@@ -409,13 +409,17 @@ impl Expected {
     pub fn incoming(needed: u64, earlier_peak: Option<EarlierPeak>) -> Expected {
         match earlier_peak {
             None => Expected::declared(needed, Basis::FirstRun),
-            Some(EarlierPeak {
-                bytes: peak,
-                counts_files,
-            }) => Expected {
-                counts_files: counts_files.then_some(CountsFiles::EarlierRunsNotReadCloselyEnough),
-                ..Expected::shown(peak, Basis::EarlierRuns { peak })
-            },
+            Some(peak) => Expected::of_earlier_runs(peak),
+        }
+    }
+
+    pub(crate) fn of_earlier_runs(earlier: EarlierPeak) -> Expected {
+        let peak = earlier.bytes;
+        Expected {
+            counts_files: earlier
+                .counts_files
+                .then_some(CountsFiles::EarlierRunsNotReadCloselyEnough),
+            ..Expected::shown(peak, Basis::EarlierRuns { peak })
         }
     }
 
@@ -591,6 +595,7 @@ pub struct Room {
     pub available: Memory,
     pub reserve: u64,
     pub promised: Vec<Promise>,
+    pub in_use_by_jobs: u64,
     pub slots: Vec<Slot>,
     pub line: Vec<Ticket>,
     pub unseen: Option<String>,
@@ -720,7 +725,24 @@ impl NoRoom {
     pub(crate) fn lacks_memory(&self) -> Option<&Expected> {
         self.expected
             .as_ref()
-            .filter(|expected| self.lock_busy.is_none() && !self.room.has_memory_for(expected))
+            .filter(|_| self.needed.is_some() && self.lock_busy.is_none())
+            .filter(|expected| !self.room.has_memory_for(expected))
+    }
+
+    pub(crate) fn waits_behind_memory_held_for_a_check(&self) -> bool {
+        !self.standing.memory_held_for.is_empty()
+    }
+
+    fn wants_beside_held_memory(&self) -> String {
+        match (&self.expected, self.needed) {
+            (Some(expected), Some(_)) => {
+                format!("it needs {} free", bytes_in_words(expected.size))
+            }
+            (Some(expected), None) => format!("it declares no memory, and {}", expected.why()),
+            (None, _) => String::from(
+                "it declares no memory, and no earlier run of its command tells how much it uses",
+            ),
+        }
     }
 
     fn ahead_for(&self, slot: &str) -> String {
@@ -773,6 +795,19 @@ impl Display for NoRoom {
                 bytes_in_words(room.reserve),
                 bytes_in_words(room.held_for_others()),
                 bytes_in_words(room.margin().max(expected.margin))
+            ));
+        }
+        if self.waits_behind_memory_held_for_a_check() {
+            let checks: Vec<String> = self
+                .standing
+                .memory_held_for
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            reasons.push(format!(
+                "{}, and the next memory that comes free goes first to a merge check that waits for it: {}",
+                self.wants_beside_held_memory(),
+                checks.join(", ")
             ));
         }
         for slot in room.full_slots(&self.slots) {

@@ -71,6 +71,7 @@ pub(super) enum Restores {
 pub(super) struct Changed {
     pub(super) path: PathBuf,
     pub(super) staged: bool,
+    pub(super) added: bool,
     pub(super) unstaged: bool,
     pub(super) untracked: bool,
     pub(super) deleted: bool,
@@ -338,6 +339,7 @@ impl Look {
                 [index, work_tree, b' ', path @ ..] => Ok(Changed {
                     path: PathBuf::from(OsStr::from_bytes(path)),
                     staged: !matches!(index, b' ' | b'?'),
+                    added: *index == b'A',
                     unstaged: !matches!(work_tree, b' ' | b'?'),
                     untracked: *index == b'?',
                     deleted: *work_tree == b'D',

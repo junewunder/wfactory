@@ -81,9 +81,10 @@ pub fn job_target() -> JobTarget {
     }
 }
 
-pub fn has_the_form_of_targets(words: &[&str]) -> bool {
+pub fn has_the_form_of_targets(words: &[String]) -> bool {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     !words.is_empty()
-        && each_of(words).all(|one| {
+        && each_of(&words).all(|one| {
             matches!(
                 one,
                 [STARTS_A_TARGET, _, "--lib"] | [STARTS_A_TARGET, _, "--test" | "--bin", _]
@@ -322,7 +323,7 @@ mod tests {
                     cargo_args(&choose_together(&packages, &target)?).join(" "),
                     target
                 );
-                let words: Vec<&str> = target.split(' ').collect();
+                let words: Vec<String> = target.split(' ').map(String::from).collect();
                 assert!(has_the_form_of_targets(&words), "{target}");
                 files += usize::from(flags.starts_with("--test "));
             }

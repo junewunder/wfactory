@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -9,6 +10,7 @@ use anyhow::{Context, bail};
 use jiff::Timestamp;
 
 use super::content::path_in;
+use super::record::path_of;
 use crate::start::git::changes_nothing_in;
 
 const GIT: &str = ".git";
@@ -29,12 +31,26 @@ pub struct WorkTree {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Committed {
+pub(super) enum Committed {
     Blob(String),
     Deletion,
 }
 
-pub fn has_linked_trees(repository: &str) -> bool {
+#[derive(Debug, Default)]
+pub(super) struct Uncommitted {
+    changed: BTreeSet<PathBuf>,
+    ignored: BTreeSet<PathBuf>,
+}
+
+impl Uncommitted {
+    pub(super) fn holds(&self, place: &Path) -> bool {
+        let is_listed = |path: &Path| self.changed.contains(path) || self.ignored.contains(path);
+        let next = self.changed.range(place.to_path_buf()..).next();
+        place.ancestors().any(is_listed) || next.is_some_and(|path| path.starts_with(place))
+    }
+}
+
+pub(super) fn has_linked_trees(repository: &str) -> bool {
     Path::new(repository).join(LINKED).is_dir()
 }
 
@@ -75,7 +91,7 @@ fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
 }
 
-fn git_folder_of(top: &Path) -> Option<PathBuf> {
+pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
     let git = top.join(GIT);
     if git.is_dir() {
         return Some(git);
@@ -84,7 +100,7 @@ fn git_folder_of(top: &Path) -> Option<PathBuf> {
     Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
 }
 
-fn repository_of(top: &Path) -> Option<PathBuf> {
+pub(crate) fn repository_of(top: &Path) -> Option<PathBuf> {
     let own = git_folder_of(top)?;
     let shared = std::fs::read_to_string(own.join(SHARED_WITH))
         .map_or_else(|_| own.clone(), |shared| own.join(shared.trim()));
@@ -131,9 +147,13 @@ impl WorkTree {
         Path::new(&self.top)
     }
 
-    pub fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
-        let git_folder = git_folder_of(self.folder())
-            .with_context(|| format!("cannot find the git folder of {}", self.top))?;
+    pub fn git_folder(&self) -> anyhow::Result<PathBuf> {
+        git_folder_of(self.folder())
+            .with_context(|| format!("cannot find the git folder of {}", self.top))
+    }
+
+    pub(super) fn index_or_head_is_written_since(&self, since: Timestamp) -> anyhow::Result<bool> {
+        let git_folder = self.git_folder()?;
         for name in [INDEX, HEAD] {
             if written_at(&git_folder.join(name))?.is_some_and(|written| written >= since) {
                 return Ok(true);
@@ -180,7 +200,7 @@ impl WorkTree {
         Ok(output.stdout)
     }
 
-    pub fn head(&self) -> anyhow::Result<Option<String>> {
+    pub(super) fn head(&self) -> anyhow::Result<Option<String>> {
         let output = changes_nothing_in(self.folder())
             .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .stdin(Stdio::null())
@@ -201,18 +221,21 @@ impl WorkTree {
         ))
     }
 
-    pub fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
+    pub(super) fn status(&self) -> anyhow::Result<Vec<Vec<u8>>> {
         self.status_with(&[], None)
     }
 
-    pub fn is_uncommitted(&self, place: &Path) -> anyhow::Result<bool> {
-        for entry in self.status_with(&["--ignored=matching"], Some(place))? {
-            let path = Path::new(OsStr::from_bytes(path_in(&entry)?));
-            if !entry.starts_with(IGNORED) || place.starts_with(path) {
-                return Ok(true);
+    pub(super) fn uncommitted(&self, only: Option<&Path>) -> anyhow::Result<Uncommitted> {
+        let mut uncommitted = Uncommitted::default();
+        for entry in self.status_with(&["--ignored=matching"], only)? {
+            let path = path_of(path_in(&entry)?);
+            if entry.starts_with(IGNORED) {
+                uncommitted.ignored.insert(path);
+            } else {
+                uncommitted.changed.insert(path);
             }
         }
-        Ok(false)
+        Ok(uncommitted)
     }
 
     fn status_with(&self, more: &[&str], path: Option<&Path>) -> anyhow::Result<Vec<Vec<u8>>> {
@@ -233,15 +256,15 @@ impl WorkTree {
             .collect())
     }
 
-    pub fn committed_since(
+    pub(super) fn committed_since(
         &self,
         head_then: Option<&str>,
         since: Timestamp,
-        place: &Path,
-    ) -> anyhow::Result<Vec<Committed>> {
+        only: Option<&Path>,
+    ) -> anyhow::Result<BTreeMap<PathBuf, Vec<Committed>>> {
         let head = self.head()?;
         if head.is_none() || head.as_deref() == head_then {
-            return Ok(Vec::new());
+            return Ok(BTreeMap::new());
         }
         let known_then = head_then.map(|then| format!("^{then}"));
         let mut asked = vec![
@@ -256,9 +279,9 @@ impl WorkTree {
             "HEAD",
         ];
         asked.extend(known_then.as_deref());
-        let answer = self.git(&asked, Some(place), None)?;
+        let answer = self.git(&asked, only, None)?;
         let mut parts = answer.split(|byte| *byte == 0);
-        let mut committed = Vec::new();
+        let mut committed: BTreeMap<PathBuf, Vec<Committed>> = BTreeMap::new();
         let mut is_made_since = false;
         while let Some(part) = parts.next() {
             let line = part.trim_ascii_start();
@@ -274,20 +297,23 @@ impl WorkTree {
                 .nth(NEW_BLOB_FIELD)
                 .zip(parts.next())
                 .with_context(|| unread_line(line))?;
-            if !is_made_since || path != place.as_os_str().as_bytes() {
+            if !is_made_since {
                 continue;
             }
             let is_deleted = blob.iter().all(|digit| *digit == b'0');
-            committed.push(if is_deleted {
-                Committed::Deletion
-            } else {
-                Committed::Blob(String::from_utf8_lossy(blob).into_owned())
-            });
+            committed
+                .entry(path_of(path))
+                .or_default()
+                .push(if is_deleted {
+                    Committed::Deletion
+                } else {
+                    Committed::Blob(String::from_utf8_lossy(blob).into_owned())
+                });
         }
         Ok(committed)
     }
 
-    pub fn place(&self, path: &[u8]) -> PathBuf {
+    pub(super) fn place(&self, path: &[u8]) -> PathBuf {
         self.folder().join(OsStr::from_bytes(path))
     }
 }

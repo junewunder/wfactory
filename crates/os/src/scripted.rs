@@ -13,7 +13,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
-    Start(JobSpec),
+    Start(Box<JobSpec>),
     Observe(JobName),
     Stop(JobName),
     Forget(JobName, Option<Duration>),
@@ -86,6 +86,7 @@ struct Script {
     hooks: Hooks,
     installed: BTreeMap<JobName, String>,
     lingering: Option<Lingering>,
+    other_factories_unnamed: bool,
 }
 
 impl Default for Script {
@@ -109,6 +110,7 @@ impl Default for Script {
             with_files: BTreeMap::new(),
             installed: BTreeMap::new(),
             lingering: None,
+            other_factories_unnamed: false,
             started: BTreeMap::new(),
             hooks: Hooks {
                 before_start: None,
@@ -132,6 +134,10 @@ pub struct Scripted {
 }
 
 impl Scripted {
+    pub fn unname_other_factories(&self) {
+        self.script().other_factories_unnamed = true;
+    }
+
     pub fn new() -> Scripted {
         Scripted::default()
     }
@@ -274,7 +280,7 @@ impl Scripted {
         self.calls()
             .into_iter()
             .filter_map(|call| match call {
-                Call::Start(spec) => Some(spec),
+                Call::Start(spec) => Some(*spec),
                 _ => None,
             })
             .collect()
@@ -311,12 +317,16 @@ impl Scripted {
 }
 
 impl Os for Scripted {
+    fn names_other_factories(&self) -> bool {
+        !self.script().other_factories_unnamed
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         let before_start = self.script().hooks.before_start.clone();
         if let Some(happens) = before_start {
             happens(spec);
         }
-        let mut script = self.record(Call::Start(spec.clone()))?;
+        let mut script = self.record(Call::Start(Box::new(spec.clone())))?;
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(spec.name.clone()));
         }
@@ -551,7 +561,7 @@ impl Os for Scripted {
                     with_files,
                     earlier_peak: spec.memory_needed.and(spec.memory_earlier_peak),
                     earlier_curve: spec.memory_needed.and(spec.memory_earlier_curve.clone()),
-                    launched_at: spec.memory_needed.map(|_| spec.launched_at),
+                    launched_at: spec.tells_when_launched().then_some(spec.launched_at),
                 }
             })
             .collect())
@@ -609,6 +619,7 @@ mod tests {
             memory_earlier_peak: None,
             memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
+            until_stopped: false,
             slots: Vec::new(),
             stop_timeout: Duration::from_secs(1),
             time_limit: None,

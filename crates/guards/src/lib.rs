@@ -1,9 +1,21 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod earlier_edits;
+mod git;
+mod git_words;
+pub mod kept;
 pub mod no_verify;
+pub mod uncommitted;
 
 use wf::guard::Guard;
 
 pub fn all() -> Vec<Guard> {
-    vec![no_verify::guard()]
+    vec![
+        no_verify::guard(),
+        uncommitted::guard(),
+        earlier_edits::untouched(),
+        earlier_edits::mixed(),
+    ]
 }
 
 #[cfg(test)]

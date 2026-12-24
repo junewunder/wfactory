@@ -379,6 +379,7 @@ dependencies = [
  "jiff",
  "lane",
  "logdb",
+ "secrets",
  "serde",
  "serde_json",
  "tempfile",
@@ -474,6 +475,15 @@ dependencies = [
 name = "guards"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "proof",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
  "wf",
 ]
 
@@ -505,10 +515,13 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "hook-factory"
 version = "0.1.0"
 dependencies = [
+ "guards",
+ "os",
  "rusqlite",
  "serde_json",
  "tempfile",
  "test-services",
+ "together",
  "wf",
 ]
 
@@ -632,6 +645,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "rusqlite",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",
@@ -1006,6 +1020,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "secrets"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1332,6 +1354,24 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "together"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "facts",
+ "jiff",
+ "lane",
+ "machines",
+ "os",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tracing",
+ "wf",
+]
 
 [[package]]
 name = "toml"
@@ -1683,6 +1723,7 @@ dependencies = [
  "proof",
  "public-api",
  "rusqlite",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",

@@ -3,7 +3,8 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use wf::anyhow::{self, Context};
-use wf::guard::{Advice, Answer, Asked, Example, Examples, Guard, Pattern};
+use wf::guard::{Advice, Answer, Asked, Example, Examples, Found, Guard, Pattern};
+use wf::report::shell::{Placed, Variables, is_complete, pipelines, placed, words_that_run};
 use wf::{Hand, JobTarget, SignedDuration};
 
 use crate::{cargo_jobs, check, chosen_tests, test_target};
@@ -37,6 +38,8 @@ pub fn guard() -> Guard {
                 "cargo test",
                 "cargo test  -p lane --test   pull_request_lands",
                 "cargo test -p lane --lib",
+                "cargo test -p lane --test pull_request_lands 2>&1 | tail",
+                "cargo test\n-p lane --test pull_request_lands",
                 "cargo test -p lane --test check_runs -p tracker --test news",
             ]
             .map(Example::runs)
@@ -50,8 +53,9 @@ pub fn guard() -> Guard {
                 "cargo test -p lane one_test",
                 "cargo test -p lane --test pull_request_lands one_test",
                 "cargo test -p lane --test pull_request_lands -- one_test",
-                "cargo test -p lane --test pull_request_lands | tail",
-                "cargo test\n-p lane --test pull_request_lands",
+                "cargo test -p lane --test pull_request_lands one_test | tail",
+                "cargo test -p lane --test pull_request_lands | grep 'a",
+                "ssh host cargo xtask check",
                 "git commit -m 'Run cargo xtask check'",
             ]
             .map(Example::runs)
@@ -62,38 +66,60 @@ pub fn guard() -> Guard {
 }
 
 fn may_be_offered(asked: &Asked<'_>) -> bool {
-    let Some(typed) = asked.command().map(words) else {
-        return false;
-    };
     let jobs = cargo_jobs();
-    let whole = [check().command, chosen_tests::but_tests().command]
-        .into_iter()
-        .chain(jobs.iter().map(|job| job.command.clone()))
-        .any(|command| words(&lane::shell_join(&command)) == typed);
+    let whole: Vec<Vec<String>> = [check().command, chosen_tests::but_tests().command]
+        .iter()
+        .chain(jobs.iter().map(|job| &job.command))
+        .map(|command| words_that_run(command))
+        .collect();
     let takes = test_target::job_target();
-    whole
-        || jobs.iter().filter(|job| job.name == takes.job).any(|job| {
-            typed
-                .strip_prefix(words(&lane::shell_join(&job.command)).as_slice())
-                .is_some_and(test_target::has_the_form_of_targets)
+    let with_a_target: Vec<Vec<String>> = jobs
+        .iter()
+        .filter(|job| job.name == takes.job)
+        .map(|job| words_that_run(&job.command))
+        .collect();
+    typed(asked).iter().any(|command| {
+        whole.contains(&command.words)
+            || with_a_target.iter().any(|job| {
+                command
+                    .words
+                    .strip_prefix(job.as_slice())
+                    .is_some_and(test_target::has_the_form_of_targets)
+            })
+    })
+}
+
+fn typed(asked: &Asked<'_>) -> Vec<Placed> {
+    asked
+        .command()
+        .filter(|command| is_complete(command))
+        .map_or_else(Vec::new, |command| {
+            let home =
+                std::env::home_dir().map(|home| (String::from("HOME"), home.display().to_string()));
+            let variables: Variables = home.into_iter().collect();
+            placed(&pipelines(command), &asked.event().folder, variables)
         })
 }
 
 fn what_the_session_was_offered(
     asked: &Asked<'_>,
     hand: &Hand<'_, ()>,
-) -> anyhow::Result<Option<Advice>> {
-    let (Some(command), Some(step)) = (asked.command(), asked.event().step) else {
+) -> anyhow::Result<Option<Found>> {
+    let (Some(step), Ok(root)) = (asked.event().step, hand.root()) else {
         return Ok(None);
     };
     let Some(session) = session(hand.state_dir(), step.effect)? else {
         return Ok(None);
     };
     let takes = test_target::job_target();
-    Ok(
-        instead(&session.offered, command, &takes, hand.root().ok())
-            .map(|instead| instead.advice()),
-    )
+    Ok(typed(asked)
+        .iter()
+        .filter(|command| command.runs_within(root))
+        .find_map(|command| instead(&session.offered, &command.words, &takes, root))
+        .map(|instead| Found {
+            answer: Answer::Refuse,
+            advice: instead.advice(),
+        }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,30 +223,15 @@ pub fn session(state_dir: &Path, effect: i64) -> anyhow::Result<Option<Session>>
     }))
 }
 
-fn words(command: &str) -> Vec<&str> {
-    command
-        .trim()
-        .split(' ')
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
-fn instead(
-    offered: &Offered,
-    command: &str,
-    takes: &JobTarget,
-    root: Option<&Path>,
-) -> Option<Instead> {
-    let typed = words(command);
-    let runs = |run: &Named| words(&lane::shell_join(&run.command)) == typed;
+fn instead(offered: &Offered, typed: &[String], takes: &JobTarget, root: &Path) -> Option<Instead> {
+    let runs = |run: &Named| words_that_run(&run.command) == typed;
     let whole = |tool, run: &Named| Instead {
         tool,
         name: run.name.clone(),
         target: None,
         runs: Runs::TheSame,
     };
-    let whole_check = lane::shell_join(&check().command);
-    if words(&whole_check) == typed
+    if words_that_run(&check().command) == typed
         && let Some(but_tests) = offered
             .may_run
             .iter()
@@ -242,9 +253,10 @@ fn instead(
         });
     }
     let job = offered.may_start.iter().find(takes_a_target)?;
-    let base = lane::shell_join(&job.command);
-    let target = typed.strip_prefix(words(&base).as_slice())?.join(" ");
-    let target = test_target::as_the_job_takes_them(root?, &target).ok()?;
+    let target = typed
+        .strip_prefix(words_that_run(&job.command).as_slice())?
+        .join(" ");
+    let target = test_target::as_the_job_takes_them(root, &target).ok()?;
     Some(Instead {
         target: Some(target),
         ..whole(lane::START_JOB_TOOL, job)
@@ -259,7 +271,9 @@ mod tests {
     fn refused(offered: wf::Value, command: &str) -> Option<String> {
         let offered: Offered = serde_json::from_value(offered).unwrap();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        instead(&offered, command, &test_target::job_target(), Some(here))
+        placed(&pipelines(command), here, Variables::new())
+            .iter()
+            .find_map(|command| instead(&offered, &command.words, &test_target::job_target(), here))
             .map(|instead| instead.advice().instead)
     }
 
@@ -302,8 +316,6 @@ mod tests {
             "cargo test -p lane",
             "cargo test -p lane --test pull_request_lands one_test",
             "cargo test -p lane --test pull_request_lands -- one_test",
-            "cargo test -p lane --test pull_request_lands | tail",
-            "cargo test\n-p lane --test pull_request_lands",
             "cargo test -p nope --lib",
             "cargo test -p lane --lib -p tracker --test news",
         ] {
