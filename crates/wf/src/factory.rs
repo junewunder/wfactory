@@ -95,6 +95,7 @@ pub struct Factory {
     hook_limits: Chosen<crate::hook::Limits>,
     start_lines: Vec<StartLine>,
     start_text_bytes: Chosen<usize>,
+    tells_of_named_issues: bool,
     undoes_with: Option<String>,
 }
 
@@ -156,6 +157,7 @@ impl Factory {
             hook_limits: Chosen::by_wf(crate::hook::Limits::default()),
             start_lines: Vec::new(),
             start_text_bytes: Chosen::by_wf(DEFAULT_START_TEXT_BYTES),
+            tells_of_named_issues: false,
             undoes_with: None,
         }
     }

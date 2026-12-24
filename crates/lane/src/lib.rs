@@ -42,6 +42,7 @@ mod ignored_files;
 mod issue_queue;
 mod issue_titles;
 mod issues;
+mod its_pull_request;
 mod journal;
 mod keeper;
 mod kept_texts;
@@ -55,6 +56,7 @@ mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod named_issues;
 mod needed_checks;
 mod numbered;
 mod observe;
@@ -202,6 +204,7 @@ pub use crate::issues::{
     ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues,
     Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
+pub use crate::its_pull_request::{ItsPullRequest, PullRequestStands, its_pull_request};
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
     CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
@@ -225,6 +228,7 @@ pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
+pub use crate::named_issues::{NamedIssue, issues_named_in};
 pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
 };

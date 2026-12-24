@@ -333,6 +333,31 @@ fn an_edit_is_warned_about_by_where_it_is_in_the_checkout() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[test]
+fn a_factory_with_no_issue_lane_never_looks_for_an_issue_a_prompt_names() {
+    let world = World::new();
+    let prompt = at("UserPromptSubmit", json!({"prompt": "Look at #812"}));
+    let is_quiet = || {
+        let mut hook = world.hook();
+        hook.env_remove("HOOK_HANDLERS").env("HOOK_ISSUE_NEWS", "1");
+        let output = answer(hook, &prompt.to_string());
+        assert!(output.stdout.is_empty(), "{output:?}");
+    };
+    is_quiet();
+    let recorded = world.state_dir().join("opened-sessions");
+    let aside = world.dir.path().join("aside");
+    std::fs::rename(&recorded, &aside).unwrap();
+    std::fs::remove_dir_all(world.state_dir()).unwrap();
+    std::fs::create_dir(world.state_dir()).unwrap();
+    std::fs::rename(&aside, &recorded).unwrap();
+    is_quiet();
+    let left: Vec<PathBuf> = std::fs::read_dir(world.state_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(left, [recorded], "the hook opened the state to look");
+}
+
 fn why_the_one_guard_failed(world: &World) -> String {
     let failed = world.logged("guard.failed");
     assert_eq!(failed.len(), 1, "{failed:?}");
