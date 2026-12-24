@@ -1221,10 +1221,13 @@ impl Cx<'_> {
                 Err(Gated::HandsBack(outcome)) => return Ok(outcome),
             };
             let a_session_changed_it = checked.commit() != synced.head;
+            let a_session_chose_other_checks =
+                refused.as_ref().is_some_and(|refused| refused.gate != gate);
+            let a_session_corrected_it = a_session_changed_it || a_session_chose_other_checks;
             let only_the_gate_was_against_it = refused.is_none()
                 && gate_failed_on.is_some()
                 && more_than_the_gate_stands_against.as_deref() != Some(checked.commit());
-            if !a_session_changed_it && !merged_the_base_in && !only_the_gate_was_against_it {
+            if !a_session_corrected_it && !merged_the_base_in && !only_the_gate_was_against_it {
                 tracing::info!(
                     name: "pull_request.fix_changed_nothing",
                     unit = self.unit.id.0,
@@ -1260,7 +1263,7 @@ impl Cx<'_> {
                 );
             }
             if let Some(review) = &pull_request.review
-                && a_session_changed_it
+                && a_session_corrected_it
                 && !self.journal_goes_on_without_a_review()?
             {
                 let mut review = review.clone();
@@ -1272,6 +1275,7 @@ impl Cx<'_> {
                     Reviewed::Fix { findings: asked } => {
                         let fix = RefusedFix {
                             commit: candidate.commit().to_owned(),
+                            gate: gate.clone(),
                             asked,
                         };
                         findings = Some(Fix::Findings(fix.findings()));
@@ -2199,6 +2203,7 @@ struct FailedFix {
 
 struct RefusedFix {
     commit: String,
+    gate: Vec<Check>,
     asked: String,
 }
 

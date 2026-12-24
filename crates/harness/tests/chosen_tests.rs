@@ -168,6 +168,49 @@ fi"#
 }
 
 #[test]
+fn a_repair_whose_review_asks_for_a_test_left_out_lands_once_the_next_session_chooses_it() {
+    let factory = Factory::whose_sessions(&format!(
+        r#"if grep -q 'choose quiet too' "$WF_PROMPT_FILE"; then
+  chooses '{{"targets":["-p greets --test loud","-p greets --test quiet"],"why":"it can break both"}}'
+elif grep -q 'What the pull request needs' "$WF_PROMPT_FILE"; then
+  echo HELLO > {EDITED}
+  chooses '{{"targets":["-p greets --test loud"],"why":"it is the one that failed"}}'
+else
+  echo hello > {EDITED}
+  chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
+fi"#
+    ));
+    factory.works();
+    factory.merge_check();
+    factory.github.world.next_review_finds("choose quiet too");
+    factory.works();
+    let checks = factory.checks();
+    assert_eq!(
+        checks[checks.len() - 2..],
+        [
+            "xtask test -p greets --test loud",
+            "xtask test -p greets --test quiet"
+        ],
+        "{checks:?}"
+    );
+    let reviews = factory.prompts_of("review");
+    let [_, _, again] = &reviews[..] else {
+        panic!("the repair is reviewed again with its new choice: {reviews:?}");
+    };
+    assert!(
+        again.contains("It chose `-p greets --test loud`, `-p greets --test quiet`"),
+        "{again}"
+    );
+
+    factory.merge_check();
+    succeeds(factory.runs(&["lane", "--name", "t", "--until-empty"]));
+    assert_eq!(
+        factory.github.greeting_on_main().as_deref(),
+        Some("HELLO\n")
+    );
+}
+
+#[test]
 fn a_session_that_ran_no_test_and_says_nothing_is_asked_again_and_one_that_says_why_goes_on() {
     let factory = Factory::whose_sessions(&format!(
         r#"if [ -f {EDITED} ]; then
