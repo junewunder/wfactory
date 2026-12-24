@@ -1855,6 +1855,7 @@ fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S>
 fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
+fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
@@ -2477,6 +2478,7 @@ impl Clone for Trusted
 impl Clone for Unit
 impl Clone for UnitEvent
 impl Clone for UnitId
+impl Clone for UnitName
 impl Clone for UnitState
 impl Clone for Verdict
 impl Clone for Wait
@@ -2876,6 +2878,7 @@ impl Eq for Trusted
 impl Eq for Unit
 impl Eq for UnitEvent
 impl Eq for UnitId
+impl Eq for UnitName
 impl Eq for UnitState
 impl Eq for Verdict
 impl Eq for Wait
@@ -3213,6 +3216,7 @@ impl PartialEq for Trusted
 impl PartialEq for Unit
 impl PartialEq for UnitEvent
 impl PartialEq for UnitId
+impl PartialEq for UnitName
 impl PartialEq for UnitState
 impl PartialEq for Verdict
 impl PartialEq for Wait
@@ -3790,6 +3794,7 @@ impl std::fmt::Debug for Trusted
 impl std::fmt::Debug for Unit
 impl std::fmt::Debug for UnitEvent
 impl std::fmt::Debug for UnitId
+impl std::fmt::Debug for UnitName
 impl std::fmt::Debug for UnitState
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for Wait
@@ -4019,6 +4024,7 @@ impl std::fmt::Display for TakeWait
 impl std::fmt::Display for ToolError
 impl std::fmt::Display for UnitEvent
 impl std::fmt::Display for UnitId
+impl std::fmt::Display for UnitName
 impl std::fmt::Display for UnitState
 impl std::fmt::Display for executable::ExecutableUnknown
 impl std::fmt::Display for first_look::ChangedBefore
@@ -4092,6 +4098,7 @@ impl std::str::FromStr for On
 impl std::str::FromStr for QuestionOption
 impl std::str::FromStr for QuestionRef
 impl std::str::FromStr for UnitEvent
+impl std::str::FromStr for UnitName
 impl std::str::FromStr for UnitState
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::types::LabelChange
@@ -4195,6 +4202,7 @@ struct Tried, open
 struct Trusted
 struct Unit, open
 struct UnitId, open
+struct UnitName
 struct Wait, open
 struct Woke, open
 struct WorkerChoice, open
@@ -4358,6 +4366,7 @@ type <Keeps as TryFrom<Vec<String>>>::Error = lane::error::Error
 type <On as std::str::FromStr>::Err = String
 type <QuestionOption as std::str::FromStr>::Err = String
 type <QuestionRef as std::str::FromStr>::Err = String
+type <UnitName as std::str::FromStr>::Err = String
 type <UnitState as machines::Machine>::Event = UnitEvent
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName

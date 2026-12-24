@@ -21,6 +21,7 @@ use jiff::SignedDuration;
 use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
 use self::parsers::{parse_duration, parse_overseer};
+use crate::unit_name::{UnitName, VALUE_NAME};
 
 pub use self::cache_command::*;
 pub use self::global::*;
@@ -28,7 +29,7 @@ pub use self::goal_lane_command::*;
 pub use self::hook_args::*;
 pub use self::job_command::*;
 pub use self::mcp_args::*;
-pub use self::parsers::{Exempted, MIN_ROOM_POLL, parse_report_window};
+pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
 pub use self::question_command::*;
 pub use self::report_command::*;
 pub use self::run_args::*;
@@ -276,9 +277,10 @@ pub enum Command {
         name: Option<String>,
         #[arg(
             long,
-            help = "Only events about this unit id: its transitions, and events carrying it or logged inside a span that carries it"
+            value_name = VALUE_NAME,
+            help = "Only events about this unit, named by its id, its key, OWNER/REPO#N or issue:N: its transitions, and events carrying it or logged inside a span that carries it"
         )]
-        unit: Option<i64>,
+        unit: Option<UnitName>,
         #[arg(long, help = "Only events about this job id")]
         job: Option<i64>,
         #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]

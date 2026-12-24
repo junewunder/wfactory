@@ -208,7 +208,7 @@ fn case_cut_names_the_case_and_says_when_its_unit_has_not_landed() {
         .unwrap();
     drop(store);
     let ran = command_in_world(env!("CARGO_BIN_EXE_wfactory"), root)
-        .args(["case", "cut", "github:o/r#7", "--id", "greet"])
+        .args(["case", "cut", "o/r#7", "--id", "greet"])
         .args(["--split", "held-out"])
         .current_dir(root)
         .env("WF_STATE_DIR", &state_dir)

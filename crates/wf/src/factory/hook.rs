@@ -185,12 +185,14 @@ impl Factory {
     fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
         let owner_checks = self.owner_checks.clone();
+        let issue_queues = self.issue_queues();
         move |state_dir| Surroundings {
             state_dir,
             root: crate::logging::git_toplevel(),
             gh: gh.clone(),
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),
+            issue_queues: issue_queues.clone(),
         }
     }
 
@@ -198,10 +200,7 @@ impl Factory {
         if !self.tells_of_named_issues {
             return Vec::new();
         }
-        self.kinds
-            .iter()
-            .filter_map(lane::LaneKind::issue_queue)
-            .collect()
+        self.issue_queues()
     }
 
     fn issues_to_tell_of(&self, event: &Event) -> Vec<lane::NamedIssue> {

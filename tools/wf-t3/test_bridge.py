@@ -460,6 +460,9 @@ def overseen(case):
             assert call('act', args=requeue, why=why) == f'result from {root.name}'
             assert take_actions() == requeue + ['--by', attends(), '--note', why], 'use the latest name from take-over and one whole reason'
             assert not take_actions(root/'other'), 'the machine defaults to local'
+            for name in ('github:octo/tools#12', 'octo/tools#12', 'issue:12'):
+                assert call('act', args=['tracker', 'park', name], machine='other', why=why) == 'result from other'
+                assert take_actions(root/'other') == ['tracker', 'park', name, '--by', attends(), '--note', why], 'the factory reads the name of a unit, so the bridge passes it on as it was given'
             note = ['tracker', 'note', '32', "checked 'proxy'; it responds"]
             assert call('act', args=note, machine='other', why=why) == 'result from other'
             assert take_actions(root/'other') == note + ['--by', attends(), '--note', why], 'keep each argument intact through remote and ssh'
