@@ -1,6 +1,7 @@
 use std::io;
 use std::path::Path;
 
+use super::entries::repeats_a_name;
 use super::{Piece, conflicts};
 
 const GOES_BACK: [&str; 12] = [
@@ -10,7 +11,17 @@ const GOES_BACK: [&str; 12] = [
 const OPENS_A_BLOCK: [&str; 4] = ["- ", "* ", "#", "|"];
 
 pub fn merged(tree: &Path, sides: [&str; 3]) -> io::Result<Option<String>> {
-    Ok(conflicts(tree, sides)?.and_then(joined))
+    let [base, _, pr] = sides;
+    Ok(conflicts(tree, sides)?
+        .and_then(joined)
+        .filter(|joined| !repeats_a_name([joined, base, pr].map(sentences))))
+}
+
+fn sentences(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(|line| line.trim_end_matches("\\n").trim())
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 fn joined(pieces: Vec<Piece>) -> Option<String> {
@@ -172,6 +183,22 @@ mod tests {
             )?,
             Some(below_the_lane("  One stands.\n").replace("takes a unit", "claims a unit"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_sentence_both_sides_added_is_left_to_the_session() -> io::Result<()> {
+        let one = below_the_lane("  One stands.\n");
+        for (base, pr) in [
+            (
+                below_the_lane("  One stands.\n  Two stands.\n"),
+                below_the_lane("  One stands.\n  Three stands.\n"),
+            ),
+            (one.replace("takes a unit", "claims a unit"), one.clone()),
+            (one.clone(), one.replace("takes a unit", "claims a unit")),
+        ] {
+            assert_eq!(guide(ITEM, &base, &pr)?, None, "{base}{pr}");
+        }
         Ok(())
     }
 

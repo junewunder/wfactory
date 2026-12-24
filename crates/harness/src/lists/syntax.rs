@@ -32,6 +32,12 @@ impl<'a> Part<'a> {
         }
     }
 
+    pub fn indent(&self) -> &'a str {
+        let start = self.trees.first().map_or(0, |first| first.at().start);
+        let before = &self.source[..start];
+        &before[before.trim_end_matches([' ', '\t']).len()..]
+    }
+
     pub fn of(&self, tree: &Tree) -> &'a str {
         &self.source[tree.at().clone()]
     }

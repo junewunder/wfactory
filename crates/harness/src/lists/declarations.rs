@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use super::entries::{Named, changed_by_one_side, in_order};
+use super::entries::{Named, changed_by_one_side, in_order, repeats_a_name};
 use super::names::{self, Rendered};
 use super::syntax::{Part, Tree, trees};
 use super::{Piece, conflicts, prose};
@@ -57,11 +57,11 @@ struct Element<'a> {
     of: Of,
     part: Part<'a>,
     apart: Option<bool>,
-    order_matters: bool,
 }
 
 struct Placed {
     name: String,
+    indent: String,
     text: String,
     apart: Option<bool>,
 }
@@ -94,7 +94,9 @@ impl Merge<'_> {
             return Ok(None);
         };
         let sides = [base.as_slice(), ancestor.as_slice(), pr.as_slice()];
-        if both_replaced_one(sides) {
+        if both_replaced_one(sides)
+            || holds == Holds::Arms && !any_order_of_new_arms_is_right(sides)
+        {
             return Ok(None);
         }
         let names: BTreeSet<&str> = sides.into_iter().flatten().map(Element::name).collect();
@@ -102,7 +104,6 @@ impl Merge<'_> {
         for name in names {
             let versions = sides.map(|side| side.iter().find(|element| element.name == name));
             let tokens = versions.map(|version| version.map(|element| element.part.tokens()));
-            let is_new = versions[1].is_none();
             let text = match changed_by_one_side([0, 1, 2].map(|side| tokens[side].as_ref())) {
                 Some(None) => continue,
                 Some(Some(chosen)) => versions
@@ -118,12 +119,13 @@ impl Merge<'_> {
             let Some(text) = text else {
                 return Ok(None);
             };
-            let any = versions.into_iter().flatten().next();
-            if is_new && any.is_some_and(|element| element.order_matters) {
-                return Ok(None);
-            }
             kept.push(Placed {
                 name: name.to_owned(),
+                indent: versions
+                    .into_iter()
+                    .flatten()
+                    .next()
+                    .map_or_else(String::new, |version| version.part.indent().to_owned()),
                 text,
                 apart: versions
                     .into_iter()
@@ -277,7 +279,10 @@ impl Merge<'_> {
             match piece {
                 Piece::Agreed(text) => joined.push_str(&text),
                 Piece::Conflict { base, ancestor, pr }
-                    if ancestor.is_empty() && trees(&base).is_some() && trees(&pr).is_some() =>
+                    if ancestor.is_empty()
+                        && [&joined, &base, &pr]
+                            .into_iter()
+                            .all(|text| trees(text).is_some()) =>
                 {
                     joined.push_str(&base);
                     joined.push_str(&pr);
@@ -285,8 +290,109 @@ impl Merge<'_> {
                 Piece::Conflict { .. } => return Ok(None),
             }
         }
-        Ok(Some(joined))
+        let [Some(in_joined), Some(in_base), Some(in_pr)] =
+            [joined.as_str(), &texts[0], &texts[2]].map(statements)
+        else {
+            return Ok(None);
+        };
+        let on_both_sides = in_joined
+            .iter()
+            .filter(|statement| in_base.contains(statement) && in_pr.contains(statement));
+        let repeats = repeats_a_name([
+            on_both_sides.map(String::as_str).collect(),
+            in_base.iter().map(String::as_str).collect(),
+            in_pr.iter().map(String::as_str).collect(),
+        ]);
+        Ok((!repeats).then_some(joined))
     }
+}
+
+fn statements(text: &str) -> Option<Vec<String>> {
+    let trees = trees(text)?;
+    let side = Part {
+        source: text,
+        trees: &trees,
+    };
+    let goes_on_below = |at: usize| {
+        side.is(at, ".")
+            && text[..trees[at].at().start]
+                .trim_end_matches(' ')
+                .ends_with('\n')
+    };
+    let mut found = Vec::new();
+    let mut start = 0;
+    for at in 0..trees.len() {
+        let ends = side.is(at, ";");
+        if ends || side.opens(at, '{') || at + 1 == trees.len() || goes_on_below(at + 1) {
+            let statement = side.only(start..at + usize::from(!ends));
+            if !statement.trees.is_empty() {
+                found.push(statement.tokens().join(" "));
+            }
+            start = at + 1;
+        }
+    }
+    Some(found)
+}
+
+fn any_order_of_new_arms_is_right([base, ancestor, pr]: [&[Element<'_>]; 3]) -> bool {
+    let place = |side: &[Element<'_>], name: &str| side.iter().position(|arm| arm.name == name);
+    let is_new = |arm: &&Element<'_>| place(ancestor, &arm.name).is_none();
+    base.iter()
+        .filter_map(|arm| place(pr, &arm.name))
+        .is_sorted()
+        && base.iter().filter(is_new).all(|one| {
+            pr.iter()
+                .filter(is_new)
+                .all(|other| one.name == other.name || never_match_one_value(one.part, other.part))
+        })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Matched<'a> {
+    Variant(&'a str),
+    Text(&'a str),
+    Number(u128),
+}
+
+fn never_match_one_value(one: Part<'_>, other: Part<'_>) -> bool {
+    let (Some(one), Some(other)) = (matched(one), matched(other)) else {
+        return false;
+    };
+    one.iter().all(|value| !other.contains(value))
+}
+
+fn matched(arm: Part<'_>) -> Option<Vec<Matched<'_>>> {
+    let pattern = arm.only(after_attributes(arm)..arrow(arm, 0)?);
+    pattern
+        .trees
+        .split(|tree| pattern.of(tree) == "|")
+        .map(|trees| one_matched(Part { trees, ..pattern }))
+        .collect()
+}
+
+fn one_matched(pattern: Part<'_>) -> Option<Matched<'_>> {
+    if let [literal] = pattern.trees {
+        let text = pattern.of(literal);
+        return match literal {
+            Tree::Text(_) => (!text.contains('\\')).then_some(Matched::Text(text)),
+            _ => text.parse().ok().map(Matched::Number),
+        };
+    }
+    let mut at = 0;
+    while pattern.is(at + 1, ":") && pattern.is(at + 2, ":") {
+        at += 3;
+    }
+    let of_type = pattern.word(at.checked_sub(3)?)?;
+    let variant = pattern.word(at)?;
+    let ends = match pattern.trees.len() - at {
+        1 => true,
+        2 => pattern.opens(at + 1, '(') || pattern.opens(at + 1, '{'),
+        _ => false,
+    };
+    let names_a_variant = of_type.starts_with(char::is_uppercase)
+        && variant.starts_with(char::is_uppercase)
+        && variant.contains(char::is_lowercase);
+    (ends && names_a_variant).then_some(Matched::Variant(variant))
 }
 
 fn both_replaced_one([base, ancestor, pr]: [&[Element<'_>]; 3]) -> bool {
@@ -310,6 +416,7 @@ fn written(kept: &[Placed], holds: Holds) -> String {
         if at > 0 && element.apart.or_else(next_is_apart).unwrap_or(declares) {
             text.push('\n');
         }
+        text.push_str(&element.indent);
         text.push_str(element.text.trim_end());
         text.push_str(match holds {
             Holds::Declarations => "\n",
@@ -347,13 +454,11 @@ fn elements(side: Part<'_>, holds: Holds) -> Option<Vec<Element<'_>>> {
             last.part = side.only(start..range.end);
             continue;
         }
-        let guarded = holds == Holds::Arms && (0..part.trees.len()).any(|at| part.is(at, "if"));
         found.push(Element {
             name,
             of,
             part,
             apart,
-            order_matters: guarded,
         });
     }
     let mut runs = 0;
@@ -609,6 +714,97 @@ fn name(verb: Verb) -> &'static str {
         Ok(())
     }
 
+    fn both_add_arms(base: &str, pr: &str) -> io::Result<Option<String>> {
+        let with =
+            |arm: &str| format!("fn a() {{ match b {{ E::Kept => 0, {arm} E::Last => 9 }} }}");
+        by_name(&with(""), &with(base), &with(pr))
+    }
+
+    #[test]
+    fn arms_both_sides_added_are_both_kept_only_when_no_value_matches_both() -> io::Result<()> {
+        for (base, pr) in [
+            ("E::One => 1,", "E::Two => 2,"),
+            ("E::One(a) | E::Two { .. } => a,", "Self::Three(_) => 3,"),
+            ("\"one\" => 1,", "\"two\" => 2,"),
+            ("1 => 1,", "2 | 3 => 2,"),
+        ] {
+            assert_eq!(
+                both_add_arms(base, pr)?,
+                both_add_arms(&format!("{base} {pr}"), "")?,
+                "{base} {pr}"
+            );
+        }
+        for (one, other) in [
+            ("(Ready, _) => 1,", "(_, Cancel) => 2,"),
+            ("E::One(1) => 1,", "E::One(_) => 2,"),
+            ("E::One => 1,", "Self::One => 2,"),
+            ("E::One | E::Two => 1,", "E::Two | E::Three => 2,"),
+            ("E::One => 1,", "_ => 2,"),
+            ("E::One => 1,", "other => 2,"),
+            ("E::One => 1,", "One => 2,"),
+            ("u8::MAX => 1,", "Self::LIMIT => 2,"),
+            ("1 => 1,", "0..=5 => 2,"),
+            ("1 => 1,", "0x1 => 2,"),
+            ("\"a\" => 1,", "\"\\x61\" => 2,"),
+            ("E::One if ready => 1,", "E::Two => 2,"),
+        ] {
+            for [base, pr] in [[one, other], [other, one]] {
+                assert_eq!(both_add_arms(base, pr)?, None, "{base} {pr}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn entries_of_a_listed_file_keep_their_indent_where_rustfmt_leaves_them_alone() -> io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["init", "-q"])
+            .status()?;
+        let with = |added: &str| format!("const L: &[M] = &[\n    M {{ a: 1 }},\n{added}];\n");
+        let merged = merged(
+            dir.path(),
+            [
+                &with("    M { a: 2 },\n"),
+                &with(""),
+                &with("    M { a: 3 },\n"),
+            ],
+            true,
+        )?;
+        assert_eq!(
+            merged.map(|merged| merged.text),
+            Some(with("    M { a: 2 },\n    M { a: 3 },\n"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_arm_both_sides_added_at_two_places_is_left_to_the_session() -> io::Result<()> {
+        assert_eq!(
+            by_name(
+                "fn a() { match b { (1, _) => 1, _ => 0 } }",
+                "fn a() { match b { (_, 2) => 2, (1, _) => 1, _ => 0 } }",
+                "fn a() { match b { (1, _) => 1, (_, 2) => 2, _ => 0 } }",
+            )?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_sentence_of_help_both_sides_added_is_left_to_the_session() -> io::Result<()> {
+        let with = |added: &str| {
+            format!("enum Verb {{ #[command(about = \"It goes. {added}It stops.\")] Go }}")
+        };
+        assert_eq!(
+            by_name(&with(""), &with("One. Two. "), &with("One. Three. "))?,
+            None
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_change_that_is_more_than_an_addition_is_left_to_the_session() -> io::Result<()> {
         for (what, ancestor, base, pr) in [
@@ -653,6 +849,12 @@ fn name(verb: Verb) -> &'static str {
                 "fn a(n: u8) {\n    match n {\n        0 => {}\n        _ => {}\n    }\n}\n",
                 "fn a(n: u8) {\n    match n {\n        0 => {}\n        n if n > 1 => {}\n        _ => {}\n    }\n}\n",
                 "fn a(n: u8) {\n    match n {\n        0 => {}\n        n if n > 2 => {}\n        _ => {}\n    }\n}\n",
+            ),
+            (
+                "arms of a tuple that match one value",
+                "fn a() -> u8 {\n    match (state, event) {\n        (A, B) => 1,\n        _ => 0,\n    }\n}\n",
+                "fn a() -> u8 {\n    match (state, event) {\n        (A, B) => 1,\n        (Ready, _) => 1,\n        _ => 0,\n    }\n}\n",
+                "fn a() -> u8 {\n    match (state, event) {\n        (A, B) => 1,\n        (_, Cancel) => 2,\n        _ => 0,\n    }\n}\n",
             ),
             (
                 "text a program reads",

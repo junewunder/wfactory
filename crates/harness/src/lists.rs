@@ -126,7 +126,7 @@ fn settle_lines(
     if conflicts < fewest_conflicts {
         return Ok(());
     }
-    if let Some(by_lines) = joined(pieces, of_lines)
+    if let Some(by_lines) = joined(pieces)
         && formatted_and_staged(tree, file, sides, &by_lines)?
     {
         return Ok(());
@@ -307,15 +307,11 @@ fn pieces(content: &str, mut count: i32) -> Option<Vec<Piece>> {
     (count == 0).then_some(pieces)
 }
 
-fn joined(pieces: Vec<Piece>, of_lines: bool) -> Option<Rendered> {
+fn joined(pieces: Vec<Piece>) -> Option<Rendered> {
     let mut joined = Rendered {
         text: String::new(),
         unformatted: Vec::new(),
     };
-    let only_additions = pieces.iter().all(|piece| match piece {
-        Piece::Agreed(_) => true,
-        Piece::Conflict { ancestor, .. } => ancestor.is_empty(),
-    });
     let mut pieces = VecDeque::from(pieces);
     while let Some(piece) = pieces.pop_front() {
         let (base, ancestor, pr) = match piece {
@@ -325,18 +321,12 @@ fn joined(pieces: Vec<Piece>, of_lines: bool) -> Option<Rendered> {
             }
             Piece::Conflict { base, ancestor, pr } => (base, ancestor, pr),
         };
-        if let Some(list) = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces) {
-            joined.text.truncate(list.start);
-            joined.text.push_str(&list.rendered.text);
-            joined.unformatted.extend(list.rendered.unformatted);
-            pieces.drain(..list.pieces_used);
-            pieces.push_front(Piece::Agreed(list.rest));
-        } else if of_lines && only_additions {
-            joined.text.push_str(&base);
-            joined.text.push_str(&pr);
-        } else {
-            return None;
-        }
+        let list = merged_names(&joined.text, [&base, &ancestor, &pr], &pieces)?;
+        joined.text.truncate(list.start);
+        joined.text.push_str(&list.rendered.text);
+        joined.unformatted.extend(list.rendered.unformatted);
+        pieces.drain(..list.pieces_used);
+        pieces.push_front(Piece::Agreed(list.rest));
     }
     Some(joined)
 }
@@ -719,6 +709,68 @@ mod tests {
                     is_a_list.then(|| with_worker(merged, "    worker(1);\n    worker(2);\n")),
                 );
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_listed_file_would_run_twice_or_in_another_order_is_left_to_the_session()
+    -> io::Result<()> {
+        let statements = |added: &str| format!("fn f() {{\n    one();\n{added}}}\n");
+        let arms = |added: &str| {
+            format!(
+                "fn f() {{\n    match both {{\n        (A, B) => 1,\n{added}        _ => 0,\n    }}\n}}\n"
+            )
+        };
+        let chain = |added: &str| {
+            format!(
+                "fn f() {{\n    let made = the_first_of_a_long_chain(1)\n        .the_second_of_a_long_chain(2)\n{added}        .the_last_of_a_long_chain(3);\n    last(made);\n}}\n"
+            )
+        };
+        assert_eq!(
+            settled_in(
+                LISTED_WITH_LINES,
+                &chain(""),
+                &chain("        .tool(1)\n"),
+                &chain("        .tool(2)\n"),
+            )?,
+            Some(chain("        .tool(1)\n        .tool(2)\n"))
+        );
+        for (what, ancestor, base, pr) in [
+            (
+                "a call both sides added",
+                statements(""),
+                statements("    tool(1);\n    tool(2);\n"),
+                statements("    tool(1);\n    tool(3);\n"),
+            ),
+            (
+                "a call both sides added within a block",
+                statements("    if ready {\n        two();\n    }\n"),
+                statements(
+                    "    if ready {\n        two();\n        tool(1);\n        tool(2);\n    }\n",
+                ),
+                statements(
+                    "    if ready {\n        two();\n        tool(1);\n        tool(3);\n    }\n",
+                ),
+            ),
+            (
+                "a link of a chain both sides added",
+                chain(""),
+                chain("        .tool(1)\n        .tool(2)\n"),
+                chain("        .tool(1)\n        .tool(3)\n"),
+            ),
+            (
+                "arms that match one value",
+                arms(""),
+                arms("        (Ready, _) => 1,\n"),
+                arms("        (_, Cancel) => 2,\n"),
+            ),
+        ] {
+            assert_eq!(
+                settled_in(LISTED_WITH_LINES, &ancestor, &base, &pr)?,
+                None,
+                "{what}"
+            );
         }
         Ok(())
     }
