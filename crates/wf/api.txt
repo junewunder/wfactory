@@ -2183,6 +2183,7 @@ fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn hook::App::edited_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
+fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
 fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>

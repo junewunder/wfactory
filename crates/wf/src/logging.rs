@@ -10,6 +10,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
+use crate::checkout_files::SurelyFound;
+
 pub const STATE_DIR_NAME: &str = ".wf";
 pub const LOG_FILE: &str = "log.db";
 
@@ -42,6 +44,11 @@ pub fn create_state_dir(dir: &Path) -> anyhow::Result<()> {
 }
 
 pub fn state_dir(flag_or_env: Option<&Path>) -> anyhow::Result<PathBuf> {
+    if flag_or_env.is_none()
+        && let Some(dir) = SurelyFound::here().and_then(|found| found.state_dir())
+    {
+        return Ok(dir);
+    }
     Ok(match flag_or_env {
         Some(dir) => dir.to_path_buf(),
         None => match main_checkout() {
@@ -261,6 +268,10 @@ fn git_lines(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
         .filter(|output| output.status.success())?;
     let text = String::from_utf8(output.stdout).ok()?;
     Some(text.lines().map(str::to_owned).collect())
+}
+
+pub fn toplevel_by_files_or_git() -> Option<PathBuf> {
+    SurelyFound::here().map_or_else(git_toplevel, |found| Some(found.top))
 }
 
 pub fn git_toplevel() -> Option<PathBuf> {

@@ -407,12 +407,7 @@ fn with_40_000_files_a_read_starts_no_git_and_a_call_looks_once_and_opens_only_w
         world.before(ONE, &quiet);
         world.after(ONE, &quiet);
     }
-    let git = world.git_calls();
-    assert!(
-        git.iter()
-            .all(|call| call.contains("rev-parse --show-toplevel")),
-        "{git:?}"
-    );
+    assert_eq!(world.git_calls(), [""; 0]);
 
     let call = shell("t", "make");
     world.before(ONE, &call);
@@ -426,19 +421,94 @@ fn with_40_000_files_a_read_starts_no_git_and_a_call_looks_once_and_opens_only_w
     let looks =
         |calls: &[String], what: &str| calls.iter().filter(|call| call.contains(what)).count();
     let after = world.git_calls();
-    assert_eq!(looks(&before, " status "), 0, "{before:?}");
-    assert_eq!(looks(&before, "diff-tree"), 0, "{before:?}");
+    assert_eq!(before, [""; 0]);
     assert_eq!(looks(&after, " status "), 1, "{after:?}");
     assert_eq!(looks(&after, "diff-tree"), 1, "{after:?}");
-    let others = after
-        .iter()
-        .chain(&before)
-        .filter(|call| !call.contains("rev-parse --show-toplevel"));
-    assert_eq!(others.count(), 2, "{before:?} {after:?}");
+    assert_eq!(after.len(), 2, "{after:?}");
     assert_eq!(world.whose(ONE), its(["many/7/6", "many/9/8", "one"]));
     let looked = world.logged("'together.looked'");
     let last = looked.last().unwrap();
     assert!(last.contains("\"opened\":2"), "{looked:?}");
+}
+
+#[test]
+fn without_a_named_state_directory_a_read_starts_no_git_in_the_main_checkout_or_a_linked_tree() {
+    let world = World::new();
+    sh(
+        &world.repo(),
+        "echo .wf > .git/info/exclude; git worktree add -q ../linked",
+    );
+    for (session, name) in [(ONE, "repo"), (TWO, "linked")] {
+        let folder = world.folder(name);
+        let from_there = |command: &mut Command| {
+            command
+                .env_remove("WF_STATE_DIR")
+                .current_dir(folder.join("sub"));
+        };
+        let hears = |event: &str, mut fields: Value| {
+            fields["cwd"] = json!(folder);
+            world.hook_with(from_there, session, event, &fields);
+        };
+        hears("SessionStart", json!({"source": "startup"}));
+        world.git_calls();
+        for quiet in [
+            shell("t", "ls -la sub | head"),
+            json!({"tool_name": "Read", "tool_input": {"file_path": "one"}, "tool_response": {}}),
+        ] {
+            hears("PreToolUse", quiet.clone());
+            hears("PostToolUse", quiet);
+        }
+        assert_eq!(world.git_calls(), [""; 0], "{name}");
+        let note = world
+            .repo()
+            .join(format!(".wf/together/notes/claude-code.{session}.json"));
+        let note: Value = serde_json::from_slice(&std::fs::read(note).unwrap()).unwrap();
+        assert_eq!(note["read"][0]["file"], json!(folder.join("one")));
+        assert!(!world.folder("linked/.wf").exists());
+    }
+}
+
+#[test]
+fn what_a_command_in_the_background_may_have_changed_is_never_another_sessions_alone() {
+    let world = World::new();
+    world.starts(ONE);
+    world.starts(TWO);
+    let mut asked = shell("b", "make");
+    asked["tool_input"]["run_in_background"] = json!(true);
+    let mut sent_there_later = shell("c", "make");
+    sent_there_later["tool_response"] = json!({"backgroundTaskId": "b1"});
+    let either = format!("{ONE}|{TWO}");
+    for (left_running, file) in [(asked, "one"), (sent_there_later, "two")] {
+        world.before(ONE, &left_running);
+        world.after(ONE, &left_running);
+        world.hook(ONE, "Stop", &json!({"stop_hook_active": false}));
+        world.hook(ONE, "UserPromptSubmit", &json!({"prompt": "go on"}));
+
+        world.runs(TWO, &format!("echo x >> {file}"));
+        assert_eq!(world.whose(TWO)[file], either);
+        assert_eq!(world.whose(ONE)[file], either);
+
+        let alone = format!("made-while-no-call-ran-{file}");
+        sh(&world.repo(), &format!("echo x > {alone}"));
+        world.runs(ONE, "true");
+        assert_eq!(world.whose(ONE)[&alone], "perhaps_its");
+        assert!(!world.whose(TWO).contains_key(&alone));
+
+        world.hook(ONE, "SessionEnd", &json!({}));
+        world.runs(TWO, &format!("echo x >> after-{file}"));
+        assert_eq!(world.whose(TWO)[&format!("after-{file}")], "its");
+    }
+}
+
+#[test]
+fn a_background_command_whose_beginning_was_missed_is_still_one_that_may_run() {
+    let world = World::new();
+    world.starts(ONE);
+    let mut left_running = shell("b", "make");
+    left_running["tool_input"]["run_in_background"] = json!(true);
+    world.after(ONE, &left_running);
+    world.runs(TWO, "echo x >> one");
+    assert_eq!(world.whose(TWO)["one"], format!("{ONE}|{TWO}"));
 }
 
 #[test]

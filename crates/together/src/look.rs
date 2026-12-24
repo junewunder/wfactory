@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::Timestamp;
 use wf::first_look::WorkTree;
-use wf::hook::{Call, Event};
+use wf::hook::{Call, Ended, Event};
 
 use crate::calls::{Calls, NotedCall};
 use crate::command::place_of;
@@ -56,11 +56,11 @@ impl Looker<'_> {
     pub fn after_a_call(
         locked: &Locked<'_>,
         event: &Event,
-        call: &Call,
+        (call, how): (&Call, &Ended),
     ) -> anyhow::Result<Vec<Changed>> {
         let mut calls = Calls::read(locked)?;
         let ended = locked.time_files_get_now()?;
-        let noted = calls.answer(event, call, ended)?;
+        let noted = calls.answer(event, (call, how), ended)?;
         let tree = match noted.and_then(|nth| calls.0.get(nth)) {
             Some(noted) => WorkTree::around(Path::new(&noted.work_tree)),
             None => place_of(event, call).map(|place| place.tree),
@@ -77,7 +77,7 @@ impl Looker<'_> {
             };
             calls.add_one_whose_beginning_was_missed(
                 event,
-                call,
+                (call, how),
                 (tree.top.clone(), only),
                 (after, heads),
                 ended,

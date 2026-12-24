@@ -1,7 +1,7 @@
 mod content;
 mod looked_in;
 mod reached;
-mod work_tree;
+pub(crate) mod work_tree;
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;

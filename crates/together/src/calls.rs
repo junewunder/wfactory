@@ -4,7 +4,7 @@ use machines::Machine;
 use machines::agent_call::{Event as Change, State};
 use os::Process;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use wf::hook::{Call, Event};
+use wf::hook::{Call, Ended, Event};
 
 use crate::command::place_of;
 use crate::git::{Heads, baseline_of};
@@ -77,6 +77,11 @@ impl NotedCall {
     }
 }
 
+fn process_of_the_app() -> Option<(u32, i64)> {
+    let pid = std::env::var(CLAUDE_PROCESS_VAR).ok()?.parse().ok()?;
+    Process::running(pid).map(|process| (process.pid, process.started))
+}
+
 impl Calls {
     pub fn read(locked: &Locked<'_>) -> anyhow::Result<Calls> {
         Ok(locked.read(CALLS)?.unwrap_or_default())
@@ -102,15 +107,11 @@ impl Calls {
             Some(_) => Some(Vec::new()),
             None => index::gone(&place.tree, baseline_of(&locked, &place.tree)?.as_ref())?,
         };
-        let process = std::env::var(CLAUDE_PROCESS_VAR)
-            .ok()
-            .and_then(|pid| pid.parse().ok())
-            .and_then(Process::running);
         calls.0.push(NotedCall {
             id: call.id.clone(),
             session: Session::of(event),
             subagent: event.subagent.clone(),
-            process: process.map(|process| (process.pid, process.started)),
+            process: process_of_the_app(),
             heads_before: Heads::of(&place.tree)?,
             work_tree: place.tree.top,
             only: place.only.map(AnyPath),
@@ -122,12 +123,22 @@ impl Calls {
         calls.write(&locked)
     }
 
-    pub fn answer(&mut self, event: &Event, call: &Call, at: i64) -> anyhow::Result<Option<usize>> {
+    pub fn answer(
+        &mut self,
+        event: &Event,
+        (call, ended): (&Call, &Ended),
+        at: i64,
+    ) -> anyhow::Result<Option<usize>> {
         let found = self.0.iter().rposition(|noted| {
-            noted.is_of(event) && noted.id == call.id && !noted.state.is_final()
+            noted.is_of(event) && noted.id == call.id && noted.state.awaits_its_answer()
         });
         if let Some(noted) = found.and_then(|nth| self.0.get_mut(nth)) {
-            noted.moves(Change::Answer, at)?;
+            let answered = if event.app.leaves_its_command_running(call, ended) {
+                Change::LeaveRunning
+            } else {
+                Change::Answer
+            };
+            noted.moves(answered, at)?;
         }
         Ok(found)
     }
@@ -135,7 +146,7 @@ impl Calls {
     pub fn add_one_whose_beginning_was_missed(
         &mut self,
         event: &Event,
-        call: &Call,
+        (call, ended): (&Call, &Ended),
         (work_tree, only): (String, Option<PathBuf>),
         (after, heads_before): (i64, Heads),
         at: i64,
@@ -144,7 +155,7 @@ impl Calls {
             id: call.id.clone(),
             session: Session::of(event),
             subagent: event.subagent.clone(),
-            process: None,
+            process: process_of_the_app(),
             work_tree,
             only: only.map(AnyPath),
             state: State::INITIAL,
@@ -153,7 +164,12 @@ impl Calls {
             gone_before: None,
             heads_before,
         };
-        noted.moves(Change::GiveUp, at)?;
+        let in_doubt = if event.app.leaves_its_command_running(call, ended) {
+            Change::LeaveRunning
+        } else {
+            Change::GiveUp
+        };
+        noted.moves(in_doubt, at)?;
         self.0.push(noted);
         Ok(())
     }

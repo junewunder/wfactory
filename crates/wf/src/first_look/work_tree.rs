@@ -75,7 +75,7 @@ fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|there| there.is_dir())
 }
 
-fn git_folder_of(top: &Path) -> Option<PathBuf> {
+pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
     let git = top.join(GIT);
     if git.is_dir() {
         return Some(git);
@@ -84,7 +84,7 @@ fn git_folder_of(top: &Path) -> Option<PathBuf> {
     Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
 }
 
-fn repository_of(top: &Path) -> Option<PathBuf> {
+pub(crate) fn repository_of(top: &Path) -> Option<PathBuf> {
     let own = git_folder_of(top)?;
     let shared = std::fs::read_to_string(own.join(SHARED_WITH))
         .map_or_else(|_| own.clone(), |shared| own.join(shared.trim()));

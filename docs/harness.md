@@ -405,7 +405,9 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      So ask its note instead of running git again: a guard or the stop message through `together::Notes::of`, and a handler that answers after a tool call through `together::changed_by_this_call`, since all handlers run at once and the note may not be written yet.
      A file is `Its` when only that session's calls ran when it changed, and `OneOf` when another session's call in the same checkout ran then too.
      It is `PerhapsIts` when the call was refused, interrupted or followed by another before it answered, when its beginning was not heard, or when a file vanished and nothing tells whether that was before the call.
-     A change no call was running for, such as one by a person's editor or by a process a call left in the background, is in no note.
+     A command sent to the background counts as running until its session or the app's process ends, since nothing tells when it is over: a change made meanwhile is `PerhapsIts` for that session, or `OneOf` when another session's call ran then too.
+     A process that a command detaches itself, as with `&`, cannot be seen: what it changes later is noted as another session's own when that session's call is running, and is otherwise in no note.
+     A change no call was running for, such as one by a person's editor, is in no note.
      A file is also kept with its content, as a SHA-256 that `together::content_of` makes for comparing.
      A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
      A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.

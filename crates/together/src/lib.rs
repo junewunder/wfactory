@@ -52,7 +52,9 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
             changed_by_this_call(event, hand)?;
         }
         Moment::PromptSent { .. } | Moment::Stops { .. } => {
-            Calls::give_up_those_of(&folder, &session, |call| call.subagent.is_none())?;
+            Calls::give_up_those_of(&folder, &session, |call| {
+                call.subagent.is_none() && call.state.awaits_its_answer()
+            })?;
         }
         Moment::SessionEnds => Calls::give_up_those_of(&folder, &session, |_| true)?,
         Moment::BeforeTool(_) => {}
@@ -99,7 +101,7 @@ fn after<S>(
     if !may_change {
         return Ok(Vec::new());
     }
-    Looker::after_a_call(&locked, event, call)
+    Looker::after_a_call(&locked, event, (call, ended))
 }
 
 fn is_of_a_lane(event: &Event) -> bool {

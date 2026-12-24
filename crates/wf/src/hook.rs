@@ -114,6 +114,12 @@ impl App {
         }
     }
 
+    pub fn leaves_its_command_running(self, call: &Call, ended: &Ended) -> bool {
+        match self {
+            App::ClaudeCode => claude_code::leaves_its_command_running(call, ended),
+        }
+    }
+
     pub fn edited_file(self, call: &Call) -> Option<&Path> {
         match self {
             App::ClaudeCode => claude_code::edited_file(call),
