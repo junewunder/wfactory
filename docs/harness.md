@@ -25,6 +25,10 @@ The person the factory works for is its **owner**.
   A unit can land through a GitHub pull request instead.
   A **stack lander** lands such pull requests together: it merges the finished ones onto the branch, gates the stack once and pushes it.
   It leaves out one that conflicts, unless the resolvers named with `Factory::stack_lander_resolves_with` settle every conflicted file.
+  A file a command writes from the others, such as a listing, is named with `Resolver::writes_again`: a lane or stack lander that merges writes it again in the merge commit, whether or not it conflicted.
+  A pull request whose command fails is left out of the stack with the reason.
+  If it merges without a conflict and the command fails on the branch's tip too, the gate judges that merge alone, so a failure sends it back to its lane.
+  A command that could not start, timed out or was killed says nothing about the work: the pull request is left out and tried again in the next round.
 - **Job**: any detached process the harness starts and finds again by name: a session, a check, a build.
 
 A session reaches the harness in one of two ways, through the same server, `<factory> mcp`:
@@ -114,6 +118,28 @@ Everything it promises nothing about is the factory's own Rust.
   If it cannot fetch such a tip, nothing lands that round and it tries again.
   If the remote says it no longer has the tip, commits known only through that tip go unseen.
   A commit a session itself rebased has a new id, so wf does not see it.
+- `tracker undo ID --note WHY` takes what one landed unit changed out of the branch by a new unit, checked and landed like any other.
+  wf makes the revert only when every commit from where the unit's landed work begins to where it ends is recorded as that unit's own: by its landing, its push, or a hand-off whose base is directly below it.
+  A squashed pull request is one such commit.
+  Otherwise it makes none: a commit nobody recorded, one another unit recorded, or a merge commit.
+  It makes none either for a unit that began on a commit the branch did not hold when its first work tree was made, nor for the unit whose work that commit holds.
+  Where a unit began decides that, not who made each commit, so it covers work wf committed when an attempt ended.
+  A unit made by `tracker undo` begins on wf's own revert and is left out of that rule.
+  It makes none for a unit that merged or picked another unit's open work either, whatever message or commit the work ended up in.
+  wf sees that by its content: a commit another unit recorded would merge as wholly new onto the branch below the landed work, and no longer does above it.
+  Work of another unit that conflicts with what landed counts too, as does a commit that git no longer has, when its unit was open while this one was worked.
+  Work that a session wrote anew in other files or other words is not seen.
+  A copy of a recorded commit with the same author, time and message counts as that commit, both another unit's and this unit's own, which can only withhold a revert.
+  So wf makes no revert when something else brought one of this unit's commits, or a copy, to the branch, when what landed is less than the whole change it was made from, or when git no longer has a commit the unit recorded.
+  It makes none either when the branch below the unit's landed work already held some of what the unit had recorded, or conflicts with it.
+  The body then names the commits wf is sure of and those it is not, each with why, and the new unit starts from the branch.
+  The commit a session ended on counts as its unit's work, which can only withhold a revert, so a unit of several sessions that lands without a squash gets none.
+  A session's commits below that one are not recorded.
+  Where the revert conflicts, none is made either, and the body names the files.
+  Name the kind for such units with `Factory::undoes_with`, and give it a program that works from the unit's body and lets a session change nothing.
+  A program made for a GitHub issue would read the issue and build the change again, so the factory refuses such a kind.
+  A factory that names no kind, as this repo's does, gets the revert on a ref and no unit.
+  wf knows only the units in its own store, so a later change another machine's lanes landed on the same files is not named.
 - A check runs once on the same files for a unit.
   The check step takes a pass of the same check and command on the candidate's commit, or a session's `run_check` pass whose work tree, with ignored files left out as a commit leaves them, was the commit's tree both when the run started and when the session saw it pass, under a time limit and memory cap no looser than the gate's.
   wf reads the tree only at those two moments, so a file changed and changed back while the check ran goes unseen.
