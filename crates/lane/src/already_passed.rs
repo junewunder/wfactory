@@ -112,6 +112,24 @@ impl VerdictsOnFiles {
         })
         .and_then(|pass| pass.job)
     }
+
+    fn known_to_the_stack_lander(self, by: StackGate) -> Option<Known> {
+        let failure = self.last_failed_at().map(|at| Known {
+            passed: false,
+            by,
+            job: None,
+            at,
+        });
+        let units_pass = self
+            .newest_pass(|verdict| verdict.run.unit.is_some())
+            .map(|run| Known {
+                passed: true,
+                by,
+                job: run.job,
+                at: run.at,
+            });
+        units_pass.or(failure)
+    }
 }
 
 pub(crate) fn already_passed(
@@ -192,28 +210,13 @@ fn latest_known<'c>(
     asked: &ToGate<'_>,
     since: Option<Timestamp>,
 ) -> Result<Option<Known>, Error> {
-    let mut verdicts = Vec::new();
+    let mut of_units = Vec::new();
     let mut gate = None;
     for check in checks {
         gate.get_or_insert(check);
-        verdicts.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
+        of_units.extend(VerdictsOnFiles::of(store, check, asked.files)?.0);
     }
-    let verdicts = VerdictsOnFiles(verdicts);
-    let failed = verdicts.last_failed_at().map(|at| Known {
-        passed: false,
-        by,
-        job: None,
-        at,
-    });
-    let of_units = verdicts
-        .newest_pass(|verdict| verdict.run.unit.is_some())
-        .map(|pass| Known {
-            passed: true,
-            by,
-            job: pass.job,
-            at: pass.at,
-        })
-        .or(failed);
+    let of_units = VerdictsOnFiles(of_units).known_to_the_stack_lander(by);
     let branch_alone = asked.pull_requests.is_empty();
     let unit_passed = of_units.as_ref().is_some_and(|known| known.passed);
     let Some(gate) = gate.filter(|_| branch_alone || unit_passed) else {

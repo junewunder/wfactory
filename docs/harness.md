@@ -110,8 +110,8 @@ Everything it promises nothing about is the factory's own Rust.
   With it, a pass counts only when its job started after wf first saw what the command prints now.
   wf runs the command as each round starts, even one with nothing to land, and again before each check.
   When a stack fails and wf asks whether the branch passes by itself, the latest pass or fail on exactly the branch's files answers without a job if it is a pass: of the full check, or of the quick one when that is what is asked.
-  An earlier stack's check counts there too, and the log line, `stack_lander.gated` or `stack_lander.branch_passed_before`, names the job and the check it relied on.
-  Without such a command, or when it fails, a restarted stack lander checks the branch again.
+  An earlier stack's check counts there too, an owner's session's only when it failed, and the `stack_lander.gated` line names the job and the check it relied on.
+  Without such a command, or when it fails, a restarted stack lander checks the branch again, and a running one goes only by its own checks: it takes a commit it passed as passing until it fails that commit itself, and the `stack_lander.branch_passed_before` line names the job and the check.
   An earlier pass never answers whether the check can run on this machine now.
   A pull request that fails twice alone on the branch goes back to its unit with the output, and that unit fixes it with the branch merged in.
   `Factory::stack_lander_quick_check` names a second, quicker check that a stack passes before that one starts, such as the lints and the compiler.
@@ -124,7 +124,7 @@ Everything it promises nothing about is the factory's own Rust.
   One is withdrawn when its branch was rewritten, when it was closed or turned into a draft, or when a status or a review speaks against the head that was checked.
   The changes below it are then the next stack, and `stack_lander.started_over` names it and why.
   When the quick check passed on the same files earlier in that stack lander's life, the full check gets their git tree in `WF_QUICK_CHECK_PASSED_ON`, and may leave out what the quick one ran.
-  wf cannot see whether the toolchain or the check itself changed in between: a check that leaves something out has to find that out.
+  With `Factory::stack_lander_toolchain` a quick pass is forgotten once the toolchain changes; without it wf cannot see that, and it never sees that the check itself changed: a check that leaves something out has to find that out.
   This repo's quick check is `cargo xtask quick`.
   When the check gives no verdict on a stack of several, the stack stays whole and is checked again after `--idle`.
   When that gives no verdict either, the branch is checked by itself, and the stack is split only if the branch gets a verdict.
