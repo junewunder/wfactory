@@ -31,6 +31,8 @@ pub enum WhyNotSure {
     LostFromTheCheckout,
     OutOfLine,
     BelowPullRequest(u64),
+    BeganOffTheBranch,
+    AnotherUnitBeganOnIt(UnitId),
 }
 
 impl Display for WhyNotSure {
@@ -79,6 +81,14 @@ impl Display for WhyNotSure {
             WhyNotSure::BelowPullRequest(number) => write!(
                 f,
                 "it is directly below what landed by pull request #{number}, and nothing shows that the pull request landed as one commit, so it may have brought this one too"
+            ),
+            WhyNotSure::BeganOffTheBranch => write!(
+                f,
+                "this unit began on it when the branch did not hold it, so what landed may hold work that is not this unit's"
+            ),
+            WhyNotSure::AnotherUnitBeganOnIt(other) => write!(
+                f,
+                "unit {other} began on it when the branch did not hold it, and it holds work of this unit, so unit {other} may have brought some of that to the branch"
             ),
         }
     }

@@ -327,7 +327,7 @@ impl Landings<'_> {
         self.git.run(self.root, &asked)
     }
 
-    fn one(&self, commit: &str) -> Result<Option<Commit>, ToolError> {
+    pub(crate) fn one(&self, commit: &str) -> Result<Option<Commit>, ToolError> {
         Ok(self.log(&["--no-walk", commit])?.pop())
     }
 
@@ -379,6 +379,27 @@ impl Landings<'_> {
             .git
             .run(self.root, &["rev-list", after, &format!("^{before}")])?;
         Ok(listed.lines().map(str::to_owned).collect())
+    }
+
+    pub(crate) fn on_the_way(
+        &self,
+        before: &str,
+        after: &str,
+    ) -> Result<HashSet<String>, ToolError> {
+        let not_before = format!("^{before}");
+        let asked = ["rev-list", "--ancestry-path", after, &not_before];
+        let listed = self.git.run(self.root, &asked)?;
+        Ok(listed.lines().map(str::to_owned).collect())
+    }
+
+    pub(crate) fn forks_of(&self, one: &str, other: &str) -> Result<Vec<String>, ToolError> {
+        let args = ["merge-base", "--all", one, other];
+        let ran = self.git.ran(self.root, &args)?;
+        match ran.code {
+            Some(0) => Ok(ran.stdout.lines().map(str::to_owned).collect()),
+            Some(1) => Ok(Vec::new()),
+            _ => Err(failed(self.root, &args, &ran)),
+        }
     }
 
     pub(crate) fn files(&self, before: &str, after: &str) -> Result<BTreeSet<String>, ToolError> {

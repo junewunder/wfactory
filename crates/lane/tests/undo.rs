@@ -407,6 +407,7 @@ fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_gets_no_revert() {
         assert_eq!(undone.commits.len(), 1, "{undone:?}");
         let mut expected = vec![recorded_by(lower)];
         expected.extend(moved.then(|| built_on(lower)));
+        expected.push(WhyNotSure::BeganOffTheBranch);
         assert_eq!(whys(&undone), expected);
         let open = undo(&harness, lower).unwrap_err();
         assert!(matches!(open, NotUndone::NotLanded { .. }), "{open}");
@@ -414,7 +415,10 @@ fn a_unit_pushed_with_the_unlanded_candidate_it_started_from_gets_no_revert() {
         assert_eq!(landed.outcome_name(), "landed", "{landed:?}");
         assert_eq!(
             whys(&withheld(&harness, lower)),
-            [WhyNotSure::NotBroughtByItsLanding],
+            [
+                WhyNotSure::NotBroughtByItsLanding,
+                WhyNotSure::AnotherUnitBeganOnIt(upper)
+            ],
             "moved: {moved}"
         );
     }
@@ -436,7 +440,7 @@ fn a_unit_that_lands_more_after_another_landed_a_copy_of_its_refused_candidate_g
     });
     add_from(&harness, "build on it", &candidate);
     let plan = SessionPlan::writes("upper.txt", "upper");
-    runs(&harness, one_session, &[plan]);
+    let upper = runs(&harness, one_session, &[plan]);
     tracker(&|tracker| {
         tracker.unpark(lower, "its turn", now).unwrap();
     });
@@ -450,7 +454,8 @@ fn a_unit_that_lands_more_after_another_landed_a_copy_of_its_refused_candidate_g
         whys(&undone),
         [
             WhyNotSure::DidNotLandWhole,
-            WhyNotSure::NotBroughtByItsLanding
+            WhyNotSure::NotBroughtByItsLanding,
+            WhyNotSure::AnotherUnitBeganOnIt(upper)
         ]
     );
 }
@@ -527,18 +532,17 @@ fn a_unit_that_melted_another_ones_candidate_into_its_own_commit_gets_no_revert(
     let harness = world();
     let (lower, candidate) = handed_off(&harness, "lower.txt");
     add_from(&harness, "melt it in", &candidate);
-    let melted = SessionPlan {
-        git_first: vec![
-            ["reset", "-q", "--soft", "HEAD~1"]
-                .map(String::from)
-                .to_vec(),
-        ],
-        ..SessionPlan::writes("upper.txt", "upper")
-    };
-    let upper = runs(&harness, one_session, &[melted]);
+    let upper = runs(
+        &harness,
+        one_session,
+        &[melts_what_it_began_on("upper.txt")],
+    );
     let undone = withheld(&harness, upper);
     assert_eq!(undone.commits.len(), 1, "{undone:?}");
-    assert_eq!(whys(&undone), [built_on(lower)]);
+    assert_eq!(
+        whys(&undone),
+        [built_on(lower), WhyNotSure::BeganOffTheBranch]
+    );
 }
 
 #[test]
@@ -650,7 +654,10 @@ fn work_an_earlier_session_left_and_another_unit_landed_withholds_the_revert_of_
                 says_done()
             };
             let taker = runs(&harness, one_session, &[plan]);
-            assert_eq!(whys(&withheld(&harness, taker)), [recorded_by(left)]);
+            assert_eq!(
+                whys(&withheld(&harness, taker)),
+                [recorded_by(left), WhyNotSure::BeganOffTheBranch]
+            );
             takes_its_turn(&harness, left, SessionPlan::writes("two.txt", "2"));
             let undone = withheld(&harness, left);
             assert_eq!(undone.commits.len(), 1, "{undone:?}");
@@ -659,7 +666,10 @@ fn work_an_earlier_session_left_and_another_unit_landed_withholds_the_revert_of_
             } else {
                 recorded_by(taker)
             };
-            assert_eq!(whys(&undone), [why]);
+            assert_eq!(
+                whys(&undone),
+                [why, WhyNotSure::AnotherUnitBeganOnIt(taker)]
+            );
         }
     }
 }
@@ -687,6 +697,164 @@ fn a_session_that_changed_nothing_claims_no_commit_it_found() {
     assert_eq!(files_once_undone(&harness, first), ["before.txt"]);
     takes_its_turn(&harness, idle, SessionPlan::writes("two.txt", "2"));
     assert_eq!(files_once_undone(&harness, idle), ["before.txt", "one.txt"]);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum KeptBy {
+    Tidy,
+    TheNextAttempt,
+    TheEndOfItsProgram,
+}
+
+fn stops_with_work_left(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    let workspace = cx.workspace()?;
+    std::fs::write(workspace.path.join("one.txt"), "1").unwrap();
+    Ok(Outcome::HandedBack {
+        why: String::from("it stopped halfway"),
+    })
+}
+
+fn only_takes_its_tree(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    cx.workspace()?;
+    Ok(Outcome::HandedBack {
+        why: String::from("not now"),
+    })
+}
+
+fn hands_back(harness: &Harness, program: lane::Program) {
+    let claim = harness.claim_next("lane");
+    let mut store = harness.store();
+    let settled = lane::run(
+        &mut harness.setup(&mut store, &harness.worker),
+        program,
+        &claim,
+    );
+    assert!(
+        matches!(settled.ended, Ok(Outcome::HandedBack { .. })),
+        "{settled:?}"
+    );
+}
+
+fn left_with_no_session(harness: &Harness, kept_by: KeptBy) -> (UnitId, String) {
+    let id = add(harness, "write two files");
+    if kept_by == KeptBy::TheEndOfItsProgram {
+        hands_back(harness, stops_with_work_left);
+    } else {
+        let lapsed = harness.claim_next("lane");
+        let mut store = harness.store();
+        let tree = {
+            let mut setup = harness.setup(&mut store, &harness.worker);
+            Cx::new(&mut setup, &lapsed).workspace().unwrap().path
+        };
+        std::fs::write(tree.join("one.txt"), "1").unwrap();
+        harness.clock.advance(SignedDuration::from_mins(31));
+        harness.expire();
+        if kept_by == KeptBy::Tidy {
+            lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap();
+        } else {
+            hands_back(harness, only_takes_its_tree);
+        }
+    }
+    Tracker::new(&mut harness.store())
+        .park(id, "another goes first", harness.clock.now())
+        .unwrap();
+    let work = git(&harness.root, &["rev-parse", &harness.branch(id.0)]);
+    assert_eq!(files_at(&harness.root, &work), ["one.txt"], "{kept_by:?}");
+    (id, work)
+}
+
+fn melts_what_it_began_on(file: &str) -> SessionPlan {
+    SessionPlan {
+        git_first: vec![
+            ["reset", "-q", "--soft", "HEAD~1"]
+                .map(String::from)
+                .to_vec(),
+        ],
+        ..SessionPlan::writes(file, file)
+    }
+}
+
+#[test]
+fn neither_a_unit_begun_on_work_wf_kept_for_another_nor_that_other_unit_gets_a_revert() {
+    for kept_by in [
+        KeptBy::Tidy,
+        KeptBy::TheNextAttempt,
+        KeptBy::TheEndOfItsProgram,
+    ] {
+        for melts in [false, true] {
+            let harness = world();
+            let (left, work) = left_with_no_session(&harness, kept_by);
+            add_from(&harness, "land what it left", &work);
+            let plan = if melts {
+                melts_what_it_began_on("upper.txt")
+            } else {
+                SessionPlan::writes("upper.txt", "upper")
+            };
+            let taker = runs(&harness, one_session, &[plan]);
+            let began = whys(&withheld(&harness, taker));
+            assert!(
+                began.contains(&WhyNotSure::BeganOffTheBranch),
+                "{kept_by:?}, melts: {melts}: {began:?}"
+            );
+            takes_its_turn(&harness, left, SessionPlan::writes("two.txt", "2"));
+            let undone = withheld(&harness, left);
+            let began = undone.not_sure.last().unwrap();
+            assert_eq!(
+                began.why,
+                WhyNotSure::AnotherUnitBeganOnIt(taker),
+                "{kept_by:?}, melts: {melts}"
+            );
+            let (named, _) = began.commit.split_once(' ').unwrap();
+            assert!(work.starts_with(named), "{began:?}");
+        }
+    }
+}
+
+#[test]
+fn a_unit_begun_off_the_branch_withholds_no_revert_of_a_unit_it_took_nothing_from() {
+    let harness = world();
+    add(&harness, "write two files");
+    let early = left_by_a_session(&harness, says_done());
+    let (_, work) = left_with_no_session(&harness, KeptBy::Tidy);
+    add_from(&harness, "land what it left", &work);
+    runs(
+        &harness,
+        one_session,
+        &[SessionPlan::writes("upper.txt", "upper")],
+    );
+    let moves_up = SessionPlan {
+        git_first: vec![
+            ["fetch", "-q", "origin"].map(String::from).to_vec(),
+            ["rebase", "-q", "origin/main"].map(String::from).to_vec(),
+        ],
+        ..SessionPlan::writes("early.txt", "early")
+    };
+    takes_its_turn(&harness, early, moves_up);
+    harness.clock.advance(EVERY);
+    let late = landed(&harness, "late.txt");
+    assert_eq!(
+        files_once_undone(&harness, early),
+        ["late.txt", "one.txt", "upper.txt"]
+    );
+    assert_eq!(
+        files_once_undone(&harness, late),
+        ["early.txt", "one.txt", "upper.txt"]
+    );
+}
+
+#[test]
+fn an_undo_that_landed_from_the_revert_wf_made_is_undone_in_turn() {
+    let harness = world();
+    let first = landed(&harness, "one.txt");
+    landed(&harness, "two.txt");
+    let Revert::Made { commit, .. } = undo(&harness, first).unwrap().revert else {
+        panic!("nothing conflicts");
+    };
+    let Ensured::Added(id) = add_undo(&harness, first, Some(&commit)) else {
+        panic!("nothing undid it yet");
+    };
+    runs(&harness, one_session, &[says_done()]);
+    assert_eq!(files_once_undone(&harness, id), ["one.txt", "two.txt"]);
 }
 
 fn lands_twice(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {

@@ -158,9 +158,12 @@ pub fn undo(
         unit: unit.id,
         commit: newest.commit.clone(),
     };
-    let change = landings
+    let mut change = landings
         .change_of(&landed, &records, &tip)?
         .ok_or_else(nothing_of_its_own)?;
+    change
+        .not_sure
+        .extend(landings.begun_off_the_branch(&records, &all)?);
     let landed: Vec<String> = if landed.is_empty() {
         vec![newest.commit.clone()]
     } else {
