@@ -1,6 +1,6 @@
-use lane::OwnerQuestion;
+use lane::{ASK_OWNER_TOOL, OwnerQuestion};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracker::QuestionOption;
 
 use super::{NEEDS_A_UNIT, Served, Server};
@@ -56,4 +56,44 @@ impl Server<'_> {
             Err(error) => Answer::refused(error.to_string()),
         }
     }
+}
+
+pub(super) fn ask_owner_tool() -> Value {
+    json!({
+        "name": ASK_OWNER_TOOL,
+        "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "The question, in one line the owner can answer without reading the code"
+                },
+                "detail": {
+                    "type": "string",
+                    "description": "What the owner needs to know to answer: what you found, and what each answer would mean for the work"
+                },
+                "options": {
+                    "type": "array",
+                    "description": "The choices, none or at least two; with none, the owner answers in words",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "key": { "type": "string", "description": "A short key in lowercase letters, digits and dashes" },
+                            "label": { "type": "string", "description": "The choice in a few words" },
+                            "changes": { "type": "string", "description": "What choosing it changes in the work" }
+                        },
+                        "required": ["key", "label", "changes"],
+                        "additionalProperties": false
+                    }
+                },
+                "default": {
+                    "type": "string",
+                    "description": "The key of the option you would pick"
+                }
+            },
+            "required": ["question"],
+            "additionalProperties": false
+        }
+    })
 }

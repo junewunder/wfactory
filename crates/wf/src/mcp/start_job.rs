@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use lane::{DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT, START_JOB_TOOL, SessionScope, Submitter};
+use lane::{
+    DEFAULT_CHECK_WAIT, JOB_TOOL, MAX_CHECK_WAIT, OwnerScope, START_JOB_TOOL, SessionScope,
+    Submitter,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -201,11 +204,7 @@ pub(super) fn listed_runs(runs: &[lane::Run]) -> String {
         .join("; ")
 }
 
-pub(super) fn start_job_tool(
-    description: String,
-    names: Vec<&str>,
-    targets: &[JobTarget],
-) -> Value {
+fn start_job_tool(description: String, names: Vec<&str>, targets: &[JobTarget]) -> Value {
     let offered: Vec<JobTarget> = targets
         .iter()
         .filter(|target| names.contains(&target.job.as_str()))
@@ -218,7 +217,7 @@ pub(super) fn start_job_tool(
     )
 }
 
-pub(super) fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Value {
+fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Value {
     let mut tool = json!({
         "name": START_JOB_TOOL,
         "description": description,
@@ -242,7 +241,7 @@ pub(super) fn named_job_tool(description: String, name: Value, targets: &[JobTar
     tool
 }
 
-pub(super) fn job_tool(description: &str) -> Value {
+fn job_tool(description: &str) -> Value {
     json!({
         "name": JOB_TOOL,
         "description": description,
@@ -265,6 +264,54 @@ pub(super) fn job_tool(description: &str) -> Value {
             "additionalProperties": false
         }
     })
+}
+
+pub(super) fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
+    let own_jobs = match scope.may_start.as_slice() {
+        [] => String::new(),
+        runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
+    };
+    named_job_tool(
+        format!(
+            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
+        ),
+        json!({ "type": "string", "description": "Which job to start" }),
+        targets,
+    )
+}
+
+pub(super) fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
+    start_job_tool(
+        format!(
+            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
+            listed_runs(&scope.may_start)
+        ),
+        scope.job_names(),
+        targets,
+    )
+}
+
+pub(super) fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
+    start_job_tool(
+        format!(
+            "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
+            listed_runs(&scope.ask.may_start)
+        ),
+        scope.job_names(),
+        targets,
+    )
+}
+
+pub(super) fn lanes_job_tool() -> Value {
+    job_tool(
+        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
+    )
+}
+
+pub(super) fn owners_job_tool() -> Value {
+    job_tool(
+        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
+    )
 }
 
 #[cfg(test)]

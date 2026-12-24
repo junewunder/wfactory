@@ -30,10 +30,17 @@ use serde_json::{Value, json};
 use store::Store;
 use tracker::ServerWas;
 
+use self::ask_owner::ask_owner_tool;
 use self::factory_tool::factory_tool_json;
+use self::github_read::github_read_tool;
+use self::hand_over::hand_over_tool;
 use self::past_answers::past_answers_tool;
-use self::run_check::{owner_checks_words, run_check_tool, unit_checks_words};
-use self::start_job::{job_tool, listed_runs, named_job_tool, offers_jobs, start_job_tool};
+use self::read_inputs::{lanes_read_inputs_tool, taking_read_inputs_tool};
+use self::run_check::{lanes_run_check_tool, owners_run_check_tool, taking_run_check_tool};
+use self::start_job::{
+    lanes_job_tool, lanes_start_job_tool, offers_jobs, owners_job_tool, owners_start_job_tool,
+    taking_start_job_tool,
+};
 use crate::new_tests::Proving;
 use crate::owner_take::{owners_submit_tool, take_tool};
 
@@ -271,32 +278,9 @@ impl Server<'_> {
             tools.push(crate::verified::tool());
         }
         if self.offers(HAND_OVER_TOOL) {
-            tools.push(json!({
-                "name": HAND_OVER_TOOL,
-                "description": "Hand an open pull request to the stack lander, instead of merging it. It merges the pull request with the others that wait, checks them together and lands them, so run no full check first. Push every commit before the call: a later push does not land until it is handed over again. The answer says when no stack lander runs. If the pull request conflicts or fails the check, a comment on it says why, and no unit fixes it.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "number": {"type": "integer", "minimum": 1, "description": "The pull request's number"}
-                    },
-                    "required": ["number"],
-                    "additionalProperties": false
-                }
-            }));
+            tools.push(hand_over_tool());
         }
-        tools.push(json!({
-            "name": GITHUB_READ_TOOL,
-            "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["issue", "pr", "job"]},
-                    "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number, or Actions job ID"}
-                },
-                "required": ["kind", "number"],
-                "additionalProperties": false
-            }
-        }));
+        tools.push(github_read_tool());
         tools
     }
 
@@ -306,172 +290,42 @@ impl Server<'_> {
         }
         let mut tools = vec![past_answers_tool()];
         if !owner.scope.may_run.is_empty() {
-            tools.push(run_check_tool(
-                &format!(
-                    "Run a named check on this checkout as it stands. {}",
-                    owner_checks_words(&owner.scope)
-                ),
-                Some(owner.scope.check_names()),
-            ));
+            tools.push(owners_run_check_tool(&owner.scope));
         }
         if !owner.scope.may_start.is_empty() {
-            tools.push(start_job_tool(
-                format!(
-                    "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
-                    listed_runs(&owner.scope.may_start)
-                ),
-                owner.scope.job_names(),
-                self.job_targets,
-            ));
-            tools.push(job_tool(
-                "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
-            ));
+            tools.push(owners_start_job_tool(&owner.scope, self.job_targets));
+            tools.push(owners_job_tool());
         }
         tools
     }
 
     fn taking_tools(&self, owner: &OwnerSession) -> Vec<Value> {
-        let own_jobs = match owner.scope.may_start.as_slice() {
-            [] => String::new(),
-            runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
-        };
-        let own_checks = match owner.scope.may_run.as_slice() {
-            [] => String::new(),
-            _ => format!(
-                " While this session holds no unit, it runs a check on this checkout as it stands. {}",
-                owner_checks_words(&owner.scope)
-            ),
-        };
         vec![
             take_tool(),
             owners_submit_tool(),
-            run_check_tool(
-                &format!(
-                    "{}{own_checks}",
-                    unit_checks_words("Use the check name from the prompt after take.")
-                ),
-                None,
-            ),
-            json!({
-                "name": READ_INPUTS_TOOL,
-                "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
-            }),
+            taking_run_check_tool(&owner.scope),
+            taking_read_inputs_tool(),
             past_answers_tool(),
-            named_job_tool(
-                format!(
-                    "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
-                ),
-                json!({ "type": "string", "description": "Which job to start" }),
-                self.job_targets,
-            ),
-            job_tool(
-                "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
-            ),
+            taking_start_job_tool(&owner.scope, self.job_targets),
+            owners_job_tool(),
         ]
     }
 
     fn lane_tools(&self, scope: &SessionScope) -> Vec<Value> {
         let mut tools = vec![self.submit_tool(scope)];
-        let checks = &scope.ask.may_run;
-        if !checks.is_empty() {
-            let listed: Vec<String> = checks
-                .iter()
-                .map(|check| {
-                    let builds = check
-                        .keyed
-                        .as_ref()
-                        .map(lane::Keyed::used_names)
-                        .unwrap_or_default();
-                    let uses = if builds.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            ", using the builds {}, which are built first where missing and kept for the gate",
-                            builds.join(", ")
-                        )
-                    };
-                    format!(
-                        "{}: `{}`, limit {:#}{uses}",
-                        check.name,
-                        lane::shell_join(&check.command),
-                        check.time_limit
-                    )
-                })
-                .collect();
-            tools.push(run_check_tool(
-                &unit_checks_words(&format!("Checks: {}.", listed.join("; "))),
-                Some(scope.check_names()),
-            ));
+        if !scope.ask.may_run.is_empty() {
+            tools.push(lanes_run_check_tool(scope));
         }
         if !scope.ask.read_first.is_empty() {
-            let names: Vec<String> = scope
-                .ask
-                .read_first
-                .iter()
-                .map(|gathered| gathered.relative_path().display().to_string())
-                .collect();
-            tools.push(json!({
-                "name": READ_INPUTS_TOOL,
-                "description": format!(
-                    "Return every input the harness gathered for this unit before the session started, in one call: {}.",
-                    names.join(", ")
-                ),
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
-            }));
+            tools.push(lanes_read_inputs_tool(scope));
         }
         if scope.submitter == Submitter::Session {
             tools.push(past_answers_tool());
-            tools.push(json!({
-                "name": ASK_OWNER_TOOL,
-                "description": "Ask the owner a question this work cannot go on without. Returns the question's id at once; the owner answers later. Then finish what does not depend on the answer and submit needs: the harness keeps the work tree for when the answer comes. A question whose title matches one already open is not asked twice: you get the open one's id.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "question": {
-                            "type": "string",
-                            "description": "The question, in one line the owner can answer without reading the code"
-                        },
-                        "detail": {
-                            "type": "string",
-                            "description": "What the owner needs to know to answer: what you found, and what each answer would mean for the work"
-                        },
-                        "options": {
-                            "type": "array",
-                            "description": "The choices, none or at least two; with none, the owner answers in words",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "key": { "type": "string", "description": "A short key in lowercase letters, digits and dashes" },
-                                    "label": { "type": "string", "description": "The choice in a few words" },
-                                    "changes": { "type": "string", "description": "What choosing it changes in the work" }
-                                },
-                                "required": ["key", "label", "changes"],
-                                "additionalProperties": false
-                            }
-                        },
-                        "default": {
-                            "type": "string",
-                            "description": "The key of the option you would pick"
-                        }
-                    },
-                    "required": ["question"],
-                    "additionalProperties": false
-                }
-            }));
+            tools.push(ask_owner_tool());
         }
         if offers_jobs(scope) {
-            tools.push(start_job_tool(
-                format!(
-                    "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
-                    listed_runs(&scope.ask.may_start)
-                ),
-                scope.job_names(),
-                self.job_targets,
-            ));
-            tools.push(job_tool(
-                "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
-            ));
+            tools.push(lanes_start_job_tool(scope, self.job_targets));
+            tools.push(lanes_job_tool());
         }
         tools
     }

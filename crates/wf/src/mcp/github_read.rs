@@ -1,6 +1,6 @@
-use lane::GithubRead;
+use lane::{GITHUB_READ_TOOL, GithubRead};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Served, Server};
 use crate::tool_answer::Answer;
@@ -44,4 +44,20 @@ impl Server<'_> {
             Err(error) => Answer::refused(error.to_string()),
         }
     }
+}
+
+pub(super) fn github_read_tool() -> Value {
+    json!({
+        "name": GITHUB_READ_TOOL,
+        "description": "Read an issue or pull request with its comments, or the failed log of a GitHub Actions job in this checkout's repository. Text by accounts the factory does not read is left out, and leftOut says how much. During a rate limit wait the answer says when to try again.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["issue", "pr", "job"]},
+                "number": {"type": "integer", "minimum": 1, "description": "Issue or pull request number, or Actions job ID"}
+            },
+            "required": ["kind", "number"],
+            "additionalProperties": false
+        }
+    })
 }

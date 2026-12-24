@@ -1,3 +1,6 @@
+use lane::{READ_INPUTS_TOOL, SessionScope};
+use serde_json::{Value, json};
+
 use super::Server;
 use crate::tool_answer::Answer;
 
@@ -30,4 +33,29 @@ impl Server<'_> {
         }
         answer
     }
+}
+
+pub(super) fn lanes_read_inputs_tool(scope: &SessionScope) -> Value {
+    let names: Vec<String> = scope
+        .ask
+        .read_first
+        .iter()
+        .map(|gathered| gathered.relative_path().display().to_string())
+        .collect();
+    json!({
+        "name": READ_INPUTS_TOOL,
+        "description": format!(
+            "Return every input the harness gathered for this unit before the session started, in one call: {}.",
+            names.join(", ")
+        ),
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    })
+}
+
+pub(super) fn taking_read_inputs_tool() -> Value {
+    json!({
+        "name": READ_INPUTS_TOOL,
+        "description": "Return every input the program gathered for the unit this session took, in one call, when its prompt names inputs to read.",
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    })
 }

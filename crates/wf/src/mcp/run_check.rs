@@ -1,4 +1,4 @@
-use lane::{DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, OwnerScope, RUN_CHECK_TOOL, RunAsk};
+use lane::{DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -97,13 +97,13 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<RunAsk, String> {
     })
 }
 
-pub(super) fn unit_checks_words(checks: &str) -> String {
+fn unit_checks_words(checks: &str) -> String {
     format!(
         "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. Never poll with sleep in Bash."
     )
 }
 
-pub(super) fn owner_checks_words(scope: &OwnerScope) -> String {
+fn owner_checks_words(scope: &OwnerScope) -> String {
     let runs: Vec<lane::Run> = scope
         .may_run
         .iter()
@@ -115,7 +115,7 @@ pub(super) fn owner_checks_words(scope: &OwnerScope) -> String {
     )
 }
 
-pub(super) fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Value {
+fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Value {
     let mut check = json!({"type": "string", "description": "Which check to run"});
     if let Some(names) = names {
         check["enum"] = json!(names);
@@ -144,4 +144,63 @@ pub(super) fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Val
             "additionalProperties": false
         }
     })
+}
+
+pub(super) fn lanes_run_check_tool(scope: &SessionScope) -> Value {
+    let checks = &scope.ask.may_run;
+    let listed: Vec<String> = checks
+        .iter()
+        .map(|check| {
+            let builds = check
+                .keyed
+                .as_ref()
+                .map(lane::Keyed::used_names)
+                .unwrap_or_default();
+            let uses = if builds.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", using the builds {}, which are built first where missing and kept for the gate",
+                    builds.join(", ")
+                )
+            };
+            format!(
+                "{}: `{}`, limit {:#}{uses}",
+                check.name,
+                lane::shell_join(&check.command),
+                check.time_limit
+            )
+        })
+        .collect();
+    run_check_tool(
+        &unit_checks_words(&format!("Checks: {}.", listed.join("; "))),
+        Some(scope.check_names()),
+    )
+}
+
+pub(super) fn owners_run_check_tool(scope: &OwnerScope) -> Value {
+    run_check_tool(
+        &format!(
+            "Run a named check on this checkout as it stands. {}",
+            owner_checks_words(scope)
+        ),
+        Some(scope.check_names()),
+    )
+}
+
+pub(super) fn taking_run_check_tool(scope: &OwnerScope) -> Value {
+    let own_checks = match scope.may_run.as_slice() {
+        [] => String::new(),
+        _ => format!(
+            " While this session holds no unit, it runs a check on this checkout as it stands. {}",
+            owner_checks_words(scope)
+        ),
+    };
+    run_check_tool(
+        &format!(
+            "{}{own_checks}",
+            unit_checks_words("Use the check name from the prompt after take.")
+        ),
+        None,
+    )
 }
