@@ -55,6 +55,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
             key,
             labels,
             priority,
+            pictures,
             ..
         } => {
             let given = Given {
@@ -71,6 +72,7 @@ pub(super) fn execute_tracker(command: &TrackerCommand, call: Call<'_>) -> anyho
                 needs,
                 from.as_deref(),
                 key.as_deref(),
+                pictures,
                 call,
             )
         }

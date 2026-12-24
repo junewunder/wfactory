@@ -2,6 +2,9 @@ import importlib
 import os
 import re
 import sys
+import time
+
+A_DAY = 24 * 60 * 60
 
 
 def escaped(text):
@@ -52,8 +55,16 @@ def answer_each_input(original, channel):
             print(written, file=answers, flush=True)
 
 
+def clock_is_ahead(seconds):
+    expected = os.stat(__file__).st_mtime + seconds
+    clocks = [time.time(), time.mktime(time.localtime())]
+    return all(abs(clock - expected) < A_DAY for clock in clocks)
+
+
 channel = os.dup(0)
 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-library, module, function = sys.argv[1:]
+library, module, function, ahead = sys.argv[1:]
+if not clock_is_ahead(int(ahead)):
+    sys.exit(f"its clock could not be set {ahead} seconds ahead")
 sys.path.insert(0, library)
 answer_each_input(getattr(importlib.import_module(module), function), channel)

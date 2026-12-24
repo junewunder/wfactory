@@ -515,6 +515,7 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         setup.settings.builds_kept_unused,
         now,
     )?;
+    crate::pictures::remove_unneeded(setup.store, &setup.state_dir, now)?;
     tidied.gave_back = crate::give_back::give_back_builds(
         &Jobs::new(setup.store, setup.os),
         setup.settings.git_limit,

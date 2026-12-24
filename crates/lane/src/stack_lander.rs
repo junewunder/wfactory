@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use jobs::DiskSpace;
+use jobs::{DiskSpace, JobId};
 use machines::Machine;
 use machines::stack_check::{Event, State};
 use os::Disk;
@@ -35,14 +35,22 @@ const LISTED_FIELDS: &str = "number,url,title,state,isDraft,isCrossRepository,he
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gated {
     Passed,
+    PassedBefore { job: JobId },
     Failed { why: String, output: String },
     NoVerdict { why: String },
     Stopped { why: String },
 }
 
+impl Gated {
+    fn lands(&self) -> bool {
+        matches!(self, Gated::Passed | Gated::PassedBefore { .. })
+    }
+}
+
 pub struct ToGate<'a> {
     pub tree: &'a Path,
     pub commit: &'a str,
+    pub files: &'a str,
     pub pull_requests: &'a [u64],
     pub free_a_low_disk_before_the_start: &'a dyn Fn(),
     pub say_it_is_still_checked: &'a dyn Fn(),
@@ -142,7 +150,7 @@ enum Base {
 impl Base {
     fn of(gated: Gated) -> Base {
         match gated {
-            Gated::Passed => Base::Passes,
+            Gated::Passed | Gated::PassedBefore { .. } => Base::Passes,
             Gated::Failed { .. } => Base::Fails,
             Gated::NoVerdict { why } | Gated::Stopped { why } => Base::NoVerdict { why },
         }
@@ -290,7 +298,7 @@ impl StackLander {
                 continue;
             };
             let mut gated = self.gated(&stack, gate)?;
-            if gated == Gated::Passed {
+            if gated.lands() {
                 if self.landed(&stack, &mut round)? {
                     continue;
                 }
@@ -340,7 +348,7 @@ impl StackLander {
                     .restore(&self.tree(), &stack.commit)
                     .map_err(Error::from)?;
                 gated = self.gated(&stack, gate)?;
-                if gated == Gated::Passed {
+                if gated.lands() {
                     if self.landed(&stack, &mut round)? {
                         continue;
                     }
@@ -840,21 +848,27 @@ impl StackLander {
         let gated = gate(&ToGate {
             tree: &tree,
             commit: &stack.commit,
+            files: &stack.files,
             pull_requests: &pull_requests,
             free_a_low_disk_before_the_start: &|| self.remove_ignored_files_if(false),
             say_it_is_still_checked: &|| self.say_again_when_due(&stack.on),
         });
-        if !matches!(gated, Ok(Gated::Passed)) {
+        if !matches!(&gated, Ok(gated) if gated.lands()) {
             self.say_nothing_is_checked();
         }
         let gated = gated?;
+        let relied_on_job = match &gated {
+            Gated::PassedBefore { job } => Some(job.0),
+            _ => None,
+        };
         let (verdict, why) = match &gated {
             Gated::Passed => ("passed", ""),
+            Gated::PassedBefore { .. } => ("passed_before", ""),
             Gated::Failed { why, .. } => ("failed", why.as_str()),
             Gated::NoVerdict { why } => ("no_verdict", why.as_str()),
             Gated::Stopped { why } => ("stopped", why.as_str()),
         };
-        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, verdict, why, "stack_lander.gated");
+        tracing::info!(name: "stack_lander.gated", pull_requests = ?pull_requests, commit = stack.commit, files = stack.files, verdict, relied_on_job, why, "stack_lander.gated");
         let branch_alone = stack.on.is_empty();
         self.branch_answered_this_round |=
             branch_alone && matches!(gated, Gated::Passed | Gated::Failed { .. });
@@ -869,8 +883,10 @@ impl StackLander {
             _ => {}
         }
         if gated == Gated::Passed {
-            self.passed.insert(stack.commit.clone());
             self.passed_this_round.insert(stack.commit.clone());
+        }
+        if gated.lands() {
+            self.passed.insert(stack.commit.clone());
             self.failed.remove(&stack.files);
         }
         if !matches!(gated, Gated::Stopped { .. }) {

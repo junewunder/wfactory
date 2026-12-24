@@ -43,6 +43,11 @@ const ENTRIES: &[Entry] = &[
         offline: xtask_has_the_verb,
     },
     Entry {
+        command: "cargo xtask lint",
+        readme_says: "only its steps that read files, in seconds",
+        offline: xtask_has_the_verb,
+    },
+    Entry {
         command: "cargo install --path examples/toy",
         readme_says: "puts toy and toy-seed on the PATH",
         offline: the_built_toy_goes_on_the_path,
