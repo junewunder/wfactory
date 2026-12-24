@@ -35,7 +35,7 @@ pub struct Item {
 }
 
 impl Item {
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let what = match (self.unit, &self.name) {
             (Some(unit), Some(title)) => format!("unit {unit} {title:?} in {}", self.path),
             (_, Some(name)) => format!("{name} in {}", self.path),
@@ -102,7 +102,7 @@ impl Area {
     }
 }
 
-fn in_words(used: &DiskUse) -> String {
+pub(crate) fn in_words(used: &DiskUse) -> String {
     let bytes = bytes_in_words(used.bytes);
     match &used.unread_because {
         None => bytes,

@@ -3,7 +3,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs};
+use jobs::{JobId, Jobs};
 use machines::Machine;
 use machines::unit::{State, holds_a_candidate, is_held};
 use rusqlite::{OptionalExtension, params};
@@ -11,26 +11,24 @@ use store::Store;
 use tracker::{Claim, LaneWaits, Resume, Tracker, Unit, UnitId, Wait, WaitsOn};
 
 use crate::claim_hold::{ClaimsHeld, HELD_RELOOK, claims_held};
-use crate::files_copy::FilesCopy;
 use crate::git::Git;
 use crate::issues::{Listed, PassedOver};
-use crate::keyed::KEYED_DIR;
+use crate::left_behind::{
+    Look, TreeKept, left_places, left_trees, open_sessions, remove_left_trees,
+};
 use crate::missing_program::{NamedWorker, pause_of_worker};
 use crate::plan_try::{give_back, longest, pause_unless_it_tries, tries_as};
 use crate::review::REVIEW_STEP;
 use crate::run::{Settled, run};
-use crate::session::{SESSION_STEP, left_work_message};
-use crate::session_build::{SessionBuildTag, session_build_place_of};
+use crate::session::SESSION_STEP;
+use crate::session_build::SessionBuildTag;
 use crate::session_jobs::kept_by_waits_anywhere;
 use crate::start::stop_started_jobs_past_their_limit;
 use crate::take::{LaneKind, PassedOnGithub, Take, TakeFailed, Took, queued_units};
-use crate::tools::{SESSION_ENDED, session_place_of};
+use crate::tools::SESSION_ENDED;
 use crate::usage::{Pause, USAGE_RECHECK};
-use crate::workspace::{TreesHeld, hold_trees, is_work_tree_root, remove_work_tree};
-use crate::{
-    BASE_DIR, Cx, DEFAULT_EXPECTED, Error, LANDING_DIR, LANE_ACTOR, Outcome, Program, Setup, Stop,
-    WORK_DIR,
-};
+use crate::workspace::hold_trees;
+use crate::{Cx, DEFAULT_EXPECTED, Error, LANE_ACTOR, Outcome, Program, Setup, Stop};
 
 pub const LANES_DIR: &str = "lanes";
 pub const LANDERS_DIR: &str = "landers";
@@ -308,7 +306,7 @@ pub(crate) fn step_may_come_back(units: &[Unit], unit: UnitId, attempt: u32) -> 
     live(units, unit, attempt) || being_landed(units, unit, attempt)
 }
 
-fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
+pub(crate) fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
     newer_than_known(units, unit, attempt)
         || units.iter().any(|found| {
             found.id == unit && found.attempt == attempt && holds_a_candidate(found.state)
@@ -397,55 +395,31 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     jobs.observe_all(now)?;
     jobs.sweep()?;
     drop(jobs);
-    let mut copies = copies_of_sessions(&setup.state_dir)?;
-    copies.retain(|(session, _)| !is_open(*session, &units, &open_sessions));
-    let mut places = session_places(&setup.state_dir)?;
-    places.retain(|(place, _)| !is_open(place.session(), &units, &open_sessions));
-    if !copies.is_empty() || !places.is_empty() {
-        let look = Look::now(setup)?;
-        copies.retain(|(session, copy)| !look.is_copy_used(*session, copy));
-        places.retain(|(place, _)| !look.is_place_used(place));
+    let mut places = left_places(&setup.state_dir, &units, &open_sessions)?;
+    if !places.is_empty() {
+        let look = Look::now(setup.store, setup.os)?;
+        places.retain(|place| !look.uses(place));
     }
-    for ((unit, attempt, effect), copy) in copies {
-        copy.remove(&setup.repo.root)?;
-        tracing::info!(
-            name: "tidy.removed",
-            unit = unit.0,
-            attempt,
-            effect,
-            path = %copy.dir().display(),
-            "tidy.removed"
-        );
-        tidied.removed.push(copy.dir());
-    }
-    for (place, path) in places {
-        let (unit, attempt, effect) = place.session();
-        let _alone = crate::keyed::hold_tree(
-            &path.join(crate::keyed::KEYED_TREE),
-            crate::keyed::TreeLock::Exclusive,
-        )?;
-        std::fs::remove_dir_all(&path).map_err(|source| Error::Io {
-            what: "remove",
-            path: path.clone(),
-            source,
-        })?;
-        tracing::info!(
-            name: "tidy.removed",
-            unit = unit.0,
-            attempt,
-            effect,
-            path = %path.display(),
-            "tidy.removed"
-        );
-        tidied.removed.push(path);
+    for place in places {
+        place.remove(&setup.repo.root)?;
+        tidied.removed.push(place.path());
     }
     let git = Git::limited_to(setup.settings.git_limit);
     let last_look = setup.watched.refs.take();
     let trees = hold_trees(&setup.state_dir)?;
     if !left_trees(&setup.state_dir, &units)?.is_empty() {
-        tidied
-            .removed
-            .extend(remove_left_trees(setup, &git, &trees)?);
+        let swept = remove_left_trees(
+            setup.store,
+            setup.os,
+            &setup.state_dir,
+            &setup.repo.root,
+            &git,
+            &trees,
+        )?;
+        tidied.removed.extend(swept.removed);
+        if let Some(error) = swept.kept.into_iter().find_map(TreeKept::failure) {
+            return Err(error);
+        }
     }
     if !tidied.removed.is_empty() {
         git.run(&setup.repo.root, &["worktree", "prune"])?;
@@ -465,247 +439,6 @@ pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
         setup.settings.git_limit,
     )?;
     Ok(tidied)
-}
-
-struct Look {
-    units: Vec<Unit>,
-    open_sessions: BTreeSet<i64>,
-    running: Vec<Job>,
-    unfinished: BTreeSet<(UnitId, u32)>,
-    running_in_places: BTreeSet<String>,
-}
-
-impl Look {
-    fn now(setup: &mut Setup<'_>) -> Result<Look, Error> {
-        let units = Tracker::new(setup.store).list(None)?;
-        let open_sessions = open_sessions(setup.store)?;
-        let running: Vec<Job> = Jobs::new(setup.store, setup.os)
-            .list(None)?
-            .into_iter()
-            .filter(|job| !job.state.is_final())
-            .collect();
-        let tags = || running.iter().filter_map(|job| job.tag.as_deref());
-        Ok(Look {
-            units,
-            open_sessions,
-            unfinished: tags().filter_map(attempt_of_job).collect(),
-            running_in_places: tags().filter_map(place_of_job).collect(),
-            running,
-        })
-    }
-
-    fn is_place_used(&self, place: &Place) -> bool {
-        is_open(place.session(), &self.units, &self.open_sessions)
-            || self.running_in_places.contains(&place.prefix())
-    }
-
-    fn is_copy_used(&self, session: (UnitId, u32, i64), copy: &FilesCopy) -> bool {
-        is_open(session, &self.units, &self.open_sessions)
-            || self.running.iter().any(|job| copy.is_worked_by(job))
-    }
-}
-
-fn is_open(
-    (unit, attempt, effect): (UnitId, u32, i64),
-    units: &[Unit],
-    open_sessions: &BTreeSet<i64>,
-) -> bool {
-    live(units, unit, attempt) && open_sessions.contains(&effect)
-}
-
-fn place_of_job(tag: &str) -> Option<String> {
-    let place = CheckRunTag::parse(tag).map(Place::Check).or_else(|| {
-        SessionBuildTag::parse(tag)
-            .map(|built| Place::Builds(built.unit, built.attempt, built.effect))
-    })?;
-    Some(place.prefix())
-}
-
-fn left_trees(
-    state_dir: &Path,
-    units: &[Unit],
-) -> Result<Vec<(UnitId, u32, PathBuf, bool)>, Error> {
-    let mut left = Vec::new();
-    for (dir, in_work_dir) in [(WORK_DIR, true), (LANDING_DIR, false), (BASE_DIR, false)] {
-        for (unit, attempt, path) in trees_in(&state_dir.join(dir))? {
-            let alive = match dir {
-                WORK_DIR => live(units, unit, attempt),
-                BASE_DIR => step_may_come_back(units, unit, attempt),
-                _ => being_landed(units, unit, attempt),
-            };
-            if !alive {
-                left.push((unit, attempt, path, in_work_dir));
-            }
-        }
-    }
-    left.sort();
-    Ok(left)
-}
-
-fn remove_left_trees(
-    setup: &mut Setup<'_>,
-    git: &Git<'_>,
-    trees: &TreesHeld,
-) -> Result<Vec<PathBuf>, Error> {
-    let look = Look::now(setup)?;
-    let mut removed = Vec::new();
-    for (unit, attempt, path, in_work_dir) in left_trees(&setup.state_dir, &look.units)? {
-        if look.unfinished.contains(&(unit, attempt)) {
-            tracing::info!(
-                name: "tidy.left_for_later",
-                unit = unit.0,
-                attempt,
-                path = %path.display(),
-                "tidy.left_for_later"
-            );
-            continue;
-        }
-        let git = git.in_trees_of(setup.store, unit, attempt);
-        let found = look.units.iter().find(|found| found.id == unit);
-        let unfinished_unit =
-            found.is_some_and(|found| !matches!(found.state, State::Done | State::Dropped));
-        if in_work_dir
-            && unfinished_unit
-            && is_work_tree_root(&git, &path)
-            && !git.is_clean(&path)?
-        {
-            let title = found.map_or("", |found| found.title.as_str());
-            let message = left_work_message(unit, title, attempt, "whose claim ended");
-            match git.commit_all(&path, &message) {
-                Err(error) if error.is_a_lock_another_git_holds() => {
-                    tracing::warn!(
-                        name: "tidy.left_for_later",
-                        unit = unit.0,
-                        attempt,
-                        path = %path.display(),
-                        why = %error,
-                        "tidy.left_for_later"
-                    );
-                    continue;
-                }
-                committed => committed?,
-            };
-            tracing::info!(
-                name: "tidy.kept_left_work",
-                unit = unit.0,
-                attempt,
-                commit = git.head(&path)?,
-                "tidy.kept_left_work"
-            );
-        }
-        remove_work_tree(trees, &git, &setup.repo.root, &path)?;
-        tracing::info!(
-            name: "tidy.removed",
-            unit = unit.0,
-            attempt,
-            path = %path.display(),
-            "tidy.removed"
-        );
-        removed.push(path);
-    }
-    Ok(removed)
-}
-
-fn open_sessions(store: &Store) -> Result<BTreeSet<i64>, Error> {
-    Ok(store
-        .sql()?
-        .prepare("SELECT id FROM effect WHERE kind IN ('session', 'review') AND result IS NULL")?
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?)
-}
-
-enum Place {
-    Check(CheckRunTag),
-    Builds(UnitId, u32, i64),
-}
-
-impl Place {
-    fn session(&self) -> (UnitId, u32, i64) {
-        match self {
-            Place::Check(run) => (run.unit, run.attempt, run.effect),
-            Place::Builds(unit, attempt, effect) => (*unit, *attempt, *effect),
-        }
-    }
-
-    fn prefix(&self) -> String {
-        match self {
-            Place::Check(run) => {
-                CheckRunTag::of_check(run.unit, run.attempt, run.effect, run.check)
-            }
-            Place::Builds(unit, attempt, effect) => {
-                SessionBuildTag::of_session(*unit, *attempt, *effect)
-            }
-        }
-    }
-}
-
-type SessionCopy = ((UnitId, u32, i64), FilesCopy);
-
-fn copies_of_sessions(state_dir: &Path) -> Result<Vec<SessionCopy>, Error> {
-    Ok(FilesCopy::of_units(state_dir)?
-        .into_iter()
-        .filter_map(|copy| Some((copy.session()?, copy)))
-        .collect())
-}
-
-fn session_places(state_dir: &Path) -> Result<Vec<(Place, PathBuf)>, Error> {
-    let dir = state_dir.join(KEYED_DIR);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(Error::Io {
-                what: "read",
-                path: dir,
-                source,
-            });
-        }
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| Error::Io {
-            what: "read",
-            path: dir.clone(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if let Some(run) = session_place_of(name) {
-            found.push((Place::Check(run), entry.path()));
-        } else if let Some((unit, attempt, effect)) = session_build_place_of(name) {
-            found.push((Place::Builds(unit, attempt, effect), entry.path()));
-        }
-    }
-    found.sort_by(|left, right| left.1.cmp(&right.1));
-    Ok(found)
-}
-
-fn trees_in(dir: &Path) -> Result<Vec<(UnitId, u32, PathBuf)>, Error> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(Error::Io {
-                what: "read",
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| Error::Io {
-            what: "read",
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        if let Some((unit, attempt)) = entry.file_name().to_str().and_then(work_tree_of) {
-            found.push((unit, attempt, entry.path()));
-        }
-    }
-    Ok(found)
 }
 
 fn no_program(_cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
@@ -1389,6 +1122,31 @@ pub fn holder_gone(state_dir: &Path, holder: &str) -> Result<bool, Error> {
 pub fn lander_gone(state_dir: &Path, branch: &str, scope: Option<&str>) -> Result<bool, Error> {
     let (under, name) = lander_lock(branch, scope);
     lock_free(name_lock(state_dir, &under, &name))
+}
+
+pub(crate) fn any_lander_runs(state_dir: &Path) -> Result<bool, Error> {
+    let mut dirs = vec![state_dir.join(LANDERS_DIR)];
+    while let Some(dir) = dirs.pop() {
+        let read = |source| Error::Io {
+            what: "read",
+            path: dir.clone(),
+            source,
+        };
+        let listing = match std::fs::read_dir(&dir) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(read(source)),
+        };
+        for listed in listing {
+            let path = listed.map_err(read)?.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if !lock_free(path)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn name_free(state_dir: &Path, under: &str, name: &str) -> Result<bool, Error> {

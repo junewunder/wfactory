@@ -138,12 +138,7 @@ fn remove_ignored(git: &Git<'_>, tree: &Path, placed: &[String]) -> Result<bool,
     if ignored.is_empty() {
         return Ok(false);
     }
-    let note = note_in(git, tree)?;
-    std::fs::write(&note, "").map_err(|source| Error::Io {
-        what: "write",
-        path: note,
-        source,
-    })?;
+    have_it_prepared_again(git, tree)?;
     let mut failed = None;
     for path in ignored {
         match std::fs::remove_file(&path) {
@@ -167,6 +162,15 @@ fn remove_emptied_dirs_above(tree: &Path, removed: &Path) {
             return;
         }
     }
+}
+
+pub(crate) fn have_it_prepared_again(git: &Git<'_>, tree: &Path) -> Result<(), Error> {
+    let note = note_in(git, tree)?;
+    std::fs::write(&note, "").map_err(|source| Error::Io {
+        what: "write",
+        path: note,
+        source,
+    })
 }
 
 fn note_in(git: &Git<'_>, tree: &Path) -> Result<PathBuf, ToolError> {
