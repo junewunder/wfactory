@@ -92,7 +92,7 @@ const HOLD_WORDS_OF_NO_SESSION: [&str; 10] = [
     "unit.added",
 ];
 
-const SAY_WHY_IN_WORDS_OF_WF: [&str; 208] = [
+const SAY_WHY_IN_WORDS_OF_WF: [&str; 211] = [
     "at.timer_left: it finds its command ended and runs nothing",
     "awake.not_held",
     "awake.not_needed",
@@ -112,6 +112,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 208] = [
     "claims.hold_not_written",
     "claims.hold_unread",
     "claude.sign_in_unread",
+    "clean.kept",
     "cmd.end",
     "conflict.goes_to_its_lane",
     "conflict.illegal",
@@ -198,6 +199,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 208] = [
     "mcp.session_lock_not_held",
     "mcp.started_job_not_remembered",
     "mcp.take_over_failed",
+    "messages.failed",
     "missing_program.not_kept",
     "news.wait_unread",
     "opened_session.gone_not_given_up",
@@ -269,6 +271,7 @@ const SAY_WHY_IN_WORDS_OF_WF: [&str; 208] = [
     "status.may_sleep_unknown",
     "status.not_read",
     "status.observation_unread",
+    "status.sign_in_after_a_reboot_unknown",
     "status.wf_behind_unknown",
     "step.unread_from_another_build",
     "store.moved",
