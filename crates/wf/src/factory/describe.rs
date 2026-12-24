@@ -188,6 +188,7 @@ impl Factory {
             has_checks: !self.owner_checks.is_empty(),
             has_jobs: !self.owner_jobs.is_empty(),
             proves_new_tests: self.proves_new_tests,
+            hands_over: self.stack_lander.is_some(),
         })
         .into_iter()
         .map(|tool| ToolShown {

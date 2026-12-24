@@ -122,6 +122,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             repo: lane::Repo::new(dir),
             copies: lane::OwnerCopies::new(),
             session_lock: None,
+            hands_over_to: None,
         })),
         state_dir: dir.join("state"),
         store: crate::commands::open_store(&dir.join("state"), Timestamp::UNIX_EPOCH).unwrap(),

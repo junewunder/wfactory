@@ -151,6 +151,11 @@ impl Factory {
                     self.land_stacks(args, state_dir, clock, out)
                 })
             }
+            FactoryCommand::HandOver { pull_request } => {
+                crate::run(&cli.global, "hand-over", |_, clock, out| {
+                    self.hand_over(*pull_request, clock(), out)
+                })
+            }
             FactoryCommand::Up(args) => crate::run(&cli.global, "up", |state_dir, _, out| {
                 self.up(args, &acting, state_dir, out)
             }),

@@ -259,6 +259,7 @@ pub struct OwnersSession {
     pub has_checks: bool,
     pub has_jobs: bool,
     pub proves_new_tests: bool,
+    pub hands_over: bool,
 }
 
 pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
@@ -330,6 +331,12 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
             "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
             false,
             owners.has_checks,
+        ),
+        (
+            lane::HAND_OVER_TOOL,
+            "Hand an open pull request to the stack lander, instead of merging it.",
+            false,
+            owners.hands_over,
         ),
     ]
     .map(|(name, says, lanes_sessions, owners_sessions)| WfTool {
