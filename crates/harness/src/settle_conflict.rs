@@ -1,6 +1,7 @@
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 
+use lane::{NOT_SETTLED_EXIT, WF_STATE_DIR};
 use serde::Deserialize;
 use wf::anyhow::{self, Context, bail, ensure};
 use wf::{Effort, Factory, RunCheck, SignedDuration, clap};
@@ -14,15 +15,25 @@ const TIME_LIMIT: SignedDuration = SignedDuration::from_mins(20);
 const MEMORY_NEEDED: u64 = 5 << 30;
 const CANNOT: &str = "CANNOT";
 const PASS: &str = "PASS";
+const COULD_NOT_RUN: u8 = 75;
 const COMMITS_SHOWN_CHARS: usize = 7000;
 const OUTPUT_SHOWN_CHARS: usize = 8000;
 
 pub fn register(factory: Factory) -> Factory {
-    let factory = factory.command(
+    let factory = factory.command_with_exit_code(
         clap::Command::new(COMMAND)
-            .about("Settle the merge under way in this directory with a session, the compiler and a review, and leave it staged: the stack lander runs this beside its check")
+            .about("Settle the merge under way in this directory with a session, the compiler and a review, and leave it staged: the stack lander runs this beside its check. Exits 0 if settled, 3 if it cannot keep both sides, 75 if it could not run")
             .hide(true),
-        |_, _| settle(&std::env::current_dir()?),
+        COULD_NOT_RUN,
+        |_, _| {
+            Ok(match settle(&std::env::current_dir()?)? {
+                Settled::BothSidesKept => ExitCode::SUCCESS,
+                Settled::Not { why } => {
+                    eprintln!("{why}");
+                    ExitCode::from(NOT_SETTLED_EXIT)
+                }
+            })
+        },
     );
     match wf::executable() {
         Ok(this) => factory.stack_lander_settles_conflicts_with(run(&this)),
@@ -44,12 +55,19 @@ fn run(this: &Path) -> RunCheck {
     }
 }
 
-fn settle(tree: &Path) -> anyhow::Result<()> {
+enum Settled {
+    BothSidesKept,
+    Not { why: String },
+}
+
+fn settle(tree: &Path) -> anyhow::Result<Settled> {
     let conflicted = unmerged(tree)?;
     ensure!(!conflicted.is_empty(), "no file here is unmerged");
     let mut session = Session::default();
     let mut said = session.asked(tree, &prompt(tree, &conflicted)?)?;
-    ensure!(!gives_up(&said), "{said}");
+    if gives_up(&said) {
+        return Ok(Settled::Not { why: said });
+    }
     let mut judged_before = None;
     for mends in 0..=MOST_MENDS {
         let left = unmerged(tree)?;
@@ -60,10 +78,10 @@ fn settle(tree: &Path) -> anyhow::Result<()> {
             )]
         } else if left.is_empty() {
             let files = staged(tree)?;
-            ensure!(
-                judged_before.as_ref() != Some(&files),
-                "the session changed nothing about what was found: {said}"
-            );
+            if judged_before.as_ref() == Some(&files) {
+                let why = format!("the session changed nothing about what was found: {said}");
+                return Ok(Settled::Not { why });
+            }
             judged_before = Some(files);
             judged(tree, &conflicted)?
         } else {
@@ -73,22 +91,24 @@ fn settle(tree: &Path) -> anyhow::Result<()> {
             )]
         };
         if findings.is_empty() {
-            return Ok(());
+            return Ok(Settled::BothSidesKept);
         }
         let findings = findings.join("\n\n");
-        ensure!(
-            mends < MOST_MENDS,
-            "still wrong after {MOST_MENDS} mends:\n{findings}"
-        );
+        if mends == MOST_MENDS {
+            let why = format!("still wrong after {MOST_MENDS} mends:\n{findings}");
+            return Ok(Settled::Not { why });
+        }
         said = session.asked(
             tree,
             &format!(
                 "The merge is not right yet. Mend what these findings name, by the same rules as before.\n\n{findings}"
             ),
         )?;
-        ensure!(!gives_up(&said), "{said}");
+        if gives_up(&said) {
+            return Ok(Settled::Not { why: said });
+        }
     }
-    Ok(())
+    bail!("no verdict after {MOST_MENDS} mends")
 }
 
 fn gives_up(said: &str) -> bool {
@@ -123,6 +143,7 @@ fn compiled(tree: &Path) -> anyhow::Result<Option<String>> {
     for args in [&types[..], &lints[..]] {
         let ran = Command::new("cargo")
             .current_dir(tree)
+            .env_remove(WF_STATE_DIR)
             .args(args)
             .output()
             .context("cannot run cargo")?;
@@ -259,6 +280,7 @@ impl Session {
 fn answered(tree: &Path, prompt: &str, more: &[&str]) -> anyhow::Result<Answer> {
     let ran = Command::new("claude")
         .current_dir(tree)
+        .env_remove(WF_STATE_DIR)
         .args(["-p", "--model", CLAUDE_MODEL, "--effort", EFFORT.name()])
         .args(["--output-format", "json", "--strict-mcp-config"])
         .args(more)

@@ -654,9 +654,10 @@ impl StackLander {
 
     fn say_nothing_is_checked(&self) {
         let conflicts = self.conflicts.as_ref();
-        let news = conflicts.is_some_and(Conflicts::has_news);
+        let now = (self.read_clock)();
+        let news = conflicts.is_some_and(|conflicts| conflicts.has_news(now));
         let all_said = conflicts.is_some_and(|conflicts| !conflicts.a_stack_is_checked())
-            && (self.read_clock)() < self.say_again_at.get();
+            && now < self.say_again_at.get();
         if news || (self.may_have_said_so.get() && !all_said) {
             self.say_what_is_checked(&[]);
         }
@@ -666,8 +667,10 @@ impl StackLander {
         if let Some(said) = self.says_it_runs.get() {
             self.say_it_runs(said.looks_every);
         }
-        let news = self.conflicts.as_ref().is_some_and(Conflicts::has_news);
-        let due = !on.is_empty() && (self.read_clock)() >= self.say_again_at.get();
+        let now = (self.read_clock)();
+        let conflicts = self.conflicts.as_ref();
+        let news = conflicts.is_some_and(|conflicts| conflicts.has_news(now));
+        let due = !on.is_empty() && now >= self.say_again_at.get();
         if news || due {
             self.say_what_is_checked(on);
         }
