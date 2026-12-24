@@ -1,0 +1,487 @@
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::Value;
+
+const PERSON: &str = "human";
+const HEADLESS: &str = "sdk-cli";
+const PROMPT: &str = "prompt";
+const WRITTEN_BY_CLAUDE_CODE: &str = "<synthetic>";
+const INTERRUPTED: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
+const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
+const REFUSED_SAYING: &str = "To tell you how to proceed, the user said:\n";
+const ADDED_BESIDE_A_MESSAGE: [&str; 2] = ["<system-reminder>", "<ide_"];
+const SENT_BY_A_PROGRAM: [&str; 4] = [
+    "[T3 Code: ",
+    "Delegated task node:",
+    "<task-notification>",
+    "<teammate-message",
+];
+const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
+const COMPACTED: &str = "compact_boundary";
+const PROVIDER_FAILED: &str = "api_error";
+const GOES_ON: [&str; 2] = ["tool_use", "pause_turn"];
+const EXIT_CODE: &str = "Exit code ";
+const NEVER_RAN: [&str; 5] = [
+    REFUSED,
+    "<tool_use_error>",
+    "PreToolUse:",
+    "Permission to use ",
+    "This command requires approval",
+];
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Line {
+    User(User),
+    Assistant(Assistant),
+    Attachment(Attached),
+    System(System),
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Head {
+    pub uuid: String,
+    pub session_id: String,
+    pub timestamp: Timestamp,
+    #[serde(default)]
+    pub is_sidechain: bool,
+    #[serde(default)]
+    is_meta: bool,
+    entrypoint: Option<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    #[serde(flatten)]
+    pub head: Head,
+    message: UserMessage,
+    #[serde(default)]
+    is_compact_summary: bool,
+    origin: Option<Origin>,
+    tool_use_result: Option<AboutResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AboutResult {
+    Shell(ShellRan),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShellRan {
+    interrupted: bool,
+    background_task_id: Option<String>,
+    return_code_interpretation: Option<String>,
+    exit_meaning: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct System {
+    #[serde(flatten)]
+    pub head: Head,
+    subtype: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UserMessage {
+    content: Content,
+}
+
+#[derive(Deserialize)]
+struct Origin {
+    kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assistant {
+    #[serde(flatten)]
+    pub head: Head,
+    message: AssistantMessage,
+    #[serde(default)]
+    is_api_error_message: bool,
+}
+
+#[derive(Deserialize)]
+struct AssistantMessage {
+    id: Option<String>,
+    model: Option<String>,
+    content: Content,
+    stop_reason: Option<String>,
+    usage: Option<Usage>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct Attached {
+    #[serde(flatten)]
+    pub head: Head,
+    attachment: Attachment,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Attachment {
+    QueuedCommand(Queued),
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Queued {
+    prompt: Content,
+    command_mode: Option<String>,
+    #[serde(default)]
+    is_meta: bool,
+    origin: Option<Origin>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Blocks(Vec<Block>),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Block {
+    Text {
+        text: String,
+    },
+    ToolUse {
+        id: Option<String>,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: Option<String>,
+        is_error: Option<bool>,
+        content: Option<Content>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+impl Content {
+    fn texts(&self) -> Vec<&str> {
+        match self {
+            Content::Text(text) => vec![text],
+            Content::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    fn message(&self) -> String {
+        self.texts()
+            .into_iter()
+            .filter(|text| !starts_with_any(text, &ADDED_BESIDE_A_MESSAGE))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn typed(&self) -> Option<String> {
+        let message = self.message();
+        if message.trim().is_empty()
+            || starts_with_any(&message, &SENT_BY_A_PROGRAM)
+            || starts_with_any(&message, &KEPT_BY_THE_APP)
+        {
+            return None;
+        }
+        Some(skill_as_typed(&message).unwrap_or(message))
+    }
+
+    fn reason_given_for_a_refusal(&self) -> Option<String> {
+        let Content::Blocks(blocks) = self else {
+            return None;
+        };
+        blocks.iter().find_map(|block| match block {
+            Block::ToolResult {
+                is_error: Some(true),
+                content: Some(content),
+                ..
+            } => {
+                let answer = content.texts().join("\n");
+                let (_, reason) = answer.strip_prefix(REFUSED)?.split_once(REFUSED_SAYING)?;
+                (!reason.trim().is_empty()).then(|| reason.to_owned())
+            }
+            _ => None,
+        })
+    }
+}
+
+impl Head {
+    pub fn headless(&self) -> Option<bool> {
+        Some(self.entrypoint.as_deref()? == HEADLESS)
+    }
+
+    fn is_from_a_program(&self) -> bool {
+        self.is_meta || self.entrypoint.as_deref() == Some(HEADLESS)
+    }
+}
+
+impl User {
+    pub fn interrupts(&self) -> bool {
+        self.message
+            .content
+            .texts()
+            .iter()
+            .any(|text| INTERRUPTED.contains(&text.trim()))
+    }
+
+    pub fn typed(&self) -> Option<String> {
+        if self.head.is_from_a_program()
+            || self.is_compact_summary
+            || !from_a_person(self.origin.as_ref())
+        {
+            return None;
+        }
+        self.message
+            .content
+            .reason_given_for_a_refusal()
+            .or_else(|| self.message.content.typed())
+    }
+}
+
+pub struct Answered {
+    pub call: Option<String>,
+    pub failed: bool,
+    pub refused: bool,
+    pub exit: Option<i32>,
+    pub said: String,
+}
+
+impl User {
+    pub fn answers(&self) -> impl Iterator<Item = Answered> {
+        let blocks = match &self.message.content {
+            Content::Text(_) => &[],
+            Content::Blocks(blocks) => blocks.as_slice(),
+        };
+        blocks.iter().filter_map(|block| match block {
+            Block::ToolResult {
+                tool_use_id,
+                is_error,
+                content,
+            } => {
+                let failed = *is_error == Some(true);
+                let said = content
+                    .as_ref()
+                    .map(|content| content.texts().join("\n"))
+                    .unwrap_or_default();
+                let exit = if failed {
+                    exit_code_in(&said)
+                } else {
+                    self.ran_to_its_end().then_some(0)
+                };
+                Some(Answered {
+                    call: tool_use_id.clone(),
+                    failed,
+                    refused: failed && starts_with_any(&said, &NEVER_RAN),
+                    exit,
+                    said,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn ran_to_its_end(&self) -> bool {
+        matches!(
+            &self.tool_use_result,
+            Some(AboutResult::Shell(ShellRan {
+                interrupted: false,
+                background_task_id: None,
+                return_code_interpretation: None,
+                exit_meaning: None,
+            }))
+        )
+    }
+
+    pub fn sender(&self) -> Option<Sender> {
+        if self.is_compact_summary {
+            return None;
+        }
+        if self.typed().is_some() {
+            return Some(Sender::Person);
+        }
+        let message = self.message.content.message();
+        if message.trim().is_empty() {
+            None
+        } else if self.head.is_meta || starts_with_any(&message, &KEPT_BY_THE_APP) {
+            Some(Sender::App)
+        } else {
+            Some(Sender::Program)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sender {
+    Person,
+    Program,
+    App,
+}
+
+impl System {
+    pub fn compacts(&self) -> bool {
+        self.subtype.as_deref() == Some(COMPACTED)
+    }
+
+    pub fn tells_of_a_provider_error(&self) -> bool {
+        self.subtype.as_deref() == Some(PROVIDER_FAILED)
+    }
+}
+
+impl Attached {
+    pub fn sender(&self) -> Option<Sender> {
+        let Attachment::QueuedCommand(queued) = &self.attachment else {
+            return None;
+        };
+        Some(if self.typed().is_some() {
+            Sender::Person
+        } else if queued.is_meta || self.head.is_meta {
+            Sender::App
+        } else {
+            Sender::Program
+        })
+    }
+
+    pub fn typed(&self) -> Option<String> {
+        let Attachment::QueuedCommand(queued) = &self.attachment else {
+            return None;
+        };
+        if self.head.is_from_a_program()
+            || queued.is_meta
+            || queued.command_mode.as_deref() != Some(PROMPT)
+            || !from_a_person(queued.origin.as_ref())
+        {
+            return None;
+        }
+        queued.prompt.typed()
+    }
+}
+
+pub enum Said {
+    Text,
+    Call {
+        id: Option<String>,
+        tool: String,
+        input: Value,
+    },
+}
+
+impl Assistant {
+    pub fn is_a_provider_error(&self) -> bool {
+        self.is_api_error_message
+    }
+
+    pub fn reply(&self) -> Option<&str> {
+        self.message.id.as_deref()
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.message.model.as_deref()
+    }
+
+    pub fn usage(&self) -> Option<&Usage> {
+        self.message.usage.as_ref()
+    }
+
+    pub fn ends_the_turn(&self) -> bool {
+        self.message
+            .stop_reason
+            .as_deref()
+            .is_none_or(|reason| !GOES_ON.contains(&reason))
+    }
+
+    pub fn into_said(self) -> Vec<Said> {
+        let blocks = match self.message.content {
+            Content::Text(text) => vec![Block::Text { text }],
+            Content::Blocks(blocks) => blocks,
+        };
+        blocks
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Text { text } => (!text.trim().is_empty()).then_some(Said::Text),
+                Block::ToolUse { id, name, input } => Some(Said::Call {
+                    id,
+                    tool: name,
+                    input,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn is_a_turn(&self) -> bool {
+        self.message.model.as_deref() != Some(WRITTEN_BY_CLAUDE_CODE)
+    }
+
+    pub fn into_calls(self) -> impl Iterator<Item = (String, Value)> {
+        let blocks = match self.message.content {
+            Content::Text(_) => Vec::new(),
+            Content::Blocks(blocks) => blocks,
+        };
+        blocks.into_iter().filter_map(|block| match block {
+            Block::ToolUse { name, input, .. } => Some((name, input)),
+            _ => None,
+        })
+    }
+}
+
+fn exit_code_in(said: &str) -> Option<i32> {
+    let code = said.strip_prefix(EXIT_CODE)?;
+    let end = code
+        .find(|letter: char| !letter.is_ascii_digit())
+        .unwrap_or(code.len());
+    code[..end].parse().ok()
+}
+
+fn from_a_person(origin: Option<&Origin>) -> bool {
+    origin.is_none_or(|origin| origin.kind == PERSON)
+}
+
+fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {
+    let text = text.trim_start();
+    prefixes.iter().any(|prefix| text.starts_with(prefix))
+}
+
+fn skill_as_typed(message: &str) -> Option<String> {
+    if !message.starts_with("<command-message>") {
+        return None;
+    }
+    let name = between(message, "<command-name>", "</command-name>")?;
+    let args = between(message, "<command-args>", "</command-args>").unwrap_or_default();
+    Some(format!("{name} {args}").trim_end().to_owned())
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, after) = text.split_once(open)?;
+    after.rsplit_once(close).map(|(inside, _)| inside)
+}

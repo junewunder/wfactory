@@ -189,6 +189,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = active::register(factory);
     factory = arm::show::register(factory);
     factory = cases::register(factory);
+    factory = facts::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = request::register(factory);

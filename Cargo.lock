@@ -320,6 +320,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "facts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "logdb",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -355,6 +371,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "facts",
  "jiff",
  "lane",
  "logdb",
@@ -1666,6 +1683,7 @@ dependencies = [
  "change-notes",
  "cost",
  "experiments",
+ "facts",
  "follow-ups",
  "goals",
  "guards",
