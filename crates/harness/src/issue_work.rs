@@ -8,7 +8,7 @@ use wf::{
 };
 
 use crate::arm::{self, Arm, Session, Task};
-use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate};
+use crate::chosen_tests::{self, CheckedBy, ChosenTests, Gate, RunAs};
 use crate::intake::{
     ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS, marked,
     readiness,
@@ -121,8 +121,9 @@ pub fn maintain_under(
         compared: _,
     } = with;
     let at: IssueRef = unit.payload()?;
+    let by = arm.names_its_checks.unwrap_or(*by);
     let issue = cx.gather(workspace, ASSIGNMENT, |tree| {
-        assignment(gh, &tree.path, &at, red_base, *by)
+        assignment(gh, &tree.path, &at, red_base, by)
     })?;
     let read = gathered_in(workspace, &issue)?;
     let arm = &arm.checked_by(read.checked_by);
@@ -144,6 +145,7 @@ pub fn maintain_under(
         pictures,
         corrections,
         case_gate: None,
+        chosen_run_as: RunAs::default(),
         files_pieces_with: Some(gh.clone()),
     };
     let gh = gh.clone();
@@ -266,6 +268,7 @@ pub struct Given {
     pub pictures: Vec<Gathered>,
     pub corrections: Option<Gathered>,
     pub case_gate: Option<RunCheck>,
+    pub chosen_run_as: RunAs,
     pub files_pieces_with: Option<Gh>,
 }
 
@@ -276,10 +279,10 @@ impl Given {
     }
 
     fn offers(&self, mut ask: Ask) -> Ask {
-        if let Some(case_gate) = &self.case_gate {
+        for stands_in in self.case_gate.iter().chain([&self.chosen_run_as.but_tests]) {
             for offered in &mut ask.may_run {
-                if offered.name == case_gate.name {
-                    offered.clone_from(case_gate);
+                if offered.name == stands_in.name {
+                    offered.clone_from(stands_in);
                 }
             }
         }
@@ -581,6 +584,7 @@ mod tests {
             pictures: Vec::new(),
             corrections: None,
             case_gate: None,
+            chosen_run_as: RunAs::default(),
             files_pieces_with: None,
         };
         let reviewer = review(&at, &given, &judge_changes);
@@ -696,6 +700,8 @@ mod tests {
             "Leave worker unset so every session gets the model CLAUDE_MODEL pins"
         );
         assert_eq!(pr.fix.may_start, initial.may_start);
+        assert_eq!(pr.fix.may_prove, initial.may_prove);
+        assert!(initial.may_prove.iter().any(|run| run.name == "test"));
         assert!(initial.may_start.iter().any(|job| job.name == "build"));
         assert_eq!(
             pr.merges,

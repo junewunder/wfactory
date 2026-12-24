@@ -77,6 +77,39 @@ pub struct SessionsUsedUp {
     pub ceiling: u32,
 }
 
+const NEVER_ADDED: [&str; 3] = [CONTINUES, "provider", "worker"];
+
+fn may_be_reworded(kind: &str) -> &'static [&'static str] {
+    match kind {
+        SESSION_STEP => &["prompt", "read_first"],
+        _ => &[],
+    }
+}
+
+fn still_asks_the_work_of(kind: &str, journaled: &Value, asked: &Value) -> bool {
+    let words = may_be_reworded(kind);
+    let Some(began_with) = journaled.as_object() else {
+        return false;
+    };
+    let keeps_what_it_began_with = began_with
+        .iter()
+        .all(|(name, value)| words.contains(&&**name) || asked.get(name) == Some(value));
+    let adds_only_settings = settings_added(journaled, asked)
+        .iter()
+        .all(|name| !NEVER_ADDED.contains(name));
+    keeps_what_it_began_with && adds_only_settings
+}
+
+fn settings_added<'a>(journaled: &Value, asked: &'a Value) -> Vec<&'a str> {
+    asked
+        .as_object()
+        .into_iter()
+        .flat_map(|asked| asked.keys())
+        .map(String::as_str)
+        .filter(|name| journaled.get(name).is_none())
+        .collect()
+}
+
 const CONTINUES: &str = "continues";
 
 fn sessions_used_up(
@@ -284,43 +317,45 @@ impl Cx<'_> {
         Ok(result)
     }
 
-    pub(crate) fn begun_under_another_input<T>(
+    pub(crate) fn as_begun_by_another_build<T>(
         &mut self,
         kind: &'static str,
-        asked: &T,
-        same_work: impl Fn(&T) -> bool,
-    ) -> Result<Option<T>, Stop>
+        asked: T,
+    ) -> Result<T, Stop>
     where
         T: Serialize + DeserializeOwned,
     {
         self.unless_stopped()?;
         let seq = self.next_seq;
         let Some(row) = self.find(seq)? else {
-            return Ok(None);
+            return Ok(asked);
         };
         let build = self.settings.build.build().map_err(Error::from)?;
         if row.kind != kind || row.build.as_deref() == Some(build.hex()) {
-            return Ok(None);
+            return Ok(asked);
         }
         if row.result.is_none() && self.found_by_tag(seq)?.is_none() {
-            return Ok(None);
+            return Ok(asked);
         }
         let written: Value = serde_json::from_str(&row.input).map_err(|_| Error::Corrupt {
             effect: row.id,
             column: "input",
             value: row.input.clone(),
         })?;
-        if written == serde_json::to_value(asked).map_err(Error::from)? {
-            return Ok(None);
+        let asks = serde_json::to_value(&asked).map_err(Error::from)?;
+        if written == asks {
+            return Ok(asked);
         }
         let Ok(begun) = serde_json::from_value::<T>(written.clone()) else {
-            return Ok(None);
+            return Ok(asked);
         };
         let reread = serde_json::to_value(&begun).map_err(Error::from)?;
-        if reread != written || !same_work(&begun) {
-            return Ok(None);
+        if reread != written || !still_asks_the_work_of(kind, &written, &asks) {
+            return Ok(asked);
         }
-        self.kept_begun_input = Some(seq);
+        if row.result.is_none() {
+            self.kept_begun_input = Some(seq);
+        }
         if !self.previewing {
             tracing::info!(
                 name: "step.kept_begun_input",
@@ -330,10 +365,11 @@ impl Cx<'_> {
                 kind,
                 effect = row.id,
                 began_by = row.began_by(),
+                added = settings_added(&written, &asks).join(", "),
                 "step.kept_begun_input"
             );
         }
-        Ok(Some(begun))
+        Ok(begun)
     }
 
     pub(crate) fn legacy_worker_finished(&self) -> Result<Option<bool>, Error> {
@@ -661,6 +697,7 @@ mod tests {
             slots: Vec::new(),
             may_run: Vec::new(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,

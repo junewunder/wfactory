@@ -43,6 +43,8 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_start: Vec<Run>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_prove: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_first: Vec<Gathered>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<WorkerChoice>,
@@ -771,15 +773,6 @@ impl Ask {
     pub(crate) fn asked(&self) -> String {
         format!("{}{}", self.prompt, read_first_section(&self.read_first))
     }
-
-    fn same_but_for_its_words(&self, other: &Ask) -> bool {
-        let unworded = |ask: &Ask| Ask {
-            prompt: String::new(),
-            read_first: Vec::new(),
-            ..ask.clone()
-        };
-        unworded(self) == unworded(other)
-    }
 }
 
 impl<'a> Cx<'a> {
@@ -820,11 +813,8 @@ impl<'a> Cx<'a> {
         if self.taken_by.is_some() || self.next_session_was_an_owners()? {
             selected.provider = None;
         }
-        let begun = self.begun_under_another_input(SESSION_STEP, &selected, |begun| {
-            begun.provider == selected.provider && begun.input.same_but_for_its_words(ask)
-        })?;
-        let selected = begun.as_ref().unwrap_or(&selected);
-        let record: SessionRecord = self.step(SESSION_STEP, selected, |cx, in_flight| {
+        let selected = self.as_begun_by_another_build(SESSION_STEP, selected)?;
+        let record: SessionRecord = self.step(SESSION_STEP, &selected, |cx, in_flight| {
             cx.run_session(workspace, &selected.input, worker, choice, in_flight)
         })?;
         self.unless_called_off()?;
@@ -1464,6 +1454,7 @@ mod tests {
                 red_at_base: None,
             }],
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: Vec::new(),
             worker: None,
             continues: None,

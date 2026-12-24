@@ -10,7 +10,7 @@ use crate::issue_work::ASSIGNMENT;
 use crate::second_arm::tests::{Journal, Step, gate, review, second, session};
 
 fn repository(journal: &Journal) -> impl Fn(&[&str]) -> String + use<> {
-    let root = journal.dir.path().to_owned();
+    let root = journal.dir.clone();
     let git = move |args: &[&str]| {
         let ran = Command::new("git")
             .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
@@ -90,7 +90,7 @@ fn both_ways_are_shown_side_by_side_with_what_each_landed_change_took() {
     picked(&mut journal, 15, &clean);
 
     let worked = journal::worked(journal.conn()).unwrap();
-    let after = AfterLanding::read(journal.conn(), journal.dir.path(), &worked).unwrap();
+    let after = AfterLanding::read(journal.conn(), &journal.dir, &worked).unwrap();
     let each_took = Usage {
         sessions: 3,
         input_tokens: Some(1000),
@@ -159,7 +159,7 @@ fn a_landed_undo_counts_as_reverted_and_a_branch_never_fetched_reads_as_unknown(
     assert_eq!(undone, BTreeSet::from([unit]));
 
     let worked = journal::worked(journal.conn()).unwrap();
-    let after = AfterLanding::read(journal.conn(), journal.dir.path(), &worked).unwrap();
+    let after = AfterLanding::read(journal.conn(), &journal.dir, &worked).unwrap();
     let report = Report::of(&second(50), &worked, &Spent::default(), &after);
     assert_eq!(report.sides[1].reverted, None);
     let human = report.human();

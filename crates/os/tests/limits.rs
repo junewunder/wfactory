@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use os::{
-    ForgetError, Installed, JobName, JobSpec, Memory, Observed, Os, ReadLimits, Service,
-    StartError, Systemd,
+    ForgetError, HeldPeak, InUse, Installed, JobName, JobSpec, Memory, Observed, Os, ReadLimits,
+    Service, StartError, Systemd,
 };
 
 const LIMIT: Duration = Duration::from_millis(300);
@@ -120,6 +120,55 @@ fn every_read_is_asked_once_more_after_no_answer_and_waits_longer_the_second_tim
         );
         assert_eq!(calls, 2, "{read}");
     }
+}
+
+#[test]
+fn a_running_job_is_read_from_its_control_group_and_its_kept_peak_goes_when_it_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = dir.path().join("app.slice/wf-1.service");
+    std::fs::create_dir_all(&group).unwrap();
+    let stat = "anon 5\nfile 104\nkernel 3\nsock 1\ninactive_file 90\nactive_file 12\nslab_reclaimable 2\n";
+    std::fs::write(group.join("memory.stat"), stat).unwrap();
+    let shown = "Id=wf-1.service\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=7\nMemoryCurrent=113\nMemoryPeak=200\nControlGroup=/app.slice/wf-1.service\nEnvironment=WF_MEMORY_NEEDED=9";
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!(
+            "case \"$*\" in *\"LoadState,ActiveState wf-\"*) echo LoadState=not-found;; *) echo '{shown}';; esac"
+        ),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_cgroups(dir.path())
+        .admitting_apart_in(dir.path());
+    let name = JobName::new("wf-1").unwrap();
+    assert_eq!(
+        os.observe(&name),
+        Observed::Running {
+            pid: 7,
+            memory_in_use: Some(InUse {
+                with_files: 113,
+                held: Some(9),
+            }),
+        }
+    );
+    assert_eq!(os.memory_held(&name), Memory::Known { bytes: 9 });
+
+    let peak = HeldPeak {
+        bytes: 77,
+        read_at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        had_gap: false,
+    };
+    assert_eq!(os.held_peak(&name), None);
+    let another_factorys = Systemd::new().admitting_apart_in(dir.path());
+    for had_gap in [false, true] {
+        let peak = HeldPeak { had_gap, ..peak };
+        os.keep_held_peak(&name, Some(peak)).unwrap();
+        assert_eq!(another_factorys.held_peak(&name), Some(peak));
+    }
+    os.forget(&name, Some(LIMIT)).unwrap();
+    assert_eq!(os.held_peak(&name), None);
+    os.keep_held_peak(&name, None).unwrap();
 }
 
 #[test]

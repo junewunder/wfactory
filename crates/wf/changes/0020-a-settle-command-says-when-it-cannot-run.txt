@@ -1,0 +1,3 @@
+What changed: The command named with Factory::stack_lander_settles_conflicts_with now says with its exit code whether it judged the conflict: 0 when both sides are kept, 3 (lane::NOT_SETTLED_EXIT) when it cannot keep them. Any other exit code, or being killed, means the command could not run: the conflict waits, status shows the fault settle_command, and after 10 minutes conflicts go to their lanes. The command also gets the stack lander's state directory in WF_STATE_DIR.
+
+What to do: Make that command exit 3 when it cannot keep both sides of a conflict. Any other failure is now tried again and never counted against the conflict. If it starts programs that open the state of another factory, take WF_STATE_DIR out of their environment.

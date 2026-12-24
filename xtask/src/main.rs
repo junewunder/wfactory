@@ -6,6 +6,7 @@ mod citation_lint;
 mod code_words;
 mod comment_lint;
 mod docs_lint;
+mod experiment_records;
 mod files;
 mod ledger;
 mod machine_diagrams;
@@ -15,6 +16,7 @@ mod migration_lint;
 mod pinned_texts;
 mod program_lint;
 mod query_lint;
+mod quick_pass;
 mod revision_lint;
 mod sentence_lines;
 mod state_lint;
@@ -30,6 +32,7 @@ use std::process::{Child, Command, ExitCode};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use quick_pass::ReliedOn;
 
 const CHECK: &str = "check";
 const LINT: &str = "lint";
@@ -53,33 +56,33 @@ const STEPS: &[Step] = &[
     Step::reads("cargo fmt", check_format),
     Step::reads("machine files format", machine_list::check_format),
     Step::reads("machines list", machine_list::check),
-    Step::reads("comment lint", check_comments),
-    Step::reads("branch name lint", check_branch_names),
+    Step::reads("comment lint", comment_lint::check),
+    Step::reads("branch name lint", branch_lint::check),
     Step::reads("state enum lint", state_lint::check),
-    Step::reads("fake program lint", check_programs),
-    Step::reads("test world lint", check_worlds),
-    Step::reads("query name lint", check_queries),
-    Step::reads("checked-out commit lint", check_revisions),
-    Step::reads("store migration lint", check_migrations),
-    Step::reads("docs lint", check_docs),
-    Step::reads("experiment records", check_experiments),
+    Step::reads("fake program lint", program_lint::check),
+    Step::reads("test world lint", world_lint::check),
+    Step::reads("query name lint", query_lint::check),
+    Step::reads("checked-out commit lint", revision_lint::check),
+    Step::reads("store migration lint", migration_lint::check),
+    Step::reads("docs lint", docs_lint::check),
+    Step::reads("experiment records", experiment_records::check),
     Step::reads("guidance citations", citation_lint::check),
-    Step::reads("pinned texts", pinned_texts::check),
+    Step::reads_commits_too("pinned texts", pinned_texts::check),
     Step::reads("test budgets", test_run::budgets::check),
     Step::reads("fault records", |root| {
         ledger::check(root, ledger::PROMISES)
     }),
     Step::reads("machines diagrams", machine_diagrams::check),
-    Step::reads("machine first", machine_first::check),
-    Step::reads("wf API notes", api_notes::check),
+    Step::reads_commits_too("machine first", machine_first::check),
+    Step::reads_commits_too("wf API notes", api_notes::check),
     Step::tests_without_a_build("wf-t3 bridge test", |root| {
         check_bridge(root, &mut Command::new("python3"))
     }),
     Step::builds("cargo clippy", check_clippy),
-    Step::builds("tests", test_run::run_what_changed),
+    Step::builds_and_reads_commits("tests", test_run::run_what_changed),
 ];
 
-const EVERY_TEST: Step = Step::builds("tests", test_run::run_every_test);
+const EVERY_TEST: Step = Step::builds_and_reads_commits("tests", test_run::run_every_test);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Does {
@@ -91,6 +94,7 @@ enum Does {
 struct Step {
     name: &'static str,
     does: Does,
+    reads_commits: bool,
     run: fn(&Path) -> anyhow::Result<()>,
 }
 
@@ -99,7 +103,15 @@ impl Step {
         Step {
             name,
             does: Does::OnlyReads,
+            reads_commits: false,
             run,
+        }
+    }
+
+    const fn reads_commits_too(name: &'static str, run: fn(&Path) -> anyhow::Result<()>) -> Step {
+        Step {
+            reads_commits: true,
+            ..Step::reads(name, run)
         }
     }
 
@@ -110,6 +122,7 @@ impl Step {
         Step {
             name,
             does: Does::TestsWithoutABuild,
+            reads_commits: false,
             run,
         }
     }
@@ -118,8 +131,30 @@ impl Step {
         Step {
             name,
             does: Does::Builds,
+            reads_commits: false,
             run,
         }
+    }
+
+    const fn builds_and_reads_commits(
+        name: &'static str,
+        run: fn(&Path) -> anyhow::Result<()>,
+    ) -> Step {
+        Step {
+            reads_commits: true,
+            ..Step::builds(name, run)
+        }
+    }
+
+    fn run(&self, root: &Path) -> anyhow::Result<()> {
+        let (ran, read_commits) = files::and_whether_it_read_commits(|| (self.run)(root));
+        ran?;
+        if read_commits && !self.reads_commits {
+            bail!(
+                "this step reads commits and its line in STEPS does not say so, so a full check would leave it out after a quick pass on the same files at another commit, where it may find something else: write the line in xtask/src/main.rs with Step::reads_commits_too"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -253,7 +288,7 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 #[command(
     bin_name = "cargo xtask check",
     about = "The gate: every lint, clippy and the tests",
-    after_help = "A test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
+    after_help = "Right after cargo xtask quick passed on the same files, the stack lander's check runs only the steps that one left out, and names each step it did not repeat and the pass it relies on. With another toolchain or another build of xtask every step runs, and so it does for a check anyone else starts.\n\nA test program that passed in this work tree within the last six hours is not run again while its own bytes, the programs it starts and the files of its package are the same. The output lists each one, and each that runs every time because it may read files outside its package.\n\nEach test file that ran is held to a budget of processor time: 15 seconds, or its number in xtask/test_budgets.toml. A file that takes more than twice its budget fails only the check of a unit that changes the file's package, and only if it does so again when run once more alone. Everywhere else, the merge included, the output says so and nothing fails. A file that takes less than half its number never fails: the output says what to write to keep the saving. The output ends its list of tests with the total and the ten costliest files."
 )]
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
@@ -262,7 +297,13 @@ struct AskedToCheck {
 
 fn check(root: &Path) -> anyhow::Result<()> {
     let asked = AskedToCheck::parse_from(std::env::args_os().skip(1));
-    run_steps(root, CHECK, steps_of_a_check(asked.every_test))
+    let passed_quickly = quick_pass::told_of(root);
+    run_steps(
+        root,
+        CHECK,
+        steps_of_a_check(asked.every_test),
+        passed_quickly.as_ref(),
+    )
 }
 
 fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
@@ -276,11 +317,11 @@ fn steps_of_a_check(every_test: bool) -> impl Iterator<Item = &'static Step> {
 }
 
 fn lint(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, LINT, only_reading(STEPS))
+    run_steps(root, LINT, only_reading(STEPS), None)
 }
 
 fn quick(root: &Path) -> anyhow::Result<()> {
-    run_steps(root, QUICK, before_the_tests())?;
+    quick_pass::run(root, before_the_tests())?;
     println!("xtask {QUICK}: the tests did not run");
     Ok(())
 }
@@ -305,14 +346,23 @@ fn run_steps<'a>(
     root: &Path,
     verb: &str,
     steps: impl IntoIterator<Item = &'a Step>,
+    passed_quickly: Option<&ReliedOn>,
 ) -> anyhow::Result<()> {
     let mut failed = Vec::new();
     for step in steps {
+        if let Some(relied_on) = passed_quickly.filter(|relied_on| relied_on.covers(step)) {
+            println!(
+                "xtask {verb}: {}: not run again, it passed in {}",
+                step.name,
+                relied_on.told()
+            );
+            continue;
+        }
         if step.does == Does::Builds && !failed.is_empty() {
             break;
         }
         println!("xtask {verb}: {}", step.name);
-        if let Err(error) = (step.run)(root) {
+        if let Err(error) = step.run(root) {
             failed.push((step, error));
         }
     }
@@ -390,98 +440,6 @@ fn run_cargo(root: &Path, args: &[&str], failure: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_comments(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = comment_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for comment in &found {
-        eprintln!("{}:{}", comment.path.display(), comment.line);
-    }
-    bail!(comment_lint::MESSAGE)
-}
-
-fn check_branch_names(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = branch_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for built in &found {
-        eprintln!("{}:{}: {}", built.path.display(), built.line, built.found);
-    }
-    bail!(branch_lint::MESSAGE)
-}
-
-fn check_programs(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = program_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for written in &found {
-        eprintln!("{}:{}", written.path.display(), written.line);
-    }
-    bail!(program_lint::MESSAGE)
-}
-
-fn check_worlds(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = world_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for started in &found {
-        eprintln!("{}:{}", started.path.display(), started.line);
-    }
-    bail!(world_lint::MESSAGE)
-}
-
-fn check_queries(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "rs")?;
-    let found = query_lint::scan(root, &files)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for unnamed in &found {
-        eprintln!("{}:{}", unnamed.path.display(), unnamed.line);
-    }
-    bail!(query_lint::MESSAGE)
-}
-
-fn check_revisions(root: &Path) -> anyhow::Result<()> {
-    let manifests = files::with_extension(root, "toml")?;
-    let sources = files::with_extension(root, "rs")?;
-    let found = revision_lint::scan(root, &manifests, &sources)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for follows in &found {
-        eprintln!("{}: {}", follows.path.display(), follows.what);
-    }
-    bail!(revision_lint::MESSAGE)
-}
-
-fn check_migrations(root: &Path) -> anyhow::Result<()> {
-    let found = migration_lint::scan(root)?;
-    if found.is_empty() {
-        return Ok(());
-    }
-    for problem in &found {
-        eprintln!(
-            "{}:{}: {}",
-            migration_lint::LISTED_IN,
-            problem.line,
-            problem.why
-        );
-    }
-    bail!(
-        "{} problem(s) in the store's list of migrations",
-        found.len()
-    )
-}
-
 fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
     let status = start(
         python.arg("tools/wf-t3/test_bridge.py").current_dir(root),
@@ -493,38 +451,6 @@ fn check_bridge(root: &Path, python: &mut Command) -> anyhow::Result<()> {
             "tools/wf-t3/test_bridge.py failed: run python3 tools/wf-t3/test_bridge.py to see the failing assertion"
         );
     }
-    Ok(())
-}
-
-fn check_docs(root: &Path) -> anyhow::Result<()> {
-    let files = files::with_extension(root, "md")?;
-    let disallowed = docs_lint::disallowed(root, &files);
-    if !disallowed.is_empty() {
-        let refused: Vec<String> = disallowed
-            .iter()
-            .map(|path| docs_lint::message(path))
-            .collect();
-        bail!("{}", refused.join("\n"))
-    }
-    let read = |relative: &str| {
-        std::fs::read_to_string(root.join(relative))
-            .with_context(|| format!("cannot read {relative}"))
-    };
-    let mut faults: Vec<String> = docs_lint::agents_over_limit(&read("AGENTS.md")?)
-        .into_iter()
-        .chain(docs_lint::overseer_over_limit(&read("docs/overseer.md")?))
-        .collect();
-    for guide in sentence_lines::ONE_SENTENCE_A_LINE {
-        faults.extend(sentence_lines::sharing_a_line(guide, &read(guide)?));
-    }
-    if faults.is_empty() {
-        return Ok(());
-    }
-    bail!("{}", faults.join("\n"))
-}
-
-fn check_experiments(root: &Path) -> anyhow::Result<()> {
-    experiments::Adoptions::of_checkout(root).all()?;
     Ok(())
 }
 
@@ -565,7 +491,7 @@ mod tests {
 
     fn ran(steps: &[Step]) -> (Option<anyhow::Error>, bool) {
         let root = tempfile::tempdir().unwrap();
-        let error = run_steps(root.path(), CHECK, steps).err();
+        let error = run_steps(root.path(), CHECK, steps, None).err();
         (error, root.path().join(LEFT_BY_A_BUILD).exists())
     }
 
@@ -651,6 +577,31 @@ mod tests {
         assert!(error.is_some() && !built, "{error:?}");
     }
 
+    #[test]
+    fn a_step_that_reads_commits_is_refused_until_its_line_says_so() {
+        type Reads = fn(&Path) -> anyhow::Result<()>;
+        let reads_commits: [Reads; 3] = [
+            |root| machine_first::default_branch_refs(root).map(drop),
+            |root| machine_first::asked(root, &["show", "main:AGENTS.md"]).map(drop),
+            |root| files::read_git(root, &["status", "--porcelain"]).map(drop),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        files::tests::git(root.path(), &["init", "-q"]).unwrap();
+        let ran = |step: Step| run_steps(root.path(), QUICK, &[step], None);
+        for reads in reads_commits {
+            let refused = ran(Step::reads("made-up lint", reads)).unwrap_err();
+            assert!(
+                refused.to_string().contains("Step::reads_commits_too"),
+                "{refused}"
+            );
+            ran(Step::reads_commits_too("made-up lint", reads)).unwrap();
+        }
+        ran(Step::reads("made-up lint", |root| {
+            files::with_extension(root, "rs").map(drop)
+        }))
+        .unwrap();
+    }
+
     const SAMPLE: &[Step] = &[
         Step::reads("docs lint", passes),
         Step::reads("comment lint", passes),
@@ -665,9 +616,9 @@ mod tests {
         assert_eq!(names, ["docs lint", "comment lint"]);
         let root = tempfile::tempdir().unwrap();
         let built = || root.path().join(LEFT_BY_A_BUILD).exists();
-        run_steps(root.path(), LINT, only_reading(SAMPLE)).unwrap();
+        run_steps(root.path(), LINT, only_reading(SAMPLE), None).unwrap();
         assert!(!built(), "{LINT} must start no build or test");
-        run_steps(root.path(), CHECK, SAMPLE).unwrap();
+        run_steps(root.path(), CHECK, SAMPLE, None).unwrap();
         assert!(built(), "{CHECK} must go on to the builds");
     }
 
@@ -703,8 +654,8 @@ mod tests {
             ];
             let root = tempfile::tempdir().unwrap();
             for error in [
-                run_steps(root.path(), CHECK, &steps).unwrap_err(),
-                run_steps(root.path(), LINT, only_reading(&steps)).unwrap_err(),
+                run_steps(root.path(), CHECK, &steps, None).unwrap_err(),
+                run_steps(root.path(), LINT, only_reading(&steps), None).unwrap_err(),
             ] {
                 let told = told(&error);
                 assert!(told.contains(said), "{told}");
@@ -827,7 +778,7 @@ mod tests {
             "initialize the lint fixture"
         );
         std::fs::write(root.join("example.rs"), "// cannot run\n")?;
-        let error = check_comments(root)
+        let error = comment_lint::check(root)
             .err()
             .context("reject the fixture comment")?;
         assert_eq!(error.to_string(), comment_lint::MESSAGE);
@@ -837,378 +788,5 @@ mod tests {
             "report lint findings as failures"
         );
         Ok(())
-    }
-
-    #[test]
-    fn the_experiment_step_passes_without_records_and_reports_every_problem_at_once() {
-        let root = tempfile::tempdir().unwrap();
-        let step = || {
-            STEPS
-                .iter()
-                .filter(|step| step.name == "experiment records")
-                .map(|step| Step::reads(step.name, step.run))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(step().len(), 1);
-        run_steps(root.path(), CHECK, &step()).unwrap();
-        let directory = root.path().join(experiments::DIRECTORY);
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::write(directory.join("E-001.toml"), "id = ").unwrap();
-        std::fs::write(
-            directory.join("E-003.toml"),
-            "id = \"E-004\"\nname = \"Made-up\"\nstatus = \"open\"\ngoal = \"#12\"\nquestion = \"Does it help?\"\n",
-        )
-        .unwrap();
-        let error = run_steps(root.path(), CHECK, &step()).unwrap_err();
-        assert_eq!(error_exit(&error), ExitCode::FAILURE);
-        let refused = error.to_string();
-        for part in [
-            "E-001.toml is not an experiment record",
-            "E-002.toml is missing",
-            "E-003.toml says its id is E-004",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_names_the_arm_whose_verdicts_do_not_add_up() {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join(experiments::DIRECTORY);
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("E-001.toml");
-        let closed = r##"id = "E-001"
-name = "Made-up"
-status = "closed"
-goal = "#12"
-question = "Does it help?"
-outcome = "inconclusive"
-learned = ["results varied"]
-uncertain = "why"
-next = "repeat"
-sessions_used = 13
-
-[usage]
-trials = 10
-trials_without_usage = 10
-
-[[trial_counts]]
-arm = "plain"
-trials = 4
-passes = 4
-fails = 0
-no_verdict = 0
-sessions = 5
-
-[[trial_counts]]
-arm = "reminded"
-trials = 6
-passes = 3
-fails = 2
-no_verdict = 1
-sessions = 8
-"##;
-        std::fs::write(&path, closed).unwrap();
-        check_experiments(root.path()).unwrap();
-        std::fs::write(&path, closed.replace("trials = 6", "trials = 5")).unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in [
-            "E-001.toml",
-            "reminded",
-            "add up",
-            "5 trials",
-            "Correct trials",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_a_hand_edit_to_a_running_design() {
-        let root = tempfile::tempdir().unwrap();
-        let records = experiments::Records::of_checkout(root.path());
-        let id = records
-            .create(&experiments::New {
-                name: String::from("Made-up"),
-                question: String::from("Does it help?"),
-                goal: "#12".parse().unwrap(),
-                parent: None,
-                targets: None,
-            })
-            .unwrap()
-            .id();
-        let design = experiments::Design {
-            baseline: Some(String::from("no reminder")),
-            change: Some(String::from("one sentence")),
-            session_budget: Some(12),
-            stop_rule: Some(String::from("after two failures")),
-            ..experiments::Design::default()
-        };
-        records.start(id, design).unwrap();
-        check_experiments(root.path()).unwrap();
-        let text = std::fs::read_to_string(records.path(id)).unwrap();
-        let raised = text.replace("session_budget = 12", "session_budget = 99");
-        assert_ne!(raised, text);
-        std::fs::write(records.path(id), raised).unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in ["Made-up (E-001)", "Reopen it", "replaces it"] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    fn creates_experiment(
-        root: &Path,
-        name: &str,
-        parent: Option<experiments::Parent>,
-    ) -> experiments::Id {
-        experiments::Records::of_checkout(root)
-            .create(&experiments::New {
-                name: String::from(name),
-                question: String::from("Does it help?"),
-                goal: "#12".parse().unwrap(),
-                parent,
-                targets: None,
-            })
-            .unwrap()
-            .id()
-    }
-
-    fn closes_experiment(root: &Path, id: experiments::Id, outcome: &str) {
-        let closing = experiments::Closing {
-            outcome: String::from(outcome),
-            learned: vec![String::from("it was read")],
-            uncertain: String::from("nothing"),
-            next: String::from("nothing"),
-        };
-        experiments::Records::of_checkout(root)
-            .close(id, &closing, &[])
-            .unwrap();
-    }
-
-    fn adopts_from_a_supported_experiment(root: &Path) -> experiments::Id {
-        std::fs::write(root.join("made-up.md"), "Ask whose choice it is.").unwrap();
-        let id = creates_experiment(root, "Made-up", None);
-        closes_experiment(root, id, "supported");
-        experiments::Adoptions::of_checkout(root)
-            .adopt(&experiments::NewAdoption {
-                title: String::from("Made-up reminder"),
-                scope: vec![experiments::Scope {
-                    path: String::from("made-up.md"),
-                    text: Some(String::from("whose choice")),
-                }],
-                replaces: String::from("nothing"),
-                evidence: vec![id],
-                reopen_when: String::from("a made-up model needs no reminder"),
-                issue: None,
-                rewords: Vec::new(),
-                default_arm: None,
-            })
-            .unwrap();
-        id
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_an_adoption_whose_text_has_left_its_file() {
-        let root = tempfile::tempdir().unwrap();
-        adopts_from_a_supported_experiment(root.path());
-        check_experiments(root.path()).unwrap();
-        std::fs::write(root.path().join("made-up.md"), "Ask.").unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in ["A-001.toml", "made-up.md does not contain", "whose choice"] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_passes_while_an_adoption_is_due_for_review() {
-        use experiments::Relation::{Contradicts, Replaces};
-        for (relation, outcome, is_due) in [
-            (Some(Contradicts), None, false),
-            (Some(Contradicts), Some("inconclusive"), false),
-            (Some(Contradicts), Some("supported"), true),
-            (Some(Replaces), None, true),
-            (None, None, true),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let id = adopts_from_a_supported_experiment(root.path());
-            if let Some(relation) = relation {
-                let parent = Some(experiments::Parent { id, relation });
-                let second = creates_experiment(root.path(), "Made-up second", parent);
-                if let Some(outcome) = outcome {
-                    closes_experiment(root.path(), second, outcome);
-                }
-            } else {
-                experiments::Records::of_checkout(root.path())
-                    .reopen(id, "it wore off")
-                    .unwrap();
-            }
-            check_experiments(root.path()).unwrap();
-            let adopted = experiments::Adoptions::of_checkout(root.path())
-                .all()
-                .unwrap();
-            assert_eq!(adopted[0].is_due(), is_due, "{relation:?} {outcome:?}");
-        }
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_a_retirement_until_what_it_retires_is_deleted() {
-        let root = tempfile::tempdir().unwrap();
-        let tool = root.path().join("made-up.sh");
-        let retirements = root.path().join(experiments::RETIREMENTS_DIRECTORY);
-        std::fs::write(&tool, "made up").unwrap();
-        std::fs::create_dir_all(&retirements).unwrap();
-        std::fs::write(
-            retirements.join("R-001.toml"),
-            "id = \"R-001\"\ntitle = \"Made-up tool\"\nobserved = \"nobody ran it\"\nreturn_when = \"it is missed\"\n[retires]\npath = \"made-up.sh\"\n",
-        )
-        .unwrap();
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in [
-            "Made-up tool (R-001) retires made-up.sh",
-            "delete it, or drop the retirement",
-            "R-001.toml",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-        std::fs::remove_file(&tool).unwrap();
-        check_experiments(root.path()).unwrap();
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_to_retire_the_old_path_while_one_route_of_three_needs_it() {
-        let root = tempfile::tempdir().unwrap();
-        let records = experiments::Records::of_checkout(root.path());
-        let id = records
-            .create(&experiments::New {
-                name: String::from("Made-up count"),
-                question: String::from("Do both count alike?"),
-                goal: "#12".parse().unwrap(),
-                parent: None,
-                targets: None,
-            })
-            .unwrap()
-            .id();
-        let closing = experiments::Closing {
-            outcome: String::from("supported"),
-            learned: vec![String::from("they do")],
-            uncertain: String::from("nothing"),
-            next: String::from("nothing"),
-        };
-        records.close(id, &closing, &[]).unwrap();
-        let writes = |directory: &str, name: &str, text: &str| {
-            let directory = root.path().join(directory);
-            std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(directory.join(name), text).unwrap();
-        };
-        let new = |route: &str| {
-            format!(
-                "[[route]]\nname = \"{route}\"\nauthoritative = \"new\"\nevidence = [\"E-001\"]\n"
-            )
-        };
-        let old = "[[route]]\nname = \"empty-file\"\nauthoritative = \"old\"\nadvance_when = \"it is counted\"\n";
-        let migrates = |last: &str| {
-            let text = format!(
-                "title = \"Made-up line counter\"\nold = {{ name = \"count-v1\", path = \"v1\" }}\nnew = {{ name = \"count-v2\", path = \"v2\" }}\n{}{}{last}",
-                new("ascii"),
-                new("crlf")
-            );
-            writes(experiments::MIGRATIONS_DIRECTORY, "count.toml", &text);
-        };
-        migrates(old);
-        check_experiments(root.path()).unwrap();
-        writes(
-            experiments::RETIREMENTS_DIRECTORY,
-            "R-001.toml",
-            "id = \"R-001\"\ntitle = \"Made-up removal\"\nobserved = \"nobody ran it\"\nreturn_when = \"it is missed\"\n[retires]\npath = \"v1\"\n",
-        );
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in [
-            "Made-up removal (R-001) retires v1",
-            "Made-up line counter (count)",
-            "for the route empty-file:",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-        migrates(&new("empty-file"));
-        check_experiments(root.path()).unwrap();
-    }
-
-    #[test]
-    fn the_experiment_step_refuses_a_route_moved_without_evidence_and_two_of_one_name() {
-        let root = tempfile::tempdir().unwrap();
-        let migrations = root.path().join(experiments::MIGRATIONS_DIRECTORY);
-        std::fs::create_dir_all(&migrations).unwrap();
-        let writes = |routes: &str| {
-            let text = format!(
-                "title = \"Made-up line counter\"\nold = {{ name = \"count-v1\", path = \"v1\" }}\nnew = {{ name = \"count-v2\", path = \"v2\" }}\n{routes}"
-            );
-            std::fs::write(migrations.join("count.toml"), text).unwrap();
-        };
-        let on_old = "[[route]]\nname = \"ascii\"\nauthoritative = \"old\"\nadvance_when = \"it is counted\"\n";
-        writes(on_old);
-        check_experiments(root.path()).unwrap();
-        writes(&format!(
-            "{on_old}{on_old}[[route]]\nname = \"crlf\"\nauthoritative = \"new\"\n"
-        ));
-        let refused = check_experiments(root.path()).unwrap_err().to_string();
-        for part in [
-            "count.toml lists the route ascii twice",
-            "the route crlf on the new side without evidence",
-        ] {
-            assert!(refused.contains(part), "{part}: {refused}");
-        }
-    }
-
-    fn with_docs(text: &str) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
-        files::tests::git(root.path(), &["init", "--quiet"]).unwrap();
-        std::fs::create_dir(root.path().join("docs")).unwrap();
-        for path in ["AGENTS.md", "docs/harness.md", "docs/overseer.md"] {
-            std::fs::write(root.path().join(path), text).unwrap();
-        }
-        root
-    }
-
-    #[test]
-    fn the_docs_step_refuses_a_second_sentence_on_a_line_of_a_guide_and_a_long_overseers_guide() {
-        let shared = "- One stands. Two stands.\n";
-        let root = with_docs(shared);
-        let refused = check_docs(root.path()).unwrap_err().to_string();
-        assert_eq!(refused.lines().count(), 2, "{refused}");
-        for guide in sentence_lines::ONE_SENTENCE_A_LINE {
-            assert!(refused.contains(&format!("{guide}:1: ")), "{refused}");
-            std::fs::write(
-                root.path().join(guide),
-                shared.replace("stands. ", "stands.\n  "),
-            )
-            .unwrap();
-        }
-        check_docs(root.path()).unwrap();
-        let too_long = "word ".repeat(docs_lint::OVERSEER_MAX_WORDS + 1);
-        std::fs::write(root.path().join("docs/overseer.md"), too_long).unwrap();
-        let refused = check_docs(root.path()).unwrap_err().to_string();
-        assert!(
-            refused.contains("docs/overseer.md is 1601 words"),
-            "{refused}"
-        );
-    }
-
-    #[test]
-    fn the_docs_step_refuses_the_decisions_file_when_it_comes_back() {
-        let root = with_docs("One stands.\n");
-        check_docs(root.path()).unwrap();
-        std::fs::write(root.path().join(docs_lint::DELETED_DECISIONS), "# Why\n").unwrap();
-        for tracked in [false, true] {
-            if tracked {
-                files::tests::git(root.path(), &["add", docs_lint::DELETED_DECISIONS]).unwrap();
-            }
-            let refused = check_docs(root.path()).unwrap_err().to_string();
-            for part in [
-                docs_lint::DELETED_DECISIONS,
-                "put the reason for a change in its commit message",
-            ] {
-                assert!(refused.contains(part), "{part}: {refused}");
-            }
-        }
     }
 }

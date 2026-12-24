@@ -14,13 +14,23 @@ pub const MEANT: [(Words, Words); 3] = [
 
 pub fn matches(
     command: Command,
+    built_again: impl FnOnce() -> Command,
     words: impl IntoIterator<Item = OsString>,
 ) -> Result<ArgMatches, Error> {
     let words: Vec<OsString> = words.into_iter().collect();
-    command
-        .clone()
-        .try_get_matches_from(&words)
-        .map_err(|refused| naming_what_is_meant(command, &words, refused))
+    kept_until_exit(command)
+        .try_get_matches_from_mut(&words)
+        .map_err(|refused| {
+            if refused.kind() == ErrorKind::InvalidSubcommand {
+                naming_what_is_meant(built_again(), &words, refused)
+            } else {
+                refused
+            }
+        })
+}
+
+fn kept_until_exit(command: Command) -> &'static mut Command {
+    Box::leak(Box::new(command))
 }
 
 fn naming_what_is_meant(command: Command, words: &[OsString], mut refused: Error) -> Error {
@@ -39,9 +49,6 @@ fn naming_what_is_meant(command: Command, words: &[OsString], mut refused: Error
 }
 
 fn no_command(command: Command, words: &[OsString], refused: &Error) -> Option<Vec<String>> {
-    if refused.kind() != ErrorKind::InvalidSubcommand {
-        return None;
-    }
     let Some(ContextValue::String(unknown)) = refused.get(ContextKind::InvalidSubcommand) else {
         return None;
     };

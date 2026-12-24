@@ -49,6 +49,7 @@ impl ReviewStep {
             slots: Vec::new(),
             may_run: Vec::new(),
             may_start: Vec::new(),
+            may_prove: Vec::new(),
             read_first: self.ask.read_first.clone(),
             worker: Some(self.choice()),
             continues: self.continues.clone(),
@@ -161,12 +162,13 @@ impl Cx<'_> {
         let worker = self.resolve(&step.choice())?;
         self.add_later_input(workspace, &mut step.ask.read_first)?;
         let selected = self.selected(step, worker)?;
+        let selected = self.as_begun_by_another_build(REVIEW_STEP, selected)?;
         let record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {
             cx.run_review(workspace, &selected.input, worker, in_flight)
         })?;
         self.unless_called_off()?;
         match record.reviewed {
-            Reviewed::Fix { ref findings } if ask.asks_what_else => {
+            Reviewed::Fix { ref findings } if selected.input.ask.asks_what_else => {
                 self.ask_what_else(workspace, &selected.input, worker, &record, findings)
             }
             reviewed => Ok(reviewed),

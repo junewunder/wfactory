@@ -14,12 +14,14 @@ use tracker::{LaneWaitId, LaneWaits, RoomWait, Tracker, WaitsOn};
 use crate::check::RunCheck;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::files_copy::FilesCopy;
 use crate::give_back::give_back_builds_for_room;
 use crate::missing_program::pause_of_program;
 use crate::plan_try::{pause_unless_it_tries, tries_as};
 use crate::session::{ProviderLink, Worker};
 use crate::session_jobs::{live_session_jobs, stop_session_jobs};
 use crate::session_time::{CheckTime, check_spans, session_past_its_limit};
+use crate::start::StopAndWait;
 use crate::tools::{SESSION_ENDED, SESSION_SUBMITTED, live_check_runs, past_its_limit};
 use crate::usage::{RateLimits, take_reading};
 use crate::{Cx, Error, JOBS_DIR, LANE_ACTOR, Stop};
@@ -354,6 +356,16 @@ impl Cx<'_> {
         time_limit: SignedDuration,
         session: Option<Watch<'_>>,
     ) -> Result<Waited, Stop> {
+        self.wait_leaving_out(id, time_limit, session, &|_, _| SignedDuration::ZERO)
+    }
+
+    pub(crate) fn wait_leaving_out(
+        &mut self,
+        id: JobId,
+        time_limit: SignedDuration,
+        session: Option<Watch<'_>>,
+        no_working_time: &dyn Fn(Timestamp, Timestamp) -> SignedDuration,
+    ) -> Result<Waited, Stop> {
         let mut asked = false;
         let mut past_limit: Option<SignedDuration> = None;
         let mut silent = false;
@@ -373,6 +385,7 @@ impl Cx<'_> {
                     .or(past_limit);
                 if let Some(watch) = session {
                     self.stop_check_runs(watch, SESSION_ENDED, now)?;
+                    self.remove_copies_of_session(watch.effect)?;
                 }
                 let unreachable =
                     jobs::stopped_unreachable(self.store.sql()?, id).map_err(Error::from)?;
@@ -393,7 +406,11 @@ impl Cx<'_> {
                         check_time.get_or_insert_with(|| CheckTime::since(job.launched_at));
                     self.session_limit_passed(watch, time_limit, ran, check_time)?
                 }
-                None => (ran.elapsed(self.clock) > time_limit).then_some(time_limit),
+                None => {
+                    let ran = ran.elapsed(self.clock);
+                    (ran > time_limit && ran > time_limit + no_working_time(job.launched_at, now))
+                        .then_some(time_limit)
+                }
             };
             if let Some(limit) = passed {
                 if job.state == State::Stopping {
@@ -580,6 +597,30 @@ impl Cx<'_> {
         now: Timestamp,
     ) -> Result<(), Error> {
         self.stop_runs_of_session(watch.effect, note, now)
+    }
+
+    fn remove_copies_of_session(&mut self, effect: i64) -> Result<(), Error> {
+        let session = (self.unit.id, self.attempt, effect);
+        let mut copies = FilesCopy::of_units(self.state_dir)?;
+        copies.retain(|copy| copy.session() == Some(session));
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let ended = StopAndWait {
+            store: self.store,
+            os: self.os,
+            clock: self.clock,
+            poll: self.settings.poll,
+            stop_timeout: self.settings.stop_timeout,
+            build: &self.settings.build,
+        }
+        .copies_of(session)?;
+        if ended {
+            for copy in copies {
+                copy.remove_or_warn(&self.repo.root);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn stop_runs_of_session(

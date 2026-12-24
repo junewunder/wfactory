@@ -11,7 +11,7 @@ use store::Store;
 use tracker::{LaneWaits, Run, RunId, Runs, STACK_LANDER_SEAT, ScopeSeats, Tracker};
 
 use crate::scope::{SHARED_SCOPE, Scopes};
-use crate::work::{CheckRunTag, SessionJobTag, StepTag};
+use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 use crate::{Clock, Error, Stopwatch};
 
 pub const DIES_FAST_WITHIN: SignedDuration = SignedDuration::from_mins(10);
@@ -113,6 +113,8 @@ impl std::fmt::Display for MemberTag {
         )
     }
 }
+
+pub const CONFLICT_TAG: &str = "stack-lander-conflict:";
 
 pub fn stack_gate_tag(run: RunId) -> String {
     format!("{STACK_GATE_TAG}run{run}:")
@@ -669,6 +671,10 @@ impl<'a> Keeper<'a> {
                     .or_else(|| {
                         tag.and_then(SessionJobTag::parse)
                             .map(|job| (job.unit, job.attempt))
+                    })
+                    .or_else(|| {
+                        tag.and_then(SessionCopyTag::parse)
+                            .map(|copy| (copy.unit, copy.attempt))
                     });
                 if of_attempt == Some((unit, attempt))
                     && jobs

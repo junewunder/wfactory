@@ -45,6 +45,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_ISSUE_NEWS").is_some() {
+        factory.tells_of_named_issues()
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_GUARDS").is_some() {
         declared_guards().into_iter().fold(factory, Factory::guard)
     } else {

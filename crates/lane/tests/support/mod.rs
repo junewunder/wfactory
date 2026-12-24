@@ -3,6 +3,7 @@
 pub mod crash_points;
 pub mod fake_gh;
 pub mod left_behind;
+pub mod owner_session;
 pub mod seeded;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -797,6 +798,7 @@ pub fn ask(prompt: &str) -> Ask {
         slots: Vec::new(),
         may_run: vec![run_check("tests", "cargo test")],
         may_start: Vec::new(),
+        may_prove: Vec::new(),
         read_first: Vec::new(),
         worker: None,
         continues: None,
@@ -1208,6 +1210,30 @@ pub fn after_each_command<T>(
     });
     let subscriber = tracing_subscriber::Registry::default().with(never_kills);
     tracing::subscriber::with_default(subscriber, work)
+}
+
+pub fn tidy_with_a_job_to_stop_while(harness: &Harness, meanwhile: impl FnOnce()) -> lane::Tidied {
+    let (looked, has_looked) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let may_go = Mutex::new(may_go);
+    harness.os.on_stop(move |_| {
+        looked.send(()).unwrap();
+        may_go.lock().unwrap().recv().unwrap();
+        Some(Observed::Absent)
+    });
+    std::thread::scope(|scope| {
+        let go = go;
+        let tidying = scope.spawn(|| {
+            let mut store = harness.store();
+            lane::tidy(&mut harness.setup(&mut store, &harness.worker)).unwrap()
+        });
+        has_looked
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("give tidy a job to stop: this runs what happens meanwhile at that stop, once tidy has read the units");
+        meanwhile();
+        go.send(()).unwrap();
+        tidying.join().unwrap()
+    })
 }
 
 pub fn landing_checks() -> Vec<Check> {

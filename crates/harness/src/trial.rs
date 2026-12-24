@@ -1,3 +1,5 @@
+mod older_base;
+
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -5,14 +7,15 @@ use cases::TRIAL_ARM;
 use serde::{Deserialize, Serialize};
 use wf::{Cause, Cx, Factory, Gh, Outcome, RunCheck, Stop, Unit};
 
-use crate::arm::{self, Arm};
+use crate::arm::{self, Arm, UnknownArm};
+use crate::chosen_tests::{self, CheckedBy, ChosenTests, RunAs, but_tests};
 use crate::intake::Assignment;
 use crate::issue_work::rounds::{Rounds, rounds};
 use crate::issue_work::{Given, gathered_in};
 use crate::plan_first;
 use crate::red_base::RedBase;
 use crate::rules;
-use crate::{MAX_SESSIONS, check, github, offered_to_sessions, settings, worker};
+use crate::{MAX_SESSIONS, cargo_jobs, check, github, offered_to_sessions, settings, worker};
 
 pub const TRIAL: &str = "WFACTORY_TRIAL";
 pub const TRIAL_WORKER: &str = "WFACTORY_TRIAL_WORKER";
@@ -137,10 +140,13 @@ impl Trial {
             .owner_check(check())
             .program(KIND, work);
         let factory = self.with_its_arms_tools(factory);
-        offered_to_sessions(match self.worker {
-            Some(program) => worker::register_stand_in(factory, program),
-            None => worker::register(factory.requires("claude")),
-        })
+        offered_to_sessions(
+            match self.worker {
+                Some(program) => worker::register_stand_in(factory, program),
+                None => worker::register(factory.requires("claude")),
+            },
+            cargo_jobs(),
+        )
     }
 }
 
@@ -162,7 +168,7 @@ fn note_of(state_dir: &Path, unit: &str) -> PathBuf {
     state_dir.join(format!("trial-of-unit-{unit}.json"))
 }
 
-fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
+fn frozen(path: &Path, red_base: &RedBase, checked_by: CheckedBy) -> Result<String, String> {
     if !path.is_absolute() {
         return Err(format!(
             "the payload names {}: give the assignment's absolute path, since the lane may run in any directory",
@@ -171,10 +177,15 @@ fn frozen(path: &Path, red_base: &RedBase) -> Result<String, String> {
     }
     let assignment = Assignment {
         red_base: red_base.clone(),
+        checked_by,
         ..Assignment::read(path)?
     };
     assignment.issue_ref()?;
     assignment.to_json()
+}
+
+pub fn arm_as_set(name: Option<String>, setting: ChosenTests) -> Result<Arm, UnknownArm> {
+    Ok(arm::named(name)?.or_checked_by(setting.of_a_unit_of_no_half()))
 }
 
 pub fn case_gate(command: Vec<String>) -> RunCheck {
@@ -186,10 +197,11 @@ pub fn case_gate(command: Vec<String>) -> RunCheck {
 }
 
 fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
-    let (share, red_base) = match settings() {
-        Ok(settings) => settings,
-        Err(why) => return Ok(Outcome::HandedBack { why }),
-    };
+    let ((share, red_base), chosen_tests) =
+        match settings().and_then(|settings| Ok((settings, ChosenTests::from_env()?))) {
+            Ok(settings) => settings,
+            Err(why) => return Ok(Outcome::HandedBack { why }),
+        };
     let Frozen {
         assignment,
         arm,
@@ -207,19 +219,41 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         return Ok(Outcome::HandedBack { why });
     }
     let workspace = cx.workspace()?;
-    let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base))?;
-    let at = gathered_in(&workspace, &issue)?
-        .issue_ref()
-        .map_err(|why| Stop::GatherFailed {
-            name: ISSUE.into(),
-            why,
-            cause: Cause::Unclassified,
-        })?;
+    let by = arm
+        .or_checked_by(chosen_tests.of_a_unit_of_no_half())
+        .checked_by;
+    let issue = cx.gather(&workspace, ISSUE, |_| frozen(&assignment, &red_base, by))?;
+    let read = gathered_in(&workspace, &issue)?;
+    let arm = arm.checked_by(read.checked_by);
+    chosen_tests::log_way(cx.unit(), cx.attempt(), read.checked_by);
+    let chosen_run_as = match &gate {
+        Some(command) => RunAs {
+            but_tests: RunCheck {
+                command: command.clone(),
+                ..but_tests()
+            },
+            ..RunAs::default()
+        },
+        None if read.checked_by.is_whole()
+            || cx.observe(&workspace, older_base::OBSERVED, |tree| {
+                older_base::runs_chosen_tests(&tree.path, &tree.base)
+            })? =>
+        {
+            RunAs::default()
+        }
+        None => older_base::run_as(),
+    };
+    let at = read.issue_ref().map_err(|why| Stop::GatherFailed {
+        name: ISSUE.into(),
+        why,
+        cause: Cause::Unclassified,
+    })?;
     let given = Given {
         issue,
         pictures: Vec::new(),
         corrections: None,
         case_gate: gate.map(case_gate),
+        chosen_run_as,
         files_pieces_with: None,
     };
     Ok(
@@ -327,7 +361,11 @@ mod tests {
 
     #[test]
     fn a_frozen_assignment_is_named_by_an_absolute_path_and_an_issue_url() {
-        let relative = frozen(Path::new("issue.json"), &RedBase::Strict);
+        let relative = frozen(
+            Path::new("issue.json"),
+            &RedBase::Strict,
+            CheckedBy::WholeCheck,
+        );
         assert!(relative.is_err_and(|why| why.contains("absolute path")));
         let mut answer = crate::intake::tests::raw_answer(&[]);
         answer["labels"] = wf::json!([]);

@@ -2,17 +2,29 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
+mod exit;
+pub mod git;
 mod public;
 
+pub use exit::{ToldByExit, told_by_exit};
 pub use public::{PublicCommand, PublicShell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
-    Separator,
+    Separator(Joint),
     Pipe,
     Redirect { op: String, takes_target: bool },
     Heredoc(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Joint {
+    Sequence,
+    And,
+    Or,
+    Background,
+    Group,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,24 +40,64 @@ struct Word {
 struct VariableUse {
     name: String,
     at: Range<usize>,
+    in_double_quotes: bool,
 }
 
 pub type Variables = BTreeMap<String, String>;
 
 impl Word {
-    fn expanded(&self, variables: &Variables) -> String {
-        let mut expanded = String::new();
+    fn parts<'a>(&'a self, variables: &'a Variables) -> Vec<WordPart<'a>> {
+        let mut parts = Vec::new();
         let mut copied = 0;
         for used in &self.variables {
             if let Some(value) = variables.get(&used.name) {
-                expanded.push_str(&self.text[copied..used.at.start]);
-                expanded.push_str(value);
+                parts.push(WordPart::Whole(&self.text[copied..used.at.start]));
+                parts.push(if used.in_double_quotes {
+                    WordPart::Whole(value)
+                } else {
+                    WordPart::SplitBySh(value)
+                });
                 copied = used.at.end;
             }
         }
-        expanded.push_str(&self.text[copied..]);
-        expanded
+        parts.push(WordPart::Whole(&self.text[copied..]));
+        parts
     }
+
+    fn expanded(&self, variables: &Variables) -> String {
+        self.parts(variables)
+            .into_iter()
+            .map(|(WordPart::Whole(text) | WordPart::SplitBySh(text))| text)
+            .collect()
+    }
+
+    fn split_by_sh(&self, variables: &Variables) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = self.quoted.then(String::new);
+        for part in self.parts(variables) {
+            let pieces: Vec<&str> = match part {
+                WordPart::Whole(text) => vec![text],
+                WordPart::SplitBySh(value) => value.split(SH_SPLITS_AT).collect(),
+            };
+            for (at, piece) in pieces.into_iter().enumerate() {
+                if at > 0 {
+                    words.extend(word.take());
+                }
+                if !piece.is_empty() {
+                    word.get_or_insert_default().push_str(piece);
+                }
+            }
+        }
+        words.extend(word);
+        words
+    }
+}
+
+const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
+
+enum WordPart<'a> {
+    Whole(&'a str),
+    SplitBySh(&'a str),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -172,7 +224,7 @@ impl Lexer {
                     }
                 }
                 '`' => self.take_backticks(),
-                '$' => self.take_dollar(),
+                '$' => self.take_dollar(true),
                 c => {
                     self.at += 1;
                     self.word().text.push(c);
@@ -210,7 +262,7 @@ impl Lexer {
         word.substitutions.push(script);
     }
 
-    fn take_dollar(&mut self) {
+    fn take_dollar(&mut self, in_double_quotes: bool) {
         if self.peek(1) == Some('(') {
             self.take_substitution();
             return;
@@ -239,6 +291,7 @@ impl Lexer {
         word.variables.push(VariableUse {
             name,
             at: start..word.text.len(),
+            in_double_quotes,
         });
     }
 
@@ -374,7 +427,7 @@ impl Lexer {
     fn run(mut self) -> (Vec<Token>, Vec<String>) {
         while self.scan_to_closing_paren() {
             self.end_word();
-            self.tokens.push(Token::Separator);
+            self.tokens.push(Token::Separator(Joint::Group));
         }
         self.end_word();
         self.read_bodies();
@@ -388,7 +441,7 @@ impl Lexer {
                 '\n' => {
                     self.end_word();
                     self.at += 1;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(Joint::Sequence));
                     self.read_bodies();
                 }
                 ' ' | '\t' | '\r' => {
@@ -416,7 +469,7 @@ impl Lexer {
                 }
                 '`' => self.take_backticks(),
                 '$' if self.peek(1) == Some('\'') => self.take_dollar_quoted(),
-                '$' => self.take_dollar(),
+                '$' => self.take_dollar(false),
                 '#' if self.word.is_none() => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
@@ -439,7 +492,10 @@ impl Lexer {
                         _ => self.end_word(),
                     }
                     self.at += 1;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(match c {
+                        ';' => Joint::Sequence,
+                        _ => Joint::Group,
+                    }));
                 }
                 '&' if self.peek(1) == Some('>') => {
                     self.end_word();
@@ -448,13 +504,18 @@ impl Lexer {
                 }
                 '&' => {
                     self.end_word();
-                    self.at += if self.peek(1) == Some('&') { 2 } else { 1 };
-                    self.tokens.push(Token::Separator);
+                    let and = self.peek(1) == Some('&');
+                    self.at += if and { 2 } else { 1 };
+                    self.tokens.push(Token::Separator(if and {
+                        Joint::And
+                    } else {
+                        Joint::Background
+                    }));
                 }
                 '|' if self.peek(1) == Some('|') => {
                     self.end_word();
                     self.at += 2;
-                    self.tokens.push(Token::Separator);
+                    self.tokens.push(Token::Separator(Joint::Or));
                 }
                 '|' => {
                     self.end_word();
@@ -487,26 +548,57 @@ impl Lexer {
     }
 }
 
-pub fn pipelines(command: &str) -> Vec<Pipeline> {
-    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
-    let mut found = Vec::new();
-    let mut commands = vec![Simple::default()];
-    let mut text: Vec<String> = Vec::new();
-    let mut tokens = tokens.into_iter().peekable();
-    let finish = |commands: &mut Vec<Simple>, text: &mut Vec<String>, found: &mut Vec<Pipeline>| {
+struct Part {
+    pipeline: Pipeline,
+    piped: bool,
+    then: Joint,
+}
+
+#[derive(Default)]
+struct Parts {
+    parts: Vec<Part>,
+    grouped: bool,
+}
+
+impl Parts {
+    fn end_one(&mut self, commands: &mut Vec<Simple>, text: &mut Vec<String>, then: Joint) {
+        let piped = commands.len() > 1;
         let taken: Vec<Simple> = std::mem::take(commands)
             .into_iter()
             .filter(|simple| !simple.words.is_empty())
             .collect();
+        self.grouped |= then == Joint::Group;
         if !taken.is_empty() {
-            found.push(Pipeline {
-                text: text.join(" "),
-                commands: taken,
+            self.parts.push(Part {
+                pipeline: Pipeline {
+                    text: text.join(" "),
+                    commands: taken,
+                },
+                piped,
+                then,
             });
+        } else if let Some(last) = self.parts.last_mut() {
+            last.then = last.then.max(then);
         }
         text.clear();
         commands.push(Simple::default());
-    };
+    }
+}
+
+pub fn pipelines(command: &str) -> Vec<Pipeline> {
+    parts(command)
+        .parts
+        .into_iter()
+        .map(|part| part.pipeline)
+        .collect()
+}
+
+fn parts(command: &str) -> Parts {
+    let (tokens, bodies) = Lexer::new(command.chars().collect(), 0).run();
+    let mut found = Parts::default();
+    let mut commands = vec![Simple::default()];
+    let mut text: Vec<String> = Vec::new();
+    let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
         let Some(simple) = commands.last_mut() else {
             continue;
@@ -516,7 +608,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
                 text.push(shown(&word));
                 simple.words.push(word);
             }
-            Token::Separator => finish(&mut commands, &mut text, &mut found),
+            Token::Separator(then) => found.end_one(&mut commands, &mut text, then),
             Token::Pipe => {
                 text.push(String::from("|"));
                 commands.push(Simple::default());
@@ -549,7 +641,7 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
             }
         }
     }
-    finish(&mut commands, &mut text, &mut found);
+    found.end_one(&mut commands, &mut text, Joint::Sequence);
     found
 }
 
@@ -1070,6 +1162,7 @@ const TEST_CLOSES: &str = "]]";
 pub struct Ran {
     pub program: String,
     pub args: Vec<String>,
+    pub args_as_sh_splits_them: Vec<String>,
     pub paths_named: Vec<String>,
     pub read_from: Vec<String>,
 }
@@ -1120,6 +1213,10 @@ impl Simple {
                     paths_named: paths_among(&program, rest, variables),
                     program,
                     args: rest.iter().map(|word| word.expanded(variables)).collect(),
+                    args_as_sh_splits_them: rest
+                        .iter()
+                        .flat_map(|word| word.split_by_sh(variables))
+                        .collect(),
                     read_from: self
                         .redirects
                         .iter()
@@ -1506,6 +1603,27 @@ mod tests {
             "a variable not set yet stays as written"
         );
         assert_eq!(args("f=/a cat $f; cat $f"), ["$f", "$f"]);
+    }
+
+    #[test]
+    fn a_variable_is_split_where_sh_would_split_it() {
+        for command in [
+            "f='a b'; printf '<%s>' $f",
+            "f='a b'; printf '<%s>' \"$f\" '$f'",
+            "f=' a  b\n\tc '; printf '<%s>' x$f\"y z\"$f",
+            "f='a b'; printf '<%s>' \"$f\"$f'c d'",
+            "f=; printf '<%s>' x $f \"$f\" ''$f \"\"",
+            "f=a; printf '<%s>' $f/b ${f}c \"a b\"",
+        ] {
+            let ran = super::everything_ran(&pipelines(command), super::Variables::new());
+            let words = &ran[0].args_as_sh_splits_them[1..];
+            let split: String = words.iter().map(|word| format!("<{word}>")).collect();
+            let by_sh = std::process::Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .unwrap();
+            assert_eq!(split, String::from_utf8(by_sh.stdout).unwrap(), "{command}");
+        }
     }
 
     #[test]

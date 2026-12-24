@@ -6,6 +6,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, NoRoom};
 use machines::Machine;
 use serde::{Deserialize, Serialize};
+use tracker::UnitId;
 
 use crate::command::{Ran, Run};
 use crate::git::{AUTHOR, Git};
@@ -13,13 +14,15 @@ use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
-    Budget, CheckRunner, RESTARTED, SESSION_ACTOR, Unanswered, resolve, tree_as_it_stands,
+    Budget, CheckRunner, RESTARTED, RunIn, SESSION_ACTOR, SessionScope, Unanswered, resolve,
+    tree_as_it_stands,
 };
-use crate::work::{NameGuard, hold, name_free};
+use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
 pub const OWNER_COPIES_DIR: &str = "owner-copies";
+pub const UNIT_COPIES_DIR: &str = "unit-copies";
 const TREE: &str = "tree";
 const KEPT: &str = "kept";
 const MADE_FOR: &str = "made-for.json";
@@ -28,8 +31,9 @@ const ANSWER_BEING_WRITTEN: &str = "answer.partial";
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerCopy {
+pub struct FilesCopy {
     state_dir: PathBuf,
+    under: &'static str,
     id: String,
 }
 
@@ -41,13 +45,13 @@ struct MadeFor {
 
 #[derive(Debug)]
 struct HeldCopy {
-    copy: OwnerCopy,
+    copy: FilesCopy,
     made_for: MadeFor,
     _held: NameGuard,
 }
 
 #[derive(Debug, Default)]
-pub struct OwnerCopies(BTreeMap<JobId, HeldCopy>);
+pub struct FilesCopies(BTreeMap<JobId, HeldCopy>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyAsk<'a> {
@@ -95,30 +99,36 @@ fn unless_missing(removed: std::io::Result<()>, path: &Path) -> Result<(), Error
     }
 }
 
-impl OwnerCopy {
-    fn fresh(state_dir: &Path) -> Result<OwnerCopy, Error> {
-        Ok(OwnerCopy {
-            state_dir: resolve(state_dir.to_path_buf())?,
-            id: fresh_server_id(),
-        })
-    }
-
-    pub fn at(state_dir: &Path, dir: &Path) -> Option<OwnerCopy> {
+impl FilesCopy {
+    pub fn at(state_dir: &Path, dir: &Path) -> Option<FilesCopy> {
         let dir = dir.canonicalize().ok()?;
-        let copy = OwnerCopy {
-            state_dir: state_dir.canonicalize().ok()?,
-            id: dir.parent()?.file_name()?.to_str()?.to_owned(),
-        };
-        (copy.tree() == dir).then_some(copy)
+        let state_dir = state_dir.canonicalize().ok()?;
+        let id = dir.parent()?.file_name()?.to_str()?;
+        [OWNER_COPIES_DIR, UNIT_COPIES_DIR]
+            .map(|under| FilesCopy {
+                state_dir: state_dir.clone(),
+                under,
+                id: id.to_owned(),
+            })
+            .into_iter()
+            .find(|copy| copy.tree() == dir)
     }
 
-    fn is_worked_by(&self, job: &Job) -> bool {
-        let tree = Path::new(OWNER_COPIES_DIR).join(&self.id).join(TREE);
+    pub(crate) fn of_units(state_dir: &Path) -> Result<Vec<FilesCopy>, Error> {
+        FilesCopy::all_in(state_dir, UNIT_COPIES_DIR)
+    }
+
+    pub(crate) fn session(&self) -> Option<(UnitId, u32, i64)> {
+        SessionCopyTag::session_named_in(&self.id)
+    }
+
+    pub(crate) fn is_worked_by(&self, job: &Job) -> bool {
+        let tree = Path::new(self.under).join(&self.id).join(TREE);
         job.spec.dir.ends_with(tree)
     }
 
-    fn dir(&self) -> PathBuf {
-        self.state_dir.join(OWNER_COPIES_DIR).join(&self.id)
+    pub(crate) fn dir(&self) -> PathBuf {
+        self.state_dir.join(self.under).join(&self.id)
     }
 
     fn tree(&self) -> PathBuf {
@@ -169,15 +179,15 @@ impl OwnerCopy {
         remove_work_tree(&trees, &GIT, repo, &self.tree())
     }
 
-    fn remove(&self, checkout: &Path) -> Result<(), Error> {
+    pub(crate) fn remove(&self, checkout: &Path) -> Result<(), Error> {
         self.remove_tree_of(checkout)?;
         let dir = self.dir();
         unless_missing(std::fs::remove_dir_all(&dir), &dir)?;
-        let lock = dir.with_extension("lock");
+        let lock = name_lock(&self.state_dir, self.under, &self.id);
         unless_missing(std::fs::remove_file(&lock), &lock)
     }
 
-    fn remove_or_warn(&self, checkout: &Path) {
+    pub(crate) fn remove_or_warn(&self, checkout: &Path) {
         match self.remove(checkout) {
             Ok(()) => tracing::info!(name: "copy.removed", copy = self.id, "copy.removed"),
             Err(error) => {
@@ -186,9 +196,9 @@ impl OwnerCopy {
         }
     }
 
-    fn all_in(state_dir: &Path) -> Result<Vec<OwnerCopy>, Error> {
+    fn all_in(state_dir: &Path, under: &'static str) -> Result<Vec<FilesCopy>, Error> {
         let state_dir = resolve(state_dir.to_path_buf())?;
-        let dir = state_dir.join(OWNER_COPIES_DIR);
+        let dir = state_dir.join(under);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -200,8 +210,9 @@ impl OwnerCopy {
             if entry.path().is_dir()
                 && let Some(id) = entry.file_name().to_str()
             {
-                found.push(OwnerCopy {
+                found.push(FilesCopy {
                     state_dir: state_dir.clone(),
+                    under,
                     id: id.to_owned(),
                 });
             }
@@ -210,9 +221,9 @@ impl OwnerCopy {
     }
 }
 
-impl OwnerCopies {
-    pub fn new() -> OwnerCopies {
-        OwnerCopies::default()
+impl FilesCopies {
+    pub fn new() -> FilesCopies {
+        FilesCopies::default()
     }
 
     fn made_for(&self, asked: &str) -> Option<JobId> {
@@ -223,22 +234,161 @@ impl OwnerCopies {
     }
 }
 
-impl OwnerScope {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopiedFor {
+    Owner(Box<OwnerScope>),
+    Unit(Box<SessionScope>),
+}
+
+impl CopiedFor {
+    pub fn files_in(&self) -> &Path {
+        match self {
+            CopiedFor::Owner(owner) => &owner.checkout,
+            CopiedFor::Unit(session) => &session.workspace,
+        }
+    }
+
+    pub fn may_prove(&self) -> Vec<Run> {
+        match self {
+            CopiedFor::Owner(owner) => owner
+                .may_run
+                .iter()
+                .map(|check| Run::from(&check.run))
+                .collect(),
+            CopiedFor::Unit(session) => session.ask.may_prove.clone(),
+        }
+    }
+
+    fn server(&self) -> Option<&str> {
+        match self {
+            CopiedFor::Owner(owner) => Some(&owner.server),
+            CopiedFor::Unit(_) => None,
+        }
+    }
+
+    fn session(&self) -> Option<(UnitId, u32, i64)> {
+        match self {
+            CopiedFor::Owner(_) => None,
+            CopiedFor::Unit(session) => Some((session.unit.id, session.attempt, session.effect)),
+        }
+    }
+
+    fn span(&self) -> tracing::Span {
+        match self {
+            CopiedFor::Owner(owner) => {
+                tracing::info_span!("owner_copy", owner_session = owner.server)
+            }
+            CopiedFor::Unit(session) => tracing::info_span!(
+                "unit_copy",
+                unit = session.unit.id.0,
+                attempt = session.attempt,
+                effect = session.effect
+            ),
+        }
+    }
+
+    fn under(&self) -> &'static str {
+        match self {
+            CopiedFor::Owner(_) => OWNER_COPIES_DIR,
+            CopiedFor::Unit(_) => UNIT_COPIES_DIR,
+        }
+    }
+
+    fn fresh_copy(&self, state_dir: &Path) -> Result<FilesCopy, Error> {
+        let fresh = fresh_server_id();
+        Ok(FilesCopy {
+            state_dir: resolve(state_dir.to_path_buf())?,
+            under: self.under(),
+            id: match self.session() {
+                None => fresh,
+                Some(session) => format!("{}{fresh}", SessionCopyTag::of_session(session)),
+            },
+        })
+    }
+
+    fn started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<Job>, Error> {
+        match (self, self.session()) {
+            (CopiedFor::Owner(owner), _) => Ok(owner
+                .started(&runner.jobs())?
+                .into_iter()
+                .map(|(_, job)| job)
+                .collect()),
+            (CopiedFor::Unit(_), None) => Ok(Vec::new()),
+            (CopiedFor::Unit(_), Some(session)) => Ok(runner
+                .jobs()
+                .tagged_from(&SessionCopyTag::of_session(session))?),
+        }
+    }
+
+    fn begin_in(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        tree: PathBuf,
+        run: &Run,
+        budget: Budget,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        match self {
+            CopiedFor::Owner(owner) => {
+                let offered = owner.offer_of_copies();
+                let last = owner
+                    .started(&runner.jobs())?
+                    .iter()
+                    .filter(|(tag, _)| tag.server == owner.server && tag.offered == offered)
+                    .map(|(tag, _)| tag.run)
+                    .max();
+                let nth = last.unwrap_or(0) + 1;
+                owner.begin_in(runner, &tree, (offered, nth), run, budget)
+            }
+            CopiedFor::Unit(session) => {
+                let last = self
+                    .started(runner)?
+                    .iter()
+                    .filter_map(|job| SessionCopyTag::parse(job.tag.as_deref()?))
+                    .map(|tag| tag.run)
+                    .max();
+                let tag = SessionCopyTag {
+                    unit: session.unit.id,
+                    attempt: session.attempt,
+                    effect: session.effect,
+                    run: last.unwrap_or(0) + 1,
+                };
+                let began =
+                    session.start_run(runner, run, tag.to_string(), budget, RunIn::Copy(tree))?;
+                if let Ok(job) = &began {
+                    tracing::info!(
+                        name: "job.started_by_session",
+                        unit = session.unit.id.0,
+                        attempt = session.attempt,
+                        effect = session.effect,
+                        run = run.name,
+                        job = job.id.0,
+                        "job.started_by_session"
+                    );
+                }
+                Ok(began)
+            }
+        }
+    }
+
     pub fn files_as_they_stand(&self) -> Result<String, Error> {
-        tree_as_it_stands(&self.checkout, &format!("{}-copy", self.server))
+        let run = match self {
+            CopiedFor::Owner(owner) => format!("{}-copy", owner.server),
+            CopiedFor::Unit(session) => format!("e{}-copy", session.effect),
+        };
+        tree_as_it_stands(self.files_in(), &run)
     }
 
     pub fn copy_under_way(
         &self,
         runner: &mut CheckRunner<'_>,
-        copies: &mut OwnerCopies,
+        copies: &mut FilesCopies,
         asked: &str,
     ) -> Result<Option<JobId>, Error> {
         if let Some(job) = copies.made_for(asked) {
             return Ok(Some(job));
         }
-        let left = OwnerCopy::all_in(runner.state_dir)?;
-        for (_, job) in self.started(&runner.jobs())? {
+        let left = FilesCopy::all_in(runner.state_dir, self.under())?;
+        for job in self.started(runner)? {
             let Some(copy) = left.iter().find(|copy| copy.is_worked_by(&job)) else {
                 continue;
             };
@@ -251,7 +401,7 @@ impl OwnerScope {
                 continue;
             }
             let held = HeldCopy {
-                _held: hold(&copy.state_dir, OWNER_COPIES_DIR, &copy.id)?,
+                _held: hold(&copy.state_dir, copy.under, &copy.id)?,
                 copy: copy.clone(),
                 made_for,
             };
@@ -264,7 +414,7 @@ impl OwnerScope {
     pub fn give_up_copy(
         &self,
         runner: &mut CheckRunner<'_>,
-        copies: &mut OwnerCopies,
+        copies: &mut FilesCopies,
         job: JobId,
         unanswered: &mut Unanswered,
     ) -> Result<(), Error> {
@@ -278,7 +428,7 @@ impl OwnerScope {
     pub fn follow_copy(
         &self,
         runner: &mut CheckRunner<'_>,
-        copies: &mut OwnerCopies,
+        copies: &mut FilesCopies,
         job: JobId,
         ask: &CopyAsk<'_>,
         unanswered: &mut Unanswered,
@@ -290,7 +440,7 @@ impl OwnerScope {
     fn follow_copy_within(
         &self,
         runner: &mut CheckRunner<'_>,
-        copies: &mut OwnerCopies,
+        copies: &mut FilesCopies,
         job: JobId,
         (run, budget): (&Run, Budget),
         unanswered: &mut Unanswered,
@@ -325,7 +475,7 @@ impl OwnerScope {
         let answer = match copies.0.remove(&job) {
             Some(held) => {
                 let answer = held.copy.answer();
-                held.copy.remove_or_warn(&self.checkout);
+                held.copy.remove_or_warn(self.files_in());
                 answer?
             }
             None => None,
@@ -341,17 +491,17 @@ impl OwnerScope {
     pub fn run_in_a_copy(
         &self,
         runner: &mut CheckRunner<'_>,
-        copies: &mut OwnerCopies,
+        copies: &mut FilesCopies,
         files: &str,
         ask: &CopyAsk<'_>,
         unanswered: &mut Unanswered,
     ) -> Result<CopyRun, Error> {
-        let span = tracing::info_span!("owner_copy", owner_session = self.server);
+        let span = self.span();
         let _entered = span.enter();
         let budget = Budget::start(runner.clock, ask.wait);
-        let copy = OwnerCopy::fresh(runner.state_dir)?;
+        let copy = self.fresh_copy(runner.state_dir)?;
         let held = HeldCopy {
-            _held: hold(&copy.state_dir, OWNER_COPIES_DIR, &copy.id)?,
+            _held: hold(&copy.state_dir, copy.under, &copy.id)?,
             copy,
             made_for: MadeFor {
                 asked: ask.asked.to_owned(),
@@ -364,11 +514,11 @@ impl OwnerScope {
                 self.follow_copy_within(runner, copies, job, (ask.run, budget), unanswered)
             }
             Ok(Err(no_room)) => {
-                held.copy.remove_or_warn(&self.checkout);
+                held.copy.remove_or_warn(self.files_in());
                 Ok(CopyRun::WaitingForRoom { no_room })
             }
             Err(error) => {
-                held.copy.remove_or_warn(&self.checkout);
+                held.copy.remove_or_warn(self.files_in());
                 match error {
                     Error::PrepareFailed { why, .. } => Ok(CopyRun::NotPrepared { why }),
                     other => Err(other),
@@ -386,17 +536,8 @@ impl OwnerScope {
     ) -> Result<Result<JobId, Box<NoRoom>>, Error> {
         self.write_copy(held)?;
         let tree = held.copy.tree();
-        prepare_tree(runner, &self.checkout, &tree, &held.copy.kept())?;
-        let offered = self.offer_of_copies();
-        let nth = self
-            .started(&runner.jobs())?
-            .iter()
-            .filter(|(tag, _)| tag.server == self.server && tag.offered == offered)
-            .map(|(tag, _)| tag.run)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let begun = self.begin_in(runner, &tree, (offered, nth), run, budget)?;
+        prepare_tree(runner, self.files_in(), &tree, &held.copy.kept())?;
+        let begun = self.begin_in(runner, tree, run, budget)?;
         Ok(begun.map(|job| job.id))
     }
 
@@ -415,27 +556,33 @@ impl OwnerScope {
             "-m",
             "The checkout's files as they stood",
         ]);
-        let commit = GIT.run(&self.checkout, &commit)?;
+        let commit = GIT.run(self.files_in(), &commit)?;
         let trees = hold_trees(&copy.state_dir)?;
         let tree = copy.tree().to_string_lossy().into_owned();
         GIT.run(
-            &self.checkout,
+            self.files_in(),
             &["worktree", "add", "-q", "--detach", &tree, &commit],
         )?;
         drop(trees);
+        let session = self.session();
         tracing::info!(
             name: "copy.made",
-            owner_session = self.server,
+            owner_session = self.server(),
+            unit = session.map(|(unit, _, _)| unit.0),
+            attempt = session.map(|(_, attempt, _)| attempt),
+            effect = session.map(|(_, _, effect)| effect),
             copy = copy.id,
             files = made_for.files,
             "copy.made"
         );
         Ok(())
     }
+}
 
+impl OwnerScope {
     pub fn remove_copies_left(&self, runner: &mut CheckRunner<'_>) -> Result<(), Error> {
-        for copy in OwnerCopy::all_in(runner.state_dir)? {
-            if !name_free(&copy.state_dir, OWNER_COPIES_DIR, &copy.id)? {
+        for copy in FilesCopy::all_in(runner.state_dir, OWNER_COPIES_DIR)? {
+            if !name_free(&copy.state_dir, copy.under, &copy.id)? {
                 continue;
             }
             let mut in_use = false;

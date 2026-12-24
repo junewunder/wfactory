@@ -19,7 +19,7 @@ use crate::providers::{Attempt, CodexShare};
 use crate::splitting::finish_as_split;
 use crate::tell_owner;
 use crate::three_plans::{Asked, Planned, Plans};
-use crate::{PREVIOUS, acceptance, test_proofs};
+use crate::{PREVIOUS, acceptance, earlier_findings, test_proofs};
 
 struct Began {
     guides_called_for: Vec<CalledFor>,
@@ -171,6 +171,7 @@ pub fn rounds(
         let answers = cx.answers().map_err(|error| error.to_string())?;
         Ok(news::render(&news::changes(&first, &later)?, &answers)?.unwrap_or_default())
     });
+    earlier_findings::gather_from_the_second_fix(cx);
     let mut feedback = match &previous {
         Some(previous) => arm.started_before(cx.attempt(), previous),
         None => String::new(),
@@ -235,8 +236,14 @@ pub fn rounds(
             continue;
         }
         if began.assignment.checked_by == CheckedBy::ChosenTests {
-            let Some((chosen_gate, chosen)) =
-                chosen_tests::gate_chosen(cx, workspace, &candidate, &session, red_base)?
+            let Some((chosen_gate, chosen)) = chosen_tests::gate_chosen(
+                cx,
+                workspace,
+                &candidate,
+                &session,
+                red_base,
+                &given.chosen_run_as,
+            )?
             else {
                 ended = Ended::NothingChosen;
                 feedback = String::from(chosen_tests::NOTHING_CHOSEN);

@@ -15,11 +15,12 @@ use crate::check::{Judged, RunCheck, output_tail};
 use crate::clock::Stopwatch;
 use crate::command::Run;
 use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries};
+use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
 use crate::tools::{
-    Budget, CheckRun, CheckRunner, OwnTree, SESSION_ACTOR, SessionScope, past_its_limit, resolve,
-    runs_not_ended,
+    Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
+    resolve, runs_not_ended,
 };
 use crate::{BUILDER_LOST, DEFAULT_GIT_LIMIT, Error, LANDER_HOLDER, PrepareTree};
 
@@ -490,7 +491,7 @@ impl SessionScope {
             &Run::from(build),
             tag.to_string(),
             building.budget,
-            Some(OwnTree { tree, sandbox }),
+            RunIn::Fenced(OwnTree { tree, sandbox }),
         )? {
             Ok(job) => job,
             Err(no_room) => {
@@ -625,7 +626,7 @@ fn build_ended(
         },
         Judged::Pass => Judged::Pass,
     };
-    Ok(CheckRun::Ended {
+    Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         job: job.id,
         judged,
@@ -634,8 +635,8 @@ fn build_ended(
         }),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
-        gate_takes_it: false,
-    })
+        reuse: Some(Reuse::AdvisoryOnly),
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

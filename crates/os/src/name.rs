@@ -13,6 +13,10 @@ pub struct JobName(String);
 pub struct BadName(pub String);
 
 impl JobName {
+    pub fn of_another_factory() -> JobName {
+        JobName(String::from("another-factorys-job"))
+    }
+
     pub fn new(name: impl Into<String>) -> Result<JobName, BadName> {
         let name = name.into();
         let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();

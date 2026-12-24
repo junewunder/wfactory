@@ -22,6 +22,7 @@ pub struct Surroundings {
     pub root: Option<PathBuf>,
     pub gh: lane::Gh,
     pub scopes: Option<lane::Scopes>,
+    pub owner_checks: Vec<lane::OwnerCheck>,
 }
 
 impl Surroundings {
@@ -33,6 +34,7 @@ impl Surroundings {
             root: self.root.clone(),
             gh: self.gh.clone(),
             scopes: self.scopes.clone(),
+            owner_checks: self.owner_checks.clone(),
             out: Output::ASIDE,
         }
     }
@@ -83,20 +85,21 @@ pub fn note_where_a_handler_panics() {
 
 pub fn hear(
     hooked: &[&Hooked],
+    wfs_own: Option<(String, Ask<Answer>)>,
     event: &Arc<Event>,
     surroundings: &Surroundings,
     limit: Duration,
 ) -> Hearing {
-    let asked = hooked.iter().map(|hooked| {
+    let handlers = hooked.iter().map(|hooked| {
         let handler = hooked.handler;
         let event = Arc::clone(event);
         let surroundings = surroundings.clone();
-        let ask: Ask<Answer> = Box::new(move || {
-            os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
-                handler.call(&event, surroundings.hand())
-            })
-        });
+        let ask: Ask<Answer> = Box::new(move || handler.call(&event, surroundings.hand()));
         (hooked.name.clone(), ask)
+    });
+    let asked = handlers.chain(wfs_own).map(|(name, ask)| {
+        let ask: Ask<Answer> = Box::new(move || os::busy_for_at_most(WAITS_FOR_THE_STORE, ask));
+        (name, ask)
     });
     let asking = Asking::all_at_once(asked, limit);
     let began = asking.began;

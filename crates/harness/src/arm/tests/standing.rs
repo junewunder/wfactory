@@ -4,7 +4,7 @@ use std::path::Path;
 use wf::{PullRequest, Value};
 
 use super::*;
-use crate::chosen_tests::Gate;
+use crate::chosen_tests::{Gate, RunAs};
 use crate::guide::tests::{all_called_for, names as guide_names};
 use crate::observed::Observed;
 use crate::red_base::RedBase;
@@ -13,6 +13,8 @@ use crate::{Given, Reported, judge_changes};
 
 const PLAN_FIRST: &str = "plan-first";
 const THREE_PLANS: &str = "three-plans";
+const CHOSEN_TESTS: &str = "chosen-tests";
+const WHOLE_CHECK: &str = "whole-check";
 const ANOTHER_MODEL: &str = "claude-test-1";
 
 pub fn one_candidate_per_kind_of_change() -> [&'static str; 9] {
@@ -126,7 +128,7 @@ fn declared(from: Ask, written: &str) -> Ask {
             worker: Some(WorkerChoice::model(model)),
             ..from
         },
-        Change::PlanFirst | Change::ThreePlans => from,
+        Change::PlanFirst | Change::ThreePlans | Change::CheckedBy(_) => from,
     }
 }
 
@@ -198,12 +200,13 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
 
 #[test]
 fn each_kind_of_change_is_one_part_an_arm_differs_in() {
-    let planned = [PLAN_FIRST, THREE_PLANS].map(|change| format!("{CURRENT}{THEN}{change}"));
+    let planned =
+        [PLAN_FIRST, THREE_PLANS, CHOSEN_TESTS].map(|change| format!("{CURRENT}{THEN}{change}"));
     let candidates: Vec<&str> = one_candidate_per_kind_of_change()
         .into_iter()
         .chain(planned.iter().map(String::as_str))
         .collect();
-    for form in FORMS.split(", ") {
+    for form in FORMS.split(", ").filter(|form| *form != WHOLE_CHECK) {
         let kind = form.trim_end_matches(|it: char| it.is_ascii_uppercase());
         assert!(
             candidates
@@ -224,6 +227,7 @@ fn each_kind_of_change_is_one_part_an_arm_differs_in() {
         "worker",
         "tool plan",
         "planners",
+        "checks it is handed over after",
     ];
     assert_eq!(candidates.len(), parts.len());
     for (name, part) in candidates.into_iter().zip(parts) {
@@ -233,6 +237,30 @@ fn each_kind_of_change_is_one_part_an_arm_differs_in() {
             "Name what {name} changes as a part of its own in parts_that_differ"
         );
     }
+}
+
+#[test]
+fn the_checks_an_arm_names_hold_over_the_setting_and_are_one_part_however_they_were_set() {
+    let [current, chooses, whole] =
+        ["current", "current+chosen-tests", "current+whole-check"].map(arm);
+    let fingerprint = |arm: &Arm| arm.fingerprint(&worker::claude());
+    for (setting, unnamed) in [
+        (CheckedBy::WholeCheck, &whole),
+        (CheckedBy::ChosenTests, &chooses),
+    ] {
+        assert_eq!(chooses.or_checked_by(setting), chooses);
+        assert_eq!(whole.or_checked_by(setting), whole);
+        let current = current.or_checked_by(setting);
+        assert_eq!(fingerprint(&current), fingerprint(unnamed));
+        assert_eq!(current.parts_that_differ(unnamed), Vec::<String>::new());
+    }
+    assert_ne!(fingerprint(&chooses), fingerprint(&whole));
+    let checks = "checks it is handed over after";
+    assert_eq!(chooses.parts_that_differ(&whole), [checks]);
+    assert_eq!(
+        whole.parts_that_differ(&arm("current+chosen-tests+no-job-build")),
+        ["job build", checks]
+    );
 }
 
 #[test]
@@ -366,6 +394,7 @@ fn every_arm_keeps_the_limits_permissions_gate_review_and_pull_request_settings(
         pictures: Vec::new(),
         corrections: None,
         case_gate: None,
+        chosen_run_as: RunAs::default(),
         files_pieces_with: None,
     };
     let opened = |fix: Ask| {
@@ -449,6 +478,7 @@ fn every_single_removal_and_guide_has_a_name_that_gives_back_its_fingerprint() {
             format!("model-{ANOTHER_MODEL}"),
             PLAN_FIRST.into(),
             THREE_PLANS.into(),
+            CHOSEN_TESTS.into(),
         ])
         .map(|change| format!("{CURRENT}{THEN}{change}"));
     let mut seen = BTreeSet::new();
@@ -496,7 +526,7 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
             "current+no-tool-submit",
             &[
                 "\"submit\"",
-                "may hide: github_read, run_check, read_inputs, ask_owner, past_answers, start_job, job.",
+                "may hide: github_read, run_check, read_inputs, ask_owner, past_answers, start_job, job, new_tests.",
             ],
         ),
         (
@@ -553,6 +583,14 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
         (
             "current+three-plans+three-plans",
             &["already has three agents plan"],
+        ),
+        (
+            "current+chosen-tests+whole-check",
+            &["name one of chosen-tests and whole-check"],
+        ),
+        (
+            "current+chosen-tests+no-rule-check-at-every-commit",
+            &["it has no rule"],
         ),
         ("current+model-opus", &["write a full model id"]),
         ("current+model-claude-a/../b-1", &["write a full model id"]),

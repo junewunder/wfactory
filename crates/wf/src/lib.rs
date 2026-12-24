@@ -74,17 +74,17 @@ pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
     Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, CallRefused, Candidate, Check,
-    Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate,
+    Checked, ClaudeCode, Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound,
     GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
     IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf,
-    LaneKind, ListedIssues, MayChange, Measured, MergeMethod, MergedFiles, Merges,
-    NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck, Pause,
-    PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
-    PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver, ReviewAsk,
-    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script, SessionEnv,
-    SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter, Take,
-    TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase, Woke,
-    WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
+    LaneKind, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
+    Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,
+    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
+    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, ResolveFn, Resolver,
+    ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, Scope, ScopeOf, Scopes, Script,
+    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
+    Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Verdict, Wait, WhenRedAtBase,
+    Woke, WordsFrom, Worker, WorkerChoice, Workspace, fence_around, issue_in_output, issue_key,
     parse_issue, sent_prompt_path,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
@@ -113,7 +113,7 @@ const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 
 pub fn plain_main(revision: Revision) -> ExitCode {
     revision.names_this_program();
-    let cli = match meant::matches(Cli::command(), std::env::args_os())
+    let cli = match meant::matches(Cli::command(), Cli::command, std::env::args_os())
         .and_then(|matches| Cli::from_arg_matches(&matches))
     {
         Ok(cli) => cli,

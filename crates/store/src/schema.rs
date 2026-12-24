@@ -1322,6 +1322,38 @@ END;
         then: None,
     },
     Migration {
+        name: "owner_check_run",
+        sql: "
+CREATE TABLE owner_check_run (
+  job INTEGER PRIMARY KEY REFERENCES job(id),
+  session TEXT NOT NULL CHECK (length(session) > 0),
+  check_name TEXT NOT NULL CHECK (length(check_name) > 0),
+  command TEXT NOT NULL CHECK (json_valid(command) AND json_type(command) = 'array'),
+  time_limit_ms INTEGER NOT NULL CHECK (time_limit_ms > 0),
+  memory_max INTEGER CHECK (memory_max IS NULL OR memory_max > 0),
+  started_on TEXT CHECK (started_on IS NULL OR length(started_on) >= 40),
+  verdict TEXT CHECK (verdict IS NULL OR verdict IN ('pass', 'fail', 'no_verdict')),
+  ended_on TEXT CHECK (ended_on IS NULL OR (verdict IS NOT NULL AND length(ended_on) >= 40))
+) STRICT;
+CREATE INDEX owner_check_run_on_files ON owner_check_run(started_on, check_name) WHERE started_on IS NOT NULL;
+CREATE TRIGGER owner_check_run_keeps_its_start BEFORE UPDATE OF job, session, check_name, command, time_limit_ms, memory_max, started_on ON owner_check_run
+BEGIN
+  SELECT RAISE(ABORT, 'a check run keeps what it was started as: a new run is a new row');
+END;
+CREATE TRIGGER owner_check_run_ends_once BEFORE UPDATE OF verdict, ended_on ON owner_check_run
+WHEN OLD.verdict IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a check run ends once: its verdict and the files it ended on are never rewritten');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "job_memory_held",
+        sql: "ALTER TABLE job_memory ADD COLUMN held INTEGER CHECK (held IS NULL OR held >= 0);",
+        then: None,
+    },
+    Migration {
         name: "first_look",
         sql: "
 CREATE TABLE first_look (
@@ -3594,6 +3626,40 @@ mod tests {
                 .contains("keeps its session and its start")
         );
         assert!(refused(&conn, "UPDATE session_check_call SET until = 4").contains("CHECK"));
+    }
+
+    #[test]
+    fn an_owners_check_run_keeps_its_start_and_ends_once() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('check', 'running', '{}', 0);
+             INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, started_on)
+             VALUES (1, 'a session', 'tests', '[\"cargo\",\"test\"]', 60000, printf('%040d', 1));",
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE owner_check_run SET started_on = printf('%040d', 2)"
+            )
+            .contains("keeps what it was started as")
+        );
+        assert!(
+            refused(
+                &conn,
+                "UPDATE owner_check_run SET ended_on = printf('%040d', 1)"
+            )
+            .contains("CHECK"),
+            "files it ended on without a verdict"
+        );
+        conn.execute(
+            "UPDATE owner_check_run SET verdict = 'fail', ended_on = printf('%040d', 2)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE owner_check_run SET verdict = 'pass'").contains("ends once")
+        );
     }
 
     #[test]

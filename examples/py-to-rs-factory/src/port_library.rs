@@ -4,13 +4,18 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wf::anyhow::{self, bail};
-use wf::{Cx, Factory, NewUnit, On, Outcome, Standing, Stands, Stop, Unit, UnitId, json};
+use wf::{
+    Cx, Factory, HowItRan, NewUnit, On, Outcome, Standing, Stands, Stop, Unit, UnitId, Workspace,
+    json,
+};
 
 use crate::compare::usable_recording;
 use crate::land_recordings;
-use crate::port::{self, port_path, recording_path, shown};
+use crate::ledger::{self, LINES_OPEN};
+use crate::port::{self, port_path, recording_path, rulings_path, shown};
+use crate::rulings_said::{read_if_there, usable_rulings};
 use crate::{
-    Bench, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
+    Bench, Case, Described, GENERATOR, Library, Listed, Listing, Reason, Recording, SOURCES,
     Standing as RecordingStanding,
 };
 
@@ -25,7 +30,6 @@ struct Seen {
     to_port: Vec<ToPort>,
     to_record: BTreeMap<String, String>,
     recorded_from: String,
-    cannot_be_ported: Vec<LeftOut>,
     labels: Vec<String>,
     priority: i64,
 }
@@ -39,38 +43,21 @@ struct Recorded {
 struct ToPort {
     function: String,
     calls: Vec<String>,
-    recording: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct LeftOut {
-    name: String,
-    why: String,
+    answers: String,
 }
 
 impl ToPort {
     fn key(&self) -> String {
-        format!("{} as recorded in {}", self.function, self.recording)
+        format!(
+            "{} with the recorded answers {}",
+            self.function, self.answers
+        )
     }
 }
 
 impl Seen {
     fn asks_for_the_same_work_as(&self, other: &Seen) -> bool {
         self.to_port == other.to_port && self.recorded_from == other.recorded_from
-    }
-
-    fn left_out(&self, recorded_by: Option<UnitId>) -> Vec<String> {
-        let details = recorded_by.map_or_else(String::new, |id| {
-            format!("; the note of unit {id} says how recording it went")
-        });
-        let cannot = self
-            .cannot_be_ported
-            .iter()
-            .map(|LeftOut { name, why }| format!("{name}: {why}"));
-        let unrecorded = self.to_record.iter().map(|(function, why)| {
-            format!("{function}: recording it gave no recording to port by: {why}{details}")
-        });
-        cannot.chain(unrecorded).collect()
     }
 }
 
@@ -82,7 +69,7 @@ fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         filed.insert(&wanted.function, id);
     }
     let ended = cx.wait_for_all(filed.values().copied().map(On::Unit))?;
-    let now = see_the_tip(cx, unit)?;
+    let (workspace, now) = see_the_tip(cx, unit)?;
     if !now.asks_for_the_same_work_as(&seen) {
         return Ok(Outcome::HandedBack {
             why: String::from(
@@ -90,8 +77,25 @@ fn port_library(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             ),
         });
     }
-    Ok(Outcome::Finished {
-        note: note(&filed, &ended, now.left_out(asked_last)),
+    let ran = cx.run(&workspace, ledger::derived_at(&workspace.head)?)?;
+    let derived = cx.observe(&workspace, "the ledger", |_| {
+        std::fs::read_to_string(&ran.output)
+    })?;
+    let note = [
+        vec![derived.trim_end().to_owned()],
+        beside_the_ledger(&filed, &ended, &now, asked_last),
+    ]
+    .concat()
+    .join("\n");
+    Ok(match ran.how {
+        HowItRan::Exited { code: 0 } => Outcome::Finished { note },
+        HowItRan::Exited { code } if code == i32::from(LINES_OPEN) => {
+            cx.name_cause("open in the ledger");
+            Outcome::Cant { why: note }
+        }
+        how => Outcome::HandedBack {
+            why: format!("there is no ledger ({how}): {note}"),
+        },
     })
 }
 
@@ -99,7 +103,7 @@ fn with_recordings_landed(cx: &mut Cx<'_>, unit: &Unit) -> Result<Recorded, Stop
     let mut asked_last = None;
     let mut asked = BTreeSet::new();
     loop {
-        let seen = see_the_tip(cx, unit)?;
+        let (_, seen) = see_the_tip(cx, unit)?;
         if seen.to_record.is_empty() || !asked.insert(seen.recorded_from.clone()) {
             return Ok(Recorded { seen, asked_last });
         }
@@ -137,7 +141,7 @@ fn file_port(
     let body = match callees.is_empty() {
         true => String::new(),
         false => format!(
-            "It calls functions whose ports have landed. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
+            "It calls functions whose ports have landed, except that one the owner waived has no port. The port is one file that stands alone, so copy what it needs from theirs:\n\n{}",
             callees
                 .iter()
                 .map(|(callee, _)| format!("- `{callee}` in {}\n", port_path(callee)))
@@ -153,6 +157,7 @@ fn file_port(
             needs: &needs,
             payload: Some(&json!(port::Payload {
                 function: wanted.function.clone(),
+                only_if_the_landed_port_fails: true,
             })),
             labels: &seen.labels,
             priority: seen.priority,
@@ -161,59 +166,57 @@ fn file_port(
     )
 }
 
-fn note(filed: &BTreeMap<&str, UnitId>, ended: &[Standing], mut left_out: Vec<String>) -> String {
-    let mut ported = Vec::new();
+fn beside_the_ledger(
+    filed: &BTreeMap<&str, UnitId>,
+    ended: &[Standing],
+    now: &Seen,
+    recorded_by: Option<UnitId>,
+) -> Vec<String> {
+    let mut said = Vec::new();
     for (function, id) in filed {
-        let stands = ended
-            .iter()
-            .find(|standing| standing.on == On::Unit(*id))
-            .map(|standing| &standing.stands);
-        match stands {
-            Some(Stands::Done { .. }) => ported.push(*function),
-            Some(other) => left_out.push(format!("{function}: its port is {other}")),
-            None => left_out.push(format!("{function}: its port has not ended")),
+        let standing = ended.iter().find(|standing| standing.on == On::Unit(*id));
+        match standing.map(|standing| &standing.stands) {
+            Some(Stands::Done { .. }) => {}
+            Some(other) => said.push(format!("the port of {function}, unit {id}, is {other}")),
+            None => said.push(format!("the port of {function}, unit {id}, has not ended")),
         }
     }
-    let mut note = match ported.as_slice() {
-        [] => String::from("ported nothing"),
-        ported => format!("ported {}", ported.join(", ")),
-    };
-    if !left_out.is_empty() {
-        note.push_str(&format!("\nnot ported:\n- {}", left_out.join("\n- ")));
+    if let Some(id) = recorded_by {
+        said.extend(
+            now.to_record.keys().map(|function| {
+                format!("the note of unit {id} says how recording {function} went")
+            }),
+        );
     }
-    note
+    said
 }
 
-fn see_the_tip(cx: &mut Cx<'_>, unit: &Unit) -> Result<Seen, Stop> {
+fn see_the_tip(cx: &mut Cx<'_>, unit: &Unit) -> Result<(Workspace, Seen), Stop> {
     let workspace = cx.workspace_at_tip()?;
-    cx.observe(&workspace, "the library", |workspace| {
+    let seen = cx.observe(&workspace, "the library", |workspace| {
         see(&workspace.path, unit).map_err(shown)
-    })
+    })?;
+    Ok((workspace, seen))
 }
 
-fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
-    let sources = tree.join(SOURCES);
-    let bench = Bench::default();
-    let listing = Listing::of(&sources, &bench.python).map_err(anyhow::Error::from_boxed)?;
+pub fn read_library(sources: &Path, bench: &Bench) -> anyhow::Result<(Listing, Library)> {
+    let listing = Listing::of(sources, &bench.python).map_err(anyhow::Error::from_boxed)?;
     if listing.names().next().is_none() {
         bail!("{SOURCES} defines no public name: is the library there?");
     }
-    let library = bench.describe(&sources).map_err(anyhow::Error::msg)?;
+    let library = bench.describe(sources).map_err(anyhow::Error::msg)?;
+    Ok((listing, library))
+}
+
+fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
+    let (listing, library) = read_library(&tree.join(SOURCES), &Bench::default())?;
     let mut to_port = Vec::new();
     let mut to_record = BTreeMap::new();
-    let mut cannot_be_ported = Vec::new();
     let mut recorded_from = BTreeMap::new();
-    for listed in listing.names().filter(|listed| can_be_a_function(listed)) {
+    for listed in listing.names() {
         let function = original(&listed.name);
-        let described = match recordable(listed, &function, &library) {
-            Ok(described) => described,
-            Err(why) => {
-                cannot_be_ported.push(LeftOut {
-                    name: function,
-                    why,
-                });
-                continue;
-            }
+        let Ok(described) = recordable(listed, &function, &library) else {
+            continue;
         };
         let path = recording_path(&function);
         let written = std::fs::read_to_string(tree.join(&path)).map_err(|error| error.to_string());
@@ -223,21 +226,21 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
             continue;
         }
         let written = written.unwrap_or_default();
-        match usable_recording(
+        let recording = usable_recording(
             Ok(&written),
             Path::new(&path),
             &function,
             Path::new(SOURCES),
-        ) {
-            Ok(_) => to_port.push(ToPort {
+        );
+        if let Ok(recording) = recording
+            && rulings_can_be_used(tree, &function)
+        {
+            let answers: Vec<String> = recording.cases.iter().map(Case::written).collect();
+            to_port.push(ToPort {
                 calls: listed.calls.iter().map(|name| original(name)).collect(),
-                recording: digest(written.as_bytes()),
+                answers: digest(answers.join("\n").as_bytes()),
                 function,
-            }),
-            Err(why) => cannot_be_ported.push(LeftOut {
-                name: function,
-                why: shown(why),
-            }),
+            });
         }
     }
     let recorded_from = json!({
@@ -250,21 +253,19 @@ fn see(tree: &Path, unit: &Unit) -> anyhow::Result<Seen> {
         to_port,
         to_record,
         recorded_from: digest(recorded_from.to_string().as_bytes()),
-        cannot_be_ported,
         labels: unit.labels.clone(),
         priority: unit.priority,
     })
 }
 
-fn can_be_a_function(listed: &Listed) -> bool {
-    let because = |is: fn(&Reason) -> bool| listed.reasons.iter().any(is);
-    let is_another_name = because(|reason| matches!(reason, Reason::OtherNameFor { .. }));
-    let is_a_value = because(|reason| matches!(reason, Reason::Value));
-    let is_bound_again = because(|reason| matches!(reason, Reason::BoundMoreThanOnce { .. }));
-    !is_another_name && (!is_a_value || is_bound_again)
+fn rulings_can_be_used(tree: &Path, function: &str) -> bool {
+    let path = rulings_path(function);
+    read_if_there(&tree.join(&path))
+        .and_then(|written| usable_rulings(written, &path, function))
+        .is_ok()
 }
 
-fn recordable<'library>(
+pub fn recordable<'library>(
     listed: &Listed,
     function: &str,
     library: &'library Library,
@@ -282,7 +283,7 @@ fn recordable<'library>(
     Ok(described)
 }
 
-fn is_current(
+pub fn is_current(
     written: &Result<String, String>,
     function: &str,
     library: &Library,
@@ -301,13 +302,13 @@ fn is_current(
     }
 }
 
-fn original(listed: &str) -> String {
+pub fn original(listed: &str) -> String {
     match listed.rsplit_once('.') {
         Some((module, name)) => format!("{module}:{name}"),
         None => String::from(listed),
     }
 }
 
-fn digest(of: &[u8]) -> String {
+pub fn digest(of: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(of))
 }

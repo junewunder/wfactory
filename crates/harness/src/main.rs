@@ -6,6 +6,7 @@ mod chosen_tests;
 mod corrections;
 mod culprit;
 mod defect_reports;
+mod earlier_findings;
 mod effort;
 mod experiment;
 mod flaky_tests;
@@ -40,6 +41,7 @@ mod request;
 mod retired;
 mod rules;
 mod second_arm;
+mod settle_conflict;
 mod splitting;
 mod tell_owner;
 mod test_proofs;
@@ -111,25 +113,28 @@ fn main() -> ExitCode {
 }
 
 fn factory_asked_for() -> Result<Factory, String> {
-    let (share, red_base) = settings()?;
+    let share = CodexShare::from_env()?;
+    let red_base = red_base::Mode::from_env()?;
     let efforts = Efforts::from_env()?;
     let chosen_tests = ChosenTests::from_env()?;
     let second_arm = SecondArm::from_env()?;
-    let factory = match Trial::from_env()? {
+    let mut factory = match Trial::from_env()? {
         Some(trial) => trial.factory(),
         None => usual_factory()?,
     };
-    let factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
-    let factory = match share {
-        Some(share) => share.register(factory, efforts.codex),
-        None => factory,
-    };
-    let factory = match second_arm {
-        Some(second_arm) => second_arm.register(factory),
-        None => factory,
-    };
-    let factory = chosen_tests.register(red_base.register(efforts.register(factory)));
-    Ok(guarded(on_edit::register(factory)))
+    factory = factory.command_with_exit_code(proof::command(), PROOF_NO_VERDICT, prove);
+    if let Some(share) = share {
+        factory = share.register(factory, efforts.codex);
+    }
+    if let Some(second_arm) = second_arm {
+        factory = second_arm.register(factory);
+    }
+    factory = efforts.register(factory);
+    factory = red_base.register(factory);
+    factory = chosen_tests.register(factory);
+    factory = on_edit::register(factory);
+    factory = guarded(factory);
+    Ok(factory)
 }
 
 fn guarded(factory: Factory) -> Factory {
@@ -178,22 +183,22 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_takes_passes_of(check())
         .stack_lander_quick_check(stack_quick_check())
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    let factory = START_LINES.into_iter().fold(factory, Factory::start_line);
-    Ok(parts(factory)
-        .tool(defect_reports::tool())
-        .tool(splitting::tool()))
+    Ok(parts(factory))
 }
 
 fn parts(mut factory: Factory) -> Factory {
-    factory = offered_to_sessions(factory);
+    let jobs = cargo_jobs();
+    let job_names: Vec<String> = jobs.iter().map(|job| job.name.clone()).collect();
+    factory = offered_to_sessions(factory, jobs);
     factory = active::register(factory);
     factory = arm::show::register(factory);
     factory = cases::register(factory);
+    factory = facts::register(factory);
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = request::register(factory);
     factory = guide::used::register(factory);
-    factory = mining::register(factory, &owner_job_names());
+    factory = mining::register(factory, &job_names);
     factory = experiment::register(factory);
     factory = migration::register(factory);
     factory = trial_run::register(factory);
@@ -204,10 +209,15 @@ fn parts(mut factory: Factory) -> Factory {
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = readings::register(factory);
+    factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
+    factory = START_LINES.into_iter().fold(factory, Factory::start_line);
+    factory = factory.tells_of_named_issues();
+    factory = factory.tool(defect_reports::tool());
+    factory = factory.tool(splitting::tool());
     factory
 }
 
@@ -215,17 +225,12 @@ fn prove(matches: &wf::clap::ArgMatches, _: &mut wf::Hand<'_>) -> wf::anyhow::Re
     proof::run(matches).map(ExitCode::from)
 }
 
-fn offered_to_sessions(factory: Factory) -> Factory {
-    cargo_jobs()
-        .into_iter()
-        .fold(factory, Factory::owner_job)
-        .job_target(test_target::job_target())
-        .tool(tell_owner::tool())
-        .tool(experiment::tried())
-}
-
-fn owner_job_names() -> Vec<String> {
-    cargo_jobs().into_iter().map(|job| job.name).collect()
+fn offered_to_sessions(mut factory: Factory, jobs: Vec<Run>) -> Factory {
+    factory = jobs.into_iter().fold(factory, Factory::owner_job);
+    factory = factory.job_target(test_target::job_target());
+    factory = factory.tool(tell_owner::tool());
+    factory = factory.tool(experiment::tried());
+    factory
 }
 
 fn cargo_jobs() -> Vec<Run> {
@@ -261,6 +266,15 @@ fn cargo_jobs() -> Vec<Run> {
         ..Run::from(&check())
     })
     .collect()
+}
+
+fn runs_new_tests() -> Run {
+    Run {
+        name: test_target::TEST_JOB.into(),
+        command: ["cargo", "test", "--no-fail-fast"].map(String::from).into(),
+        slots: Vec::new(),
+        ..Run::from(&check())
+    }
 }
 
 fn github() -> Gh {
@@ -393,6 +407,15 @@ mod tests {
             "Keep --locked in the xtask alias: without it a unit's check rewrites a stale Cargo.lock and passes, and the stack lander would land the stale one on that pass"
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_full_check_reads_the_quick_pass_where_the_stack_lander_names_it() {
+        let read = format!("const PASSED_ON: &str = {:?};", lane::QUICK_CHECK_PASSED_ON);
+        assert!(
+            include_str!("../../../xtask/src/quick_pass.rs").contains(&read),
+            "Write `{read}` in xtask/src/quick_pass.rs: under another name cargo xtask check never hears of a quick pass, and the stack lander's full check repeats every step of the quick one"
+        );
     }
 
     #[test]

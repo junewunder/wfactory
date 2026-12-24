@@ -525,9 +525,14 @@ fn trials_counts_only_judged_runs_in_the_pass_rate_and_lists_every_record() {
             trial["ending"] = json!({"how": "stopped", "why": "broken setup"});
             trial["sessions"] = json!([]);
         }
+        let waited = arm == "reminded";
+        if waited {
+            trial["waited_for_room_ms"] = json!(240_000);
+        }
         let added = checkout.adds_trial(at, &trial);
         assert!(added.status.success(), "{added:?}");
         trial["duration_ms"] = json!(1_800_000);
+        trial["worked_ms"] = json!(if waited { 1_560_000 } else { 1_800_000 });
         details.push(trial);
     }
     checkout.says(at, &CLOSE);
@@ -549,16 +554,16 @@ fn trials_counts_only_judged_runs_in_the_pass_rate_and_lists_every_record() {
             "reminded [123456789abc] first 1 0 of 1 passed, 1 failed, 0 no verdict",
             "reminded [123456789abc] second 1 1 of 1 passed, 0 failed, 0 no verdict",
             "",
-            "CASE ARM REPEAT VERDICT SESSIONS DURATION EVIDENCE",
+            "CASE ARM REPEAT VERDICT SESSIONS WORKED WAITED EVIDENCE",
         ]
     );
     assert_eq!(
         lines[10],
-        "first reminded [123456789abc] 1 fail 2 (one, two) 30m /made-up/evidence"
+        "first reminded [123456789abc] 1 fail 2 (one, two) 26m 4m /made-up/evidence"
     );
     assert_eq!(
         lines[15],
-        "second plain [123456789abc] 2 no verdict: check unavailable 0 30m /made-up/evidence"
+        "second plain [123456789abc] 2 no verdict: check unavailable 0 30m unknown /made-up/evidence"
     );
     let shown = checkout.json(at, &TRIALS);
     assert_eq!(shown["title"], lines[0]);

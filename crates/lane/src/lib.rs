@@ -13,6 +13,7 @@ mod cache_entry;
 mod call_refused;
 mod check;
 mod check_again;
+mod check_answer;
 mod claim_hold;
 mod claude;
 mod claude_calls;
@@ -27,6 +28,8 @@ mod error;
 mod failed_at;
 mod failed_check_steps;
 mod fence;
+mod files_copy;
+mod finished_check;
 mod fixes_asked;
 mod gather;
 mod gh_log;
@@ -39,8 +42,10 @@ mod ignored_files;
 mod issue_queue;
 mod issue_titles;
 mod issues;
+mod its_pull_request;
 mod journal;
 mod keeper;
+mod kept_texts;
 mod keyed;
 mod land;
 mod landed_change;
@@ -51,6 +56,7 @@ mod look_outside;
 mod measure;
 mod missing_program;
 mod name_pattern;
+mod named_issues;
 mod needed_checks;
 mod numbered;
 mod observe;
@@ -60,7 +66,6 @@ mod outage;
 mod owner;
 mod owner_calls;
 mod owner_check;
-mod owner_copy;
 mod picture_links;
 mod pictures;
 mod plan_try;
@@ -68,6 +73,7 @@ mod preview;
 mod pull_request;
 mod recorded;
 mod red_at_base;
+mod references;
 mod resolver;
 mod review;
 mod reviewed_before;
@@ -80,6 +86,7 @@ mod session_build;
 mod session_jobs;
 mod session_time;
 mod settle;
+mod settle_command;
 mod sign_in;
 mod since_pass;
 mod stack_check;
@@ -91,6 +98,7 @@ mod t3;
 mod take;
 mod taken_by;
 mod taken_in;
+mod text_as_of;
 mod tools;
 mod undo;
 mod unit_refs;
@@ -113,7 +121,7 @@ use store::Store;
 use tracker::{CandidateId, Claim, Unit, UnitId};
 
 pub use crate::add_unit::LANDING_FILES_NO_UNITS;
-pub use crate::already_passed::passed_before;
+pub use crate::already_passed::{EarlierPass, passed_before};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, answer_in_words, ask_owner, past_answers,
     with_answers,
@@ -122,7 +130,8 @@ pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
 };
 pub use crate::being_checked::{
-    BEING_CHECKED_FOR, BEING_CHECKED_REFS, SAID_AGAIN_EVERY, STACK_LANDER_RUNS_REFS,
+    BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
+    STACK_LANDER_RUNS_REFS,
 };
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
@@ -133,14 +142,15 @@ pub use crate::call_refused::{
     CallRefused, GH_REFUSED_IN_A_TRIAL, RUNS_FOR_GH_IN_A_TRIAL, SSH_REFUSED_IN_A_TRIAL,
 };
 pub use crate::check::{
-    CHECK_STEP, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK, MayChange,
-    NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase, output_tail,
-    outside_what_it_may_change, verdict_of,
+    CHECK_STEP, COULD_NOT_RUN, Check, Checked, FailureNames, Findings, Judged, MAY_CHANGE_CHECK,
+    MayChange, NO_CHECKS, NOT_AT_CANDIDATE, RedAtBase, RunCheck, Verdict, WhenRedAtBase,
+    output_tail, outside_what_it_may_change, verdict_of,
 };
 pub use crate::check_again::{
     CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
     check_pause_after, no_verdict_in,
 };
+pub use crate::check_answer::CheckAnswer;
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimsHeld, HELD_RELOOK, LAST_LOOK_TAKES, THE_MOVE_TAKES,
     claims_held, last_claim_hold,
@@ -166,6 +176,10 @@ pub use crate::fence::{
     CLAIM_BY_TRAILER, CLAIM_TRAILER, Closing, ClosingFrom, Drafts, FENCE_ROUNDS, Held, Looked,
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
+pub use crate::files_copy::{
+    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, OWNER_COPIES_DIR, UNIT_COPIES_DIR,
+};
+pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
@@ -190,13 +204,15 @@ pub use crate::issues::{
     ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, ISSUE_TAKEN_EVENT, Issue, IssueLabel, IssueRef, Issues,
     Listing, issue_in_output, issue_key, issue_of_key, parse_issue,
 };
+pub use crate::its_pull_request::{ItsPullRequest, PullRequestStands, its_pull_request};
 pub use crate::journal::{BUILD_NOT_NAMED, ONLY_MAY_RUN_DIFFERS, SessionsUsedUp};
 pub use crate::keeper::{
-    DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper, Kept,
-    LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member, MemberTag,
-    STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move, member_started_at,
-    stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
+    CONFLICT_TAG, DIES_FAST_WITHIN, FAST_DEATHS_TO_LEAVE_DOWN, FileBuild, KEEPER_ACTOR, Keeper,
+    Kept, LANDER_SEAT, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, Launch, Member,
+    MemberTag, STACK_GATE_TAG, STOPPED_AT_STOP_TIME, lanes_left_from_before_the_move,
+    member_started_at, stack_gate_job_tag, stack_gate_tag, unit_scopes_to_land,
 };
+pub use crate::kept_texts::{KEPT_TEXTS_FILE, KeptText, KeptTexts};
 pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
     TREE_MADE_FOR,
@@ -212,6 +228,7 @@ pub use crate::look_outside::{FoundOutside, LookOutside};
 pub use crate::measure::Measured;
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
 pub use crate::name_pattern::{BadNamePattern, NamePattern};
+pub use crate::named_issues::{NamedIssue, issues_named_in};
 pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
 };
@@ -220,8 +237,7 @@ pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::outage::{OUTAGE_FILE, outage_file, unanswered_in};
 pub use crate::owner::OwnerScope;
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
-pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks, PassReuse};
-pub use crate::owner_copy::{CopyAsk, CopyRun, OWNER_COPIES_DIR, OwnerCopies, OwnerCopy};
+pub use crate::owner_check::{EarlierRun, OwnerCheckRun, OwnerChecks};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
@@ -234,22 +250,24 @@ pub use crate::preview::{
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FIX_HEADING, FailedCheck, FixGate,
-    GateOrWhyNone, Gh, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE,
-    PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_FINDINGS_STEP,
-    PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT,
-    REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE,
-    UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving, parse_pr_arg, pr_arg, pr_asker,
-    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head,
+    GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges, OWNER_PR_PROBE, Opened,
+    PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
+    PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid,
+    PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
+    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
+    failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
+    pull_request_probes, still_reports_earlier_head,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::recorded::{NotSure, WhyNotSure};
+pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
 pub use crate::review::{
     DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER, REVIEW_STEP,
     REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewEnded, Reviewed, Reviewer, change_section,
     log_review_ended, review_prompt,
 };
-pub use crate::reviewed_before::SINCE_REVIEW_DIFF;
+pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
 pub use crate::run::{
     DIVERGED, LEFT_WORK_NOT_COMMITTED, Settle, Settled, run, settle_of, two_builds_at_work,
 };
@@ -269,6 +287,10 @@ pub use crate::session_jobs::{
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::settle::{JOB_ENDED, with_jobs_ended};
+pub use crate::settle_command::{
+    CONFLICTS_WAIT_FOR_THE_COMMAND, LONGEST_SETTLE_COMMAND_WAIT, NOT_SETTLED_EXIT, SettleCommand,
+    settle_command,
+};
 pub use crate::sign_in::{GITHUB_HOST, SIGN_IN_ENV, WorkerSignIn};
 pub use crate::since_pass::SincePass;
 pub use crate::stack_check::{
@@ -276,8 +298,11 @@ pub use crate::stack_check::{
     stack_check,
 };
 pub use crate::stack_lander::{
-    DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED, Gated, STACK_LANDER_DIR, STACK_LANDER_STATUS,
-    STACK_LANDER_TREE, StackGate, StackLanded, StackLander, StackRound, ToGate, fence_around,
+    ConflictSettler, Conflicts, DEFAULT_MOST_IGNORED_BYTES, DEFAULT_MOST_STACKED,
+    FAILED_LOOKS_BORNE, Gated, MOST_TRIES_AT_A_CONFLICT, QUICK_CHECK_PASSED_ON,
+    STACK_LANDER_CONFLICTS_TREE, STACK_LANDER_DIR, STACK_LANDER_STATUS, STACK_LANDER_TREE,
+    Settling, StackGate, StackLanded, StackLander, StackRound, ToGate, ToSettle, Turn,
+    fence_around,
 };
 pub use crate::start::{
     A_STARTED_JOB_RUNS_BESIDE_ITS_LANE, PROGRAM_ENDED, START_STEP, STOPPED_WITH_ITS_RUN, Started,
@@ -290,13 +315,13 @@ pub use crate::taken_by::{
     OWNERS_FOOTER, Prompted, SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy,
     held_by_a_session, prompt_for_owners_session, step_in_flight, unit_with_key,
 };
+pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GATE_TAKES_THIS_PASS,
-    GITHUB_READ_TOOL, HAND_OVER_TOOL, HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL,
-    NEW_TESTS_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk,
-    SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
-    TOOLS_SERVER, Unanswered, all_served_tools, no_room_within, past_its_limit, served_name,
-    session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
+    HARNESS_TOOLS, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
+    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
+    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
+    all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unlanded::{LANDING_LIMIT, NotOver, Unlanded, not_over, unlanded};
@@ -314,8 +339,8 @@ pub use crate::words::{
 };
 pub use crate::work::{
     CLAIM_NOT_LIVE, CheckRunTag, HOLD_RETRY_AFTER, HOLD_TRIES, KEEPERS_DIR, LANDERS_DIR, LANES_DIR,
-    Mode, NameGuard, Programs, SESSIONS_DIR, SessionJobTag, StepTag, Tidied, Watched,
-    attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
+    Mode, NameGuard, Programs, SESSIONS_DIR, SessionCopyTag, SessionJobTag, StepTag, Tidied,
+    Watched, attempt_of_job, end_waits_left_open, ended_by_its_silence_limit, expected_length,
     expected_length_under, expire_claims_of_gone_holders, expire_lapsed, finishes_waits,
     hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander, holder_gone, lander_gone,
     stops_claiming, tidy, usage_pause, work, work_one, work_tree_of,
@@ -627,8 +652,9 @@ pub struct Cx<'a> {
     unit: Unit,
     attempt: u32,
     next_seq: u32,
-    later_input: Option<gather::LaterInput>,
+    later_inputs: Vec<gather::LaterInput>,
     gates_fixes: Option<pull_request::GatesFixes>,
+    moved_base_rounds: u32,
     fence: Fence,
     suspended: Option<String>,
     handed_back: Option<crate::journal::HandedBack>,
@@ -661,8 +687,9 @@ impl<'a> Cx<'a> {
             unit: claim.unit.clone(),
             attempt: claim.attempt,
             next_seq: 0,
-            later_input: None,
+            later_inputs: Vec::new(),
             gates_fixes: None,
+            moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Claim,
             suspended: None,
             handed_back: None,
@@ -703,8 +730,9 @@ impl<'a> Cx<'a> {
             unit: entry.unit.clone(),
             attempt: entry.attempt,
             next_seq: entry.steps_from,
-            later_input: None,
+            later_inputs: Vec::new(),
             gates_fixes: None,
+            moved_base_rounds: MOVED_BASE_ROUNDS,
             fence: Fence::Candidate(entry.candidate),
             suspended: None,
             handed_back: None,

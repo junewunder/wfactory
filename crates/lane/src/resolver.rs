@@ -137,6 +137,10 @@ impl Resolver {
         }
     }
 
+    pub(crate) fn writes(&self, path: &str) -> bool {
+        self.written().is_some_and(|file| file.path == path)
+    }
+
     fn written(&self) -> Option<&WrittenFile> {
         match &self.how {
             How::WritesAgain(file) => Some(file),
@@ -374,11 +378,14 @@ impl Cx<'_> {
         let Some(base) = synced.base.clone() else {
             return Ok(synced);
         };
-        if !synced
-            .conflicted
-            .iter()
-            .any(|file| resolvers.iter().any(|resolver| resolver.settles(file)))
-        {
+        let asks_the_resolvers = match self.next_step_kind()? {
+            Some(journaled) => journaled == RESOLVE_STEP,
+            None => synced
+                .conflicted
+                .iter()
+                .any(|file| resolvers.iter().any(|resolver| resolver.settles(file))),
+        };
+        if !asks_the_resolvers {
             return Ok(synced);
         }
         let input = ResolveInput {
@@ -529,7 +536,7 @@ impl Merge<'_> {
         Ok(settled.len() > before)
     }
 
-    fn write_again(
+    pub(crate) fn write_again(
         &self,
         resolvers: &[Resolver],
         conflicted: &[String],
@@ -638,7 +645,7 @@ impl Merge<'_> {
         unmerged(&self.git, self.path)
     }
 
-    fn left_by_resolver(
+    pub(crate) fn left_by_resolver(
         &self,
         file: &str,
     ) -> Result<Result<Option<Staged>, &'static str>, ToolError> {

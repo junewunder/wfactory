@@ -196,6 +196,7 @@ pub struct Landing {
     pub stack_lander_quick_check: Option<Printable>,
     pub stack_lander_takes_passes_of: Vec<Printable>,
     pub stack_lander_resolvers: Vec<ResolverShown>,
+    pub stack_lander_settles_conflicts_with: Option<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -232,6 +233,7 @@ pub struct Setup {
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
+    pub tells_of_named_issues: bool,
     pub news_moved: Vec<NewsMoved>,
 }
 
@@ -323,7 +325,7 @@ pub fn wf_tools(owners: &OwnersSession) -> [WfTool; lane::HARNESS_TOOLS.len()] {
         (
             lane::NEW_TESTS_TOOL,
             "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
-            false,
+            true,
             owners.proves_new_tests,
         ),
         (
@@ -703,6 +705,12 @@ impl Landing {
                 format!("the stack lander's gate starts on a stack only once this passes: {check}"),
             ));
         }
+        if let Some(command) = &self.stack_lander_settles_conflicts_with {
+            rows.push(fact(
+                "settles conflicts",
+                format!("beside the stack lander's check, for the next stack: {command}"),
+            ));
+        }
         if !self.stack_lander_takes_passes_of.is_empty() {
             rows.push(fact(
                 "earlier passes",
@@ -796,6 +804,12 @@ impl Setup {
                     "{}, the lowest rank left out first",
                     listed(&self.start_lines)
                 ),
+            ));
+        }
+        if self.tells_of_named_issues {
+            rows.push(fact(
+                "named issues",
+                "a session whose prompt names an issue is told where its unit stands",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

@@ -13,9 +13,9 @@ use lane::{
 };
 use machines::unit::State;
 use pull_requests::{
-    CONFLICT_ROUNDS, EVERY, FAILED_TEST, LIST, Lane, NO_BREAKS, PASSED_TEST, add, gated,
-    landed_alone, landed_files, no_breaks_check, on_pull_request, pull_request, resolver_runs,
-    says_conflicting, stuck_on, unit, waits_on, writes_the_list,
+    CONFLICT_ROUNDS, EVERY, FAILED_TEST, LIST, Lane, NO_BREAKS, PASSED_TEST, add, factory_resolves,
+    gated, landed_alone, landed_files, lands_with_resolvers, no_breaks_check, on_pull_request,
+    pull_request, resolver_runs, says_conflicting, stuck_on, unit, waits_on, writes_the_list,
 };
 use support::fake_gh::FakeGh;
 use support::{GREETING, Harness, SessionPlan, fix_and_gate, prompt_of, starts_of};
@@ -472,6 +472,44 @@ fn a_conflict_in_a_file_a_resolver_settles_is_pushed_gated_and_merged_with_no_se
     );
 }
 
+fn factory_resolves_nothing(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    lands_with_resolvers(cx, unit, Vec::new())
+}
+
+#[test]
+fn a_conflict_a_session_settled_keeps_its_place_on_a_build_whose_resolver_would_have_settled_it() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let begins = Lane {
+        owner_program: factory_resolves_nothing,
+        ..Lane::new(&harness, &gh)
+    };
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(writes_the_list());
+    begins.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    harness.plan(SessionPlan::writes(LIST, "both"));
+    harness.clock.advance(EVERY);
+    let settled = begins.work(Mode::Once);
+    assert!(
+        matches!(settled.last().unwrap().ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.clock.advance(EVERY);
+    let goes_on = Lane {
+        owner_program: factory_resolves,
+        build: support::next_build(),
+        ..Lane::new(&harness, &gh)
+    };
+    let settled = goes_on.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    assert_eq!(starts_of(&harness, "claude").len(), 2);
+    assert_eq!(resolver_runs(), Vec::<Vec<String>>::new());
+    assert_eq!(origin_file(&harness, &gh.head_of(1), LIST), "both");
+}
+
 #[test]
 fn a_change_to_a_file_the_branch_deleted_merges_with_no_session_when_a_resolver_deletes_it() {
     let harness = Harness::new();
@@ -658,6 +696,64 @@ fn a_lane_writes_a_file_a_merge_left_stale_again_before_its_check_and_starts_no_
 #[test]
 fn a_merge_without_a_conflict_goes_to_the_check_as_it_is_when_its_file_cannot_be_written() {
     assert_eq!(lands_a_part_beside_a_moved_list("broken\n", false), "main");
+}
+
+fn tests_run() -> lane::Run {
+    lane::Run {
+        name: String::from("tests"),
+        command: vec![String::from("tests")],
+        time_limit: SignedDuration::from_mins(5),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+    }
+}
+
+fn offers_new_tests(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    match fix_and_gate(cx, unit)? {
+        Ok((workspace, checked)) => {
+            let asked = pull_request(Merges::Factory);
+            let fix = lane::Ask {
+                may_prove: vec![tests_run()],
+                ..asked.fix.clone()
+            };
+            cx.land_by_pull_request(&workspace, checked, &PullRequest { fix, ..asked })
+        }
+        Err(outcome) => Ok(outcome),
+    }
+}
+
+#[test]
+fn a_session_that_merges_a_conflict_is_not_offered_new_tests_and_the_fix_after_it_is() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: offers_new_tests,
+        ..Lane::new(&harness, &gh)
+    };
+    add(&harness, "owner");
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    base_moves_into_a_conflict_at_each_merge(&harness, &gh, 1);
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::done("merged, but wrong"));
+    harness.plan(SessionPlan::done("hello, world"));
+    lane.work(Mode::UntilEmpty);
+    let store = harness.store();
+    let sql = store.sql().unwrap();
+    let asked: Vec<(bool, bool)> = sql
+        .prepare("SELECT input FROM effect WHERE kind = 'session' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|input| {
+            let ask: lane::Ask = serde_json::from_str(&input.unwrap()).unwrap();
+            (
+                ask.prompt.contains(lane::CONFLICT_FINDINGS),
+                !ask.may_prove.is_empty(),
+            )
+        })
+        .collect();
+    assert_eq!(asked, [(false, false), (true, false), (false, true)]);
 }
 
 const NOTES: &str = "notes";
